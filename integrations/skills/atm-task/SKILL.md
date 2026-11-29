@@ -2,7 +2,7 @@
 name: atm-task
 description: 领取并完成一个 ATM READY 叶子 WorkItem，在有意义节点保存进度、证据与交接。
 metadata:
-  atm-integration-version: 3
+  atm-integration-version: 4
 ---
 
 # ATM Task
@@ -15,7 +15,7 @@ metadata:
 4. 长期事实、决策、风险和参考写 `atm_record`。
 5. 工作中发现独立事项时创建新 WorkItem，并传 `discovered_from`（已有任务 key，或同批的 `client_ref` / 序号）记录来源；不要把它误写成阻塞依赖，也不要顺手扩大范围。
 6. 如果当前任务实际过大，停止继续塞入同一任务，回到 `atm-plan` 拆分剩余工作。
-7. 按 acceptance 与 checklist 验收后，一次 `complete`（可同时带 `note`、`evidence`、`checklist`）或 `verify_and_complete`，不要为形式拆成多次往返；仍由完成闸门检查证据。需要单独等待验收时才分别 `verify`、`complete`。
+7. 按 acceptance 与 checklist 验收后，一次 `complete`（可同时带 `note`、`evidence`、`checklist`）或 `verify_and_complete`，不要为形式拆成多次往返；仍由完成闸门检查证据。需要单独等待验收时才分别 `verify`、`complete`。任务带「独立复核通过」检查项时，不要自己勾掉它，按 `atm-review` 发起复核。
 8. 会话无论完成、暂停或阻塞都调用 `atm_end`。
 
 本会话持有的任务写入时不需要 `expected_version`；`edit`、`cancel`、`reopen` 和别人的任务需要，用上一次 ACK 里的 version，不要推算增量。ACK 的状态和 claim 是那次写入的快照，重放旧 op 不等于查询当前状态。出错时照错误里的 `fix` 执行。阻塞用 `block`（带 `blocked_reason`），外部等待用 `wait_agent` / `wait_user`（带 `waiting_for`）。上下文压缩后调无参的 `atm_brief()`，不要重新 begin。

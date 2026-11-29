@@ -1,4 +1,4 @@
-//! ATM 的 Skills（2.0 `agent-config/src/agent-skills.ts`）：`atm-plan`、`atm-task`、`atm-knowledge` 与共享资源 `_shared`，
+//! ATM 的 Skills（2.0 `agent-config/src/agent-skills.ts`）：`atm-plan`、`atm-task`、`atm-review`、`atm-knowledge` 与共享资源 `_shared`，
 //! 从 `<L>\skills` 复制进各客户端的 skills 根。
 //!
 //! 3.0 的变化只在备份与暂存的位置：2.0 把 `atm-plan.bak-…` 和 `.atm-plan.tmp-…` 留在 skills 根里，Agent 会把它们当成
@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const SKILL_NAMES: [&str; 3] = ["atm-plan", "atm-task", "atm-knowledge"];
+pub const SKILL_NAMES: [&str; 4] = ["atm-plan", "atm-task", "atm-review", "atm-knowledge"];
 pub const RESOURCE_DIRS: [&str; 1] = ["_shared"];
 pub const BASELINE: &str = ".atm-skills.json";
 pub const BACKUP_DIR: &str = ".atm-skill-backups";

@@ -521,7 +521,10 @@ fn install_and_uninstall_keep_backups_other_servers_and_the_shared_claude_assets
     let moved = fs::read_dir(w.path(".claude/.atm-skill-backups"))
         .unwrap()
         .count();
-    assert_eq!(moved, 4);
+    assert_eq!(
+        moved,
+        skills::SKILL_NAMES.len() + skills::RESOURCE_DIRS.len()
+    );
     // 卸 Codex：另一个 server 留下，ATM 的没了，留有备份。
     w.agents.manage(&user(), "CODEX", "UNINSTALL").unwrap();
     assert_eq!(
@@ -702,6 +705,7 @@ fn skill_backups_live_beside_the_skills_root() {
             "_shared",
             "atm-knowledge",
             "atm-plan",
+            "atm-review",
             "atm-task",
             "my-skill.bak-1"
         ]
@@ -1697,4 +1701,55 @@ fn user_servers_survive_install_and_uninstall_byte_for_value() {
     assert!(codex_server(&codex_toml(&w), CORE).unwrap().is_table());
     w.agents.manage(&user(), "CODEX", "UNINSTALL").unwrap();
     assert_eq!(w.read(".codex/config.toml"), text);
+}
+
+/// Skill 里用反引号写的相对 `.md` 路径（`../_shared/planning-playbooks.md`、同目录的 `standards.md`）。
+/// 带 `%` 或盘符的是安装后的绝对路径，不算。
+fn missing_references(skill: &Path) -> Vec<String> {
+    let text = fs::read_to_string(skill.join("SKILL.md")).unwrap();
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|s| s.ends_with(".md") && !s.contains('%') && !s.contains(':'))
+        .filter(|s| !skill.join(s).is_file())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// 安装包里的 Skills 与 [`skills::SKILL_NAMES`] 一一对应，名字对得上目录，引用的文件都在包里。
+/// `_shared` 只在缺失时才会被补装：Skill 自己的资源要放在自己的目录里，放进 `_shared` 的新文件到不了已接入的客户端。
+#[test]
+fn bundled_skills_match_the_names_and_their_references_resolve() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../integrations/skills");
+    let mut dirs: Vec<String> = fs::read_dir(&root)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !skills::RESOURCE_DIRS.contains(&n.as_str()))
+        .collect();
+    dirs.sort();
+    let mut names: Vec<String> = skills::SKILL_NAMES.iter().map(|n| n.to_string()).collect();
+    names.sort();
+    assert_eq!(dirs, names);
+    for name in skills::SKILL_NAMES {
+        let skill = root.join(name);
+        let text = fs::read_to_string(skill.join("SKILL.md")).unwrap();
+        assert!(text.contains(&format!("\nname: {name}\n")), "{name}");
+        assert_eq!(missing_references(&skill), Vec::<String>::new(), "{name}");
+    }
+
+    // 阳性对照：引用了不存在的共享文件、同目录文件都要报出来。
+    let fake = dir("skill-references").join("atm-fake");
+    fs::create_dir_all(&fake).unwrap();
+    fs::write(fake.join("here.md"), "x").unwrap();
+    fs::write(
+        fake.join("SKILL.md"),
+        "见 `../_shared/review-standards.md`、`here.md`、`missing.md` 与 `%LOCALAPPDATA%/AyanamiTaskManager/x.md`。\n",
+    )
+    .unwrap();
+    assert_eq!(
+        missing_references(&fake),
+        ["../_shared/review-standards.md", "missing.md"]
+    );
 }

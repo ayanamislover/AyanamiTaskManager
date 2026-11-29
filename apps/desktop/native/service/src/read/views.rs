@@ -260,6 +260,68 @@ fn relations(cx: &Ctx<'_>, task: &str) -> Result<Vec<Value>, DomainError> {
         .map_err(db)
 }
 
+/// REVIEW 任务绑定的请求：复核方从这里取 `review_submit` 要的 key 与哈希，不靠任务描述抄写。
+/// 哈希按 `{名字: 值}` 给出，和 `candidate_hashes` 入参同形，可以原样回填。没有绑定时为 None。
+fn review_request(cx: &Ctx<'_>, task: &str) -> Result<Option<Value>, DomainError> {
+    let row = cx
+        .tx
+        .prepare_cached(
+            "SELECT r.id, r.local_no, p.local_no, r.parent_checklist_id, r.parent_checklist_version,
+                    r.expected_candidate_hashes_json, r.created_by_agent_id
+             FROM review_requests r JOIN work_items p ON p.project_id = r.project_id AND p.id = r.parent_work_item_id
+             WHERE r.project_id = ?1 AND r.review_work_item_id = ?2",
+        )
+        .map_err(db)?
+        .query_row(params![cx.p.id, task], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })
+        .optional()
+        .map_err(db)?;
+    let Some((id, no, parent, checklist, checklist_version, hashes, agent)) = row else {
+        return Ok(None);
+    };
+    let submission = cx
+        .tx
+        .prepare_cached(
+            "SELECT local_no, verdict, reviewer_agent_id, created_at FROM review_submissions
+             WHERE project_id = ?1 AND request_id = ?2",
+        )
+        .map_err(db)?
+        .query_row(params![cx.p.id, id], |r| {
+            Ok(json!({
+                "key": keys::review_submission_key(&cx.p.code, r.get::<_, i64>(0)?),
+                "verdict": r.get::<_, String>(1)?,
+                "reviewerAgentId": r.get::<_, String>(2)?,
+                "createdAt": r.get::<_, String>(3)?,
+            }))
+        })
+        .optional()
+        .map_err(db)?;
+    let hashes: Map<String, Value> = parse_json(Some(hashes), json!([]))
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| Some((h.get("name")?.as_str()?.to_owned(), h.get("value")?.clone())))
+        .collect();
+    Ok(Some(json!({
+        "key": keys::review_request_key(&cx.p.code, no),
+        "parentTaskKey": task_key(cx, parent),
+        "parentChecklistId": checklist,
+        "parentChecklistVersion": checklist_version,
+        "expectedCandidateHashes": hashes,
+        "requestedByAgentId": agent,
+        "submission": submission,
+    })))
+}
+
 /// 2.x `projectTaskView`（camelCase）。
 pub(crate) fn task_view(cx: &Ctx<'_>, t: &TaskRow, view: TaskView) -> Result<Value, DomainError> {
     let mut v = json!({
@@ -295,6 +357,9 @@ pub(crate) fn task_view(cx: &Ctx<'_>, t: &TaskRow, view: TaskView) -> Result<Val
             "relations": relations(cx, &t.id)?,
         });
         extend(&mut v, full);
+        if let Some(request) = review_request(cx, &t.id)? {
+            extend(&mut v, json!({ "reviewRequest": request }));
+        }
     }
     Ok(v)
 }

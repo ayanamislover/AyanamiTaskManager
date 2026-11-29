@@ -772,6 +772,84 @@ fn review_request_and_submit_map_their_fields() {
     assert_eq!(got["checklist"][0]["status"], json!("DONE"), "{got}");
 }
 
+/// 复核方只凭 atm_task_get 就能提交：REVIEW 任务的 full 视图带绑定的请求（key、父任务与检查项、
+/// `{名称: 哈希}`），提交后带结论；普通任务没有这个键。
+#[test]
+fn the_review_task_shows_its_request_so_the_reviewer_can_submit_from_it() {
+    let w = world("write-review-view");
+    let created = ok(&call(
+        &w,
+        "core",
+        "atm_task_create",
+        json!({"session": w.session, "items": [
+            {"title": "被审任务", "checklist": [{"title": "独立复核通过", "evidence_required": true}]},
+            {"title": "复核", "type": "REVIEW", "parent": "1"},
+        ]}),
+    ))
+    .clone();
+    let parent = created["refs"]["1"].as_str().unwrap().to_owned();
+    let review = created["refs"]["2"].as_str().unwrap().to_owned();
+    let checklist = created["checklist"][&parent][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(task(&w, &review).get("review_request").is_none());
+    ok(&call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": review, "operation": "review_request", "expected_version": 1,
+               "parent_checklist_id": checklist, "expected_parent_checklist_version": 0,
+               "candidate_hashes": {"git.head": "ABCDEF1234567", "git.base": "1234567"}}),
+    ));
+    let reviewer = ok(&call(
+        &w,
+        "core",
+        "atm_begin",
+        json!({"agent_id": "codex", "project": w.project, "role": "REVIEWER", "resume": false, "brief": "none"}),
+    ))["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let seen = task(&w, &review);
+    let bound = &seen["review_request"];
+    assert_eq!(bound["parent_task_key"], json!(parent), "{seen}");
+    assert_eq!(bound["parent_checklist_id"], json!(checklist));
+    assert_eq!(bound["parent_checklist_version"], json!(0));
+    assert_eq!(
+        bound["expected_candidate_hashes"],
+        json!({"git.base": "1234567", "git.head": "abcdef1234567"})
+    );
+    assert_eq!(bound["requested_by_agent_id"], json!("claude-code"));
+    assert_eq!(bound["submission"], Value::Null);
+    assert!(task(&w, &parent).get("review_request").is_none());
+
+    let started = ok(&call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": reviewer, "task_key": review, "operation": "start", "expected_version": seen["version"]}),
+    ))
+    .clone();
+    let version = started["entities"][0]["version"].clone();
+    ok(&call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": reviewer, "task_key": review, "operation": "review_submit", "expected_version": version,
+               "request_key": bound["key"], "verdict": "CHANGES_REQUESTED",
+               "candidate_hashes": bound["expected_candidate_hashes"],
+               "evidence": [{"kind": "file", "value": "output/review-r1.md"}]}),
+    ));
+    let after = task(&w, &review);
+    assert_eq!(after["status"], json!("DONE"), "{after}");
+    let submission = &after["review_request"]["submission"];
+    assert_eq!(submission["verdict"], json!("CHANGES_REQUESTED"), "{after}");
+    assert_eq!(submission["reviewer_agent_id"], json!("codex"));
+    assert!(submission["key"].as_str().unwrap().contains("-RS-"));
+    assert_eq!(task(&w, &parent)["checklist"][0]["status"], json!("TODO"));
+}
+
 /// 写入之后按 session 的 cwd 重新观察 git（02 S-022、X-05；00 C-03）：进度、complete、end 之后刷新；
 /// start 不刷新；同一 op_id 的重放不刷新。
 #[test]
