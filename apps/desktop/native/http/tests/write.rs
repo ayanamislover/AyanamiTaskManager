@@ -850,6 +850,83 @@ fn the_review_task_shows_its_request_so_the_reviewer_can_submit_from_it() {
     assert_eq!(task(&w, &parent)["checklist"][0]["status"], json!("TODO"));
 }
 
+/// atm-review「候选非改不可时，先关掉这一轮」：复核方领取之后，发起方的 cancel 被领取守卫拒绝、不写入；
+/// 复核方 release 之后，发起方带当前版本 cancel 才成功。
+#[test]
+fn a_claimed_review_round_is_released_by_the_reviewer_before_the_requester_cancels_it() {
+    let w = world("write-review-cancel");
+    let created = ok(&call(
+        &w,
+        "core",
+        "atm_task_create",
+        json!({"session": w.session, "items": [
+            {"title": "被审任务", "checklist": [{"title": "独立复核通过", "evidence_required": true}]},
+            {"title": "复核", "type": "REVIEW", "parent": "1"},
+        ]}),
+    ))
+    .clone();
+    let parent = created["refs"]["1"].as_str().unwrap().to_owned();
+    let review = created["refs"]["2"].as_str().unwrap().to_owned();
+    let checklist = created["checklist"][&parent][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok(&call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": review, "operation": "review_request", "expected_version": 1,
+               "parent_checklist_id": checklist, "expected_parent_checklist_version": 0,
+               "candidate_hashes": {"git.head": "abcdef1234567"}}),
+    ));
+    let reviewer = ok(&call(
+        &w,
+        "core",
+        "atm_begin",
+        json!({"agent_id": "codex", "project": w.project, "role": "REVIEWER", "resume": false, "brief": "none"}),
+    ))["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let started = ok(&call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": reviewer, "task_key": review, "operation": "start", "expected_version": 1}),
+    ))
+    .clone();
+    let version = started["entities"][0]["version"].clone();
+
+    let refused = err(&call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": review, "operation": "cancel", "expected_version": version,
+               "cancel_reason": "候选要改"}),
+    ))
+    .clone();
+    assert_eq!(refused["code"], json!("CLAIM_NOT_OWNED"), "{refused}");
+    assert_eq!(task(&w, &review)["status"], json!("IN_PROGRESS"));
+
+    let released = ok(&call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": reviewer, "task_key": review, "operation": "release", "expected_version": version}),
+    ))
+    .clone();
+    let version = released["entities"][0]["version"].clone();
+    ok(&call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": review, "operation": "cancel", "expected_version": version,
+               "cancel_reason": "候选要改"}),
+    ));
+    assert_eq!(task(&w, &review)["status"], json!("CANCELLED"));
+    assert_eq!(task(&w, &parent)["checklist"][0]["status"], json!("TODO"));
+}
+
 /// 写入之后按 session 的 cwd 重新观察 git（02 S-022、X-05；00 C-03）：进度、complete、end 之后刷新；
 /// start 不刷新；同一 op_id 的重放不刷新。
 #[test]

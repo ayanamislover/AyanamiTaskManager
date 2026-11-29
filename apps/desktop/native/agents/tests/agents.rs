@@ -14,6 +14,7 @@
 
 use atm_agents::env::{AgentEnv, Cli};
 use atm_agents::integrations::{Agents, Gate};
+use atm_agents::rules::State;
 use atm_agents::{AgentError, Launch, Settings, docs, rules, skills};
 use atm_domain::principal::{JobId, Principal, UiSurface};
 use serde_json::{Value, json};
@@ -1717,7 +1718,7 @@ fn missing_references(skill: &Path) -> Vec<String> {
 }
 
 /// 安装包里的 Skills 与 [`skills::SKILL_NAMES`] 一一对应，名字对得上目录，引用的文件都在包里。
-/// `_shared` 只在缺失时才会被补装：Skill 自己的资源要放在自己的目录里，放进 `_shared` 的新文件到不了已接入的客户端。
+/// 引用的文件不在包里，Agent 读到的就是一个断开的指引（第一轮复核差点把标准放进一个到不了客户端的位置）。
 #[test]
 fn bundled_skills_match_the_names_and_their_references_resolve() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../integrations/skills");
@@ -1752,4 +1753,36 @@ fn bundled_skills_match_the_names_and_their_references_resolve() {
         missing_references(&fake),
         ["../_shared/review-standards.md", "missing.md"]
     );
+}
+
+/// `_shared` 没有版本号，以前只在缺失时补装：安装包里改了它，已接入的客户端永远拿不到，还显示成「已修改」。
+/// 现在照 Skill 的规则：没被用户改过（与安装基线相同）就随安装包更新，改过的留着。
+#[test]
+fn an_unmodified_shared_dir_follows_the_package_and_a_modified_one_is_kept() {
+    let w = World::new("shared-update", true);
+    let root = w.path(".codex/skills");
+    let source = w.l.join("skills");
+    skills::install(&source, &root, None).unwrap();
+    let state = || skills::inspect(&source, &root).state;
+    assert_eq!(state(), State::Installed);
+    assert!(skills::to_repair(&source, &root).is_empty());
+
+    // 安装包里出了新的共享文件：没被改过的副本算 NEEDS_UPDATE，无人值守修复会补上。
+    fs::write(source.join("_shared").join("review.md"), "new").unwrap();
+    assert_eq!(state(), State::NeedsUpdate);
+    let names = skills::to_repair(&source, &root);
+    assert_eq!(names, ["_shared"]);
+    skills::install(&source, &root, Some(&names)).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("_shared").join("review.md")).unwrap(),
+        "new"
+    );
+    assert_eq!(state(), State::Installed);
+
+    // 用户改过的副本：MODIFIED，不自动覆盖，安装包再变也一样。
+    fs::write(root.join("_shared").join("mine.md"), "mine").unwrap();
+    fs::write(source.join("_shared").join("review.md"), "newer").unwrap();
+    assert_eq!(state(), State::Modified);
+    assert!(skills::to_repair(&source, &root).is_empty());
+    assert!(root.join("_shared").join("mine.md").is_file());
 }
