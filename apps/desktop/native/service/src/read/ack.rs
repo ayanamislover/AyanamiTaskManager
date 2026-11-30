@@ -177,8 +177,15 @@ pub(crate) fn entities(operation: &str, r: &Value) -> Vec<Value> {
         }
         "session.end" => {
             add(&mut out, "SESSION", &r["session"], &null, None);
+            // 带上释放后的状态：IN_PROGRESS 之类的就是从此没人领的任务（ATM-T-1191）。
             for item in r["releasedItems"].as_array().into_iter().flatten() {
-                add(&mut out, "WORK_ITEM", &item["key"], &item["version"], None);
+                add(
+                    &mut out,
+                    "WORK_ITEM",
+                    &item["key"],
+                    &item["version"],
+                    Some(item),
+                );
             }
         }
         "quick.create" | "quick.update" => {

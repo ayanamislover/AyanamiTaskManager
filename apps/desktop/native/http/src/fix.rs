@@ -640,6 +640,27 @@ fn g_gate(e: &DomainError, ctx: &Ctx<'_>, state: Option<&Value>) -> Option<Fix> 
     Some(reread(e, ctx))
 }
 
+/// ATM-T-1191：completed 却还攥着在做的任务。能直接照做的出路是改成 paused（给每个写交接、照常释放）；
+/// 真做完了的，先逐个 complete 再结束——那几个 key 在 why 和 detail.items 里。
+fn g_unfinished(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    let keys: Vec<&str> = e
+        .details
+        .get("items")?
+        .as_array()?
+        .iter()
+        .filter_map(|i| i["task_key"].as_str())
+        .collect();
+    Some(Fix::Call {
+        call: original(ctx, |a| {
+            a.insert("outcome".into(), json!("paused"));
+        }),
+        why: format!(
+            "{} 还没结束：真做完了就先逐个 complete（带证据）再 atm_end；没做完就按这个调用以 paused 结束，下一个会话从 brief 的 stale 接回",
+            keys.join("、")
+        ),
+    })
+}
+
 /// 没有会话：补上 begin 返回的 session（A3）。
 fn g_session_required(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     Some(add_param(
@@ -953,6 +974,7 @@ pub static GENERATORS: &[(ErrorCode, Gen)] = {
         (C::SESSION_NOT_FOUND, g_session_not_found),
         (C::SESSION_CLOSED, g_next),
         (C::SESSION_NOT_RETIRED, g_next),
+        (C::UNFINISHED_CLAIMS, g_unfinished),
         (C::SESSION_SUCCESSOR_AMBIGUOUS, g_ambiguous),
         (C::SESSION_SUCCESSOR_AGENT_MISMATCH, g_identity_mismatch),
         (C::SESSION_SUCCESSOR_IDENTITY_MISMATCH, g_identity_mismatch),

@@ -1507,17 +1507,17 @@ fn release(
     session: &str,
     at: &str,
 ) -> Result<Vec<Value>, DomainError> {
-    let rows: Vec<(String, i64, i64)> = tx
+    let rows: Vec<(String, i64, i64, String)> = tx
         .prepare(
-            "SELECT id, local_no, version FROM work_items WHERE project_id = ?1 AND claimed_by_session_id = ?2 ORDER BY local_no",
+            "SELECT id, local_no, version, status FROM work_items WHERE project_id = ?1 AND claimed_by_session_id = ?2 ORDER BY local_no",
         )
         .map_err(db)?
-        .query_map([project, session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_map([project, session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db)?;
     let mut released = Vec::with_capacity(rows.len());
-    for (id, no, version) in rows {
+    for (id, no, version, status) in rows {
         tx.execute(
             "UPDATE work_items SET
                assignee_agent_id = CASE WHEN status = 'CLAIMED' THEN NULL ELSE assignee_agent_id END,
@@ -1529,7 +1529,15 @@ fn release(
             params![project, id, at],
         )
         .map_err(db)?;
-        released.push(json!({ "key": keys::task_key(code, no), "version": version + 1 }));
+        // CLAIMED 回到 READY；其余状态不变，只是没人领了（ATM-T-1191：调用方据此知道哪些成了无主任务）。
+        let after = if status == "CLAIMED" {
+            "READY"
+        } else {
+            status.as_str()
+        };
+        released.push(
+            json!({ "key": keys::task_key(code, no), "version": version + 1, "status": after }),
+        );
     }
     Ok(released)
 }
@@ -1685,6 +1693,58 @@ fn end_owned(tx: &Transaction<'_>, ctx: &WriteCtx, group: Option<&str>) -> Resul
     .detail("next_step", atm_domain::capability::USER_NEXT_STEP))
 }
 
+/// ATM-T-1191：说 completed 就不能还攥着在做的任务。
+///
+/// 只拦 CLAIMED / IN_PROGRESS / VERIFYING：BLOCKED、WAITING_* 已经写明了卡在哪、在等什么，是交代过的去向。
+/// 范围是本 session 与它 lineage 里的祖先——brief 的 `own` 也是这么算的。
+fn unfinished_guard(
+    tx: &Transaction<'_>,
+    project: &str,
+    code: &str,
+    session: &str,
+) -> Result<(), DomainError> {
+    let mut members = crate::lineage::lineage(tx, project, session).map_err(db)?;
+    if !members.iter().any(|m| m == session) {
+        members.push(session.to_owned());
+    }
+    let sql = format!(
+        "SELECT local_no, status, version FROM work_items WHERE project_id = ? AND claimed_by_session_id IN ({})
+           AND status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING') ORDER BY local_no",
+        vec!["?"; members.len()].join(", ")
+    );
+    let mut args: Vec<&dyn rusqlite::ToSql> = vec![&project];
+    args.extend(members.iter().map(|m| m as &dyn rusqlite::ToSql));
+    let items: Vec<Value> = tx
+        .prepare(&sql)
+        .map_err(db)?
+        .query_map(args.as_slice(), |r| {
+            Ok(json!({
+                "task_key": keys::task_key(code, r.get(0)?),
+                "status": r.get::<_, String>(1)?,
+                "version": r.get::<_, i64>(2)?,
+            }))
+        })
+        .map_err(db)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db)?;
+    if items.is_empty() {
+        return Ok(());
+    }
+    let keys: Vec<&str> = items
+        .iter()
+        .filter_map(|i| i["task_key"].as_str())
+        .collect();
+    Err(DomainError::new(
+        ErrorCode::UNFINISHED_CLAIMS,
+        format!(
+            "手上还有没结束的任务：{}。做完的先 complete（带证据）；没做完就用 outcome:\"paused\" 结束，会给每个写交接",
+            keys.join("、")
+        ),
+    )
+    .detail("session_id", session)
+    .detail("items", Value::Array(items)))
+}
+
 fn end_action(tx: &Transaction<'_>, ctx: &WriteCtx, r: &EndRequest) -> Result<Value, DomainError> {
     let project = ctx.scope.id.as_str();
     let session = ctx
@@ -1694,6 +1754,9 @@ fn end_action(tx: &Transaction<'_>, ctx: &WriteCtx, r: &EndRequest) -> Result<Va
         .ok_or_else(|| DomainError::new(ErrorCode::SESSION_REQUIRED, "atm_end 需要 session"))?;
     let at = ctx.now.to_string();
     let code = project_code(tx, project)?;
+    if r.outcome == Outcome::Completed {
+        unfinished_guard(tx, project, &code, &session)?;
+    }
     if let Some(g) = &r.git {
         apply_git(tx, project, &session, g, &at)?;
     }

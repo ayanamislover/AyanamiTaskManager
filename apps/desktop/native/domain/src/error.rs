@@ -173,6 +173,8 @@ catalog! {
     PRINCIPAL_CAPABILITY_DENIED => 403, false, None;
     // 10 R11 A3：桥也无法确定结果，fix.call 是带完整上下文的原调用。
     RESULT_UNKNOWN => 504, true, Call;
+    // ATM-T-1191：atm_end 说 completed，手上却还有在做的任务——直接结束会把它们变成没人管的半成品。
+    UNFINISHED_CLAIMS => 409, false, Call;
     // 03 §4.3、§4.4、P-008：宿主方法与手机命令的参数错误。
     NOTIFICATION_MODE_INVALID => 422, false, None;
     MCP_CLIENT_UNSUPPORTED => 422, false, None;

@@ -482,6 +482,47 @@ fn end_defaults_the_outcome_from_open_claims() {
     assert_eq!(ack["outcome"], json!("completed"));
 }
 
+/// ATM-T-1191：completed 却还攥着在做的任务 → UNFINISHED_CLAIMS，fix 是改成 paused 的原调用，照做就能结束；
+/// 释放后还在进行中的任务在回执里点名（unowned_items），实体带着释放后的状态。
+#[test]
+fn completed_end_with_work_in_flight_says_what_to_do() {
+    let w = world("write-end-unfinished");
+    ok(&call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": w.task, "operation": "start"}),
+    ));
+    let args = json!({"session": w.session, "summary": "收工", "outcome": "completed"});
+    let e = err(&call(&w, "core", "atm_end", args.clone())).clone();
+    assert_eq!(e["code"], json!("UNFINISHED_CLAIMS"), "{e}");
+    assert_eq!(e["fix"]["kind"], json!("call"), "{e}");
+    assert_eq!(e["fix"]["call"]["name"], json!("atm_end"));
+    assert_eq!(e["fix"]["call"]["arguments"]["outcome"], json!("paused"));
+    assert!(
+        e["fix"]["why"].as_str().unwrap().contains(w.task.as_str()),
+        "{e}"
+    );
+    // 照 fix 原样调用：结束、写交接、点名没人领的任务。
+    let ack = ok(&call(
+        &w,
+        "core",
+        e["fix"]["call"]["name"].as_str().unwrap(),
+        e["fix"]["call"]["arguments"].clone(),
+    ))
+    .clone();
+    assert_eq!(ack["outcome"], json!("paused"));
+    assert_eq!(ack["unowned_items"], json!([w.task]), "{ack}");
+    let entity = ack["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["key"] == json!(w.task))
+        .unwrap();
+    assert_eq!(entity["status"], json!("IN_PROGRESS"), "{ack}");
+    assert_eq!(task(&w, &w.task)["claimed_by_session_id"], Value::Null);
+}
+
 /// R11 A1：白名单客户端重复 begin 接回同一 session；非白名单客户端（一个进程多个对话）两次 begin 各得各的，
 /// 省略 session 的写入报 SESSION_REQUIRED。
 #[test]

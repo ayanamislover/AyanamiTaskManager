@@ -928,11 +928,13 @@ fn s014_c06_end_releases_claims() {
     )
     .unwrap();
     let v = w.version(&claimed);
-    let r = w.end_as(&s, end(Outcome::Completed, true)).unwrap();
+    // completed 会被 UNFINISHED_CLAIMS 拦下（见下一个用例）；error 收尾照旧释放。
+    let r = w.end_as(&s, end(Outcome::Error, true)).unwrap();
     assert_eq!(r.result["handoffs"], 0);
     assert_eq!(
         r.result["releasedItems"],
-        json!([{ "key": claimed, "version": v + 1 }, { "key": started, "version": w.version(&started) }])
+        json!([{ "key": claimed, "version": v + 1, "status": "READY" },
+               { "key": started, "version": w.version(&started), "status": "IN_PROGRESS" }])
     );
     assert_eq!(w.col(&claimed, "status"), "READY");
     assert_eq!(w.col(&claimed, "assignee_agent_id"), Value::Null);
@@ -942,8 +944,73 @@ fn s014_c06_end_releases_claims() {
     assert_eq!(w.session_col("PA", &s, "close_reason"), "EXPLICIT_END");
     assert_eq!(
         w.scalar("SELECT payload_json FROM events WHERE project_id = 'PA' AND type = 'agent.left'"),
-        "{\"outcome\":\"completed\",\"summary\":\"收工\",\"next\":[\"接着做\"]}"
+        "{\"outcome\":\"error\",\"summary\":\"收工\",\"next\":[\"接着做\"]}"
     );
+}
+
+/// ATM-T-1191：说 completed 却还攥着在做的任务，整次 end 拒绝且零写入；BLOCKED / WAITING_* 是交代过的去向，不拦；
+/// lineage 祖先领着的也算；收拾干净后照常结束。
+#[test]
+fn completed_end_refuses_to_leave_work_in_flight() {
+    let w = world("ss-end-unfinished");
+    let s = sid(&w.begin(begin_req("codex")));
+    let doing = w.task("在做");
+    let checking = w.task("在验");
+    let stuck = w.task("卡住");
+    w.patch_as(
+        &agent(),
+        Some(&s),
+        vec![
+            p(&doing, Operation::Start),
+            p(&checking, Operation::Start),
+            p(&checking, Operation::Verify),
+            p(&stuck, Operation::Start),
+            block(&stuck, "等上游"),
+        ],
+    )
+    .unwrap();
+    let seq = w.scalar("SELECT COUNT(*) FROM events WHERE project_id = 'PA'");
+    let e = w.end_as(&s, end(Outcome::Completed, true)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::UNFINISHED_CLAIMS);
+    assert_eq!(
+        e.details["items"],
+        json!([{ "task_key": doing, "status": "IN_PROGRESS", "version": w.version(&doing) },
+               { "task_key": checking, "status": "VERIFYING", "version": w.version(&checking) }])
+    );
+    assert_eq!(w.session_col("PA", &s, "connection_state"), "ONLINE");
+    assert_eq!(w.col(&doing, "claimed_by_session_id"), s.as_str());
+    assert_eq!(
+        w.scalar("SELECT COUNT(*) FROM events WHERE project_id = 'PA'"),
+        seq
+    );
+    // 做完一个、另一个转成受阻：都有了去向，completed 照常结束。
+    w.patch_as(
+        &agent(),
+        Some(&s),
+        vec![
+            p(&doing, Operation::Complete),
+            block(&checking, "等用户验收"),
+        ],
+    )
+    .unwrap();
+    let r = w.end_as(&s, end(Outcome::Completed, true)).unwrap();
+    assert_eq!(
+        r.result["releasedItems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["status"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["BLOCKED", "BLOCKED"]
+    );
+    // lineage：S1 领着在做的任务，接班的 S2 说 completed 也一样被拦。
+    let inherited = w.task("祖先在做");
+    w.s1(p(&inherited, Operation::Start)).unwrap();
+    let e = w.end_as("S2", end(Outcome::Completed, true)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::UNFINISHED_CLAIMS);
+    assert_eq!(e.details["items"][0]["task_key"], inherited.as_str());
+    // 其他 outcome 不拦。
+    w.end_as("S2", end(Outcome::Paused, true)).unwrap();
 }
 
 /// S-018 + S-036：关闭的 session 不能写新请求（SESSION_CLOSED，零写入），但成功过的请求仍然 REPLAY。
@@ -1470,7 +1537,8 @@ fn r4_handoffs_are_reconfirmed_after_a_restore() {
     w.patch_as(&agent(), Some(&n), vec![p(&k, Operation::Verify)])
         .unwrap();
     // 确认方结束：交接留作历史，n 不会因此复活；新的 resume 开新的 session。
-    w.end_as(&n, end(Outcome::Completed, true)).unwrap();
+    // （手上还有 VERIFYING 的任务，completed 会被 UNFINISHED_CLAIMS 拦下；这里只关心交接，用 error 收尾。）
+    w.end_as(&n, end(Outcome::Error, true)).unwrap();
     let later = w.begin(thread_a(Resume::Yes));
     assert_ne!(sid(&later), n);
     assert_eq!(to(), n.as_str());
