@@ -71,17 +71,35 @@ type GateReason = {
   cancelled?: boolean;
 };
 
+type GateTruncation = { predicate?: string; omitted?: number };
+
+/** 闸门原因 code 对应的截断谓词（domain/src/gate.rs `Predicate`，snake_case）。 */
+const PREDICATE: Record<string, string> = {
+  CHECKLIST_INCOMPLETE: "checklist",
+  EVIDENCE_MISSING: "evidence",
+};
+
 /**
  * peer r1 R1-1（界面）：完成被完成闸门拒绝时，把 `details.reasons` 说成人话——检查项只有 id 没有标题，
  * 按类计数；子任务、阻塞、前置带 key。不是完成闸门的错误返回 null，照常走 MutationErrorAlert。
  */
 export function completionGateLines(error: unknown): string[] | null {
-  const failure = error as { code?: unknown; details?: { reasons?: unknown } | null } | null;
+  const failure = error as {
+    code?: unknown;
+    details?: { reasons?: unknown; truncation?: unknown } | null;
+  } | null;
   if (failure?.code !== "COMPLETION_GATE_FAILED") return null;
   const reasons = (
     Array.isArray(failure.details?.reasons) ? failure.details.reasons : []
   ) as GateReason[];
-  const count = (code: string) => reasons.filter((r) => r.code === code).length;
+  // peer r2 R2-1：闸门每类最多列 50 条，超出的只在 truncation 里给总数；计数以总数为准。
+  const truncation = (
+    Array.isArray(failure.details?.truncation) ? failure.details.truncation : []
+  ) as GateTruncation[];
+  const omitted = (predicate: string) =>
+    truncation.find((t) => t.predicate === predicate)?.omitted ?? 0;
+  const listed = (code: string) => reasons.filter((r) => r.code === code).length;
+  const count = (code: string) => listed(code) + (PREDICATE[code] ? omitted(PREDICATE[code]) : 0);
   const keys = (code: string) =>
     reasons.filter((r) => r.code === code).map((r) => r.task_key ?? r.blocker_key ?? "");
   const lines: string[] = [];
@@ -92,6 +110,12 @@ export function completionGateLines(error: unknown): string[] | null {
   for (const key of keys("BLOCKER_ACTIVE")) lines.push(`阻塞 ${key} 还没解除`);
   for (const reason of reasons.filter((r) => r.code === "DEPENDENCY_INCOMPLETE"))
     lines.push(`前置 ${reason.task_key ?? ""} ${reason.cancelled ? "已取消" : "还没完成"}`);
+  for (const [predicate, noun] of [
+    ["children", "子任务还没结束"],
+    ["blockers", "阻塞还没解除"],
+    ["dependencies", "前置还没完成"],
+  ] as const)
+    if (omitted(predicate)) lines.push(`另有 ${omitted(predicate)} 个${noun}，没列出`);
   if (count("VERIFICATION_REQUIRED")) lines.push("这个任务要求先验证");
   if (count("CURRENT_STATE_INVALID")) lines.push("当前状态不能直接完成");
   if (!lines.length) lines.push("还有完成条件没满足");

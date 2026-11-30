@@ -142,6 +142,34 @@ describe("对账处置（ATM-T-1193）", () => {
     expect(completionGateLines({ code: "COMPLETION_GATE_FAILED", details: null })).toEqual([
       "还有完成条件没满足",
     ]);
+    // peer r2 R2-1：每类只列 50 条，超出的在 truncation 里；计数用总数，带 key 的说还有几个没列。
+    const many = (code: string, n: number, extra: object = {}) =>
+      Array.from({ length: n }, (_, i) => ({ code, task_key: `ATM-T-${i}`, ...extra }));
+    expect(
+      completionGateLines({
+        code: "COMPLETION_GATE_FAILED",
+        details: {
+          reasons: [
+            ...many("CHECKLIST_INCOMPLETE", 50),
+            ...many("EVIDENCE_MISSING", 50),
+            ...many("CHILD_INCOMPLETE", 2),
+          ],
+          truncated: true,
+          reason_limit_per_predicate: 50,
+          truncation: [
+            { predicate: "checklist", total: 51, included: 50, omitted: 1 },
+            { predicate: "evidence", total: 53, included: 50, omitted: 3 },
+            { predicate: "children", total: 52, included: 50, omitted: 50 },
+          ],
+        },
+      }),
+    ).toEqual([
+      "还有 51 条检查项没完成",
+      "53 条必证检查项缺证据",
+      "子任务 ATM-T-0 还没结束",
+      "子任务 ATM-T-1 还没结束",
+      "另有 50 个子任务还没结束，没列出",
+    ]);
     expect(completionGateLines({ code: "VERSION_CONFLICT", details: {} })).toBeNull();
     expect(completionGateLines(new Error("网络断了"))).toBeNull();
   });
