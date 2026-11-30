@@ -184,6 +184,7 @@ MCP 登记两个 Profile，共用同一个服务与数据库：
 - 经 `atm-mcp.exe` 调用时 `op_id` 可以省略，桥会为每次调用生成并在重试时复用。要跨调用判重（隔了别的写入再重试同一件事）时自己传 `op_id`；直接调 HTTP 时不传就没有幂等保护。
 - 本会话链持有领取的任务写入时 `expected_version` 可以省略；`edit`、`cancel`、`reopen`、复核，以及写别人的任务时必须带。发生 `VERSION_CONFLICT` 后照 `fix` 重新读取再决定，不要盲目覆盖。
 - 别人领取着、租约未过期的任务，Agent 只能 `claim` / `start` / `release`，其余写入报 `CLAIM_NOT_OWNED`；接管过期领取必须显式使用 `takeover_stale`。
+- 会话断了、或 `atm_end` 释放了领取后仍停在进行中的任务，会出现在 brief 的 `stale` 里（同一 agent_id 留下的排在 `next` 最前），对账视图里归 `UNOWNED`；`atm_end(outcome: "completed")` 时本会话链还领着在做的任务会被 `UNFINISHED_CLAIMS` 拒绝。
 - 阻塞用 `block` 并填写原因；等待用户和等待 Agent 必须写清所需条件。
 - 写入返回固定形状的短回执；需要新状态时再用 `atm_brief(since_seq)` 或单任务读取。
 - `complete` 的门禁错误会一次返回检查项、证据、子任务、阻塞、依赖、验收和当前状态中的全部已知缺口；调用方应一次性处理全部 reasons，不要按第一条错误循环试探。

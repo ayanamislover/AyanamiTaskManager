@@ -2,21 +2,21 @@
 name: atm-task
 description: 领取并完成一个 ATM READY 叶子 WorkItem，在有意义节点保存进度、证据与交接。
 metadata:
-  atm-integration-version: 4
+  atm-integration-version: 5
 ---
 
 # ATM Task
 
 本 Skill 只执行一个具体叶子 WorkItem。
 
-1. 从 brief 或 `atm_task_list`（`status: "open"`；只看自己领取的用 `mine: true`）找到 READY leaf；需要完整上下文时才 `atm_task_get`。
-2. `atm_task_patch(task_key, operation: "start")`：`start` 就是领取并开工。`claim` 只用于先占住、晚点再开工。
+1. **先收旧账**：brief 的 `stale` 是停在进行中、却没人在做的任务（`mine: true` 是你这个 agent_id 留下的，已排进 `next` 最前）。开新任务前先逐条给去向：还要做就 `start` 接手（原领取已过期的加 `takeover_stale: true`）；其实做完了就带证据 `complete`，要人验就 `verify`；不做了就 `release` 退回 READY，或 `cancel` 写明原因。看不出做没做完时先 `atm_task_get` 读最后进度与证据。
+2. 从 brief 或 `atm_task_list`（`status: "open"`；只看自己领取的用 `mine: true`）找到 READY leaf；需要完整上下文时才 `atm_task_get`。`atm_task_patch(task_key, operation: "start")`：`start` 就是领取并开工。`claim` 只用于先占住、晚点再开工。
 3. 执行实现；仅在阶段完成、显著变化、阻塞或关键证据出现时写 `atm_progress_add`。
 4. 长期事实、决策、风险和参考写 `atm_record`。
 5. 工作中发现独立事项时创建新 WorkItem，并传 `discovered_from`（已有任务 key，或同批的 `client_ref` / 序号）记录来源；不要把它误写成阻塞依赖，也不要顺手扩大范围。
 6. 如果当前任务实际过大，停止继续塞入同一任务，回到 `atm-plan` 拆分剩余工作。
 7. 按 acceptance 与 checklist 验收后，一次 `complete`（可同时带 `note`、`evidence`、`checklist`）或 `verify_and_complete`，不要为形式拆成多次往返；仍由完成闸门检查证据。需要单独等待验收时才分别 `verify`、`complete`。任务带「独立复核通过」检查项时，不要自己勾掉它，按 `atm-review` 发起复核。
-8. 会话无论完成、暂停或阻塞都调用 `atm_end`。
+8. 会话无论完成、暂停或阻塞都调用 `atm_end`，结束前手上每个任务都要有去向：做完的 `complete`；没做完就 `atm_end(outcome: "paused")`，会给每个写交接，下一个会话从 brief 的 `stale` 接回；卡住或在等的用 `block` / `wait_*` 写明原因。说 `completed` 却还攥着在做的任务会被 `UNFINISHED_CLAIMS` 拒绝，照 `fix` 做。
 
 本会话持有的任务写入时不需要 `expected_version`；`edit`、`cancel`、`reopen` 和别人的任务需要，用上一次 ACK 里的 version，不要推算增量。ACK 的状态和 claim 是那次写入的快照，重放旧 op 不等于查询当前状态。出错时照错误里的 `fix` 执行。阻塞用 `block`（带 `blocked_reason`），外部等待用 `wait_agent` / `wait_user`（带 `waiting_for`）。上下文压缩后调无参的 `atm_brief()`，不要重新 begin。
 
