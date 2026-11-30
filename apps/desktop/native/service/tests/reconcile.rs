@@ -407,7 +407,34 @@ fn unowned_tasks_and_closable_parents_are_called_out() {
 #[test]
 fn the_project_summary_counts_unowned_tasks() {
     let w = fixed();
-    let keys: Vec<String> = (1..=3).map(|i| w.task(&format!("任务 {i}"))).collect();
+    let keys: Vec<String> = (1..=7).map(|i| w.task(&format!("任务 {i}"))).collect();
+    let id = |k: &str| {
+        format!(
+            "(SELECT id FROM work_items WHERE project_id = 'PA' AND local_no = {})",
+            k.rsplit('-').next().unwrap()
+        )
+    };
+    // peer r1 R1-3：没人领、子任务全结束的父任务在对账里归 CLOSABLE_PARENT，摘要也不能算成无主；
+    // 还有没结束子任务的父任务两边都不算。
+    set(
+        &w,
+        &keys[3],
+        "status = 'IN_PROGRESS', phase = 'IN_PROGRESS'",
+    );
+    set(
+        &w,
+        &keys[4],
+        &format!(
+            "status = 'DONE', phase = 'DONE', parent_id = {}",
+            id(&keys[3])
+        ),
+    );
+    set(
+        &w,
+        &keys[5],
+        "status = 'IN_PROGRESS', phase = 'IN_PROGRESS'",
+    );
+    set(&w, &keys[6], &format!("parent_id = {}", id(&keys[5])));
     set(
         &w,
         &keys[0],
@@ -430,6 +457,8 @@ fn the_project_summary_counts_unowned_tasks() {
         .iter()
         .find(|p| p["code"] == "ATM")
         .unwrap();
+    let counts = &all(&w)["counts"];
     assert_eq!(summary["unowned_count"], 2, "{summary}");
-    assert_eq!(all(&w)["counts"]["UNOWNED"], 2);
+    assert_eq!(counts["UNOWNED"], 2);
+    assert_eq!(counts["CLOSABLE_PARENT"], 1);
 }

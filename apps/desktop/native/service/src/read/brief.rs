@@ -287,7 +287,11 @@ struct Stale {
     evidence: bool,
     /// 这个 Agent 建过、被指派过、领过或写过进度。
     mine: bool,
-    /// 状态允许直接 `start` 接着做（等人、等别的 Agent、受阻的先不往 next 里塞）。
+    version: i64,
+    /// 还挂着别人已过期的领取：接手要 `start` 带 `expected_version` 与 `takeover_stale: true`。
+    takeover: bool,
+    /// 能照 `next` 的契约直接 `start`：状态在做、没有领取、依赖都已 DONE（R1-1、R1-2）。
+    /// 等人、等别的 Agent、受阻、要接管、前置没好的只在 stale 里列着，不往 next 里塞。
     resumable: bool,
 }
 
@@ -300,6 +304,8 @@ impl Stale {
             "staleDays": self.days,
             "hasEvidence": self.evidence,
             "mine": self.mine,
+            "version": self.version,
+            "takeover": self.takeover,
         })
     }
 }
@@ -315,7 +321,12 @@ const STALE_SQL: &str = "
              OR EXISTS (SELECT 1 FROM progress_updates u
                         JOIN agent_sessions us ON us.project_id = u.project_id AND us.id = u.session_id
                         WHERE u.project_id = w.project_id AND u.work_item_id = w.id AND us.agent_id = :agent)
-           ), 0) AS mine
+           ), 0) AS mine,
+           w.version, w.claimed_by_session_id IS NOT NULL,
+           NOT EXISTS (SELECT 1 FROM work_item_relations r
+                       JOIN work_items d ON d.project_id = r.project_id AND d.id = r.source_id
+                       WHERE r.project_id = w.project_id AND r.target_id = w.id
+                         AND r.relation_type = 'BLOCKS' AND d.status <> 'DONE')
     FROM work_items w
     LEFT JOIN agent_sessions s ON s.project_id = w.project_id AND s.id = w.claimed_by_session_id
     WHERE w.project_id = :pid
@@ -345,14 +356,20 @@ fn stale(cx: &Ctx<'_>, who: Option<&Who>) -> Result<Vec<Stale>, DomainError> {
             },
             |r| {
                 let status: String = r.get(2)?;
+                let takeover: bool = r.get(7)?;
+                let deps_ready: bool = r.get(8)?;
                 Ok(Stale {
                     key: views::task_key(cx, r.get(0)?),
                     title: r.get(1)?,
-                    resumable: matches!(status.as_str(), "CLAIMED" | "IN_PROGRESS" | "VERIFYING"),
+                    resumable: matches!(status.as_str(), "CLAIMED" | "IN_PROGRESS" | "VERIFYING")
+                        && !takeover
+                        && deps_ready,
                     status,
                     evidence: r.get(3)?,
                     days: r.get::<_, Option<i64>>(4)?.unwrap_or(0).max(0),
                     mine: r.get(5)?,
+                    version: r.get(6)?,
+                    takeover,
                 })
             },
         )
@@ -604,7 +621,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     {
         next.push(action.to_owned());
     }
-    // 自己丢下的、还能接着做的无主任务排在新任务前面：先把干了一半的收掉，再开新的。
+    // 自己丢下的、能直接 start 接着做的无主任务排在新任务前面：先把干了一半的收掉，再开新的。
     for s in stale.iter().filter(|s| s.mine && s.resumable) {
         if !next.contains(&s.key) {
             next.push(s.key.clone());

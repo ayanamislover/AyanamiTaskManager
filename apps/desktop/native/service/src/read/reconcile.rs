@@ -5,7 +5,8 @@
 //! - `STALLED`：租约过期、session 已关闭或不存在——检查最后进度后由用户释放或新 session 接管；
 //! - `CLOSABLE_PARENT`：有子任务、子任务全部结束（DONE / CANCELLED），自己还开着——核对验收后收口；
 //! - `UNOWNED`：停在进行中（CLAIMED / IN_PROGRESS / VERIFYING / BLOCKED / WAITING_*）却没有领取，
-//!   多半是会话 `atm_end` 释放了领取，或被强制关闭；还有没结束子任务的父任务不算（要接的是子任务）——ATM-T-1192；
+//!   多半是会话 `atm_end` 释放了领取，或被强制关闭；只算没有子任务的（有子任务的要么要接的是子任务，
+//!   要么已归 CLOSABLE_PARENT）——ATM-T-1192；
 //! - `POSSIBLY_COMPLETE`：BACKLOG / READY、从未被领取过，而验收条件里**显式写出的每个相对路径**
 //!   都已存在于项目源码根之内——只是提示人工核对，从不据此推断完成；
 //! - `ACTIVE`：以上都不是。
@@ -393,7 +394,8 @@ fn classify(
             Value::Null,
         );
     }
-    if IN_FLIGHT.contains(&t.status.as_str()) && t.claimed_by.is_none() && t.open_children == 0 {
+    // 有子任务的要么还有没结束的子任务（要接的是子任务），要么上面已归 CLOSABLE_PARENT。
+    if IN_FLIGHT.contains(&t.status.as_str()) && t.claimed_by.is_none() && t.children == 0 {
         return item(
             "UNOWNED",
             "in_flight_without_claim",
