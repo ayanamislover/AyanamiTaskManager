@@ -170,6 +170,7 @@ const BRIEF_INCLUDE: &[&str] = &[
     "artifacts",
     "task",
     "delta",
+    "stale",
 ];
 
 static BRIEF_FIELDS: [Field; 7] = [

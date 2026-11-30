@@ -22,7 +22,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
 /// 分节名 → 载荷字段（2.x `briefSections`）。顺序也是 include 掩码的位序。
-const SECTIONS: [(&str, &[&str]); 11] = [
+const SECTIONS: [(&str, &[&str]); 12] = [
     ("objective", &["objective", "milestone"]),
     (
         "counts",
@@ -44,13 +44,16 @@ const SECTIONS: [(&str, &[&str]); 11] = [
     ("artifacts", &["artifacts"]),
     ("task", &["task"]),
     ("delta", &["delta"]),
+    // 追加在末尾：include 掩码按位序编码进游标，插在中间会让旧游标指错分节。
+    ("stale", &["stale"]),
 ];
 
 /// 装不下时的丢弃顺序（越靠前越先丢）。
-const DROP_ORDER: [&str; 11] = [
+const DROP_ORDER: [&str; 12] = [
     "artifacts",
     "records",
     "own",
+    "stale",
     "counts",
     "objective",
     "next",
@@ -269,6 +272,93 @@ fn pending_sources(cx: &Ctx<'_>, w: &Who) -> Result<Vec<String>, DomainError> {
         sources.push(one.clone());
     }
     Ok(sources)
+}
+
+/// 没人在做的进行中任务（ATM-T-1190）。
+///
+/// 会话心跳超时死掉，或 `atm_end` 释放了领取，任务都还停在 IN_PROGRESS 之类的状态，而 `next` 只列 READY、
+/// `own` 只列本 lineage 领着的——新会话 lineage 接不上，这些任务就哪儿都不出现。实测 150 个里 107 个是同一个
+/// agent_id 之后又开过会话、却因为看不见而没接回来。
+struct Stale {
+    key: String,
+    title: String,
+    status: String,
+    days: i64,
+    evidence: bool,
+    /// 这个 Agent 建过、被指派过、领过或写过进度。
+    mine: bool,
+    /// 状态允许直接 `start` 接着做（等人、等别的 Agent、受阻的先不往 next 里塞）。
+    resumable: bool,
+}
+
+impl Stale {
+    fn view(&self) -> Value {
+        json!({
+            "key": self.key,
+            "title": self.title,
+            "status": self.status,
+            "staleDays": self.days,
+            "hasEvidence": self.evidence,
+            "mine": self.mine,
+        })
+    }
+}
+
+/// 无主：没有领取，或领取它的 session 已关闭（或已不存在）且租约过期。租约过期但 session 仍在线的不算——
+/// 那个 Agent 可能还在干（对账视图的 `LEASE_EXPIRED_ONLINE`）。本 lineage 领着的已经在 `own` 里，不重复。
+/// 还有没结束的子任务的父任务不列：真正要接的是那些子任务。
+const STALE_SQL: &str = "
+    SELECT w.local_no, w.title, w.status, w.last_evidence_at IS NOT NULL,
+           CAST(julianday(:now) - julianday(w.updated_at) AS INTEGER),
+           COALESCE(:agent IS NOT NULL AND (
+             w.created_by_agent_id = :agent OR w.assignee_agent_id = :agent OR s.agent_id = :agent
+             OR EXISTS (SELECT 1 FROM progress_updates u
+                        JOIN agent_sessions us ON us.project_id = u.project_id AND us.id = u.session_id
+                        WHERE u.project_id = w.project_id AND u.work_item_id = w.id AND us.agent_id = :agent)
+           ), 0) AS mine
+    FROM work_items w
+    LEFT JOIN agent_sessions s ON s.project_id = w.project_id AND s.id = w.claimed_by_session_id
+    WHERE w.project_id = :pid
+      AND w.status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING', 'BLOCKED', 'WAITING_AGENT', 'WAITING_USER')
+      AND (w.claimed_by_session_id IS NULL
+           OR (w.claim_lease_until <= :now AND (s.id IS NULL OR s.connection_state = 'CLOSED')
+               AND w.claimed_by_session_id NOT IN (SELECT value FROM json_each(:lineage))))
+      AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
+                        AND c.status NOT IN ('DONE', 'CANCELLED'))
+    ORDER BY mine DESC,
+             CASE WHEN w.status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING') THEN 0 ELSE 1 END,
+             w.updated_at DESC, w.local_no DESC
+    LIMIT 3";
+
+fn stale(cx: &Ctx<'_>, who: Option<&Who>) -> Result<Vec<Stale>, DomainError> {
+    let lineage = json!(who.map_or(&[][..], |w| w.lineage.as_slice())).to_string();
+    let agent = who.and_then(|w| w.agent.clone());
+    cx.tx
+        .prepare_cached(STALE_SQL)
+        .map_err(db)?
+        .query_map(
+            rusqlite::named_params! {
+                ":pid": cx.p.id,
+                ":now": cx.now.to_string(),
+                ":agent": agent,
+                ":lineage": lineage,
+            },
+            |r| {
+                let status: String = r.get(2)?;
+                Ok(Stale {
+                    key: views::task_key(cx, r.get(0)?),
+                    title: r.get(1)?,
+                    resumable: matches!(status.as_str(), "CLAIMED" | "IN_PROGRESS" | "VERIFYING"),
+                    status,
+                    evidence: r.get(3)?,
+                    days: r.get::<_, Option<i64>>(4)?.unwrap_or(0).max(0),
+                    mine: r.get(5)?,
+                })
+            },
+        )
+        .map_err(db)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db)
 }
 
 /// 快照载荷（camelCase，2.x `BriefSnapshot`）与记录 key 列表。
@@ -506,11 +596,19 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
         None => (Value::Null, None, Vec::new()),
     };
 
+    let stale = stale(cx, who.as_ref())?;
+
     let mut next: Vec<String> = Vec::new();
     if let Some(action) = handoff.as_ref().and_then(|h| h["nextAction"].as_str())
         && !action.is_empty()
     {
         next.push(action.to_owned());
+    }
+    // 自己丢下的、还能接着做的无主任务排在新任务前面：先把干了一半的收掉，再开新的。
+    for s in stale.iter().filter(|s| s.mine && s.resumable) {
+        if !next.contains(&s.key) {
+            next.push(s.key.clone());
+        }
     }
     for k in ready {
         if !next.contains(&k) {
@@ -518,8 +616,10 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
         }
     }
     next.truncate(3);
-    let next_titles: Map<String, Value> = ready_titled
-        .into_iter()
+    let next_titles: Map<String, Value> = stale
+        .iter()
+        .map(|s| (s.key.clone(), s.title.clone()))
+        .chain(ready_titled)
         .filter(|(k, _)| next.contains(k))
         .map(|(k, title)| (k, json!(title)))
         .collect();
@@ -539,6 +639,10 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     m.insert("own".into(), json!(own));
     m.insert("next".into(), json!(next));
     m.insert("nextTitles".into(), Value::Object(next_titles));
+    m.insert(
+        "stale".into(),
+        Value::Array(stale.iter().map(Stale::view).collect()),
+    );
     m.insert("records".into(), Value::Array(records));
     m.insert("currentTask".into(), current_task);
     m.insert("handoff".into(), handoff.unwrap_or(Value::Null));
@@ -1057,7 +1161,7 @@ fn resolve(
 impl Service {
     /// atm_brief（S-050～S-059）。
     /// 界面的 brief（`GET /projects/:code/brief`，#41 的界面形状）：2.0 的整份快照，不分预算、不分段。
-    /// 与 Agent 的 brief 同一份快照；3.0 给 Agent 加的 `ready`、`open`、`nextTitles` 与记录 `key` 不在 2.0 里。
+    /// 与 Agent 的 brief 同一份快照；3.0 给 Agent 加的 `ready`、`open`、`nextTitles`、`stale` 与记录 `key` 不在 2.0 里。
     pub fn ui_brief(
         &self,
         principal: &Principal,
@@ -1067,7 +1171,7 @@ impl Service {
         self.read_project(principal, Capability::ProjectRead, project, |cx| {
             let session = session.map(str::trim).filter(|s| !s.is_empty());
             let mut m = snapshot(cx, session)?;
-            for k in ["ready", "open", "nextTitles"] {
+            for k in ["ready", "open", "nextTitles", "stale"] {
                 m.remove(k);
             }
             if let Some(Value::Array(records)) = m.get_mut("records") {
