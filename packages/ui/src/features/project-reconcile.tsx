@@ -1,13 +1,29 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CaretDownIcon as CaretDown } from "@phosphor-icons/react/dist/icons/CaretDown";
 import type { AyanamiClient } from "@ayanami-task/client";
-import { ErrorState, LoadingRows } from "../components/async-state.js";
+import { useDialogs } from "../components/atm-dialogs.js";
+import { statusLabels } from "../presentation.js";
+import { ErrorState, LoadingRows, MutationErrorAlert } from "../components/async-state.js";
+import {
+  reconcileClues,
+  reconcileDispositions,
+  reconcilePatchItem,
+  type ReconcileDisposition,
+  type ReconcileItem,
+} from "../reconcile-actions.js";
 import {
   formatReconciliationAge,
   reconciliationLabel,
   reconciliationSummary,
 } from "../reconciliation.js";
+
+const BADGE_TONE: Partial<Record<ReconcileItem["classification"], string>> = {
+  STALLED: "danger",
+  UNOWNED: "danger",
+  LEASE_EXPIRED_ONLINE: "warning",
+  CLOSABLE_PARENT: "success",
+};
 
 export function ProjectReconcile({
   client,
@@ -19,10 +35,45 @@ export function ProjectReconcile({
   openTask: (key: string) => void;
 }) {
   const [collapsed, setCollapsed] = useState(true);
+  const queryClient = useQueryClient();
+  const dialogs = useDialogs();
   const reconciliation = useQuery({
     queryKey: ["reconciliation", projectCode],
     queryFn: () => client.projects.reconciliation(projectCode),
   });
+  // ATM-T-1193：没人在做的任务就地处置，处置完列表刷新、这一行消失。
+  const dispose = useMutation({
+    mutationFn: (patch: Record<string, unknown>) =>
+      client.tasks.patchAsUser(projectCode, {
+        opId: `ui-reconcile-${crypto.randomUUID()}`,
+        items: [patch],
+      }),
+    onSuccess: async (_, patch) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["reconciliation", projectCode] }),
+        queryClient.invalidateQueries({ queryKey: ["tasks", projectCode] }),
+        queryClient.invalidateQueries({ queryKey: ["task", projectCode, patch.taskKey] }),
+        queryClient.invalidateQueries({ queryKey: ["brief", projectCode] }),
+        queryClient.invalidateQueries({ queryKey: ["overview"] }),
+      ]);
+    },
+  });
+  const run = async (item: ReconcileItem, action: ReconcileDisposition) => {
+    let reason: string | undefined;
+    if (action.operation === "cancel") {
+      const typed = await dialogs.prompt({
+        title: `取消任务 ${item.taskKey}`,
+        label: "取消原因",
+        confirmLabel: "取消任务",
+        multiline: true,
+        maxLength: 2000,
+        tone: "danger",
+      });
+      if (typed === null) return;
+      reason = typed;
+    }
+    dispose.mutate(reconcilePatchItem(item, action.operation, reason));
+  };
 
   return (
     <section
@@ -53,41 +104,64 @@ export function ProjectReconcile({
           <ErrorState error={reconciliation.error} />
         ) : reconciliation.data?.items.length ? (
           <div className="atm-list">
-            {reconciliation.data.items.map((item) => (
-              <button
-                className="atm-row"
-                key={`${item.taskKey}:${item.classification}`}
-                onClick={() => openTask(item.taskKey)}
-              >
-                <div>
-                  <div className="atm-row-title">{item.title}</div>
-                  <div className="atm-row-sub">
-                    {item.taskKey} · {reconciliationLabel(item.classification)} · 已持续{" "}
-                    {formatReconciliationAge(item.ageSeconds)}
-                  </div>
-                  {item.session ? (
-                    <div className="atm-row-sub">
-                      Session：{item.session.displayName} · {item.session.connectionState}
-                    </div>
-                  ) : null}
-                  {item.evidencePaths.length ? (
-                    <div className="atm-row-sub">已发现产物：{item.evidencePaths.join("、")}</div>
-                  ) : null}
-                  <div className="atm-row-sub">建议：{item.suggestedAction}</div>
-                </div>
-                <span
-                  className={`atm-badge ${
-                    item.classification === "STALLED"
-                      ? "danger"
-                      : item.classification === "LEASE_EXPIRED_ONLINE"
-                        ? "warning"
-                        : "primary"
-                  }`}
+            <MutationErrorAlert errors={[dispose.error]} />
+            {reconciliation.data.items.map((item) => {
+              const actions = reconcileDispositions(item);
+              const clues = reconcileClues(item);
+              return (
+                <article
+                  className="atm-row atm-reconcile-row"
+                  key={`${item.taskKey}:${item.classification}`}
                 >
-                  {reconciliationLabel(item.classification)}
-                </span>
-              </button>
-            ))}
+                  <button
+                    type="button"
+                    className="atm-reconcile-open"
+                    onClick={() => openTask(item.taskKey)}
+                  >
+                    <div className="atm-row-title">{item.title}</div>
+                    <div className="atm-row-sub">
+                      {item.taskKey} · {statusLabels[item.status] ?? item.status} · 已持续{" "}
+                      {formatReconciliationAge(item.ageSeconds)}
+                      {clues.length ? ` · ${clues.join(" · ")}` : ""}
+                    </div>
+                    {item.lastProgress ? (
+                      <div className="atm-row-sub atm-reconcile-note">{item.lastProgress}</div>
+                    ) : null}
+                    {item.session ? (
+                      <div className="atm-row-sub">
+                        Session：{item.session.displayName} · {item.session.connectionState}
+                      </div>
+                    ) : null}
+                    {item.evidencePaths.length ? (
+                      <div className="atm-row-sub">已发现产物：{item.evidencePaths.join("、")}</div>
+                    ) : null}
+                  </button>
+                  <div className="atm-reconcile-side">
+                    <span
+                      className={`atm-badge ${BADGE_TONE[item.classification] ?? "primary"}`}
+                      title={item.suggestedAction}
+                    >
+                      {reconciliationLabel(item.classification)}
+                    </span>
+                    {actions.length ? (
+                      <div className="atm-actions" role="group" aria-label={`处置 ${item.taskKey}`}>
+                        {actions.map((action) => (
+                          <button
+                            type="button"
+                            key={action.operation}
+                            className={`atm-button${action.tone ? ` ${action.tone}` : ""}`}
+                            disabled={dispose.isPending}
+                            onClick={() => void run(item, action)}
+                          >
+                            {action.label}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                </article>
+              );
+            })}
           </div>
         ) : (
           <div className="atm-panel-body">

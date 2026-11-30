@@ -411,6 +411,41 @@
 .atm-project-trash {
   margin-top: 18px;
 }
+/* 对账行：左边点开任务，右边是分类与就地处置（ATM-T-1193）。行本身不是按钮，按钮不嵌按钮。 */
+.atm-reconcile-row {
+  align-items: start;
+}
+.atm-reconcile-open {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--atm-radius-row);
+  color: inherit;
+  background: transparent;
+  text-align: left;
+}
+.atm-reconcile-note {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.atm-reconcile-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+.atm-reconcile-side .atm-actions {
+  justify-content: flex-end;
+}
+@media (hover: hover) and (pointer: fine) {
+  .atm-reconcile-row:has(.atm-reconcile-open:hover) {
+    background: var(--atm-hover);
+  }
+}
 /* 诊断区：折叠条沿用工程统计的样式；展开后三块面板依次排开。 */
 .atm-diagnostics {
   margin-top: 18px;
