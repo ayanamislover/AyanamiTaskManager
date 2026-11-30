@@ -12,7 +12,7 @@
 
 | Profile | 发布 | 只收不发布 | 字节 | 预算 | 余量 | tools SHA-256 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `core` | 9 | 2 | 16,069 | 16,180 | 111 | `ac223569f4b5f8f3981d9242c03fcb8253813ff2dd94721efbad0d129c31bf70` |
+| `core` | 9 | 2 | 16,083 | 16,180 | 97 | `b824f12077f04271d57ca1280dee4b1581ce06f654083ffe46e110f2f9418842` |
 | `memory` | 4 | 2 | 4,280 | 9,728 | 5,448 | `27562ff43277e6af819ac1a18d5020bc1a90bb4e17570688e087017b99d6dfdf` |
 | `actions` | 1 | 10 | 4,193 | 9,728 | 5,535 | `f9ac663af45d987a6cbd6ff575eb15ea58ac01c8ce45990b83542137b05b3e2a` |
 
@@ -20,7 +20,7 @@
 
 ### `core`
 
-> MCP surface v6 · core。ATM 是本机任务账本。流程：atm_begin(agent_id, cwd) 只调一次，直接用返回的 brief（next 与 nextTitles 是可以开工的任务及标题，own 是你已领取的任务，直接写、不用再 start）→ atm_task_patch(task_key, operation:"start") → 干活 → atm_task_patch(task_key, operation:"complete", note, evidence) → atm_end(summary)。在仓库里首次使用时 begin 加 allow_project_create:true。begin 之后可以省略 project，写操作还可以省略 op_id；Claude Code、Codex 读写都可以省略 session，其他客户端带上 begin 返回的 session。子代理和复核会话用 role 开自己的会话并显式传 session。只有 edit、cancel、reopen 和别人的任务需要 expected_version。出错时照 error.fix 执行。上下文压缩后调无参的 atm_brief()，不要重新 begin。
+> MCP surface v6 · core。ATM 是本机任务账本。流程：atm_begin(agent_id, cwd) 只调一次，直接用返回的 brief（next 与 nextTitles 是可以开工的任务及标题，own 是你已领取的任务，直接写、不用再 start；stale 是没人在做的进行中任务，开新任务前先给它们去向）→ atm_task_patch(task_key, operation:"start") → 干活 → atm_task_patch(task_key, operation:"complete", note, evidence) → atm_end(summary)。在仓库里首次使用时 begin 加 allow_project_create:true。begin 之后可以省略 project，写操作还可以省略 op_id；Claude Code、Codex 读写都可以省略 session，其他客户端带上 begin 返回的 session。子代理和复核会话用 role 开自己的会话并显式传 session。只有 edit、cancel、reopen 和别人的任务需要 expected_version。出错时照 error.fix 执行。上下文压缩后调无参的 atm_brief()，不要重新 begin。
 
 ### `memory`
 
@@ -35,7 +35,7 @@
 | Profile | 工具 | 只读 | destructive | schema hash |
 | --- | --- | --- | --- | --- |
 | `core` | `atm_begin` | false | false | `2b3c652ab9399364` |
-| `core` | `atm_brief` | true | false | `5a022233884e0633` |
+| `core` | `atm_brief` | true | false | `39196dba742e1fe8` |
 | `core` | `atm_task_list` | true | false | `bec8ff335f7c040b` |
 | `core` | `atm_task_get` | true | false | `82c8e634a4e084a9` |
 | `core` | `atm_task_create` | false | false | `2501824e6ed6fe88` |
@@ -67,7 +67,7 @@
 
 ### `atm_brief`
 
-重新取回 working set，参数全部可选（省略时按本连接的会话）。只在上下文压缩或长时间离开后调用。带 since_seq 时附带增量（取代 atm_delta）。 参数：project≤20；session≤128；task_key≤40；include 最多 11 项；include[]=objective|counts|own|next|records|current|handoff|progress|artifacts|task|delta；cursor≤4000；max_chars=300–5000，默认 1200。
+重新取回 working set，参数全部可选（省略时按本连接的会话）。只在上下文压缩或长时间离开后调用。带 since_seq 时附带增量（取代 atm_delta）。 参数：project≤20；session≤128；task_key≤40；include 最多 11 项；include[]=objective|counts|own|next|records|current|handoff|progress|artifacts|task|delta|stale；cursor≤4000；max_chars=300–5000，默认 1200。
 
 ### `atm_task_list`
 

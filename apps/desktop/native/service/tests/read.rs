@@ -12,7 +12,7 @@ use atm_service::read::{
     TaskListRequest, TaskView,
 };
 use atm_service::session::{BeginRequest, EndRequest, Outcome, ProjectSelector, Resume};
-use atm_service::work::{CreateItem, Target};
+use atm_service::work::{CreateItem, PatchItem, Target};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -2022,4 +2022,261 @@ fn s065_s068_cursors_bind_the_nfc_form() {
     task_list(&w, l(decomposed, Some(c.clone()))).unwrap();
     let e = task_list(&w, l("cafe", Some(c))).unwrap_err();
     assert_eq!(e.code, ErrorCode::INVALID_CURSOR);
+}
+
+/// ATM-T-1190：会话死掉或 `atm_end` 释放领取后还停在进行中的任务，回来的 Agent 在 brief 里看得见；
+/// 自己留下、能直接 `start` 的排在 `next` 最前；挂着过期领取的给出接手要的版本与 `takeover`，不塞进 next。
+/// 读 brief → 照它给的东西接手，两条路径都真走一遍（peer r1 R1-1）。
+#[test]
+fn stale_tasks_reach_the_agent_that_left_them() {
+    let w = world("rd-brief-stale");
+    // S3 是 claude 新开的会话，不在 S1 的 lineage 里（resume 接不上的那种）；S4 是 claude 另一个会话，正常结束。
+    w.exec(
+        "INSERT INTO agent_sessions (project_id, id, agent_id, role, work_state, connection_state, started_at, updated_at)
+         VALUES ('PA', 'S3', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                ('PA', 'S4', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+    );
+    let dead = w.task("心跳超时留下的");
+    let waiting = w.task("等用户的");
+    let live = w.task("有人在做的");
+    let slow = w.task("租约过期但会话在线的");
+    let parent = w.task("父任务");
+    let child = w.task("子任务");
+    let ready = w.task("新任务");
+    let released = w.task("释放后没人领的");
+    let theirs = w
+        .create_as(&agent(), Some("SX"), vec![item("别人释放的")])
+        .unwrap()
+        .result["items"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.s1(p(&dead, Operation::Start)).unwrap();
+    w.s1(p(&waiting, Operation::Start)).unwrap();
+    w.s1(wait(&waiting, Operation::WaitUser, "等用户拍板"))
+        .unwrap();
+    w.patch_as(
+        &agent(),
+        Some("S2"),
+        vec![p(&live, Operation::Start), p(&slow, Operation::Start)],
+    )
+    .unwrap();
+    w.patch_as(&agent(), Some("SX"), vec![p(&theirs, Operation::Start)])
+        .unwrap();
+    w.patch_as(&agent(), Some("S4"), vec![p(&released, Operation::Start)])
+        .unwrap();
+    // SX、S4 正常 atm_end 并释放领取：任务留在 IN_PROGRESS，没人领。
+    for s in ["SX", "S4"] {
+        w.svc
+            .end_session(
+                &agent(),
+                &w.target(Some(s)),
+                EndRequest {
+                    outcome: Outcome::Paused,
+                    summary: "先停".into(),
+                    next: Vec::new(),
+                    release_claims: true,
+                    retirement_reason: None,
+                    git: None,
+                },
+            )
+            .unwrap();
+    }
+    assert!(w.col(&theirs, "claimed_by_session_id").is_null());
+    // S1 心跳超时：会话关闭，租约过期。slow 的租约也过期，但领它的 S2 还在线。
+    w.exec("UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE project_id = 'PA' AND id = 'S1'");
+    w.exec(&format!(
+        "UPDATE work_items SET claim_lease_until = '2000-01-01T00:00:00.000Z'
+         WHERE project_id = 'PA' AND local_no IN ({}, {}, {})",
+        no(&dead),
+        no(&waiting),
+        no(&slow)
+    ));
+    // 还有没结束的子任务的父任务不列：要接的是子任务。
+    w.exec(&format!(
+        "UPDATE work_items SET status = 'IN_PROGRESS', phase = 'IN_PROGRESS' WHERE project_id = 'PA' AND local_no = {}",
+        no(&parent)
+    ));
+    w.exec(&format!(
+        "UPDATE work_items SET parent_id = (SELECT id FROM work_items WHERE project_id = 'PA' AND local_no = {})
+         WHERE project_id = 'PA' AND local_no = {}",
+        no(&parent),
+        no(&child)
+    ));
+    let with = |s: &str| {
+        brief(
+            &w,
+            BriefRequest {
+                session: Some(s.into()),
+                max_chars: 5000,
+                ..BriefRequest::default()
+            },
+        )
+    };
+    let keys = |b: &Value| -> Vec<String> {
+        b["stale"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let back = with("S3");
+    // 自己的在前（最多 3 条）：released、dead（都是我的、在做）→ waiting（我的、等用户）；别人的 theirs 排到外面。
+    assert_eq!(
+        keys(&back),
+        [released.clone(), dead.clone(), waiting.clone()]
+    );
+    assert_eq!(
+        back["stale"][0],
+        json!({"key": released, "title": "释放后没人领的", "status": "IN_PROGRESS",
+               "staleDays": 0, "hasEvidence": false, "mine": true,
+               "version": w.version(&released), "takeover": false})
+    );
+    assert_eq!(
+        back["stale"][1],
+        json!({"key": dead, "title": "心跳超时留下的", "status": "IN_PROGRESS",
+               "staleDays": 0, "hasEvidence": false, "mine": true,
+               "version": w.version(&dead), "takeover": true})
+    );
+    // next：交接的下一步照旧在最前（S4 paused 写的交接），然后是能照契约直接 start 的 released，再是新任务；
+    // 要接管的 dead、等用户的 waiting 不进。
+    let next = back["next"].as_array().unwrap();
+    assert_eq!(next[0], "继续当前任务");
+    assert_eq!(next[1], released.as_str());
+    assert!(!next.contains(&json!(dead)) && !next.contains(&json!(waiting)));
+    // 第三个名额留给 READY 的新任务（按创建顺序是 child），没被 stale 挤掉。
+    assert_eq!(next.len(), 3);
+    assert_eq!(next[2], child.as_str());
+    assert_eq!(back["ready"], 2, "child 与 ready 两个 READY：{ready}");
+    assert_eq!(back["nextTitles"][released.as_str()], "释放后没人领的");
+    // S2 接着 S1 的 lineage：S1 领的在 own 里，不重复出现在 stale。
+    let succ = with("S2");
+    assert_eq!(keys(&succ), [released.clone(), theirs.clone()]);
+    assert!(succ["own"].as_array().unwrap().contains(&json!(dead)));
+    // codex 回来：它释放的 theirs 是它的、排第一并进 next；claude 留下的看得见，但不算它的，也不进它的 next。
+    let other = with("RV");
+    assert_eq!(other["stale"][0]["key"], theirs.as_str());
+    assert_eq!(other["stale"][0]["mine"], true);
+    assert_eq!(other["stale"][1]["mine"], false);
+    assert_eq!(other["next"][0], theirs.as_str());
+    assert!(!other["next"].as_array().unwrap().contains(&json!(dead)));
+    // 没 session 也照样列出来。
+    let anon = brief(
+        &w,
+        BriefRequest {
+            max_chars: 5000,
+            ..BriefRequest::default()
+        },
+    );
+    assert_eq!(anon["stale"].as_array().unwrap().len(), 3);
+    // 只要 stale：include 认得这一节。
+    let only = brief(
+        &w,
+        BriefRequest {
+            include: vec!["stale".into()],
+            max_chars: 5000,
+            ..BriefRequest::default()
+        },
+    );
+    assert!(only.get("stale").is_some() && only.get("next").is_none());
+
+    // 照 brief 接手：next 里的直接 start，什么都不用多带。
+    w.patch_as(&agent(), Some("S3"), vec![p(&released, Operation::Start)])
+        .unwrap();
+    // 要接管的：只 start 会被拒；带上 stale 给的版本与 takeover_stale 就成。
+    assert!(
+        w.patch_as(&agent(), Some("S3"), vec![p(&dead, Operation::Start)])
+            .is_err()
+    );
+    let version = back["stale"][1]["version"].as_i64().unwrap();
+    w.patch_as(
+        &agent(),
+        Some("S3"),
+        vec![PatchItem {
+            expected_version: Some(version),
+            takeover_stale: true,
+            ..p(&dead, Operation::Start)
+        }],
+    )
+    .unwrap();
+    assert_eq!(w.col(&dead, "claimed_by_session_id"), "S3");
+    let after = with("S3");
+    assert!(after["own"].as_array().unwrap().contains(&json!(dead)));
+    assert!(!keys(&after).contains(&dead) && !keys(&after).contains(&released));
+}
+
+/// peer r1 R1-2：上游被重新打开后，依赖它的下游虽然没人领，也不能直接 start——留在 stale 里，不进 next；
+/// 重新打开的上游自己进 next。整个状态都走公开的写接口。
+#[test]
+fn a_stale_task_waiting_on_a_reopened_dependency_is_not_offered_as_next() {
+    let w = world("rd-brief-stale-deps");
+    w.exec(
+        "INSERT INTO agent_sessions (project_id, id, agent_id, role, work_state, connection_state, started_at, updated_at)
+         VALUES ('PA', 'S3', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+    );
+    let up = w.task("上游");
+    let down = w
+        .create_as(
+            &agent(),
+            Some("S1"),
+            vec![CreateItem {
+                depends_on: vec![up.clone()],
+                ..item("下游")
+            }],
+        )
+        .unwrap()
+        .result["items"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.s1(p(&up, Operation::Start)).unwrap();
+    w.s1(p(&up, Operation::Complete)).unwrap();
+    w.s1(p(&down, Operation::Start)).unwrap();
+    w.s1(PatchItem {
+        expected_version: Some(w.version(&up)),
+        ..p(&up, Operation::Reopen)
+    })
+    .unwrap();
+    w.svc
+        .end_session(
+            &agent(),
+            &w.target(Some("S1")),
+            EndRequest {
+                outcome: Outcome::Paused,
+                summary: "先停".into(),
+                next: Vec::new(),
+                release_claims: true,
+                retirement_reason: None,
+                git: None,
+            },
+        )
+        .unwrap();
+    let back = brief(
+        &w,
+        BriefRequest {
+            session: Some("S3".into()),
+            max_chars: 5000,
+            ..BriefRequest::default()
+        },
+    );
+    let stale: Vec<&str> = back["stale"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["key"].as_str().unwrap())
+        .collect();
+    assert!(stale.contains(&down.as_str()), "{back}");
+    let next = back["next"].as_array().unwrap();
+    assert!(!next.contains(&json!(down)), "{back}");
+    assert!(next.contains(&json!(up)), "{back}");
+    // 下游确实不能 start：依赖没好。
+    assert!(
+        w.patch_as(&agent(), Some("S3"), vec![p(&down, Operation::Start)])
+            .is_err()
+    );
+}
+
+fn no(key: &str) -> i64 {
+    key.rsplit('-').next().unwrap().parse().unwrap()
 }

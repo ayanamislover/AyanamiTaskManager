@@ -949,18 +949,28 @@ fn in_session(
     } else {
         summary
     };
-    let ended = call(
-        target,
-        "POST",
-        &format!("/api/v1/sessions/{}/close", seg(&session)),
-        Some(&json!({
-            "summary": summary,
-            "outcome": outcome,
-            "next": [],
-            "release_claims": true,
-            "op_id": op_id("end"),
-        })),
-    );
+    let end = |outcome: &str| {
+        call(
+            target,
+            "POST",
+            &format!("/api/v1/sessions/{}/close", seg(&session)),
+            Some(&json!({
+                "summary": summary,
+                "outcome": outcome,
+                "next": [],
+                "release_claims": true,
+                "op_id": op_id("end"),
+            })),
+        )
+    };
+    let mut ended = end(outcome);
+    // ATM-T-1191：这条命令让任务停在进行中（例如 task patch start）时，completed 会被 UNFINISHED_CLAIMS 拒绝；
+    // 照它的 fix 改成 paused 结束——任务照常释放，下一个会话在 brief 的 stale 里看得到。
+    if let Err(Failure::Server { body, .. }) = &ended
+        && body.get("code").and_then(Value::as_str) == Some("UNFINISHED_CLAIMS")
+    {
+        ended = end("paused");
+    }
     if ended.is_err() && result.is_ok() {
         eprintln!("提示：写入已完成，但 session {session} 没有正常结束；它会按超时自动关闭。");
     }

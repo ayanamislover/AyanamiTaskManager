@@ -206,6 +206,35 @@ describe("Overview feature", () => {
     expect(markup).not.toContain("QUIET");
   });
 
+  // ATM-T-1192：停在进行中却没人领的任务以前谁也看不见，首屏要点名。
+  it("有没人在做的进行中任务时进入「项目提醒」", () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["overview"], {
+      sequence: 47,
+      projects: [
+        { ...project(), last_project_update_at: "2026-08-28T00:00:00.000Z", unowned_count: 3 },
+        { ...project(), code: "CALM", last_project_update_at: "2026-08-28T00:00:00.000Z" },
+      ],
+      quick: { blocked: 0 },
+      recentEvents: [],
+    });
+    queryClient.setQueryData(["quick"], []);
+    queryClient.setQueryData(["projects", "trash"], []);
+    seedFirstScreen(queryClient);
+    const markup = renderWithClient(
+      queryClient,
+      createElement(OverviewPage, {
+        client: client(),
+        onProject: vi.fn(),
+        onQuick: vi.fn(),
+        notify: vi.fn(),
+        TimelineEventRow: () => createElement("div"),
+      }),
+    );
+    expect(markup).toContain("ATM 有 3 个进行中的任务没人在做");
+    expect(markup).not.toContain("CALM 有");
+  });
+
   it("备份提醒看服务端给出的最近一次备份结果：失败后又成功过就不再提醒", () => {
     const render = (lastBackup: Record<string, unknown> | null) => {
       const queryClient = new QueryClient();

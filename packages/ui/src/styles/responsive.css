@@ -132,3 +132,15 @@
     width: calc(100vw - var(--atm-sidebar));
   }
 }
+
+/* 窄屏：对账行的分类与处置按钮落到正文下面，不挤压标题。 */
+@media (max-width: 760px) {
+  .atm-reconcile-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .atm-reconcile-side {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+}

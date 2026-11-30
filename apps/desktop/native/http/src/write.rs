@@ -773,8 +773,19 @@ impl Surface {
         };
         let written = self.svc.end_session(p, &place.target, req)?;
         let mut ack = self.ack(&place, "session.end", &written)?;
+        // ATM-T-1191：释放后还停在进行中的任务从此没人领；点名出来，下一个会话在 brief 的 stale 里接得上。
+        let unowned: Vec<Value> = written.result["releasedItems"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|i| i["status"].as_str().is_some_and(|s| s != "READY"))
+            .map(|i| i["key"].clone())
+            .collect();
         if let Value::Object(m) = &mut ack {
             m.insert("outcome".into(), json!(outcome.as_str()));
+            if !unowned.is_empty() {
+                m.insert("unowned_items".into(), Value::Array(unowned));
+            }
         }
         Ok(ack)
     }
