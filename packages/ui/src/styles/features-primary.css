@@ -441,6 +441,16 @@
 .atm-reconcile-side .atm-actions {
   justify-content: flex-end;
 }
+.atm-reconcile-gate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.atm-reconcile-gate ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
 @media (hover: hover) and (pointer: fine) {
   .atm-reconcile-row:has(.atm-reconcile-open:hover) {
     background: var(--atm-hover);

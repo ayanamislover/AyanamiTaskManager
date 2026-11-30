@@ -13,7 +13,7 @@
 
 - **可以省略**：begin 之后省略 `project`，写操作还可以省略 `op_id`；Claude Code、Codex 读写都可以省略 `session`，其他客户端带上 begin 返回的 `session`。本会话持有的任务不需要 `expected_version`，只有 `edit`、`cancel`、`reopen` 和别人的任务需要。
 - **出错时**：照错误里的 `fix` 执行（见附录「错误信封」）。`fix.call` 是参数已经补齐的完整调用，可以原样执行。
-- **读 brief**：`next` 与 `nextTitles` 是可以开工的任务及标题，`ready`、`open` 是 READY 与未完成的任务数，`own` 是你已经领取的任务（直接写，不用再 `start`）。`stale` 是停在进行中却没人在做的任务（会话断了，或 `atm_end` 释放了领取），`mine: true` 的是你这个 agent_id 留下的、已排在 `next` 最前：开新任务前先给它们去向（接手、完成、退回或取消）。
+- **读 brief**：`next` 与 `nextTitles` 是可以开工的任务及标题，`ready`、`open` 是 READY 与未完成的任务数，`own` 是你已经领取的任务（直接写，不用再 `start`）。`stale` 是停在进行中却没人在做的任务（会话断了，或 `atm_end` 释放了领取），`mine: true` 的是你这个 agent_id 留下的，其中能直接 `start` 的（没有领取、依赖都已完成）排在 `next` 里新任务前面；`takeover: true` 的还挂着别人已过期的领取，接手或退回都要带条目里的 `version` 作 `expected_version` 并加 `takeover_stale: true`。开新任务前先给它们去向（接手、完成、退回或取消）。
 - **上下文压缩后**：调无参的 `atm_brief()`，不要重新 begin。
 - **子代理、复核**：`atm_begin(role: "SUBAGENT" | "REVIEWER")` 开自己的会话，之后显式传 `session`；它们不会顶替主会话。
 

@@ -9,7 +9,7 @@ metadata:
 
 本 Skill 只执行一个具体叶子 WorkItem。
 
-1. **先收旧账**：brief 的 `stale` 是停在进行中、却没人在做的任务（`mine: true` 是你这个 agent_id 留下的，已排进 `next` 最前）。开新任务前先逐条给去向：还要做就 `start` 接手（原领取已过期的加 `takeover_stale: true`）；其实做完了就带证据 `complete`，要人验就 `verify`；不做了就 `release` 退回 READY，或 `cancel` 写明原因。看不出做没做完时先 `atm_task_get` 读最后进度与证据。
+1. **先收旧账**：brief 的 `stale` 是停在进行中、却没人在做的任务（`mine: true` 是你这个 agent_id 留下的，已排进 `next` 最前）。开新任务前先逐条给去向：还要做就 `start` 接手；其实做完了就带证据 `complete`，要人验就 `verify`；不做了就 `release` 退回 READY，或 `cancel` 写明原因。条目带 `takeover: true` 的还挂着别人已过期的领取：`start`、`release` 等写入都要带上条目里的 `version` 作 `expected_version`，并加 `takeover_stale: true`；`takeover: false` 的没有领取，`next` 里列出的直接 `start` 即可。看不出做没做完时先 `atm_task_get` 读最后进度与证据。
 2. 从 brief 或 `atm_task_list`（`status: "open"`；只看自己领取的用 `mine: true`）找到 READY leaf；需要完整上下文时才 `atm_task_get`。`atm_task_patch(task_key, operation: "start")`：`start` 就是领取并开工。`claim` 只用于先占住、晚点再开工。
 3. 执行实现；仅在阶段完成、显著变化、阻塞或关键证据出现时写 `atm_progress_add`。
 4. 长期事实、决策、风险和参考写 `atm_record`。

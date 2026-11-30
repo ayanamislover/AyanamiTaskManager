@@ -6,6 +6,7 @@ import { useDialogs } from "../components/atm-dialogs.js";
 import { statusLabels } from "../presentation.js";
 import { ErrorState, LoadingRows, MutationErrorAlert } from "../components/async-state.js";
 import {
+  completionGateLines,
   reconcileClues,
   reconcileDispositions,
   reconcilePatchItem,
@@ -41,7 +42,7 @@ export function ProjectReconcile({
     queryKey: ["reconciliation", projectCode],
     queryFn: () => client.projects.reconciliation(projectCode),
   });
-  // ATM-T-1193：没人在做的任务就地处置，处置完列表刷新、这一行消失。
+  // ATM-T-1193：没人在做的任务就地处置，处置完重新读取对账（处置后不再需要关注的那一行随之消失）。
   const dispose = useMutation({
     mutationFn: (patch: Record<string, unknown>) =>
       client.tasks.patchAsUser(projectCode, {
@@ -104,7 +105,11 @@ export function ProjectReconcile({
           <ErrorState error={reconciliation.error} />
         ) : reconciliation.data?.items.length ? (
           <div className="atm-list">
-            <MutationErrorAlert errors={[dispose.error]} />
+            <DisposeError
+              error={dispose.error}
+              taskKey={String(dispose.variables?.taskKey ?? "")}
+              openTask={openTask}
+            />
             {reconciliation.data.items.map((item) => {
               const actions = reconcileDispositions(item);
               const clues = reconcileClues(item);
@@ -170,5 +175,34 @@ export function ProjectReconcile({
         )}
       </div>
     </section>
+  );
+}
+
+/** 处置失败：完成闸门拒绝时列出还差什么、给出打开任务的入口；其他错误照常显示。 */
+function DisposeError({
+  error,
+  taskKey,
+  openTask,
+}: {
+  error: unknown;
+  taskKey: string;
+  openTask: (key: string) => void;
+}) {
+  const lines = completionGateLines(error);
+  if (!lines) return <MutationErrorAlert errors={[error]} />;
+  return (
+    <div className="atm-inline-error atm-reconcile-gate" role="alert">
+      <div>
+        <strong>{taskKey} 还不能完成</strong>
+        <ul>
+          {lines.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      </div>
+      <button type="button" className="atm-button" onClick={() => openTask(taskKey)}>
+        打开任务
+      </button>
+    </div>
   );
 }

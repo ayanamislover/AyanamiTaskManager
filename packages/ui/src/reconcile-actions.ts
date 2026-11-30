@@ -63,3 +63,37 @@ export function reconcileClues(item: ReconcileItem): string[] {
   if (item.hasEvidence) clues.push("有证据");
   return clues;
 }
+
+type GateReason = {
+  code?: string;
+  task_key?: string;
+  blocker_key?: string;
+  cancelled?: boolean;
+};
+
+/**
+ * peer r1 R1-1（界面）：完成被完成闸门拒绝时，把 `details.reasons` 说成人话——检查项只有 id 没有标题，
+ * 按类计数；子任务、阻塞、前置带 key。不是完成闸门的错误返回 null，照常走 MutationErrorAlert。
+ */
+export function completionGateLines(error: unknown): string[] | null {
+  const failure = error as { code?: unknown; details?: { reasons?: unknown } | null } | null;
+  if (failure?.code !== "COMPLETION_GATE_FAILED") return null;
+  const reasons = (
+    Array.isArray(failure.details?.reasons) ? failure.details.reasons : []
+  ) as GateReason[];
+  const count = (code: string) => reasons.filter((r) => r.code === code).length;
+  const keys = (code: string) =>
+    reasons.filter((r) => r.code === code).map((r) => r.task_key ?? r.blocker_key ?? "");
+  const lines: string[] = [];
+  if (count("CHECKLIST_INCOMPLETE"))
+    lines.push(`还有 ${count("CHECKLIST_INCOMPLETE")} 条检查项没完成`);
+  if (count("EVIDENCE_MISSING")) lines.push(`${count("EVIDENCE_MISSING")} 条必证检查项缺证据`);
+  for (const key of keys("CHILD_INCOMPLETE")) lines.push(`子任务 ${key} 还没结束`);
+  for (const key of keys("BLOCKER_ACTIVE")) lines.push(`阻塞 ${key} 还没解除`);
+  for (const reason of reasons.filter((r) => r.code === "DEPENDENCY_INCOMPLETE"))
+    lines.push(`前置 ${reason.task_key ?? ""} ${reason.cancelled ? "已取消" : "还没完成"}`);
+  if (count("VERIFICATION_REQUIRED")) lines.push("这个任务要求先验证");
+  if (count("CURRENT_STATE_INVALID")) lines.push("当前状态不能直接完成");
+  if (!lines.length) lines.push("还有完成条件没满足");
+  return lines;
+}

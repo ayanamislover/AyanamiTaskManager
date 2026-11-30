@@ -5,6 +5,7 @@ import type { AyanamiClient } from "@ayanami-task/client";
 import { describe, expect, it, vi } from "vitest";
 import { ProjectReconcile } from "../src/features/project-reconcile.js";
 import {
+  completionGateLines,
   reconcileClues,
   reconcileDispositions,
   reconcilePatchItem,
@@ -110,5 +111,38 @@ describe("对账处置（ATM-T-1193）", () => {
     expect(markup).toContain(">没人在做<");
     // 行是 article，点开任务是独立按钮：按钮里不出现按钮。
     expect(markup).not.toMatch(/<button[^>]*>(?:(?!<\/button>).)*<button/s);
+  });
+
+  it("完成被完成闸门拒绝时，原因说成人话；别的错误不接管", () => {
+    const gate = {
+      code: "COMPLETION_GATE_FAILED",
+      details: {
+        reasons: [
+          { code: "CHECKLIST_INCOMPLETE", checklist_id: "c1", status: "TODO" },
+          { code: "CHECKLIST_INCOMPLETE", checklist_id: "c2", status: "DOING" },
+          { code: "EVIDENCE_MISSING", checklist_id: "c3" },
+          { code: "CHILD_INCOMPLETE", task_key: "ATM-T-0002", status: "IN_PROGRESS" },
+          {
+            code: "DEPENDENCY_INCOMPLETE",
+            task_key: "ATM-T-0003",
+            status: "CANCELLED",
+            cancelled: true,
+          },
+          { code: "VERIFICATION_REQUIRED" },
+        ],
+      },
+    };
+    expect(completionGateLines(gate)).toEqual([
+      "还有 2 条检查项没完成",
+      "1 条必证检查项缺证据",
+      "子任务 ATM-T-0002 还没结束",
+      "前置 ATM-T-0003 已取消",
+      "这个任务要求先验证",
+    ]);
+    expect(completionGateLines({ code: "COMPLETION_GATE_FAILED", details: null })).toEqual([
+      "还有完成条件没满足",
+    ]);
+    expect(completionGateLines({ code: "VERSION_CONFLICT", details: {} })).toBeNull();
+    expect(completionGateLines(new Error("网络断了"))).toBeNull();
   });
 });
