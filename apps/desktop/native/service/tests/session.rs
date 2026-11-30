@@ -957,10 +957,12 @@ fn completed_end_refuses_to_leave_work_in_flight() {
     let doing = w.task("在做");
     let checking = w.task("在验");
     let stuck = w.task("卡住");
+    let held = w.task("只占住");
     w.patch_as(
         &agent(),
         Some(&s),
         vec![
+            p(&held, Operation::Claim),
             p(&doing, Operation::Start),
             p(&checking, Operation::Start),
             p(&checking, Operation::Verify),
@@ -993,6 +995,7 @@ fn completed_end_refuses_to_leave_work_in_flight() {
         ],
     )
     .unwrap();
+    // 只占住没开工的 CLAIMED 不拦：释放时退回 READY。
     let r = w.end_as(&s, end(Outcome::Completed, true)).unwrap();
     assert_eq!(
         r.result["releasedItems"]
@@ -1001,7 +1004,7 @@ fn completed_end_refuses_to_leave_work_in_flight() {
             .iter()
             .map(|i| i["status"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["BLOCKED", "BLOCKED"]
+        ["BLOCKED", "BLOCKED", "READY"]
     );
     // lineage：S1 领着在做的任务，接班的 S2 说 completed 也一样被拦。
     let inherited = w.task("祖先在做");

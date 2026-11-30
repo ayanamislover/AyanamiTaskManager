@@ -1695,7 +1695,8 @@ fn end_owned(tx: &Transaction<'_>, ctx: &WriteCtx, group: Option<&str>) -> Resul
 
 /// ATM-T-1191：说 completed 就不能还攥着在做的任务。
 ///
-/// 只拦 CLAIMED / IN_PROGRESS / VERIFYING：BLOCKED、WAITING_* 已经写明了卡在哪、在等什么，是交代过的去向。
+/// 只拦 IN_PROGRESS / VERIFYING：BLOCKED、WAITING_* 已经写明了卡在哪、在等什么，是交代过的去向；
+/// 只占住还没开工的 CLAIMED 释放时会退回 READY，本来就不会变成没人管的任务。
 /// 范围是本 session 与它 lineage 里的祖先——brief 的 `own` 也是这么算的。
 fn unfinished_guard(
     tx: &Transaction<'_>,
@@ -1709,7 +1710,7 @@ fn unfinished_guard(
     }
     let sql = format!(
         "SELECT local_no, status, version FROM work_items WHERE project_id = ? AND claimed_by_session_id IN ({})
-           AND status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING') ORDER BY local_no",
+           AND status IN ('IN_PROGRESS', 'VERIFYING') ORDER BY local_no",
         vec!["?"; members.len()].join(", ")
     );
     let mut args: Vec<&dyn rusqlite::ToSql> = vec![&project];
