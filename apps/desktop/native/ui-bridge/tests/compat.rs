@@ -7,7 +7,7 @@
 //! - 骨架相同：对象的键集合一致（递归），叶子类型一致。一边是 `null`（这份数据下该字段空着）或空数组时不比类型；
 //! - 错误应答比状态码、`error.code` 与信封的键；`error.details` 不比：界面只读 code 与 message
 //!   （`packages/ui`、`packages/client` 都不读 details），details 是给 Agent 的出路，3.0 按 02 §4 重做了；
-//! - 3.0 有意去掉的键只有 [`REMOVED`]，每条写明依据。其余任何差异都红。
+//! - 3.0 有意去掉的键只有 [`REMOVED`]，有意加上的只有 [`ADDED`]（按所在路径登记），每条写明依据。其余任何差异都红。
 
 mod support;
 
@@ -28,23 +28,61 @@ const REMOVED: &[(&str, &str, &str)] = &[
     ("", "projectionFailures", "同上（00 §6）"),
 ];
 
-/// 3.0 有意加上的键：`(步骤名, 键, 依据)`。界面按键读，多出的键不影响 2.0 的读法。
-const ADDED: &[(&str, &str, &str)] = &[
+/// 3.0 有意加上的键：`(步骤名, 所在路径, 键, 依据)`。界面按键读，多出的键不影响 2.0 的读法。
+/// 路径按骨架写（数组元素是 `[]`），只放行登记的那一处：别的层级出现同名键照样红。
+const ADDED: &[(&str, &str, &str, &str)] = &[
     (
         "status",
+        "$",
         "impl",
         "06 #1：status 改为单库健康与转换状态（07 §7）",
     ),
-    ("status", "layout", "同上：单库（`single`）"),
+    ("status", "$", "layout", "同上：单库（`single`）"),
     (
         "status",
+        "$",
         "conversion",
         "同上：转换阶段与发布物的 generation",
     ),
+    // ATM-T-1192 / 1193：对账多两类，每条带处置要用的版本与「干没干完」的线索；总览点名没人在做的任务。
+    (
+        "reconciliation",
+        "$.counts",
+        "UNOWNED",
+        "ATM-T-1192：没人领的进行中任务",
+    ),
+    (
+        "reconciliation",
+        "$.counts",
+        "CLOSABLE_PARENT",
+        "ATM-T-1192：子任务全结束的父任务",
+    ),
+    (
+        "reconciliation",
+        "$.items[]",
+        "version",
+        "ATM-T-1193：界面处置要带 expected_version",
+    ),
+    (
+        "reconciliation",
+        "$.items[]",
+        "hasEvidence",
+        "ATM-T-1192：干没干完的线索",
+    ),
+    ("reconciliation", "$.items[]", "reportedProgress", "同上"),
+    ("reconciliation", "$.items[]", "lastProgress", "同上"),
+    (
+        "overview",
+        "$.projects[]",
+        "unowned_count",
+        "ATM-T-1192：总览的「没人在做」提醒",
+    ),
 ];
 
-fn added(step: &str, key: &str) -> bool {
-    ADDED.iter().any(|(s, k, _)| *k == key && step == *s)
+fn added(step: &str, path: &str, key: &str) -> bool {
+    ADDED
+        .iter()
+        .any(|(s, at, k, _)| *k == key && step == *s && path == *at)
 }
 
 fn fixtures() -> &'static Path {
@@ -161,7 +199,7 @@ fn compare(step: &str, path: &str, expected: &Value, actual: &Value, diffs: &mut
             }
             for k in a
                 .keys()
-                .filter(|k| !e.contains_key(*k) && !(path == "$" && added(step, k)))
+                .filter(|k| !e.contains_key(*k) && !added(step, path, k))
             {
                 diffs.push(format!("{step}: {path}.{k} 多出（{}）", a[k]));
             }
@@ -333,7 +371,7 @@ fn the_comparison_catches_shape_drift() {
         &mut diffs,
     );
     assert!(diffs.is_empty(), "{diffs:?}");
-    // 只有登记过的步骤、登记过的键、在顶层，才可以多出。
+    // 只有登记过的步骤、登记过的键、在登记的那一层，才可以多出。
     let status = |step: &str, actual: Value| {
         let mut diffs = Vec::new();
         compare(
@@ -359,6 +397,46 @@ fn the_comparison_catches_shape_drift() {
         !status(
             "status",
             json!({ "ok": true, "sqlite": { "ok": true }, "extra": 0 })
+        )
+        .is_empty()
+    );
+    // 嵌套的登记只放行那一层：对账 counts 里的 UNOWNED 可以多出，顶层或别的步骤的同名键不行。
+    let counts = |step: &str, actual: Value| {
+        let mut diffs = Vec::new();
+        compare(
+            step,
+            "$",
+            &skeleton(&json!({ "counts": { "ACTIVE": 1 } })),
+            &skeleton(&actual),
+            &mut diffs,
+        );
+        diffs
+    };
+    assert!(
+        counts(
+            "reconciliation",
+            json!({ "counts": { "ACTIVE": 1, "UNOWNED": 0 } })
+        )
+        .is_empty()
+    );
+    assert!(
+        !counts(
+            "reconciliation",
+            json!({ "counts": { "ACTIVE": 1 }, "UNOWNED": 0 })
+        )
+        .is_empty()
+    );
+    assert!(
+        !counts(
+            "overview",
+            json!({ "counts": { "ACTIVE": 1, "UNOWNED": 0 } })
+        )
+        .is_empty()
+    );
+    assert!(
+        !counts(
+            "reconciliation",
+            json!({ "counts": { "ACTIVE": 1, "OTHER": 0 } })
         )
         .is_empty()
     );
