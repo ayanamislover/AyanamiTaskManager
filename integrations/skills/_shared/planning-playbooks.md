@@ -16,9 +16,12 @@
 
 ## REVIEW
 
-理解变更范围 → 独立验证 → 形成带证据的 findings → 修复或回应 → re-review。
+发起方冻结候选、写材料包 → 复核方核哈希后独立验证 → 形成带证据的 findings → 发起方修复或回应 → 新一轮复核，直到 APPROVED。
 
-Review WorkItem 只表达一次可闭环的审查；发现的独立修复项用 `discovered_from` 关联，不塞回原审查范围。
+- 被审的任务在规划时就带必证检查项「独立复核通过」：检查项只能在建任务时带，`review_request` 绑定的就是它。
+- 一轮复核 = 一个 `type: "REVIEW"` 的任务，只能绑定一次请求，结论用 `review_submit` 提交；再审另建 REVIEW 任务，不要预先建好几轮。
+- Review WorkItem 只表达一次可闭环的审查；发现的独立修复项用 `discovered_from` 关联，不塞回原审查范围。
+- 发起与审查的步骤、审查标准见 `atm-review`。
 
 ## RELEASE
 

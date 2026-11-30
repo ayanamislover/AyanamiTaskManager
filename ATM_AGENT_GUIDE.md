@@ -50,7 +50,7 @@ stdio 命令是 `%LOCALAPPDATA%\AyanamiTaskManager\current\resources\atm-mcp.exe
 
 - **Codex**：「设置 → Agent 接入 → 安装 Codex 配置」。ATM 会备份并最小合并 `%USERPROFILE%\.codex\config.toml`，然后让 Codex 重新加载 MCP。
 - **Claude Desktop**：「安装 Claude 配置」。ATM 会备份并最小合并 `%APPDATA%\Claude\claude_desktop_config.json`，然后重启 Claude Desktop。
-- **Kimi Code**：在 Kimi Code 一栏点「安装」。ATM 会备份并最小合并 `%USERPROFILE%\.kimi-code\mcp.json`（只替换 ATM 自己的条目，写明 `"transport": "stdio"`），在 `%USERPROFILE%\.kimi-code\AGENTS.md` 写入受管规则区块，并把 `atm-plan`、`atm-task`、`atm-knowledge` 装到 `%USERPROFILE%\.kimi-code\skills`。以前手写在 `AGENTS.md` 里的 ATM 规则不会被删，重复的那段请自行删掉。
+- **Kimi Code**：在 Kimi Code 一栏点「安装」。ATM 会备份并最小合并 `%USERPROFILE%\.kimi-code\mcp.json`（只替换 ATM 自己的条目，写明 `"transport": "stdio"`），在 `%USERPROFILE%\.kimi-code\AGENTS.md` 写入受管规则区块，并把 `atm-plan`、`atm-task`、`atm-review`、`atm-knowledge` 装到 `%USERPROFILE%\.kimi-code\skills`。以前手写在 `AGENTS.md` 里的 ATM 规则不会被删，重复的那段请自行删掉。
 - **Claude Code**：它从不读 `claude_desktop_config.json`，MCP 注册在 `%USERPROFILE%\.claude.json`（user scope）；规则 `~/.claude/CLAUDE.md` 与技能 `~/.claude/skills` 和 Claude Desktop 共用。「安装 Claude Code 配置」一律经 `claude` CLI 完成，找不到 CLI 时明确报错，不会直接改那个文件（它由 Claude Code 高频整体重写）。等价的手工命令：
 
 ```powershell
@@ -130,6 +130,13 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 - `start` 会解除阻塞，所以 BLOCKED / WAITING\_\* 的任务不会被自动补 start；这时 `complete` 被拒，`fix` 就是那条 `start`。
 
 ## 复核
+
+发起与审查的完整步骤见 `atm-review` Skill，审查标准见同一个 Skill 目录里的 `standards.md`。要点：
+
+- 一次复核 = 一个 `type: "REVIEW"` 的任务 + 一次 `review_request` + 一次 `review_submit`。再审新建 REVIEW 任务。
+- 发起方：规划时给要复核的任务带必证检查项「独立复核通过」；候选提交、工作树干净后算候选哈希（至少 `git.head`）；REVIEW 任务的 `description` 写材料包，`assignee_agent_id` 写复核方；然后 `review_request` 绑定父检查项与哈希。复核期间不动候选。
+- 复核方：`atm_begin(role: "REVIEWER")`，`atm_task_get(view: "full")` 读材料包与 `review_request`，`start` 领取；先核哈希再审；有阻塞的 finding 就 `CHANGES_REQUESTED`，否则 `APPROVED`；结论只用 `review_submit` 提交。
+- `APPROVED` 会把父任务那条检查项标成 DONE；两种结论都会把 REVIEW 任务标成 DONE，并写一条 VERIFICATION 记录。
 
 `review_request` / `review_submit` 绑定的是候选哈希与版本。提交者的 `agent_id` 不能和发起请求的 `agent_id` 相同（`REVIEW_SELF_NOT_ALLOWED`）。这条只防同名自审，不能证明审查独立：独立性靠用不同的 Agent。候选哈希失配时看错误里的 `missing` / `extra` / `mismatch`，不要反复猜键名或自动改绑。
 
