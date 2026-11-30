@@ -3,9 +3,14 @@
 //! 每个任务归入一类：
 //! - `LEASE_EXPIRED_ONLINE`：领取租约过期、领取它的 session 仍在线——先确认 Agent 是否还在做；
 //! - `STALLED`：租约过期、session 已关闭或不存在——检查最后进度后由用户释放或新 session 接管；
+//! - `CLOSABLE_PARENT`：有子任务、子任务全部结束（DONE / CANCELLED），自己还开着——核对验收后收口；
+//! - `UNOWNED`：停在进行中（CLAIMED / IN_PROGRESS / VERIFYING / BLOCKED / WAITING_*）却没有领取，
+//!   多半是会话 `atm_end` 释放了领取，或被强制关闭；还有没结束子任务的父任务不算（要接的是子任务）——ATM-T-1192；
 //! - `POSSIBLY_COMPLETE`：BACKLOG / READY、从未被领取过，而验收条件里**显式写出的每个相对路径**
 //!   都已存在于项目源码根之内——只是提示人工核对，从不据此推断完成；
 //! - `ACTIVE`：以上都不是。
+//!
+//! 每条都带上「干没干完」的线索：最后一条进度、有没有证据、上报的进度与任务版本（界面处置时要用）。
 //!
 //! 游标是数字 offset 字符串（02 §9.5 的表：对账分类由服务决定，不用签名游标）。
 
@@ -53,6 +58,12 @@ struct Task {
     lease_until: Option<String>,
     ever_claimed: bool,
     updated_at: String,
+    version: i64,
+    children: i64,
+    open_children: i64,
+    evidence: bool,
+    reported_progress: Option<f64>,
+    last_progress: Option<String>,
 }
 
 struct Session {
@@ -64,11 +75,22 @@ struct Session {
     closed_at: Option<String>,
 }
 
-const CLASSES: [&str; 4] = [
+const CLASSES: [&str; 6] = [
     "ACTIVE",
     "LEASE_EXPIRED_ONLINE",
     "STALLED",
+    "CLOSABLE_PARENT",
+    "UNOWNED",
     "POSSIBLY_COMPLETE",
+];
+
+const IN_FLIGHT: [&str; 6] = [
+    "CLAIMED",
+    "IN_PROGRESS",
+    "VERIFYING",
+    "BLOCKED",
+    "WAITING_AGENT",
+    "WAITING_USER",
 ];
 
 impl Service {
@@ -197,7 +219,13 @@ fn load(c: &Ctx<'_>) -> Result<Loaded, DomainError> {
     let mut stmt =
         c.tx.prepare(&format!(
             "SELECT w.local_no, w.title, w.status, w.acceptance_json, w.claimed_by_session_id,
-                    w.claim_lease_until, w.ever_claimed_at IS NOT NULL, w.updated_at
+                    w.claim_lease_until, w.ever_claimed_at IS NOT NULL, w.updated_at, w.version,
+                    (SELECT COUNT(*) FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id),
+                    (SELECT COUNT(*) FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
+                       AND c.status NOT IN ('DONE', 'CANCELLED')),
+                    w.last_evidence_at IS NOT NULL, w.reported_progress,
+                    (SELECT u.summary FROM progress_updates u WHERE u.project_id = w.project_id AND u.work_item_id = w.id
+                      ORDER BY u.created_at DESC, u.id DESC LIMIT 1)
                FROM work_items w WHERE w.project_id = ?1
               ORDER BY {rank}, w.sort_key, w.created_at, w.local_no"
         ))
@@ -214,6 +242,12 @@ fn load(c: &Ctx<'_>) -> Result<Loaded, DomainError> {
                 lease_until: r.get(5)?,
                 ever_claimed: r.get(6)?,
                 updated_at: r.get(7)?,
+                version: r.get(8)?,
+                children: r.get(9)?,
+                open_children: r.get(10)?,
+                evidence: r.get(11)?,
+                reported_progress: r.get(12)?,
+                last_progress: r.get(13)?,
             })
         })
         .map_err(db)?
@@ -255,6 +289,15 @@ fn load(c: &Ctx<'_>) -> Result<Loaded, DomainError> {
         sessions,
         c.now,
     ))
+}
+
+/// 按字符截断，超出时以省略号结尾。
+fn clip(s: &str, max: usize) -> String {
+    let mut out: String = s.chars().take(max).collect();
+    if s.chars().nth(max).is_some() {
+        out.push('…');
+    }
+    out
 }
 
 fn seconds_since(now: Timestamp, at: Option<&str>) -> i64 {
@@ -308,6 +351,10 @@ fn classify(
                 "session": session,
                 "suggested_action": action,
                 "evidence_paths": paths,
+                "version": t.version,
+                "has_evidence": t.evidence,
+                "reported_progress": t.reported_progress,
+                "last_progress": t.last_progress.as_deref().map(|s| clip(s, 160)),
             }),
         )
     };
@@ -334,6 +381,26 @@ fn classify(
             "检查最后进度与证据后，由用户显式释放或由新 Session 接管。",
             Vec::new(),
             present_session(session),
+        );
+    }
+    if !terminal && t.children > 0 && t.open_children == 0 {
+        return item(
+            "CLOSABLE_PARENT",
+            "all_children_closed",
+            Some(&t.updated_at),
+            "子任务都已结束：核对验收后完成它；不再需要就取消并写明原因。",
+            Vec::new(),
+            Value::Null,
+        );
+    }
+    if IN_FLIGHT.contains(&t.status.as_str()) && t.claimed_by.is_none() && t.open_children == 0 {
+        return item(
+            "UNOWNED",
+            "in_flight_without_claim",
+            Some(&t.updated_at),
+            "没人在做：看最后进度与证据——做完了就转验证或完成，没做完就退回 READY 或由新会话接手，不做了就取消并写明原因。",
+            Vec::new(),
+            Value::Null,
         );
     }
     if matches!(t.status.as_str(), "BACKLOG" | "READY")

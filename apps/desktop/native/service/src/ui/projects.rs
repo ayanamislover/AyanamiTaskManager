@@ -436,6 +436,18 @@ fn summary(
             |r| r.get(0),
         )
         .map_err(db)?;
+    // ATM-T-1192：停在进行中、却没有领取的任务（对账视图的 UNOWNED）。过期领取另有 stale_claim_count。
+    let unowned: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM work_items w WHERE w.project_id = ?1
+               AND w.status IN ('CLAIMED','IN_PROGRESS','VERIFYING','BLOCKED','WAITING_AGENT','WAITING_USER')
+               AND w.claimed_by_session_id IS NULL
+               AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
+                                 AND c.status NOT IN ('DONE','CANCELLED'))",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
     let last_update: Option<String> = tx
         .query_row(
             "SELECT published_at FROM project_updates WHERE project_id = ?1 AND status = 'PUBLISHED'
@@ -460,6 +472,7 @@ fn summary(
         "current_objective": objective.map(|o| o.1),
         "current_milestone": milestone,
         "active_agent_count": agents,
+        "unowned_count": unowned,
         "last_project_update_at": last_update,
     });
     let mut out: Map<String, Value> = head.as_object().cloned().unwrap_or_default();

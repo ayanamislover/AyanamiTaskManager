@@ -118,6 +118,8 @@ export function OverviewPage({
       items.push(`${project.code} 有 ${project.overdue_count} 项超期`);
     if (Number(project.stale_claim_count ?? 0))
       items.push(`${project.code} 有 ${project.stale_claim_count} 个过期 Agent 领取`);
+    if (Number(project.unowned_count ?? 0))
+      items.push(`${project.code} 有 ${project.unowned_count} 个进行中的任务没人在做`);
     if (!project.last_project_update_at) items.push(`${project.code} 尚未发布项目更新`);
     if (project.lifecycle === "MIGRATION_FAILED") items.push(`${project.code} 数据库迁移失败`);
     return items;
