@@ -1129,7 +1129,11 @@ fn s035_events_carry_the_request_op_id() {
 #[test]
 fn s019_s020_rebind_on_heartbeat_timeout() {
     let w = world("ss-rebind");
-    w.exec("UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = 'S2'");
+    // 旧 session 带着一个客户端身份：无连接身份的写入建出的后继不能继承它（见文末）。
+    w.exec(
+        "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT',
+              client_identity = '71752:1@local-agent-mode-core' WHERE id = 'S2'",
+    );
     let before = w.sessions();
     w.refused(ErrorCode::WORK_ITEM_NOT_FOUND, || {
         w.svc.add_progress(
@@ -1173,6 +1177,67 @@ fn s019_s020_rebind_on_heartbeat_timeout() {
     let again = w.record_as("S2", "二").unwrap();
     assert_eq!(again.rebound_to.as_deref(), Some(successor.as_str()));
     assert_eq!(w.sessions(), before + 1);
+    // 没有连接身份的写入建出的后继不记身份，按心跳超时判定。
+    assert_eq!(
+        w.session_col("PA", &successor, "client_identity"),
+        Value::Null
+    );
+}
+
+/// 客户端退出关掉的 session 被写入接续时，后继记的是这次写入所在连接的身份。照抄旧身份的话，扫描看到那个
+/// 客户端不在，又把后继按 CLIENT_EXITED 关掉，之后每次写入都再建一个（3.1.0 实测：同一对话几秒一换）。
+#[test]
+fn a_successor_takes_the_writing_connection_not_the_exited_one() {
+    let w = world("ss-rebind-client");
+    w.fresh_fixture();
+    let (old, new) = (
+        "71752:1@local-agent-mode-core",
+        "80001:2@local-agent-mode-core",
+    );
+    w.exec(&format!(
+        "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'CLIENT_EXITED',
+           client_identity = '{old}' WHERE id = 'S2'"
+    ));
+    let write = |session: &str, title: &str| {
+        w.svc
+            .create_record(
+                &agent_in(new),
+                &w.target(Some(session)),
+                RecordRequest::new("FACT", title, "摘要"),
+            )
+            .unwrap()
+    };
+    let first = write("S2", "一");
+    let successor = first.rebound_to.clone().expect("rebound");
+    assert_eq!(w.session_col("PA", &successor, "client_identity"), new);
+
+    // 旧客户端不在、新连接在：扫描不碰后继。
+    let alive = |id: &str| match id {
+        x if x == old => Some(false),
+        x if x == new => Some(true),
+        _ => None,
+    };
+    let report = w
+        .svc
+        .sweep_sessions(&system(), SweepPolicy::default(), &alive)
+        .unwrap();
+    assert!(
+        report.closed.iter().all(|(_, id, _)| *id != successor),
+        "后继被扫描关掉了：{report:?}"
+    );
+    assert_eq!(
+        w.session_col("PA", &successor, "connection_state"),
+        "ONLINE"
+    );
+
+    // 之后用后继写不再接续；还拿旧 id 写，接到同一个后继，不再新建。
+    let before = w.sessions();
+    assert_eq!(write(&successor, "二").rebound_to, None);
+    assert_eq!(
+        write("S2", "三").rebound_to.as_deref(),
+        Some(successor.as_str())
+    );
+    assert_eq!(w.sessions(), before);
 }
 
 /// S-019 反例：两个在线 successor → AMBIGUOUS；successor 身份不同 → IDENTITY_MISMATCH。都零写入。

@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { load } from "js-yaml";
 import { describe, expect, it } from "vitest";
 
 const root = resolve(import.meta.dirname, "../../..");
@@ -89,6 +90,59 @@ function missingReleaseGates(sources: ReleaseValidationSources): string[] {
     .map((contract) => contract.name);
 }
 
+type Step = Record<string, unknown>;
+
+/** 用 YAML 解析器读出每个 job 的步骤（锚点、别名、引号与转义都已解码）。 */
+function jobSteps(source: string): Array<{ job: string; steps: Step[] }> {
+  const doc = load(source) as { jobs?: Record<string, { steps?: unknown }> } | null;
+  return Object.entries(doc?.jobs ?? {}).map(([job, body]) => ({
+    job,
+    steps: Array.isArray(body?.steps) ? (body.steps as Step[]) : [],
+  }));
+}
+
+/**
+ * workflow 里的每个 `run` 解码后只能是一条命令：pwsh 跑多行脚本时只看最后一条的退出码，前面的失败
+ * 被吞掉（#47 上 cargo fmt --check 报了 diff，job 照样绿）。按解析后的值判断，与源文件怎么写无关：
+ * 值里除了末尾的一个换行不能再有换行；命令之间只许用 `&&`（遇到失败就停）。`;`、`||`、管道 `|`、
+ * 后台 `&` 都能让后一条的结果盖住前一条的失败，不看引号一律拒绝：宁可让参数里带这些字符的命令
+ * 换个写法，也不去解释 shell 语法。
+ */
+function runViolations(source: string): string[] {
+  const found: string[] = [];
+  for (const { job, steps } of jobSteps(source))
+    steps.forEach((step, index) => {
+      if (!("run" in step)) return;
+      const run = step.run;
+      const where = `${job}.steps[${index}]`;
+      if (typeof run !== "string") found.push(`${where}: run 不是字符串`);
+      else if (/[\r\n]/u.test(run.replace(/\r?\n$/u, ""))) found.push(`${where}: 多行 ${run}`);
+      else if (/[;|]/u.test(run.replaceAll("&&", "")))
+        found.push(`${where}: 用 ; 或 | 连了命令 ${run}`);
+      else if (run.replaceAll("&&", "").includes("&")) found.push(`${where}: 用 & 连了命令 ${run}`);
+    });
+  return found;
+}
+
+const isNative = (run: unknown) =>
+  typeof run === "string" && /^(?:cargo|pnpm (?:test|build|release))\b/u.test(run.trim());
+
+/** 每个用到原生构建的 job：第一条原生 run 的步骤序号，与给定目录里 `rustup toolchain install` 的序号。 */
+function toolchainOrder(source: string, directory: string) {
+  return jobSteps(source)
+    .map(({ job, steps }) => ({
+      job,
+      firstNative: steps.findIndex((s) => isNative(s.run)),
+      installed: steps.findIndex(
+        (s) =>
+          typeof s.run === "string" &&
+          s.run.trim() === "rustup toolchain install" &&
+          s["working-directory"] === directory,
+      ),
+    }))
+    .filter(({ firstNative }) => firstNative >= 0);
+}
+
 function readWorkflows(): Array<{ name: string; source: string }> {
   return readdirSync(workflowDirectory)
     .filter((name) => /\.ya?ml$/u.test(name))
@@ -124,14 +178,14 @@ describe("GitHub Actions runtime policy", () => {
   it("installs the pinned Rust toolchains before anything native is built", () => {
     for (const name of ["ci.yml", "windows-release-validation.yml"]) {
       const source = readFileSync(resolve(workflowDirectory, name), "utf8");
-      const firstUse = source.indexOf(name === "ci.yml" ? "cargo " : "run: pnpm release --full");
+      // 按解析后的步骤顺序：每个用到原生构建的 job 里，两处工具链都装在第一条原生 run 之前。
       for (const directory of ["apps/desktop/native/mcp-shim", "apps/desktop/native"]) {
-        const step = new RegExp(
-          `working-directory: ${directory.replaceAll("/", "\\/")}\\s+run: rustup toolchain install`,
-          "u",
-        );
-        expect(source, `${name} ${directory}`).toMatch(step);
-        expect(source.search(step), `${name} ${directory}`).toBeLessThan(firstUse);
+        const jobs = toolchainOrder(source, directory);
+        expect(jobs.length, `${name} ${directory}`).toBeGreaterThan(0);
+        for (const { job, firstNative, installed } of jobs) {
+          expect(installed, `${name} ${job} ${directory}`).toBeGreaterThanOrEqual(0);
+          expect(installed, `${name} ${job} ${directory}`).toBeLessThan(firstNative);
+        }
       }
     }
     for (const file of [
@@ -146,6 +200,7 @@ describe("GitHub Actions runtime policy", () => {
 
   it("CI checks the desktop native workspace, drill and smoke builds included", () => {
     const ci = readFileSync(resolve(workflowDirectory, "ci.yml"), "utf8");
+    // 每条单独一步：写进同一个多行 run 块时 pwsh 只看最后一条的退出码，前面的失败被吞掉。
     for (const command of [
       "cargo fmt --all --check",
       "cargo clippy --workspace --all-targets --locked -- -D warnings",
@@ -153,7 +208,79 @@ describe("GitHub Actions runtime policy", () => {
       "cargo clippy -p atm-host --features smoke --all-targets --locked -- -D warnings",
       "cargo test --workspace --locked",
     ])
-      expect(ci).toContain(command);
+      expect(
+        jobSteps(ci).some(({ steps }) => steps.some((s) => s.run === command)),
+        command,
+      ).toBe(true);
+  });
+
+  it("keeps every run to one command", () => {
+    for (const { name, source } of readWorkflows()) expect(runViolations(source), name).toEqual([]);
+  });
+
+  it("the run guard judges the decoded value, however the YAML spells it", () => {
+    const step = (run: string) => `jobs:\n  verify:\n    steps:\n${run}\n      - run: pnpm build\n`;
+    const rejected = [
+      "      - run: |\n          cargo fmt --all --check\n          cargo test",
+      "      - name: x\n        run: | # checks\n          node -e 1\n          node -e 0",
+      "      - run: |2\n            node -e 1\n            node -e 0",
+      "      - run: >\n          node -e 1\n\n          node -e 0",
+      "      - run: >2\n            node -e 1\n            node -e 0",
+      "      - name: x\n        run : |\n          node -e 1\n          node -e 0",
+      '      - name: x\n        "run": |\n          node -e 1\n          node -e 0',
+      '      - {run: "node -e 1\\nnode -e 0"}',
+      '      - run: "node -e 1\\nnode -e 0"',
+      "      - run: node -e 1\n\n          node -e 0",
+      "      - run: node -e 1; node -e 0",
+      '      - run: node -e "process.exit(1)" || node -e "process.exit(0)"',
+      "      - run: cargo fmt --all --check || cargo fmt --all",
+      '      - run: node -e "process.exit(1)" | node -e "process.exit(0)"',
+      "      - run: cargo test & cargo build",
+      "      - run: cargo test &&& cargo build",
+    ];
+    for (const sample of rejected) expect(runViolations(step(sample)), sample).toHaveLength(1);
+    const accepted = [
+      "      - run: cargo test",
+      '      - run: "cargo test --workspace"',
+      "      - run: cargo test # the whole workspace",
+      "      - run: cargo build && cargo test",
+      // 只有一条命令的块：解码后只是末尾多一个换行。
+      "      - run: |\n          cargo test --workspace --locked",
+      "      - run: >\n          cargo clippy --workspace\n          -- -D warnings",
+      // 缩进更深的注释不是续行。
+      "      - run: cargo test\n          # explanation\n        working-directory: apps",
+      "      - name: x\n        run: cargo test\n        working-directory: apps",
+    ];
+    for (const sample of accepted) expect(runViolations(step(sample)), sample).toEqual([]);
+  });
+
+  it("the toolchain order sees a native run however the YAML spells it", () => {
+    const workflow = (early: string) =>
+      [
+        "jobs:",
+        "  verify:",
+        "    env:",
+        "      NATIVE: &native cargo test --workspace --locked",
+        "    steps:",
+        "      - run: pnpm install --frozen-lockfile",
+        early,
+        "      - run: rustup toolchain install",
+        "        working-directory: apps/desktop/native",
+        "      - run: cargo fmt --all --check",
+      ].join("\n");
+    for (const early of [
+      "      - {run: 'cargo test --workspace --locked', working-directory: apps/desktop/native}",
+      '      - run: "  cargo test --workspace --locked"',
+      "      - run: &early cargo test --workspace --locked",
+      "      - run: *native",
+      "      - run: |\n          cargo test --workspace --locked",
+      "      # cargo test, mentioned in a comment, does not count\n      - run: pnpm --version",
+    ]) {
+      const counted = !early.includes("does not count");
+      expect(toolchainOrder(workflow(early), "apps/desktop/native"), early).toEqual([
+        { job: "verify", firstNative: counted ? 1 : 3, installed: 2 },
+      ]);
+    }
   });
 
   it("keeps the full test gate bounded on Windows runners", () => {
