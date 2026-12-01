@@ -151,7 +151,7 @@ fn begin_check(args: &Map<String, Value>) -> Vec<Problem> {
 
 pub static BEGIN: Tool = Tool {
     name: "atm_begin",
-    summary: "开始或接续会话并返回 brief。开工只调这一次，直接用返回的 brief；压缩后改调 atm_brief。在仓库里首次使用加 allow_project_create:true。agent_id 省略时按客户端推出。resume 默认 auto：自动接上本 Agent 已退出的上一会话；要新会话传 resume:false。例：{cwd:\"D:/repo\"}",
+    summary: "开始或接续会话并返回 brief。开工只调这一次，直接用返回的 brief；压缩后改调 atm_brief。在仓库里首次使用加 allow_project_create:true。agent_id 省略时按客户端推出。要新会话传 resume:false。例：{cwd:\"D:/repo\"}",
     fields: &BEGIN_FIELDS,
     check: Some(begin_check),
     read_only: false,
@@ -204,7 +204,7 @@ static BRIEF_FIELDS: [Field; 7] = [
 
 pub static BRIEF: Tool = Tool {
     name: "atm_brief",
-    summary: "重新取回 working set，参数全部可选（省略时按本连接的会话）。只在上下文压缩或长时间离开后调用。带 since_seq 时附带增量（取代 atm_delta）。",
+    summary: "重新取回 working set（begin 回执有 session_required 时带 session）。只在上下文压缩或长时间离开后调用。带 since_seq 时附带增量。",
     fields: &BRIEF_FIELDS,
     check: None,
     read_only: true,
@@ -245,7 +245,7 @@ static TASK_LIST_FIELDS: [Field; 16] = [
 
 pub static TASK_LIST: Tool = Tool {
     name: "atm_task_list",
-    summary: "分页列任务；最近动过的在前用 sort=updated_desc。status 写 open、closed、all 或具体状态（同 atm_task_create 的 status）；mine:true 只列本会话持有的；view=reconcile 时只看 include_active、limit、cursor、field_mask。",
+    summary: "分页列任务；最近动过的在前用 sort=updated_desc；project 写 * 跨全部项目；query 可写一串任务 key。status 写 open、closed、all 或具体状态（同 atm_task_create 的 status）；mine:true 只列本会话持有的；view=reconcile 时只看 include_active、limit、cursor、field_mask。",
     fields: &TASK_LIST_FIELDS,
     check: None,
     read_only: true,
@@ -393,7 +393,7 @@ fn create_check(args: &Map<String, Value>) -> Vec<Problem> {
 
 pub static TASK_CREATE: Tool = Tool {
     name: "atm_task_create",
-    summary: "批量建任务，默认 READY（还没整理好的显式写 BACKLOG）。depends_on 与 parent 可以写已有任务 key，也可以写本批序号（\"1\" 起）或 client_ref。回执带 refs（client_ref→key）与检查项 id。例：{items:[{title:\"A\"},{title:\"B\",depends_on:[\"1\"]}]}",
+    summary: "批量建任务，默认 READY（还没整理好的显式写 BACKLOG，写 IN_PROGRESS 则建好即由本会话开工）。depends_on 与 parent 可以写已有任务 key，也可以写本批序号（\"1\" 起）或 client_ref。回执带 refs（client_ref→key）与检查项 id。例：{items:[{title:\"A\"},{title:\"B\",depends_on:[\"1\"]}]}",
     fields: &TASK_CREATE_FIELDS,
     check: Some(create_check),
     read_only: false,
@@ -701,7 +701,7 @@ static RECORD_FIELDS: [Field; 15] = [
 
 pub static RECORD: Tool = Tool {
     name: "atm_record",
-    summary: "写长期记录（决策、约束、事实、风险、参考、教训）。summary 建议 300 字以内，超出部分自动移到 detail。kind=ATM_FEEDBACK 是给 ATM 本身的使用反馈（取代 atm_feedback）。",
+    summary: "写长期记录（决策、约束、事实、风险、参考、教训）。summary 建议 300 字以内，超出部分自动移到 detail。kind=ATM_FEEDBACK 是给 ATM 本身的使用反馈。",
     fields: &RECORD_FIELDS,
     check: None,
     read_only: false,

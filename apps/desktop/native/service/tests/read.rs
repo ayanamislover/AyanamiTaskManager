@@ -1096,6 +1096,164 @@ fn task_list_sort_by_time() {
     }
 }
 
+/// ATM-T-1206 / 1207：query 写一串任务 key 就按 key 精确列出；project=* 跨全部项目，按更新时间倒序、
+/// 带项目代码，翻页不重不漏；绑单个项目的过滤与其他排序、视图明确拒绝；回收站里的项目不出现。
+#[test]
+fn task_list_by_keys_and_across_projects() {
+    let w = world("rd-task-all");
+    let a: Vec<String> = (1..=4).map(|i| w.task(&format!("甲{i}"))).collect();
+    let keys_of = |v: &Value| -> Vec<String> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // 按 key：逗号、空格、顿号都能分隔，重复的只算一次；混进一个不是 key 的词就按文字搜。
+    let by = task_list(
+        &w,
+        TaskListRequest {
+            query: Some(format!("{}, {}、{} {}", a[3], a[1], a[3], a[1])),
+            ..TaskListRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(keys_of(&by), vec![a[1].clone(), a[3].clone()]);
+    let text = task_list(
+        &w,
+        TaskListRequest {
+            query: Some(format!("{} 甲", a[1])),
+            ..TaskListRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        text["returned_count"], 0,
+        "不是全为 key，按文字整体搜：{text}"
+    );
+
+    // 另一个项目也建两个，打乱更新时间。
+    let mut e = Vec::new();
+    for i in 1..=2 {
+        let r = w
+            .svc
+            .create_work_items(
+                &agent(),
+                &Target::new("PE", Some("EX"), &format!("op-pe-{i}")),
+                vec![CreateItem {
+                    objective_id: None,
+                    ..item(&format!("乙{i}"))
+                }],
+            )
+            .unwrap();
+        e.push(r.result["items"][0]["key"].as_str().unwrap().to_owned());
+    }
+    let set = |project: &str, key: &str, at: &str| {
+        let no: i64 = key.rsplit('-').next().unwrap().parse().unwrap();
+        w.exec(&format!(
+            "UPDATE work_items SET updated_at = '{at}' WHERE project_id = '{project}' AND local_no = {no}"
+        ));
+    };
+    set("PA", &a[0], "2026-01-01T00:00:01.000Z");
+    set("PA", &a[1], "2026-01-01T00:00:05.000Z");
+    set("PA", &a[2], "2026-01-01T00:00:03.000Z");
+    set("PA", &a[3], "2026-01-01T00:00:02.000Z");
+    set("PE", &e[0], "2026-01-01T00:00:04.000Z");
+    set("PE", &e[1], "2026-01-01T00:00:06.000Z");
+    let all = |r: TaskListRequest| {
+        w.svc.task_list_all(
+            &agent(),
+            &TaskListRequest {
+                sort: TaskSort::UpdatedDesc,
+                ..r
+            },
+        )
+    };
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = all(TaskListRequest {
+            limit: 4,
+            cursor: cursor.clone(),
+            ..TaskListRequest::default()
+        })
+        .unwrap();
+        assert_eq!(page["project"], "*");
+        for i in page["items"].as_array().unwrap() {
+            assert!(i["title"].is_string() && i["project"].is_string(), "{i}");
+            seen.push(i["key"].as_str().unwrap().to_owned());
+        }
+        if page["has_more"] == false {
+            break;
+        }
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+    }
+    assert_eq!(
+        seen,
+        vec![
+            e[1].clone(),
+            a[1].clone(),
+            e[0].clone(),
+            a[2].clone(),
+            a[3].clone(),
+            a[0].clone()
+        ]
+    );
+    // 跨项目按 key。
+    let by = all(TaskListRequest {
+        query: Some(format!("{} {}", e[0], a[0])),
+        ..TaskListRequest::default()
+    })
+    .unwrap();
+    assert_eq!(keys_of(&by), vec![e[0].clone(), a[0].clone()]);
+    // 单项目的游标拿到跨项目用：无效。
+    let single = task_list(
+        &w,
+        TaskListRequest {
+            limit: 1,
+            ..TaskListRequest::default()
+        },
+    )
+    .unwrap();
+    let err = all(TaskListRequest {
+        cursor: single["next_cursor"].as_str().map(str::to_owned),
+        ..TaskListRequest::default()
+    })
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::INVALID_CURSOR);
+    // 不支持的组合明确拒绝。
+    for bad in [
+        TaskListRequest {
+            parent_key: Some(a[0].clone()),
+            ..TaskListRequest::default()
+        },
+        TaskListRequest {
+            mine_session: Some("S1".into()),
+            ..TaskListRequest::default()
+        },
+        TaskListRequest {
+            view: TaskView::Full,
+            ..TaskListRequest::default()
+        },
+    ] {
+        assert_eq!(all(bad).unwrap_err().code, ErrorCode::INVALID_ARGUMENT);
+    }
+    let err = w
+        .svc
+        .task_list_all(&agent(), &TaskListRequest::default())
+        .unwrap_err();
+    assert_eq!(err.details["field"], "sort");
+    // 回收站里的项目不出现。
+    w.exec("UPDATE projects SET lifecycle = 'TRASHED' WHERE id = 'PE'");
+    let left = all(TaskListRequest {
+        limit: 100,
+        ..TaskListRequest::default()
+    })
+    .unwrap();
+    assert!(keys_of(&left).iter().all(|k| !e.contains(k)), "{left}");
+}
+
 /// 02 §4.5：视图字段集与 field_mask 越界回显。
 #[test]
 fn task_views_and_masks() {

@@ -1374,3 +1374,19 @@ fn reads_after_a_commit_that_fail_still_say_committed() {
     );
     assert_eq!(revisions(), 2, "重放不该再写一笔");
 }
+
+/// ATM-T-1214：`atm_task_create` 写 status IN_PROGRESS，就是建好即由本会话开工；回执里是开工后的状态。
+#[test]
+fn create_with_in_progress_starts_it_for_this_session() {
+    let w = world("write-create-start");
+    let ack = ok(&call(
+        &w,
+        "core",
+        "atm_task_create",
+        json!({"session": w.session, "items": [{"title": "马上做", "status": "IN_PROGRESS"}]}),
+    ))
+    .clone();
+    let e = &ack["entities"][0];
+    assert_eq!(e["status"], json!("IN_PROGRESS"), "{ack}");
+    assert_eq!(e["claimed_by_session_id"], json!(w.session), "{ack}");
+}

@@ -436,6 +436,11 @@ impl Surface {
                 assignee_agent_id: i.str("assignee_agent_id"),
                 ..CreateItem::default()
             };
+            // ATM-T-1214：status IN_PROGRESS 就是「建好就由本会话开工」：建成 READY，同一事务里 start。
+            if item.status == Some(Status::InProgress) {
+                item.status = Some(Status::Ready);
+                item.start = true;
+            }
             // R11 P1-4 第 5 条：形如任务 key 的是已有任务，否则是本批的引用（client_ref 或序号）。
             for v in i.strs("depends_on") {
                 match link.resolve(&v) {

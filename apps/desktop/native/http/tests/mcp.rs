@@ -291,3 +291,35 @@ fn owner_reads_renew_the_lease() {
     let renewed = lease(&w);
     assert!(renewed.as_str() > "2026-01-01", "{renewed}");
 }
+
+/// ATM-T-1207：project 写 * 跨全部项目，不用先 begin，默认按更新时间倒序；要别的排序明确拒绝。
+#[test]
+fn task_list_star_lists_every_project() {
+    let w = world("mcp-star");
+    let r = call(&w, "core", "atm_task_list", json!({"project": "*"}));
+    let v = &r["structuredContent"];
+    assert_eq!(
+        (&v["project"], &v["sort"]),
+        (&json!("*"), &json!("updated_desc")),
+        "{r}"
+    );
+    assert!(
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["key"] == json!(w.task) && i["project"] == json!(w.project)),
+        "{r}"
+    );
+    let r = call(
+        &w,
+        "core",
+        "atm_task_list",
+        json!({"project": "*", "sort": "priority"}),
+    );
+    assert_eq!(
+        r["structuredContent"]["code"],
+        json!("INVALID_ARGUMENT"),
+        "{r}"
+    );
+}

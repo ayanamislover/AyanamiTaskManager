@@ -49,6 +49,8 @@ pub struct CreateItem {
     pub target_date: Option<String>,
     pub verification_required: bool,
     pub assignee_agent_id: Option<String>,
+    /// 建好后在同一事务里由本会话 start（ATM-T-1214；公开入口写 `status: IN_PROGRESS`）。
+    pub start: bool,
 }
 
 /// 服务内部的创建（quick 晋升、导入）：可以直接落到目标状态，并在事件里写明来源（00 C-17）。
