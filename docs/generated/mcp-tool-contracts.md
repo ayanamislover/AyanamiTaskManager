@@ -12,7 +12,7 @@
 
 | Profile | 发布 | 只收不发布 | 字节 | 预算 | 余量 | tools SHA-256 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `core` | 9 | 2 | 16,083 | 16,180 | 97 | `b824f12077f04271d57ca1280dee4b1581ce06f654083ffe46e110f2f9418842` |
+| `core` | 9 | 2 | 16,154 | 16,180 | 26 | `cf295173b2ac8f2c7cc5dfb2b8fb7e0e5a7a996abf29115d0d2db19ce92ae784` |
 | `memory` | 4 | 2 | 4,280 | 9,728 | 5,448 | `27562ff43277e6af819ac1a18d5020bc1a90bb4e17570688e087017b99d6dfdf` |
 | `actions` | 1 | 10 | 4,193 | 9,728 | 5,535 | `f9ac663af45d987a6cbd6ff575eb15ea58ac01c8ce45990b83542137b05b3e2a` |
 
@@ -36,7 +36,7 @@
 | --- | --- | --- | --- | --- |
 | `core` | `atm_begin` | false | false | `2b3c652ab9399364` |
 | `core` | `atm_brief` | true | false | `39196dba742e1fe8` |
-| `core` | `atm_task_list` | true | false | `bec8ff335f7c040b` |
+| `core` | `atm_task_list` | true | false | `9d674ccc0dd39a56` |
 | `core` | `atm_task_get` | true | false | `82c8e634a4e084a9` |
 | `core` | `atm_task_create` | false | false | `2501824e6ed6fe88` |
 | `core` | `atm_task_patch` | false | true | `2090bcdc5e9ce40f` |
@@ -71,7 +71,7 @@
 
 ### `atm_task_list`
 
-分页列任务。status 写 open、closed、all 或具体状态（BACKLOG|READY|CLAIMED|IN_PROGRESS|BLOCKED|WAITING_AGENT|WAITING_USER|VERIFYING|DONE|CANCELLED）；mine:true 只列本会话持有的；view=reconcile 时只看 include_active、limit、cursor、field_mask。 参数：project≤20；session≤128；ready_only 默认 false；mine 默认 false；status≤100；owner≤128；parent_key≤40；milestone_id≤128；query≤500；view=core|context|full|reconcile，默认 core；include_active 默认 false；field_mask 最多 20 项；field_mask[]≤64；limit=1–100，默认 10；cursor≤4000；max_chars=500–50000，默认 12000。
+分页列任务；最近动过的在前用 sort=updated_desc。status 写 open、closed、all 或具体状态（同 atm_task_create 的 status）；mine:true 只列本会话持有的；view=reconcile 时只看 include_active、limit、cursor、field_mask。 参数：project≤20；session≤128；ready_only 默认 false；mine 默认 false；status≤100；owner≤128；parent_key≤40；milestone_id≤128；query≤500；view=core|context|full|reconcile，默认 core；sort=priority|updated_desc；include_active 默认 false；field_mask 最多 20 项；field_mask[]≤64；limit=1–100，默认 10；cursor≤4000；max_chars=500–50000，默认 12000。
 
 ### `atm_task_get`
 

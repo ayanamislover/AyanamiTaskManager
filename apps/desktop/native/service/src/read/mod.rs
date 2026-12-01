@@ -26,7 +26,7 @@ pub(crate) mod views;
 pub use brief::{BeginBrief, BriefRequest};
 pub use delta::DeltaRequest;
 pub use knowledge::{KnowledgeGetRequest, KnowledgeSearchRequest, Part};
-pub use lists::{ListRequest, TaskListRequest};
+pub use lists::{ListRequest, TaskListRequest, TaskSort};
 pub use reconcile::ReconcileRequest;
 pub use scope::SessionScope;
 pub use search::{SearchRequest, TaskGetRequest};

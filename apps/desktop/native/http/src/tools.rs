@@ -211,7 +211,7 @@ pub static BRIEF: Tool = Tool {
     destructive: false,
 };
 
-static TASK_LIST_FIELDS: [Field; 15] = [
+static TASK_LIST_FIELDS: [Field; 16] = [
     PROJECT,
     SESSION,
     Field::new("ready_only", Ty::Bool).default("false"),
@@ -222,6 +222,7 @@ static TASK_LIST_FIELDS: [Field; 15] = [
     Field::new("milestone_id", Ty::Str { max: 128 }),
     Field::new("query", Ty::Str { max: 500 }),
     Field::new("view", Ty::Enum(&["core", "context", "full", "reconcile"])).default("\"core\""),
+    Field::new("sort", Ty::Enum(&["priority", "updated_desc"])),
     Field::new("include_active", Ty::Bool).default("false"),
     Field::new(
         "field_mask",
@@ -244,7 +245,7 @@ static TASK_LIST_FIELDS: [Field; 15] = [
 
 pub static TASK_LIST: Tool = Tool {
     name: "atm_task_list",
-    summary: "分页列任务。status 写 open、closed、all 或具体状态（BACKLOG|READY|CLAIMED|IN_PROGRESS|BLOCKED|WAITING_AGENT|WAITING_USER|VERIFYING|DONE|CANCELLED）；mine:true 只列本会话持有的；view=reconcile 时只看 include_active、limit、cursor、field_mask。",
+    summary: "分页列任务；最近动过的在前用 sort=updated_desc。status 写 open、closed、all 或具体状态（同 atm_task_create 的 status）；mine:true 只列本会话持有的；view=reconcile 时只看 include_active、limit、cursor、field_mask。",
     fields: &TASK_LIST_FIELDS,
     check: None,
     read_only: true,
