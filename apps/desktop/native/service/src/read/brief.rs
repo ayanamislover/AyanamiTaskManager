@@ -469,7 +469,10 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
             let agent = w.agent.clone().unwrap_or_default();
             let sql = format!(
                 "SELECT {} FROM work_items w WHERE w.project_id = ? AND w.status NOT IN ('DONE','CANCELLED')
-                   AND (w.claimed_by_session_id IN ({lin}) OR w.assignee_agent_id = ?)
+                   AND (w.claimed_by_session_id IN ({lin}) OR (w.assignee_agent_id = ?
+                        -- ATM-T-1213：同一个 agent 的另一个活会话正领着的，不是「你的当前任务」。
+                        AND NOT EXISTS (SELECT 1 FROM agent_sessions o WHERE o.project_id = w.project_id
+                                          AND o.id = w.claimed_by_session_id AND o.connection_state <> 'CLOSED')))
                  ORDER BY CASE
                    WHEN w.claimed_by_session_id IN ({lin}) THEN 0
                    WHEN EXISTS (SELECT 1 FROM handoffs h WHERE h.project_id = w.project_id AND h.work_item_id = w.id
@@ -920,6 +923,13 @@ fn candidate(
     }
     if !dropped.is_empty() {
         out.insert("omitted_sections".into(), json!(dropped));
+        // ATM-T-1213：begin 的 brief 被预算裁掉分节时，给出取回它们的那一次调用，读的人不用猜漏了什么。
+        if begin.is_some() {
+            out.insert(
+                "brief_retry".into(),
+                json!({ "name": "atm_brief", "arguments": { "session": identity.get("session"), "max_chars": 5000 } }),
+            );
+        }
     }
     if !omitted_fields.is_empty() {
         out.insert(
@@ -1316,6 +1326,7 @@ impl Service {
             ("predecessorSessionId", "predecessor_session_id"),
             ("acknowledgedHandoffs", "acknowledged_handoffs"),
             ("resumeCandidates", "resume_candidates"),
+            ("resumeCandidateCount", "resume_candidate_count"),
             ("sessionState", "session_state"),
             ("sessionRequired", "session_required"),
             // A3 ④：新建的项目与待写的 marker（C-L03）。

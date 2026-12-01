@@ -625,7 +625,13 @@ enum Plan {
     },
 }
 
-/// 接回候选的辨认信息：开始、最后活动、结束原因，以及最后持有的任务与标题（ATM-T-1210）。
+/// begin 回执里最多列出的接回候选数（ATM-T-1210）。
+const RESUME_LISTED: usize = 3;
+
+/// 接回候选标题保留的字符数。
+const RESUME_TITLE_CHARS: usize = 30;
+
+/// 接回候选的辨认信息：最后活动时间，以及最后持有的任务与（截短的）标题（ATM-T-1210）。
 fn candidate_view(
     tx: &Transaction<'_>,
     project: &str,
@@ -633,20 +639,21 @@ fn candidate_view(
     id: &str,
 ) -> Result<Value, DomainError> {
     tx.query_row(
-        "SELECT s.started_at, COALESCE(s.heartbeat_at, s.started_at), s.close_reason, w.local_no, w.title
+        "SELECT COALESCE(s.heartbeat_at, s.started_at), w.local_no, w.title
            FROM agent_sessions s
            LEFT JOIN work_items w ON w.project_id = s.project_id AND w.id = s.current_work_item_id
           WHERE s.project_id = ?1 AND s.id = ?2",
         params![project, id],
         |r| {
-            let no: Option<i64> = r.get(3)?;
-            Ok(json!({
-                "startedAt": r.get::<_, String>(0)?,
-                "lastSeenAt": r.get::<_, String>(1)?,
-                "closeReason": r.get::<_, Option<String>>(2)?,
-                "task": no.map(|n| atm_domain::keys::task_key(code, n)),
-                "taskTitle": r.get::<_, Option<String>>(4)?,
-            }))
+            let no: Option<i64> = r.get(1)?;
+            let title: Option<String> = r.get(2)?;
+            let mut view = json!({ "lastSeenAt": r.get::<_, String>(0)? });
+            if let Some(n) = no {
+                view["task"] = json!(atm_domain::keys::task_key(code, n));
+                view["taskTitle"] =
+                    json!(title.map(|t| t.chars().take(RESUME_TITLE_CHARS).collect::<String>()));
+            }
+            Ok(view)
         },
     )
     .map_err(db)
@@ -1245,9 +1252,10 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
     }
     if !candidates.is_empty() {
         // R11 P1-3：多个候选不阻塞开工，列出来并给出带 predecessor 的 begin。
-        // ATM-T-1210：只给 id 时 Agent 认不出哪个是压缩前的自己，附上开始与最后活动时间、结束原因和它持有过的任务。
-        let mut list = Vec::with_capacity(candidates.len());
-        for id in &candidates {
+        // ATM-T-1210：只给 id 时 Agent 认不出哪个是压缩前的自己，附上最后活动时间和它持有过的任务。
+        // 身份字段不会被 brief 预算裁掉，所以只列最近的 3 个、标题截短，其余只报总数（默认 1200 字符要放得下）。
+        let mut list = Vec::with_capacity(candidates.len().min(RESUME_LISTED));
+        for id in candidates.iter().take(RESUME_LISTED) {
             let mut view = candidate_view(tx, &project.id, &project.code, id)?;
             view["sessionId"] = json!(id);
             view["next"] =
@@ -1255,6 +1263,9 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
             list.push(view);
         }
         result["resumeCandidates"] = json!(list);
+        if candidates.len() > RESUME_LISTED {
+            result["resumeCandidateCount"] = json!(candidates.len());
+        }
     }
     let receipt_id = match &b.op_id {
         Some(op) => {

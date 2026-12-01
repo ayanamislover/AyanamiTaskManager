@@ -640,16 +640,45 @@ fn p1_3_auto_resume() {
         m.result["resumeCandidates"][0]["next"]["predecessor_session_id"],
         m.result["resumeCandidates"][0]["sessionId"]
     );
-    // ATM-T-1210：每个候选带辨认信息，Agent 能凭时间、结束原因和任务认出压缩前的自己。
+    // ATM-T-1210：每个候选带最后活动时间，持有过任务的另带任务与截短的标题；不超过 3 个时不报总数。
     for c in m.result["resumeCandidates"].as_array().unwrap() {
-        assert!(c["startedAt"].is_string(), "{c}");
         assert!(c["lastSeenAt"].is_string(), "{c}");
-        assert_eq!(c["closeReason"], "HEARTBEAT_TIMEOUT", "{c}");
-        assert!(
-            c.get("task").is_some() && c.get("taskTitle").is_some(),
-            "{c}"
-        );
     }
+    assert!(m.result.get("resumeCandidateCount").is_none());
+    let long = w.task(&"很长的标题".repeat(10));
+    // 再造几个候选，超过 3 个：只列最近 3 个，另报总数。
+    for _ in 0..2 {
+        let s = sid(&w.begin(BeginRequest {
+            resume: Some(Resume::No),
+            ..begin_req("codex")
+        }));
+        w.exec(&format!(
+            "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = '{s}'"
+        ));
+    }
+    w.exec(&format!(
+        "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = '{}'",
+        sid(&m)
+    ));
+    w.exec(&format!(
+        "UPDATE agent_sessions SET current_work_item_id = (SELECT id FROM work_items WHERE local_no = {})
+          WHERE connection_state = 'CLOSED'",
+        long.rsplit('-').next().unwrap().parse::<i64>().unwrap()
+    ));
+    let r = w.begin(begin_req("codex"));
+    let listed = r.result["resumeCandidates"].as_array().unwrap();
+    assert_eq!(listed.len(), 3, "{:?}", r.result);
+    assert!(
+        r.result["resumeCandidateCount"].as_u64().unwrap() > 3,
+        "{:?}",
+        r.result
+    );
+    assert_eq!(listed[0]["task"], json!(long), "{:?}", r.result);
+    let all = r.result.to_string();
+    assert!(
+        all.contains(&"很长的标题".repeat(6)) && !all.contains(&"很长的标题".repeat(7)),
+        "持有过的任务带截到 30 个字的标题：{all}"
+    );
 }
 
 /// 00 C-08「超时阈值沿用 2.0」：扫描读存着的 `recovery.sessionTimeoutMinutes`，读法与 2.x 一样

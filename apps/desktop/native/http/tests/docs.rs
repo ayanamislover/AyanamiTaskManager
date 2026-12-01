@@ -539,14 +539,14 @@ const ACK_FIXED: &[(&str, &str)] = &[
         "entities_truncated",
         "预览被截断时为 `true`；这时原样执行 `details_cursor` 取全部实体。",
     ),
-    (
-        "details_cursor",
-        "可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。",
-    ),
 ];
 
 /// 只在特定写入里出现的字段。
 const ACK_EXTRA: &[(&str, &str)] = &[
+    (
+        "details_cursor",
+        "只在 `entities_truncated` 为 `true` 时出现：可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。",
+    ),
     (
         "normalized",
         "参数里用了别名或非规范写法时出现：`[{from, to}]`，说明改成了哪个规范名。下次直接用规范名。",
@@ -669,7 +669,14 @@ fn mutation_ack(w: &World) -> String {
         "atm_progress_add",
         json!({"session": w.session, "task_key": w.task, "summary": "样本"}),
     ));
-    let samples = [&created, &example, &adjusted, &deprecated, &progress];
+    // 一次建 13 个，实体预览截断（details_cursor）。
+    let many = ok(&call(
+        w,
+        "core",
+        "atm_task_create",
+        json!({"session": w.session, "items": (0..13).map(|i| json!({"title": format!("批{i}")})).collect::<Vec<_>>()}),
+    ));
+    let samples = [&created, &example, &adjusted, &deprecated, &progress, &many];
 
     let fixed: BTreeSet<String> = ACK_FIXED.iter().map(|(k, _)| k.to_string()).collect();
     let extra: BTreeSet<String> = ACK_EXTRA.iter().map(|(k, _)| k.to_string()).collect();

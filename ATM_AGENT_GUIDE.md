@@ -317,7 +317,7 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 | `entities` | 总有 | 受影响实体的有界预览。每项有 `entity_type`、`key`、`version`；任务还有 `status`、`waiting_on`、`claimed_by_session_id`、`claim_lease_until`。版本是这次写入之后的版本，下一次写同一实体直接用它，不要自己加一。 |
 | `entity_count` | 总有 | 受影响实体的总数，不受预览截断影响。 |
 | `entities_truncated` | 总有 | 预览被截断时为 `true`；这时原样执行 `details_cursor` 取全部实体。 |
-| `details_cursor` | 总有 | 可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。 |
+| `details_cursor` | 按需 | 只在 `entities_truncated` 为 `true` 时出现：可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。 |
 | `normalized` | 按需 | 参数里用了别名或非规范写法时出现：`[{from, to}]`，说明改成了哪个规范名。下次直接用规范名。 |
 | `auto_applied` | 按需 | 自动补了 `start` 时出现：`[{task_key, operations}]`。 |
 | `refs` | 按需 | `atm_task_create`：本批序号（`"1"` 起）与 `client_ref` 到任务 key 的对照。 |
@@ -349,19 +349,6 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
   ],
   "entity_count": 1,
   "entities_truncated": false,
-  "details_cursor": {
-    "name": "atm_search",
-    "arguments": {
-      "project": "AYT-0001",
-      "op_id": "op-example",
-      "session": "<session>",
-      "field_mask": [
-        "op_id",
-        "entities"
-      ],
-      "max_chars": 50000
-    }
-  },
   "auto_applied": [
     {
       "task_key": "AYT-0001-T-0001",

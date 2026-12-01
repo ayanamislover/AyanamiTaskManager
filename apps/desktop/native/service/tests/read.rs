@@ -624,6 +624,18 @@ fn s060_c16_begin_brief_modes() {
         .unwrap();
     assert_eq!(full["session"], begun.result["session"]["id"]);
     assert_eq!(full["brief_truncated"], true);
+    // ATM-T-1213：裁掉了分节就给出取回它们的调用。
+    assert!(
+        full["omitted_sections"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()),
+        "{full}"
+    );
+    assert_eq!(full["brief_retry"]["name"], "atm_brief", "{full}");
+    assert_eq!(
+        full["brief_retry"]["arguments"]["session"], full["session"],
+        "{full}"
+    );
     // S-005：8 条长记录、400 字符的预算下，身份字段一个不少（只有可裁剪的 body 被丢）。
     for k in ["scope", "session", "project", "surface_version", "outcome"] {
         assert!(full.get(k).is_some_and(|v| !v.is_null()), "{k}: {full}");
@@ -1603,13 +1615,14 @@ fn s069_c05_q05_ack_and_trace() {
             "waiting_on": null, "claimed_by_session_id": "S1", "claim_lease_until": w.col(&k, "claim_lease_until"),
         }])
     );
-    let args = &ack["details_cursor"]["arguments"];
+    // ATM-T-1213：预览已是全部实体，不带回查调用；回执自己的 project、op_id、session 就能回查。
+    assert!(ack.get("details_cursor").is_none(), "{ack}");
     let trace = search(
         &w,
         SearchRequest {
-            project: args["project"].as_str().map(str::to_owned),
-            op_id: args["op_id"].as_str().map(str::to_owned),
-            session: args["session"].as_str().map(str::to_owned),
+            project: ack["project"].as_str().map(str::to_owned),
+            op_id: ack["op_id"].as_str().map(str::to_owned),
+            session: ack["session"].as_str().map(str::to_owned),
             field_mask: vec!["op_id".into(), "entities".into()],
             max_chars: 50_000,
             ..SearchRequest::default()
@@ -1673,6 +1686,21 @@ fn s069_c05_q05_ack_and_trace() {
         },
     );
     assert_eq!(trace["operation"]["records"][0]["key"], "ATM-R-001");
+    // ATM-T-1213：一次建 15 个，预览截断，这时才带回查调用，原样执行能查到全部实体。
+    let many = w
+        .create_as(
+            &agent(),
+            Some("S1"),
+            (0..15).map(|i| item(&format!("批{i}"))).collect(),
+        )
+        .unwrap();
+    let ack = w
+        .svc
+        .mutation_ack("ATM", "work.create.batch", "op-many", Some("S1"), &many)
+        .unwrap();
+    assert_eq!(ack["entities_truncated"], true, "{ack}");
+    assert_eq!(ack["details_cursor"]["name"], "atm_search", "{ack}");
+    assert_eq!(ack["details_cursor"]["arguments"]["op_id"], "op-many");
     let e = w
         .svc
         .search(
@@ -1890,6 +1918,21 @@ fn r2_own_follows_the_lineage() {
     let other = with("SX");
     assert_eq!(other["own"], json!([]));
     assert_eq!(other["currentTask"], Value::Null);
+    // ATM-T-1213：派给 claude、正被 claude 的另一个活会话 S3 领着的任务，不是 S4 的 currentTask；
+    // S3 关了之后按 assignee 才算。
+    let c = w.task("三");
+    w.exec(&format!(
+        "INSERT INTO agent_sessions (project_id, id, agent_id, role, work_state, connection_state, started_at, updated_at)
+         VALUES ('PA', 'S3', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '{T}', '{T}'),
+                ('PA', 'S4', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '{T}', '{T}');
+         UPDATE work_items SET assignee_agent_id = 'claude', claimed_by_session_id = 'S3', status = 'CLAIMED'
+          WHERE project_id = 'PA' AND local_no = {n}",
+        T = "2026-01-01T00:00:00.000Z",
+        n = c.rsplit('-').next().unwrap().parse::<i64>().unwrap()
+    ));
+    assert_eq!(with("S4")["currentTask"], Value::Null);
+    w.exec("UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE project_id = 'PA' AND id = 'S3'");
+    assert_eq!(with("S4")["currentTask"]["key"], c.as_str());
 }
 
 /// 02 §4.3：types 只留点名的事件类型。
