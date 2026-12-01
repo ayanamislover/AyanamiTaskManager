@@ -104,7 +104,9 @@ function jobSteps(source: string): Array<{ job: string; steps: Step[] }> {
 /**
  * workflow 里的每个 `run` 解码后只能是一条命令：pwsh 跑多行脚本时只看最后一条的退出码，前面的失败
  * 被吞掉（#47 上 cargo fmt --check 报了 diff，job 照样绿）。按解析后的值判断，与源文件怎么写无关：
- * 值里除了末尾的一个换行不能再有换行，也不能用 `;` 把几条命令串在一行（`&&` 遇到失败就停，可以用）。
+ * 值里除了末尾的一个换行不能再有换行；命令之间只许用 `&&`（遇到失败就停）。`;`、`||`、管道 `|`、
+ * 后台 `&` 都能让后一条的结果盖住前一条的失败，不看引号一律拒绝：宁可让参数里带这些字符的命令
+ * 换个写法，也不去解释 shell 语法。
  */
 function runViolations(source: string): string[] {
   const found: string[] = [];
@@ -115,7 +117,9 @@ function runViolations(source: string): string[] {
       const where = `${job}.steps[${index}]`;
       if (typeof run !== "string") found.push(`${where}: run 不是字符串`);
       else if (/[\r\n]/u.test(run.replace(/\r?\n$/u, ""))) found.push(`${where}: 多行 ${run}`);
-      else if (run.includes(";")) found.push(`${where}: 用 ; 串了几条命令 ${run}`);
+      else if (/[;|]/u.test(run.replaceAll("&&", "")))
+        found.push(`${where}: 用 ; 或 | 连了命令 ${run}`);
+      else if (run.replaceAll("&&", "").includes("&")) found.push(`${where}: 用 & 连了命令 ${run}`);
     });
   return found;
 }
@@ -228,6 +232,11 @@ describe("GitHub Actions runtime policy", () => {
       '      - run: "node -e 1\\nnode -e 0"',
       "      - run: node -e 1\n\n          node -e 0",
       "      - run: node -e 1; node -e 0",
+      '      - run: node -e "process.exit(1)" || node -e "process.exit(0)"',
+      "      - run: cargo fmt --all --check || cargo fmt --all",
+      '      - run: node -e "process.exit(1)" | node -e "process.exit(0)"',
+      "      - run: cargo test & cargo build",
+      "      - run: cargo test &&& cargo build",
     ];
     for (const sample of rejected) expect(runViolations(step(sample)), sample).toHaveLength(1);
     const accepted = [
