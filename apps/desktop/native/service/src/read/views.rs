@@ -333,13 +333,14 @@ pub(crate) fn task_view(cx: &Ctx<'_>, t: &TaskRow, view: TaskView) -> Result<Val
         "progressSource": t.progress_source,
         "version": t.version,
         "updatedAt": t.updated_at,
+        // core 也带标题：只看 key 和状态认不出是哪个任务，Agent 只能逐条 get 补标题（ATM-T-1203）。
+        "title": t.title,
     });
     if view == TaskView::Core {
         return Ok(v);
     }
     let preview: String = t.description.chars().take(240).collect();
     let extra = json!({
-        "title": t.title,
         "descriptionPreview": preview,
         "acceptance": t.acceptance(),
         "checklistSummary": checklist_summary(cx, &t.id)?,

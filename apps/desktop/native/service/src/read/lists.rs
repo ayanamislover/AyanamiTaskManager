@@ -103,6 +103,40 @@ fn fit_page(
 
 // ================= 任务 =================
 
+/// 任务列表的排序。`Priority` 是 2.x 起的原顺序（优先级、手排序号、创建时间、编号）；
+/// `UpdatedDesc` 按更新时间倒序，同一时刻按编号倒序断平，游标翻页不重不漏。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TaskSort {
+    #[default]
+    Priority,
+    UpdatedDesc,
+}
+
+impl TaskSort {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "priority" => Some(TaskSort::Priority),
+            "updated_desc" => Some(TaskSort::UpdatedDesc),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskSort::Priority => "priority",
+            TaskSort::UpdatedDesc => "updated_desc",
+        }
+    }
+
+    /// 时间倒序时的时间列；`Priority` 没有。
+    fn time_column(self) -> Option<&'static str> {
+        match self {
+            TaskSort::Priority => None,
+            TaskSort::UpdatedDesc => Some("w.updated_at"),
+        }
+    }
+}
+
 /// `atm_task_list` 的入参（R11 P2-5：`mine`、`status=open|closed|all|<状态>`）。
 #[derive(Clone, Debug)]
 pub struct TaskListRequest {
@@ -115,6 +149,7 @@ pub struct TaskListRequest {
     pub query: Option<String>,
     /// 只列这个 session 所在 lineage 持有的任务。
     pub mine_session: Option<String>,
+    pub sort: TaskSort,
     pub limit: usize,
     pub cursor: Option<String>,
     pub view: TaskView,
@@ -132,6 +167,7 @@ impl Default for TaskListRequest {
             ready_only: false,
             query: None,
             mine_session: None,
+            sort: TaskSort::Priority,
             limit: 10,
             cursor: None,
             view: TaskView::Core,
@@ -270,7 +306,13 @@ fn task_filter(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<TaskFilter, DomainEr
         }
         None => None,
     };
-    let selection = json!([status, owner, parent, milestone, r.ready_only, query, mine]);
+    let mut selection = json!([status, owner, parent, milestone, r.ready_only, query, mine]);
+    // 排序也进选择集，换排序沿用旧游标是 INVALID_CURSOR；原顺序不追加，已发出的游标照旧能续读。
+    if r.sort != TaskSort::Priority
+        && let Value::Array(a) = &mut selection
+    {
+        a.push(json!(r.sort.as_str()));
+    }
     Ok(TaskFilter {
         clauses,
         args,
@@ -278,13 +320,14 @@ fn task_filter(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<TaskFilter, DomainEr
     })
 }
 
-fn task_cursor(cx: &Ctx<'_>, selection: &str, last: Option<&TaskRow>) -> String {
+fn task_cursor(cx: &Ctx<'_>, selection: &str, sort: TaskSort, last: Option<&TaskRow>) -> String {
     let mut payload = Map::new();
     payload.insert("s".into(), json!(selection));
     payload.insert(
         "l".into(),
-        last.map_or(Value::Null, |t| {
-            json!([t.priority_rank(), t.sort_key, t.created_at, t.local_no])
+        last.map_or(Value::Null, |t| match sort {
+            TaskSort::Priority => json!([t.priority_rank(), t.sort_key, t.created_at, t.local_no]),
+            TaskSort::UpdatedDesc => json!([t.updated_at, t.local_no]),
         }),
     );
     cursor::seal(&cx.key, TASK_LIST, &cx.p, payload)
@@ -299,9 +342,16 @@ fn task_page(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<Page, DomainError> {
         if cursor::str_of(&c, "s")? != selection {
             return Err(cursor::tampered());
         }
-        match c.get("l") {
-            Some(Value::Null) => {}
-            Some(Value::Array(l)) if l.len() == 4 => {
+        match (c.get("l"), r.sort.time_column()) {
+            (Some(Value::Null), _) => {}
+            (Some(Value::Array(l)), Some(column)) if l.len() == 2 => {
+                let (Some(at), Some(no)) = (l[0].as_str(), l[1].as_i64()) else {
+                    return Err(cursor::tampered());
+                };
+                f.clauses.push(format!("({column}, w.local_no) < (?, ?)"));
+                f.args.extend([Sql::Text(at.to_owned()), Sql::Integer(no)]);
+            }
+            (Some(Value::Array(l)), None) if l.len() == 4 => {
                 let (Some(rank), Some(sort), Some(created), Some(no)) =
                     (l[0].as_i64(), l[1].as_i64(), l[2].as_str(), l[3].as_i64())
                 else {
@@ -330,9 +380,15 @@ fn task_page(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<Page, DomainError> {
         .map(|c| format!("w.{}", c.trim()))
         .collect::<Vec<_>>()
         .join(", ");
-    let rank = PRIORITY_RANK_SQL.replace("CASE priority", "CASE w.priority");
+    let order = match r.sort.time_column() {
+        Some(column) => format!("{column} DESC, w.local_no DESC"),
+        None => {
+            let rank = PRIORITY_RANK_SQL.replace("CASE priority", "CASE w.priority");
+            format!("{rank}, w.sort_key, w.created_at, w.local_no")
+        }
+    };
     let sql = format!(
-        "SELECT {cols} FROM work_items w WHERE {} ORDER BY {rank}, w.sort_key, w.created_at, w.local_no LIMIT ?",
+        "SELECT {cols} FROM work_items w WHERE {} ORDER BY {order} LIMIT ?",
         f.clauses.join(" AND ")
     );
     let rows: Vec<TaskRow> = cx
@@ -349,7 +405,7 @@ fn task_page(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<Page, DomainError> {
     let mut item_cursors = Vec::with_capacity(rows.len());
     for t in rows {
         items.push(jsify(views::snake(views::task_view(cx, t, r.view)?)));
-        item_cursors.push(task_cursor(cx, &selection, Some(t)));
+        item_cursors.push(task_cursor(cx, &selection, r.sort, Some(t)));
     }
     Ok(Page {
         items,
@@ -358,7 +414,7 @@ fn task_page(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<Page, DomainError> {
         retry_cursor: r
             .cursor
             .clone()
-            .unwrap_or_else(|| task_cursor(cx, &selection, None)),
+            .unwrap_or_else(|| task_cursor(cx, &selection, r.sort, None)),
     })
 }
 

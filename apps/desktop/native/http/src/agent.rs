@@ -8,7 +8,7 @@ use atm_domain::error::{Committed, DomainError, Envelope, ErrorCode};
 use atm_domain::principal::Principal;
 use atm_service::read::{
     BriefRequest, DeltaRequest, KnowledgeGetRequest, KnowledgeSearchRequest, Part,
-    ReconcileRequest, SearchRequest, TaskGetRequest, TaskListRequest, TaskView,
+    ReconcileRequest, SearchRequest, TaskGetRequest, TaskListRequest, TaskSort, TaskView,
 };
 use atm_service::write::Service;
 use serde_json::{Map, Value};
@@ -185,6 +185,9 @@ impl Surface {
         }
         if let Some(view) = a.str("view").and_then(|v| TaskView::parse(&v)) {
             r.view = view;
+        }
+        if let Some(sort) = a.str("sort").and_then(|s| TaskSort::parse(&s)) {
+            r.sort = sort;
         }
         if let Some(n) = a.usize("limit") {
             r.limit = n;

@@ -9,7 +9,7 @@ use atm_domain::work::Operation;
 use atm_service::memory::{FeedbackRequest, ProgressRequest, RecordRequest};
 use atm_service::read::{
     BeginBrief, BriefRequest, DeltaRequest, ListRequest, SearchRequest, TaskGetRequest,
-    TaskListRequest, TaskView,
+    TaskListRequest, TaskSort, TaskView,
 };
 use atm_service::session::{BeginRequest, EndRequest, Outcome, ProjectSelector, Resume};
 use atm_service::work::{CreateItem, PatchItem, Target};
@@ -944,6 +944,123 @@ fn s065_task_list_paging() {
     assert_eq!(e.code, ErrorCode::MILESTONE_NOT_FOUND);
 }
 
+/// ATM-T-1203：sort=updated_desc 按更新时间倒序、同一时刻按编号倒序断平，
+/// 翻页不重不漏；core 视图带标题；排序进选择集，换排序沿用游标是 INVALID_CURSOR。
+#[test]
+fn task_list_sort_by_time() {
+    let w = world("rd-task-sort");
+    let keys: Vec<String> = (1..=6).map(|i| w.task(&format!("任务{i}"))).collect();
+    // 第 2、3 条同一时刻，断平要按编号倒序（3 在 2 前）。
+    for (no, at) in [
+        (1, "2026-01-03T00:00:00.000Z"),
+        (2, "2026-01-05T00:00:00.000Z"),
+        (3, "2026-01-05T00:00:00.000Z"),
+        (4, "2026-01-01T00:00:00.000Z"),
+        (5, "2026-01-04T00:00:00.000Z"),
+        (6, "2026-01-02T00:00:00.000Z"),
+    ] {
+        w.exec(&format!(
+            "UPDATE work_items SET updated_at = '{at}' WHERE project_id = 'PA' AND local_no = {no}"
+        ));
+    }
+    let k = |i: usize| keys[i - 1].clone();
+    let expected = vec![k(3), k(2), k(5), k(1), k(6), k(4)];
+    let walk = |sort: TaskSort, limit: usize| {
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        for _ in 0..10 {
+            let page = task_list(
+                &w,
+                TaskListRequest {
+                    sort,
+                    limit,
+                    cursor: cursor.clone(),
+                    ..TaskListRequest::default()
+                },
+            )
+            .unwrap();
+            seen.extend(
+                page["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| i["key"].as_str().unwrap().to_owned()),
+            );
+            if page["has_more"] == false {
+                return seen;
+            }
+            cursor = page["next_cursor"].as_str().map(str::to_owned);
+        }
+        panic!("翻页没有结束");
+    };
+    assert_eq!(walk(TaskSort::UpdatedDesc, 2), expected);
+    assert_eq!(walk(TaskSort::UpdatedDesc, 4), expected);
+    // 不传 sort 仍是原顺序。
+    assert_eq!(walk(TaskSort::Priority, 4), keys);
+
+    // 「最近 3 个」一次调用拿到，core 视图带标题。
+    let top = task_list(
+        &w,
+        TaskListRequest {
+            sort: TaskSort::UpdatedDesc,
+            limit: 3,
+            ..TaskListRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(top["view"], "core");
+    let got: Vec<(String, String)> = top["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["key"].as_str().unwrap().to_owned(),
+                i["title"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (k(3), "任务3".to_owned()),
+            (k(2), "任务2".to_owned()),
+            (k(5), "任务5".to_owned()),
+        ]
+    );
+
+    // 游标绑定排序：两个方向换着用都无效。
+    let cursor_of = |sort: TaskSort| {
+        task_list(
+            &w,
+            TaskListRequest {
+                sort,
+                limit: 1,
+                ..TaskListRequest::default()
+            },
+        )
+        .unwrap()["next_cursor"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    for (from, to) in [
+        (TaskSort::UpdatedDesc, TaskSort::Priority),
+        (TaskSort::Priority, TaskSort::UpdatedDesc),
+    ] {
+        let e = task_list(
+            &w,
+            TaskListRequest {
+                sort: to,
+                cursor: Some(cursor_of(from)),
+                ..TaskListRequest::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::INVALID_CURSOR, "{from:?} → {to:?}");
+    }
+}
+
 /// 02 §4.5：视图字段集与 field_mask 越界回显。
 #[test]
 fn task_views_and_masks() {
@@ -960,7 +1077,8 @@ fn task_views_and_masks() {
             "progress",
             "progress_source",
             "version",
-            "updated_at"
+            "updated_at",
+            "title"
         ]
     );
     let get = |r: TaskGetRequest| w.svc.task_get(&agent(), "ATM", &r).unwrap();
@@ -979,12 +1097,16 @@ fn task_views_and_masks() {
         assert!(full.get(f).is_some(), "{f}");
     }
     let masked = get(TaskGetRequest {
-        field_mask: vec!["status".into(), "title".into()],
+        field_mask: vec![
+            "status".into(),
+            "title".into(),
+            "description_preview".into(),
+        ],
         ..TaskGetRequest::new(k.clone())
     });
     assert_eq!(
         masked,
-        json!({ "status": "READY", "ignored_fields": ["title"] })
+        json!({ "status": "READY", "title": "一", "ignored_fields": ["description_preview"] })
     );
     w.svc
         .add_progress(

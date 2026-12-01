@@ -98,7 +98,7 @@ AyanamiTaskManager（ATM）把计划、任务、进度、阻塞、长期记录�
 
 | Profile | 工具数 | tools 字节 | 预算 | 余量 |
 | --- | ---: | ---: | ---: | ---: |
-| core | 9 | 16,083 bytes | 16,180 bytes | 97 bytes |
+| core | 9 | 16,154 bytes | 16,180 bytes | 26 bytes |
 | memory | 4 | 4,280 bytes | 9,728 bytes | 5,448 bytes |
 | actions | 1 | 4,193 bytes | 9,728 bytes | 5,535 bytes |
 
