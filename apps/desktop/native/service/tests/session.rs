@@ -1129,7 +1129,11 @@ fn s035_events_carry_the_request_op_id() {
 #[test]
 fn s019_s020_rebind_on_heartbeat_timeout() {
     let w = world("ss-rebind");
-    w.exec("UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = 'S2'");
+    // 旧 session 带着一个客户端身份：无连接身份的写入建出的后继不能继承它（见文末）。
+    w.exec(
+        "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT',
+              client_identity = '71752:1@local-agent-mode-core' WHERE id = 'S2'",
+    );
     let before = w.sessions();
     w.refused(ErrorCode::WORK_ITEM_NOT_FOUND, || {
         w.svc.add_progress(

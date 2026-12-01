@@ -229,9 +229,21 @@ impl Tool {
             r.corrected = None;
         }
         if let Some(c) = &r.without_unknown
-            && self.validate_once(&Value::Object(c.clone())).is_err()
+            && let Err(again) = self.validate_once(&Value::Object(c.clone()))
         {
+            // 字段问题没解决时第一遍看不到组合规则（例如顶层 patch 缺 operation）：去掉不收的参数之后
+            // 才露出来的问题并回来，add_param 才能指向真正要补的那个。
             r.without_unknown = None;
+            for p in again.problems {
+                if !r
+                    .problems
+                    .iter()
+                    .any(|q| q.path == p.path && q.problem == p.problem)
+                {
+                    r.problems.push(p);
+                }
+            }
+            r.problems.sort_by(|a, b| a.path.cmp(&b.path));
         }
         Err(r)
     }

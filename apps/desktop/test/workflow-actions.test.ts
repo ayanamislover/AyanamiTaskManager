@@ -89,6 +89,37 @@ function missingReleaseGates(sources: ReleaseValidationSources): string[] {
     .map((contract) => contract.name);
 }
 
+/**
+ * 一个 workflow 里放了不止一条命令的 `run` 块标量：`[行号, 命令]`。pwsh 跑多行脚本时只看最后一条的
+ * 退出码，前面的失败被吞掉（#47 上 cargo fmt --check 报了 diff，job 照样绿）。按 YAML 块标量的规则读：
+ * 头部可以带缩进指示符、chomping 与行尾注释；正文是比 `run` 键所在列缩进更深的行；注释与空行不算命令；
+ * 折叠块（`>`）同一缩进的行会被折成一行，只有更深缩进的行保留换行。
+ */
+function multiCommandRunBlocks(source: string): Array<[number, string[]]> {
+  const lines = source.split(/\r?\n/u);
+  const found: Array<[number, string[]]> = [];
+  lines.forEach((line, index) => {
+    const header = /^(\s*(?:-\s+)?)run:\s*([|>])[-+0-9]*\s*(?:#.*)?$/u.exec(line);
+    if (!header) return;
+    const keyColumn = (header[1] ?? "").length;
+    const body: Array<{ indent: number; text: string }> = [];
+    for (const next of lines.slice(index + 1)) {
+      if (next.trim() === "") continue;
+      const indent = next.length - next.trimStart().length;
+      if (indent <= keyColumn) break;
+      body.push({ indent, text: next.trim() });
+    }
+    const code = body.filter(({ text }) => !text.startsWith("#"));
+    const base = Math.min(...code.map(({ indent }) => indent));
+    const commands =
+      header[2] === "|"
+        ? code.map(({ text }) => text)
+        : code.filter(({ indent }, i) => i === 0 || indent > base).map(({ text }) => text);
+    if (commands.length > 1) found.push([index + 1, commands]);
+  });
+  return found;
+}
+
 function readWorkflows(): Array<{ name: string; source: string }> {
   return readdirSync(workflowDirectory)
     .filter((name) => /\.ya?ml$/u.test(name))
@@ -124,7 +155,11 @@ describe("GitHub Actions runtime policy", () => {
   it("installs the pinned Rust toolchains before anything native is built", () => {
     for (const name of ["ci.yml", "windows-release-validation.yml"]) {
       const source = readFileSync(resolve(workflowDirectory, name), "utf8");
-      const firstUse = source.indexOf(name === "ci.yml" ? "cargo " : "run: pnpm release --full");
+      // 第一条真正构建原生代码的 run（注释里提到的 cargo 不算）。
+      const firstUse = source.search(
+        /^\s*(?:-\s+)?run:\s*(?:cargo |pnpm (?:test|build|release))/mu,
+      );
+      expect(firstUse, name).toBeGreaterThan(0);
       for (const directory of ["apps/desktop/native/mcp-shim", "apps/desktop/native"]) {
         const step = new RegExp(
           `working-directory: ${directory.replaceAll("/", "\\/")}\\s+run: rustup toolchain install`,
@@ -160,21 +195,28 @@ describe("GitHub Actions runtime policy", () => {
   });
 
   it("never puts several commands in one run block", () => {
-    for (const name of readdirSync(workflowDirectory).filter((f) => f.endsWith(".yml"))) {
-      const lines = readFileSync(resolve(workflowDirectory, name), "utf8").split(/\r?\n/u);
-      lines.forEach((line, index) => {
-        const block = /^(\s*)(?:-\s+)?run:\s*[|>][-+]?\s*$/u.exec(line);
-        if (!block) return;
-        const indent = (block[1] ?? "").length;
-        const body: string[] = [];
-        for (const next of lines.slice(index + 1)) {
-          if (next.trim() === "") continue;
-          if (next.length - next.trimStart().length <= indent) break;
-          body.push(next.trim());
-        }
-        expect(body.length, `${name}:${index + 1} ${body.join(" / ")}`).toBeLessThanOrEqual(1);
-      });
-    }
+    for (const { name, source } of readWorkflows())
+      expect(multiCommandRunBlocks(source), name).toEqual([]);
+  });
+
+  it("the run block guard sees every multi-command form and leaves single commands alone", () => {
+    const step = (run: string) => `jobs:\n  verify:\n    steps:\n${run}\n      - run: pnpm build\n`;
+    const caught = [
+      "      - run: |\n          cargo fmt --all --check\n          cargo test",
+      "      - name: x\n        run: | # checks\n          node -e 1\n          node -e 0",
+      "      - run: |2\n            node -e 1\n            node -e 0",
+      "      - run: |-\n          # comment\n          node -e 1\n          node -e 0",
+      "      - run: >\n          node -e 1\n            node -e 0",
+    ];
+    for (const sample of caught)
+      expect(multiCommandRunBlocks(step(sample)), sample).toHaveLength(1);
+    const allowed = [
+      "      - run: cargo test",
+      "      - run: |\n          # why this runs\n          cargo test\n        working-directory: apps",
+      "      - name: x\n        run: |\n          cargo test\n        working-directory: apps",
+      "      - run: >\n          cargo clippy --workspace\n          -- -D warnings",
+    ];
+    for (const sample of allowed) expect(multiCommandRunBlocks(step(sample)), sample).toEqual([]);
   });
 
   it("keeps the full test gate bounded on Windows runners", () => {

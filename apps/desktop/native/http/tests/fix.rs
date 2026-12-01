@@ -407,6 +407,50 @@ fn parameters_that_are_not_accepted_are_dropped_not_added() {
     let created = guess(&w, "atm_task_create", args);
     assert_eq!(created["entity_count"], json!(1), "{created}");
 
+    // 单条顶层写法：路径就是 `note`。
+    let version = call(
+        &w,
+        "core",
+        "atm_task_get",
+        json!({"project": w.project, "task_key": w.task}),
+    )["structuredContent"]["version"]
+        .clone();
+    let args = json!({"session": w.session, "task_key": w.task, "operation": "edit",
+        "expected_version": version, "title": "又改了一次", "note": "顺便说一句"});
+    let e = call(&w, "core", "atm_task_patch", args.clone())["structuredContent"].clone();
+    assert_eq!(
+        (&e["problems"][0]["path"], &e["fix"]["kind"]),
+        (&json!("note"), &json!("call")),
+        "{e}"
+    );
+    assert!(e["fix"]["call"]["arguments"].get("note").is_none(), "{e}");
+    guess(&w, "atm_task_patch", args);
+
+    // 去掉不收的参数之后才露出来的组合规则问题（顶层 patch 缺 operation）：并进 problems，
+    // add_param 指向 operation，而不是那个不收的参数。
+    let e = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": w.task, "zzzzzzzzzzzz": 1}),
+    )["structuredContent"]
+        .clone();
+    let paths: Vec<&str> = e["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["path"].as_str().unwrap())
+        .collect();
+    assert!(
+        paths.contains(&"operation") && paths.contains(&"zzzzzzzzzzzz"),
+        "{e}"
+    );
+    assert_eq!(
+        (&e["fix"]["kind"], &e["fix"]["param"]),
+        (&json!("add_param"), &json!("operation")),
+        "{e}"
+    );
+
     // 还有别的问题：add_param 指向写错的值，不指向排在前面的不收参数。
     let e = call(
         &w,
