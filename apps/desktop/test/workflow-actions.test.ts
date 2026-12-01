@@ -89,35 +89,44 @@ function missingReleaseGates(sources: ReleaseValidationSources): string[] {
     .map((contract) => contract.name);
 }
 
+/** 一条 `run`：所在行号，与写在同一行的值（去掉成对的引号与行尾注释）。 */
+type RunLine = { line: number; value: string };
+
 /**
- * 一个 workflow 里放了不止一条命令的 `run` 块标量：`[行号, 命令]`。pwsh 跑多行脚本时只看最后一条的
- * 退出码，前面的失败被吞掉（#47 上 cargo fmt --check 报了 diff，job 照样绿）。按 YAML 块标量的规则读：
- * 头部可以带缩进指示符、chomping 与行尾注释；正文是比 `run` 键所在列缩进更深的行；注释与空行不算命令；
- * 折叠块（`>`）同一缩进的行会被折成一行，只有更深缩进的行保留换行。
+ * workflow 里的 `run` 一律是一行一条命令：pwsh 跑多行脚本时只看最后一条的退出码，前面的失败被吞掉
+ * （#47 上 cargo fmt --check 报了 diff，job 照样绿）。不去模拟 YAML 折叠、空行、缩进指示符的语义，
+ * 而是不许出现任何能让值跨行的写法：块标量（`|`、`>` 及其指示符）、跨行的引号、带缩进续行的纯量。
+ * 返回违反的 `[行号, 原文]`，以及全部合规的 run（按出现顺序）。
  */
-function multiCommandRunBlocks(source: string): Array<[number, string[]]> {
+function scanRuns(source: string): { violations: Array<[number, string]>; runs: RunLine[] } {
   const lines = source.split(/\r?\n/u);
-  const found: Array<[number, string[]]> = [];
+  const violations: Array<[number, string]> = [];
+  const runs: RunLine[] = [];
   lines.forEach((line, index) => {
-    const header = /^(\s*(?:-\s+)?)run:\s*([|>])[-+0-9]*\s*(?:#.*)?$/u.exec(line);
-    if (!header) return;
-    const keyColumn = (header[1] ?? "").length;
-    const body: Array<{ indent: number; text: string }> = [];
-    for (const next of lines.slice(index + 1)) {
-      if (next.trim() === "") continue;
-      const indent = next.length - next.trimStart().length;
-      if (indent <= keyColumn) break;
-      body.push({ indent, text: next.trim() });
+    const m = /^(\s*(?:-\s+)?)run:(.*)$/u.exec(line);
+    if (!m) return;
+    const keyColumn = (m[1] ?? "").length;
+    const raw = (m[2] ?? "").trim();
+    const next = lines.slice(index + 1).find((l) => l.trim() !== "");
+    const continues = next !== undefined && next.length - next.trimStart().length > keyColumn;
+    const quote = raw[0] === '"' || raw[0] === "'" ? raw[0] : undefined;
+    const closed = quote === undefined || (raw.length > 1 && raw.lastIndexOf(quote) > 0);
+    if (raw === "" || /^[|>]/u.test(raw) || !closed || continues) {
+      violations.push([index + 1, line.trim()]);
+      return;
     }
-    const code = body.filter(({ text }) => !text.startsWith("#"));
-    const base = Math.min(...code.map(({ indent }) => indent));
-    const commands =
-      header[2] === "|"
-        ? code.map(({ text }) => text)
-        : code.filter(({ indent }, i) => i === 0 || indent > base).map(({ text }) => text);
-    if (commands.length > 1) found.push([index + 1, commands]);
+    const value = quote ? raw.slice(1, raw.lastIndexOf(quote)) : raw.replace(/\s+#.*$/u, "");
+    runs.push({ line: index + 1, value });
   });
-  return found;
+  return { violations, runs };
+}
+
+/** 第一条真正构建或测试原生代码的 run 所在行号；没有时为 -1。 */
+function firstNativeRun(source: string): number {
+  const run = scanRuns(source).runs.find(({ value }) =>
+    /^(?:cargo |pnpm (?:test|build|release)\b)/u.test(value),
+  );
+  return run?.line ?? -1;
 }
 
 function readWorkflows(): Array<{ name: string; source: string }> {
@@ -155,10 +164,8 @@ describe("GitHub Actions runtime policy", () => {
   it("installs the pinned Rust toolchains before anything native is built", () => {
     for (const name of ["ci.yml", "windows-release-validation.yml"]) {
       const source = readFileSync(resolve(workflowDirectory, name), "utf8");
-      // 第一条真正构建原生代码的 run（注释里提到的 cargo 不算）。
-      const firstUse = source.search(
-        /^\s*(?:-\s+)?run:\s*(?:cargo |pnpm (?:test|build|release))/mu,
-      );
+      // 第一条真正构建原生代码的 run（按行号；注释里提到的 cargo 不算，run 只能是单行，见下面的守卫）。
+      const firstUse = firstNativeRun(source);
       expect(firstUse, name).toBeGreaterThan(0);
       for (const directory of ["apps/desktop/native/mcp-shim", "apps/desktop/native"]) {
         const step = new RegExp(
@@ -166,7 +173,8 @@ describe("GitHub Actions runtime policy", () => {
           "u",
         );
         expect(source, `${name} ${directory}`).toMatch(step);
-        expect(source.search(step), `${name} ${directory}`).toBeLessThan(firstUse);
+        const installed = source.slice(0, source.search(step)).split("\n").length;
+        expect(installed, `${name} ${directory}`).toBeLessThan(firstUse);
       }
     }
     for (const file of [
@@ -194,29 +202,47 @@ describe("GitHub Actions runtime policy", () => {
       );
   });
 
-  it("never puts several commands in one run block", () => {
+  it("keeps every run to one command on one line", () => {
     for (const { name, source } of readWorkflows())
-      expect(multiCommandRunBlocks(source), name).toEqual([]);
+      expect(scanRuns(source).violations, name).toEqual([]);
   });
 
-  it("the run block guard sees every multi-command form and leaves single commands alone", () => {
+  it("the run guard rejects every way a value can span lines and accepts single lines", () => {
     const step = (run: string) => `jobs:\n  verify:\n    steps:\n${run}\n      - run: pnpm build\n`;
-    const caught = [
+    const rejected = [
       "      - run: |\n          cargo fmt --all --check\n          cargo test",
       "      - name: x\n        run: | # checks\n          node -e 1\n          node -e 0",
       "      - run: |2\n            node -e 1\n            node -e 0",
-      "      - run: |-\n          # comment\n          node -e 1\n          node -e 0",
-      "      - run: >\n          node -e 1\n            node -e 0",
+      "      - run: >\n          node -e 1\n\n          node -e 0",
+      "      - run: >2\n            node -e 1\n            node -e 0",
+      // 块里只有一条也不行：守卫不判断块里有几条命令。
+      "      - run: |\n          cargo test --workspace --locked",
+      '      - run: "node -e 1\n          node -e 0"',
+      "      - run: node -e 1\n\n          node -e 0",
+      "      - run:\n          cargo test",
     ];
-    for (const sample of caught)
-      expect(multiCommandRunBlocks(step(sample)), sample).toHaveLength(1);
-    const allowed = [
+    for (const sample of rejected)
+      expect(scanRuns(step(sample)).violations, sample).toHaveLength(1);
+    const accepted = [
       "      - run: cargo test",
-      "      - run: |\n          # why this runs\n          cargo test\n        working-directory: apps",
-      "      - name: x\n        run: |\n          cargo test\n        working-directory: apps",
-      "      - run: >\n          cargo clippy --workspace\n          -- -D warnings",
+      '      - run: "cargo test --workspace"',
+      "      - run: cargo test # the whole workspace",
+      "      - name: x\n        run: cargo test\n        working-directory: apps",
+      "      - run: cargo test\n        working-directory: apps",
     ];
-    for (const sample of allowed) expect(multiCommandRunBlocks(step(sample)), sample).toEqual([]);
+    for (const sample of accepted) expect(scanRuns(step(sample)).violations, sample).toEqual([]);
+  });
+
+  it("finds the first native run however it is quoted", () => {
+    const source = [
+      "    steps:",
+      "      - run: pnpm install --frozen-lockfile",
+      "      # cargo test runs later",
+      '      - run: "cargo test --workspace --locked"',
+      "      - run: rustup toolchain install",
+      "      - run: cargo fmt --all --check",
+    ].join("\n");
+    expect(firstNativeRun(source)).toBe(4);
   });
 
   it("keeps the full test gate bounded on Windows runners", () => {
