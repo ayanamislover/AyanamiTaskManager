@@ -580,10 +580,33 @@ fn s060_c16_begin_brief_modes() {
             "surface_version",
             "outcome",
             "acknowledged_handoffs",
+            // ATM-T-1208：没标单对话的连接（共用连接、认不出的客户端）在回执里说清要带 session。
+            "session_required",
             "brief_mode",
             "brief_truncated"
         ]
     );
+    assert_eq!(none["session_required"], true);
+    let single = w
+        .svc
+        .begin(
+            &agent(),
+            BeginRequest {
+                selector: ProjectSelector {
+                    code: Some("ATM".into()),
+                    ..ProjectSelector::default()
+                },
+                single_conversation: true,
+                op_id: Some("b-single".into()),
+                ..BeginRequest::new("claude-code")
+            },
+        )
+        .unwrap();
+    let single = w
+        .svc
+        .begin_brief(&agent(), &single, BeginBrief::None, 1200)
+        .unwrap();
+    assert!(single.get("session_required").is_none(), "{single}");
     let minimal = w
         .svc
         .begin_brief(&agent(), &begun, BeginBrief::Minimal, 5000)
@@ -601,6 +624,18 @@ fn s060_c16_begin_brief_modes() {
         .unwrap();
     assert_eq!(full["session"], begun.result["session"]["id"]);
     assert_eq!(full["brief_truncated"], true);
+    // ATM-T-1213：裁掉了分节就给出取回它们的调用。
+    assert!(
+        full["omitted_sections"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()),
+        "{full}"
+    );
+    assert_eq!(full["brief_retry"]["name"], "atm_brief", "{full}");
+    assert_eq!(
+        full["brief_retry"]["arguments"]["session"], full["session"],
+        "{full}"
+    );
     // S-005：8 条长记录、400 字符的预算下，身份字段一个不少（只有可裁剪的 body 被丢）。
     for k in ["scope", "session", "project", "surface_version", "outcome"] {
         assert!(full.get(k).is_some_and(|v| !v.is_null()), "{k}: {full}");
@@ -1059,6 +1094,164 @@ fn task_list_sort_by_time() {
         .unwrap_err();
         assert_eq!(e.code, ErrorCode::INVALID_CURSOR, "{from:?} → {to:?}");
     }
+}
+
+/// ATM-T-1206 / 1207：query 写一串任务 key 就按 key 精确列出；project=* 跨全部项目，按更新时间倒序、
+/// 带项目代码，翻页不重不漏；绑单个项目的过滤与其他排序、视图明确拒绝；回收站里的项目不出现。
+#[test]
+fn task_list_by_keys_and_across_projects() {
+    let w = world("rd-task-all");
+    let a: Vec<String> = (1..=4).map(|i| w.task(&format!("甲{i}"))).collect();
+    let keys_of = |v: &Value| -> Vec<String> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // 按 key：逗号、空格、顿号都能分隔，重复的只算一次；混进一个不是 key 的词就按文字搜。
+    let by = task_list(
+        &w,
+        TaskListRequest {
+            query: Some(format!("{}, {}、{} {}", a[3], a[1], a[3], a[1])),
+            ..TaskListRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(keys_of(&by), vec![a[1].clone(), a[3].clone()]);
+    let text = task_list(
+        &w,
+        TaskListRequest {
+            query: Some(format!("{} 甲", a[1])),
+            ..TaskListRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        text["returned_count"], 0,
+        "不是全为 key，按文字整体搜：{text}"
+    );
+
+    // 另一个项目也建两个，打乱更新时间。
+    let mut e = Vec::new();
+    for i in 1..=2 {
+        let r = w
+            .svc
+            .create_work_items(
+                &agent(),
+                &Target::new("PE", Some("EX"), format!("op-pe-{i}")),
+                vec![CreateItem {
+                    objective_id: None,
+                    ..item(&format!("乙{i}"))
+                }],
+            )
+            .unwrap();
+        e.push(r.result["items"][0]["key"].as_str().unwrap().to_owned());
+    }
+    let set = |project: &str, key: &str, at: &str| {
+        let no: i64 = key.rsplit('-').next().unwrap().parse().unwrap();
+        w.exec(&format!(
+            "UPDATE work_items SET updated_at = '{at}' WHERE project_id = '{project}' AND local_no = {no}"
+        ));
+    };
+    set("PA", &a[0], "2026-01-01T00:00:01.000Z");
+    set("PA", &a[1], "2026-01-01T00:00:05.000Z");
+    set("PA", &a[2], "2026-01-01T00:00:03.000Z");
+    set("PA", &a[3], "2026-01-01T00:00:02.000Z");
+    set("PE", &e[0], "2026-01-01T00:00:04.000Z");
+    set("PE", &e[1], "2026-01-01T00:00:06.000Z");
+    let all = |r: TaskListRequest| {
+        w.svc.task_list_all(
+            &agent(),
+            &TaskListRequest {
+                sort: TaskSort::UpdatedDesc,
+                ..r
+            },
+        )
+    };
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = all(TaskListRequest {
+            limit: 4,
+            cursor: cursor.clone(),
+            ..TaskListRequest::default()
+        })
+        .unwrap();
+        assert_eq!(page["project"], "*");
+        for i in page["items"].as_array().unwrap() {
+            assert!(i["title"].is_string() && i["project"].is_string(), "{i}");
+            seen.push(i["key"].as_str().unwrap().to_owned());
+        }
+        if page["has_more"] == false {
+            break;
+        }
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+    }
+    assert_eq!(
+        seen,
+        vec![
+            e[1].clone(),
+            a[1].clone(),
+            e[0].clone(),
+            a[2].clone(),
+            a[3].clone(),
+            a[0].clone()
+        ]
+    );
+    // 跨项目按 key。
+    let by = all(TaskListRequest {
+        query: Some(format!("{} {}", e[0], a[0])),
+        ..TaskListRequest::default()
+    })
+    .unwrap();
+    assert_eq!(keys_of(&by), vec![e[0].clone(), a[0].clone()]);
+    // 单项目的游标拿到跨项目用：无效。
+    let single = task_list(
+        &w,
+        TaskListRequest {
+            limit: 1,
+            ..TaskListRequest::default()
+        },
+    )
+    .unwrap();
+    let err = all(TaskListRequest {
+        cursor: single["next_cursor"].as_str().map(str::to_owned),
+        ..TaskListRequest::default()
+    })
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::INVALID_CURSOR);
+    // 不支持的组合明确拒绝。
+    for bad in [
+        TaskListRequest {
+            parent_key: Some(a[0].clone()),
+            ..TaskListRequest::default()
+        },
+        TaskListRequest {
+            mine_session: Some("S1".into()),
+            ..TaskListRequest::default()
+        },
+        TaskListRequest {
+            view: TaskView::Full,
+            ..TaskListRequest::default()
+        },
+    ] {
+        assert_eq!(all(bad).unwrap_err().code, ErrorCode::INVALID_ARGUMENT);
+    }
+    let err = w
+        .svc
+        .task_list_all(&agent(), &TaskListRequest::default())
+        .unwrap_err();
+    assert_eq!(err.details["field"], "sort");
+    // 回收站里的项目不出现。
+    w.exec("UPDATE projects SET lifecycle = 'TRASHED' WHERE id = 'PE'");
+    let left = all(TaskListRequest {
+        limit: 100,
+        ..TaskListRequest::default()
+    })
+    .unwrap();
+    assert!(keys_of(&left).iter().all(|k| !e.contains(k)), "{left}");
 }
 
 /// 02 §4.5：视图字段集与 field_mask 越界回显。
@@ -1580,13 +1773,14 @@ fn s069_c05_q05_ack_and_trace() {
             "waiting_on": null, "claimed_by_session_id": "S1", "claim_lease_until": w.col(&k, "claim_lease_until"),
         }])
     );
-    let args = &ack["details_cursor"]["arguments"];
+    // ATM-T-1213：预览已是全部实体，不带回查调用；回执自己的 project、op_id、session 就能回查。
+    assert!(ack.get("details_cursor").is_none(), "{ack}");
     let trace = search(
         &w,
         SearchRequest {
-            project: args["project"].as_str().map(str::to_owned),
-            op_id: args["op_id"].as_str().map(str::to_owned),
-            session: args["session"].as_str().map(str::to_owned),
+            project: ack["project"].as_str().map(str::to_owned),
+            op_id: ack["op_id"].as_str().map(str::to_owned),
+            session: ack["session"].as_str().map(str::to_owned),
             field_mask: vec!["op_id".into(), "entities".into()],
             max_chars: 50_000,
             ..SearchRequest::default()
@@ -1650,6 +1844,52 @@ fn s069_c05_q05_ack_and_trace() {
         },
     );
     assert_eq!(trace["operation"]["records"][0]["key"], "ATM-R-001");
+    // ATM-T-1213：一次建 15 个，预览截断，这时才带回查调用；原样执行能查到全部实体（peer r1 P2-02）。
+    let many = w
+        .svc
+        .create_work_items(
+            &agent(),
+            &Target::new("PA", Some("S1"), "op-many"),
+            (0..15).map(|i| item(&format!("批{i}"))).collect(),
+        )
+        .unwrap();
+    let ack = w
+        .svc
+        .mutation_ack("ATM", "work.create.batch", "op-many", Some("S1"), &many)
+        .unwrap();
+    assert_eq!(ack["entities_truncated"], true, "{ack}");
+    assert_eq!(ack["details_cursor"]["name"], "atm_search", "{ack}");
+    let args = &ack["details_cursor"]["arguments"];
+    let found = search(
+        &w,
+        SearchRequest {
+            project: args["project"].as_str().map(str::to_owned),
+            op_id: args["op_id"].as_str().map(str::to_owned),
+            session: args["session"].as_str().map(str::to_owned),
+            field_mask: args["field_mask"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f.as_str().unwrap().to_owned())
+                .collect(),
+            max_chars: args["max_chars"].as_u64().unwrap() as usize,
+            ..SearchRequest::default()
+        },
+    );
+    let keys: Vec<&str> = found["operation"]["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["key"].as_str().unwrap())
+        .collect();
+    let created: Vec<&str> = many.result["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, created, "{found}");
+    assert_eq!(keys.len(), 15);
     let e = w
         .svc
         .search(
@@ -1867,6 +2107,21 @@ fn r2_own_follows_the_lineage() {
     let other = with("SX");
     assert_eq!(other["own"], json!([]));
     assert_eq!(other["currentTask"], Value::Null);
+    // ATM-T-1213：派给 claude、正被 claude 的另一个活会话 S3 领着的任务，不是 S4 的 currentTask；
+    // S3 关了之后按 assignee 才算。
+    let c = w.task("三");
+    w.exec(&format!(
+        "INSERT INTO agent_sessions (project_id, id, agent_id, role, work_state, connection_state, started_at, updated_at)
+         VALUES ('PA', 'S3', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '{T}', '{T}'),
+                ('PA', 'S4', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '{T}', '{T}');
+         UPDATE work_items SET assignee_agent_id = 'claude', claimed_by_session_id = 'S3', status = 'CLAIMED'
+          WHERE project_id = 'PA' AND local_no = {n}",
+        T = "2026-01-01T00:00:00.000Z",
+        n = c.rsplit('-').next().unwrap().parse::<i64>().unwrap()
+    ));
+    assert_eq!(with("S4")["currentTask"], Value::Null);
+    w.exec("UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE project_id = 'PA' AND id = 'S3'");
+    assert_eq!(with("S4")["currentTask"]["key"], c.as_str());
 }
 
 /// 02 §4.3：types 只留点名的事件类型。

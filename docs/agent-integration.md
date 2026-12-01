@@ -88,12 +88,12 @@ Objective / Milestone / EPIC 用于表达目标和范围，不应作为长期直
 | `entities` | 总有 | 受影响实体的有界预览。每项有 `entity_type`、`key`、`version`；任务还有 `status`、`waiting_on`、`claimed_by_session_id`、`claim_lease_until`。版本是这次写入之后的版本，下一次写同一实体直接用它，不要自己加一。 |
 | `entity_count` | 总有 | 受影响实体的总数，不受预览截断影响。 |
 | `entities_truncated` | 总有 | 预览被截断时为 `true`；这时原样执行 `details_cursor` 取全部实体。 |
-| `details_cursor` | 总有 | 可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。 |
+| `details_cursor` | 按需 | 只在 `entities_truncated` 为 `true` 时出现：可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。 |
 | `normalized` | 按需 | 参数里用了别名或非规范写法时出现：`[{from, to}]`，说明改成了哪个规范名。下次直接用规范名。 |
 | `auto_applied` | 按需 | 自动补了 `start` 时出现：`[{task_key, operations}]`。 |
 | `refs` | 按需 | `atm_task_create`：本批序号（`"1"` 起）与 `client_ref` 到任务 key 的对照。 |
 | `checklist` | 按需 | `atm_task_create`：每个新任务的检查项 id，按任务 key 分组。 |
-| `adjusted` | 按需 | 服务端调整了参数时出现，例如 summary 太长被截断、全文移到 detail：`[{field, action, moved_to}]`。 |
+| `adjusted` | 按需 | 服务端调整了参数时出现，例如 summary 太长被截断、全文移到 detail：`[{field, action, moved_to, kept_chars}]`，`kept_chars` 是 summary 保留的字数（含末尾省略号）。 |
 | `deprecations` | 按需 | 用了仍然照收的旧写法时出现，说明该换成什么。 |
 | `merges` | 按需 | `edit` 带 `expected_fields` 时，与并发修改安全合并的字段。 |
 
@@ -120,19 +120,6 @@ Objective / Milestone / EPIC 用于表达目标和范围，不应作为长期直
   ],
   "entity_count": 1,
   "entities_truncated": false,
-  "details_cursor": {
-    "name": "atm_search",
-    "arguments": {
-      "project": "AYT-0001",
-      "op_id": "op-example",
-      "session": "<session>",
-      "field_mask": [
-        "op_id",
-        "entities"
-      ],
-      "max_chars": 50000
-    }
-  },
   "auto_applied": [
     {
       "task_key": "AYT-0001-T-0001",
@@ -147,6 +134,24 @@ Objective / Milestone / EPIC 用于表达目标和范围，不应作为长期直
       "to": "task_key"
     }
   ]
+}
+```
+
+一次建 13 个任务时实体预览被截断，回执里的 `details_cursor` 是这样一次调用，原样执行即可：
+
+```json
+{
+  "name": "atm_search",
+  "arguments": {
+    "project": "AYT-0001",
+    "op_id": "<op_id>",
+    "session": "<session>",
+    "field_mask": [
+      "op_id",
+      "entities"
+    ],
+    "max_chars": 50000
+  }
 }
 ```
 

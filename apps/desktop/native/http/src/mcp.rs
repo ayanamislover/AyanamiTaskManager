@@ -61,22 +61,50 @@ impl Profile {
                 let hash = hex(&Sha256::digest(
                     serde_json::to_vec(&schema).unwrap_or_default(),
                 ));
-                json!({
+                let mut tool = json!({
                     "name": t.name,
                     "description": t.description(),
                     "inputSchema": schema,
                     "annotations": {"readOnlyHint": t.read_only, "destructiveHint": t.destructive},
                     "_meta": {"surface_version": SURFACE_VERSION, "schema_hash": &hash[..16]},
-                })
+                });
+                // ATM-T-1205：读工具的返回结构（另计预算，见 [`Profile::output_bytes`]）。
+                if let Some(output) = crate::output::schema(t.name) {
+                    tool["outputSchema"] = output;
+                }
+                tool
             })
             .collect()
     }
 
-    /// 发布的工具数组的字节数（预算口径）。
+    /// 发布的工具数组的字节数（入参预算口径，U-7）：不含 `outputSchema`，它另有预算。
     pub fn bytes(&self) -> usize {
-        serde_json::to_vec(&self.tools_json())
+        let tools: Vec<Value> = self
+            .tools_json()
+            .into_iter()
+            .map(|mut t| {
+                if let Value::Object(m) = &mut t {
+                    m.remove("outputSchema");
+                }
+                t
+            })
+            .collect();
+        serde_json::to_vec(&tools)
             .map(|v| v.len())
             .unwrap_or(usize::MAX)
+    }
+
+    /// 这个 profile 发布的全部 `outputSchema` 的字节数（[`crate::output::OUTPUT_BUDGET`]，ATM-T-1205）。
+    pub fn output_bytes(&self) -> usize {
+        self.tools
+            .iter()
+            .filter_map(|t| crate::output::schema(t.name))
+            .map(|o| {
+                serde_json::to_vec(&o)
+                    .map(|v| v.len())
+                    .unwrap_or(usize::MAX)
+            })
+            .sum()
     }
 }
 

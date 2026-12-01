@@ -466,3 +466,50 @@ fn blank_identity_fields_are_absent_at_every_entry() {
     );
     assert_eq!(b["expected_target"], json!({"kind": "CREATE"}), "{b}");
 }
+
+/// ATM-T-1210：桥真正走的路径。共用连接（Claude 桌面版）上漏带 session 的写，resolve 报 SESSION_REQUIRED，
+/// 附上这条连接上在线的会话（项目、持有的任务），不默认绑定其中任何一个；别的连接的会话不列出来。
+#[test]
+fn shared_connections_list_their_online_sessions_on_session_required() {
+    let w = world("resolve-shared");
+    let shared = "5151:1700000000@local-agent-mode-ayanami-task-manager-core";
+    let begun = call_as(
+        &w,
+        Some(shared),
+        "core",
+        "atm_begin",
+        json!({"project": w.project, "resume": false, "brief": "none"}),
+    )["structuredContent"]
+        .clone();
+    let sid = begun["session"].as_str().unwrap().to_owned();
+    let (status, e) = resolve(
+        &w,
+        Some(shared),
+        "atm_record",
+        json!({"kind": "fact", "title": "t", "summary": "s"}),
+    );
+    assert_eq!(
+        (status, &e["code"]),
+        (422, &json!("SESSION_REQUIRED")),
+        "{e}"
+    );
+    let listed = e["details"]["connection_sessions"].as_array().unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|s| s["session"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!(sid)],
+        "{e}"
+    );
+    assert!(e.get("session").is_none_or(Value::is_null), "不替它挑：{e}");
+    // 另一条认不出的连接上没有在线会话：不附清单。
+    let (_, e) = resolve(
+        &w,
+        Some(DESKTOP),
+        "atm_record",
+        json!({"kind": "fact", "title": "t", "summary": "s"}),
+    );
+    assert_eq!(e["code"], json!("SESSION_REQUIRED"), "{e}");
+    assert!(e["details"].get("connection_sessions").is_none(), "{e}");
+}

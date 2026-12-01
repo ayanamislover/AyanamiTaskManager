@@ -11,10 +11,10 @@
 5. `atm_task_patch(task_key, operation: "complete", note, evidence)`：没 `start` 过的会自动先 `start`。
 6. `atm_end(summary)`。
 
-- **可以省略**：begin 之后省略 `project`，写操作还可以省略 `op_id`；Claude Code、Codex 读写都可以省略 `session`，其他客户端带上 begin 返回的 `session`。本会话持有的任务不需要 `expected_version`，只有 `edit`、`cancel`、`reopen` 和别人的任务需要。
+- **可以省略**：写操作可以省略 `op_id`，`atm_begin` 的 `agent_id` 省略时按客户端推出。begin 回执里有 `session_required: true` 时，ATM 在这条连接上无法可靠确定当前是哪个对话（例如 Claude 桌面版的共用连接），之后每次调用都要带上返回的 `session`，并把它写进压缩摘要；没有这个字段时 `project` 与 `session` 都可以省略。本会话持有的任务不需要 `expected_version`，只有 `edit`、`cancel`、`reopen` 和别人的任务需要。
 - **出错时**：照错误里的 `fix` 执行（见附录「错误信封」）。`fix.call` 是参数已经补齐的完整调用，可以原样执行。
 - **读 brief**：`next` 与 `nextTitles` 是可以开工的任务及标题，`ready`、`open` 是 READY 与未完成的任务数，`own` 是你已经领取的任务（直接写，不用再 `start`）。`stale` 是停在进行中却没人在做的任务（会话断了，或 `atm_end` 释放了领取），`mine: true` 的是你这个 agent_id 留下的，其中能直接 `start` 的（没有领取、依赖都已完成）排在 `next` 里新任务前面；`takeover: true` 的还挂着别人已过期的领取，接手或退回都要带条目里的 `version` 作 `expected_version` 并加 `takeover_stale: true`。开新任务前先给它们去向（接手、完成、退回或取消）。
-- **上下文压缩后**：调无参的 `atm_brief()`，不要重新 begin。
+- **上下文压缩后**：调 `atm_brief()`（`session_required` 时带上 `session`），不要重新 begin。找不回 session 时，`SESSION_REQUIRED` 报错的 `details.connection_sessions` 列出这条连接上在线的会话，凭项目、目录和持有的任务认出自己；认不出就 `atm_begin(cwd, resume: false)` 开新会话，不要借用别人的。这类连接上 `resume: true` 不会隐式接回还在线的会话，要接回就显式带上 `session`。
 - **子代理、复核**：`atm_begin(role: "SUBAGENT" | "REVIEWER")` 开自己的会话，之后显式传 `session`；它们不会顶替主会话。
 
 ## ATM 是什么
@@ -275,7 +275,7 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 
 | operation | 额外字段（粗体必填） | 只能单条 |
 | --- | --- | --- |
-| `start` | — |  |
+| `start` | `note` |  |
 | `complete` | `note`、`evidence`、`checklist` |  |
 | `verify` | — |  |
 | `verify_and_complete` | — | 是 |
@@ -283,8 +283,8 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 | `wait_user` | **`waiting_for`** |  |
 | `wait_agent` | **`waiting_for`** |  |
 | `ready` | — |  |
-| `release` | — |  |
-| `claim` | — |  |
+| `release` | `note` |  |
+| `claim` | `note` |  |
 | `cancel` | `cancel_reason`、`duplicate_of`、`superseded_by` |  |
 | `reopen` | — |  |
 | `edit` | `title`、`description`、`acceptance`、`target_date`、`parent_key`、`assignee_agent_id`、`depends_on`、`discovered_from`、`expected_fields` |  |
@@ -317,12 +317,12 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 | `entities` | 总有 | 受影响实体的有界预览。每项有 `entity_type`、`key`、`version`；任务还有 `status`、`waiting_on`、`claimed_by_session_id`、`claim_lease_until`。版本是这次写入之后的版本，下一次写同一实体直接用它，不要自己加一。 |
 | `entity_count` | 总有 | 受影响实体的总数，不受预览截断影响。 |
 | `entities_truncated` | 总有 | 预览被截断时为 `true`；这时原样执行 `details_cursor` 取全部实体。 |
-| `details_cursor` | 总有 | 可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。 |
+| `details_cursor` | 按需 | 只在 `entities_truncated` 为 `true` 时出现：可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。 |
 | `normalized` | 按需 | 参数里用了别名或非规范写法时出现：`[{from, to}]`，说明改成了哪个规范名。下次直接用规范名。 |
 | `auto_applied` | 按需 | 自动补了 `start` 时出现：`[{task_key, operations}]`。 |
 | `refs` | 按需 | `atm_task_create`：本批序号（`"1"` 起）与 `client_ref` 到任务 key 的对照。 |
 | `checklist` | 按需 | `atm_task_create`：每个新任务的检查项 id，按任务 key 分组。 |
-| `adjusted` | 按需 | 服务端调整了参数时出现，例如 summary 太长被截断、全文移到 detail：`[{field, action, moved_to}]`。 |
+| `adjusted` | 按需 | 服务端调整了参数时出现，例如 summary 太长被截断、全文移到 detail：`[{field, action, moved_to, kept_chars}]`，`kept_chars` 是 summary 保留的字数（含末尾省略号）。 |
 | `deprecations` | 按需 | 用了仍然照收的旧写法时出现，说明该换成什么。 |
 | `merges` | 按需 | `edit` 带 `expected_fields` 时，与并发修改安全合并的字段。 |
 
@@ -349,19 +349,6 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
   ],
   "entity_count": 1,
   "entities_truncated": false,
-  "details_cursor": {
-    "name": "atm_search",
-    "arguments": {
-      "project": "AYT-0001",
-      "op_id": "op-example",
-      "session": "<session>",
-      "field_mask": [
-        "op_id",
-        "entities"
-      ],
-      "max_chars": 50000
-    }
-  },
   "auto_applied": [
     {
       "task_key": "AYT-0001-T-0001",
@@ -376,6 +363,24 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
       "to": "task_key"
     }
   ]
+}
+```
+
+一次建 13 个任务时实体预览被截断，回执里的 `details_cursor` 是这样一次调用，原样执行即可：
+
+```json
+{
+  "name": "atm_search",
+  "arguments": {
+    "project": "AYT-0001",
+    "op_id": "<op_id>",
+    "session": "<session>",
+    "field_mask": [
+      "op_id",
+      "entities"
+    ],
+    "max_chars": 50000
+  }
 }
 ```
 

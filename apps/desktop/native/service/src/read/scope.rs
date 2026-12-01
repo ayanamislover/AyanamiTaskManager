@@ -87,6 +87,50 @@ impl Service {
         }
     }
 
+    /// 同一连接组（`X-ATM-Client`）上还在线的 PRIMARY 会话，最近活动的在前，最多 `limit` 个。
+    ///
+    /// 给承载多个对话的连接（Claude 桌面版共用一条 MCP 连接）报 SESSION_REQUIRED 时用：ATM 认不出是
+    /// 哪个对话，只列出来让 Agent 凭项目、目录、持有的任务认出自己，不替它挑（ATM-T-1210）。
+    pub fn connection_sessions(
+        &self,
+        principal: &Principal,
+        group: &str,
+        limit: usize,
+    ) -> Result<Vec<serde_json::Value>, DomainError> {
+        capability::require(principal, Capability::SessionRead)?;
+        let group = group.to_owned();
+        self.store()
+            .read(move |tx| {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT s.id, p.code, s.cwd, w.local_no, w.title, COALESCE(s.heartbeat_at, s.started_at)
+                           FROM agent_sessions s
+                           JOIN projects p ON p.id = s.project_id
+                           LEFT JOIN work_items w ON w.project_id = s.project_id AND w.id = s.current_work_item_id
+                          WHERE s.client_identity = ?1 AND s.connection_state = 'ONLINE' AND s.role = 'PRIMARY'
+                            AND p.lifecycle <> 'TRASHED'
+                          ORDER BY COALESCE(s.heartbeat_at, s.started_at) DESC, s.id DESC LIMIT ?2",
+                    )
+                    .map_err(db)?;
+                stmt.query_map(rusqlite::params![group, limit as i64], |r| {
+                    let code: String = r.get(1)?;
+                    let no: Option<i64> = r.get(3)?;
+                    Ok(serde_json::json!({
+                        "session": r.get::<_, String>(0)?,
+                        "project": code,
+                        "cwd": r.get::<_, Option<String>>(2)?,
+                        "task": no.map(|n| atm_domain::keys::task_key(&code, n)),
+                        "task_title": r.get::<_, Option<String>>(4)?,
+                        "last_seen_at": r.get::<_, String>(5)?,
+                    }))
+                })
+                .map_err(db)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db)
+            })
+            .map_err(super::read_error)
+    }
+
     /// owner 的读也续租（R11 P3；02 C-08：没有客户端身份的直连客户端，读也算心跳）：刷新这个 session 的
     /// 心跳，并给它持有的未终态领取续租，与新写入成功之后做的一样（[`crate::rebind`]）。
     /// 只对 Agent 生效；session 不存在或已关闭时什么都不做。这是读路径上唯一的写，失败不影响读的结果，

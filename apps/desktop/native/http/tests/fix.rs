@@ -156,12 +156,12 @@ fn the_fix_checks_reject_what_they_must() {
     let bad = Fix::Call {
         call: ToolCall {
             name: "atm_begin".into(),
-            arguments: json!({"cwd": "D:/x"}),
+            arguments: json!({"cwd": "D:/x", "role": "BOSS"}),
         },
         why: String::new(),
     };
     assert!(fix::valid(&good));
-    assert!(!fix::valid(&bad), "begin 缺 agent_id");
+    assert!(!fix::valid(&bad), "begin 的 role 不在枚举里");
     let envelope = |fix: Value, extra: Value| {
         let mut v = json!({"code": "VERSION_CONFLICT", "committed": false, "fix": fix});
         if let (Value::Object(m), Value::Object(x)) = (&mut v, extra) {
@@ -173,7 +173,7 @@ fn the_fix_checks_reject_what_they_must() {
     assert_eq!(fix::check(&envelope(ok.clone(), json!({}))), Ok(()));
     for (fix_value, extra) in [
         (
-            json!({"kind": "call", "call": {"name": "atm_begin", "arguments": {}}}),
+            json!({"kind": "call", "call": {"name": "atm_begin", "arguments": {"role": "BOSS"}}}),
             json!({}),
         ),
         (json!({"kind": "none"}), json!({})),
@@ -225,6 +225,65 @@ fn missing_sessions_and_reused_op_ids() {
     let found = call(&w, "memory", "atm_search", c["arguments"].clone());
     assert_ne!(found["isError"], json!(true), "{found}");
     assert!(found.to_string().contains("dup-1"), "{found}");
+}
+
+/// ATM-T-1208/1209/1210：Claude 桌面版共用一条连接（`local-agent-mode-*`）。begin 省略 agent_id 推出
+/// `claude-code`，回执标 `session_required`；之后漏带 session 的写报 SESSION_REQUIRED，附上这条连接上
+/// 在线的会话让它认出自己，但不替它挑。单对话客户端回执不标。
+#[test]
+fn shared_connections_say_session_is_required_and_list_their_sessions() {
+    let w = world("fix-shared");
+    let shared = "4242:99@local-agent-mode-ayanami-task-manager-core";
+    let begun = call_as(
+        &w,
+        Some(shared),
+        "core",
+        "atm_begin",
+        json!({"project": w.project, "resume": false, "brief": "none"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(begun["session_required"], json!(true), "{begun}");
+    let sid = begun["session"].as_str().unwrap().to_owned();
+    let scope = w
+        .svc
+        .session_scope(&Principal::authenticated_agent(None), &sid)
+        .unwrap();
+    assert_eq!(scope.agent_id, "claude-code");
+    let e = call_as(
+        &w,
+        Some(shared),
+        "core",
+        "atm_record",
+        json!({"kind": "fact", "title": "t", "summary": "s"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(e["code"], json!("SESSION_REQUIRED"), "{e}");
+    assert_eq!(e["fix"]["kind"], json!("add_param"));
+    let listed = e["details"]["connection_sessions"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{e}");
+    assert_eq!(listed[0]["session"], json!(sid));
+    assert_eq!(listed[0]["project"], json!(w.project));
+    // 带上之后照常写入。
+    let ok = call_as(
+        &w,
+        Some(shared),
+        "core",
+        "atm_record",
+        json!({"session": sid, "kind": "fact", "title": "t", "summary": "s"}),
+    );
+    assert_ne!(ok["isError"], json!(true), "{ok}");
+
+    let single = "4243:99@claude-code";
+    let begun = call_as(
+        &w,
+        Some(single),
+        "core",
+        "atm_begin",
+        json!({"project": w.project, "resume": false, "brief": "none"}),
+    )["structuredContent"]
+        .clone();
+    // 默认 session 由桥经 /mcp/resolve 补（这里直连 HTTP，没有桥），回执不标 session_required。
+    assert!(begun.get("session_required").is_none(), "{begun}");
 }
 
 /// 参数校验失败：能更正就是更正后的调用，不能就是 add_param 指向要补的参数；problems 在信封顶层。
@@ -511,5 +570,270 @@ fn busy_calls_wait_with_the_same_call() {
         e["fix"]["call"],
         json!({"name": "atm_task_get", "arguments": args}),
         "{e}"
+    );
+}
+
+/// ATM-T-1211：收尾少试错。等待中、阻塞中的任务直接 complete：fix 是一次原子的 [start, complete]，
+/// 原 complete 的 note 照留，照抄执行一次就 DONE。卡在前置或子任务上：fix 按 key 列出它们（带版本）。
+#[test]
+fn completion_gates_point_at_one_call_or_at_the_blocking_tasks() {
+    let w = world("fix-gates");
+    let s = w.session.clone();
+    let mk = |title: &str, extra: Value| -> String {
+        let mut item = json!({"title": title});
+        if let (Value::Object(m), Value::Object(x)) = (&mut item, extra) {
+            m.extend(x);
+        }
+        call(
+            &w,
+            "core",
+            "atm_task_create",
+            json!({"session": s, "items": [item]}),
+        )["structuredContent"]["entities"][0]["key"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let version = |k: &str| -> i64 {
+        call(
+            &w,
+            "core",
+            "atm_task_get",
+            json!({"session": s, "task_key": k}),
+        )["structuredContent"]["version"]
+            .as_i64()
+            .unwrap()
+    };
+    // 三种写法：不带版本、顶层带版本、单元素 items 带版本（peer r1 P1-01）。
+    for (n, (op, extra)) in [
+        ("wait_user", json!({"waiting_for": "等确认"})),
+        ("block", json!({"blocked_reason": "卡住"})),
+        ("wait_agent", json!({"waiting_for": "等别的 Agent"})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let k = mk(op, json!({}));
+        let mut args = json!({"session": s, "task_key": k, "operation": op});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        call(&w, "core", "atm_task_patch", args);
+        let v = version(&k);
+        let complete = match n {
+            0 => json!({"session": s, "task_key": k, "operation": "complete", "note": "做完了"}),
+            1 => {
+                json!({"session": s, "task_key": k, "operation": "complete", "note": "做完了", "expected_version": v})
+            }
+            _ => {
+                json!({"session": s, "items": [{"task_key": k, "operation": "complete", "note": "做完了", "expected_version": v}]})
+            }
+        };
+        let e = call(&w, "core", "atm_task_patch", complete)["structuredContent"].clone();
+        assert_eq!(e["code"], json!("COMPLETION_GATE_FAILED"), "{e}");
+        let fix = &e["fix"]["call"];
+        let items = fix["arguments"]["items"].as_array().unwrap();
+        assert_eq!(
+            (
+                &items[0]["operation"],
+                &items[1]["operation"],
+                &items[1]["note"]
+            ),
+            (&json!("start"), &json!("complete"), &json!("做完了")),
+            "{e}"
+        );
+        assert!(
+            items[1].get("expected_version").is_none(),
+            "版本只放在 start 上：{e}"
+        );
+        if n > 0 {
+            assert_eq!(items[0]["expected_version"], json!(v), "{e}");
+        }
+        let done = call(
+            &w,
+            "core",
+            fix["name"].as_str().unwrap(),
+            fix["arguments"].clone(),
+        );
+        assert_eq!(
+            done["structuredContent"]["entities"][0]["status"],
+            json!("DONE"),
+            "{done}"
+        );
+    }
+    // 过期的起始版本不能被悄悄放行：fix 照样带着它，执行时 VERSION_CONFLICT。
+    let k = mk("过期", json!({}));
+    call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": s, "task_key": k, "operation": "block", "blocked_reason": "卡住"}),
+    );
+    let stale = version(&k) - 1;
+    let e = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": s, "task_key": k, "operation": "complete", "expected_version": stale}),
+    )["structuredContent"]
+        .clone();
+    if e["code"] == json!("COMPLETION_GATE_FAILED") {
+        let fix = &e["fix"]["call"];
+        let r = call(
+            &w,
+            "core",
+            fix["name"].as_str().unwrap(),
+            fix["arguments"].clone(),
+        );
+        assert_eq!(
+            r["structuredContent"]["code"],
+            json!("VERSION_CONFLICT"),
+            "{r}"
+        );
+    } else {
+        assert_eq!(e["code"], json!("VERSION_CONFLICT"), "{e}");
+    }
+    let d = mk("前置", json!({}));
+    let c = mk("后置", json!({"depends_on": [d]}));
+    let e = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": s, "task_key": c, "operation": "complete"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(e["code"], json!("DEPENDENCY_NOT_READY"), "{e}");
+    assert_eq!(
+        (&e["fix"]["kind"], &e["fix"]["call"]["arguments"]["query"]),
+        (&json!("reread"), &json!(d)),
+        "{e}"
+    );
+    let listed = call(
+        &w,
+        "core",
+        "atm_task_list",
+        e["fix"]["call"]["arguments"].clone(),
+    );
+    let item = &listed["structuredContent"]["items"][0];
+    assert_eq!(item["key"], json!(d), "{listed}");
+    assert!(item["version"].is_number(), "{listed}");
+    let epic = mk("史诗", json!({"type": "EPIC"}));
+    let child = mk("子", json!({"parent": epic}));
+    let e = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": s, "task_key": epic, "operation": "complete"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(e["fix"]["call"]["arguments"]["query"], json!(child), "{e}");
+}
+
+/// peer r2 P2-05：别的会话领着、租约已过期的等待中任务，带 takeover_stale 直接 complete：fix 把接管意图与
+/// 起始版本一起放在 start 上，照抄执行一次就 DONE；不带接管意图的 complete 过不了领取保护。
+#[test]
+fn the_atomic_complete_fix_carries_takeover_to_start() {
+    let w = world("fix-takeover");
+    let s = w.session.clone();
+    let old = call_as(
+        &w,
+        Some("919:1@local-agent-mode-x"),
+        "core",
+        "atm_begin",
+        json!({"project": w.project, "resume": false, "brief": "none", "agent_id": "claude-code"}),
+    )["structuredContent"]["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let k = call(
+        &w,
+        "core",
+        "atm_task_create",
+        json!({"session": s, "items": [{"title": "被搁下的"}]}),
+    )["structuredContent"]["entities"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for args in [
+        json!({"session": old, "task_key": k, "operation": "start"}),
+        json!({"session": old, "task_key": k, "operation": "wait_user", "waiting_for": "等确认"}),
+    ] {
+        let r = call(&w, "core", "atm_task_patch", args);
+        assert_ne!(r["isError"], json!(true), "{r}");
+    }
+    let no: i64 = k.rsplit('-').next().unwrap().parse().unwrap();
+    w.svc
+        .store()
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE work_items SET claim_lease_until = '2000-01-01T00:00:00.000Z' WHERE local_no = ?1",
+                [no],
+            )
+        })
+        .unwrap();
+    let v = call(
+        &w,
+        "core",
+        "atm_task_get",
+        json!({"session": s, "task_key": k}),
+    )["structuredContent"]["version"]
+        .as_i64()
+        .unwrap();
+    // 不带接管意图：fix 里的 start 也不带，照抄执行被领取保护挡下，不会悄悄接管。
+    let e = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": s, "task_key": k, "operation": "complete", "expected_version": v}),
+    )["structuredContent"]
+        .clone();
+    let fix = &e["fix"]["call"];
+    assert!(
+        fix["arguments"]["items"][0].get("takeover_stale").is_none(),
+        "{e}"
+    );
+    let r = call(
+        &w,
+        "core",
+        fix["name"].as_str().unwrap(),
+        fix["arguments"].clone(),
+    );
+    assert_eq!(r["isError"], json!(true), "{r}");
+    assert_eq!(
+        call(
+            &w,
+            "core",
+            "atm_task_get",
+            json!({"session": s, "task_key": k})
+        )["structuredContent"]["status"],
+        json!("WAITING_USER")
+    );
+    let e = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": s, "task_key": k, "operation": "complete", "expected_version": v,
+               "takeover_stale": true, "note": "已处理"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(e["code"], json!("COMPLETION_GATE_FAILED"), "{e}");
+    let fix = &e["fix"]["call"];
+    let items = fix["arguments"]["items"].as_array().unwrap();
+    assert_eq!(
+        (&items[0]["takeover_stale"], &items[0]["expected_version"]),
+        (&json!(true), &json!(v)),
+        "{e}"
+    );
+    assert!(items[1].get("takeover_stale").is_none(), "{e}");
+    let done = call(
+        &w,
+        "core",
+        fix["name"].as_str().unwrap(),
+        fix["arguments"].clone(),
+    );
+    assert_eq!(
+        done["structuredContent"]["entities"][0]["status"],
+        json!("DONE"),
+        "{done}"
     );
 }

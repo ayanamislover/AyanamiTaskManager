@@ -12,7 +12,7 @@ use super::views::{
 };
 use super::{Ctx, db, too_large};
 use crate::write::Service;
-use atm_domain::capability::Capability;
+use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::keys;
 use atm_domain::principal::Principal;
@@ -194,15 +194,57 @@ fn like(text: &str) -> String {
     s
 }
 
+/// 单项目列表的选择集。排序（非默认时）与「query 按 key 解释」都进选择集，换了解释沿用旧游标是
+/// INVALID_CURSOR：同一个 query 字符串，旧版按文字搜、新版按 key 列，旧游标续读会静默漏项（peer r1 P2-04）。
+/// 默认排序、文字搜索不追加，已发出的游标照旧能续读。
+fn selection_value(base: Value, sort: TaskSort, by_keys: bool) -> Value {
+    let mut selection = base;
+    if let Value::Array(a) = &mut selection {
+        if sort != TaskSort::Priority {
+            a.push(json!(sort.as_str()));
+        }
+        if by_keys {
+            a.push(json!("keys-v1"));
+        }
+    }
+    selection
+}
+
+/// 标题或描述包含这段文字。
+fn text_query(q: &str, clauses: &mut Vec<String>, args: &mut Vec<Sql>) {
+    clauses.push("(w.title LIKE ? ESCAPE '\\' OR w.description LIKE ? ESCAPE '\\')".into());
+    args.push(Sql::Text(like(q)));
+    args.push(Sql::Text(like(q)));
+}
+
+/// query 按空白、逗号、顿号切开后每一段都能解析成任务 key 时，返回解析结果（去重、保持顺序）；
+/// 只要有一段不是，就不是 key 列表，照旧按文字搜索（ATM-T-1206）。
+fn key_tokens<T: PartialEq>(query: &str, parse: impl Fn(&str) -> Option<T>) -> Option<Vec<T>> {
+    let mut out = Vec::new();
+    for token in query
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、'))
+        .filter(|t| !t.is_empty())
+    {
+        let v = parse(token)?;
+        if !out.contains(&v) {
+            out.push(v);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 struct TaskFilter {
     clauses: Vec<String>,
     args: Vec<Sql>,
     selection: Value,
 }
 
-fn task_filter(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<TaskFilter, DomainError> {
-    let mut clauses = vec!["w.project_id = ?".to_owned()];
-    let mut args = vec![Sql::Text(cx.p.id.clone())];
+/// `status=open|closed|all|<状态>` 的条件；返回规范化后的值（进选择集）。
+fn status_clause(
+    r: &TaskListRequest,
+    clauses: &mut Vec<String>,
+    args: &mut Vec<Sql>,
+) -> Result<Option<String>, DomainError> {
     let status = r
         .status
         .as_deref()
@@ -240,6 +282,13 @@ fn task_filter(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<TaskFilter, DomainEr
             args.push(Sql::Text(s.to_owned()));
         }
     }
+    Ok(status)
+}
+
+fn task_filter(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<TaskFilter, DomainError> {
+    let mut clauses = vec!["w.project_id = ?".to_owned()];
+    let mut args = vec![Sql::Text(cx.p.id.clone())];
+    let status = status_clause(r, &mut clauses, &mut args)?;
     let owner = r.owner.as_deref().map(js_trim).filter(|s| !s.is_empty());
     if let Some(o) = owner {
         clauses.push("w.assignee_agent_id = ?".into());
@@ -281,10 +330,20 @@ fn task_filter(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<TaskFilter, DomainEr
         args.push(Sql::Text(m.to_owned()));
     }
     let query = r.query.as_deref().map(js_trim).filter(|s| !s.is_empty());
+    let mut by_keys = false;
     if let Some(q) = query {
-        clauses.push("(w.title LIKE ? ESCAPE '\\' OR w.description LIKE ? ESCAPE '\\')".into());
-        args.push(Sql::Text(like(q)));
-        args.push(Sql::Text(like(q)));
+        // ATM-T-1206：query 写的全是本项目的任务 key 时按 key 精确列出（一次取多个任务）。
+        match key_tokens(q, |t| keys::parse_task_key(&cx.p.code, t)) {
+            Some(nos) => {
+                by_keys = true;
+                clauses.push(format!(
+                    "w.local_no IN ({})",
+                    vec!["?"; nos.len()].join(", ")
+                ));
+                args.extend(nos.into_iter().map(Sql::Integer));
+            }
+            None => text_query(q, &mut clauses, &mut args),
+        }
     }
     if r.ready_only {
         clauses.push(READY_SQL.into());
@@ -306,13 +365,11 @@ fn task_filter(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<TaskFilter, DomainEr
         }
         None => None,
     };
-    let mut selection = json!([status, owner, parent, milestone, r.ready_only, query, mine]);
-    // 排序也进选择集，换排序沿用旧游标是 INVALID_CURSOR；原顺序不追加，已发出的游标照旧能续读。
-    if r.sort != TaskSort::Priority
-        && let Value::Array(a) = &mut selection
-    {
-        a.push(json!(r.sort.as_str()));
-    }
+    let selection = selection_value(
+        json!([status, owner, parent, milestone, r.ready_only, query, mine]),
+        r.sort,
+        by_keys,
+    );
     Ok(TaskFilter {
         clauses,
         args,
@@ -479,6 +536,179 @@ impl Service {
             Ok(with_echo(fitted, echo))
         })
     }
+
+    /// `atm_task_list(project:"*")`：跨全部项目列任务（ATM-T-1207）。按更新时间倒序，只出 core 视图并带
+    /// 项目代码；要详情用 `atm_task_get`。认 status、owner、ready_only、query（含跨项目的任务 key）；
+    /// 绑定单个项目的过滤（parent_key、milestone_id、mine）与其他排序、视图明确拒绝，不默默忽略。
+    pub fn task_list_all(
+        &self,
+        principal: &Principal,
+        r: &TaskListRequest,
+    ) -> Result<Value, DomainError> {
+        capability::require(principal, Capability::WorkRead)?;
+        for (field, given) in [
+            ("parent_key", r.parent_key.is_some()),
+            ("milestone_id", r.milestone_id.is_some()),
+            ("mine", r.mine_session.is_some()),
+            ("sort", r.sort != TaskSort::UpdatedDesc),
+            ("view", r.view != TaskView::Core),
+        ] {
+            if given {
+                return Err(DomainError::new(
+                    ErrorCode::INVALID_ARGUMENT,
+                    format!(
+                        "project=\"*\" 跨项目列表只按更新时间倒序、只出 core 视图，不能带 {field}：要这些请指定 project"
+                    ),
+                )
+                .detail("field", field));
+            }
+        }
+        let max_chars = clamp(r.max_chars, 500, 50_000);
+        let limit = clamp(r.limit, 1, 100);
+        self.store()
+            .read(|tx| {
+                let key = super::cursor_key(tx)?;
+                let mut clauses = vec!["p.lifecycle <> 'TRASHED'".to_owned()];
+                let mut args: Vec<Sql> = Vec::new();
+                let status = status_clause(r, &mut clauses, &mut args)?;
+                let owner = r.owner.as_deref().map(js_trim).filter(|s| !s.is_empty());
+                if let Some(o) = owner {
+                    clauses.push("w.assignee_agent_id = ?".into());
+                    args.push(Sql::Text(o.to_owned()));
+                }
+                let query = r.query.as_deref().map(js_trim).filter(|s| !s.is_empty());
+                if let Some(q) = query {
+                    match key_tokens(q, split_task_key) {
+                        Some(pairs) => {
+                            clauses.push(format!(
+                                "({})",
+                                vec!["(p.code = ? AND w.local_no = ?)"; pairs.len()].join(" OR ")
+                            ));
+                            for (code, no) in pairs {
+                                args.push(Sql::Text(code));
+                                args.push(Sql::Integer(no));
+                            }
+                        }
+                        None => text_query(q, &mut clauses, &mut args),
+                    }
+                }
+                if r.ready_only {
+                    clauses.push(READY_SQL.into());
+                }
+                let selection =
+                    selection_hash(&json!(["*", status, owner, r.ready_only, query]));
+                if let Some(token) = &r.cursor {
+                    let c = cursor::open_plain(&key, cursor::TASK_LIST_ALL, token)?;
+                    cursor::exact_keys(&c, &["s", "l"])?;
+                    if cursor::str_of(&c, "s")? != selection {
+                        return Err(cursor::tampered());
+                    }
+                    match c.get("l") {
+                        Some(Value::Null) => {}
+                        Some(Value::Array(l)) if l.len() == 3 => {
+                            let (Some(at), Some(code), Some(no)) =
+                                (l[0].as_str(), l[1].as_str(), l[2].as_i64())
+                            else {
+                                return Err(cursor::tampered());
+                            };
+                            clauses.push("(w.updated_at, p.code, w.local_no) < (?, ?, ?)".into());
+                            args.extend([
+                                Sql::Text(at.to_owned()),
+                                Sql::Text(code.to_owned()),
+                                Sql::Integer(no),
+                            ]);
+                        }
+                        _ => return Err(cursor::tampered()),
+                    }
+                }
+                args.push(Sql::Integer(limit as i64 + 1));
+                let cols = views::TASK_COLS
+                    .split(',')
+                    .map(|c| format!("w.{}", c.trim()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!(
+                    "SELECT {cols}, p.code FROM work_items w JOIN projects p ON p.id = w.project_id
+                      WHERE {} ORDER BY w.updated_at DESC, p.code DESC, w.local_no DESC LIMIT ?",
+                    clauses.join(" AND ")
+                );
+                let rows: Vec<(TaskRow, String)> = tx
+                    .prepare(&sql)
+                    .map_err(db)?
+                    .query_map(params_from_iter(args), |row| {
+                        Ok((TaskRow::from_row(row)?, row.get(20)?))
+                    })
+                    .map_err(db)?
+                    .collect::<rusqlite::Result<_>>()
+                    .map_err(db)?;
+                let seal = |last: Value| {
+                    let mut payload = Map::new();
+                    payload.insert("s".into(), json!(selection));
+                    payload.insert("l".into(), last);
+                    cursor::seal_plain(&key, cursor::TASK_LIST_ALL, payload)
+                };
+                let has_more = rows.len() > limit;
+                let mut items = Vec::new();
+                let mut item_cursors = Vec::new();
+                for (t, code) in rows.iter().take(limit) {
+                    items.push(Value::Object(select(
+                        cross_core(t, code),
+                        &r.field_mask,
+                    )));
+                    item_cursors.push(seal(json!([t.updated_at, code, t.local_no])));
+                }
+                let shape = rows.first().map(|(t, code)| cross_core(t, code));
+                let ignored_fields =
+                    shape.map_or_else(Vec::new, |s| ignored(&s, &r.field_mask));
+                let (echo, cost) = fit_ignored(&ignored_fields, max_chars);
+                let page = Page {
+                    items,
+                    item_cursors,
+                    has_more,
+                    retry_cursor: r.cursor.clone().unwrap_or_else(|| seal(Value::Null)),
+                };
+                let mut head = Map::new();
+                head.insert("project".into(), json!("*"));
+                head.insert("view".into(), json!("core"));
+                head.insert("sort".into(), json!("updated_desc"));
+                let fitted = fit_page(&head, max_chars - cost, &page, None, true).ok_or_else(|| {
+                    too_large(
+                        "预算无法容纳列表游标和回执",
+                        json!({ "recovery": { "action": "increase_max_chars", "preserve_cursor": true } }),
+                    )
+                })?;
+                Ok(with_echo(fitted, echo))
+            })
+            .map_err(super::read_error)
+    }
+}
+
+/// 跨项目列表的一项：core 视图加项目代码（与单项目 core 同名字段，snake_case）。
+fn cross_core(t: &TaskRow, code: &str) -> Map<String, Value> {
+    let v = json!({
+        "key": keys::task_key(code, t.local_no),
+        "project": code,
+        "status": t.status,
+        "phase": t.phase,
+        "waiting_on": t.waiting_on,
+        "progress": t.progress,
+        "progress_source": t.progress_source,
+        "version": t.version,
+        "updated_at": t.updated_at,
+        "title": t.title,
+    });
+    match jsify(v) {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    }
+}
+
+/// 跨项目的任务 key：`<项目代码>-T-<编号>`（项目代码自己也可能带连字符，按最后一个 `-T-` 切）。
+fn split_task_key(token: &str) -> Option<(String, i64)> {
+    let k = keys::normalize(token);
+    let (code, _) = k.rsplit_once("-T-")?;
+    let code = code.to_owned();
+    keys::parse_task_key(&code, &k).map(|n| (code, n))
 }
 
 fn with_echo(v: Value, echo: Map<String, Value>) -> Value {
@@ -771,5 +1001,30 @@ impl Service {
             let page = session_page(cx, r)?;
             fit_list(cx, "sessions", r, page, &SESSION_MASK)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// peer r1 P2-04：按 key 解释的 query 与旧版同一字符串的文字搜索不是同一个选择集（旧游标失效）；
+    /// 文字搜索、默认排序与 2.x / 改动前完全一样（旧游标照旧能续读）。
+    #[test]
+    fn key_queries_get_their_own_selection_but_text_queries_keep_theirs() {
+        let base = json!([null, null, null, null, false, "ATM-T-0001", null]);
+        let legacy = selection_hash(&base);
+        assert_eq!(
+            selection_hash(&selection_value(base.clone(), TaskSort::Priority, false)),
+            legacy
+        );
+        assert_ne!(
+            selection_hash(&selection_value(base.clone(), TaskSort::Priority, true)),
+            legacy
+        );
+        assert_ne!(
+            selection_hash(&selection_value(base.clone(), TaskSort::UpdatedDesc, true)),
+            selection_hash(&selection_value(base, TaskSort::UpdatedDesc, false))
+        );
     }
 }

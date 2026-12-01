@@ -2058,3 +2058,72 @@ fn w102_expected_fields_shape_is_checked_in_the_service() {
         }
     }
 }
+
+/// ATM-T-1214：建完即开工。同一事务：建 → start（领到本会话）；回执是开工后的状态；start 的门照常判，
+/// 过不了整批回滚、一个都不建；同一 op_id 重放拿回原回执；没写 start 的照旧 READY。
+#[test]
+fn create_can_start_in_the_same_transaction() {
+    let w = world("create-start");
+    let t = Target::new("PA", Some("S1"), "op-create-start");
+    let r = w
+        .svc
+        .create_work_items(
+            &agent(),
+            &t,
+            vec![
+                CreateItem {
+                    start: true,
+                    ..item("马上做")
+                },
+                item("以后做"),
+            ],
+        )
+        .unwrap();
+    let now = &r.result["items"][0];
+    let key = now["key"].as_str().unwrap().to_owned();
+    assert_eq!(now["status"], "IN_PROGRESS", "{now}");
+    assert_eq!(w.col(&key, "claimed_by_session_id"), "S1");
+    assert_eq!(w.events(&key), ["work.created", "work.started"]);
+    assert_eq!(r.result["items"][1]["status"], "READY");
+    // 重放：同一 op_id、同样内容。
+    let again = w
+        .svc
+        .create_work_items(
+            &agent(),
+            &t,
+            vec![
+                CreateItem {
+                    start: true,
+                    ..item("马上做")
+                },
+                item("以后做"),
+            ],
+        )
+        .unwrap();
+    assert!(again.replayed);
+    assert_eq!(again.result["items"][0]["key"], key.as_str());
+    // 前置没完成：start 过不了门，整批回滚。
+    let before: i64 = w
+        .scalar("SELECT COUNT(*) FROM work_items WHERE project_id = 'PA'")
+        .as_i64()
+        .unwrap();
+    let blocker = w.task("前置");
+    w.refused(ErrorCode::DEPENDENCY_NOT_READY, || {
+        w.create_as(
+            &agent(),
+            Some("S1"),
+            vec![CreateItem {
+                start: true,
+                depends_on: vec![blocker.clone()],
+                ..item("等前置")
+            }],
+        )
+    });
+    assert_eq!(
+        w.scalar("SELECT COUNT(*) FROM work_items WHERE project_id = 'PA'")
+            .as_i64()
+            .unwrap(),
+        before + 1,
+        "只多了前置本身"
+    );
+}

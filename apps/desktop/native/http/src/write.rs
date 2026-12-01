@@ -46,6 +46,22 @@ pub fn client_name(group: &str) -> Option<&str> {
         .filter(|n| !n.is_empty())
 }
 
+/// 省略 agent_id 时按客户端名推出（ATM-T-1209）：Claude Code（含桌面版共用连接的 `local-agent-mode-*`）
+/// 是 `claude-code`，Codex 是 `codex`，与这两家一直以来显式传的值一致，resume 照样接得上；
+/// 其余客户端用它自己的名字。没有客户端名（直连 HTTP）时推不出。
+pub fn default_agent_id(group: Option<&str>) -> Option<String> {
+    let name = group.and_then(client_name)?;
+    let lower = name.to_ascii_lowercase();
+    let agent = if lower == "claude-code" || lower.starts_with("local-agent-mode-") {
+        "claude-code"
+    } else if lower == "codex-mcp-client" {
+        "codex"
+    } else {
+        name
+    };
+    Some(agent.to_owned())
+}
+
 /// 这个连接是不是白名单里的单对话客户端。
 pub fn single_conversation(group: Option<&str>) -> bool {
     group.and_then(client_name).is_some_and(|name| {
@@ -284,7 +300,9 @@ impl Surface {
             if r.get("summaryTruncated") == Some(&Value::Bool(true)) {
                 m.insert(
                     "adjusted".into(),
-                    json!([{"field": "summary", "action": "truncated", "moved_to": "detail"}]),
+                    // ATM-T-1212：写之前看不出断在哪，回执说清保留了多少字（含末尾的省略号）。
+                    json!([{"field": "summary", "action": "truncated", "moved_to": "detail",
+                            "kept_chars": atm_service::memory::SUMMARY_MAX}]),
                 );
             }
         }
@@ -297,7 +315,11 @@ impl Surface {
     /// 不能让 Agent 以为没开成而重试（重试会再开一个），改为指向 atm_brief。
     fn begin(&self, p: &Principal, tool: &'static Tool, a: &Args<'_>) -> Result<Value, Envelope> {
         let cwd = a.str("cwd");
-        let mut req = BeginRequest::new(a.str("agent_id").unwrap_or_default());
+        let agent = a
+            .str("agent_id")
+            .or_else(|| default_agent_id(p.client_group()))
+            .unwrap_or_default();
+        let mut req = BeginRequest::new(agent);
         req.selector = workspace::selector(a.str("project"), cwd.as_deref());
         // A1 按「规范化后的 cwd」接回：存 realpath，同一目录不同写法也是同一个。
         req.cwd = req.selector.canonical_path.clone().or(cwd.clone());
@@ -414,6 +436,11 @@ impl Surface {
                 assignee_agent_id: i.str("assignee_agent_id"),
                 ..CreateItem::default()
             };
+            // ATM-T-1214：status IN_PROGRESS 就是「建好就由本会话开工」：建成 READY，同一事务里 start。
+            if item.status == Some(Status::InProgress) {
+                item.status = Some(Status::Ready);
+                item.start = true;
+            }
             // R11 P1-4 第 5 条：形如任务 key 的是已有任务，否则是本批的引用（client_ref 或序号）。
             for v in i.strs("depends_on") {
                 match link.resolve(&v) {
@@ -968,6 +995,8 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
         "block" => (&["blocked_reason"], &["blocked_reason"]),
         "wait_agent" | "wait_user" => (&["waiting_for"], &["waiting_for"]),
         "complete" => (&["note", "evidence", "checklist"], &[]),
+        // ATM-T-1212：开工、领取、释放时顺手说一句，记成这个任务的一条进度。
+        "start" | "claim" | "release" => (&["note"], &[]),
         "cancel" => (&["cancel_reason", "duplicate_of", "superseded_by"], &[]),
         "edit" => (
             &[

@@ -16,6 +16,8 @@ pub(crate) const RETIRED: [&str; 8] = ["b3", "tl1", "rc1", "rl1", "sl1", "s1", "
 
 pub(crate) const BRIEF: &str = "b4";
 pub(crate) const TASK_LIST: &str = "tl2";
+/// 跨项目的任务列表（ATM-T-1207）：不绑项目，载荷里是选择集与最后一项。
+pub(crate) const TASK_LIST_ALL: &str = "ta1";
 pub(crate) const RECORD_LIST: &str = "rl2";
 pub(crate) const SESSION_LIST: &str = "sl2";
 pub(crate) const SEARCH: &str = "s2";
