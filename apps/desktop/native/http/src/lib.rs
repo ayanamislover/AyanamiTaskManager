@@ -15,6 +15,7 @@
 pub mod agent;
 pub mod fix;
 pub mod mcp;
+pub mod output;
 pub mod resolve;
 pub mod rest;
 pub mod schema;

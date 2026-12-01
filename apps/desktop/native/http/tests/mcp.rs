@@ -323,3 +323,138 @@ fn task_list_star_lists_every_project() {
         "{r}"
     );
 }
+
+/// outputSchema 的最小校验器：type（单个或数组）、properties（出现的字段才查）、items。
+fn conforms(schema: &Value, v: &Value, path: &str) -> Result<(), String> {
+    if let Some(ty) = schema.get("type") {
+        let kinds: Vec<&str> = match ty {
+            Value::String(s) => vec![s.as_str()],
+            Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+            _ => return Err(format!("{path}: type 写法不对")),
+        };
+        let ok = kinds.iter().any(|k| match *k {
+            "string" => v.is_string(),
+            "integer" => v.is_i64() || v.is_u64(),
+            "number" => v.is_number(),
+            "boolean" => v.is_boolean(),
+            "object" => v.is_object(),
+            "array" => v.is_array(),
+            "null" => v.is_null(),
+            _ => false,
+        });
+        if !ok {
+            return Err(format!("{path}: 要 {kinds:?}，实际是 {v}"));
+        }
+    }
+    if let (Some(Value::Object(props)), Value::Object(obj)) = (schema.get("properties"), v) {
+        for (k, sub) in props {
+            if let Some(x) = obj.get(k) {
+                conforms(sub, x, &format!("{path}.{k}"))?;
+            }
+        }
+    }
+    if let (Some(items), Value::Array(list)) = (schema.get("items"), v) {
+        for (n, x) in list.iter().enumerate() {
+            conforms(items, x, &format!("{path}[{n}]"))?;
+        }
+    }
+    Ok(())
+}
+
+/// ATM-T-1205：读工具发布 outputSchema；各种真实返回（不同视图、field_mask、截断、跨项目、按 key、
+/// 对账视图、最近进度，以及出错时的信封）都符合它。没有 outputSchema 的工具不发布。
+#[test]
+fn read_tools_publish_output_schemas_their_results_conform_to() {
+    let w = world("mcp-output");
+    let s = w.session.clone();
+    call(
+        &w,
+        "core",
+        "atm_progress_add",
+        json!({"session": s, "task_key": w.task, "summary": "进展"}),
+    );
+    let listed = rpc_as(&w, None, "core", "tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap().clone();
+    let schema_of = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t["name"] == json!(name))
+            .and_then(|t| t.get("outputSchema"))
+            .cloned()
+    };
+    for t in &tools {
+        let name = t["name"].as_str().unwrap();
+        assert_eq!(
+            t.get("outputSchema").is_some(),
+            matches!(name, "atm_task_list" | "atm_task_get" | "atm_brief"),
+            "{name}"
+        );
+    }
+    let cases = [
+        ("atm_task_list", json!({"project": w.project})),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "view": "context"}),
+        ),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "view": "full", "sort": "updated_desc"}),
+        ),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "view": "reconcile", "include_active": true}),
+        ),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "field_mask": ["key"]}),
+        ),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "view": "full", "max_chars": 500}),
+        ),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "query": w.task}),
+        ),
+        ("atm_task_list", json!({"project": "*"})),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "status": "weird"}),
+        ),
+        (
+            "atm_task_get",
+            json!({"project": w.project, "task_key": w.task}),
+        ),
+        (
+            "atm_task_get",
+            json!({"project": w.project, "task_key": w.task, "view": "full", "last_progress": 3}),
+        ),
+        (
+            "atm_task_get",
+            json!({"project": w.project, "task_key": w.task, "field_mask": ["status"]}),
+        ),
+        (
+            "atm_task_get",
+            json!({"project": w.project, "task_key": "NOPE-T-9"}),
+        ),
+        ("atm_brief", json!({"session": s})),
+        ("atm_brief", json!({"session": s, "since_seq": 1})),
+        ("atm_brief", json!({"session": s, "max_chars": 300})),
+        ("atm_brief", json!({})),
+    ];
+    let mut errors = 0;
+    for (tool, args) in cases {
+        let r = call(&w, "core", tool, args.clone());
+        if r["isError"] == json!(true) {
+            errors += 1;
+        }
+        let schema = schema_of(tool).unwrap();
+        conforms(&schema, &r["structuredContent"], tool).unwrap_or_else(|e| {
+            panic!(
+                "{tool} {args}: {e}
+{r}"
+            )
+        });
+    }
+    assert!(errors >= 3, "要覆盖出错时的信封");
+}

@@ -112,6 +112,22 @@ fn each_profile_publishes_exactly_its_tools() {
     }
 }
 
+/// ATM-T-1205：outputSchema 另有预算，不占 U-7 的入参预算（用户 2026-12-01 定）。
+#[test]
+fn output_schemas_fit_their_own_budget() {
+    // 数字写死：常量被改大时这条要变红。
+    assert_eq!(atm_http::output::OUTPUT_BUDGET, 3_072);
+    for p in &PROFILES {
+        assert!(
+            p.output_bytes() <= atm_http::output::OUTPUT_BUDGET,
+            "{}: {} > {}",
+            p.name,
+            p.output_bytes(),
+            atm_http::output::OUTPUT_BUDGET
+        );
+    }
+}
+
 /// U-7：合并后 core 不超过 2.0 core + actions；memory、actions 不超过 2.0 的单 profile 预算。
 #[test]
 fn every_profile_fits_its_byte_budget() {

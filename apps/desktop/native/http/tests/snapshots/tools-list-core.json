@@ -163,6 +163,53 @@
     "_meta": {
       "surface_version": "v6",
       "schema_hash": "39196dba742e1fe8"
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "own": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "next": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "nextTitles": {
+          "type": "object"
+        },
+        "stale": {
+          "type": "array"
+        },
+        "currentTask": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
     }
   },
   {
@@ -241,6 +288,115 @@
     "_meta": {
       "surface_version": "v6",
       "schema_hash": "9d674ccc0dd39a56"
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "view": {
+          "type": "string"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "task_key": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "waiting_on": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "progress": {
+                "type": "number"
+              },
+              "version": {
+                "type": "integer"
+              },
+              "updated_at": {
+                "type": "string"
+              },
+              "acceptance": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "assignee_agent_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "claimed_by_session_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "claim_lease_until": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "waiting_for": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "blocked_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": "string"
+              },
+              "classification": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "has_more": {
+          "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
     }
   },
   {
@@ -290,6 +446,100 @@
     "_meta": {
       "surface_version": "v6",
       "schema_hash": "82c8e634a4e084a9"
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "task_key": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "waiting_on": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "progress": {
+          "type": "number"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "acceptance": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "assignee_agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "claimed_by_session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "claim_lease_until": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "waiting_for": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "blocked_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "classification": {
+          "type": "string"
+        },
+        "recent_progress": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "summary": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
     }
   },
   {
