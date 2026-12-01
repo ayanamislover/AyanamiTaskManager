@@ -565,7 +565,7 @@ const ACK_EXTRA: &[(&str, &str)] = &[
     ),
     (
         "adjusted",
-        "服务端调整了参数时出现，例如 summary 太长被截断、全文移到 detail：`[{field, action, moved_to}]`。",
+        "服务端调整了参数时出现，例如 summary 太长被截断、全文移到 detail：`[{field, action, moved_to, kept_chars}]`，`kept_chars` 是 summary 保留的字数（含末尾省略号）。",
     ),
     (
         "deprecations",

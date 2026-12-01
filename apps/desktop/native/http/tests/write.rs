@@ -292,6 +292,11 @@ fn task_patch_rejects_mixed_batches_and_stray_fields() {
             .contains(&json!("task_key")),
         "{p}"
     );
+    // ATM-T-1212：start 收 note。
+    assert!(
+        p["allowed"].as_array().unwrap().contains(&json!("note")),
+        "{p}"
+    );
     let e = err(&call(
         &w,
         "core",
@@ -423,7 +428,7 @@ fn record_adjusts_long_summaries_and_takes_feedback() {
     .clone();
     assert_eq!(
         ack["adjusted"],
-        json!([{"field": "summary", "action": "truncated", "moved_to": "detail"}])
+        json!([{"field": "summary", "action": "truncated", "moved_to": "detail", "kept_chars": 300}])
     );
     let ack = ok(&call(
         &w,

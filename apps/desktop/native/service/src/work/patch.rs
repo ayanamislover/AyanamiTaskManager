@@ -185,9 +185,16 @@ fn validate_item(item: &PatchItem) -> Result<(), DomainError> {
             }
         }
     }
+    // ATM-T-1212：start、claim、release 也收 note（一条进度）；evidence 与 checklist 仍只给 complete。
+    if !matches!(
+        op,
+        Operation::Complete | Operation::Start | Operation::Claim | Operation::Release
+    ) && item.note.is_some()
+    {
+        return Err(unexpected("note"));
+    }
     if op != Operation::Complete {
         for (field, given) in [
-            ("note", item.note.is_some()),
             ("evidence", item.evidence.is_some()),
             ("checklist", item.checklist.is_some()),
         ] {
@@ -453,6 +460,7 @@ fn apply(
         Operation::Claim | Operation::Start => {
             start_preconditions(w, &task, &key, item.takeover_stale)?;
             claim_and_start(w, &mut task, target, op, &key)?;
+            op_note(w, &task, &key, item)?;
         }
         Operation::Release => {
             let claim = task.claim();
@@ -476,6 +484,7 @@ fn apply(
                 Value::Null,
                 false,
             )?;
+            op_note(w, &task, &key, item)?;
             w.session_effect(&task.id, SessionEffect::Idle)?;
         }
         Operation::Ready => {
@@ -693,6 +702,27 @@ pub(crate) fn complete_write(
     task.drop_claim();
     commit(w, task, key, "work.completed", op, before, extra, false)?;
     w.session_effect(&task.id, SessionEffect::Idle)
+}
+
+/// start、claim、release 带的 note：状态写入之后记一条进度（同一事务，不推版本；ATM-T-1212）。
+fn op_note(w: &mut Work<'_>, task: &Task, key: &str, item: &PatchItem) -> Result<(), DomainError> {
+    let Some(note) = item.note.as_deref() else {
+        return Ok(());
+    };
+    w.add_progress(
+        task,
+        key,
+        &super::core::NewProgress {
+            summary: js_trim(note),
+            percent: None,
+            bucket: None,
+            completed: Value::Array(Vec::new()),
+            next: Value::Array(Vec::new()),
+            blocker: None,
+            evidence: Value::Array(Vec::new()),
+        },
+    )?;
+    Ok(())
 }
 
 /// complete 带的 note / evidence：一条进度（不单独推版本，随 complete 的 +1）。

@@ -300,7 +300,9 @@ impl Surface {
             if r.get("summaryTruncated") == Some(&Value::Bool(true)) {
                 m.insert(
                     "adjusted".into(),
-                    json!([{"field": "summary", "action": "truncated", "moved_to": "detail"}]),
+                    // ATM-T-1212：写之前看不出断在哪，回执说清保留了多少字（含末尾的省略号）。
+                    json!([{"field": "summary", "action": "truncated", "moved_to": "detail",
+                            "kept_chars": atm_service::memory::SUMMARY_MAX}]),
                 );
             }
         }
@@ -988,6 +990,8 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
         "block" => (&["blocked_reason"], &["blocked_reason"]),
         "wait_agent" | "wait_user" => (&["waiting_for"], &["waiting_for"]),
         "complete" => (&["note", "evidence", "checklist"], &[]),
+        // ATM-T-1212：开工、领取、释放时顺手说一句，记成这个任务的一条进度。
+        "start" | "claim" | "release" => (&["note"], &[]),
         "cancel" => (&["cancel_reason", "duplicate_of", "superseded_by"], &[]),
         "edit" => (
             &[
