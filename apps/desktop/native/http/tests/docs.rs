@@ -720,6 +720,13 @@ fn mutation_ack(w: &World) -> String {
     out.push_str(&table(&["字段", "出现", "含义"], &[], &rows));
     out.push_str("\n下例是一次真实的 `atm_task_patch` 回执：用了别名 `key`，任务还没开工所以先自动 `start` 再 `verify`。会话 id 与租约时间换成了占位符。\n\n");
     out.push_str(&format!("```json\n{}\n```\n", placeholders(w, &example)));
+    // 一次建 13 个任务时预览被截断，回执带上 details_cursor。op_id 是 ATM 生成的，换成占位符。
+    let cursor = &many["details_cursor"];
+    assert_eq!(cursor["name"], "atm_search", "details_cursor 不是 atm_search 调用：{many}");
+    let generated = many["op_id"].as_str().unwrap();
+    let cursor = placeholders(w, cursor).replace(generated, "<op_id>");
+    out.push_str("\n一次建 13 个任务时实体预览被截断，回执里的 `details_cursor` 是这样一次调用，原样执行即可：\n\n");
+    out.push_str(&format!("```json\n{cursor}\n```\n"));
     out
 }
 

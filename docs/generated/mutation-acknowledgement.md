@@ -70,6 +70,24 @@
 }
 ```
 
+一次建 13 个任务时实体预览被截断，回执里的 `details_cursor` 是这样一次调用，原样执行即可：
+
+```json
+{
+  "name": "atm_search",
+  "arguments": {
+    "project": "AYT-0001",
+    "op_id": "<op_id>",
+    "session": "<session>",
+    "field_mask": [
+      "op_id",
+      "entities"
+    ],
+    "max_chars": 50000
+  }
+}
+```
+
 <!-- prettier-ignore-end -->
 
 <!-- MUTATION_ACK_CONTRACT:END -->
