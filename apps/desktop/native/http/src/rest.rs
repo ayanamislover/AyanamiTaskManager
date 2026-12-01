@@ -921,6 +921,7 @@ fn checked(
         crate::schema::Rejected {
             problems,
             corrected,
+            without_unknown: None,
         },
     );
     if let Fix::Call { why, .. } = &mut envelope.fix {

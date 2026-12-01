@@ -178,6 +178,9 @@ pub struct Rejected {
     pub problems: Vec<Problem>,
     /// 每个问题都能按 `did_you_mean` 自动更正时，更正后的完整参数（`fix.call` 用）；否则 `None`。
     pub corrected: Option<Map<String, Value>>,
+    /// 问题全是工具不收的参数、却不能自动更正（没有近似的名字）时：去掉它们之后的完整参数。它们可能带着
+    /// 调用方的意图，所以不算更正，`fix.call` 另说明去掉了什么；同样再校验一遍，过不了就不给。
+    pub without_unknown: Option<Map<String, Value>>,
 }
 
 impl Tool {
@@ -225,6 +228,11 @@ impl Tool {
         {
             r.corrected = None;
         }
+        if let Some(c) = &r.without_unknown
+            && self.validate_once(&Value::Object(c.clone())).is_err()
+        {
+            r.without_unknown = None;
+        }
         Err(r)
     }
 
@@ -241,6 +249,7 @@ impl Tool {
                             .allowed("object"),
                     ],
                     corrected: None,
+                    without_unknown: None,
                 });
             }
         };
@@ -276,10 +285,14 @@ impl Tool {
                 normalized: v.renamed,
             });
         }
+        // 输出参数本来就不含不认识的键（嵌套的也是）：问题全是这一种时，它就是去掉它们后的调用。
+        let only_unknown = v.problems.iter().all(|p| p.problem == ProblemKind::Unknown);
+        let without_unknown = (!v.fixable && only_unknown).then(|| args.clone());
         let corrected = v.fixable.then_some(args);
         Err(Rejected {
             problems: v.problems,
             corrected,
+            without_unknown,
         })
     }
 }

@@ -243,30 +243,30 @@ async fn rpc(
     }
 }
 
-/// 参数校验失败的信封：能自动更正时 `fix.call` 是更正后的完整调用（11 §3）；否则 `add_param`
-/// 指向第一个要补或要改的参数（problems 按路径排好序，缺的必填项与写错的值都在里面）。
+/// 参数校验失败的信封：能自动更正时 `fix.call` 是更正后的完整调用（11 §3）；问题全是工具不收的参数时，
+/// `fix.call` 是去掉它们之后的调用；否则 `add_param` 指向第一个要补或要改的参数（problems 按路径排好序，
+/// 缺的必填项优先，不指向不收的参数：那里要的是去掉，不是补上）。
 pub fn invalid_argument(tool: &Tool, rejected: crate::schema::Rejected) -> Envelope {
-    let fix = match rejected.corrected {
-        Some(args) => Fix::Call {
-            call: ToolCall {
-                name: tool.name.to_owned(),
-                arguments: Value::Object(args),
-            },
+    let call = |args| ToolCall {
+        name: tool.name.to_owned(),
+        arguments: Value::Object(args),
+    };
+    let fix = match (rejected.corrected, rejected.without_unknown) {
+        (Some(args), _) => Fix::Call {
+            call: call(args),
             why: "按 problems 更正后的同一调用（did_you_mean 已代入，不起作用的参数已去掉）"
                 .to_owned(),
         },
-        None => {
-            let first = rejected
-                .problems
-                .iter()
-                .find(|p| p.problem == atm_domain::error::ProblemKind::Missing)
-                .or(rejected.problems.first());
-            Fix::AddParam {
-                tool: tool.name.to_owned(),
-                param: first.map_or_else(String::new, |p| p.path.clone()),
-                why: "按 problems 补上或改正这个参数，再调同一个工具".to_owned(),
-            }
-        }
+        (None, Some(args)) => Fix::Call {
+            call: call(args),
+            why: crate::fix::without_unknown_why(rejected.problems.iter().map(|p| p.path.as_str())),
+        },
+        (None, None) => Fix::AddParam {
+            tool: tool.name.to_owned(),
+            param: crate::fix::param_to_fix(&rejected.problems)
+                .map_or_else(String::new, |p| p.path.clone()),
+            why: "按 problems 补上或改正这个参数，再调同一个工具".to_owned(),
+        },
     };
     Envelope::new(
         DomainError::invalid_argument(rejected.problems),
