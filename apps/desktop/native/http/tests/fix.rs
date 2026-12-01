@@ -572,3 +572,101 @@ fn busy_calls_wait_with_the_same_call() {
         "{e}"
     );
 }
+
+/// ATM-T-1211：收尾少试错。等待中、阻塞中的任务直接 complete：fix 是一次原子的 [start, complete]，
+/// 原 complete 的 note 照留，照抄执行一次就 DONE。卡在前置或子任务上：fix 按 key 列出它们（带版本）。
+#[test]
+fn completion_gates_point_at_one_call_or_at_the_blocking_tasks() {
+    let w = world("fix-gates");
+    let s = w.session.clone();
+    let mk = |title: &str, extra: Value| -> String {
+        let mut item = json!({"title": title});
+        if let (Value::Object(m), Value::Object(x)) = (&mut item, extra) {
+            m.extend(x);
+        }
+        call(
+            &w,
+            "core",
+            "atm_task_create",
+            json!({"session": s, "items": [item]}),
+        )["structuredContent"]["entities"][0]["key"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    for (op, extra) in [
+        ("wait_user", json!({"waiting_for": "等确认"})),
+        ("block", json!({"blocked_reason": "卡住"})),
+    ] {
+        let k = mk(op, json!({}));
+        let mut args = json!({"session": s, "task_key": k, "operation": op});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        call(&w, "core", "atm_task_patch", args);
+        let e = call(
+            &w,
+            "core",
+            "atm_task_patch",
+            json!({"session": s, "task_key": k, "operation": "complete", "note": "做完了"}),
+        )["structuredContent"]
+            .clone();
+        assert_eq!(e["code"], json!("COMPLETION_GATE_FAILED"), "{e}");
+        let fix = &e["fix"]["call"];
+        let items = fix["arguments"]["items"].as_array().unwrap();
+        assert_eq!(
+            (
+                &items[0]["operation"],
+                &items[1]["operation"],
+                &items[1]["note"]
+            ),
+            (&json!("start"), &json!("complete"), &json!("做完了")),
+            "{e}"
+        );
+        let done = call(
+            &w,
+            "core",
+            fix["name"].as_str().unwrap(),
+            fix["arguments"].clone(),
+        );
+        assert_eq!(
+            done["structuredContent"]["entities"][0]["status"],
+            json!("DONE"),
+            "{done}"
+        );
+    }
+    let d = mk("前置", json!({}));
+    let c = mk("后置", json!({"depends_on": [d]}));
+    let e = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": s, "task_key": c, "operation": "complete"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(e["code"], json!("DEPENDENCY_NOT_READY"), "{e}");
+    assert_eq!(
+        (&e["fix"]["kind"], &e["fix"]["call"]["arguments"]["query"]),
+        (&json!("reread"), &json!(d)),
+        "{e}"
+    );
+    let listed = call(
+        &w,
+        "core",
+        "atm_task_list",
+        e["fix"]["call"]["arguments"].clone(),
+    );
+    let item = &listed["structuredContent"]["items"][0];
+    assert_eq!(item["key"], json!(d), "{listed}");
+    assert!(item["version"].is_number(), "{listed}");
+    let epic = mk("史诗", json!({"type": "EPIC"}));
+    let child = mk("子", json!({"parent": epic}));
+    let e = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": s, "task_key": epic, "operation": "complete"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(e["fix"]["call"]["arguments"]["query"], json!(child), "{e}");
+}

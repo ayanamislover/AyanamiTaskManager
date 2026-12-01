@@ -614,6 +614,9 @@ fn item_mut<'a>(args: &'a mut Value, key: &str) -> Option<&'a mut Map<String, Va
 
 /// 完成门：缺「先 start」就给 start；只差检查项没勾时，给预填了检查项 id 的同一个 complete；其余先读全貌。
 fn g_gate(e: &DomainError, ctx: &Ctx<'_>, state: Option<&Value>) -> Option<Fix> {
+    if let Some(fix) = start_then_complete(e, ctx) {
+        return Some(fix);
+    }
     if let Some(fix) = g_next(e, ctx, state) {
         return Some(fix);
     }
@@ -632,7 +635,78 @@ fn g_gate(e: &DomainError, ctx: &Ctx<'_>, state: Option<&Value>) -> Option<Fix> 
             why: "这些检查项还没勾：确认都做完了，就随 complete 一起勾上".into(),
         });
     }
+    // ATM-T-1211：卡在子任务或前置上时，把它们连状态和版本一起列出来，不是重读这个任务自己。
+    let blocking: Vec<&str> = reasons
+        .iter()
+        .filter(|r| {
+            matches!(
+                r["code"].as_str(),
+                Some("CHILD_INCOMPLETE" | "DEPENDENCY_INCOMPLETE")
+            )
+        })
+        .filter_map(|r| r["task_key"].as_str())
+        .collect();
+    if let Some(fix) = list_tasks(
+        ctx,
+        &blocking,
+        "这些子任务或前置还没结束（列出了它们的状态与版本）：先把它们做完或处置掉，再 complete",
+    ) {
+        return Some(fix);
+    }
     Some(reread(e, ctx))
+}
+
+/// 按 key 列出几个任务（`atm_task_list` 的 query 认任务 key，ATM-T-1206）。
+fn list_tasks(ctx: &Ctx<'_>, keys: &[&str], why: &str) -> Option<Fix> {
+    if keys.is_empty() || ctx.project().is_none() {
+        return None;
+    }
+    let query = keys.join(" ");
+    // query 有长度上限：放不下就交给调用方的兜底。
+    if query.chars().count() > 500 {
+        return None;
+    }
+    Some(Fix::Reread {
+        call: call(
+            ctx,
+            "atm_task_list",
+            obj(json!({"query": query, "limit": keys.len().min(100)})),
+        ),
+        why: why.into(),
+    })
+}
+
+/// ATM-T-1211：等待中、阻塞中的任务直接 complete 被状态门挡下、服务说要先 start 时，给出一次原子的
+/// `[start, complete]`（原 complete 带的 note、evidence、checklist 照留），不是只给 start、做完再试一次。
+/// 只处理单条 complete 的原调用；批里有别的条目时交给通常的出路。
+fn start_then_complete(e: &DomainError, ctx: &Ctx<'_>) -> Option<Fix> {
+    let next = e.details.get("next")?.as_object()?;
+    if next.get("operation").and_then(Value::as_str) != Some("start") {
+        return None;
+    }
+    let key = ctx.task_key(e)?;
+    if op_of(ctx, &key).as_deref() != Some("complete") {
+        return None;
+    }
+    let item: Map<String, Value> = match ctx.args.get("items").and_then(Value::as_array) {
+        Some(list) => match list.as_slice() {
+            [Value::Object(one)] => one.clone(),
+            _ => return None,
+        },
+        None => ctx
+            .args
+            .iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "project" | "session" | "op_id"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    };
+    let start = obj(json!({"task_key": key, "operation": "start"}));
+    Some(Fix::Call {
+        call: call(ctx, "atm_task_patch", obj(json!({"items": [start, item]}))),
+        why:
+            "等待或阻塞中的任务要先 start 才能 complete：这一次调用在同一事务里先 start 再 complete"
+                .into(),
+    })
 }
 
 /// ATM-T-1191：completed 却还攥着在做的任务。能直接照做的出路是改成 paused（给每个写交接、照常释放）；
@@ -817,10 +891,26 @@ fn g_too_large(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix>
     })
 }
 
-fn g_dependency(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
-    Some(Fix::Call {
-        call: call(ctx, "atm_task_list", obj(json!({"ready_only": true}))),
-        why: "前置任务还没完成：先做就绪的任务".into(),
+fn g_dependency(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    // ATM-T-1211：列出没完成的那几个前置（状态与版本），不是泛泛地列就绪任务。
+    let keys: Vec<&str> = e
+        .details
+        .get("dependencies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["task_key"].as_str())
+        .collect();
+    list_tasks(
+        ctx,
+        &keys,
+        "前置还没完成（列出了它们的状态与版本）：先把它们做完，或者 edit 去掉这条依赖，再回来",
+    )
+    .or_else(|| {
+        Some(Fix::Call {
+            call: call(ctx, "atm_task_list", obj(json!({"ready_only": true}))),
+            why: "前置任务还没完成：先做就绪的任务".into(),
+        })
     })
 }
 
