@@ -104,7 +104,7 @@ static BEGIN_SIGNALS: [Field; 7] = [
 ];
 
 static BEGIN_FIELDS: [Field; 22] = [
-    Field::new("agent_id", Ty::Text { max: 128 }).required(),
+    Field::new("agent_id", Ty::Text { max: 128 }),
     Field::new("cwd", Ty::Text { max: 0 }),
     PROJECT,
     Field::new("allow_project_create", Ty::Bool).default("false"),
@@ -151,7 +151,7 @@ fn begin_check(args: &Map<String, Value>) -> Vec<Problem> {
 
 pub static BEGIN: Tool = Tool {
     name: "atm_begin",
-    summary: "开始或接续会话并返回 brief。开工只调这一次，直接用返回的 brief；上下文压缩后改调无参的 atm_brief。在仓库里首次使用加 allow_project_create:true。resume 默认 auto：自动接上本 Agent 已退出的上一会话；要新会话传 resume:false。例：{agent_id:\"claude-code\", cwd:\"D:/repo\"}",
+    summary: "开始或接续会话并返回 brief。开工只调这一次，直接用返回的 brief；压缩后改调 atm_brief。在仓库里首次使用加 allow_project_create:true。agent_id 省略时按客户端推出。resume 默认 auto：自动接上本 Agent 已退出的上一会话；要新会话传 resume:false。例：{cwd:\"D:/repo\"}",
     fields: &BEGIN_FIELDS,
     check: Some(begin_check),
     read_only: false,
@@ -1045,7 +1045,7 @@ pub fn find(name: &str) -> Option<&'static Tool> {
 pub static PROFILES: [Profile; 3] = [
     Profile {
         name: "core",
-        instructions: "MCP surface v6 · core。ATM 是本机任务账本。流程：atm_begin(agent_id, cwd) 只调一次，直接用返回的 brief（next 与 nextTitles 是可以开工的任务及标题，own 是你已领取的任务，直接写、不用再 start；stale 是没人在做的进行中任务，开新任务前先给它们去向）→ atm_task_patch(task_key, operation:\"start\") → 干活 → atm_task_patch(task_key, operation:\"complete\", note, evidence) → atm_end(summary)。在仓库里首次使用时 begin 加 allow_project_create:true。begin 之后可以省略 project，写操作还可以省略 op_id；Claude Code、Codex 读写都可以省略 session，其他客户端带上 begin 返回的 session。子代理和复核会话用 role 开自己的会话并显式传 session。只有 edit、cancel、reopen 和别人的任务需要 expected_version。出错时照 error.fix 执行。上下文压缩后调无参的 atm_brief()，不要重新 begin。",
+        instructions: "MCP surface v6 · core。ATM 是本机任务账本。流程：atm_begin(cwd) 只调一次，直接用返回的 brief（next 与 nextTitles 是可以开工的任务及标题，own 是你已领取的任务，直接写、不用再 start；stale 是没人在做的进行中任务，开新任务前先给它们去向）→ atm_task_patch(task_key, operation:\"start\") → 干活 → atm_task_patch(task_key, operation:\"complete\", note, evidence) → atm_end(summary)。在仓库里首次使用时 begin 加 allow_project_create:true。写操作可以省略 op_id。begin 回执里有 session_required:true 时，之后每次调用都带上返回的 session（把它写进压缩摘要）；没有这个字段时 project 与 session 都可以省略。子代理和复核会话用 role 开自己的会话并显式传 session。只有 edit、cancel、reopen 和别人的任务需要 expected_version。出错时照 error.fix 执行。上下文压缩后调 atm_brief()（session_required 时带上 session），不要重新 begin。",
         tools: &CORE_TOOLS,
         hidden: &OLD_TOOLS,
         budget: CORE_BUDGET,

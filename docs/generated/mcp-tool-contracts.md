@@ -12,7 +12,7 @@
 
 | Profile | 发布 | 只收不发布 | 字节 | 预算 | 余量 | tools SHA-256 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `core` | 9 | 2 | 16,154 | 16,180 | 26 | `cf295173b2ac8f2c7cc5dfb2b8fb7e0e5a7a996abf29115d0d2db19ce92ae784` |
+| `core` | 9 | 2 | 16,104 | 16,180 | 76 | `cfa69c6f9b97f31ba380c82ebaf1043b0a7652de86015eabc5a1cc104107396c` |
 | `memory` | 4 | 2 | 4,280 | 9,728 | 5,448 | `27562ff43277e6af819ac1a18d5020bc1a90bb4e17570688e087017b99d6dfdf` |
 | `actions` | 1 | 10 | 4,193 | 9,728 | 5,535 | `f9ac663af45d987a6cbd6ff575eb15ea58ac01c8ce45990b83542137b05b3e2a` |
 
@@ -20,7 +20,7 @@
 
 ### `core`
 
-> MCP surface v6 · core。ATM 是本机任务账本。流程：atm_begin(agent_id, cwd) 只调一次，直接用返回的 brief（next 与 nextTitles 是可以开工的任务及标题，own 是你已领取的任务，直接写、不用再 start；stale 是没人在做的进行中任务，开新任务前先给它们去向）→ atm_task_patch(task_key, operation:"start") → 干活 → atm_task_patch(task_key, operation:"complete", note, evidence) → atm_end(summary)。在仓库里首次使用时 begin 加 allow_project_create:true。begin 之后可以省略 project，写操作还可以省略 op_id；Claude Code、Codex 读写都可以省略 session，其他客户端带上 begin 返回的 session。子代理和复核会话用 role 开自己的会话并显式传 session。只有 edit、cancel、reopen 和别人的任务需要 expected_version。出错时照 error.fix 执行。上下文压缩后调无参的 atm_brief()，不要重新 begin。
+> MCP surface v6 · core。ATM 是本机任务账本。流程：atm_begin(cwd) 只调一次，直接用返回的 brief（next 与 nextTitles 是可以开工的任务及标题，own 是你已领取的任务，直接写、不用再 start；stale 是没人在做的进行中任务，开新任务前先给它们去向）→ atm_task_patch(task_key, operation:"start") → 干活 → atm_task_patch(task_key, operation:"complete", note, evidence) → atm_end(summary)。在仓库里首次使用时 begin 加 allow_project_create:true。写操作可以省略 op_id。begin 回执里有 session_required:true 时，之后每次调用都带上返回的 session（把它写进压缩摘要）；没有这个字段时 project 与 session 都可以省略。子代理和复核会话用 role 开自己的会话并显式传 session。只有 edit、cancel、reopen 和别人的任务需要 expected_version。出错时照 error.fix 执行。上下文压缩后调 atm_brief()（session_required 时带上 session），不要重新 begin。
 
 ### `memory`
 
@@ -34,7 +34,7 @@
 
 | Profile | 工具 | 只读 | destructive | schema hash |
 | --- | --- | --- | --- | --- |
-| `core` | `atm_begin` | false | false | `2b3c652ab9399364` |
+| `core` | `atm_begin` | false | false | `48b8ae933a32625b` |
 | `core` | `atm_brief` | true | false | `39196dba742e1fe8` |
 | `core` | `atm_task_list` | true | false | `9d674ccc0dd39a56` |
 | `core` | `atm_task_get` | true | false | `82c8e634a4e084a9` |
@@ -63,7 +63,7 @@
 
 ### `atm_begin`
 
-开始或接续会话并返回 brief。开工只调这一次，直接用返回的 brief；上下文压缩后改调无参的 atm_brief。在仓库里首次使用加 allow_project_create:true。resume 默认 auto：自动接上本 Agent 已退出的上一会话；要新会话传 resume:false。例：{agent_id:"claude-code", cwd:"D:/repo"} 必填：agent_id。 参数：agent_id≤128；project≤20；allow_project_create 默认 false；mode=auto|quick|project，默认 auto；role=PRIMARY|SUBAGENT|REVIEWER|OBSERVER，默认 PRIMARY；resume=true|false|auto，默认 auto；session≤128；predecessor_session_id≤128；parent_session_id≤128；title≤400；brief=none|minimal|full，默认 full；max_chars=400–5000，默认 1200；op_id≤128。
+开始或接续会话并返回 brief。开工只调这一次，直接用返回的 brief；压缩后改调 atm_brief。在仓库里首次使用加 allow_project_create:true。agent_id 省略时按客户端推出。resume 默认 auto：自动接上本 Agent 已退出的上一会话；要新会话传 resume:false。例：{cwd:"D:/repo"} 参数：agent_id≤128；project≤20；allow_project_create 默认 false；mode=auto|quick|project，默认 auto；role=PRIMARY|SUBAGENT|REVIEWER|OBSERVER，默认 PRIMARY；resume=true|false|auto，默认 auto；session≤128；predecessor_session_id≤128；parent_session_id≤128；title≤400；brief=none|minimal|full，默认 full；max_chars=400–5000，默认 1200；op_id≤128。
 
 ### `atm_brief`
 

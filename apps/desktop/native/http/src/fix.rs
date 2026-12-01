@@ -15,7 +15,6 @@
 
 use crate::schema::Tool;
 use crate::tools;
-use crate::write::client_name;
 use atm_domain::error::{
     Committed, DomainError, Envelope, ErrorCode, Fix, FixKind, ProblemKind, ToolCall,
 };
@@ -39,6 +38,7 @@ pub type Gen = fn(&DomainError, &Ctx<'_>, Option<&Value>) -> Option<Fix>;
 
 /// 带出路与状态的信封。
 pub fn envelope(e: DomainError, committed: Committed, ctx: &Ctx<'_>) -> Envelope {
+    let e = with_connection_sessions(e, ctx);
     let state = state(&e, ctx);
     let generated = generator(e.code).and_then(|g| g(&e, ctx, state.as_ref()));
     let (fix, degraded) = match generated {
@@ -149,12 +149,7 @@ impl Ctx<'_> {
                     .ok()
                     .map(|x| x.agent_id)
             })
-            .or_else(|| {
-                self.principal
-                    .client_group()
-                    .and_then(client_name)
-                    .map(str::to_owned)
-            })
+            .or_else(|| crate::write::default_agent_id(self.principal.client_group()))
     }
 
     /// 出错的任务：details 里点名的，否则单条调用的 task_key。
@@ -662,12 +657,32 @@ fn g_unfinished(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix
 }
 
 /// 没有会话：补上 begin 返回的 session（A3）。
-fn g_session_required(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
-    Some(add_param(
-        ctx,
-        "session",
-        "带上 atm_begin 返回的 session；还没开会话就先 atm_begin",
-    ))
+fn g_session_required(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    let why = if e.details.contains_key("connection_sessions") {
+        "这条连接承载多个对话，ATM 认不出你是哪一个，每次调用都要带 session：用你 atm_begin 拿到的那个\
+         （details.connection_sessions 列出这条连接上在线的会话，可凭项目、目录、持有的任务认出自己）；\
+         找不回就 atm_begin(cwd, resume:true) 接回"
+    } else {
+        "带上 atm_begin 返回的 session；还没开会话就先 atm_begin"
+    };
+    Some(add_param(ctx, "session", why))
+}
+
+/// 承载多个对话的连接上报 SESSION_REQUIRED 时，附上这条连接上在线的会话（ATM-T-1210）。
+/// 单对话客户端有默认 session，不会走到这里；查不到或出错时原样返回，不让附加信息挡住错误本身。
+fn with_connection_sessions(e: DomainError, ctx: &Ctx<'_>) -> DomainError {
+    if e.code != ErrorCode::SESSION_REQUIRED
+        || crate::write::single_conversation(ctx.principal.client_group())
+    {
+        return e;
+    }
+    let Some(group) = ctx.principal.client_group() else {
+        return e;
+    };
+    match ctx.svc.connection_sessions(ctx.principal, group, 5) {
+        Ok(list) if !list.is_empty() => e.detail("connection_sessions", list),
+        _ => e,
+    }
 }
 
 /// session 不存在：知道是哪个 Agent 就重新 begin（resume:auto 会接上能接的）；不知道就换一个有效的 session。

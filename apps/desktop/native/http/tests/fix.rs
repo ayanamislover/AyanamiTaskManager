@@ -156,12 +156,12 @@ fn the_fix_checks_reject_what_they_must() {
     let bad = Fix::Call {
         call: ToolCall {
             name: "atm_begin".into(),
-            arguments: json!({"cwd": "D:/x"}),
+            arguments: json!({"cwd": "D:/x", "role": "BOSS"}),
         },
         why: String::new(),
     };
     assert!(fix::valid(&good));
-    assert!(!fix::valid(&bad), "begin 缺 agent_id");
+    assert!(!fix::valid(&bad), "begin 的 role 不在枚举里");
     let envelope = |fix: Value, extra: Value| {
         let mut v = json!({"code": "VERSION_CONFLICT", "committed": false, "fix": fix});
         if let (Value::Object(m), Value::Object(x)) = (&mut v, extra) {
@@ -173,7 +173,7 @@ fn the_fix_checks_reject_what_they_must() {
     assert_eq!(fix::check(&envelope(ok.clone(), json!({}))), Ok(()));
     for (fix_value, extra) in [
         (
-            json!({"kind": "call", "call": {"name": "atm_begin", "arguments": {}}}),
+            json!({"kind": "call", "call": {"name": "atm_begin", "arguments": {"role": "BOSS"}}}),
             json!({}),
         ),
         (json!({"kind": "none"}), json!({})),
@@ -225,6 +225,65 @@ fn missing_sessions_and_reused_op_ids() {
     let found = call(&w, "memory", "atm_search", c["arguments"].clone());
     assert_ne!(found["isError"], json!(true), "{found}");
     assert!(found.to_string().contains("dup-1"), "{found}");
+}
+
+/// ATM-T-1208/1209/1210：Claude 桌面版共用一条连接（`local-agent-mode-*`）。begin 省略 agent_id 推出
+/// `claude-code`，回执标 `session_required`；之后漏带 session 的写报 SESSION_REQUIRED，附上这条连接上
+/// 在线的会话让它认出自己，但不替它挑。单对话客户端回执不标。
+#[test]
+fn shared_connections_say_session_is_required_and_list_their_sessions() {
+    let w = world("fix-shared");
+    let shared = "4242:99@local-agent-mode-ayanami-task-manager-core";
+    let begun = call_as(
+        &w,
+        Some(shared),
+        "core",
+        "atm_begin",
+        json!({"project": w.project, "resume": false, "brief": "none"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(begun["session_required"], json!(true), "{begun}");
+    let sid = begun["session"].as_str().unwrap().to_owned();
+    let scope = w
+        .svc
+        .session_scope(&Principal::authenticated_agent(None), &sid)
+        .unwrap();
+    assert_eq!(scope.agent_id, "claude-code");
+    let e = call_as(
+        &w,
+        Some(shared),
+        "core",
+        "atm_record",
+        json!({"kind": "fact", "title": "t", "summary": "s"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(e["code"], json!("SESSION_REQUIRED"), "{e}");
+    assert_eq!(e["fix"]["kind"], json!("add_param"));
+    let listed = e["details"]["connection_sessions"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{e}");
+    assert_eq!(listed[0]["session"], json!(sid));
+    assert_eq!(listed[0]["project"], json!(w.project));
+    // 带上之后照常写入。
+    let ok = call_as(
+        &w,
+        Some(shared),
+        "core",
+        "atm_record",
+        json!({"session": sid, "kind": "fact", "title": "t", "summary": "s"}),
+    );
+    assert_ne!(ok["isError"], json!(true), "{ok}");
+
+    let single = "4243:99@claude-code";
+    let begun = call_as(
+        &w,
+        Some(single),
+        "core",
+        "atm_begin",
+        json!({"project": w.project, "resume": false, "brief": "none"}),
+    )["structuredContent"]
+        .clone();
+    // 默认 session 由桥经 /mcp/resolve 补（这里直连 HTTP，没有桥），回执不标 session_required。
+    assert!(begun.get("session_required").is_none(), "{begun}");
 }
 
 /// 参数校验失败：能更正就是更正后的调用，不能就是 add_param 指向要补的参数；problems 在信封顶层。

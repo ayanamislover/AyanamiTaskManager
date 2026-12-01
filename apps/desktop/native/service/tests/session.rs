@@ -640,6 +640,16 @@ fn p1_3_auto_resume() {
         m.result["resumeCandidates"][0]["next"]["predecessor_session_id"],
         m.result["resumeCandidates"][0]["sessionId"]
     );
+    // ATM-T-1210：每个候选带辨认信息，Agent 能凭时间、结束原因和任务认出压缩前的自己。
+    for c in m.result["resumeCandidates"].as_array().unwrap() {
+        assert!(c["startedAt"].is_string(), "{c}");
+        assert!(c["lastSeenAt"].is_string(), "{c}");
+        assert_eq!(c["closeReason"], "HEARTBEAT_TIMEOUT", "{c}");
+        assert!(
+            c.get("task").is_some() && c.get("taskTitle").is_some(),
+            "{c}"
+        );
+    }
 }
 
 /// 00 C-08「超时阈值沿用 2.0」：扫描读存着的 `recovery.sessionTimeoutMinutes`，读法与 2.x 一样

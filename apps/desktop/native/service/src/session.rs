@@ -625,6 +625,33 @@ enum Plan {
     },
 }
 
+/// 接回候选的辨认信息：开始、最后活动、结束原因，以及最后持有的任务与标题（ATM-T-1210）。
+fn candidate_view(
+    tx: &Transaction<'_>,
+    project: &str,
+    code: &str,
+    id: &str,
+) -> Result<Value, DomainError> {
+    tx.query_row(
+        "SELECT s.started_at, COALESCE(s.heartbeat_at, s.started_at), s.close_reason, w.local_no, w.title
+           FROM agent_sessions s
+           LEFT JOIN work_items w ON w.project_id = s.project_id AND w.id = s.current_work_item_id
+          WHERE s.project_id = ?1 AND s.id = ?2",
+        params![project, id],
+        |r| {
+            let no: Option<i64> = r.get(3)?;
+            Ok(json!({
+                "startedAt": r.get::<_, String>(0)?,
+                "lastSeenAt": r.get::<_, String>(1)?,
+                "closeReason": r.get::<_, Option<String>>(2)?,
+                "task": no.map(|n| atm_domain::keys::task_key(code, n)),
+                "taskTitle": r.get::<_, Option<String>>(4)?,
+            }))
+        },
+    )
+    .map_err(db)
+}
+
 fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
     let tx = c.tx;
     let project = c.project;
@@ -1205,6 +1232,10 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
         "acknowledgedHandoffs": acknowledged,
         "sequence": c.sequence,
     });
+    if !b.req.single_conversation {
+        // ATM-T-1208：这条连接承载多个对话（或认不出客户端），没有默认 session，之后每次调用都要带它。
+        result["sessionRequired"] = json!(true);
+    }
     if let Some((c, path)) = &created {
         // C-L03：marker 与 git exclude 由调用方在提交之后写。
         let view = c.view(path.as_ref());
@@ -1214,10 +1245,16 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
     }
     if !candidates.is_empty() {
         // R11 P1-3：多个候选不阻塞开工，列出来并给出带 predecessor 的 begin。
-        result["resumeCandidates"] = json!(candidates
-            .iter()
-            .map(|id| json!({ "sessionId": id, "next": { "operation": "begin", "resume": true, "predecessor_session_id": id } }))
-            .collect::<Vec<_>>());
+        // ATM-T-1210：只给 id 时 Agent 认不出哪个是压缩前的自己，附上开始与最后活动时间、结束原因和它持有过的任务。
+        let mut list = Vec::with_capacity(candidates.len());
+        for id in &candidates {
+            let mut view = candidate_view(tx, &project.id, &project.code, id)?;
+            view["sessionId"] = json!(id);
+            view["next"] =
+                json!({ "operation": "begin", "resume": true, "predecessor_session_id": id });
+            list.push(view);
+        }
+        result["resumeCandidates"] = json!(list);
     }
     let receipt_id = match &b.op_id {
         Some(op) => {

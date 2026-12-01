@@ -1317,6 +1317,7 @@ impl Service {
             ("acknowledgedHandoffs", "acknowledged_handoffs"),
             ("resumeCandidates", "resume_candidates"),
             ("sessionState", "session_state"),
+            ("sessionRequired", "session_required"),
             // A3 ④：新建的项目与待写的 marker（C-L03）。
             ("projectCreated", "project_created"),
             ("sourcePath", "source_path"),

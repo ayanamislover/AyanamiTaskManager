@@ -580,10 +580,33 @@ fn s060_c16_begin_brief_modes() {
             "surface_version",
             "outcome",
             "acknowledged_handoffs",
+            // ATM-T-1208：没标单对话的连接（共用连接、认不出的客户端）在回执里说清要带 session。
+            "session_required",
             "brief_mode",
             "brief_truncated"
         ]
     );
+    assert_eq!(none["session_required"], true);
+    let single = w
+        .svc
+        .begin(
+            &agent(),
+            BeginRequest {
+                selector: ProjectSelector {
+                    code: Some("ATM".into()),
+                    ..ProjectSelector::default()
+                },
+                single_conversation: true,
+                op_id: Some("b-single".into()),
+                ..BeginRequest::new("claude-code")
+            },
+        )
+        .unwrap();
+    let single = w
+        .svc
+        .begin_brief(&agent(), &single, BeginBrief::None, 1200)
+        .unwrap();
+    assert!(single.get("session_required").is_none(), "{single}");
     let minimal = w
         .svc
         .begin_brief(&agent(), &begun, BeginBrief::Minimal, 5000)
