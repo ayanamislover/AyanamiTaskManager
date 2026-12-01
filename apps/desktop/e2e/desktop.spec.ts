@@ -1815,7 +1815,8 @@ test("两张任务表格行与项目 tabs 可完整键盘操作并恢复焦点",
         data: {
           project: "E2E",
           opId: `e2e-table-keyboard-close-${suffix}`,
-          outcome: "completed",
+          // 任务开了工没做完：completed 会被 UNFINISHED_CLAIMS 拒绝（ATM-T-1191），照实以 paused 收尾。
+          outcome: "paused",
           summary: "任务表格键盘 E2E 清理",
           next: [],
           releaseClaims: true,

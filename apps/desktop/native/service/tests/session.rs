@@ -640,6 +640,65 @@ fn p1_3_auto_resume() {
         m.result["resumeCandidates"][0]["next"]["predecessor_session_id"],
         m.result["resumeCandidates"][0]["sessionId"]
     );
+    // ATM-T-1210：每个候选带最后活动时间，持有过任务的另带任务与截短的标题；不超过 3 个时不报总数。
+    for c in m.result["resumeCandidates"].as_array().unwrap() {
+        assert!(c["lastSeenAt"].is_string(), "{c}");
+    }
+    assert!(m.result.get("resumeCandidateCount").is_none());
+    let long = w.task(&"很长的标题".repeat(10));
+    // 再造几个候选，超过 3 个：只列最近 3 个，另报总数。
+    for _ in 0..2 {
+        let s = sid(&w.begin(BeginRequest {
+            resume: Some(Resume::No),
+            ..begin_req("codex")
+        }));
+        w.exec(&format!(
+            "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = '{s}'"
+        ));
+    }
+    w.exec(&format!(
+        "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = '{}'",
+        sid(&m)
+    ));
+    w.exec(&format!(
+        "UPDATE agent_sessions SET current_work_item_id = (SELECT id FROM work_items WHERE local_no = {})
+          WHERE connection_state = 'CLOSED'",
+        long.rsplit('-').next().unwrap().parse::<i64>().unwrap()
+    ));
+    let r = w.begin(begin_req("codex"));
+    let listed = r.result["resumeCandidates"].as_array().unwrap();
+    assert_eq!(listed.len(), 3, "{:?}", r.result);
+    let before = r.result["resumeCandidateCount"].as_u64().unwrap();
+    assert!(before > 3, "{:?}", r.result);
+    assert_eq!(listed[0]["task"], json!(long), "{:?}", r.result);
+    let all = r.result.to_string();
+    // 精确总数，不是查询上限截出来的数（peer r1 P2-03）：再造到超过 6 个核对。
+    w.exec(&format!(
+        "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = '{}'",
+        sid(&r)
+    ));
+    for _ in 0..5 {
+        let s = sid(&w.begin(BeginRequest {
+            resume: Some(Resume::No),
+            ..begin_req("codex")
+        }));
+        w.exec(&format!(
+            "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = '{s}'"
+        ));
+    }
+    let r2 = w.begin(begin_req("codex"));
+    assert_eq!(
+        r2.result["resumeCandidateCount"].as_u64().unwrap(),
+        before + 6,
+        "{:?}",
+        r2.result
+    );
+    assert!(before + 6 > 6);
+    assert_eq!(r2.result["resumeCandidates"].as_array().unwrap().len(), 3);
+    assert!(
+        all.contains(&"很长的标题".repeat(6)) && !all.contains(&"很长的标题".repeat(7)),
+        "持有过的任务带截到 30 个字的标题：{all}"
+    );
 }
 
 /// 00 C-08「超时阈值沿用 2.0」：扫描读存着的 `recovery.sessionTimeoutMinutes`，读法与 2.x 一样
@@ -928,11 +987,13 @@ fn s014_c06_end_releases_claims() {
     )
     .unwrap();
     let v = w.version(&claimed);
-    let r = w.end_as(&s, end(Outcome::Completed, true)).unwrap();
+    // completed 会被 UNFINISHED_CLAIMS 拦下（见下一个用例）；error 收尾照旧释放。
+    let r = w.end_as(&s, end(Outcome::Error, true)).unwrap();
     assert_eq!(r.result["handoffs"], 0);
     assert_eq!(
         r.result["releasedItems"],
-        json!([{ "key": claimed, "version": v + 1 }, { "key": started, "version": w.version(&started) }])
+        json!([{ "key": claimed, "version": v + 1, "status": "READY" },
+               { "key": started, "version": w.version(&started), "status": "IN_PROGRESS" }])
     );
     assert_eq!(w.col(&claimed, "status"), "READY");
     assert_eq!(w.col(&claimed, "assignee_agent_id"), Value::Null);
@@ -942,8 +1003,76 @@ fn s014_c06_end_releases_claims() {
     assert_eq!(w.session_col("PA", &s, "close_reason"), "EXPLICIT_END");
     assert_eq!(
         w.scalar("SELECT payload_json FROM events WHERE project_id = 'PA' AND type = 'agent.left'"),
-        "{\"outcome\":\"completed\",\"summary\":\"收工\",\"next\":[\"接着做\"]}"
+        "{\"outcome\":\"error\",\"summary\":\"收工\",\"next\":[\"接着做\"]}"
     );
+}
+
+/// ATM-T-1191：说 completed 却还攥着在做的任务，整次 end 拒绝且零写入；BLOCKED / WAITING_* 是交代过的去向，不拦；
+/// lineage 祖先领着的也算；收拾干净后照常结束。
+#[test]
+fn completed_end_refuses_to_leave_work_in_flight() {
+    let w = world("ss-end-unfinished");
+    let s = sid(&w.begin(begin_req("codex")));
+    let doing = w.task("在做");
+    let checking = w.task("在验");
+    let stuck = w.task("卡住");
+    let held = w.task("只占住");
+    w.patch_as(
+        &agent(),
+        Some(&s),
+        vec![
+            p(&held, Operation::Claim),
+            p(&doing, Operation::Start),
+            p(&checking, Operation::Start),
+            p(&checking, Operation::Verify),
+            p(&stuck, Operation::Start),
+            block(&stuck, "等上游"),
+        ],
+    )
+    .unwrap();
+    let seq = w.scalar("SELECT COUNT(*) FROM events WHERE project_id = 'PA'");
+    let e = w.end_as(&s, end(Outcome::Completed, true)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::UNFINISHED_CLAIMS);
+    assert_eq!(
+        e.details["items"],
+        json!([{ "task_key": doing, "status": "IN_PROGRESS", "version": w.version(&doing) },
+               { "task_key": checking, "status": "VERIFYING", "version": w.version(&checking) }])
+    );
+    assert_eq!(w.session_col("PA", &s, "connection_state"), "ONLINE");
+    assert_eq!(w.col(&doing, "claimed_by_session_id"), s.as_str());
+    assert_eq!(
+        w.scalar("SELECT COUNT(*) FROM events WHERE project_id = 'PA'"),
+        seq
+    );
+    // 做完一个、另一个转成受阻：都有了去向，completed 照常结束。
+    w.patch_as(
+        &agent(),
+        Some(&s),
+        vec![
+            p(&doing, Operation::Complete),
+            block(&checking, "等用户验收"),
+        ],
+    )
+    .unwrap();
+    // 只占住没开工的 CLAIMED 不拦：释放时退回 READY。
+    let r = w.end_as(&s, end(Outcome::Completed, true)).unwrap();
+    assert_eq!(
+        r.result["releasedItems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["status"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["BLOCKED", "BLOCKED", "READY"]
+    );
+    // lineage：S1 领着在做的任务，接班的 S2 说 completed 也一样被拦。
+    let inherited = w.task("祖先在做");
+    w.s1(p(&inherited, Operation::Start)).unwrap();
+    let e = w.end_as("S2", end(Outcome::Completed, true)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::UNFINISHED_CLAIMS);
+    assert_eq!(e.details["items"][0]["task_key"], inherited.as_str());
+    // 其他 outcome 不拦。
+    w.end_as("S2", end(Outcome::Paused, true)).unwrap();
 }
 
 /// S-018 + S-036：关闭的 session 不能写新请求（SESSION_CLOSED，零写入），但成功过的请求仍然 REPLAY。
@@ -1470,7 +1599,8 @@ fn r4_handoffs_are_reconfirmed_after_a_restore() {
     w.patch_as(&agent(), Some(&n), vec![p(&k, Operation::Verify)])
         .unwrap();
     // 确认方结束：交接留作历史，n 不会因此复活；新的 resume 开新的 session。
-    w.end_as(&n, end(Outcome::Completed, true)).unwrap();
+    // （手上还有 VERIFYING 的任务，completed 会被 UNFINISHED_CLAIMS 拦下；这里只关心交接，用 error 收尾。）
+    w.end_as(&n, end(Outcome::Error, true)).unwrap();
     let later = w.begin(thread_a(Resume::Yes));
     assert_ne!(sid(&later), n);
     assert_eq!(to(), n.as_str());
@@ -1537,4 +1667,47 @@ fn p1_05_a_failed_begin_lists_what_its_maintenance_already_closed() {
         )),
         "CLOSED:CLIENT_EXITED"
     );
+}
+
+/// peer r1 P1-02：承载多个对话的连接（带客户端身份、不在单对话白名单）上，resume:true 不隐式接回同 agent、
+/// 同目录唯一一个还在线的会话——它可能是另一个对话的；开新的。显式带 session 照旧接回。
+#[test]
+fn shared_connections_never_resume_an_online_session_implicitly() {
+    let w = world("ss-shared-resume");
+    let shared = agent_in("7:1@local-agent-mode-ayanami-task-manager-core");
+    let a = w
+        .svc
+        .begin(
+            &shared,
+            BeginRequest {
+                resume: Some(Resume::No),
+                ..begin_req("claude-code")
+            },
+        )
+        .unwrap();
+    let a_id = sid(&a);
+    let b = w
+        .svc
+        .begin(
+            &shared,
+            BeginRequest {
+                resume: Some(Resume::Yes),
+                ..begin_req("claude-code")
+            },
+        )
+        .unwrap();
+    assert_eq!(b.result["outcome"], "CREATED", "{:?}", b.result);
+    assert_ne!(sid(&b), a_id);
+    let again = w
+        .svc
+        .begin(
+            &shared,
+            BeginRequest {
+                session: Some(a_id.clone()),
+                ..begin_req("claude-code")
+            },
+        )
+        .unwrap();
+    assert_eq!(sid(&again), a_id);
+    assert_eq!(again.result["outcome"], "CURRENT");
 }

@@ -621,8 +621,45 @@ enum Plan {
     New {
         predecessor: Option<String>,
         ack: bool,
+        /// 列出的接回候选（最近的 RESUME_LISTED 个）。
         candidates: Vec<String>,
+        /// 符合条件的候选总数（精确，不受列出个数限制）。
+        total: usize,
     },
+}
+
+/// begin 回执里最多列出的接回候选数（ATM-T-1210）。
+const RESUME_LISTED: usize = 3;
+
+/// 接回候选标题保留的字符数。
+const RESUME_TITLE_CHARS: usize = 30;
+
+/// 接回候选的辨认信息：最后活动时间，以及最后持有的任务与（截短的）标题（ATM-T-1210）。
+fn candidate_view(
+    tx: &Transaction<'_>,
+    project: &str,
+    code: &str,
+    id: &str,
+) -> Result<Value, DomainError> {
+    tx.query_row(
+        "SELECT COALESCE(s.heartbeat_at, s.started_at), w.local_no, w.title
+           FROM agent_sessions s
+           LEFT JOIN work_items w ON w.project_id = s.project_id AND w.id = s.current_work_item_id
+          WHERE s.project_id = ?1 AND s.id = ?2",
+        params![project, id],
+        |r| {
+            let no: Option<i64> = r.get(1)?;
+            let title: Option<String> = r.get(2)?;
+            let mut view = json!({ "lastSeenAt": r.get::<_, String>(0)? });
+            if let Some(n) = no {
+                view["task"] = json!(atm_domain::keys::task_key(code, n));
+                view["taskTitle"] =
+                    json!(title.map(|t| t.chars().take(RESUME_TITLE_CHARS).collect::<String>()));
+            }
+            Ok(view)
+        },
+    )
+    .map_err(db)
 }
 
 fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
@@ -632,6 +669,7 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
         predecessor,
         ack,
         candidates: Vec::new(),
+        total: 0,
     };
     // R11 A1 优先级 1：显式接回。必须在这个项目里、同 agent、同 role、还没关闭。
     if let Some(id) = &b.req.session {
@@ -748,8 +786,14 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
     match b.resume() {
         Resume::No => Ok(fresh(None, false)),
         Resume::Yes => {
-            // 02 §2.3 B。
-            let open: Vec<String> = tx
+            // 02 §2.3 B。只对单对话连接隐式接回还开着的会话：承载多个对话的连接（Claude 桌面版共用连接、
+            // 认不出的客户端）上，同 agent、同目录、唯一一个开着的会话不一定是调用方自己（ATM-T-1210，
+            // peer r1 P1-02）。那里要接回在线会话就显式带 session；这里只看已关闭、有待接续交接的来源。
+            // 没有客户端身份的直连（脚本、REST）一次一个调用方，照旧。
+            let open: Vec<String> = if !b.req.single_conversation && b.client_identity.is_some() {
+                Vec::new()
+            } else {
+                tx
                 .prepare(
                     "SELECT id FROM agent_sessions WHERE project_id = ?1 AND agent_id = ?2 AND cwd IS ?3 AND thread_id IS ?4
                        AND role = ?5 AND connection_state <> 'CLOSED' ORDER BY started_at DESC, id DESC LIMIT 2",
@@ -761,7 +805,8 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
                 )
                 .map_err(db)?
                 .collect::<rusqlite::Result<_>>()
-                .map_err(db)?;
+                .map_err(db)?
+            };
             match open.as_slice() {
                 [_, _] => return Err(ambiguous(&b.agent, &open, false)),
                 [one] => {
@@ -796,28 +841,40 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
         Resume::Auto => {
             // R11 P1-3：同 agent、role、cwd，已关闭且「客户端退出 / 心跳超时 / 有给本 agent 的待确认交接」，还没被接续过。
             // 永远不接回一个 ONLINE session。
-            let candidates: Vec<String> = tx
-                .prepare(
-                    "SELECT s.id FROM agent_sessions s
+            // 展示只要最近 RESUME_LISTED 个；总数用同一条件、同一事务另算 COUNT(*)，不是被 LIMIT 截出来的数
+            // （ATM-T-1210；peer r1/r2 P2-03）。
+            const WHERE: &str = "FROM agent_sessions s
                      WHERE s.project_id = ?1 AND s.agent_id = ?2 AND s.role = ?3 AND s.cwd IS ?4 AND s.connection_state = 'CLOSED'
                        AND (s.close_reason IN ('CLIENT_EXITED', 'HEARTBEAT_TIMEOUT')
                             OR EXISTS (SELECT 1 FROM handoffs h WHERE h.project_id = s.project_id AND h.from_session_id = s.id
                                          AND h.to_agent_id = s.agent_id AND h.to_session_id IS NULL))
-                       AND NOT EXISTS (SELECT 1 FROM agent_sessions n WHERE n.project_id = s.project_id AND n.predecessor_session_id = s.id)
-                     ORDER BY s.started_at DESC, s.id DESC LIMIT 6",
-                )
+                       AND NOT EXISTS (SELECT 1 FROM agent_sessions n WHERE n.project_id = s.project_id AND n.predecessor_session_id = s.id)";
+            let args = params![project, b.agent, b.role, b.req.cwd];
+            let candidates: Vec<String> = tx
+                .prepare(&format!(
+                    "SELECT s.id {WHERE} ORDER BY s.started_at DESC, s.id DESC LIMIT {RESUME_LISTED}"
+                ))
                 .map_err(db)?
-                .query_map(params![project, b.agent, b.role, b.req.cwd], |r| r.get(0))
+                .query_map(args, |r| r.get(0))
                 .map_err(db)?
                 .collect::<rusqlite::Result<_>>()
                 .map_err(db)?;
-            match candidates.as_slice() {
-                [one] => Ok(fresh(Some(one.clone()), true)),
-                [] => Ok(fresh(None, false)),
+            let total = if candidates.len() < RESUME_LISTED {
+                candidates.len()
+            } else {
+                let n: i64 = tx
+                    .query_row(&format!("SELECT COUNT(*) {WHERE}"), args, |r| r.get(0))
+                    .map_err(db)?;
+                usize::try_from(n).unwrap_or(usize::MAX)
+            };
+            match (candidates.as_slice(), total) {
+                ([one], 1) => Ok(fresh(Some(one.clone()), true)),
+                ([], _) => Ok(fresh(None, false)),
                 _ => Ok(Plan::New {
                     predecessor: None,
                     ack: false,
                     candidates,
+                    total,
                 }),
             }
         }
@@ -1160,7 +1217,7 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
         op_id: b.op_id.as_deref(),
         sequence: 0,
     };
-    let (session_id, outcome, predecessor, acknowledged, candidates) = match plan(&c, b)? {
+    let (session_id, outcome, predecessor, acknowledged, candidates, total) = match plan(&c, b)? {
         Plan::Reattach(s, outcome) => {
             reattach(&mut c, b, &s)?;
             // R4′：范围恢复会把已确认的交接退回待确认；接回的后继在这里重新确认祖先发给它的交接。
@@ -1176,12 +1233,13 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
                 Some(p) => acknowledge(&c, p, &s.id, &b.agent, &b.role)?,
                 None => 0,
             };
-            (s.id.clone(), outcome, None, acked, Vec::new())
+            (s.id.clone(), outcome, None, acked, Vec::new(), 0)
         }
         Plan::New {
             predecessor,
             ack,
             candidates,
+            total,
         } => {
             let id = create(&mut c, b, predecessor.as_deref())?;
             let acked = match (&predecessor, ack) {
@@ -1193,7 +1251,7 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
             } else {
                 "CREATED"
             };
-            (id, outcome, predecessor, acked, candidates)
+            (id, outcome, predecessor, acked, candidates, total)
         }
     };
     let mut result = json!({
@@ -1205,6 +1263,10 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
         "acknowledgedHandoffs": acknowledged,
         "sequence": c.sequence,
     });
+    if !b.req.single_conversation {
+        // ATM-T-1208：这条连接承载多个对话（或认不出客户端），没有默认 session，之后每次调用都要带它。
+        result["sessionRequired"] = json!(true);
+    }
     if let Some((c, path)) = &created {
         // C-L03：marker 与 git exclude 由调用方在提交之后写。
         let view = c.view(path.as_ref());
@@ -1214,10 +1276,20 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
     }
     if !candidates.is_empty() {
         // R11 P1-3：多个候选不阻塞开工，列出来并给出带 predecessor 的 begin。
-        result["resumeCandidates"] = json!(candidates
-            .iter()
-            .map(|id| json!({ "sessionId": id, "next": { "operation": "begin", "resume": true, "predecessor_session_id": id } }))
-            .collect::<Vec<_>>());
+        // ATM-T-1210：只给 id 时 Agent 认不出哪个是压缩前的自己，附上最后活动时间和它持有过的任务。
+        // 身份字段不会被 brief 预算裁掉，所以只列最近的 3 个、标题截短，其余只报总数（默认 1200 字符要放得下）。
+        let mut list = Vec::with_capacity(candidates.len());
+        for id in &candidates {
+            let mut view = candidate_view(tx, &project.id, &project.code, id)?;
+            view["sessionId"] = json!(id);
+            view["next"] =
+                json!({ "operation": "begin", "resume": true, "predecessor_session_id": id });
+            list.push(view);
+        }
+        result["resumeCandidates"] = json!(list);
+        if total > candidates.len() {
+            result["resumeCandidateCount"] = json!(total);
+        }
     }
     let receipt_id = match &b.op_id {
         Some(op) => {
@@ -1507,17 +1579,17 @@ fn release(
     session: &str,
     at: &str,
 ) -> Result<Vec<Value>, DomainError> {
-    let rows: Vec<(String, i64, i64)> = tx
+    let rows: Vec<(String, i64, i64, String)> = tx
         .prepare(
-            "SELECT id, local_no, version FROM work_items WHERE project_id = ?1 AND claimed_by_session_id = ?2 ORDER BY local_no",
+            "SELECT id, local_no, version, status FROM work_items WHERE project_id = ?1 AND claimed_by_session_id = ?2 ORDER BY local_no",
         )
         .map_err(db)?
-        .query_map([project, session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_map([project, session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db)?;
     let mut released = Vec::with_capacity(rows.len());
-    for (id, no, version) in rows {
+    for (id, no, version, status) in rows {
         tx.execute(
             "UPDATE work_items SET
                assignee_agent_id = CASE WHEN status = 'CLAIMED' THEN NULL ELSE assignee_agent_id END,
@@ -1529,7 +1601,15 @@ fn release(
             params![project, id, at],
         )
         .map_err(db)?;
-        released.push(json!({ "key": keys::task_key(code, no), "version": version + 1 }));
+        // CLAIMED 回到 READY；其余状态不变，只是没人领了（ATM-T-1191：调用方据此知道哪些成了无主任务）。
+        let after = if status == "CLAIMED" {
+            "READY"
+        } else {
+            status.as_str()
+        };
+        released.push(
+            json!({ "key": keys::task_key(code, no), "version": version + 1, "status": after }),
+        );
     }
     Ok(released)
 }
@@ -1685,6 +1765,59 @@ fn end_owned(tx: &Transaction<'_>, ctx: &WriteCtx, group: Option<&str>) -> Resul
     .detail("next_step", atm_domain::capability::USER_NEXT_STEP))
 }
 
+/// ATM-T-1191：说 completed 就不能还攥着在做的任务。
+///
+/// 只拦 IN_PROGRESS / VERIFYING：BLOCKED、WAITING_* 已经写明了卡在哪、在等什么，是交代过的去向；
+/// 只占住还没开工的 CLAIMED 释放时会退回 READY，本来就不会变成没人管的任务。
+/// 范围是本 session 与它 lineage 里的祖先——brief 的 `own` 也是这么算的。
+fn unfinished_guard(
+    tx: &Transaction<'_>,
+    project: &str,
+    code: &str,
+    session: &str,
+) -> Result<(), DomainError> {
+    let mut members = crate::lineage::lineage(tx, project, session).map_err(db)?;
+    if !members.iter().any(|m| m == session) {
+        members.push(session.to_owned());
+    }
+    let sql = format!(
+        "SELECT local_no, status, version FROM work_items WHERE project_id = ? AND claimed_by_session_id IN ({})
+           AND status IN ('IN_PROGRESS', 'VERIFYING') ORDER BY local_no",
+        vec!["?"; members.len()].join(", ")
+    );
+    let mut args: Vec<&dyn rusqlite::ToSql> = vec![&project];
+    args.extend(members.iter().map(|m| m as &dyn rusqlite::ToSql));
+    let items: Vec<Value> = tx
+        .prepare(&sql)
+        .map_err(db)?
+        .query_map(args.as_slice(), |r| {
+            Ok(json!({
+                "task_key": keys::task_key(code, r.get(0)?),
+                "status": r.get::<_, String>(1)?,
+                "version": r.get::<_, i64>(2)?,
+            }))
+        })
+        .map_err(db)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db)?;
+    if items.is_empty() {
+        return Ok(());
+    }
+    let keys: Vec<&str> = items
+        .iter()
+        .filter_map(|i| i["task_key"].as_str())
+        .collect();
+    Err(DomainError::new(
+        ErrorCode::UNFINISHED_CLAIMS,
+        format!(
+            "手上还有没结束的任务：{}。做完的先 complete（带证据）；没做完就用 outcome:\"paused\" 结束，会给每个写交接",
+            keys.join("、")
+        ),
+    )
+    .detail("session_id", session)
+    .detail("items", Value::Array(items)))
+}
+
 fn end_action(tx: &Transaction<'_>, ctx: &WriteCtx, r: &EndRequest) -> Result<Value, DomainError> {
     let project = ctx.scope.id.as_str();
     let session = ctx
@@ -1694,6 +1827,9 @@ fn end_action(tx: &Transaction<'_>, ctx: &WriteCtx, r: &EndRequest) -> Result<Va
         .ok_or_else(|| DomainError::new(ErrorCode::SESSION_REQUIRED, "atm_end 需要 session"))?;
     let at = ctx.now.to_string();
     let code = project_code(tx, project)?;
+    if r.outcome == Outcome::Completed {
+        unfinished_guard(tx, project, &code, &session)?;
+    }
     if let Some(g) = &r.git {
         apply_git(tx, project, &session, g, &at)?;
     }

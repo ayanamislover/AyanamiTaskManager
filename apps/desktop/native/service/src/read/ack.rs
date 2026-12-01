@@ -1,6 +1,7 @@
 //! 写入的固定形状回执（02 §4.7；00 02 C-05、Q-05；R11 A3）。
 //!
-//! `{ok, op_id, project, session, session_rebound, replayed, entities, entity_count, entities_truncated, details_cursor}`：
+//! `{ok, op_id, project, session, session_rebound, replayed, entities, entity_count, entities_truncated}`，
+//! 预览被截断时另有 `details_cursor`（ATM-T-1213）：
 //! - 去掉 2.x 的 `projection`（单库没有异步投影，Q-05）；
 //! - `session` 与 `details_cursor.session` 用**回执所属**的 session（C-05）：rebind 时是后继，lineage 上的重放是
 //!   写下回执的那个 session，所以 details_cursor 原样调用总能查到（修掉 X-10）；
@@ -177,8 +178,15 @@ pub(crate) fn entities(operation: &str, r: &Value) -> Vec<Value> {
         }
         "session.end" => {
             add(&mut out, "SESSION", &r["session"], &null, None);
+            // 带上释放后的状态：IN_PROGRESS 之类的就是从此没人领的任务（ATM-T-1191）。
             for item in r["releasedItems"].as_array().into_iter().flatten() {
-                add(&mut out, "WORK_ITEM", &item["key"], &item["version"], None);
+                add(
+                    &mut out,
+                    "WORK_ITEM",
+                    &item["key"],
+                    &item["version"],
+                    Some(item),
+                );
             }
         }
         "quick.create" | "quick.update" => {
@@ -295,7 +303,8 @@ impl Service {
         let project = atm_domain::keys::normalize(project_code);
         let all = entities(operation, &written.result);
         let shown = preview(&all);
-        Ok(jsify(json!({
+        let truncated = shown.len() < all.len();
+        let mut ack = json!({
             "ok": true,
             "op_id": op_id,
             "project": project,
@@ -304,8 +313,12 @@ impl Service {
             "replayed": written.replayed,
             "entities": shown,
             "entity_count": all.len(),
-            "entities_truncated": shown.len() < all.len(),
-            "details_cursor": {
+            "entities_truncated": truncated,
+        });
+        // ATM-T-1213：预览已经是全部实体时，回查调用只是噪声（每次写都带一整段 atm_search 参数）；
+        // 只在预览被截断、确实要回查时给出。要回查也可以用回执里的 project、op_id、session 自己拼。
+        if truncated {
+            ack["details_cursor"] = json!({
                 "name": "atm_search",
                 "arguments": {
                     "project": project,
@@ -314,8 +327,9 @@ impl Service {
                     "field_mask": ["op_id", "entities"],
                     "max_chars": 50_000,
                 },
-            },
-        })))
+            });
+        }
+        Ok(jsify(ack))
     }
 }
 

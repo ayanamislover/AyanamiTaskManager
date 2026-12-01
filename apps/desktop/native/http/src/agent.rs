@@ -8,7 +8,7 @@ use atm_domain::error::{Committed, DomainError, Envelope, ErrorCode};
 use atm_domain::principal::Principal;
 use atm_service::read::{
     BriefRequest, DeltaRequest, KnowledgeGetRequest, KnowledgeSearchRequest, Part,
-    ReconcileRequest, SearchRequest, TaskGetRequest, TaskListRequest, TaskView,
+    ReconcileRequest, SearchRequest, TaskGetRequest, TaskListRequest, TaskSort, TaskView,
 };
 use atm_service::write::Service;
 use serde_json::{Map, Value};
@@ -144,7 +144,13 @@ impl Surface {
     }
 
     fn task_list(&self, p: &Principal, a: &Args<'_>) -> Result<Value, DomainError> {
-        let project = self.project(p, a)?;
+        // ATM-T-1207：project 写 * 就是跨全部项目。
+        let all = a.str("project").as_deref().map(str::trim) == Some("*");
+        let project = if all {
+            String::new()
+        } else {
+            self.project(p, a)?
+        };
         let mine_session = if a.bool("mine") {
             Some(a.str("session").ok_or_else(|| {
                 DomainError::new(
@@ -167,6 +173,24 @@ impl Surface {
             field_mask: a.strs("field_mask"),
             ..TaskListRequest::default()
         };
+        if all {
+            // 跨项目只按更新时间倒序、只出 core：没写 sort 就是 updated_desc；写了别的、或要别的视图（含
+            // reconcile），交给服务明确拒绝。
+            r.sort = match a.str("sort") {
+                Some(s) => TaskSort::parse(&s).unwrap_or(TaskSort::Priority),
+                None => TaskSort::UpdatedDesc,
+            };
+            if let Some(v) = a.str("view") {
+                r.view = TaskView::parse(&v).unwrap_or(TaskView::Full);
+            }
+            if let Some(n) = a.usize("limit") {
+                r.limit = n;
+            }
+            if let Some(n) = a.usize("max_chars") {
+                r.max_chars = n;
+            }
+            return self.svc.task_list_all(p, &r);
+        }
         if a.str("view").as_deref() == Some("reconcile") {
             // 对账视图只看 include_active、limit、cursor、field_mask、max_chars（与 2.x 相同）。
             let mut rr = ReconcileRequest {
@@ -185,6 +209,9 @@ impl Surface {
         }
         if let Some(view) = a.str("view").and_then(|v| TaskView::parse(&v)) {
             r.view = view;
+        }
+        if let Some(sort) = a.str("sort").and_then(|s| TaskSort::parse(&s)) {
+            r.sort = sort;
         }
         if let Some(n) = a.usize("limit") {
             r.limit = n;

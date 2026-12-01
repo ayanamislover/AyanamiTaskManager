@@ -149,7 +149,8 @@ fn tasks_fall_into_the_four_classes() {
     assert_eq!(v["attention_count"], 3);
     assert_eq!(
         v["counts"],
-        json!({"ACTIVE": 3, "LEASE_EXPIRED_ONLINE": 1, "STALLED": 1, "POSSIBLY_COMPLETE": 1})
+        json!({"ACTIVE": 3, "LEASE_EXPIRED_ONLINE": 1, "STALLED": 1, "CLOSABLE_PARENT": 0, "UNOWNED": 0,
+               "POSSIBLY_COMPLETE": 1})
     );
     assert_eq!(
         (v["view"].as_str(), v["project"].as_str()),
@@ -240,7 +241,8 @@ fn missing_and_escaping_paths_never_suggest_completion() {
     );
     assert_eq!(
         v["counts"],
-        json!({"ACTIVE": 4, "LEASE_EXPIRED_ONLINE": 0, "STALLED": 0, "POSSIBLY_COMPLETE": 1})
+        json!({"ACTIVE": 4, "LEASE_EXPIRED_ONLINE": 0, "STALLED": 0, "CLOSABLE_PARENT": 0, "UNOWNED": 0,
+               "POSSIBLY_COMPLETE": 1})
     );
     assert_eq!(v["attention_count"], 1);
     // 没有登记源码根：一概不提示。
@@ -309,4 +311,154 @@ fn pages_by_offset_within_the_budget() {
         )
         .unwrap_err();
     assert_eq!(e.code.as_str(), "INVALID_CURSOR");
+}
+
+/// ATM-T-1192：停在进行中却没人领的任务归 UNOWNED（以前被算成 ACTIVE、谁也看不见）；子任务全结束的父任务归
+/// CLOSABLE_PARENT；还有没结束子任务的父任务不算无主。每条带最后进度、证据、上报进度与版本。
+#[test]
+fn unowned_tasks_and_closable_parents_are_called_out() {
+    let w = fixed();
+    let keys: Vec<String> = (1..=7).map(|i| w.task(&format!("任务 {i}"))).collect();
+    let id = |k: &str| {
+        format!(
+            "(SELECT id FROM work_items WHERE project_id = 'PA' AND local_no = {})",
+            k.rsplit('-').next().unwrap()
+        )
+    };
+    // 0：atm_end 释放后留在 IN_PROGRESS；有证据与一条进度。
+    set(
+        &w,
+        &keys[0],
+        "status = 'IN_PROGRESS', phase = 'IN_PROGRESS', last_evidence_at = '2026-08-20T00:00:00.000Z', reported_progress = 90",
+    );
+    w.exec(&format!(
+        "INSERT INTO progress_updates (project_id, id, work_item_id, summary, summary_hash, actor, created_at)
+         VALUES ('PA', 'PU1', {}, '旧进度', 'h1', 'agent', '2026-08-19T00:00:00.000Z'),
+                ('PA', 'PU2', {}, '{}', 'h2', 'agent', '2026-08-20T00:00:00.000Z')",
+        id(&keys[0]), id(&keys[0]), "长".repeat(200)
+    ));
+    // 1：VERIFYING、没人领。
+    set(&w, &keys[1], "status = 'VERIFYING', phase = 'VERIFYING'");
+    // 2：父任务，子任务 3 完成、4 取消 → 可以收口。
+    set(
+        &w,
+        &keys[2],
+        "status = 'IN_PROGRESS', phase = 'IN_PROGRESS'",
+    );
+    for (k, st) in [(&keys[3], "DONE"), (&keys[4], "CANCELLED")] {
+        set(
+            &w,
+            k,
+            &format!(
+                "status = '{st}', phase = '{st}', parent_id = {}",
+                id(&keys[2])
+            ),
+        );
+    }
+    // 5：父任务还有没结束的子任务 6 → 不算无主，也不能收口。
+    set(
+        &w,
+        &keys[5],
+        "status = 'IN_PROGRESS', phase = 'IN_PROGRESS'",
+    );
+    set(&w, &keys[6], &format!("parent_id = {}", id(&keys[5])));
+
+    let v = all(&w);
+    let got: std::collections::HashMap<String, String> = classes(&v).into_iter().collect();
+    assert_eq!(got[&keys[0]], "UNOWNED");
+    assert_eq!(got[&keys[1]], "UNOWNED");
+    assert_eq!(got[&keys[2]], "CLOSABLE_PARENT");
+    assert_eq!(got[&keys[5]], "ACTIVE");
+    assert_eq!(got[&keys[6]], "ACTIVE");
+    assert_eq!(v["counts"]["UNOWNED"], 2);
+    assert_eq!(v["counts"]["CLOSABLE_PARENT"], 1);
+    assert_eq!(v["attention_count"], 3);
+    let first = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["task_key"] == keys[0].as_str())
+        .unwrap();
+    assert_eq!(first["reason"], "in_flight_without_claim");
+    assert_eq!(first["has_evidence"], true);
+    assert_eq!(first["reported_progress"], 90.0);
+    assert_eq!(first["version"], w.version(&keys[0]));
+    let last = first["last_progress"].as_str().unwrap();
+    assert!(
+        last.starts_with('长') && last.ends_with('…') && last.chars().count() == 161,
+        "{last}"
+    );
+    // 默认只列需要关注的：ACTIVE 不出现。
+    let attention = w
+        .svc
+        .reconcile(
+            &agent(),
+            "ATM",
+            &ReconcileRequest {
+                limit: 100,
+                ..ReconcileRequest::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(attention["items"].as_array().unwrap().len(), 3);
+}
+
+/// ATM-T-1192：项目摘要的 unowned_count 与对账视图的 UNOWNED 同一口径——总览的提醒靠它。
+#[test]
+fn the_project_summary_counts_unowned_tasks() {
+    let w = fixed();
+    let keys: Vec<String> = (1..=7).map(|i| w.task(&format!("任务 {i}"))).collect();
+    let id = |k: &str| {
+        format!(
+            "(SELECT id FROM work_items WHERE project_id = 'PA' AND local_no = {})",
+            k.rsplit('-').next().unwrap()
+        )
+    };
+    // peer r1 R1-3：没人领、子任务全结束的父任务在对账里归 CLOSABLE_PARENT，摘要也不能算成无主；
+    // 还有没结束子任务的父任务两边都不算。
+    set(
+        &w,
+        &keys[3],
+        "status = 'IN_PROGRESS', phase = 'IN_PROGRESS'",
+    );
+    set(
+        &w,
+        &keys[4],
+        &format!(
+            "status = 'DONE', phase = 'DONE', parent_id = {}",
+            id(&keys[3])
+        ),
+    );
+    set(
+        &w,
+        &keys[5],
+        "status = 'IN_PROGRESS', phase = 'IN_PROGRESS'",
+    );
+    set(&w, &keys[6], &format!("parent_id = {}", id(&keys[5])));
+    set(
+        &w,
+        &keys[0],
+        "status = 'IN_PROGRESS', phase = 'IN_PROGRESS'",
+    );
+    set(
+        &w,
+        &keys[1],
+        "status = 'WAITING_USER', phase = 'IN_PROGRESS', waiting_on = 'USER'",
+    );
+    set(
+        &w,
+        &keys[2],
+        "status = 'IN_PROGRESS', phase = 'IN_PROGRESS', claimed_by_session_id = 'S1', claim_lease_until = '2026-08-26T12:10:00.000Z'",
+    );
+    let overview = w.svc.ui_overview(&user()).unwrap();
+    let summary = overview["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["code"] == "ATM")
+        .unwrap();
+    let counts = &all(&w)["counts"];
+    assert_eq!(summary["unowned_count"], 2, "{summary}");
+    assert_eq!(counts["UNOWNED"], 2);
+    assert_eq!(counts["CLOSABLE_PARENT"], 1);
 }

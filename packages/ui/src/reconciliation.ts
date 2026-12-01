@@ -4,6 +4,8 @@ const LABELS: Record<ReconciliationClassification, string> = {
   ACTIVE: "正常",
   LEASE_EXPIRED_ONLINE: "在线但领取过期",
   STALLED: "任务停滞",
+  CLOSABLE_PARENT: "可以收口",
+  UNOWNED: "没人在做",
   POSSIBLY_COMPLETE: "可能已完成",
 };
 

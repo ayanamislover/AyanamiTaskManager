@@ -1,4 +1,4 @@
-//! ATM 的 Skills（2.0 `agent-config/src/agent-skills.ts`）：`atm-plan`、`atm-task`、`atm-knowledge` 与共享资源 `_shared`，
+//! ATM 的 Skills（2.0 `agent-config/src/agent-skills.ts`）：`atm-plan`、`atm-task`、`atm-review`、`atm-knowledge` 与共享资源 `_shared`，
 //! 从 `<L>\skills` 复制进各客户端的 skills 根。
 //!
 //! 3.0 的变化只在备份与暂存的位置：2.0 把 `atm-plan.bak-…` 和 `.atm-plan.tmp-…` 留在 skills 根里，Agent 会把它们当成
@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const SKILL_NAMES: [&str; 3] = ["atm-plan", "atm-task", "atm-knowledge"];
+pub const SKILL_NAMES: [&str; 4] = ["atm-plan", "atm-task", "atm-review", "atm-knowledge"];
 pub const RESOURCE_DIRS: [&str; 1] = ["_shared"];
 pub const BASELINE: &str = ".atm-skills.json";
 pub const BACKUP_DIR: &str = ".atm-skill-backups";
@@ -248,14 +248,7 @@ pub fn inspect(source_root: &Path, target_root: &Path) -> Inspection {
             }
         })
         .collect();
-    let shared_target = target_root.join("_shared");
-    let shared = if !shared_target.exists() {
-        State::NotInstalled
-    } else if fingerprint(&source_root.join("_shared")) == fingerprint(&shared_target) {
-        State::Installed
-    } else {
-        State::Modified
-    };
+    let shared = shared_state(source_root, target_root, "_shared", &baseline);
     let states: Vec<State> = skills.iter().map(|s| s.state).chain([shared]).collect();
     let state = if states.contains(&State::Modified) {
         State::Modified
@@ -269,7 +262,30 @@ pub fn inspect(source_root: &Path, target_root: &Path) -> Inspection {
     Inspection { state, skills }
 }
 
-/// 无人值守时该补的（2.0 `agentSkillsToRepair`）：没装的、版本旧且仍是 ATM 上次写进去那样的；`_shared` 缺了单独补。
+/// `_shared` 没有版本号：和安装包一样是 INSTALLED；不一样但仍是 ATM 上次写进去的样子（与基线指纹相同），
+/// 说明是安装包里出了新内容，算 NEEDS_UPDATE；连基线也对不上才是用户改过的 MODIFIED。
+fn shared_state(
+    source_root: &Path,
+    target_root: &Path,
+    name: &str,
+    baseline: &Map<String, Value>,
+) -> State {
+    let target = target_root.join(name);
+    if !target.exists() {
+        return State::NotInstalled;
+    }
+    let fp = fingerprint(&target);
+    if fingerprint(&source_root.join(name)) == fp {
+        State::Installed
+    } else if fp.is_some() && baseline.get(name).and_then(Value::as_str) == fp.as_deref() {
+        State::NeedsUpdate
+    } else {
+        State::Modified
+    }
+}
+
+/// 无人值守时该补的（2.0 `agentSkillsToRepair`）：没装的、版本旧且仍是 ATM 上次写进去那样的；`_shared`
+/// 缺了、或者没被改过而安装包里换了新内容，单独补。
 pub fn to_repair(source_root: &Path, target_root: &Path) -> Vec<String> {
     let mut names: Vec<String> = inspect(source_root, target_root)
         .skills
@@ -280,8 +296,12 @@ pub fn to_repair(source_root: &Path, target_root: &Path) -> Vec<String> {
         })
         .map(|s| s.name)
         .collect();
+    let baseline = read_baseline(target_root);
     for shared in RESOURCE_DIRS {
-        if !target_root.join(shared).exists() {
+        if matches!(
+            shared_state(source_root, target_root, shared, &baseline),
+            State::NotInstalled | State::NeedsUpdate
+        ) {
             names.push(shared.to_string());
         }
     }

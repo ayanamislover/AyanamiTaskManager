@@ -104,7 +104,7 @@ static BEGIN_SIGNALS: [Field; 7] = [
 ];
 
 static BEGIN_FIELDS: [Field; 22] = [
-    Field::new("agent_id", Ty::Text { max: 128 }).required(),
+    Field::new("agent_id", Ty::Text { max: 128 }),
     Field::new("cwd", Ty::Text { max: 0 }),
     PROJECT,
     Field::new("allow_project_create", Ty::Bool).default("false"),
@@ -151,7 +151,7 @@ fn begin_check(args: &Map<String, Value>) -> Vec<Problem> {
 
 pub static BEGIN: Tool = Tool {
     name: "atm_begin",
-    summary: "开始或接续会话并返回 brief。开工只调这一次，直接用返回的 brief；上下文压缩后改调无参的 atm_brief。在仓库里首次使用加 allow_project_create:true。resume 默认 auto：自动接上本 Agent 已退出的上一会话；要新会话传 resume:false。例：{agent_id:\"claude-code\", cwd:\"D:/repo\"}",
+    summary: "开始或接续会话并返回 brief。开工只调这一次，直接用返回的 brief；压缩后改调 atm_brief。在仓库里首次使用加 allow_project_create:true。agent_id 省略时按客户端推出。要新会话传 resume:false。例：{cwd:\"D:/repo\"}",
     fields: &BEGIN_FIELDS,
     check: Some(begin_check),
     read_only: false,
@@ -170,6 +170,7 @@ const BRIEF_INCLUDE: &[&str] = &[
     "artifacts",
     "task",
     "delta",
+    "stale",
 ];
 
 static BRIEF_FIELDS: [Field; 7] = [
@@ -203,14 +204,14 @@ static BRIEF_FIELDS: [Field; 7] = [
 
 pub static BRIEF: Tool = Tool {
     name: "atm_brief",
-    summary: "重新取回 working set，参数全部可选（省略时按本连接的会话）。只在上下文压缩或长时间离开后调用。带 since_seq 时附带增量（取代 atm_delta）。",
+    summary: "重新取回 working set（begin 回执有 session_required 时带 session）。只在上下文压缩或长时间离开后调用。带 since_seq 时附带增量。",
     fields: &BRIEF_FIELDS,
     check: None,
     read_only: true,
     destructive: false,
 };
 
-static TASK_LIST_FIELDS: [Field; 15] = [
+static TASK_LIST_FIELDS: [Field; 16] = [
     PROJECT,
     SESSION,
     Field::new("ready_only", Ty::Bool).default("false"),
@@ -221,6 +222,7 @@ static TASK_LIST_FIELDS: [Field; 15] = [
     Field::new("milestone_id", Ty::Str { max: 128 }),
     Field::new("query", Ty::Str { max: 500 }),
     Field::new("view", Ty::Enum(&["core", "context", "full", "reconcile"])).default("\"core\""),
+    Field::new("sort", Ty::Enum(&["priority", "updated_desc"])),
     Field::new("include_active", Ty::Bool).default("false"),
     Field::new(
         "field_mask",
@@ -243,7 +245,7 @@ static TASK_LIST_FIELDS: [Field; 15] = [
 
 pub static TASK_LIST: Tool = Tool {
     name: "atm_task_list",
-    summary: "分页列任务。status 写 open、closed、all 或具体状态（BACKLOG|READY|CLAIMED|IN_PROGRESS|BLOCKED|WAITING_AGENT|WAITING_USER|VERIFYING|DONE|CANCELLED）；mine:true 只列本会话持有的；view=reconcile 时只看 include_active、limit、cursor、field_mask。",
+    summary: "分页列任务；最近动过的在前用 sort=updated_desc；project 写 * 跨全部项目；query 可写一串任务 key。status 写 open、closed、all 或具体状态（同 atm_task_create 的 status）；mine:true 只列本会话持有的；view=reconcile 时只看 include_active、limit、cursor、field_mask。",
     fields: &TASK_LIST_FIELDS,
     check: None,
     read_only: true,
@@ -391,7 +393,7 @@ fn create_check(args: &Map<String, Value>) -> Vec<Problem> {
 
 pub static TASK_CREATE: Tool = Tool {
     name: "atm_task_create",
-    summary: "批量建任务，默认 READY（还没整理好的显式写 BACKLOG）。depends_on 与 parent 可以写已有任务 key，也可以写本批序号（\"1\" 起）或 client_ref。回执带 refs（client_ref→key）与检查项 id。例：{items:[{title:\"A\"},{title:\"B\",depends_on:[\"1\"]}]}",
+    summary: "批量建任务，默认 READY（还没整理好的显式写 BACKLOG，写 IN_PROGRESS 则建好即由本会话开工）。depends_on 与 parent 可以写已有任务 key，也可以写本批序号（\"1\" 起）或 client_ref。回执带 refs（client_ref→key）与检查项 id。例：{items:[{title:\"A\"},{title:\"B\",depends_on:[\"1\"]}]}",
     fields: &TASK_CREATE_FIELDS,
     check: Some(create_check),
     read_only: false,
@@ -579,7 +581,7 @@ fn patch_check(args: &Map<String, Value>) -> Vec<Problem> {
 
 pub static TASK_PATCH: Tool = Tool {
     name: "atm_task_patch",
-    summary: "改任务状态。单条直接写 {task_key, operation, …}，多条放 items。complete、verify、block、wait_user、wait_agent 会自动先 start；本会话持有的任务不需要 expected_version，edit、cancel、reopen 和别人的任务需要。complete 可以同时带 note、evidence、checklist（item 写检查项 id、序号或标题）。block 填 blocked_reason，wait_* 填 waiting_for。例：{task_key:\"ATM-T-1\", operation:\"complete\", evidence:[\"cargo test 全绿\"]}",
+    summary: "改任务状态。单条直接写 {task_key, operation, …}，多条放 items。complete、verify、block、wait_user、wait_agent 会自动先 start；本会话持有的任务不需要 expected_version，edit、cancel、reopen 和别人的任务需要。start、claim、release 可带 note（记一条进度）；complete 可带 note、evidence、checklist（item 写检查项 id、序号或标题）。block 填 blocked_reason，wait_* 填 waiting_for。例：{task_key:\"ATM-T-1\", operation:\"complete\", evidence:[\"cargo test 全绿\"]}",
     fields: &TASK_PATCH_FIELDS,
     check: Some(patch_check),
     read_only: false,
@@ -699,7 +701,7 @@ static RECORD_FIELDS: [Field; 15] = [
 
 pub static RECORD: Tool = Tool {
     name: "atm_record",
-    summary: "写长期记录（决策、约束、事实、风险、参考、教训）。summary 建议 300 字以内，超出部分自动移到 detail。kind=ATM_FEEDBACK 是给 ATM 本身的使用反馈（取代 atm_feedback）。",
+    summary: "写长期记录（决策、约束、事实、风险、参考、教训）。summary 建议 300 字以内，超出部分自动移到 detail。kind=ATM_FEEDBACK 是给 ATM 本身的使用反馈。",
     fields: &RECORD_FIELDS,
     check: None,
     read_only: false,
@@ -1043,7 +1045,7 @@ pub fn find(name: &str) -> Option<&'static Tool> {
 pub static PROFILES: [Profile; 3] = [
     Profile {
         name: "core",
-        instructions: "MCP surface v6 · core。ATM 是本机任务账本。流程：atm_begin(agent_id, cwd) 只调一次，直接用返回的 brief（next 与 nextTitles 是可以开工的任务及标题，own 是你已领取的任务，直接写、不用再 start）→ atm_task_patch(task_key, operation:\"start\") → 干活 → atm_task_patch(task_key, operation:\"complete\", note, evidence) → atm_end(summary)。在仓库里首次使用时 begin 加 allow_project_create:true。begin 之后可以省略 project，写操作还可以省略 op_id；Claude Code、Codex 读写都可以省略 session，其他客户端带上 begin 返回的 session。子代理和复核会话用 role 开自己的会话并显式传 session。只有 edit、cancel、reopen 和别人的任务需要 expected_version。出错时照 error.fix 执行。上下文压缩后调无参的 atm_brief()，不要重新 begin。",
+        instructions: "MCP surface v6 · core。ATM 是本机任务账本。流程：atm_begin(cwd) 只调一次，直接用返回的 brief（next 与 nextTitles 是可以开工的任务及标题，own 是你已领取的任务，直接写、不用再 start；stale 是没人在做的进行中任务，开新任务前先给它们去向）→ atm_task_patch(task_key, operation:\"start\") → 干活 → atm_task_patch(task_key, operation:\"complete\", note, evidence) → atm_end(summary)。在仓库里首次使用时 begin 加 allow_project_create:true。写操作可以省略 op_id。begin 回执里有 session_required:true 时，之后每次调用都带上返回的 session（把它写进压缩摘要）；没有这个字段时 project 与 session 都可以省略。子代理和复核会话用 role 开自己的会话并显式传 session。只有 edit、cancel、reopen 和别人的任务需要 expected_version。出错时照 error.fix 执行。上下文压缩后调 atm_brief()（session_required 时带上 session），不要重新 begin。",
         tools: &CORE_TOOLS,
         hidden: &OLD_TOOLS,
         budget: CORE_BUDGET,

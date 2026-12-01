@@ -539,14 +539,14 @@ const ACK_FIXED: &[(&str, &str)] = &[
         "entities_truncated",
         "预览被截断时为 `true`；这时原样执行 `details_cursor` 取全部实体。",
     ),
-    (
-        "details_cursor",
-        "可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。",
-    ),
 ];
 
 /// 只在特定写入里出现的字段。
 const ACK_EXTRA: &[(&str, &str)] = &[
+    (
+        "details_cursor",
+        "只在 `entities_truncated` 为 `true` 时出现：可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。",
+    ),
     (
         "normalized",
         "参数里用了别名或非规范写法时出现：`[{from, to}]`，说明改成了哪个规范名。下次直接用规范名。",
@@ -565,7 +565,7 @@ const ACK_EXTRA: &[(&str, &str)] = &[
     ),
     (
         "adjusted",
-        "服务端调整了参数时出现，例如 summary 太长被截断、全文移到 detail：`[{field, action, moved_to}]`。",
+        "服务端调整了参数时出现，例如 summary 太长被截断、全文移到 detail：`[{field, action, moved_to, kept_chars}]`，`kept_chars` 是 summary 保留的字数（含末尾省略号）。",
     ),
     (
         "deprecations",
@@ -669,7 +669,14 @@ fn mutation_ack(w: &World) -> String {
         "atm_progress_add",
         json!({"session": w.session, "task_key": w.task, "summary": "样本"}),
     ));
-    let samples = [&created, &example, &adjusted, &deprecated, &progress];
+    // 一次建 13 个，实体预览截断（details_cursor）。
+    let many = ok(&call(
+        w,
+        "core",
+        "atm_task_create",
+        json!({"session": w.session, "items": (0..13).map(|i| json!({"title": format!("批{i}")})).collect::<Vec<_>>()}),
+    ));
+    let samples = [&created, &example, &adjusted, &deprecated, &progress, &many];
 
     let fixed: BTreeSet<String> = ACK_FIXED.iter().map(|(k, _)| k.to_string()).collect();
     let extra: BTreeSet<String> = ACK_EXTRA.iter().map(|(k, _)| k.to_string()).collect();
@@ -713,6 +720,13 @@ fn mutation_ack(w: &World) -> String {
     out.push_str(&table(&["字段", "出现", "含义"], &[], &rows));
     out.push_str("\n下例是一次真实的 `atm_task_patch` 回执：用了别名 `key`，任务还没开工所以先自动 `start` 再 `verify`。会话 id 与租约时间换成了占位符。\n\n");
     out.push_str(&format!("```json\n{}\n```\n", placeholders(w, &example)));
+    // 一次建 13 个任务时预览被截断，回执带上 details_cursor。op_id 是 ATM 生成的，换成占位符。
+    let cursor = &many["details_cursor"];
+    assert_eq!(cursor["name"], "atm_search", "details_cursor 不是 atm_search 调用：{many}");
+    let generated = many["op_id"].as_str().unwrap();
+    let cursor = placeholders(w, cursor).replace(generated, "<op_id>");
+    out.push_str("\n一次建 13 个任务时实体预览被截断，回执里的 `details_cursor` 是这样一次调用，原样执行即可：\n\n");
+    out.push_str(&format!("```json\n{cursor}\n```\n"));
     out
 }
 

@@ -47,7 +47,7 @@ fn the_docs_job_runs_before_the_repair_job() {
     fs::create_dir_all(bundled.join("docs")).unwrap();
     fs::write(bundled.join("ATM_AGENT_GUIDE.md"), "guide").unwrap();
     fs::write(bundled.join("docs").join("a.md"), "doc").unwrap();
-    for name in ["atm-plan", "atm-task", "atm-knowledge"] {
+    for name in atm_agents::skills::SKILL_NAMES {
         let d = bundled.join("integrations").join("skills").join(name);
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("SKILL.md"), "---\natm-integration-version: 1\n---\n").unwrap();

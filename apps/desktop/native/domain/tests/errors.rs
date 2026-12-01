@@ -66,6 +66,7 @@ fn v6_codes_are_in_the_catalog() {
         ("TARGET_CHANGED", 409, false),
         ("EXPECTED_VERSION_REQUIRED", 422, false),
         ("PRINCIPAL_CAPABILITY_DENIED", 403, false),
+        ("UNFINISHED_CLAIMS", 409, false),
     ] {
         let c = ErrorCode::parse(code).unwrap_or_else(|| panic!("{code}"));
         assert_eq!(
@@ -116,6 +117,7 @@ fn fix_kinds_follow_the_ergonomics_table() {
         ("RESULT_TOO_LARGE", Call),
         ("USER_AUTHORIZATION_REQUIRED", AskUser),
         ("DEPENDENCY_NOT_READY", Call),
+        ("UNFINISHED_CLAIMS", Call),
         ("INTERNAL_ERROR", None),
     ] {
         assert_eq!(ErrorCode::parse(code).unwrap().fix_kind(), kind, "{code}");

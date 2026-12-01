@@ -88,12 +88,12 @@ Objective / Milestone / EPIC 用于表达目标和范围，不应作为长期直
 | `entities` | 总有 | 受影响实体的有界预览。每项有 `entity_type`、`key`、`version`；任务还有 `status`、`waiting_on`、`claimed_by_session_id`、`claim_lease_until`。版本是这次写入之后的版本，下一次写同一实体直接用它，不要自己加一。 |
 | `entity_count` | 总有 | 受影响实体的总数，不受预览截断影响。 |
 | `entities_truncated` | 总有 | 预览被截断时为 `true`；这时原样执行 `details_cursor` 取全部实体。 |
-| `details_cursor` | 总有 | 可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。 |
+| `details_cursor` | 按需 | 只在 `entities_truncated` 为 `true` 时出现：可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。 |
 | `normalized` | 按需 | 参数里用了别名或非规范写法时出现：`[{from, to}]`，说明改成了哪个规范名。下次直接用规范名。 |
 | `auto_applied` | 按需 | 自动补了 `start` 时出现：`[{task_key, operations}]`。 |
 | `refs` | 按需 | `atm_task_create`：本批序号（`"1"` 起）与 `client_ref` 到任务 key 的对照。 |
 | `checklist` | 按需 | `atm_task_create`：每个新任务的检查项 id，按任务 key 分组。 |
-| `adjusted` | 按需 | 服务端调整了参数时出现，例如 summary 太长被截断、全文移到 detail：`[{field, action, moved_to}]`。 |
+| `adjusted` | 按需 | 服务端调整了参数时出现，例如 summary 太长被截断、全文移到 detail：`[{field, action, moved_to, kept_chars}]`，`kept_chars` 是 summary 保留的字数（含末尾省略号）。 |
 | `deprecations` | 按需 | 用了仍然照收的旧写法时出现，说明该换成什么。 |
 | `merges` | 按需 | `edit` 带 `expected_fields` 时，与并发修改安全合并的字段。 |
 
@@ -120,19 +120,6 @@ Objective / Milestone / EPIC 用于表达目标和范围，不应作为长期直
   ],
   "entity_count": 1,
   "entities_truncated": false,
-  "details_cursor": {
-    "name": "atm_search",
-    "arguments": {
-      "project": "AYT-0001",
-      "op_id": "op-example",
-      "session": "<session>",
-      "field_mask": [
-        "op_id",
-        "entities"
-      ],
-      "max_chars": 50000
-    }
-  },
   "auto_applied": [
     {
       "task_key": "AYT-0001-T-0001",
@@ -147,6 +134,24 @@ Objective / Milestone / EPIC 用于表达目标和范围，不应作为长期直
       "to": "task_key"
     }
   ]
+}
+```
+
+一次建 13 个任务时实体预览被截断，回执里的 `details_cursor` 是这样一次调用，原样执行即可：
+
+```json
+{
+  "name": "atm_search",
+  "arguments": {
+    "project": "AYT-0001",
+    "op_id": "<op_id>",
+    "session": "<session>",
+    "field_mask": [
+      "op_id",
+      "entities"
+    ],
+    "max_chars": 50000
+  }
 }
 ```
 
@@ -184,6 +189,7 @@ MCP 登记两个 Profile，共用同一个服务与数据库：
 - 经 `atm-mcp.exe` 调用时 `op_id` 可以省略，桥会为每次调用生成并在重试时复用。要跨调用判重（隔了别的写入再重试同一件事）时自己传 `op_id`；直接调 HTTP 时不传就没有幂等保护。
 - 本会话链持有领取的任务写入时 `expected_version` 可以省略；`edit`、`cancel`、`reopen`、复核，以及写别人的任务时必须带。发生 `VERSION_CONFLICT` 后照 `fix` 重新读取再决定，不要盲目覆盖。
 - 别人领取着、租约未过期的任务，Agent 只能 `claim` / `start` / `release`，其余写入报 `CLAIM_NOT_OWNED`；接管过期领取必须显式使用 `takeover_stale`。
+- 会话断了、或 `atm_end` 释放了领取后仍停在进行中的任务，会出现在 brief 的 `stale` 里（同一 agent_id 留下、能直接 `start` 的排进 `next`；`takeover: true` 的要带 `version` 与 `takeover_stale` 接手），对账视图里归 `UNOWNED`；`atm_end(outcome: "completed")` 时本会话链还领着在做的任务会被 `UNFINISHED_CLAIMS` 拒绝。
 - 阻塞用 `block` 并填写原因；等待用户和等待 Agent 必须写清所需条件。
 - 写入返回固定形状的短回执；需要新状态时再用 `atm_brief(since_seq)` 或单任务读取。
 - `complete` 的门禁错误会一次返回检查项、证据、子任务、阻塞、依赖、验收和当前状态中的全部已知缺口；调用方应一次性处理全部 reasons，不要按第一条错误循环试探。

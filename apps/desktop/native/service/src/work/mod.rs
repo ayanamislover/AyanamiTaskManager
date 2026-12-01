@@ -31,7 +31,7 @@ pub use review::{Hashes, ReviewRequest, ReviewSubmit, Verdict};
 use crate::fp::JsValue;
 use crate::receipts::ReceiptScope;
 use crate::write::{Family, FpInput, ReplayGuard, Service, SessionRef, WriteRequest, Written};
-use atm_domain::capability::Capability;
+use atm_domain::capability::{self, Capability};
 use atm_domain::error::DomainError;
 use atm_domain::evidence::{Evidence, EvidenceSite};
 use atm_domain::keys;
@@ -109,16 +109,54 @@ impl Service {
         items: Vec<CreateItem>,
     ) -> Result<Written, DomainError> {
         create::validate(&items, false)?;
+        let starts: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.start)
+            .map(|(n, _)| n)
+            .collect();
+        if !starts.is_empty() {
+            capability::require(principal, Capability::WorkPatch)?;
+        }
         let fp_items = items.clone();
         let fingerprint: FpInput = Box::new(move |_, family, _| create_fp(family, &fp_items));
-        self.write(
+        let written = self.write(
             principal,
             target.request(Capability::WorkCreate, CREATE_OPERATION, fingerprint),
             move |tx, ctx| {
                 let mut w = core::Work::open(tx, ctx)?;
-                create::run(&mut w, &items, None)
+                let mut result = create::run(&mut w, &items, None)?;
+                if starts.is_empty() {
+                    return Ok(result);
+                }
+                // ATM-T-1214：建完即开工，同一事务；start 的门（前置、领取）照常判，过不了整批回滚。
+                let key_of = |n: usize| result["items"][n]["key"].as_str().map(str::to_owned);
+                let patch: Vec<PatchItem> = starts
+                    .iter()
+                    .filter_map(|&n| key_of(n))
+                    .map(|k| PatchItem::new(k, Operation::Start))
+                    .collect();
+                let started = patch::run(&mut w, &patch)?;
+                for (j, &n) in starts.iter().enumerate() {
+                    result["items"][n] = started["items"][j].clone();
+                }
+                result["sequence"] = started["sequence"].clone();
+                Ok(result)
             },
-        )
+        )?;
+        if !written.replayed {
+            let keys: Vec<String> = written.result["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|i| i["status"] == "IN_PROGRESS")
+                .filter_map(|i| i["key"].as_str().map(str::to_owned))
+                .collect();
+            if !keys.is_empty() {
+                self.metrics_signal(&target.project_id, keys, true);
+            }
+        }
+        Ok(written)
     }
 
     /// 基础操作批次（W-041）。
@@ -449,6 +487,10 @@ fn create_fp(family: Family, items: &[CreateItem]) -> Option<JsValue> {
 
 fn create_v2(index: usize, it: &CreateItem) -> Value {
     let mut m = Map::new();
+    // ATM-T-1214：只在为真时写入，没用它的旧回执指纹不变。
+    if it.start {
+        m.insert("start".into(), Value::Bool(true));
+    }
     m.insert(
         "client_ref".into(),
         it.client_ref
@@ -525,6 +567,10 @@ fn create_v2(index: usize, it: &CreateItem) -> Value {
 
 /// 2.x `WorkItemCreateInputSchema` 解析后的形状。
 fn create_v1(it: &CreateItem) -> Option<Value> {
+    // 2.x 没有建完即开工：这一族没有对应的指纹。
+    if it.start {
+        return None;
+    }
     let client_ref = it.client_ref.as_deref()?;
     let status = it.status?;
     let mut m = Map::new();

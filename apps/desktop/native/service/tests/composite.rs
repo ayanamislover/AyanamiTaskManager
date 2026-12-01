@@ -811,13 +811,40 @@ fn p1_1_4_complete_checklist_failures_roll_back() {
     });
     assert_eq!(e.details["reasons"][0]["code"], "CHECKLIST_INCOMPLETE");
     assert_eq!(w.col(&k, "status"), "READY");
-    // note 只能跟 complete。
+    // ATM-T-1212：note 跟 start、claim、release、complete（同一事务里记一条进度，不推版本）；别的操作不收。
     w.refused(ErrorCode::INVALID_ARGUMENT, || {
         w.s1(PatchItem {
             note: Some("x".into()),
+            blocked_reason: Some("卡住".into()),
+            ..p(&k, Operation::Block)
+        })
+    });
+    // evidence 仍只给 complete。
+    w.refused(ErrorCode::INVALID_ARGUMENT, || {
+        w.s1(PatchItem {
+            evidence: Some(vec![ev(EvidenceKind::TestResult, "1 passed")]),
             ..p(&k, Operation::Start)
         })
     });
+    let before = w.version(&k);
+    w.s1(PatchItem {
+        note: Some(" 开始做 ".into()),
+        ..p(&k, Operation::Start)
+    })
+    .unwrap();
+    assert_eq!(w.version(&k), before + 1, "只有 start 自己推的那一次");
+    assert_eq!(w.col(&k, "status"), "IN_PROGRESS");
+    w.s1(PatchItem {
+        note: Some("先放下".into()),
+        ..p(&k, Operation::Release)
+    })
+    .unwrap();
+    assert_eq!(
+        w.scalar(
+            "SELECT group_concat(summary, '|') FROM (SELECT summary FROM progress_updates WHERE project_id = 'PA' ORDER BY created_at, id)"
+        ),
+        "开始做|先放下"
+    );
 }
 
 // ================= review（W-057～W-061）=================

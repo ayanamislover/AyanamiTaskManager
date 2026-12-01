@@ -11,10 +11,10 @@
 5. `atm_task_patch(task_key, operation: "complete", note, evidence)`：没 `start` 过的会自动先 `start`。
 6. `atm_end(summary)`。
 
-- **可以省略**：begin 之后省略 `project`，写操作还可以省略 `op_id`；Claude Code、Codex 读写都可以省略 `session`，其他客户端带上 begin 返回的 `session`。本会话持有的任务不需要 `expected_version`，只有 `edit`、`cancel`、`reopen` 和别人的任务需要。
+- **可以省略**：写操作可以省略 `op_id`，`atm_begin` 的 `agent_id` 省略时按客户端推出。begin 回执里有 `session_required: true` 时，ATM 在这条连接上无法可靠确定当前是哪个对话（例如 Claude 桌面版的共用连接），之后每次调用都要带上返回的 `session`，并把它写进压缩摘要；没有这个字段时 `project` 与 `session` 都可以省略。本会话持有的任务不需要 `expected_version`，只有 `edit`、`cancel`、`reopen` 和别人的任务需要。
 - **出错时**：照错误里的 `fix` 执行（见附录「错误信封」）。`fix.call` 是参数已经补齐的完整调用，可以原样执行。
-- **读 brief**：`next` 与 `nextTitles` 是可以开工的任务及标题，`ready`、`open` 是 READY 与未完成的任务数，`own` 是你已经领取的任务（直接写，不用再 `start`）。
-- **上下文压缩后**：调无参的 `atm_brief()`，不要重新 begin。
+- **读 brief**：`next` 与 `nextTitles` 是可以开工的任务及标题，`ready`、`open` 是 READY 与未完成的任务数，`own` 是你已经领取的任务（直接写，不用再 `start`）。`stale` 是停在进行中却没人在做的任务（会话断了，或 `atm_end` 释放了领取），`mine: true` 的是你这个 agent_id 留下的，其中能直接 `start` 的（没有领取、依赖都已完成）排在 `next` 里新任务前面；`takeover: true` 的还挂着别人已过期的领取，接手或退回都要带条目里的 `version` 作 `expected_version` 并加 `takeover_stale: true`。开新任务前先给它们去向（接手、完成、退回或取消）。
+- **上下文压缩后**：调 `atm_brief()`（`session_required` 时带上 `session`），不要重新 begin。找不回 session 时，`SESSION_REQUIRED` 报错的 `details.connection_sessions` 列出这条连接上在线的会话，凭项目、目录和持有的任务认出自己；认不出就 `atm_begin(cwd, resume: false)` 开新会话，不要借用别人的。这类连接上 `resume: true` 不会隐式接回还在线的会话，要接回就显式带上 `session`。
 - **子代理、复核**：`atm_begin(role: "SUBAGENT" | "REVIEWER")` 开自己的会话，之后显式传 `session`；它们不会顶替主会话。
 
 ## ATM 是什么
@@ -50,7 +50,7 @@ stdio 命令是 `%LOCALAPPDATA%\AyanamiTaskManager\current\resources\atm-mcp.exe
 
 - **Codex**：「设置 → Agent 接入 → 安装 Codex 配置」。ATM 会备份并最小合并 `%USERPROFILE%\.codex\config.toml`，然后让 Codex 重新加载 MCP。
 - **Claude Desktop**：「安装 Claude 配置」。ATM 会备份并最小合并 `%APPDATA%\Claude\claude_desktop_config.json`，然后重启 Claude Desktop。
-- **Kimi Code**：在 Kimi Code 一栏点「安装」。ATM 会备份并最小合并 `%USERPROFILE%\.kimi-code\mcp.json`（只替换 ATM 自己的条目，写明 `"transport": "stdio"`），在 `%USERPROFILE%\.kimi-code\AGENTS.md` 写入受管规则区块，并把 `atm-plan`、`atm-task`、`atm-knowledge` 装到 `%USERPROFILE%\.kimi-code\skills`。以前手写在 `AGENTS.md` 里的 ATM 规则不会被删，重复的那段请自行删掉。
+- **Kimi Code**：在 Kimi Code 一栏点「安装」。ATM 会备份并最小合并 `%USERPROFILE%\.kimi-code\mcp.json`（只替换 ATM 自己的条目，写明 `"transport": "stdio"`），在 `%USERPROFILE%\.kimi-code\AGENTS.md` 写入受管规则区块，并把 `atm-plan`、`atm-task`、`atm-review`、`atm-knowledge` 装到 `%USERPROFILE%\.kimi-code\skills`。以前手写在 `AGENTS.md` 里的 ATM 规则不会被删，重复的那段请自行删掉。
 - **Claude Code**：它从不读 `claude_desktop_config.json`，MCP 注册在 `%USERPROFILE%\.claude.json`（user scope）；规则 `~/.claude/CLAUDE.md` 与技能 `~/.claude/skills` 和 Claude Desktop 共用。「安装 Claude Code 配置」一律经 `claude` CLI 完成，找不到 CLI 时明确报错，不会直接改那个文件（它由 Claude Code 高频整体重写）。等价的手工命令：
 
 ```powershell
@@ -94,7 +94,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 - `mode` 默认 `auto`：认不出项目时报 `PROJECT_REQUIRED`，`fix` 是带 `allow_project_create: true` 的同一次 begin；不会悄悄建临时任务。cwd 绑定的项目在垃圾箱里时报 `PROJECT_DB_UNAVAILABLE`，只有用户能在「项目 → 垃圾箱」恢复。
 - **超时按客户端进程判断**：客户端进程退出，会话立即关闭；进程还在时 120 分钟没有任何调用才关闭；识别不出客户端进程时 5 分钟。安静写代码不会丢会话。
 - **领取租约** 10 分钟。本会话的写入，以及本会话的 `atm_brief`、`atm_task_list`、`atm_task_get` 都会续租。
-- **`atm_end`** 只能结束自己会话链上的会话；结束别人的会话要用户在界面里强制关闭（Agent 得到 `403 USER_AUTHORIZATION_REQUIRED`）。`release_claims` 默认 `true`；`paused`、`retired` 会给未完成的领取写交接。会话已经超时关闭时，`atm_end` 只认它已有的接续会话，没有就报 `SESSION_CLOSED`。
+- **`atm_end`** 只能结束自己会话链上的会话；结束别人的会话要用户在界面里强制关闭（Agent 得到 `403 USER_AUTHORIZATION_REQUIRED`）。`release_claims` 默认 `true`；`paused`、`retired` 会给未完成的领取写交接；释放后仍停在进行中的任务列在回执的 `unowned_items` 里，下一个会话在 brief 的 `stale` 里看得到。`outcome: "completed"` 时本会话链还领着 IN*PROGRESS / VERIFYING 的任务会被拒绝（`UNFINISHED_CLAIMS`，零写入）：做完的先 `complete`，没做完就照 `fix` 改成 `paused`；BLOCKED、WAITING*\* 已写明去向，不拦。会话已经超时关闭时，`atm_end` 只认它已有的接续会话，没有就报 `SESSION_CLOSED`。
 - 回执或 brief 里出现 `session_state` 时，说明这个会话已经不是在线状态（例如按 `op_id` 重放到了一个已关闭的会话）。
 
 ## 领取与版本
@@ -130,6 +130,13 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 - `start` 会解除阻塞，所以 BLOCKED / WAITING\_\* 的任务不会被自动补 start；这时 `complete` 被拒，`fix` 就是那条 `start`。
 
 ## 复核
+
+发起与审查的完整步骤见 `atm-review` Skill，审查标准见同一个 Skill 目录里的 `standards.md`。要点：
+
+- 一次复核 = 一个 `type: "REVIEW"` 的任务 + 一次 `review_request` + 一次 `review_submit`。再审新建 REVIEW 任务。
+- 发起方：规划时给要复核的任务带必证检查项「独立复核通过」；候选提交、工作树干净后算候选哈希（至少 `git.head`）；REVIEW 任务的 `description` 写材料包，`assignee_agent_id` 写复核方；然后 `review_request` 绑定父检查项与哈希。复核期间不动候选。
+- 复核方：`atm_begin(role: "REVIEWER")`，`atm_task_get(view: "full")` 读材料包与 `review_request`，`start` 领取；先核哈希再审；有阻塞的 finding 就 `CHANGES_REQUESTED`，否则 `APPROVED`；结论只用 `review_submit` 提交。
+- `APPROVED` 会把父任务那条检查项标成 DONE；两种结论都会把 REVIEW 任务标成 DONE，并写一条 VERIFICATION 记录。
 
 `review_request` / `review_submit` 绑定的是候选哈希与版本。提交者的 `agent_id` 不能和发起请求的 `agent_id` 相同（`REVIEW_SELF_NOT_ALLOWED`）。这条只防同名自审，不能证明审查独立：独立性靠用不同的 Agent。候选哈希失配时看错误里的 `missing` / `extra` / `mismatch`，不要反复猜键名或自动改绑。
 
@@ -268,7 +275,7 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 
 | operation | 额外字段（粗体必填） | 只能单条 |
 | --- | --- | --- |
-| `start` | — |  |
+| `start` | `note` |  |
 | `complete` | `note`、`evidence`、`checklist` |  |
 | `verify` | — |  |
 | `verify_and_complete` | — | 是 |
@@ -276,8 +283,8 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 | `wait_user` | **`waiting_for`** |  |
 | `wait_agent` | **`waiting_for`** |  |
 | `ready` | — |  |
-| `release` | — |  |
-| `claim` | — |  |
+| `release` | `note` |  |
+| `claim` | `note` |  |
 | `cancel` | `cancel_reason`、`duplicate_of`、`superseded_by` |  |
 | `reopen` | — |  |
 | `edit` | `title`、`description`、`acceptance`、`target_date`、`parent_key`、`assignee_agent_id`、`depends_on`、`discovered_from`、`expected_fields` |  |
@@ -310,12 +317,12 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 | `entities` | 总有 | 受影响实体的有界预览。每项有 `entity_type`、`key`、`version`；任务还有 `status`、`waiting_on`、`claimed_by_session_id`、`claim_lease_until`。版本是这次写入之后的版本，下一次写同一实体直接用它，不要自己加一。 |
 | `entity_count` | 总有 | 受影响实体的总数，不受预览截断影响。 |
 | `entities_truncated` | 总有 | 预览被截断时为 `true`；这时原样执行 `details_cursor` 取全部实体。 |
-| `details_cursor` | 总有 | 可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。 |
+| `details_cursor` | 按需 | 只在 `entities_truncated` 为 `true` 时出现：可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。 |
 | `normalized` | 按需 | 参数里用了别名或非规范写法时出现：`[{from, to}]`，说明改成了哪个规范名。下次直接用规范名。 |
 | `auto_applied` | 按需 | 自动补了 `start` 时出现：`[{task_key, operations}]`。 |
 | `refs` | 按需 | `atm_task_create`：本批序号（`"1"` 起）与 `client_ref` 到任务 key 的对照。 |
 | `checklist` | 按需 | `atm_task_create`：每个新任务的检查项 id，按任务 key 分组。 |
-| `adjusted` | 按需 | 服务端调整了参数时出现，例如 summary 太长被截断、全文移到 detail：`[{field, action, moved_to}]`。 |
+| `adjusted` | 按需 | 服务端调整了参数时出现，例如 summary 太长被截断、全文移到 detail：`[{field, action, moved_to, kept_chars}]`，`kept_chars` 是 summary 保留的字数（含末尾省略号）。 |
 | `deprecations` | 按需 | 用了仍然照收的旧写法时出现，说明该换成什么。 |
 | `merges` | 按需 | `edit` 带 `expected_fields` 时，与并发修改安全合并的字段。 |
 
@@ -342,19 +349,6 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
   ],
   "entity_count": 1,
   "entities_truncated": false,
-  "details_cursor": {
-    "name": "atm_search",
-    "arguments": {
-      "project": "AYT-0001",
-      "op_id": "op-example",
-      "session": "<session>",
-      "field_mask": [
-        "op_id",
-        "entities"
-      ],
-      "max_chars": 50000
-    }
-  },
   "auto_applied": [
     {
       "task_key": "AYT-0001-T-0001",
@@ -369,6 +363,24 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
       "to": "task_key"
     }
   ]
+}
+```
+
+一次建 13 个任务时实体预览被截断，回执里的 `details_cursor` 是这样一次调用，原样执行即可：
+
+```json
+{
+  "name": "atm_search",
+  "arguments": {
+    "project": "AYT-0001",
+    "op_id": "<op_id>",
+    "session": "<session>",
+    "field_mask": [
+      "op_id",
+      "entities"
+    ],
+    "max_chars": 50000
+  }
 }
 ```
 

@@ -291,3 +291,218 @@ fn owner_reads_renew_the_lease() {
     let renewed = lease(&w);
     assert!(renewed.as_str() > "2026-01-01", "{renewed}");
 }
+
+/// ATM-T-1207：project 写 * 跨全部项目，不用先 begin，默认按更新时间倒序；要别的排序明确拒绝。
+#[test]
+fn task_list_star_lists_every_project() {
+    let w = world("mcp-star");
+    let r = call(&w, "core", "atm_task_list", json!({"project": "*"}));
+    let v = &r["structuredContent"];
+    assert_eq!(
+        (&v["project"], &v["sort"]),
+        (&json!("*"), &json!("updated_desc")),
+        "{r}"
+    );
+    assert!(
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["key"] == json!(w.task) && i["project"] == json!(w.project)),
+        "{r}"
+    );
+    let r = call(
+        &w,
+        "core",
+        "atm_task_list",
+        json!({"project": "*", "sort": "priority"}),
+    );
+    assert_eq!(
+        r["structuredContent"]["code"],
+        json!("INVALID_ARGUMENT"),
+        "{r}"
+    );
+}
+
+/// outputSchema 的最小校验器：type（单个或数组）、properties（出现的字段才查）、items。
+fn conforms(schema: &Value, v: &Value, path: &str) -> Result<(), String> {
+    if let Some(ty) = schema.get("type") {
+        let kinds: Vec<&str> = match ty {
+            Value::String(s) => vec![s.as_str()],
+            Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+            _ => return Err(format!("{path}: type 写法不对")),
+        };
+        let ok = kinds.iter().any(|k| match *k {
+            "string" => v.is_string(),
+            "integer" => v.is_i64() || v.is_u64(),
+            "number" => v.is_number(),
+            "boolean" => v.is_boolean(),
+            "object" => v.is_object(),
+            "array" => v.is_array(),
+            "null" => v.is_null(),
+            _ => false,
+        });
+        if !ok {
+            return Err(format!("{path}: 要 {kinds:?}，实际是 {v}"));
+        }
+    }
+    if let (Some(Value::Object(props)), Value::Object(obj)) = (schema.get("properties"), v) {
+        for (k, sub) in props {
+            if let Some(x) = obj.get(k) {
+                conforms(sub, x, &format!("{path}.{k}"))?;
+            }
+        }
+    }
+    if let (Some(items), Value::Array(list)) = (schema.get("items"), v) {
+        for (n, x) in list.iter().enumerate() {
+            conforms(items, x, &format!("{path}[{n}]"))?;
+        }
+    }
+    Ok(())
+}
+
+/// ATM-T-1205：读工具发布 outputSchema；各种真实返回（不同视图、field_mask、截断、跨项目、按 key、
+/// 对账视图、最近进度，以及出错时的信封）都符合它。没有 outputSchema 的工具不发布。
+#[test]
+fn read_tools_publish_output_schemas_their_results_conform_to() {
+    let w = world("mcp-output");
+    let s = w.session.clone();
+    call(
+        &w,
+        "core",
+        "atm_progress_add",
+        json!({"session": s, "task_key": w.task, "summary": "进展"}),
+    );
+    let listed = rpc_as(&w, None, "core", "tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap().clone();
+    let schema_of = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t["name"] == json!(name))
+            .and_then(|t| t.get("outputSchema"))
+            .cloned()
+    };
+    for t in &tools {
+        let name = t["name"].as_str().unwrap();
+        assert_eq!(
+            t.get("outputSchema").is_some(),
+            matches!(name, "atm_task_list" | "atm_task_get" | "atm_brief"),
+            "{name}"
+        );
+    }
+    // 每个样本写明预期（peer r1 P2-01）：Ok 带一个对结果形状的检查，Err 带确切错误码。
+    type Check = fn(&Value) -> bool;
+    let cases: Vec<(&str, Value, Result<Check, &str>)> = vec![
+        (
+            "atm_task_list",
+            json!({"project": w.project}),
+            Ok(|v| v["items"][0]["title"].is_string()),
+        ),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "view": "context"}),
+            Ok(|v| v["items"][0]["acceptance"].is_array()),
+        ),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "view": "full", "sort": "updated_desc"}),
+            Ok(|v| v["items"][0]["relations"].is_array()),
+        ),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "view": "reconcile", "include_active": true}),
+            Ok(|v| v["items"][0]["classification"].is_string()),
+        ),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "field_mask": ["key"]}),
+            Ok(|v| {
+                v["items"][0]
+                    .as_object()
+                    .is_some_and(|m| m.contains_key("key") && !m.contains_key("status"))
+            }),
+        ),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "view": "full", "max_chars": 500}),
+            Ok(|v| v["truncated"] == json!(true) || v["returned_count"] == json!(0)),
+        ),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "query": w.task}),
+            Ok(|v| v["returned_count"] == json!(1)),
+        ),
+        (
+            "atm_task_list",
+            json!({"project": "*"}),
+            Ok(|v| v["items"][0]["project"].is_string()),
+        ),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "status": "weird"}),
+            Err("INVALID_ARGUMENT"),
+        ),
+        (
+            "atm_task_get",
+            json!({"project": w.project, "task_key": w.task}),
+            Ok(|v| v["version"].is_i64()),
+        ),
+        (
+            "atm_task_get",
+            json!({"project": w.project, "task_key": w.task, "view": "full", "last_progress": 3}),
+            Ok(|v| {
+                v["recent_progress"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())
+            }),
+        ),
+        (
+            "atm_task_get",
+            json!({"project": w.project, "task_key": w.task, "field_mask": ["status"]}),
+            Ok(|v| v["status"].is_string() && v.get("title").is_none()),
+        ),
+        (
+            "atm_task_get",
+            json!({"project": w.project, "task_key": "NOPE-T-9"}),
+            Err("WORK_ITEM_NOT_FOUND"),
+        ),
+        (
+            "atm_brief",
+            json!({"session": s}),
+            Ok(|v| v["seq"].is_i64()),
+        ),
+        (
+            "atm_brief",
+            json!({"session": s, "since_seq": 1}),
+            Ok(|v| v["seq"].is_i64()),
+        ),
+        (
+            "atm_brief",
+            json!({"session": s, "max_chars": 300}),
+            Ok(|v| v["truncated"] == json!(true)),
+        ),
+        ("atm_brief", json!({}), Err("SESSION_REQUIRED")),
+    ];
+    for (tool, args, want) in cases {
+        let r = call(&w, "core", tool, args.clone());
+        let v = &r["structuredContent"];
+        match want {
+            Ok(check) => {
+                assert_ne!(r["isError"], json!(true), "{tool} {args} 应当成功：{r}");
+                assert!(check(v), "{tool} {args} 的结果形状不对：{v}");
+            }
+            Err(code) => assert_eq!(v["code"], json!(code), "{tool} {args}：{r}"),
+        }
+        let schema = schema_of(tool).unwrap();
+        conforms(&schema, v, tool).unwrap_or_else(|e| {
+            panic!(
+                "{tool} {args}: {e}
+{r}"
+            )
+        });
+    }
+    // 阳性对照：校验器真的会拒绝类型不对的结果。
+    let schema = schema_of("atm_task_list").unwrap();
+    assert!(conforms(&schema, &json!({"items": [{"version": "3"}]}), "x").is_err());
+    assert!(conforms(&schema, &json!({"next_cursor": 1}), "x").is_err());
+}
