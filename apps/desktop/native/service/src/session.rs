@@ -621,7 +621,10 @@ enum Plan {
     New {
         predecessor: Option<String>,
         ack: bool,
+        /// 列出的接回候选（最近的 RESUME_LISTED 个）。
         candidates: Vec<String>,
+        /// 符合条件的候选总数（精确，不受列出个数限制）。
+        total: usize,
     },
 }
 
@@ -666,6 +669,7 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
         predecessor,
         ack,
         candidates: Vec::new(),
+        total: 0,
     };
     // R11 A1 优先级 1：显式接回。必须在这个项目里、同 agent、同 role、还没关闭。
     if let Some(id) = &b.req.session {
@@ -837,29 +841,40 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
         Resume::Auto => {
             // R11 P1-3：同 agent、role、cwd，已关闭且「客户端退出 / 心跳超时 / 有给本 agent 的待确认交接」，还没被接续过。
             // 永远不接回一个 ONLINE session。
-            let candidates: Vec<String> = tx
-                .prepare(
-                    "SELECT s.id FROM agent_sessions s
+            // 展示只要最近 RESUME_LISTED 个；总数用同一条件、同一事务另算 COUNT(*)，不是被 LIMIT 截出来的数
+            // （ATM-T-1210；peer r1/r2 P2-03）。
+            const WHERE: &str = "FROM agent_sessions s
                      WHERE s.project_id = ?1 AND s.agent_id = ?2 AND s.role = ?3 AND s.cwd IS ?4 AND s.connection_state = 'CLOSED'
                        AND (s.close_reason IN ('CLIENT_EXITED', 'HEARTBEAT_TIMEOUT')
                             OR EXISTS (SELECT 1 FROM handoffs h WHERE h.project_id = s.project_id AND h.from_session_id = s.id
                                          AND h.to_agent_id = s.agent_id AND h.to_session_id IS NULL))
-                       AND NOT EXISTS (SELECT 1 FROM agent_sessions n WHERE n.project_id = s.project_id AND n.predecessor_session_id = s.id)
-                     -- 只列最近 3 个（RESUME_LISTED），但 resume_candidate_count 要准（peer r1 P2-03）：只取 id，上限只是保险。
-                     ORDER BY s.started_at DESC, s.id DESC LIMIT 1000",
-                )
+                       AND NOT EXISTS (SELECT 1 FROM agent_sessions n WHERE n.project_id = s.project_id AND n.predecessor_session_id = s.id)";
+            let args = params![project, b.agent, b.role, b.req.cwd];
+            let candidates: Vec<String> = tx
+                .prepare(&format!(
+                    "SELECT s.id {WHERE} ORDER BY s.started_at DESC, s.id DESC LIMIT {RESUME_LISTED}"
+                ))
                 .map_err(db)?
-                .query_map(params![project, b.agent, b.role, b.req.cwd], |r| r.get(0))
+                .query_map(args, |r| r.get(0))
                 .map_err(db)?
                 .collect::<rusqlite::Result<_>>()
                 .map_err(db)?;
-            match candidates.as_slice() {
-                [one] => Ok(fresh(Some(one.clone()), true)),
-                [] => Ok(fresh(None, false)),
+            let total = if candidates.len() < RESUME_LISTED {
+                candidates.len()
+            } else {
+                let n: i64 = tx
+                    .query_row(&format!("SELECT COUNT(*) {WHERE}"), args, |r| r.get(0))
+                    .map_err(db)?;
+                usize::try_from(n).unwrap_or(usize::MAX)
+            };
+            match (candidates.as_slice(), total) {
+                ([one], 1) => Ok(fresh(Some(one.clone()), true)),
+                ([], _) => Ok(fresh(None, false)),
                 _ => Ok(Plan::New {
                     predecessor: None,
                     ack: false,
                     candidates,
+                    total,
                 }),
             }
         }
@@ -1202,7 +1217,7 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
         op_id: b.op_id.as_deref(),
         sequence: 0,
     };
-    let (session_id, outcome, predecessor, acknowledged, candidates) = match plan(&c, b)? {
+    let (session_id, outcome, predecessor, acknowledged, candidates, total) = match plan(&c, b)? {
         Plan::Reattach(s, outcome) => {
             reattach(&mut c, b, &s)?;
             // R4′：范围恢复会把已确认的交接退回待确认；接回的后继在这里重新确认祖先发给它的交接。
@@ -1218,12 +1233,13 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
                 Some(p) => acknowledge(&c, p, &s.id, &b.agent, &b.role)?,
                 None => 0,
             };
-            (s.id.clone(), outcome, None, acked, Vec::new())
+            (s.id.clone(), outcome, None, acked, Vec::new(), 0)
         }
         Plan::New {
             predecessor,
             ack,
             candidates,
+            total,
         } => {
             let id = create(&mut c, b, predecessor.as_deref())?;
             let acked = match (&predecessor, ack) {
@@ -1235,7 +1251,7 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
             } else {
                 "CREATED"
             };
-            (id, outcome, predecessor, acked, candidates)
+            (id, outcome, predecessor, acked, candidates, total)
         }
     };
     let mut result = json!({
@@ -1262,8 +1278,8 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
         // R11 P1-3：多个候选不阻塞开工，列出来并给出带 predecessor 的 begin。
         // ATM-T-1210：只给 id 时 Agent 认不出哪个是压缩前的自己，附上最后活动时间和它持有过的任务。
         // 身份字段不会被 brief 预算裁掉，所以只列最近的 3 个、标题截短，其余只报总数（默认 1200 字符要放得下）。
-        let mut list = Vec::with_capacity(candidates.len().min(RESUME_LISTED));
-        for id in candidates.iter().take(RESUME_LISTED) {
+        let mut list = Vec::with_capacity(candidates.len());
+        for id in &candidates {
             let mut view = candidate_view(tx, &project.id, &project.code, id)?;
             view["sessionId"] = json!(id);
             view["next"] =
@@ -1271,8 +1287,8 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
             list.push(view);
         }
         result["resumeCandidates"] = json!(list);
-        if candidates.len() > RESUME_LISTED {
-            result["resumeCandidateCount"] = json!(candidates.len());
+        if total > candidates.len() {
+            result["resumeCandidateCount"] = json!(total);
         }
     }
     let receipt_id = match &b.op_id {

@@ -706,6 +706,10 @@ fn start_then_complete(e: &DomainError, ctx: &Ctx<'_>) -> Option<Fix> {
     if let Some(v) = item.remove("expected_version") {
         start.insert("expected_version".into(), v);
     }
+    // 接管过期领取的意图同理属于 start（peer r2 P2-05）；start 之后领取已在本会话，complete 不需要它。
+    if let Some(v) = item.remove("takeover_stale") {
+        start.insert("takeover_stale".into(), v);
+    }
     Some(Fix::Call {
         call: call(ctx, "atm_task_patch", obj(json!({"items": [start, item]}))),
         why:
@@ -738,7 +742,7 @@ fn g_unfinished(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix
 /// 没有会话：补上 begin 返回的 session（A3）。
 fn g_session_required(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     let why = if e.details.contains_key("connection_sessions") {
-        "这条连接承载多个对话，ATM 认不出你是哪一个，每次调用都要带 session：用你 atm_begin 拿到的那个\
+        "这条连接上 ATM 无法可靠确定当前是哪个对话，每次调用都要带 session：用你 atm_begin 拿到的那个\
          （details.connection_sessions 列出这条连接上在线的会话，可凭项目、目录、持有的任务认出自己）；\
          认不出就 atm_begin(cwd, resume:false) 开新会话，别借用别人的"
     } else {

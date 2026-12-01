@@ -728,3 +728,112 @@ fn completion_gates_point_at_one_call_or_at_the_blocking_tasks() {
         .clone();
     assert_eq!(e["fix"]["call"]["arguments"]["query"], json!(child), "{e}");
 }
+
+/// peer r2 P2-05：别的会话领着、租约已过期的等待中任务，带 takeover_stale 直接 complete：fix 把接管意图与
+/// 起始版本一起放在 start 上，照抄执行一次就 DONE；不带接管意图的 complete 过不了领取保护。
+#[test]
+fn the_atomic_complete_fix_carries_takeover_to_start() {
+    let w = world("fix-takeover");
+    let s = w.session.clone();
+    let old = call_as(
+        &w,
+        Some("919:1@local-agent-mode-x"),
+        "core",
+        "atm_begin",
+        json!({"project": w.project, "resume": false, "brief": "none", "agent_id": "claude-code"}),
+    )["structuredContent"]["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let k = call(
+        &w,
+        "core",
+        "atm_task_create",
+        json!({"session": s, "items": [{"title": "被搁下的"}]}),
+    )["structuredContent"]["entities"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for args in [
+        json!({"session": old, "task_key": k, "operation": "start"}),
+        json!({"session": old, "task_key": k, "operation": "wait_user", "waiting_for": "等确认"}),
+    ] {
+        let r = call(&w, "core", "atm_task_patch", args);
+        assert_ne!(r["isError"], json!(true), "{r}");
+    }
+    let no: i64 = k.rsplit('-').next().unwrap().parse().unwrap();
+    w.svc
+        .store()
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE work_items SET claim_lease_until = '2000-01-01T00:00:00.000Z' WHERE local_no = ?1",
+                [no],
+            )
+        })
+        .unwrap();
+    let v = call(
+        &w,
+        "core",
+        "atm_task_get",
+        json!({"session": s, "task_key": k}),
+    )["structuredContent"]["version"]
+        .as_i64()
+        .unwrap();
+    // 不带接管意图：fix 里的 start 也不带，照抄执行被领取保护挡下，不会悄悄接管。
+    let e = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": s, "task_key": k, "operation": "complete", "expected_version": v}),
+    )["structuredContent"]
+        .clone();
+    let fix = &e["fix"]["call"];
+    assert!(
+        fix["arguments"]["items"][0].get("takeover_stale").is_none(),
+        "{e}"
+    );
+    let r = call(
+        &w,
+        "core",
+        fix["name"].as_str().unwrap(),
+        fix["arguments"].clone(),
+    );
+    assert_eq!(r["isError"], json!(true), "{r}");
+    assert_eq!(
+        call(
+            &w,
+            "core",
+            "atm_task_get",
+            json!({"session": s, "task_key": k})
+        )["structuredContent"]["status"],
+        json!("WAITING_USER")
+    );
+    let e = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": s, "task_key": k, "operation": "complete", "expected_version": v,
+               "takeover_stale": true, "note": "已处理"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(e["code"], json!("COMPLETION_GATE_FAILED"), "{e}");
+    let fix = &e["fix"]["call"];
+    let items = fix["arguments"]["items"].as_array().unwrap();
+    assert_eq!(
+        (&items[0]["takeover_stale"], &items[0]["expected_version"]),
+        (&json!(true), &json!(v)),
+        "{e}"
+    );
+    assert!(items[1].get("takeover_stale").is_none(), "{e}");
+    let done = call(
+        &w,
+        "core",
+        fix["name"].as_str().unwrap(),
+        fix["arguments"].clone(),
+    );
+    assert_eq!(
+        done["structuredContent"]["entities"][0]["status"],
+        json!("DONE"),
+        "{done}"
+    );
+}
