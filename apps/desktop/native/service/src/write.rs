@@ -256,6 +256,8 @@ impl Service {
         capability::require(principal, req.capability)?;
         let actor_ns = admit(principal, &req)?;
         let seed = actor_seed(principal, &req);
+        // 心跳超时或客户端退出的 session 接续时，后继记的是这次写入所在连接的身份，不是旧 session 的。
+        let client = principal.client_group().map(str::to_owned);
         let enqueued = match req.expected_generation {
             Some(g) => Some(g),
             None => self
@@ -264,7 +266,7 @@ impl Service {
                 .map_err(read_error)?,
         };
         self.store
-            .write(move |tx| run(tx, req, actor_ns, seed, enqueued, action))
+            .write(move |tx| run(tx, req, actor_ns, seed, client, enqueued, action))
             .map_err(write_error)
     }
 }
@@ -357,6 +359,7 @@ fn run<A>(
     req: WriteRequest,
     actor_ns: Option<Ns>,
     mut actor: Actor,
+    client: Option<String>,
     enqueued: Option<i64>,
     action: A,
 ) -> Result<Written, DomainError>
@@ -493,6 +496,7 @@ where
                 &s.project_id,
                 &s.session_id,
                 rebind,
+                client.as_deref(),
                 &op_id,
                 now,
             )?;
