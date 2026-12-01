@@ -594,23 +594,42 @@ fn completion_gates_point_at_one_call_or_at_the_blocking_tasks() {
             .unwrap()
             .to_owned()
     };
-    for (op, extra) in [
+    let version = |k: &str| -> i64 {
+        call(
+            &w,
+            "core",
+            "atm_task_get",
+            json!({"session": s, "task_key": k}),
+        )["structuredContent"]["version"]
+            .as_i64()
+            .unwrap()
+    };
+    // 三种写法：不带版本、顶层带版本、单元素 items 带版本（peer r1 P1-01）。
+    for (n, (op, extra)) in [
         ("wait_user", json!({"waiting_for": "等确认"})),
         ("block", json!({"blocked_reason": "卡住"})),
-    ] {
+        ("wait_agent", json!({"waiting_for": "等别的 Agent"})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let k = mk(op, json!({}));
         let mut args = json!({"session": s, "task_key": k, "operation": op});
         args.as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         call(&w, "core", "atm_task_patch", args);
-        let e = call(
-            &w,
-            "core",
-            "atm_task_patch",
-            json!({"session": s, "task_key": k, "operation": "complete", "note": "做完了"}),
-        )["structuredContent"]
-            .clone();
+        let v = version(&k);
+        let complete = match n {
+            0 => json!({"session": s, "task_key": k, "operation": "complete", "note": "做完了"}),
+            1 => {
+                json!({"session": s, "task_key": k, "operation": "complete", "note": "做完了", "expected_version": v})
+            }
+            _ => {
+                json!({"session": s, "items": [{"task_key": k, "operation": "complete", "note": "做完了", "expected_version": v}]})
+            }
+        };
+        let e = call(&w, "core", "atm_task_patch", complete)["structuredContent"].clone();
         assert_eq!(e["code"], json!("COMPLETION_GATE_FAILED"), "{e}");
         let fix = &e["fix"]["call"];
         let items = fix["arguments"]["items"].as_array().unwrap();
@@ -623,6 +642,13 @@ fn completion_gates_point_at_one_call_or_at_the_blocking_tasks() {
             (&json!("start"), &json!("complete"), &json!("做完了")),
             "{e}"
         );
+        assert!(
+            items[1].get("expected_version").is_none(),
+            "版本只放在 start 上：{e}"
+        );
+        if n > 0 {
+            assert_eq!(items[0]["expected_version"], json!(v), "{e}");
+        }
         let done = call(
             &w,
             "core",
@@ -634,6 +660,38 @@ fn completion_gates_point_at_one_call_or_at_the_blocking_tasks() {
             json!("DONE"),
             "{done}"
         );
+    }
+    // 过期的起始版本不能被悄悄放行：fix 照样带着它，执行时 VERSION_CONFLICT。
+    let k = mk("过期", json!({}));
+    call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": s, "task_key": k, "operation": "block", "blocked_reason": "卡住"}),
+    );
+    let stale = version(&k) - 1;
+    let e = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": s, "task_key": k, "operation": "complete", "expected_version": stale}),
+    )["structuredContent"]
+        .clone();
+    if e["code"] == json!("COMPLETION_GATE_FAILED") {
+        let fix = &e["fix"]["call"];
+        let r = call(
+            &w,
+            "core",
+            fix["name"].as_str().unwrap(),
+            fix["arguments"].clone(),
+        );
+        assert_eq!(
+            r["structuredContent"]["code"],
+            json!("VERSION_CONFLICT"),
+            "{r}"
+        );
+    } else {
+        assert_eq!(e["code"], json!("VERSION_CONFLICT"), "{e}");
     }
     let d = mk("前置", json!({}));
     let c = mk("后置", json!({"depends_on": [d]}));

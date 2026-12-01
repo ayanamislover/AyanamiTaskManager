@@ -688,7 +688,7 @@ fn start_then_complete(e: &DomainError, ctx: &Ctx<'_>) -> Option<Fix> {
     if op_of(ctx, &key).as_deref() != Some("complete") {
         return None;
     }
-    let item: Map<String, Value> = match ctx.args.get("items").and_then(Value::as_array) {
+    let mut item: Map<String, Value> = match ctx.args.get("items").and_then(Value::as_array) {
         Some(list) => match list.as_slice() {
             [Value::Object(one)] => one.clone(),
             _ => return None,
@@ -700,7 +700,12 @@ fn start_then_complete(e: &DomainError, ctx: &Ctx<'_>) -> Option<Fix> {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
     };
-    let start = obj(json!({"task_key": key, "operation": "start"}));
+    // 调用方给的版本保护的是起始状态：挪到 start 上；complete 不带版本，靠批内接力拿 start 之后的版本
+    // （peer r1 P1-01：留在 complete 上，start 推了一次版本，complete 必然 VERSION_CONFLICT）。
+    let mut start = obj(json!({"task_key": key, "operation": "start"}));
+    if let Some(v) = item.remove("expected_version") {
+        start.insert("expected_version".into(), v);
+    }
     Some(Fix::Call {
         call: call(ctx, "atm_task_patch", obj(json!({"items": [start, item]}))),
         why:
@@ -735,7 +740,7 @@ fn g_session_required(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Opti
     let why = if e.details.contains_key("connection_sessions") {
         "这条连接承载多个对话，ATM 认不出你是哪一个，每次调用都要带 session：用你 atm_begin 拿到的那个\
          （details.connection_sessions 列出这条连接上在线的会话，可凭项目、目录、持有的任务认出自己）；\
-         找不回就 atm_begin(cwd, resume:true) 接回"
+         认不出就 atm_begin(cwd, resume:false) 开新会话，别借用别人的"
     } else {
         "带上 atm_begin 返回的 session；还没开会话就先 atm_begin"
     };

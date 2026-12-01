@@ -390,71 +390,119 @@ fn read_tools_publish_output_schemas_their_results_conform_to() {
             "{name}"
         );
     }
-    let cases = [
-        ("atm_task_list", json!({"project": w.project})),
+    // 每个样本写明预期（peer r1 P2-01）：Ok 带一个对结果形状的检查，Err 带确切错误码。
+    type Check = fn(&Value) -> bool;
+    let cases: Vec<(&str, Value, Result<Check, &str>)> = vec![
+        (
+            "atm_task_list",
+            json!({"project": w.project}),
+            Ok(|v| v["items"][0]["title"].is_string()),
+        ),
         (
             "atm_task_list",
             json!({"project": w.project, "view": "context"}),
+            Ok(|v| v["items"][0]["acceptance"].is_array()),
         ),
         (
             "atm_task_list",
             json!({"project": w.project, "view": "full", "sort": "updated_desc"}),
+            Ok(|v| v["items"][0]["relations"].is_array()),
         ),
         (
             "atm_task_list",
             json!({"project": w.project, "view": "reconcile", "include_active": true}),
+            Ok(|v| v["items"][0]["classification"].is_string()),
         ),
         (
             "atm_task_list",
             json!({"project": w.project, "field_mask": ["key"]}),
+            Ok(|v| {
+                v["items"][0]
+                    .as_object()
+                    .is_some_and(|m| m.contains_key("key") && !m.contains_key("status"))
+            }),
         ),
         (
             "atm_task_list",
             json!({"project": w.project, "view": "full", "max_chars": 500}),
+            Ok(|v| v["truncated"] == json!(true) || v["returned_count"] == json!(0)),
         ),
         (
             "atm_task_list",
             json!({"project": w.project, "query": w.task}),
+            Ok(|v| v["returned_count"] == json!(1)),
         ),
-        ("atm_task_list", json!({"project": "*"})),
+        (
+            "atm_task_list",
+            json!({"project": "*"}),
+            Ok(|v| v["items"][0]["project"].is_string()),
+        ),
         (
             "atm_task_list",
             json!({"project": w.project, "status": "weird"}),
+            Err("INVALID_ARGUMENT"),
         ),
         (
             "atm_task_get",
             json!({"project": w.project, "task_key": w.task}),
+            Ok(|v| v["version"].is_i64()),
         ),
         (
             "atm_task_get",
             json!({"project": w.project, "task_key": w.task, "view": "full", "last_progress": 3}),
+            Ok(|v| {
+                v["recent_progress"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())
+            }),
         ),
         (
             "atm_task_get",
             json!({"project": w.project, "task_key": w.task, "field_mask": ["status"]}),
+            Ok(|v| v["status"].is_string() && v.get("title").is_none()),
         ),
         (
             "atm_task_get",
             json!({"project": w.project, "task_key": "NOPE-T-9"}),
+            Err("WORK_ITEM_NOT_FOUND"),
         ),
-        ("atm_brief", json!({"session": s})),
-        ("atm_brief", json!({"session": s, "since_seq": 1})),
-        ("atm_brief", json!({"session": s, "max_chars": 300})),
-        ("atm_brief", json!({})),
+        (
+            "atm_brief",
+            json!({"session": s}),
+            Ok(|v| v["seq"].is_i64()),
+        ),
+        (
+            "atm_brief",
+            json!({"session": s, "since_seq": 1}),
+            Ok(|v| v["seq"].is_i64()),
+        ),
+        (
+            "atm_brief",
+            json!({"session": s, "max_chars": 300}),
+            Ok(|v| v["truncated"] == json!(true)),
+        ),
+        ("atm_brief", json!({}), Err("SESSION_REQUIRED")),
     ];
-    let mut errors = 0;
-    for (tool, args) in cases {
+    for (tool, args, want) in cases {
         let r = call(&w, "core", tool, args.clone());
-        if r["isError"] == json!(true) {
-            errors += 1;
+        let v = &r["structuredContent"];
+        match want {
+            Ok(check) => {
+                assert_ne!(r["isError"], json!(true), "{tool} {args} 应当成功：{r}");
+                assert!(check(v), "{tool} {args} 的结果形状不对：{v}");
+            }
+            Err(code) => assert_eq!(v["code"], json!(code), "{tool} {args}：{r}"),
         }
         let schema = schema_of(tool).unwrap();
-        conforms(&schema, &r["structuredContent"], tool).unwrap_or_else(|e| {
+        conforms(&schema, v, tool).unwrap_or_else(|e| {
             panic!(
                 "{tool} {args}: {e}
 {r}"
             )
         });
     }
-    assert!(errors >= 3, "要覆盖出错时的信封");
+    // 阳性对照：校验器真的会拒绝类型不对的结果。
+    let schema = schema_of("atm_task_list").unwrap();
+    assert!(conforms(&schema, &json!({"items": [{"version": "3"}]}), "x").is_err());
+    assert!(conforms(&schema, &json!({"next_cursor": 1}), "x").is_err());
 }

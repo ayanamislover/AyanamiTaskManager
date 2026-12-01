@@ -194,6 +194,22 @@ fn like(text: &str) -> String {
     s
 }
 
+/// 单项目列表的选择集。排序（非默认时）与「query 按 key 解释」都进选择集，换了解释沿用旧游标是
+/// INVALID_CURSOR：同一个 query 字符串，旧版按文字搜、新版按 key 列，旧游标续读会静默漏项（peer r1 P2-04）。
+/// 默认排序、文字搜索不追加，已发出的游标照旧能续读。
+fn selection_value(base: Value, sort: TaskSort, by_keys: bool) -> Value {
+    let mut selection = base;
+    if let Value::Array(a) = &mut selection {
+        if sort != TaskSort::Priority {
+            a.push(json!(sort.as_str()));
+        }
+        if by_keys {
+            a.push(json!("keys-v1"));
+        }
+    }
+    selection
+}
+
 /// 标题或描述包含这段文字。
 fn text_query(q: &str, clauses: &mut Vec<String>, args: &mut Vec<Sql>) {
     clauses.push("(w.title LIKE ? ESCAPE '\\' OR w.description LIKE ? ESCAPE '\\')".into());
@@ -314,10 +330,12 @@ fn task_filter(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<TaskFilter, DomainEr
         args.push(Sql::Text(m.to_owned()));
     }
     let query = r.query.as_deref().map(js_trim).filter(|s| !s.is_empty());
+    let mut by_keys = false;
     if let Some(q) = query {
         // ATM-T-1206：query 写的全是本项目的任务 key 时按 key 精确列出（一次取多个任务）。
         match key_tokens(q, |t| keys::parse_task_key(&cx.p.code, t)) {
             Some(nos) => {
+                by_keys = true;
                 clauses.push(format!(
                     "w.local_no IN ({})",
                     vec!["?"; nos.len()].join(", ")
@@ -347,13 +365,11 @@ fn task_filter(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<TaskFilter, DomainEr
         }
         None => None,
     };
-    let mut selection = json!([status, owner, parent, milestone, r.ready_only, query, mine]);
-    // 排序也进选择集，换排序沿用旧游标是 INVALID_CURSOR；原顺序不追加，已发出的游标照旧能续读。
-    if r.sort != TaskSort::Priority
-        && let Value::Array(a) = &mut selection
-    {
-        a.push(json!(r.sort.as_str()));
-    }
+    let selection = selection_value(
+        json!([status, owner, parent, milestone, r.ready_only, query, mine]),
+        r.sort,
+        by_keys,
+    );
     Ok(TaskFilter {
         clauses,
         args,
@@ -985,5 +1001,30 @@ impl Service {
             let page = session_page(cx, r)?;
             fit_list(cx, "sessions", r, page, &SESSION_MASK)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// peer r1 P2-04：按 key 解释的 query 与旧版同一字符串的文字搜索不是同一个选择集（旧游标失效）；
+    /// 文字搜索、默认排序与 2.x / 改动前完全一样（旧游标照旧能续读）。
+    #[test]
+    fn key_queries_get_their_own_selection_but_text_queries_keep_theirs() {
+        let base = json!([null, null, null, null, false, "ATM-T-0001", null]);
+        let legacy = selection_hash(&base);
+        assert_eq!(
+            selection_hash(&selection_value(base.clone(), TaskSort::Priority, false)),
+            legacy
+        );
+        assert_ne!(
+            selection_hash(&selection_value(base.clone(), TaskSort::Priority, true)),
+            legacy
+        );
+        assert_ne!(
+            selection_hash(&selection_value(base.clone(), TaskSort::UpdatedDesc, true)),
+            selection_hash(&selection_value(base, TaskSort::UpdatedDesc, false))
+        );
     }
 }

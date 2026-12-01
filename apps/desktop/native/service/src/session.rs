@@ -782,8 +782,14 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
     match b.resume() {
         Resume::No => Ok(fresh(None, false)),
         Resume::Yes => {
-            // 02 §2.3 B。
-            let open: Vec<String> = tx
+            // 02 §2.3 B。只对单对话连接隐式接回还开着的会话：承载多个对话的连接（Claude 桌面版共用连接、
+            // 认不出的客户端）上，同 agent、同目录、唯一一个开着的会话不一定是调用方自己（ATM-T-1210，
+            // peer r1 P1-02）。那里要接回在线会话就显式带 session；这里只看已关闭、有待接续交接的来源。
+            // 没有客户端身份的直连（脚本、REST）一次一个调用方，照旧。
+            let open: Vec<String> = if !b.req.single_conversation && b.client_identity.is_some() {
+                Vec::new()
+            } else {
+                tx
                 .prepare(
                     "SELECT id FROM agent_sessions WHERE project_id = ?1 AND agent_id = ?2 AND cwd IS ?3 AND thread_id IS ?4
                        AND role = ?5 AND connection_state <> 'CLOSED' ORDER BY started_at DESC, id DESC LIMIT 2",
@@ -795,7 +801,8 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
                 )
                 .map_err(db)?
                 .collect::<rusqlite::Result<_>>()
-                .map_err(db)?;
+                .map_err(db)?
+            };
             match open.as_slice() {
                 [_, _] => return Err(ambiguous(&b.agent, &open, false)),
                 [one] => {
@@ -838,7 +845,8 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
                             OR EXISTS (SELECT 1 FROM handoffs h WHERE h.project_id = s.project_id AND h.from_session_id = s.id
                                          AND h.to_agent_id = s.agent_id AND h.to_session_id IS NULL))
                        AND NOT EXISTS (SELECT 1 FROM agent_sessions n WHERE n.project_id = s.project_id AND n.predecessor_session_id = s.id)
-                     ORDER BY s.started_at DESC, s.id DESC LIMIT 6",
+                     -- 只列最近 3 个（RESUME_LISTED），但 resume_candidate_count 要准（peer r1 P2-03）：只取 id，上限只是保险。
+                     ORDER BY s.started_at DESC, s.id DESC LIMIT 1000",
                 )
                 .map_err(db)?
                 .query_map(params![project, b.agent, b.role, b.req.cwd], |r| r.get(0))

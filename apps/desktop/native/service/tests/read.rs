@@ -1140,7 +1140,7 @@ fn task_list_by_keys_and_across_projects() {
             .svc
             .create_work_items(
                 &agent(),
-                &Target::new("PE", Some("EX"), &format!("op-pe-{i}")),
+                &Target::new("PE", Some("EX"), format!("op-pe-{i}")),
                 vec![CreateItem {
                     objective_id: None,
                     ..item(&format!("乙{i}"))
@@ -1844,11 +1844,12 @@ fn s069_c05_q05_ack_and_trace() {
         },
     );
     assert_eq!(trace["operation"]["records"][0]["key"], "ATM-R-001");
-    // ATM-T-1213：一次建 15 个，预览截断，这时才带回查调用，原样执行能查到全部实体。
+    // ATM-T-1213：一次建 15 个，预览截断，这时才带回查调用；原样执行能查到全部实体（peer r1 P2-02）。
     let many = w
-        .create_as(
+        .svc
+        .create_work_items(
             &agent(),
-            Some("S1"),
+            &Target::new("PA", Some("S1"), "op-many"),
             (0..15).map(|i| item(&format!("批{i}"))).collect(),
         )
         .unwrap();
@@ -1858,7 +1859,37 @@ fn s069_c05_q05_ack_and_trace() {
         .unwrap();
     assert_eq!(ack["entities_truncated"], true, "{ack}");
     assert_eq!(ack["details_cursor"]["name"], "atm_search", "{ack}");
-    assert_eq!(ack["details_cursor"]["arguments"]["op_id"], "op-many");
+    let args = &ack["details_cursor"]["arguments"];
+    let found = search(
+        &w,
+        SearchRequest {
+            project: args["project"].as_str().map(str::to_owned),
+            op_id: args["op_id"].as_str().map(str::to_owned),
+            session: args["session"].as_str().map(str::to_owned),
+            field_mask: args["field_mask"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f.as_str().unwrap().to_owned())
+                .collect(),
+            max_chars: args["max_chars"].as_u64().unwrap() as usize,
+            ..SearchRequest::default()
+        },
+    );
+    let keys: Vec<&str> = found["operation"]["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["key"].as_str().unwrap())
+        .collect();
+    let created: Vec<&str> = many.result["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, created, "{found}");
+    assert_eq!(keys.len(), 15);
     let e = w
         .svc
         .search(

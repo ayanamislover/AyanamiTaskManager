@@ -668,13 +668,33 @@ fn p1_3_auto_resume() {
     let r = w.begin(begin_req("codex"));
     let listed = r.result["resumeCandidates"].as_array().unwrap();
     assert_eq!(listed.len(), 3, "{:?}", r.result);
-    assert!(
-        r.result["resumeCandidateCount"].as_u64().unwrap() > 3,
-        "{:?}",
-        r.result
-    );
+    let before = r.result["resumeCandidateCount"].as_u64().unwrap();
+    assert!(before > 3, "{:?}", r.result);
     assert_eq!(listed[0]["task"], json!(long), "{:?}", r.result);
     let all = r.result.to_string();
+    // 精确总数，不是查询上限截出来的数（peer r1 P2-03）：再造到超过 6 个核对。
+    w.exec(&format!(
+        "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = '{}'",
+        sid(&r)
+    ));
+    for _ in 0..5 {
+        let s = sid(&w.begin(BeginRequest {
+            resume: Some(Resume::No),
+            ..begin_req("codex")
+        }));
+        w.exec(&format!(
+            "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = '{s}'"
+        ));
+    }
+    let r2 = w.begin(begin_req("codex"));
+    assert_eq!(
+        r2.result["resumeCandidateCount"].as_u64().unwrap(),
+        before + 6,
+        "{:?}",
+        r2.result
+    );
+    assert!(before + 6 > 6);
+    assert_eq!(r2.result["resumeCandidates"].as_array().unwrap().len(), 3);
     assert!(
         all.contains(&"很长的标题".repeat(6)) && !all.contains(&"很长的标题".repeat(7)),
         "持有过的任务带截到 30 个字的标题：{all}"
@@ -1647,4 +1667,47 @@ fn p1_05_a_failed_begin_lists_what_its_maintenance_already_closed() {
         )),
         "CLOSED:CLIENT_EXITED"
     );
+}
+
+/// peer r1 P1-02：承载多个对话的连接（带客户端身份、不在单对话白名单）上，resume:true 不隐式接回同 agent、
+/// 同目录唯一一个还在线的会话——它可能是另一个对话的；开新的。显式带 session 照旧接回。
+#[test]
+fn shared_connections_never_resume_an_online_session_implicitly() {
+    let w = world("ss-shared-resume");
+    let shared = agent_in("7:1@local-agent-mode-ayanami-task-manager-core");
+    let a = w
+        .svc
+        .begin(
+            &shared,
+            BeginRequest {
+                resume: Some(Resume::No),
+                ..begin_req("claude-code")
+            },
+        )
+        .unwrap();
+    let a_id = sid(&a);
+    let b = w
+        .svc
+        .begin(
+            &shared,
+            BeginRequest {
+                resume: Some(Resume::Yes),
+                ..begin_req("claude-code")
+            },
+        )
+        .unwrap();
+    assert_eq!(b.result["outcome"], "CREATED", "{:?}", b.result);
+    assert_ne!(sid(&b), a_id);
+    let again = w
+        .svc
+        .begin(
+            &shared,
+            BeginRequest {
+                session: Some(a_id.clone()),
+                ..begin_req("claude-code")
+            },
+        )
+        .unwrap();
+    assert_eq!(sid(&again), a_id);
+    assert_eq!(again.result["outcome"], "CURRENT");
 }
