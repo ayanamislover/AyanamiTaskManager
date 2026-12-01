@@ -146,6 +146,7 @@ describe("GitHub Actions runtime policy", () => {
 
   it("CI checks the desktop native workspace, drill and smoke builds included", () => {
     const ci = readFileSync(resolve(workflowDirectory, "ci.yml"), "utf8");
+    // 每条单独一步：写进同一个多行 run 块时 pwsh 只看最后一条的退出码，前面的失败被吞掉。
     for (const command of [
       "cargo fmt --all --check",
       "cargo clippy --workspace --all-targets --locked -- -D warnings",
@@ -153,7 +154,27 @@ describe("GitHub Actions runtime policy", () => {
       "cargo clippy -p atm-host --features smoke --all-targets --locked -- -D warnings",
       "cargo test --workspace --locked",
     ])
-      expect(ci).toContain(command);
+      expect(ci).toMatch(
+        new RegExp(`^\\s+run: ${command.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}$`, "mu"),
+      );
+  });
+
+  it("never puts several commands in one run block", () => {
+    for (const name of readdirSync(workflowDirectory).filter((f) => f.endsWith(".yml"))) {
+      const lines = readFileSync(resolve(workflowDirectory, name), "utf8").split(/\r?\n/u);
+      lines.forEach((line, index) => {
+        const block = /^(\s*)(?:-\s+)?run:\s*[|>][-+]?\s*$/u.exec(line);
+        if (!block) return;
+        const indent = (block[1] ?? "").length;
+        const body: string[] = [];
+        for (const next of lines.slice(index + 1)) {
+          if (next.trim() === "") continue;
+          if (next.length - next.trimStart().length <= indent) break;
+          body.push(next.trim());
+        }
+        expect(body.length, `${name}:${index + 1} ${body.join(" / ")}`).toBeLessThanOrEqual(1);
+      });
+    }
   });
 
   it("keeps the full test gate bounded on Windows runners", () => {
