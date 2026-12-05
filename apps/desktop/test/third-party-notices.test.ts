@@ -85,6 +85,9 @@ describe("第三方许可证声明", () => {
     expect(bare).toContain(`${LICENSE_TEXT_PENDING}: no license file is shipped in this package`);
   });
 
+  // 两次 `cargo metadata` 加上逐个 crate 目录读许可文件，全是同步 IO，同文件只算这一次，没有可共享的。
+  // 本机约 0.6 秒；windows-latest runner 上同一 SHA 量到 7.7 秒和 30.6 秒（后者撞上默认 30 秒
+  // 判红，run 42223734118 第 1 次）。耗时跟 runner 冷热走、不跟代码走，所以只给这一条放宽。
   it("真实依赖图：五个 exe 的 crate、renderer bundle 里的 npm 包都在，每一项都有许可文本", () => {
     const text = buildThirdPartyNotices(process.cwd());
     for (const heading of [
@@ -114,7 +117,7 @@ describe("第三方许可证声明", () => {
     expect(text).not.toMatch(/^@ayanami-task\//mu);
     // 没有许可文本、也补不上标准 MIT 的组件要人工核对；现在一个都不能有。
     expect(text).not.toContain(LICENSE_TEXT_PENDING);
-  });
+  }, 120_000);
 
   it("bundle 的模块 id 归到包：pnpm 的 .pnpm 目录、scope 包、虚拟模块与查询串", () => {
     expect(packageOfModule("R:/x/node_modules/.pnpm/react@19/node_modules/react/index.js")).toEqual(
