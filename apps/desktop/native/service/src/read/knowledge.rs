@@ -36,6 +36,9 @@ pub struct KnowledgeSearchRequest {
     /// 目录形态（ATM-T-1220）：每条只给 id、title、截短的 useWhen 和前几个 tags，让 Agent 一次看完整个库
     /// 自己挑。limit 上限放宽到 [`MAX_CATALOG_LIMIT`]。
     pub catalog: bool,
+    /// 严格搜索 0 条时放宽（ATM-T-1219）。Agent 默认开；界面搜索关掉，保持「每个词都命中」，免得把部分命中
+    /// 当成普通结果列出来（peer ATM-T-1218 r1 F5）。
+    pub relax: bool,
 }
 
 /// 目录形态一页最多多少条。普通搜索仍是 50。
@@ -53,6 +56,7 @@ impl Default for KnowledgeSearchRequest {
             max_chars: 2400,
             cursor: None,
             catalog: false,
+            relax: true,
         }
     }
 }
@@ -610,6 +614,7 @@ impl Service {
             other => other.map(str::to_owned),
         };
         let catalog = r.catalog;
+        let relax = r.relax;
         if catalog {
             bounded("limit", r.limit, MAX_CATALOG_LIMIT)?;
         } else if !(1..=50).contains(&r.limit) {
@@ -644,7 +649,7 @@ impl Service {
                 let mut rows = search_rows(tx, &query, tag.as_deref(), include_archived, &terms, limit + 1, offset)?;
                 // 严格搜索一条都没有才放宽（ATM-T-1219）。续页时目录没变（上面核对过 revision），所以严格这一页
                 // 为空就说明严格结果整体为空，这一串游标从头就是放宽模式，不必把模式写进游标。
-                let relaxed = rows.is_empty() && !terms.is_empty();
+                let relaxed = relax && rows.is_empty() && !terms.is_empty();
                 if relaxed {
                     let units = super::knowledge_rank::units(&terms);
                     rows = super::knowledge_rank::relaxed_rows(tx, tag.as_deref(), include_archived, &units, limit + 1, offset)?;

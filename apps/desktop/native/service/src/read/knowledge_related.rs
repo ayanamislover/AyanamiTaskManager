@@ -50,6 +50,35 @@ fn latin(c: char) -> bool {
     c.is_ascii_alphanumeric()
 }
 
+/// 路径名里的字符：字母数字（含中文等）以及 `_`、`-`、`.`。`\` 是组件分隔符，不算。
+fn path_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.')
+}
+
+/// `applies`（已 [`path_form`]）里出现了项目路径 `repo`（已 [`path_form`]），并且落在路径组件边界上：
+/// 前面不是路径字符或 `\`，后面是结尾、`\`（子目录也算）或非路径字符（「（2026-12 状态）」这类说明）。
+/// `R:\Repo\Foo` 不命中 `R:\Repo\FooBar`。只有盘符的绑定（`r:`）不比，它说明不了是哪个仓库
+/// （peer ATM-T-1218 r1 F3）。
+fn names_repo(applies: &str, repo: &str) -> bool {
+    if !repo.contains('\\') {
+        return false;
+    }
+    let mut from = 0;
+    while let Some(at) = applies[from..].find(repo) {
+        let start = from + at;
+        let end = start + repo.len();
+        let before = applies[..start].chars().next_back();
+        let after = applies[end..].chars().next();
+        let left_ok = !before.is_some_and(|c| path_char(c) || c == '\\');
+        let right_ok = !after.is_some_and(path_char);
+        if left_ok && right_ok {
+            return true;
+        }
+        from = start + repo.chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
 /// `keyword`（已小写）出现在 `text`（已小写）里；拉丁字母那一端要落在词边界上。
 fn occurs(text: &str, keyword: &str) -> bool {
     let (Some(first), Some(last)) = (keyword.chars().next(), keyword.chars().last()) else {
@@ -132,7 +161,7 @@ pub(crate) fn related(
         let in_repo = c
             .applies_to
             .iter()
-            .any(|a| paths.iter().any(|p| a.contains(p.as_str())));
+            .any(|a| paths.iter().any(|p| names_repo(a, p)));
         let hits: Vec<&str> = c
             .keywords
             .iter()
@@ -189,6 +218,33 @@ mod tests {
         assert!(!occurs("trust版本", "rust版本"));
         // 第一个出现不在边界上，后面的在：仍算出现。
         assert!(occurs("decision ci", "ci"));
+    }
+
+    #[test]
+    fn repository_paths_match_on_component_boundaries() {
+        let repo = path_form(r"R:\Repo\Foo");
+        for (applies, want) in [
+            (r"R:/Repo/Foo（2026-12 状态）", true),
+            (r"R:\Repo\Foo", true),
+            (r"仓库 R:\Repo\Foo\apps\desktop", true),
+            (r"R:\Repo\Foo, R:\Other", true),
+            (r"R:\Repo\FooBar", false),
+            (r"R:\Repo\Foo.old", false),
+            // 前面紧接 `\` 或路径字符：是别的路径的一部分。
+            (r"D:\Mirror\R:\Repo\Foo", false),
+            (r"XR:\Repo\Foo", false),
+            (r"r:\repo\foo-bak", false),
+            // 第一处不在边界上、第二处在：算。
+            (r"R:\Repo\FooBar; R:\Repo\Foo", true),
+        ] {
+            assert_eq!(names_repo(&path_form(applies), &repo), want, "{applies}");
+        }
+        // 只有盘符的绑定说明不了是哪个仓库。
+        assert!(!names_repo(&path_form(r"R:\Anything"), &path_form(r"R:\")));
+        // 中文目录名：后面接着中文字符就是同一个组件还没完。
+        let cn = path_form(r"R:\自动化");
+        assert!(!names_repo(&path_form(r"R:\自动化招标文件审核"), &cn));
+        assert!(names_repo(&path_form(r"R:\自动化\x"), &cn));
     }
 
     #[test]

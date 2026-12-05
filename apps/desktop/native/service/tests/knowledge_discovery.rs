@@ -467,3 +467,104 @@ fn the_begin_brief_carries_it_too() {
         .unwrap();
     assert_eq!(b["knowledge"][0]["id"], pwsh["id"], "{b}");
 }
+
+// ---------- peer ATM-T-1218 r1 ----------
+
+/// F4：没有任何任务文字时，仓库路径命中照样推出来（冷启动的项目最需要它）。
+#[test]
+fn repository_knowledge_shows_up_before_any_task_exists() {
+    let (w, _, repo) = brief_library("kd-brief-cold");
+    w.exec("DELETE FROM objectives; DELETE FROM milestones;");
+    w.exec(
+        r"INSERT INTO project_paths (id, project_id, path_key, canonical_path, is_primary, last_seen_at)
+          VALUES ('PP1', 'PA', 'r:\repo\foo', 'R:\Repo\Foo', 1, '2026-10-05T00:00:00.000Z')",
+    );
+    let b = brief_of(&w, &["knowledge"]);
+    assert_eq!(b["knowledge"][0]["id"], repo["id"], "{b}");
+}
+
+/// F5：界面搜索（relax:false）保持每个词都命中，不放宽、不带 relaxed。
+#[test]
+fn the_ui_search_stays_strict() {
+    let w = library("kd-ui-strict");
+    let r = search(
+        &w,
+        &user(),
+        KnowledgeSearchRequest {
+            relax: false,
+            ..query("怎么连腾讯云服务器")
+        },
+    );
+    assert_eq!(
+        r,
+        json!({ "hits": [], "hasMore": false, "nextCursor": null })
+    );
+}
+
+/// F1：3.1 签发的默认 brief 游标（12 个分节全选的 mask）升级后还能续读；点名别的分节时仍然拒绝。
+/// 显式点名那 12 个旧分节得到的 mask 正好等于 3.1 的默认 mask，用它来造一个“旧游标”。
+#[test]
+fn a_default_brief_cursor_from_3_1_still_continues() {
+    let w = world("kd-brief-legacy");
+    for i in 0..8 {
+        w.svc
+            .create_record(
+                &agent(),
+                &w.target(Some("S1")),
+                atm_service::memory::RecordRequest {
+                    importance: Some("HIGH".into()),
+                    ..atm_service::memory::RecordRequest::new(
+                        "DECISION",
+                        &format!("决定{i}"),
+                        &format!("{i}{}", "很长的摘要".repeat(40)),
+                    )
+                },
+            )
+            .unwrap();
+    }
+    let old_sections = [
+        "objective",
+        "counts",
+        "own",
+        "next",
+        "records",
+        "current",
+        "handoff",
+        "progress",
+        "artifacts",
+        "task",
+        "delta",
+        "stale",
+    ];
+    let request = |include: &[&str], cursor: Option<String>| atm_service::read::BriefRequest {
+        session: Some("S1".into()),
+        max_chars: 1200,
+        include: include.iter().map(|s| (*s).to_owned()).collect(),
+        cursor,
+        ..atm_service::read::BriefRequest::default()
+    };
+    let first = w
+        .svc
+        .brief(&agent(), "ATM", &request(&old_sections, None))
+        .unwrap();
+    let token = first["continuation"]["cursor"]
+        .as_str()
+        .unwrap_or_else(|| panic!("应有续读游标：{first}"))
+        .to_owned();
+    let page = w
+        .svc
+        .brief(&agent(), "ATM", &request(&[], Some(token.clone())))
+        .unwrap();
+    assert!(
+        page["records"].as_array().is_some_and(|r| !r.is_empty()),
+        "{page}"
+    );
+    let e = w
+        .svc
+        .brief(&agent(), "ATM", &request(&["counts"], Some(token)))
+        .unwrap_err();
+    assert_eq!(
+        (e.code, e.details["reason"].clone()),
+        (ErrorCode::CONTINUATION_CONFLICT, json!("TARGET_MISMATCH"))
+    );
+}

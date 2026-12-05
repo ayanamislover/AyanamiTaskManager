@@ -183,6 +183,9 @@ fn parse_include(include: &[String]) -> Result<Vec<&'static str>, DomainError> {
     Ok(out)
 }
 
+/// 3.1 及以前不带 include 时的 mask：那时的 12 个分节全选（knowledge 分节之前）。
+const LEGACY_DEFAULT_MASK: i64 = (1 << 12) - 1;
+
 fn mask(include: &[&str]) -> i64 {
     SECTIONS
         .iter()
@@ -663,11 +666,8 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     if let Some(t) = current_task.get("title").and_then(Value::as_str) {
         context.push(t.to_owned());
     }
-    let knowledge = if context.is_empty() {
-        Vec::new()
-    } else {
-        super::knowledge_related::related(tx, pid, &context).unwrap_or_default()
-    };
+    // 没有任务文字时也要算：仓库路径命中不依赖任务（peer ATM-T-1218 r1 F4，冷启动最需要仓库知识）。
+    let knowledge = super::knowledge_related::related(tx, pid, &context).unwrap_or_default();
 
     let mut m = Map::new();
     m.insert("truncated".into(), json!(false));
@@ -1257,7 +1257,19 @@ impl Service {
             let decoded = match &r.cursor {
                 Some(t) => {
                     let c = decode(cx, t)?;
-                    if c.target != target_hash(cx, &target) {
+                    // 默认（不带 include）的 mask 是“全部分节”，加了 knowledge 分节之后从 12 位变成 13 位。
+                    // 3.1 及以前签发的默认游标绑的是 12 位的全选（peer ATM-T-1218 r1 F1）：同一请求不带 include
+                    // 时也认它，签名、期限、session、task_key、since_seq 照旧核对。
+                    let legacy = include.is_empty()
+                        && c.target
+                            == target_hash(
+                                cx,
+                                &Target {
+                                    mask: LEGACY_DEFAULT_MASK,
+                                    ..target
+                                },
+                            );
+                    if c.target != target_hash(cx, &target) && !legacy {
                         return Err(cursor::target_mismatch("brief"));
                     }
                     Some(c)

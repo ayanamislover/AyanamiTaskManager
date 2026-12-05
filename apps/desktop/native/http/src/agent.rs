@@ -291,15 +291,22 @@ impl Surface {
             r.max_chars = n;
         }
         let mut out = self.svc.knowledge_search(p, &r)?;
-        // 放宽之后还是 0 条：告诉 Agent 下一步，不只回一个空数组（ATM-T-1219）。
+        // 放宽之后还是 0 条：告诉 Agent 下一步，不只回一个空数组（ATM-T-1219）。它是提示，max_chars
+        // 放不下时省略，不让回执超出调用方给的预算（peer ATM-T-1218 r1 F2）。
         if !catalog
             && !js_trim(&r.query).is_empty()
             && out["hits"].as_array().is_some_and(Vec::is_empty)
         {
-            out["next"] = json!({
+            let mut with_next = out.clone();
+            with_next["next"] = json!({
                 "call": { "name": "atm_knowledge_search", "arguments": { "view": "catalog" } },
                 "why": "没有条目含这些词。目录列出全部条目的标题和使用场景，从里面挑；都不相关就是库里还没有",
             });
+            let len =
+                serde_json::to_string(&with_next).map_or(usize::MAX, |s| s.encode_utf16().count());
+            if i64::try_from(len).is_ok_and(|n| n <= r.max_chars) {
+                out = with_next;
+            }
         }
         Ok(out)
     }

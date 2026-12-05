@@ -95,3 +95,21 @@ fn next_only_follows_an_empty_query_result() {
     let e = &r["structuredContent"];
     assert!(e["message"].as_str().unwrap().contains("catalog"), "{r}");
 }
+
+/// next 是提示：max_chars 放不下时省略，回执不超出预算（peer ATM-T-1218 r1 F2）。
+#[test]
+fn next_never_breaks_the_budget() {
+    let w = world("http-kd-budget");
+    let r = ok(&call(
+        &w,
+        "memory",
+        "atm_knowledge_search",
+        json!({"query": "zzzzqq", "max_chars": 100}),
+    ))
+    .clone();
+    assert!(r.get("next").is_none(), "{r}");
+    assert!(
+        serde_json::to_string(&r).unwrap().encode_utf16().count() <= 100,
+        "{r}"
+    );
+}
