@@ -52,12 +52,19 @@
   },
   {
     "name": "atm_knowledge_search",
-    "description": "搜索本地共享知识的摘要与适用范围。不需要 project 或 session。 参数：query≤500；tag≤80；include_archived 默认 false；limit=1–50，默认 5；max_chars=1–50000，默认 2400；cursor≤4000。",
+    "description": "搜索本地共享知识的摘要与适用范围。不需要 project 或 session。多个词都命中的条目优先；一条都没有时放宽为命中部分词，按命中多少排序并标 relaxed:true，中文整句也能搜。不知道搜什么时用 view:\"catalog\" 不带 query，一次拿到全部条目的标题与使用场景自己挑（limit 默认 200、max_chars 默认 24000）；普通搜索 limit 最多 50。 参数：query≤500；view=hits|catalog，默认 hits；tag≤80；include_archived 默认 false；limit=1–200，默认 5；max_chars=1–50000，默认 2400；cursor≤4000。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "query": {
           "type": "string"
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "hits",
+            "catalog"
+          ]
         },
         "tag": {
           "type": "string"
@@ -82,7 +89,7 @@
     },
     "_meta": {
       "surface_version": "v6",
-      "schema_hash": "b798d26d59d59ce9"
+      "schema_hash": "7d2fd772085e1cb8"
     }
   },
   {
