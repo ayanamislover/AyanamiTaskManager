@@ -21,8 +21,8 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
-    WriteFile,
+    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, OPEN_EXISTING,
+    PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
@@ -273,13 +273,22 @@ pub fn serve(data_dir: &Path, deliver: impl Fn(Command) + Send + 'static) -> Res
                                 None => b"rejected",
                             };
                             let mut written = 0u32;
-                            WriteFile(
+                            if WriteFile(
                                 handle,
                                 reply.as_ptr(),
                                 reply.len() as u32,
                                 &mut written,
                                 null_mut(),
-                            );
+                            ) != 0
+                            {
+                                // DisconnectNamedPipe throws away whatever the client has not
+                                // read yet: a client descheduled between its write and its read
+                                // would find the pipe gone and report a delivered command as
+                                // failed. Wait until the reply is read (or the client leaves).
+                                // The pipe is owner-only, and a client that never reads could
+                                // already stall this thread by never writing.
+                                FlushFileBuffers(handle);
+                            }
                         }
                         DisconnectNamedPipe(handle);
                     }
@@ -375,6 +384,84 @@ mod tests {
         );
         assert_eq!(parse_command(br#"{"cmd":"RUN","script":"x"}"#), None);
         assert_eq!(parse_command(&[b' '; MAX_MESSAGE + 1]), None);
+    }
+
+    /// 只用来算管道名，不建任何文件；带进程号，与并行用例和真实数据根都不撞名。
+    fn scope_root(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir()
+            .join("atm-ipc-test")
+            .join(format!("{}-{name}", std::process::id()))
+    }
+
+    /// 客户端写完命令后被调度器挂起一会儿才去读回复（CI 上负载高时会这样）：回复不能丢。
+    /// 服务端写完回复就 `DisconnectNamedPipe` 的话，管道里没读走的回复会被丢掉，客户端读到断开，
+    /// `send` 返回 false——命令其实已经送到了。
+    #[test]
+    fn the_reply_survives_a_client_that_reads_late() {
+        use std::io::{Read, Write};
+        let data_dir = scope_root("late-reader");
+        let (sender, delivered) = std::sync::mpsc::channel::<Command>();
+        serve(&data_dir, move |command| {
+            let _ = sender.send(command);
+        })
+        .expect("serve");
+        for round in 0..3 {
+            let mut pipe = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(pipe_name(&data_dir))
+                .unwrap_or_else(|e| panic!("round {round}: open the pipe: {e}"));
+            pipe.write_all(br#"{"cmd":"WAKE"}"#).unwrap();
+            assert_eq!(
+                delivered.recv_timeout(Duration::from_secs(5)).ok(),
+                Some(Command::Wake),
+                "round {round}"
+            );
+            // 服务端已经送达并写了回复；客户端这时才来读。
+            thread::sleep(Duration::from_millis(300));
+            let mut reply = [0u8; 16];
+            let read = pipe
+                .read(&mut reply)
+                .unwrap_or_else(|e| panic!("round {round}: the reply was dropped: {e}"));
+            assert_eq!(&reply[..read], b"ok", "round {round}");
+        }
+        // 慢读者走了以后，下一位照常能用 `send`。
+        assert!(send(&data_dir, &Command::Show, Duration::from_secs(5)));
+        assert_eq!(
+            delivered.recv_timeout(Duration::from_secs(5)).ok(),
+            Some(Command::Show)
+        );
+    }
+
+    /// 主实例的管道还没建起来时发命令：`send` 在期限内等它出现，不是一次打不开就放弃。
+    #[test]
+    fn send_waits_for_a_pipe_that_is_not_up_yet() {
+        let data_dir = scope_root("late-server");
+        let (sender, delivered) = std::sync::mpsc::channel::<Command>();
+        let server = {
+            let data_dir = data_dir.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(1500));
+                serve(&data_dir, move |command| {
+                    let _ = sender.send(command);
+                })
+                .expect("serve");
+            })
+        };
+        let started = Instant::now();
+        assert!(send(&data_dir, &Command::Quit, Duration::from_secs(5)));
+        assert!(
+            started.elapsed() >= Duration::from_millis(1000),
+            "the pipe was up before the server started: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(delivered.try_recv().ok(), Some(Command::Quit));
+        server.join().unwrap();
+        // 期限内一直没有服务端：按期限放弃。
+        let nobody = scope_root("no-server");
+        let started = Instant::now();
+        assert!(!send(&nobody, &Command::Quit, Duration::from_millis(600)));
+        assert!(started.elapsed() >= Duration::from_millis(600));
     }
 
     #[test]
