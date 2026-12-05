@@ -171,6 +171,7 @@ const BRIEF_INCLUDE: &[&str] = &[
     "task",
     "delta",
     "stale",
+    "knowledge",
 ];
 
 static BRIEF_FIELDS: [Field; 7] = [
@@ -188,7 +189,7 @@ static BRIEF_FIELDS: [Field; 7] = [
         "include",
         Ty::List {
             of: &Ty::Enum(BRIEF_INCLUDE),
-            max: 11,
+            max: 13,
         },
     ),
     Field::new("cursor", Ty::Text { max: 4000 }),

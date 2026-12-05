@@ -324,3 +324,146 @@ fn the_catalog_lists_every_entry_in_one_line_each() {
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::INVALID_CURSOR);
 }
+
+// ---------- brief 推送相关知识（ATM-T-1221） ----------
+
+fn tagged(slug: &str, title: &str, tags: &[&str], applies_to: &[&str]) -> Content {
+    Content {
+        tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+        applies_to: applies_to.iter().map(|t| (*t).to_owned()).collect(),
+        ..entry(slug, title, "摘要", "正文")
+    }
+}
+
+/// 一个库：一条 pwsh 的（少见词 pwsh、ci），三条只带常见词 windows、排障，一条适用于某个仓库路径。
+fn brief_library(name: &str) -> (World, Value, Value) {
+    let w = world(name);
+    let pwsh = put(
+        &w,
+        tagged(
+            "pwsh",
+            "pwsh 多行 run 吞退出码",
+            &["ci", "pwsh", "windows", "排障"],
+            &[],
+        ),
+    );
+    for i in 0..3 {
+        put(
+            &w,
+            tagged(
+                &format!("generic-{i}"),
+                &format!("Windows 排障杂记 {i}"),
+                &["windows", "排障"],
+                &[],
+            ),
+        );
+    }
+    let repo = put(
+        &w,
+        tagged(
+            "repo",
+            "本仓库的发布流程",
+            &["发布"],
+            &[r"R:/Repo/Foo（2026-12 状态）"],
+        ),
+    );
+    (w, pwsh, repo)
+}
+
+fn brief_of(w: &World, include: &[&str]) -> Value {
+    w.svc
+        .brief(
+            &agent(),
+            "ATM",
+            &atm_service::read::BriefRequest {
+                session: Some("S1".into()),
+                max_chars: 5000,
+                include: include.iter().map(|s| (*s).to_owned()).collect(),
+                ..atm_service::read::BriefRequest::default()
+            },
+        )
+        .unwrap()
+}
+
+/// 任务标题提到两个关键词、其中有少见词：推出来，why 说明命中了什么；只提到常见词的不推。
+#[test]
+fn the_brief_lists_knowledge_the_work_mentions() {
+    let (w, pwsh, _) = brief_library("kd-brief-words");
+    w.task("修 CI 里 pwsh 多行 run 的退出码");
+    let b = brief_of(&w, &[]);
+    let k = b["knowledge"].as_array().expect("应有 knowledge");
+    assert_eq!(k.len(), 1, "{b}");
+    assert_eq!(k[0]["id"], pwsh["id"], "{b}");
+    assert_eq!(k[0]["title"], "pwsh 多行 run 吞退出码");
+    let why = k[0]["why"].as_str().unwrap();
+    assert!(why.contains("ci") && why.contains("pwsh"), "{why}");
+    // include 掩码：只要 counts 时没有 knowledge，点名 knowledge 时有。
+    assert!(brief_of(&w, &["counts"]).get("knowledge").is_none());
+    assert_eq!(brief_of(&w, &["knowledge"])["knowledge"], b["knowledge"]);
+}
+
+#[test]
+fn common_words_alone_do_not_push_knowledge() {
+    let (w, _, _) = brief_library("kd-brief-common");
+    // windows、排障 各有四条知识带着，凑两个也不算；「decision」里有 ci 但不在词边界上。
+    w.task("Windows 上的 decision 排障");
+    let b = brief_of(&w, &[]);
+    assert!(b.get("knowledge").is_none(), "{b}");
+}
+
+/// appliesTo 含本项目绑定的路径（大小写、分隔符不同也算）：推出来，排在关键词命中之前。
+#[test]
+fn knowledge_for_this_repository_comes_first() {
+    let (w, pwsh, repo) = brief_library("kd-brief-repo");
+    w.exec(
+        r"INSERT INTO project_paths (id, project_id, path_key, canonical_path, is_primary, last_seen_at)
+          VALUES ('PP1', 'PA', 'r:\repo\foo', 'R:\Repo\Foo', 1, '2026-10-05T00:00:00.000Z')",
+    );
+    w.task("修 CI 里 pwsh 多行 run 的退出码");
+    let b = brief_of(&w, &[]);
+    let ids: Vec<&Value> = b["knowledge"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| &k["id"])
+        .collect();
+    assert_eq!(ids, [&repo["id"], &pwsh["id"]], "{b}");
+    assert_eq!(b["knowledge"][0]["why"], "适用范围含本仓库");
+}
+
+/// 没有任何任务文字、也没有路径命中时不出现；界面的 brief 不带它。
+#[test]
+fn no_related_knowledge_means_no_field() {
+    let (w, _, _) = brief_library("kd-brief-none");
+    let b = brief_of(&w, &[]);
+    assert!(b.get("knowledge").is_none(), "{b}");
+    w.task("修 CI 里 pwsh 多行 run 的退出码");
+    let ui = w.svc.ui_brief(&user(), "ATM", Some("S1")).unwrap();
+    assert!(ui.get("knowledge").is_none(), "{ui}");
+}
+
+/// atm_begin 附带的 brief 同样带上。
+#[test]
+fn the_begin_brief_carries_it_too() {
+    let (w, pwsh, _) = brief_library("kd-brief-begin");
+    w.task("修 CI 里 pwsh 多行 run 的退出码");
+    let begun = w
+        .svc
+        .begin(
+            &agent(),
+            atm_service::session::BeginRequest {
+                selector: atm_service::session::ProjectSelector {
+                    code: Some("ATM".into()),
+                    ..atm_service::session::ProjectSelector::default()
+                },
+                op_id: Some("b1".into()),
+                ..atm_service::session::BeginRequest::new("codex")
+            },
+        )
+        .unwrap();
+    let b = w
+        .svc
+        .begin_brief(&agent(), &begun, atm_service::read::BeginBrief::Full, 5000)
+        .unwrap();
+    assert_eq!(b["knowledge"][0]["id"], pwsh["id"], "{b}");
+}

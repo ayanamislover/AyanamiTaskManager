@@ -112,7 +112,7 @@
   },
   {
     "name": "atm_brief",
-    "description": "重新取回 working set（begin 回执有 session_required 时带 session）。只在上下文压缩或长时间离开后调用。带 since_seq 时附带增量。 参数：project≤20；session≤128；task_key≤40；include 最多 11 项；include[]=objective|counts|own|next|records|current|handoff|progress|artifacts|task|delta|stale；cursor≤4000；max_chars=300–5000，默认 1200。",
+    "description": "重新取回 working set（begin 回执有 session_required 时带 session）。只在上下文压缩或长时间离开后调用。带 since_seq 时附带增量。 参数：project≤20；session≤128；task_key≤40；include 最多 13 项；include[]=objective|counts|own|next|records|current|handoff|progress|artifacts|task|delta|stale|knowledge；cursor≤4000；max_chars=300–5000，默认 1200。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -144,7 +144,8 @@
               "artifacts",
               "task",
               "delta",
-              "stale"
+              "stale",
+              "knowledge"
             ]
           }
         },
@@ -162,7 +163,7 @@
     },
     "_meta": {
       "surface_version": "v6",
-      "schema_hash": "39196dba742e1fe8"
+      "schema_hash": "db1b77649b387460"
     },
     "outputSchema": {
       "type": "object",
