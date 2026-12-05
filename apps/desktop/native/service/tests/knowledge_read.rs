@@ -516,7 +516,16 @@ fn l114_search_behaves_like_2x() {
     assert_eq!(w.found("备份策略"), ["backup-policy"]);
     assert_eq!(w.found("备份"), ["backup-policy"]);
     assert_eq!(w.found("D-398 HALF_OPEN 复审"), ["backup-policy"]);
-    assert!(w.found("D-398 HALF_OPEN 不存在").is_empty());
+    // 每个词都要命中才算严格命中；有一个词哪儿都没有时放宽为部分命中（ATM-T-1219），回执标 relaxed。
+    let partial = w.search("D-398 HALF_OPEN 不存在").unwrap();
+    assert_eq!(
+        (
+            partial["relaxed"].clone(),
+            partial["hits"][0]["slug"].clone()
+        ),
+        (json!(true), json!("backup-policy"))
+    );
+    assert_eq!(w.search("D-398 HALF_OPEN").unwrap().get("relaxed"), None);
     let mut both = w.found("foo bar");
     both.sort();
     assert_eq!(both, ["apart", "phrase"]);
@@ -704,7 +713,7 @@ fn l115_budgets_never_return_empty_pages() {
         },
     ));
     assert_eq!(e.code, ErrorCode::RESULT_TOO_LARGE);
-    // 没有命中时空页可以返回。
+    // 没有命中时空页可以返回（严格落空后放宽也没有，标 relaxed，ATM-T-1219）。
     let none = w
         .svc
         .knowledge_search(
@@ -718,7 +727,7 @@ fn l115_budgets_never_return_empty_pages() {
         .unwrap();
     assert_eq!(
         none,
-        json!({ "hits": [], "hasMore": false, "nextCursor": null })
+        json!({ "hits": [], "hasMore": false, "nextCursor": null, "relaxed": true })
     );
     // 正文：预算从小往上加，第一次成功的页里至少有一个字（只放得下元数据时报错，不发指回原处的游标）。
     let long = w.put(content("budget-long", "长正文", &"字".repeat(500)));

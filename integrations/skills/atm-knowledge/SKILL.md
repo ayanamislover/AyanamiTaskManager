@@ -2,7 +2,7 @@
 name: atm-knowledge
 description: 查询与维护 ATM 本地共享知识库；处理跨项目规范、接口约定、排障经验或可复用结论时使用。
 metadata:
-  atm-integration-version: 4
+  atm-integration-version: 5
 ---
 
 # ATM Knowledge
@@ -10,6 +10,10 @@ metadata:
 涉及既有跨项目约定、接口兼容性、排障经验或不熟悉的组件时，先调用
 `atm_knowledge_search`，查看候选的摘要、使用场景、适用范围和不可变 `revisionId`；再使用
 `atm_knowledge_get` 读取选中条目的正文或指定章节。搜索只返回元数据，不要把整个知识库预先读入上下文。
+
+query 可以直接写问题，中文整句也行：每个词都命中的条目优先；一条都没有时自动放宽为命中部分词、按命中多少排序，
+回执标 `relaxed: true`，要看摘要判断是否真相关。还是 0 条时照回执的 `next` 调用目录；不知道该搜什么时直接
+`atm_knowledge_search(view: "catalog")`（不带 query），一次拿到全部条目的标题、使用场景和标签，自己挑。
 
 采用重要结论时，在任务进度或记录中写明知识条目的 `id@revisionId`；响应中的数字 `revision` 仅用于展示。正文较长时沿用返回的
 cursor 续读，并保持相同条目和实际 revisionId；环境或版本不匹配时说明差异，不要静默套用。

@@ -803,18 +803,19 @@ pub static SEARCH: Tool = Tool {
     destructive: false,
 };
 
-static KNOWLEDGE_SEARCH_FIELDS: [Field; 6] = [
+static KNOWLEDGE_SEARCH_FIELDS: [Field; 7] = [
     Field::new("query", Ty::Str { max: 500 }),
+    Field::new("view", Ty::Enum(&["hits", "catalog"])).default("\"hits\""),
     Field::new("tag", Ty::Text { max: 80 }),
     Field::new("include_archived", Ty::Bool).default("false"),
-    Field::new("limit", Ty::Int { min: 1, max: 50 }).default("5"),
+    Field::new("limit", Ty::Int { min: 1, max: 200 }).default("5"),
     Field::new("max_chars", Ty::Int { min: 1, max: 50000 }).default("2400"),
     Field::new("cursor", Ty::Text { max: 4000 }),
 ];
 
 pub static KNOWLEDGE_SEARCH: Tool = Tool {
     name: "atm_knowledge_search",
-    summary: "搜索本地共享知识的摘要与适用范围。不需要 project 或 session。",
+    summary: "搜索本地共享知识的摘要与适用范围。不需要 project 或 session。多个词都命中的条目优先；一条都没有时放宽为命中部分词，按命中多少排序并标 relaxed:true，中文整句也能搜。不知道搜什么时用 view:\"catalog\" 不带 query，一次拿到全部条目的标题与使用场景自己挑（limit 默认 200、max_chars 默认 24000）；普通搜索 limit 最多 50。",
     fields: &KNOWLEDGE_SEARCH_FIELDS,
     check: None,
     read_only: true,

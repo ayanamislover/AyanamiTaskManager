@@ -6,13 +6,17 @@ use crate::mcp::Handler;
 use crate::schema::{Checked, Tool};
 use atm_domain::error::{Committed, DomainError, Envelope, ErrorCode};
 use atm_domain::principal::Principal;
+use atm_domain::text::js_trim;
 use atm_service::read::{
     BriefRequest, DeltaRequest, KnowledgeGetRequest, KnowledgeSearchRequest, Part,
     ReconcileRequest, SearchRequest, TaskGetRequest, TaskListRequest, TaskSort, TaskView,
 };
 use atm_service::write::Service;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::sync::Arc;
+
+/// 目录形态默认的预算：现有七十来条，每条（id、标题、截短的使用场景、标签）两三百字，要一次放下。
+const CATALOG_MAX_CHARS: i64 = 24_000;
 
 /// Agent 面：一个服务实例上的全部 MCP 工具。
 pub struct Surface {
@@ -266,20 +270,38 @@ impl Surface {
     }
 
     fn knowledge_search(&self, p: &Principal, a: &Args<'_>) -> Result<Value, DomainError> {
+        let catalog = a.str("view").as_deref() == Some("catalog");
         let mut r = KnowledgeSearchRequest {
             query: a.str("query").unwrap_or_default(),
             tag: a.str("tag"),
             include_archived: a.bool("include_archived"),
             cursor: a.str("cursor"),
+            catalog,
             ..KnowledgeSearchRequest::default()
         };
+        if catalog {
+            // 目录一行一百多字，现有的七十来条要一次放下。
+            r.limit = atm_service::read::knowledge::MAX_CATALOG_LIMIT;
+            r.max_chars = CATALOG_MAX_CHARS;
+        }
         if let Some(n) = a.int("limit") {
             r.limit = n;
         }
         if let Some(n) = a.int("max_chars") {
             r.max_chars = n;
         }
-        self.svc.knowledge_search(p, &r)
+        let mut out = self.svc.knowledge_search(p, &r)?;
+        // 放宽之后还是 0 条：告诉 Agent 下一步，不只回一个空数组（ATM-T-1219）。
+        if !catalog
+            && !js_trim(&r.query).is_empty()
+            && out["hits"].as_array().is_some_and(Vec::is_empty)
+        {
+            out["next"] = json!({
+                "call": { "name": "atm_knowledge_search", "arguments": { "view": "catalog" } },
+                "why": "没有条目含这些词。目录列出全部条目的标题和使用场景，从里面挑；都不相关就是库里还没有",
+            });
+        }
+        Ok(out)
     }
 
     fn knowledge_get(&self, p: &Principal, a: &Args<'_>) -> Result<Value, DomainError> {

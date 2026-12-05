@@ -14,6 +14,7 @@ pub(crate) mod cursor;
 pub mod delta;
 pub mod field;
 pub mod knowledge;
+pub(crate) mod knowledge_rank;
 pub mod lists;
 pub mod metrics;
 pub(crate) mod present;
