@@ -55,6 +55,7 @@ pub(crate) fn effective_session(
     project: &str,
     session: &str,
     rebind: Rebind,
+    client: Option<&str>,
     op_id: &str,
     now: Timestamp,
 ) -> Result<(String, bool), DomainError> {
@@ -117,7 +118,7 @@ pub(crate) fn effective_session(
             Ok((one.clone(), true))
         }
         _ if rebind == Rebind::ExistingOnly => Err(closed()),
-        _ => create_successor(tx, project, session, &mine, op_id, now).map(|id| (id, true)),
+        _ => create_successor(tx, project, session, &mine, client, op_id, now).map(|id| (id, true)),
     }
 }
 
@@ -144,11 +145,16 @@ fn identity_mismatch(
 }
 
 /// 用旧 session 的身份与 git 上下文新建 successor（02 §2.4 第 7 步），发 `agent.joined`。
+///
+/// 客户端身份（`client_identity`）不照抄旧 session：旧 session 多半正是因为那个客户端退出才关的，照抄过来，
+/// 每分钟的扫描看到它不在，又把刚建的后继按 `CLIENT_EXITED` 关掉，下一次写入再建一个，循环下去。
+/// 后继记的是这次写入所在的连接；没有连接身份的写入（直连的 CLI 等）不记，按心跳超时判定。
 fn create_successor(
     tx: &Transaction<'_>,
     project: &str,
     session: &str,
     mine: &Identity,
+    client: Option<&str>,
     op_id: &str,
     now: Timestamp,
 ) -> Result<String, DomainError> {
@@ -181,9 +187,9 @@ fn create_successor(
          SELECT project_id, ?3, agent_id, parent_session_id, thread_id, role, cwd, git_branch, git_head,
            'PLANNING', 'ONLINE', ?4, 0, ?4, ?4, id,
            git_repo_root, worktree_root, git_common_dir, git_is_linked_worktree, git_detached, git_dirty, git_available,
-           git_error, client_identity
+           git_error, ?5
          FROM agent_sessions WHERE project_id = ?1 AND id = ?2",
-        params![project, session, id, at],
+        params![project, session, id, at, client],
     )
     .map_err(internal)?;
     let git: (Option<String>, Option<String>) = tx

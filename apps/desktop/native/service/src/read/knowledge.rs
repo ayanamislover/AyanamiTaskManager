@@ -33,7 +33,18 @@ pub struct KnowledgeSearchRequest {
     /// 1～50000，默认 2400。
     pub max_chars: i64,
     pub cursor: Option<String>,
+    /// 目录形态（ATM-T-1220）：每条只给 id、title、截短的 useWhen 和前几个 tags，让 Agent 一次看完整个库
+    /// 自己挑。limit 上限放宽到 [`MAX_CATALOG_LIMIT`]。
+    pub catalog: bool,
+    /// 严格搜索 0 条时放宽（ATM-T-1219）。Agent 默认开；界面搜索关掉，保持「每个词都命中」，免得把部分命中
+    /// 当成普通结果列出来（peer ATM-T-1218 r1 F5）。
+    pub relax: bool,
 }
+
+/// 目录形态一页最多多少条。普通搜索仍是 50。
+pub const MAX_CATALOG_LIMIT: i64 = 200;
+const CATALOG_USE_WHEN_CHARS: usize = 80;
+const CATALOG_TAGS: usize = 6;
 
 impl Default for KnowledgeSearchRequest {
     fn default() -> Self {
@@ -44,8 +55,47 @@ impl Default for KnowledgeSearchRequest {
             limit: 5,
             max_chars: 2400,
             cursor: None,
+            catalog: false,
+            relax: true,
         }
     }
+}
+
+/// 目录形态的一条：useWhen 超长截断加省略号，tags 只留前几个；归档条目（include_archived 时才会出现）标出来。
+fn catalog_line(m: &Map<String, Value>) -> Value {
+    let mut out = Map::new();
+    out.insert("id".into(), m.get("id").cloned().unwrap_or(Value::Null));
+    out.insert(
+        "title".into(),
+        m.get("title").cloned().unwrap_or(Value::Null),
+    );
+    let use_when: Vec<char> = m
+        .get("useWhen")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .chars()
+        .collect();
+    let use_when = if use_when.len() > CATALOG_USE_WHEN_CHARS {
+        format!(
+            "{}…",
+            use_when[..CATALOG_USE_WHEN_CHARS]
+                .iter()
+                .collect::<String>()
+        )
+    } else {
+        use_when.into_iter().collect()
+    };
+    out.insert("useWhen".into(), json!(use_when));
+    let tags: Vec<Value> = m
+        .get("tags")
+        .and_then(Value::as_array)
+        .map(|t| t.iter().take(CATALOG_TAGS).cloned().collect())
+        .unwrap_or_default();
+    out.insert("tags".into(), json!(tags));
+    if m.get("archived") == Some(&json!(true)) {
+        out.insert("archived".into(), json!(true));
+    }
+    Value::Object(out)
 }
 
 /// 读正文还是读元数据（元数据分页只给 Agent，见 2.x `part:"metadata"`）。
@@ -284,7 +334,7 @@ fn fts_phrase(term: &str) -> String {
     format!("\"{}\"", term.replace('"', "\"\""))
 }
 
-fn like_pattern(term: &str) -> String {
+pub(crate) fn like_pattern(term: &str) -> String {
     let mut out = String::from("%");
     for c in term.chars() {
         if matches!(c, '\\' | '%' | '_') {
@@ -563,7 +613,17 @@ impl Service {
             }
             other => other.map(str::to_owned),
         };
-        bounded("limit", r.limit, 50)?;
+        let catalog = r.catalog;
+        let relax = r.relax;
+        if catalog {
+            bounded("limit", r.limit, MAX_CATALOG_LIMIT)?;
+        } else if !(1..=50).contains(&r.limit) {
+            return Err(validation(
+                "limit",
+                "普通搜索 limit 必须在 1～50 之间；要一次看更多条，用目录形态（view:\"catalog\"，最多 200）",
+            )
+            .detail("got", r.limit));
+        }
         bounded("max_chars", r.max_chars, 50_000)?;
         let terms = search_terms(&query)?;
         let (limit, max_chars) = (r.limit as usize, r.max_chars as usize);
@@ -573,23 +633,42 @@ impl Service {
             .read(move |tx| {
                 let key = super::cursor_key(tx)?;
                 let id = identity(tx)?;
-                let scope = hash(&json!([query, tag, include_archived]));
+                // 目录形态的游标不能拿去续普通搜索（每页条数、形状都不同），反之亦然。普通搜索的 scope 保持原样，
+                // 3.1 发出的游标照旧可用。
+                let scope = if catalog {
+                    hash(&json!([query, tag, include_archived, "catalog"]))
+                } else {
+                    hash(&json!([query, tag, include_archived]))
+                };
                 let cursor = read_cursor(&key, id.as_ref(), token.as_deref(), Kind::Search, &scope)?;
                 let sequence = id.as_ref().map_or(0, |i| i.sequence);
                 if cursor.as_ref().is_some_and(|c| c.revision != sequence) {
                     return Err(catalog_changed());
                 }
                 let offset = cursor.as_ref().map_or(0, |c| c.position);
-                let rows = search_rows(tx, &query, tag.as_deref(), include_archived, &terms, limit + 1, offset)?;
+                let mut rows = search_rows(tx, &query, tag.as_deref(), include_archived, &terms, limit + 1, offset)?;
+                // 严格搜索一条都没有才放宽（ATM-T-1219）。续页时目录没变（上面核对过 revision），所以严格这一页
+                // 为空就说明严格结果整体为空，这一串游标从头就是放宽模式，不必把模式写进游标。
+                let relaxed = relax && rows.is_empty() && !terms.is_empty();
+                if relaxed {
+                    let units = super::knowledge_rank::units(&terms);
+                    rows = super::knowledge_rank::relaxed_rows(tx, tag.as_deref(), include_archived, &units, limit + 1, offset)?;
+                }
                 let keys: &[&str] = if agent { &AGENT_HIT_KEYS } else { &HIT_KEYS };
                 let hits: Vec<Value> = rows
                     .iter()
                     .take(limit)
-                    .map(|m| Value::Object(pick(m, keys)))
+                    .map(|m| {
+                        if catalog {
+                            catalog_line(m)
+                        } else {
+                            Value::Object(pick(m, keys))
+                        }
+                    })
                     .collect();
                 let page = |count: usize| -> Value {
                     let more = rows.len() > count;
-                    json!({
+                    let mut p = json!({
                         "hits": hits[..count],
                         "hasMore": more,
                         "nextCursor": match (&id, more) {
@@ -601,7 +680,11 @@ impl Service {
                             })),
                             _ => Value::Null,
                         },
-                    })
+                    });
+                    if relaxed {
+                        p["relaxed"] = json!(true);
+                    }
+                    p
                 };
                 for count in (1..=hits.len()).rev() {
                     let p = page(count);

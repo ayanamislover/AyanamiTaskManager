@@ -537,6 +537,8 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
                 limit: i.q_i64("limit")?.unwrap_or(20),
                 max_chars: i.q_i64("maxChars")?.unwrap_or(50_000),
                 cursor: i.q("cursor").map(str::to_owned),
+                catalog: false,
+                relax: false,
             };
             ok(s.knowledge_search(p, &r))
         }

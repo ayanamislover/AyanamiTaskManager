@@ -227,7 +227,13 @@ impl Budget {
     }
 }
 
-type Run = Box<dyn FnOnce(&mut Connection, &Budget, &Stats) + Send>;
+/// 作业本体：在写线程上执行，返回「把结果交给调用方」的那一步。
+///
+/// 交付放在写线程记完账之后（清掉 `running`、`done.jobs += 1`）：调用方一拿到结果，
+/// [`Store::current_job`] 与 [`Store::write_mark`] 就已经反映这个作业执行完了。先交付后记账时，
+/// 调用方会短暂看到「结果到了、作业却还在跑 / 还没计数」。
+type Run = Box<dyn FnOnce(&mut Connection, &Budget, &Stats) -> Deliver + Send>;
+type Deliver = Box<dyn FnOnce() + Send>;
 
 /// 一个写作业与它的时长预算（看门狗用预算判断「跑得久」还是「卡住了」）。
 struct Job {
@@ -534,8 +540,10 @@ impl Store {
             budget,
             run: Box::new(move |conn, b, stats| {
                 let result = run_write(conn, b, stats, budget, f);
-                *lock(&out.value) = Some(result);
-                out.ready.notify_all();
+                Box::new(move || {
+                    *lock(&out.value) = Some(result);
+                    out.ready.notify_all();
+                })
             }),
         };
         self.enqueue(job)?;
@@ -570,8 +578,10 @@ impl Store {
             budget,
             run: Box::new(move |conn, b, stats| {
                 let result = run_exclusive(conn, b, stats, budget, f);
-                *lock(&out.value) = Some(result);
-                out.ready.notify_all();
+                Box::new(move || {
+                    *lock(&out.value) = Some(result);
+                    out.ready.notify_all();
+                })
             }),
         };
         self.enqueue(job)?;
@@ -868,13 +878,14 @@ fn writer_loop(
         let Some(job) = job else { break };
         let started = Instant::now();
         *lock(&shared.running) = Some((started, job.budget));
-        (job.run)(&mut conn, &budget, &stats);
+        let deliver = (job.run)(&mut conn, &budget, &stats);
         *lock(&shared.running) = None;
         stats
             .job_max_us
             .fetch_max(micros(started), Ordering::SeqCst);
         lock(&shared.done).jobs += 1;
         shared.done_changed.notify_all();
+        deliver();
         dirty = true;
         // 每个作业之后都请求：队列一直有积压时也要有 checkpoint（W1 peer r1 P1-02）。
         // 请求只是置位，checkpoint 线程合并并按 gap 限流。

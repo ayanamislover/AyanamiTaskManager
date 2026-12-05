@@ -30,13 +30,22 @@ jobs:
       - run: pnpm format:check
       - run: pnpm lint
       - run: pnpm typecheck
-      - name: Check the desktop native workspace
+      # One command per step: a multi-line run block in pwsh only fails on its last command's exit
+      # code, which once let fmt and clippy failures through while cargo test passed.
+      - name: Check formatting of the desktop native workspace
         working-directory: apps/desktop/native
-        run: |
-          cargo fmt --all --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo clippy -p atm-setup --features drill --all-targets --locked -- -D warnings
-          cargo clippy -p atm-host --features smoke --all-targets --locked -- -D warnings
-          cargo test --workspace --locked
+        run: cargo fmt --all --check
+      - name: Lint the desktop native workspace
+        working-directory: apps/desktop/native
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Lint the setup drill build
+        working-directory: apps/desktop/native
+        run: cargo clippy -p atm-setup --features drill --all-targets --locked -- -D warnings
+      - name: Lint the host smoke build
+        working-directory: apps/desktop/native
+        run: cargo clippy -p atm-host --features smoke --all-targets --locked -- -D warnings
+      - name: Test the desktop native workspace
+        working-directory: apps/desktop/native
+        run: cargo test --workspace --locked
       - run: pnpm test
       - run: pnpm build

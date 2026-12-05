@@ -340,6 +340,133 @@ fn schema_rejections_point_at_the_parameter() {
     );
 }
 
+/// 工具或 operation 不收的参数：fix 是去掉它们的同一调用，不是 add_param（3.1.0 实测：edit 带 note、
+/// create 带 start 都被告知「补上」这个参数）。问题里还有别的时，add_param 不指向不收的那个。
+#[test]
+fn parameters_that_are_not_accepted_are_dropped_not_added() {
+    let w = world("fix-unknown");
+    let version = call(
+        &w,
+        "core",
+        "atm_task_get",
+        json!({"project": w.project, "task_key": w.task}),
+    )["structuredContent"]["version"]
+        .clone();
+    // 服务层：edit 不收 note（批量里的第 1 条）。
+    let args = json!({"session": w.session, "items": [{
+        "task_key": w.task, "operation": "edit", "expected_version": version,
+        "title": "改过的标题", "note": "顺便说一句"}]});
+    let e = call(&w, "core", "atm_task_patch", args.clone())["structuredContent"].clone();
+    assert_eq!(
+        (&e["code"], &e["problems"][0]["path"], &e["fix"]["kind"]),
+        (
+            &json!("INVALID_ARGUMENT"),
+            &json!("items[0].note"),
+            &json!("call")
+        ),
+        "{e}"
+    );
+    let item = &e["fix"]["call"]["arguments"]["items"][0];
+    assert!(item.get("note").is_none(), "{e}");
+    assert_eq!(item["title"], json!("改过的标题"), "{e}");
+    assert!(
+        e["fix"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("`items[0].note`"),
+        "{e}"
+    );
+    let done = guess(&w, "atm_task_patch", args);
+    assert_eq!(done["entities"][0]["key"], json!(w.task), "{done}");
+
+    // schema 层：items[].start 不是 atm_task_create 的参数，也没有近似的名字。
+    let args = json!({"session": w.session, "items": [{"title": "样本", "start": true}]});
+    let e = call(&w, "core", "atm_task_create", args.clone())["structuredContent"].clone();
+    assert_eq!(
+        (
+            &e["problems"][0]["path"],
+            &e["problems"][0]["problem"],
+            &e["fix"]["kind"]
+        ),
+        (&json!("items[0].start"), &json!("unknown"), &json!("call")),
+        "{e}"
+    );
+    assert!(
+        e["fix"]["call"]["arguments"]["items"][0]
+            .get("start")
+            .is_none(),
+        "{e}"
+    );
+    assert!(
+        e["fix"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("problems[].allowed"),
+        "{e}"
+    );
+    let created = guess(&w, "atm_task_create", args);
+    assert_eq!(created["entity_count"], json!(1), "{created}");
+
+    // 单条顶层写法：路径就是 `note`。
+    let version = call(
+        &w,
+        "core",
+        "atm_task_get",
+        json!({"project": w.project, "task_key": w.task}),
+    )["structuredContent"]["version"]
+        .clone();
+    let args = json!({"session": w.session, "task_key": w.task, "operation": "edit",
+        "expected_version": version, "title": "又改了一次", "note": "顺便说一句"});
+    let e = call(&w, "core", "atm_task_patch", args.clone())["structuredContent"].clone();
+    assert_eq!(
+        (&e["problems"][0]["path"], &e["fix"]["kind"]),
+        (&json!("note"), &json!("call")),
+        "{e}"
+    );
+    assert!(e["fix"]["call"]["arguments"].get("note").is_none(), "{e}");
+    guess(&w, "atm_task_patch", args);
+
+    // 去掉不收的参数之后才露出来的组合规则问题（顶层 patch 缺 operation）：并进 problems，
+    // add_param 指向 operation，而不是那个不收的参数。
+    let e = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": w.task, "zzzzzzzzzzzz": 1}),
+    )["structuredContent"]
+        .clone();
+    let paths: Vec<&str> = e["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["path"].as_str().unwrap())
+        .collect();
+    assert!(
+        paths.contains(&"operation") && paths.contains(&"zzzzzzzzzzzz"),
+        "{e}"
+    );
+    assert_eq!(
+        (&e["fix"]["kind"], &e["fix"]["param"]),
+        (&json!("add_param"), &json!("operation")),
+        "{e}"
+    );
+
+    // 还有别的问题：add_param 指向写错的值，不指向排在前面的不收参数。
+    let e = call(
+        &w,
+        "core",
+        "atm_brief",
+        json!({"session": w.session, "aaaa": 1, "max_chars": "很多"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(e["problems"][0]["path"], json!("aaaa"), "{e}");
+    assert_eq!(
+        (&e["fix"]["kind"], &e["fix"]["param"]),
+        (&json!("add_param"), &json!("max_chars")),
+        "{e}"
+    );
+}
+
 /// 一条猜错的调用：直接成功，或者照 fix.call 执行一次就成功。返回最终成功的结果。
 fn guess(w: &World, tool: &str, args: Value) -> Value {
     let r = call(w, profile_of(tool), tool, args.clone());

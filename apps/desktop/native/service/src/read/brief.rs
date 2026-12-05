@@ -22,7 +22,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
 /// 分节名 → 载荷字段（2.x `briefSections`）。顺序也是 include 掩码的位序。
-const SECTIONS: [(&str, &[&str]); 12] = [
+const SECTIONS: [(&str, &[&str]); 13] = [
     ("objective", &["objective", "milestone"]),
     (
         "counts",
@@ -46,12 +46,15 @@ const SECTIONS: [(&str, &[&str]); 12] = [
     ("delta", &["delta"]),
     // 追加在末尾：include 掩码按位序编码进游标，插在中间会让旧游标指错分节。
     ("stale", &["stale"]),
+    // ATM-T-1221：相关知识，只在有命中时出现。
+    ("knowledge", &["knowledge"]),
 ];
 
 /// 装不下时的丢弃顺序（越靠前越先丢）。
-const DROP_ORDER: [&str; 12] = [
+const DROP_ORDER: [&str; 13] = [
     "artifacts",
     "records",
+    "knowledge",
     "own",
     "stale",
     "counts",
@@ -179,6 +182,9 @@ fn parse_include(include: &[String]) -> Result<Vec<&'static str>, DomainError> {
     }
     Ok(out)
 }
+
+/// 3.1 及以前不带 include 时的 mask：那时的 12 个分节全选（knowledge 分节之前）。
+const LEGACY_DEFAULT_MASK: i64 = (1 << 12) - 1;
 
 fn mask(include: &[&str]) -> i64 {
     SECTIONS
@@ -442,10 +448,10 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
         Some(s) => Some(who(cx, s)?),
         None => None,
     };
-    let own: Vec<String> = match &who {
+    let own_titled: Vec<(String, String)> = match &who {
         Some(w) => {
             let sql = format!(
-                "SELECT local_no FROM work_items WHERE project_id = ? AND claimed_by_session_id IN ({})
+                "SELECT local_no, title FROM work_items WHERE project_id = ? AND claimed_by_session_id IN ({})
                  AND status NOT IN ('DONE','CANCELLED') ORDER BY updated_at DESC, local_no DESC LIMIT 5",
                 in_list(w.lineage.len())
             );
@@ -453,14 +459,16 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
             args.extend(w.lineage.iter().map(|s| s as &dyn rusqlite::ToSql));
             tx.prepare(&sql)
                 .map_err(db)?
-                .query_map(args.as_slice(), |r| r.get::<_, i64>(0))
+                .query_map(args.as_slice(), |r| {
+                    Ok((views::task_key(cx, r.get::<_, i64>(0)?), r.get(1)?))
+                })
                 .map_err(db)?
-                .map(|n| n.map(|n| views::task_key(cx, n)))
                 .collect::<rusqlite::Result<_>>()
                 .map_err(db)?
         }
         None => Vec::new(),
     };
+    let own: Vec<String> = own_titled.iter().map(|(k, _)| k.clone()).collect();
 
     // currentTask：本 lineage 领的 → 有发给本 session 的交接 → 有来自可展示来源的待确认交接 → 其他；再按更新时间。
     let (current, handoff) = match &who {
@@ -644,6 +652,23 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
         .map(|(k, title)| (k, json!(title)))
         .collect();
 
+    // ATM-T-1221：和正在做的事相关的知识。读知识出错不影响 brief，当作没有。
+    let mut context: Vec<String> = Vec::new();
+    context.extend(objective.iter().map(|(_, t)| t.clone()));
+    context.extend(milestone.iter().cloned());
+    context.extend(own_titled.iter().map(|(_, t)| t.clone()));
+    context.extend(
+        next_titles
+            .values()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
+    if let Some(t) = current_task.get("title").and_then(Value::as_str) {
+        context.push(t.to_owned());
+    }
+    // 没有任务文字时也要算：仓库路径命中不依赖任务（peer ATM-T-1218 r1 F4，冷启动最需要仓库知识）。
+    let knowledge = super::knowledge_related::related(tx, pid, &context).unwrap_or_default();
+
     let mut m = Map::new();
     m.insert("truncated".into(), json!(false));
     m.insert("project".into(), json!(cx.p.code));
@@ -668,6 +693,9 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     m.insert("handoff".into(), handoff.unwrap_or(Value::Null));
     m.insert("recentProgress".into(), json!(recent));
     m.insert("artifacts".into(), Value::Array(artifacts));
+    if !knowledge.is_empty() {
+        m.insert("knowledge".into(), Value::Array(knowledge));
+    }
     Ok(m)
 }
 
@@ -1198,7 +1226,7 @@ impl Service {
         self.read_project(principal, Capability::ProjectRead, project, |cx| {
             let session = session.map(str::trim).filter(|s| !s.is_empty());
             let mut m = snapshot(cx, session)?;
-            for k in ["ready", "open", "nextTitles", "stale"] {
+            for k in ["ready", "open", "nextTitles", "stale", "knowledge"] {
                 m.remove(k);
             }
             if let Some(Value::Array(records)) = m.get_mut("records") {
@@ -1229,7 +1257,19 @@ impl Service {
             let decoded = match &r.cursor {
                 Some(t) => {
                     let c = decode(cx, t)?;
-                    if c.target != target_hash(cx, &target) {
+                    // 默认（不带 include）的 mask 是“全部分节”，加了 knowledge 分节之后从 12 位变成 13 位。
+                    // 3.1 及以前签发的默认游标绑的是 12 位的全选（peer ATM-T-1218 r1 F1）：同一请求不带 include
+                    // 时也认它，签名、期限、session、task_key、since_seq 照旧核对。
+                    let legacy = include.is_empty()
+                        && c.target
+                            == target_hash(
+                                cx,
+                                &Target {
+                                    mask: LEGACY_DEFAULT_MASK,
+                                    ..target
+                                },
+                            );
+                    if c.target != target_hash(cx, &target) && !legacy {
                         return Err(cursor::target_mismatch("brief"));
                     }
                     Some(c)

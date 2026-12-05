@@ -499,14 +499,100 @@ fn g_wait(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     })
 }
 
-/// 参数错误（服务层报的）：缺的、写错的那个参数。
+/// 参数错误（服务层报的，例如某个 operation 不收的字段）：问题全是不收的参数时，给去掉它们的同一调用；
+/// 否则指向缺的、写错的那个参数。
 fn g_invalid_argument(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
-    let path = e
+    let problems: Vec<(&str, &str)> = e
         .details
         .get("problems")
-        .and_then(|p| p[0]["path"].as_str())
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| Some((p["path"].as_str()?, p["problem"].as_str()?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !problems.is_empty() && problems.iter().all(|(_, kind)| *kind == "unknown") {
+        let mut args = Value::Object(ctx.args.clone());
+        if problems
+            .iter()
+            .all(|(path, _)| remove_path(&mut args, path))
+        {
+            let Value::Object(args) = args else {
+                unreachable!()
+            };
+            return Some(Fix::Call {
+                call: call(ctx, ctx.tool.name, args),
+                why: without_unknown_why(problems.iter().map(|(path, _)| *path)),
+            });
+        }
+    }
+    let path = problems
+        .iter()
+        .find(|(_, kind)| *kind == "missing")
+        .or_else(|| problems.iter().find(|(_, kind)| *kind != "unknown"))
+        .or(problems.first())
+        .map(|(path, _)| *path)
         .or_else(|| e.details.get("field").and_then(Value::as_str))?;
     Some(add_param(ctx, path, &e.message))
+}
+
+/// 去掉工具不收的参数时 `fix.why` 的说法：点名去掉了什么，提醒想要的效果另找收的字段。
+pub fn without_unknown_why<'a>(paths: impl Iterator<Item = &'a str>) -> String {
+    let named: Vec<String> = paths.map(|p| format!("`{p}`")).collect();
+    format!(
+        "这里不收 {}：下面是去掉后的同一调用。要的效果如果靠它们，看 problems[].allowed 换成收的字段",
+        named.join("、")
+    )
+}
+
+/// `add_param` 指向哪一个问题：缺的必填项优先，其次是写错的值；不收的参数要的是去掉，排在最后。
+pub fn param_to_fix(
+    problems: &[atm_domain::error::Problem],
+) -> Option<&atm_domain::error::Problem> {
+    problems
+        .iter()
+        .find(|p| p.problem == ProblemKind::Missing)
+        .or_else(|| problems.iter().find(|p| p.problem != ProblemKind::Unknown))
+        .or(problems.first())
+}
+
+/// 按 problems 的路径（`note`、`items[0].note`、`a.b`）删掉一个参数；路径不存在时返回 false。
+fn remove_path(v: &mut Value, path: &str) -> bool {
+    enum Seg<'a> {
+        Key(&'a str),
+        Index(usize),
+    }
+    let mut segs = Vec::new();
+    for part in path.split('.') {
+        let mut pieces = part.split('[');
+        let name = pieces.next().unwrap_or_default();
+        if !name.is_empty() {
+            segs.push(Seg::Key(name));
+        }
+        for idx in pieces {
+            match idx.strip_suffix(']').and_then(|i| i.parse().ok()) {
+                Some(i) => segs.push(Seg::Index(i)),
+                None => return false,
+            }
+        }
+    }
+    let Some((Seg::Key(last), parents)) = segs.split_last() else {
+        return false;
+    };
+    let mut cur = v;
+    for seg in parents {
+        let next = match seg {
+            Seg::Key(k) => cur.get_mut(*k),
+            Seg::Index(i) => cur.get_mut(*i),
+        };
+        let Some(next) = next else {
+            return false;
+        };
+        cur = next;
+    }
+    cur.as_object_mut()
+        .is_some_and(|m| m.remove(*last).is_some())
 }
 
 fn g_validation(e: &DomainError, ctx: &Ctx<'_>, s: Option<&Value>) -> Option<Fix> {

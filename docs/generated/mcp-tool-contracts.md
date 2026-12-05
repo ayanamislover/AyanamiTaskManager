@@ -12,8 +12,8 @@
 
 | Profile | 发布 | 只收不发布 | 字节 | 预算 | 余量 | tools SHA-256 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `core` | 9 | 2 | 16,145 | 16,180 | 35 | `b90747c82fa6b2e7632979f958312a20a261cb002dd9d8e845107f10faf6361b` |
-| `memory` | 4 | 2 | 4,280 | 9,728 | 5,448 | `27562ff43277e6af819ac1a18d5020bc1a90bb4e17570688e087017b99d6dfdf` |
+| `core` | 9 | 2 | 16,167 | 16,180 | 13 | `ccd04ea9dacb5ccedb7d6dede1476c4331a1c4858d0f90c4713d89e511399806` |
+| `memory` | 4 | 2 | 4,709 | 9,728 | 5,019 | `80d598d19a36ae8343638f594331740de76f2bd4ee58e3569d7dc62ac647e702` |
 | `actions` | 1 | 10 | 4,243 | 9,728 | 5,485 | `a3d3009e78589dde5bc3853c11ceb8c6fd83961fa1aa7b23ac218b0ae22fc596` |
 
 ## instructions
@@ -35,7 +35,7 @@
 | Profile | 工具 | 只读 | destructive | schema hash |
 | --- | --- | --- | --- | --- |
 | `core` | `atm_begin` | false | false | `48b8ae933a32625b` |
-| `core` | `atm_brief` | true | false | `39196dba742e1fe8` |
+| `core` | `atm_brief` | true | false | `db1b77649b387460` |
 | `core` | `atm_task_list` | true | false | `9d674ccc0dd39a56` |
 | `core` | `atm_task_get` | true | false | `82c8e634a4e084a9` |
 | `core` | `atm_task_create` | false | false | `2501824e6ed6fe88` |
@@ -44,7 +44,7 @@
 | `core` | `atm_record` | false | false | `1ad851873902768d` |
 | `core` | `atm_end` | false | false | `cc6d57ee8dda65bc` |
 | `memory` | `atm_search` | true | false | `b3b9417da084c611` |
-| `memory` | `atm_knowledge_search` | true | false | `b798d26d59d59ce9` |
+| `memory` | `atm_knowledge_search` | true | false | `7d2fd772085e1cb8` |
 | `memory` | `atm_knowledge_get` | true | false | `993fc40d68457c40` |
 | `memory` | `atm_knowledge_save` | false | false | `130abddab77956e3` |
 | `actions` | `atm_task_patch` | false | true | `2090bcdc5e9ce40f` |
@@ -67,7 +67,7 @@
 
 ### `atm_brief`
 
-重新取回 working set（begin 回执有 session_required 时带 session）。只在上下文压缩或长时间离开后调用。带 since_seq 时附带增量。 参数：project≤20；session≤128；task_key≤40；include 最多 11 项；include[]=objective|counts|own|next|records|current|handoff|progress|artifacts|task|delta|stale；cursor≤4000；max_chars=300–5000，默认 1200。
+重新取回 working set（begin 回执有 session_required 时带 session）。只在上下文压缩或长时间离开后调用。带 since_seq 时附带增量。 参数：project≤20；session≤128；task_key≤40；include 最多 13 项；include[]=objective|counts|own|next|records|current|handoff|progress|artifacts|task|delta|stale|knowledge；cursor≤4000；max_chars=300–5000，默认 1200。
 
 ### `atm_task_list`
 
@@ -111,7 +111,7 @@
 
 ### `atm_knowledge_search`
 
-搜索本地共享知识的摘要与适用范围。不需要 project 或 session。 参数：query≤500；tag≤80；include_archived 默认 false；limit=1–50，默认 5；max_chars=1–50000，默认 2400；cursor≤4000。
+搜索本地共享知识的摘要与适用范围。不需要 project 或 session。多个词都命中的条目优先；一条都没有时放宽为命中部分词，按命中多少排序并标 relaxed:true，中文整句也能搜。不知道搜什么时用 view:"catalog" 不带 query，一次拿到全部条目的标题与使用场景自己挑（limit 默认 200、max_chars 默认 24000）；普通搜索 limit 最多 50。 参数：query≤500；view=hits|catalog，默认 hits；tag≤80；include_archived 默认 false；limit=1–200，默认 5；max_chars=1–50000，默认 2400；cursor≤4000。
 
 ### `atm_knowledge_get`
 
