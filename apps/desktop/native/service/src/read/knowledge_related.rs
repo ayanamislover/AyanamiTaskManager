@@ -50,9 +50,36 @@ fn latin(c: char) -> bool {
     c.is_ascii_alphanumeric()
 }
 
-/// 路径名里的字符：字母数字（含中文等）以及 `_`、`-`、`.`。`\` 是组件分隔符，不算。
+/// 路径名里的字符：字母数字（含中文等）以及 Windows 文件名里常见的 ASCII 标点。`\` 是组件分隔符，不算。
+///
+/// 空格、逗号、分号、全角标点算边界：appliesTo 里路径后面常跟说明（「R:\Repo\Foo（2026-12 状态）」
+/// 「R:\Repo\Foo, R:\Other」）。代价是名字里带空格的相邻目录（`R:\Repo\Foo Bar`）会被当成 `R:\Repo\Foo`
+/// 的说明而命中——自由文本里分不出“空格是名字的一部分”还是“路径到此为止”（peer ATM-T-1218 r2 R2-1，
+/// 已知限制，写在 docs/local-knowledge.md）。
 fn path_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '-' | '.')
+    c.is_alphanumeric()
+        || matches!(
+            c,
+            '_' | '-'
+                | '.'
+                | '+'
+                | '&'
+                | '\''
+                | '@'
+                | '#'
+                | '$'
+                | '%'
+                | '!'
+                | '~'
+                | '^'
+                | '='
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+        )
 }
 
 /// `applies`（已 [`path_form`]）里出现了项目路径 `repo`（已 [`path_form`]），并且落在路径组件边界上：
@@ -234,6 +261,11 @@ mod tests {
             (r"D:\Mirror\R:\Repo\Foo", false),
             (r"XR:\Repo\Foo", false),
             (r"r:\repo\foo-bak", false),
+            (r"R:\Repo\Foo+Tools", false),
+            (r"R:\Repo\Foo&Tools", false),
+            (r"R:\Repo\Foo(old)", false),
+            // 空格后面是说明还是名字的一部分分不出来：当说明（已知限制）。
+            (r"R:\Repo\Foo (2026-12)", true),
             // 第一处不在边界上、第二处在：算。
             (r"R:\Repo\FooBar; R:\Repo\Foo", true),
         ] {
