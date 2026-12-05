@@ -743,6 +743,28 @@ function corrupt(path: string): { offset: number; bytes: number } {
   return { offset, bytes };
 }
 
+/** 等备份列表里出现 DAILY（第一轮维护建的）；`last` 是最后一次列表回包，失败时进报告。 */
+async function untilScheduledBackup(
+  page: Parameters<typeof rendererRequest>[0],
+  timeoutMs: number,
+): Promise<{ ok: boolean; last: unknown }> {
+  const deadline = Date.now() + timeoutMs;
+  let last: unknown = null;
+  while (Date.now() < deadline) {
+    // 界面视角的列表是数组，种类在 `reason`。
+    const listed = await rendererRequest<Array<{ reason?: string }> | null>(
+      page,
+      "GET",
+      "/api/v1/backups",
+    );
+    last = listed;
+    if (Array.isArray(listed.body) && listed.body.some((backup) => backup.reason === "DAILY"))
+      return { ok: true, last };
+    await new Promise((done) => setTimeout(done, 250));
+  }
+  return { ok: false, last };
+}
+
 async function scenarioRecover(executable: string): Promise<void> {
   scenario = "recover";
   const smoke = smokeExecutable();
@@ -788,6 +810,10 @@ async function scenarioRecover(executable: string): Promise<void> {
     await agentWrites(rt, session, "before", 30);
     const { browser, page } = await rendererPage();
     try {
+      // 宿主开放约 2.5 s 后第一轮维护会建当天的 DAILY / WEEKLY。手动备份要排在它们之后，
+      // 才是恢复命令默认用的「最新一份」；演练跑得快时会抢在维护前面（3.2.0 发版时踩到）。
+      const scheduled = await untilScheduledBackup(page, 30_000);
+      if (!check("第一轮维护的自动备份已落地", scheduled.ok, scheduled.last)) return;
       const backup = await rendererRequest<Record<string, unknown>>(
         page,
         "POST",

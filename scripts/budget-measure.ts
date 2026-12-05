@@ -861,13 +861,12 @@ async function measureExport(executable: string, probe: ProcessProbe, windows: N
       "页面",
       20,
     );
-    const exportStarted = performance.now();
     const exported = await rendererRequest<Record<string, unknown>>(
       page,
       "POST",
       "/api/v1/exports/PFM",
     );
-    const exportMs = Math.round(performance.now() - exportStarted);
+    const exportMs = exported.ms;
     if (exported.status < 200 || exported.status >= 300)
       throw new Error(
         `导出失败：${exported.status} ${JSON.stringify(exported.body).slice(0, 300)}`,
