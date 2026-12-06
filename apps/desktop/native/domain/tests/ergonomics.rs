@@ -50,13 +50,14 @@ fn r11_auto_start_applies_before_state_writes_on_unstarted_tasks() {
 }
 
 #[test]
-fn r11_blocked_and_waiting_are_never_auto_started() {
-    use AutoStart::{NotApplicable as Na, SuggestStart as Suggest};
+fn r11_only_complete_from_waiting_is_auto_started() {
+    use AutoStart::{Apply, NotApplicable as Na, SuggestStart as Suggest};
     // 状态机本来就放行的不提示；会被拒的（INVALID_TRANSITION 或完成门的 current_state）给出 start。
+    // complete 在 WAITING_* 上补 start（等待不建 blocker）；BLOCKED 上不补（start 会解除 blocker）。
     let cases = [
         (
             StateWrite::Basic(Operation::Complete),
-            [Suggest, Suggest, Suggest],
+            [Suggest, Apply, Apply],
         ),
         (StateWrite::VerifyAndComplete, [Suggest, Na, Na]),
         (StateWrite::Basic(Operation::Verify), [Suggest, Na, Na]),

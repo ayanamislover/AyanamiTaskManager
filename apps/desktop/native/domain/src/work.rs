@@ -370,8 +370,10 @@ pub fn legal_operations(from: WorkState) -> Vec<(Operation, Status)> {
 }
 
 /// R11 P1-1 自动补 start 的适用面：这些写入遇到 BACKLOG / READY / CLAIMED 时，
-/// 在同一事务里先 start（调用方能领取时）。BLOCKED / WAITING_* **不**补：start 会解除
-/// ACTIVE blocker，而 blocker 可能是真的拦截条件；那时错误里的 fix 就是那条 start。
+/// 在同一事务里先 start（调用方能领取时）。complete 在 WAITING_* 上也补：等待不建 blocker，
+/// 单独的 complete 在那里只会撞完成门的 current_state，start 不会顺手解除任何拦截条件。
+/// BLOCKED 上**不**补：start 会解除 ACTIVE blocker，而 blocker 可能是真的拦截条件；那时错误里的
+/// fix 给 start；complete 的 fix 是一次 `[start, complete]`（http fix.rs `start_then_complete`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StateWrite {
     Basic(Operation),
@@ -413,9 +415,14 @@ pub fn auto_start(write: StateWrite, current: Status) -> AutoStart {
     };
     match current {
         Status::Backlog | Status::Ready | Status::Claimed => AutoStart::Apply,
+        Status::WaitingAgent | Status::WaitingUser
+            if write == StateWrite::Basic(Operation::Complete) =>
+        {
+            AutoStart::Apply
+        }
         Status::Blocked | Status::WaitingAgent | Status::WaitingUser => {
             // 状态机本来就放行的（block 在 BLOCKED 上同态、wait 从 BLOCKED 重新归类、
-            // verify 从 WAITING_* 进入验收）不需要提示；单独的 complete 在这三种状态上
+            // verify 从 WAITING_* 进入验收）不需要提示；单独的 complete 在 BLOCKED 上
             // 必然撞完成门的 current_state 谓词，所以总是提示 start。
             let refused = write == StateWrite::Basic(Operation::Complete)
                 || resolve(op, WorkState::from_status(current), false).is_err();

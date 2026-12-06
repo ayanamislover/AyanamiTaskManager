@@ -52,7 +52,7 @@
 | `wait_agent` | 先 start | 先 start | 先 start | — | — | — | 拒绝，fix 给 start | — |
 | `wait_user` | 先 start | 先 start | 先 start | — | — | 拒绝，fix 给 start | — | — |
 | `verify` | 先 start | 先 start | 先 start | — | 拒绝，fix 给 start | — | — | — |
-| `complete` | 先 start | 先 start | 先 start | — | 拒绝，fix 给 start | 拒绝，fix 给 start | 拒绝，fix 给 start | — |
+| `complete` | 先 start | 先 start | 先 start | — | 拒绝，fix 给 start | 先 start | 先 start | — |
 | `verify_and_complete` | 先 start | 先 start | 先 start | — | 拒绝，fix 给 start | — | — | — |
 | `atm_progress_add（任务进度）` | 先 start | 先 start | 先 start | — | — | — | — | — |
 

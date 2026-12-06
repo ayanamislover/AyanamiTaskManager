@@ -684,6 +684,42 @@ fn w030_c28_block() {
     assert_eq!(e.details["next"]["operation"], "start");
 }
 
+/// R11 P1-1：等待中（WAITING_USER / WAITING_AGENT）的任务直接 complete，同一事务里先补 start。
+/// 等待不建 blocker，start 不会顺手解除任何拦截条件；BLOCKED 仍按上面的用例拒绝。
+#[test]
+fn r11_complete_from_waiting_auto_starts() {
+    for (op, label) in [
+        (Operation::WaitUser, "WAITING_USER"),
+        (Operation::WaitAgent, "WAITING_AGENT"),
+    ] {
+        let w = world(&format!("complete-from-{label}"));
+        let k = w.task("A");
+        w.s1(p(&k, Operation::Start)).unwrap();
+        w.s1(wait(&k, op, "等确认")).unwrap();
+        assert_eq!(status(&w, &k), label);
+        let r = w
+            .s1(PatchItem {
+                note: Some("确认过了".into()),
+                ..p(&k, Operation::Complete)
+            })
+            .unwrap_or_else(|e| panic!("complete on {label}: {e:?}"));
+        assert_eq!(r.result["items"][0]["status"], "DONE", "{label}");
+        assert_eq!(
+            r.result["autoApplied"],
+            json!([{ "taskKey": k, "operations": ["start"] }]),
+            "{label}"
+        );
+        assert_eq!(w.col(&k, "waiting_for"), Value::Null, "{label}");
+        let events = w.events(&k);
+        let waited = events.iter().rposition(|e| e == "work.waiting").unwrap();
+        assert_eq!(
+            events[waited + 1..],
+            ["work.started", "work.progressed", "work.completed"],
+            "{label}"
+        );
+    }
+}
+
 /// W-031：等待保存 phase；从 BLOCKED 进入等待是重新归类，不发 work.started。
 #[test]
 fn w031_waiting_keeps_the_phase() {
