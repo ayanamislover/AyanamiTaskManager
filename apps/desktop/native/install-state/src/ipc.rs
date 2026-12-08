@@ -406,11 +406,24 @@ mod tests {
         })
         .expect("serve");
         for round in 0..3 {
-            let mut pipe = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(pipe_name(&data_dir))
-                .unwrap_or_else(|e| panic!("round {round}: open the pipe: {e}"));
+            // 上一轮的实例还在收尾、下一个还没建好时，打开会报忙（231）或找不到（2）：像 `send` 一样等。
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut pipe = loop {
+                match std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(pipe_name(&data_dir))
+                {
+                    Ok(pipe) => break pipe,
+                    Err(e)
+                        if matches!(e.raw_os_error(), Some(2 | 231))
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(e) => panic!("round {round}: open the pipe: {e}"),
+                }
+            };
             pipe.write_all(br#"{"cmd":"WAKE"}"#).unwrap();
             assert_eq!(
                 delivered.recv_timeout(Duration::from_secs(5)).ok(),
