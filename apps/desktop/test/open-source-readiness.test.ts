@@ -49,6 +49,7 @@ describe("open-source repository guardrails", () => {
   it("does not publish maintainer-machine paths in public-facing documents", () => {
     const publicDocuments = [
       "README.md",
+      "README.en.md",
       "SECURITY.md",
       "CONTRIBUTING.md",
       "AyanamiTaskManager_Development_Spec_CN_v2.md",
