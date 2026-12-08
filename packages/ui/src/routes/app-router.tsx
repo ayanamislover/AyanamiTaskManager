@@ -115,7 +115,7 @@ function routePage(
   if (route === "my")
     return (
       <>
-        <PageHead title="活动任务" description="所有正式项目中已领取、进行中和验收中的任务。" />
+        <PageHead title="活动任务" description="所有正式项目中已领取、进行中和待验收的任务。" />
         {projectsPending ? (
           awaitingProjects
         ) : (

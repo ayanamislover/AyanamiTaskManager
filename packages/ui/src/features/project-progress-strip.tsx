@@ -26,7 +26,7 @@ const SEGMENTS = [
 ] as const;
 
 export const PROGRESS_STRIP_HINT =
-  "已完成只算本次 ATM 启动以来完成的任务，重启后清零。进行中含待整理、已领取、执行中、验收中和等待 Agent；等你含等你回复和受阻（受阻多半要你出手解除）。";
+  "已完成只算本次 ATM 启动以来完成的任务，重启后清零。进行中含待整理、已领取、进行中、待验收和等待其他 Agent；等你含等你回复和受阻（受阻多半要你出手解除）。";
 
 export function progressStripSegments(counts: ProgressStripCounts): ProgressStripSegment[] {
   const total = counts.done + counts.active + counts.waiting + counts.ready;

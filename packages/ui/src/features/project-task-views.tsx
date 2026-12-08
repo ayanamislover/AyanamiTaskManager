@@ -224,7 +224,7 @@ export function ProjectTaskViews({
     }
     if (view === "board") {
       const columns = [
-        ["待开始", ["BACKLOG", "READY"]],
+        ["未开始", ["BACKLOG", "READY"]],
         ["进行中", ["CLAIMED", "IN_PROGRESS"]],
         ["受阻", ["BLOCKED", "WAITING_USER", "WAITING_AGENT"]],
         ["验收与完成", ["VERIFYING", "DONE"]],

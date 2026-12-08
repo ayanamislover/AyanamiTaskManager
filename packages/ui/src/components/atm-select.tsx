@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { CaretDownIcon as CaretDown } from "@phosphor-icons/react/dist/icons/CaretDown";
 import { CheckCircleIcon as CheckCircle } from "@phosphor-icons/react/dist/icons/CheckCircle";
+import { useT } from "../i18n/index.js";
 import { Presence } from "./presence.js";
 
 export type AtmSelectOption = { value: string; label: string };
@@ -20,6 +21,7 @@ export function AtmSelect({
   onChange: (value: string) => void;
   className?: string;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [openInput, setOpenInput] = useState<"pointer" | "keyboard">("pointer");
   const [placement, setPlacement] = useState<"top" | "bottom">("bottom");
@@ -33,7 +35,7 @@ export function AtmSelect({
     0,
     options.findIndex((option) => option.value === value),
   );
-  const selectedLabel = options[selectedIndex]?.label ?? options[0]?.label ?? "未选择";
+  const selectedLabel = options[selectedIndex]?.label ?? options[0]?.label ?? t.common.unselected;
 
   const openAt = (index: number, input: "pointer" | "keyboard") => {
     openingIndexRef.current = Math.max(0, Math.min(index, options.length - 1));

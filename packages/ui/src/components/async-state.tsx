@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
+import { useI18n, useT } from "../i18n/index.js";
 
 export function LoadingRows({ count = 4 }: { count?: number }) {
   return (
@@ -39,44 +40,42 @@ export function IncompleteEmpty({
   loading,
   error = false,
   found,
-  scope = "项目",
+  scope,
 }: {
   loading: boolean;
   error?: boolean;
   found: string;
   scope?: string;
 }) {
-  const next = error
-    ? "重试后才能确定。"
-    : loading
-      ? "全部读完后才能确定。"
-      : "还有没读取的部分，结果可能不全。";
+  const t = useT();
   return (
     <Empty
-      title={loading ? `还有${scope}没读完` : "结果还不完整"}
-      text={`已读到的部分里${found}；${next}`}
+      title={t.common.incomplete.title(loading, scope ?? t.common.scopeProjects)}
+      text={t.common.incomplete.text(found, error, loading)}
     />
   );
 }
 
 /** 页面里某一块读失败时的行内提示：说清楚是哪一块，给出重试，不拿空态顶替。 */
 export function SectionLoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  const t = useT();
   return (
     <div className="atm-inline-error" role="alert">
       {message}
       <button className="atm-button" style={{ marginLeft: 8 }} onClick={onRetry}>
-        重试
+        {t.common.retry}
       </button>
     </div>
   );
 }
 
 export function ErrorState({ error }: { error: unknown }) {
+  const i18n = useI18n();
   return (
     <div className="atm-error">
       <div>
-        <strong>载入失败</strong>
-        <div>{error instanceof Error ? error.message : String(error)}</div>
+        <strong>{i18n.t.common.loadFailed}</strong>
+        <div>{i18n.errorText(error)}</div>
       </div>
     </div>
   );
@@ -87,9 +86,10 @@ export function ErrorState({ error }: { error: unknown }) {
  * 不把空列表当成「没有项目」「没有活动任务」。
  */
 export function ProjectsUnavailable({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  const t = useT();
   return (
     <>
-      <SectionLoadError message="项目列表没能读出来，暂时无法判断这里有什么。" onRetry={onRetry} />
+      <SectionLoadError message={t.common.projectsUnavailable} onRetry={onRetry} />
       <ErrorState error={error} />
     </>
   );
@@ -119,10 +119,11 @@ export function MutationErrorAlert({
   className?: string;
   style?: CSSProperties;
 }) {
+  const i18n = useI18n();
   const current =
     error ?? errors?.find((candidate) => candidate !== null && candidate !== undefined);
   if (current === null || current === undefined) return null;
-  const rawMessage = current instanceof Error ? current.message : String(current);
+  const rawMessage = i18n.errorText(current);
   const message = rawMessage.length > 500 ? `${rawMessage.slice(0, 499)}…` : rawMessage;
   return (
     <div
@@ -155,6 +156,7 @@ export function CursorLoadStatus({
   error?: unknown;
   onRetry?: () => void;
 }) {
+  const t = useT();
   if (matchedCount !== undefined) {
     return (
       <MatchedLoadStatus
@@ -169,10 +171,10 @@ export function CursorLoadStatus({
   if (error) {
     return (
       <div className="atm-inline-error" role="alert">
-        已加载 {loadedCount} 项，后续分页加载失败。
+        {t.common.cursor.loadedFailed(loadedCount)}
         {onRetry ? (
           <button className="atm-button" style={{ marginLeft: 8 }} onClick={onRetry}>
-            重试
+            {t.common.retry}
           </button>
         ) : null}
       </div>
@@ -181,10 +183,10 @@ export function CursorLoadStatus({
   return (
     <div className="atm-row-sub atm-cursor-load-status" role="status" aria-live="polite">
       {loading
-        ? `已加载 ${loadedCount} 项，正在加载后续…`
+        ? t.common.cursor.loadedLoading(loadedCount)
         : hasMore
-          ? `已加载 ${loadedCount} 项`
-          : `已加载 ${loadedCount} 项，已全部加载`}
+          ? t.common.cursor.loadedMore(loadedCount)
+          : t.common.cursor.loadedAll(loadedCount)}
     </div>
   );
 }
@@ -202,13 +204,14 @@ function MatchedLoadStatus({
   error?: unknown;
   onRetry?: () => void;
 }) {
+  const t = useT();
   if (error) {
     return (
       <div className="atm-inline-error" role="alert">
-        已找到 {matchedCount} 项，部分任务读取失败，可能还有没列出的。
+        {t.common.cursor.matchedFailed(matchedCount)}
         {onRetry ? (
           <button className="atm-button" style={{ marginLeft: 8 }} onClick={onRetry}>
-            重试
+            {t.common.retry}
           </button>
         ) : null}
       </div>
@@ -217,10 +220,10 @@ function MatchedLoadStatus({
   return (
     <div className="atm-row-sub atm-cursor-load-status" role="status" aria-live="polite">
       {loading
-        ? `已找到 ${matchedCount} 项，正在加载后续…`
+        ? t.common.cursor.matchedLoading(matchedCount)
         : hasMore
-          ? `已找到 ${matchedCount} 项，还有任务未加载`
-          : `共 ${matchedCount} 项`}
+          ? t.common.cursor.matchedMore(matchedCount)
+          : t.common.cursor.matchedAll(matchedCount)}
     </div>
   );
 }
