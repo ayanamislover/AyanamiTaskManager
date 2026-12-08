@@ -42,7 +42,7 @@ describe("release-and-install（3.x）", () => {
       "utf8",
     );
     expect(rust).toMatch(/\.split\(\['\.', '-', '\+'\]\)[\s\S]{0,200}major >= 3/u);
-    for (const version of ["3.2.1", "3.4.0-rc.1", "3.1.0+build", "10.0.0"])
+    for (const version of ["9.2.1", "3.4.0-rc.1", "3.1.0+build", "10.0.0"])
       expect(isV3(version), version).toBe(true);
     for (const version of ["2.0.0", "2.99.99", "0.3.0", "", "v3.0.0", "x.y.z"])
       expect(isV3(version), version).toBe(false);
