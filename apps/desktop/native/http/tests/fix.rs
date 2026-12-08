@@ -700,8 +700,9 @@ fn busy_calls_wait_with_the_same_call() {
     );
 }
 
-/// ATM-T-1211：收尾少试错。等待中、阻塞中的任务直接 complete：fix 是一次原子的 [start, complete]，
-/// 原 complete 的 note 照留，照抄执行一次就 DONE。卡在前置或子任务上：fix 按 key 列出它们（带版本）。
+/// ATM-T-1211：收尾少试错。等待中的任务直接 complete：服务先补 start，一次就 DONE。阻塞中的任务
+/// 直接 complete：fix 是一次原子的 [start, complete]，原 complete 的 note 照留，照抄执行一次就 DONE。
+/// 卡在前置或子任务上：fix 按 key 列出它们（带版本）。
 #[test]
 fn completion_gates_point_at_one_call_or_at_the_blocking_tasks() {
     let w = world("fix-gates");
@@ -731,21 +732,39 @@ fn completion_gates_point_at_one_call_or_at_the_blocking_tasks() {
             .as_i64()
             .unwrap()
     };
-    // 三种写法：不带版本、顶层带版本、单元素 items 带版本（peer r1 P1-01）。
-    for (n, (op, extra)) in [
-        ("wait_user", json!({"waiting_for": "等确认"})),
-        ("block", json!({"blocked_reason": "卡住"})),
-        ("wait_agent", json!({"waiting_for": "等别的 Agent"})),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    // 等待中：complete 自己补 start（等待不建 blocker，start 不会顺手解除拦截条件）。
+    for (op, waiting_for) in [("wait_user", "等确认"), ("wait_agent", "等别的 Agent")] {
         let k = mk(op, json!({}));
-        let mut args = json!({"session": s, "task_key": k, "operation": op});
-        args.as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        call(&w, "core", "atm_task_patch", args);
+        call(
+            &w,
+            "core",
+            "atm_task_patch",
+            json!({"session": s, "task_key": k, "operation": op, "waiting_for": waiting_for}),
+        );
+        let r = call(
+            &w,
+            "core",
+            "atm_task_patch",
+            json!({"session": s, "task_key": k, "operation": "complete", "note": "做完了"}),
+        );
+        let done = &r["structuredContent"];
+        assert_eq!(done["entities"][0]["status"], json!("DONE"), "{op}: {r}");
+        assert_eq!(
+            done["auto_applied"][0]["operations"],
+            json!(["start"]),
+            "{op}: {r}"
+        );
+    }
+    // 阻塞中：不补 start（start 会解除 ACTIVE blocker）。三种写法：不带版本、顶层带版本、
+    // 单元素 items 带版本（peer r1 P1-01）。
+    for n in 0..3 {
+        let k = mk("block", json!({}));
+        call(
+            &w,
+            "core",
+            "atm_task_patch",
+            json!({"session": s, "task_key": k, "operation": "block", "blocked_reason": "卡住"}),
+        );
         let v = version(&k);
         let complete = match n {
             0 => json!({"session": s, "task_key": k, "operation": "complete", "note": "做完了"}),
@@ -856,8 +875,9 @@ fn completion_gates_point_at_one_call_or_at_the_blocking_tasks() {
     assert_eq!(e["fix"]["call"]["arguments"]["query"], json!(child), "{e}");
 }
 
-/// peer r2 P2-05：别的会话领着、租约已过期的等待中任务，带 takeover_stale 直接 complete：fix 把接管意图与
+/// peer r2 P2-05：别的会话领着、租约已过期的阻塞中任务，带 takeover_stale 直接 complete：fix 把接管意图与
 /// 起始版本一起放在 start 上，照抄执行一次就 DONE；不带接管意图的 complete 过不了领取保护。
+/// 等待中的同类任务 complete 自己补 start，先过领取保护：不带接管意图就被拒，fix 显式写上 takeover_stale。
 #[test]
 fn the_atomic_complete_fix_carries_takeover_to_start() {
     let w = world("fix-takeover");
@@ -883,7 +903,7 @@ fn the_atomic_complete_fix_carries_takeover_to_start() {
         .to_owned();
     for args in [
         json!({"session": old, "task_key": k, "operation": "start"}),
-        json!({"session": old, "task_key": k, "operation": "wait_user", "waiting_for": "等确认"}),
+        json!({"session": old, "task_key": k, "operation": "block", "blocked_reason": "卡住"}),
     ] {
         let r = call(&w, "core", "atm_task_patch", args);
         assert_ne!(r["isError"], json!(true), "{r}");
@@ -933,7 +953,7 @@ fn the_atomic_complete_fix_carries_takeover_to_start() {
             "atm_task_get",
             json!({"session": s, "task_key": k})
         )["structuredContent"]["status"],
-        json!("WAITING_USER")
+        json!("BLOCKED")
     );
     let e = call(
         &w,
@@ -952,6 +972,70 @@ fn the_atomic_complete_fix_carries_takeover_to_start() {
         "{e}"
     );
     assert!(items[1].get("takeover_stale").is_none(), "{e}");
+    let done = call(
+        &w,
+        "core",
+        fix["name"].as_str().unwrap(),
+        fix["arguments"].clone(),
+    );
+    assert_eq!(
+        done["structuredContent"]["entities"][0]["status"],
+        json!("DONE"),
+        "{done}"
+    );
+    // 等待中：没有门要过，领取保护直接挡下不带接管意图的 complete，任务原样不动。
+    let k = call(
+        &w,
+        "core",
+        "atm_task_create",
+        json!({"session": s, "items": [{"title": "被搁下的等待"}]}),
+    )["structuredContent"]["entities"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for args in [
+        json!({"session": old, "task_key": k, "operation": "start"}),
+        json!({"session": old, "task_key": k, "operation": "wait_user", "waiting_for": "等确认"}),
+    ] {
+        let r = call(&w, "core", "atm_task_patch", args);
+        assert_ne!(r["isError"], json!(true), "{r}");
+    }
+    let no: i64 = k.rsplit('-').next().unwrap().parse().unwrap();
+    w.svc
+        .store()
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE work_items SET claim_lease_until = '2000-01-01T00:00:00.000Z' WHERE local_no = ?1",
+                [no],
+            )
+        })
+        .unwrap();
+    let v = call(
+        &w,
+        "core",
+        "atm_task_get",
+        json!({"session": s, "task_key": k}),
+    )["structuredContent"]["version"]
+        .as_i64()
+        .unwrap();
+    let e = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": s, "task_key": k, "operation": "complete", "expected_version": v}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(
+        (&e["code"], &e["committed"], &e["state"]["status"]),
+        (
+            &json!("TASK_ALREADY_CLAIMED"),
+            &json!(false),
+            &json!("WAITING_USER")
+        ),
+        "{e}"
+    );
+    let fix = &e["fix"]["call"];
+    assert_eq!(fix["arguments"]["takeover_stale"], json!(true), "{e}");
     let done = call(
         &w,
         "core",
