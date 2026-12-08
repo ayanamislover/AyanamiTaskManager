@@ -1,6 +1,6 @@
 # ADR-018：界面中英双语，Agent 侧文字保持中文
 
-状态：Proposed（2026-12-08，ATM-T-1232；随 3.3.0 发布）。r1 评审意见与用户拍板已并入，逐条回应见文末「评审回应」。接受后修订 [ADR-008](./ADR-008-chinese-fixed-ui.md) 的「中文 UI」部分：英文枚举、固定领域字段、集中映射、不裸露内部状态这几条照旧，只是「集中映射」从一份中文表变成中英两份目录。
+状态：Proposed（2026-12-08，ATM-T-1232；随 3.3.0 发布）。r1、r2 评审意见与用户拍板已并入，逐条回应见文末「评审回应」。接受后修订 [ADR-008](./ADR-008-chinese-fixed-ui.md) 的「中文 UI」部分：英文枚举、固定领域字段、集中映射、不裸露内部状态这几条照旧，只是「集中映射」从一份中文表变成中英两份目录。
 
 ## 背景
 
@@ -68,7 +68,11 @@ const t = useT();
 - **默认值**：React context 的默认值是中文目录。生产的根把 Provider 放在 `renderer.tsx` 的最外层，包住 `DesktopWindowChrome`、`AyanamiTaskManager`、`DesktopWindowEdges` 三个兄弟节点（窗口按钮现在是应用组件的兄弟，不在 `AyanamiTaskManager` 里面）。有测试断言窗口按钮的 `aria-label` / `title` 随语言变。没包 Provider 的单元测试自动是中文。
 - **随语言变的逻辑**：个别逻辑本身绑着中文，例如 `sidebarProjectHint` 对长 ASCII 名称提示「建议改用简洁中文名称」——英文界面下长 ASCII 名称是常态，这条提示在英文下不出现。改文案时遇到这类就改逻辑，不硬翻。
 - **数据不翻译**：项目名、任务标题、记录正文、Agent 写的进度都是用户/Agent 的数据，原样显示。服务端在数据里写下的默认值（例如 `work/create.rs` 自动建的里程碑标题「执行」）也是数据，不随语言变。服务端生成、但不是数据的说明文字按第 4 节处理。
-- **中文状态叫法统一**（用户已拍板，以协议层为准，「认领」改「领取」，与工具说明和 Agent Guide 一致）。下表的中文是桌面中文目录的唯一来源；`protocol/src/work-item.ts` 的 `WORK_ITEM_STATUS_LABELS` 同步改成同一套（手机端在用它，`已认领` → `已领取` 对手机是顺带的一致化）；没有引用的第三份 `work-item-operations.ts` 映射删除；桌面不再引用 `protocol` 的任何 `*_LABELS`，有一条守卫扫 `packages/ui/src` 里对 `*_LABELS` 的导入。由 T-1233 一次做完，各并行批次开始前就定稿。
+- **中文状态叫法统一**（用户已拍板，以协议层为准，「认领」改「领取」，与工具说明和 Agent Guide 一致）。下表的中文是桌面中文目录的唯一来源；`protocol/src/work-item.ts` 的 `WORK_ITEM_STATUS_LABELS` 同步改成同一套（手机端在用它，`已认领` → `已领取` 对手机是顺带的一致化）；`work-item-operations.ts` 里**只删第 48～59 行那份重复的 `WORK_ITEM_STATUS_LABELS` 常量**（没有从包入口导出、没有任何引用），文件里的操作定义 `WorkItemOperations`、类型与函数原样保留——包入口、`inputs/task-patch.ts` 的操作集合、桌面 `task-actions.ts` 都依赖它们。
+
+  同一模块里每个操作还带着中文按钮名 `ui.label` / `ui.labelByStatus`（领取、开始、释放过期领取、设为就绪、阻塞、等待 Agent、等待用户、提交验收、退回等 13 处）。它们的唯一使用者是桌面的 `task-actions.ts`，手机端不用。迁移后 `task-actions.ts` 只用操作定义里的语义字段（`visibleFrom`、`requiresStaleClaim`），按钮文字按操作标识从目录取：`t.tasks.operations[operation]`，写成 `Record<WorkItemOperation, string>`；按状态变化的叫法放在 `t.tasks.operationsByStatus`。`protocol` 里的中文 `ui.label` 留给 2.x 实现，不动。
+
+  桌面不再引用 `protocol` 的任何中文叫法：有一条守卫扫 `packages/ui/src`，禁止导入 `*_LABELS`，也禁止读取 `.ui.label` / `.labelByStatus`。由 T-1233 一次做完，各并行批次开始前就定稿。
 
   | 状态          | 中文（统一后） | 现在的出入                                                                                                   | English          |
   | ------------- | -------------- | ------------------------------------------------------------------------------------------------------------ | ---------------- |
@@ -83,9 +87,9 @@ const t = useT();
   | DONE          | 已完成         | 一致                                                                                                         | Done             |
   | CANCELLED     | 已取消         | 一致                                                                                                         | Cancelled        |
 
-  受影响的现有中文文案：`packages/protocol/src/work-item.ts`（CLAIMED）；`packages/protocol/src/work-item-operations.ts`（整份删除）；`packages/ui/src/task-progress.ts` 的 `phaseLabels`（四处）；`packages/ui/src/features/project-progress-strip.tsx:29` 口径说明里的「验收中」；`packages/ui/src/routes/app-router.tsx:118` 活动任务页说明里的「验收中」；`packages/ui/src/features/project-task-views.tsx:227` 看板的「待开始」列——它把 BACKLOG 与 READY 合成一列，不是状态名，改叫「未开始」，免得与「可开始」混淆；`apps/mobile/src/data/snapshot.ts:113` 注释里的「已认领」。
+  受影响的现有中文文案：`packages/protocol/src/work-item.ts`（CLAIMED）；`packages/protocol/src/work-item-operations.ts`（只删第 48～59 行的重复常量，其余保留）；`packages/ui/src/task-actions.ts`（按钮文字改从目录取，见上）；`packages/ui/src/task-progress.ts` 的 `phaseLabels`（四处）；`packages/ui/src/features/project-progress-strip.tsx:29` 口径说明里的「验收中」；`packages/ui/src/routes/app-router.tsx:118` 活动任务页说明里的「验收中」；`packages/ui/src/features/project-task-views.tsx:227` 看板的「待开始」列——它把 BACKLOG 与 READY 合成一列，不是状态名，改叫「未开始」，免得与「可开始」混淆；`apps/mobile/src/data/snapshot.ts:113` 注释里的「已认领」。
 
-  受影响的测试：`packages/ui/test/task-progress.test.ts`（第 24、47、58、60、62 行的「验收中」「执行中」）；`packages/ui/test/project-progress-strip.test.ts`（第 46、52 行）；`apps/desktop/e2e/desktop.spec.ts:2419`（看板列「待开始」→「未开始」）。已经使用目标叫法的断言（`desktop.spec.ts` 15 行、`overview-feature.test.ts` 8 行、`project-switch-loading.test.ts` 9 行、`project-progress-strip.test.ts` 5 行、`mobile-sync-panels.test.ts` 1 行、`reconcile.spec.ts` 1 行）在改动后重跑确认，预期不用改。
+  受影响的测试：`packages/ui/test/task-progress.test.ts`（第 24、47、58、60、62 行的「验收中」「执行中」）；`packages/ui/test/project-progress-strip.test.ts`（第 46、52 行）；`apps/desktop/e2e/desktop.spec.ts:2419`（看板列「待开始」→「未开始」）。已经使用目标叫法的断言（`desktop.spec.ts` 15 行、`overview-feature.test.ts` 8 行、`project-switch-loading.test.ts` 9 行、`project-progress-strip.test.ts` 5 行、`mobile-sync-panels.test.ts` 1 行、`reconcile.spec.ts` 1 行）在改动后重跑确认，预期不用改。`packages/ui/test/task-actions.test.ts`（13 处中文按钮名，用例名是「projects status-specific labels … from the registry」）改为断言标签来自目录：中文结果与今天逐条相同，再加一组英文。手机端补一条回归用例 `apps/mobile/test/labels.test.ts`：`CLAIMED` 显示「已领取」，其余九个状态与统一表一致。
 
 ### 2. 语言设置：宿主持有，存在 3.x 根下的偏好文件里
 
@@ -109,10 +113,28 @@ const t = useT();
 
 **升级的老用户**（用户已拍板：不区分新老用户，没有偏好文件时一律跟随系统）。影响面：显示语言是英文、但一直在用中文界面的用户，升级到 3.3.0 后第一次打开会看到英文。更新安装器先于宿主运行，同样是英文。建议用一个不打扰的提示把他们带回去：
 
-- 条件：宿主这次启动时还没有偏好文件（即第一次运行 3.3）、生效语言来自系统且是英文、并且服务打开的是一个启动前就已存在的数据库（宿主知道这次是打开旧库还是新建，不靠探测目录）。
-- 形式：主窗口第一次显示时，出一条常驻到被关掉的通知，不弹模态框。中英两行并列，中文那一行取自中文目录，所以不需要守卫豁免：「The interface now follows your Windows display language. / 界面语言现在跟随 Windows 显示语言。」带一个按钮「切换为简体中文」（一键调用 `setLanguage("zh-CN")`）和关闭。
-- 记录：显示过一次就在偏好文件里写 `{"language": "system", "languageNoticeShown": true}`，以后不再出现。第一次运行 3.3 且不满足条件的，也写 `{"language": "system"}`，作为「已经运行过 3.3」的记号。
-- 新装的英文用户不满足「打开旧库」的条件，看不到这条提示。
+- **启动来源由 runtime 交给宿主。** 现在的接口里没有这个事实：宿主拿到的 `Booted` / `Started::Serving` 不带来源，runtime 的启动循环在 `FreshInstall`、首次转换等分支做完后 `continue`，最后统一返回 `Serving`。服务起来之后再看库在不在也不行，因为新装此时也已经有库了。
+  - runtime 在循环里记下本次启动做过的决定，得出 `BootOrigin`，经 `Serving::origin()` 交给宿主：
+    - `Fresh`：执行过 `FreshInstall`，且之前没有 `Quarantine` / `ResumeSeal`；
+    - `Converted`：执行过 `FirstConversion` / `Restart`，即从 2.x 转换来的老用户；
+    - `Existing`：直接到 `Published`，或经过隔离、续封，说明本来就有数据。
+  - `Damaged` 与数据源冲突不进 `Serving`：坏库从备份恢复、冲突选定之后，下一次真正进入服务的启动再定来源，那时是 `Existing` 或 `Converted`。
+- **资格只在第一次运行 3.3 时定一次，并立即落盘。** 宿主第一次进入 `Serving` 时如果还没有偏好文件，就写下 `{"language": "system", "languageNotice": "pending" | "none"}`：
+  - `pending` 的条件：生效语言来自系统（不是 `ATM_LANG`）且是英文，并且 `BootOrigin` 是 `Existing` 或 `Converted`；
+  - 其余（新装、中文系统、`ATM_LANG` 钉住）都是 `none`。
+  - 有了这个文件，以后的启动不会再判一次。这避免了一个错判：新装用户第一次在后台启动、没开窗就退出，下次启动库已经存在，就会被误当成老用户。
+- **显示与记录分开。** `pending` 只表示「该提示」。只有窗口真的显示、横幅真的挂载之后，界面才调新的桥方法 `ackLanguageNotice()`，宿主把它改成 `shown`。
+  - 后台启动（登录自启、`--background`）时窗口没显示，状态保持 `pending`，等用户第一次打开窗口；同一进程里打开也算。
+  - 启动失败、进程在窗口显示前退出，都不会误记成已显示。
+  - 点「切换为简体中文」先 `setLanguage("zh-CN")` 再确认；点关闭只确认。
+- **形式**：不走现有的 toast（`notice-lifecycle.ts` 的 2800 ms 定时器），是外壳顶部的一条横幅，常驻到用户点掉为止，不弹模态框。中英两行并列，中文那一行取自中文目录，所以不需要守卫豁免：「The interface now follows your Windows display language. / 界面语言现在跟随 Windows 显示语言。」带一个按钮「切换为简体中文」和关闭。
+- **用例**：
+  - 新装英文系统不提示，包括「第一次后台启动、之后再开窗」；
+  - 已有 3.x 库的英文系统只提示一次，确认后重启不再出现；
+  - 2.x 转换来的提示；
+  - 后台首次启动、开窗后才提示；
+  - 按钮保存语言并确认；
+  - `ATM_LANG=en` 时不提示；中文系统不提示。
 
 **界面读写**：
 
@@ -131,7 +153,14 @@ const t = useT();
 **开始菜单「ATM 修复」快捷方式**（用户已拍板：新安装按安装时语言命名，已有安装不改名）：
 
 - `setup/src/env.rs` 的 `REPAIR_SHORTCUT_NAME` 改成两个候选：`ATM 修复.lnk` 与 `ATM Repair.lnk`。`Env::repair_shortcut()` 先看开始菜单目录里已有哪一个，有就沿用（升级、修复、回滚都不改名）；都没有时按安装器的生效语言选。
-- 安装器把实际用的文件名写进安装记录（`install.json` 只增一个字段 `repairShortcut`）。根启动器、宿主、`jobs/src/update.rs` 里「请运行开始菜单里的「…」」这类提示引用记录里的名字，记录里没有时（旧记录、便携版）用当前语言的默认名。这样英文界面配中文名快捷方式时，提示指向的仍是真实存在的那一个。
+- **不另存名字，以开始菜单里实际存在的文件为准。** `install.json` 是事务日志（`Transaction`，每次安装新建一笔、整体保存），不是长期配置，所以不往里存永久字段。
+  - 开始菜单目录的定位从 `setup/src/env.rs` 挪到 `atm-install-state`：`%APPDATA%\Microsoft\Windows\Start Menu\Programs\ayanami`，演练沙箱经 `ATM_SETUP_SANDBOX`。安装器、根启动器、宿主、`jobs` 共用这一份。
+  - `atm_install_state::repair_entry()` 每次现查：恰好有一个候选文件就用它；两个都在（只会出现在被打断的事务或手工复制之后）就用与当前语言相符的那个，下一次安装或修复会删掉另一个；都不在（便携版、被用户删掉）就用当前语言的默认名。
+  - 返回的是文件名（含 `.lnk`）；提示里显示开始菜单项的名字，即去掉扩展名：「ATM 修复」或「ATM Repair」。
+  - 根启动器在**读不了安装记录**时恰好要显示修复入口：这条路径只查文件，不依赖记录，照样能给出真实存在的名字。
+  - 根启动器、宿主、`jobs/src/update.rs` 里「请运行开始菜单里的「…」」这类提示都调它。这样英文界面配中文名快捷方式时，提示指向的仍是真实存在的那一个。
+- **事务内固定选择。** 安装器在 LOCK 时调一次 `repair_entry()` 决定这笔事务用的名字，记进**这笔事务**的 `Transaction`（可选字段 `repairShortcut`，`#[serde(default)]`，旧日志读出来是 `None`）。同一事务的续做、`--recover`、撤销都用它，不会中途换名；`None` 时按上面的规则现查。下一笔事务重新决定，并因「沿用已有文件」的规则得到同一个名字。
+- 用例：中文名快捷方式 + 英文环境的升级不改名、不多出第二个；中文名快捷方式 + 英文环境 + 安装记录缺字段 / 损坏，根启动器的提示仍是「ATM 修复」；两个候选同时存在时按语言取一个，下一次修复后只剩一个；事务中途失败、`--recover` 后名字不变；回滚恢复到事务前的那一个。
 - 事务快照（`snapshot.rs` 的 `shortcut_paths`）与卸载都覆盖两个候选路径，回滚与卸载不会漏掉另一个名字。
 - `scripts/product-install-sites.ts` 的 `REPAIR_SHORTCUT_NAME`（「卸载后还剩什么」的查找依据，与 `env.rs` 有用例核对）改成同一对候选，否则卸载后残留的 `ATM Repair.lnk` 会被漏查；`apps/desktop/test/product-install-sites.test.ts` 的核对随之改成比对两个名字。
 - `scripts/install-drill.ts:837` 固定读 `ATM 修复.lnk`：改为按演练的 `ATM_LANG` 期待对应名字，并加一个升级场景：已有中文名的快捷方式，英文环境升级后仍是中文名，且不多出第二个。`scripts/distribution-installed.ts` 的「开始菜单有应用与「ATM 修复」」检查同样按候选查。
@@ -154,8 +183,11 @@ const t = useT();
 
 **决定采用 B**。错误契约在 T-1233 里定稿，T-1236 往里填内容：
 
-1. **码的集合。** `packages/errors` 的 `ERROR_POLICIES` 补齐 Rust 目录里那 18 个 3.x 码，`domain/tests/errors.rs` 从「TS ⊆ Rust、TS 恰为 108 个」改为两边相等。另立一份 `UI_ONLY_ERROR_CODES`（同在 `packages/errors`）：宿主桥的 `SERVICE_BUSY`、`SOURCE_CONFLICT`、`SOURCE_CHOICE_RUNNING`、`SOURCE_NOT_IN_CONFLICT`，`ui-bridge` 的 `DISPATCH_UNAVAILABLE`、`SYNC_UNAVAILABLE`，Agent 集成码（`KIMI_CODE_CONFIG_INVALID_JSON` 等），更新状态码（`CHECK_FAILED`…`UPDATE_INSTALLED`，即 `jobs/src/update.rs` `action_for` 的现有键，在 T-1233 冻结为 TS 联合类型）。`isAtmErrorCode` 接受两者的并集。
-2. **客户端贯通。** `AyanamiClientError` 增加 `rawCode`（服务端原样的码，即使不认识）与 `reason`；`requestJson` 读 `error.reason`。不认识的码，`code` 仍落成 `INVALID_RESPONSE`，但 `rawCode` 保留，`errorText` 按 `rawCode` 取文字。宿主桥直接拒绝的调用（`__atmBridge` 抛出带 `code` 的 `Error`）不经 `requestJson`，`errorText` 对任何带 `code` 的对象都适用。
+1. **领域错误的策略契约不动；显示用的码另起一套。** `packages/errors` 的 `ERROR_POLICIES`、`AtmErrorCode`、`isAtmErrorCode`、`errorPolicy` 与 `AtmError` 构造器保持原样：它们是 2.x TS 实现（`application`、`mcp`、`agent-dispatch`、`domain` 等包，3.x 用它们生成夹具与跨实现对照）的策略表，`AtmError` 构造时按码取默认的 `httpStatus` / `retryable`。如果只把识别集合扩大到界面专有码，识别通过、策略却查不到——评审在内存里扩大判断后构造一个不带 `retryable` 的 `SYNC_UNAVAILABLE`，得到的是 `TypeError: Cannot read properties of undefined (reading 'retryable')`，原错误被二次异常盖掉。`domain/tests/errors.rs` 的「TS 恰为 108 个、每个都在 Rust 目录里」也照旧。
+   - 界面要显示的码是一个**独立的字符串联合** `DisplayErrorCode`，定义在 `packages/ui/src/i18n/error-codes.ts`：Rust `ErrorCode::ALL` 的 126 个，加上界面专有码。界面专有码包括：宿主桥的 `SERVICE_BUSY`、`SOURCE_CONFLICT`、`SOURCE_CHOICE_RUNNING`、`SOURCE_NOT_IN_CONFLICT`；`ui-bridge` 的 `DISPATCH_UNAVAILABLE`、`SYNC_UNAVAILABLE`；Agent 集成码（`KIMI_CODE_CONFIG_INVALID_JSON` 等）；更新状态码（`CHECK_FAILED`…`UPDATE_INSTALLED`，即 `jobs/src/update.rs` 里 `action_for` 现有的键，在 T-1233 冻结）。它只用于取文字，没有策略，也不参与任何构造器。
+   - 守卫：`domain/tests/errors.rs` 新增一条，像现有用例读 `packages/errors` 那样解析 `error-codes.ts`，断言 Rust 目录里的每个码都在 `DisplayErrorCode` 里。
+2. **客户端贯通。** `AyanamiClientError` 增加两个字段：`rawCode: string`（服务端信封里原样的码，认不认识都保留）与 `reason: string | null`；`requestJson` 读 `error.reason`。`code` 的取法不变：认识的是 `AtmErrorCode`，不认识的照旧落成 `INVALID_RESPONSE`，构造时走 `INVALID_RESPONSE` 的策略，不会查不到默认值。`errorText` 一律按 `rawCode` 取文字。`ui-bridge` 的 `error_reply` 总是写出布尔的 `retryable`，所以界面专有码经客户端时也不依赖默认策略。宿主桥直接拒绝的调用（`__atmBridge` 抛出带 `code` 的 `Error`）不经 `requestJson`，`errorText` 把那个 `code` 当作 `rawCode`。
+   - 客户端用例：界面专有码、不带 `retryable` 的应答能正常构造，`code` 为 `INVALID_RESPONSE`、`rawCode` 为原码；完全未知的码保留 `rawCode`；认识的 3.x 领域码（如 `STORE_BUSY`）同样保留 `rawCode`，按它取到英文。
 3. **逐项问题归一。** `i18n/errors.ts` 的 `issuesOf(details)` 统一读 `details.issues`（工具信封路径）、`details.problems`（`domain_reply` 路径）与 `details.field`（`VALIDATION_ERROR`）。`ui-bridge` 的两种形状保持不变，因为 2.0 形状是兼容契约（06 T-COMPAT）。
 4. **`errorText(error)`**：所有显示错误的地方都经过它（`ErrorState`、`MutationErrorAlert`、`notify`、`agentIntegrationErrorMessage`、`problemText`）。
    - **界面专有码**（第 1 条的清单）中英两种语言都取目录。今天 `agentIntegrationErrors` 里那几句带修复步骤的中文原样搬进中文目录，有兼容测试锁住它们。
@@ -171,15 +203,31 @@ const t = useT();
 
 这些文字不在 JSX 里，迁走中文字面量也不会被翻译，也不都是用户数据。T-1233 交付下面的清单作为测试夹具的依据，T-1236 按「翻译方式」一栏改造；实施中新发现的条目补进清单。
 
-| 显示位置                                                                                                    | 生产者                                                                                                                           | 结构化标识                                                                                       | 翻译方式                                                      |
-| ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
-| 导入预览的「注意：…」（`project-data-modal.tsx:338`）                                                       | `service/src/work/import.rs` 的 `plan.warnings`（第 185、237 行等）                                                              | 新增只增字段 `warningCodes: [{ code, line? }]`；`warnings` 保持中文（CLI 预览与 Agent 也会看到） | 界面按 `code` 取文字，旧应答没有 `warningCodes` 时显示原文    |
-| 手机同步状态的失败原因、配对失败（`mobile-sync-support.ts:63` 的 `problemText`、`mobile-sync-pairing.tsx`） | `sync` 的状态（字符串或 `{code, message}`）、宿主桥错误                                                                          | `code`（`problemText` 现在把对象抽成 `message`、配对错误提前丢了码，改为保留整个错误）           | `errorText`；只有字符串、没有码的按诊断文本处理               |
-| 数据源冲突页（`data-source-choice`）                                                                        | 宿主 `app.rs` 的 `data_source()`：`cause`、`reason`、`error`                                                                     | `cause` 已经是码（`conflict_cause`）；`error` 是宿主桥错误                                       | `cause` 与 `error` 按码；`reason` 是诊断文本                  |
-| 坏库恢复页（`damaged-database`）                                                                            | `app.rs` 的 `damaged_backups()`：`reason`、`backupsError`、每份备份的 `status` 与 `problem`（`store/src/recover.rs` 的自由文本） | `status`（`USABLE` / `UNUSABLE`）是码                                                            | `status` 按码；`reason`、`backupsError`、`problem` 是诊断文本 |
-| 更新状态（设置页、托盘、Toast）                                                                             | `jobs/src/update.rs` 的 `code` + `action_for(code)`                                                                              | `code`                                                                                           | 界面按 `code`；原生侧的文字归 T-1235 的 `i18n.rs`             |
-| 派单记录的结束原因（`dispatch-panel.tsx:290` 的 `run.error`）                                               | `dispatch/src/dispatcher.rs` 写进历史的自由文本                                                                                  | 新增只增字段 `errorCode`                                                                         | 界面按码，旧记录显示原文                                      |
-| 工程统计的不可用说明                                                                                        | `service/src/read/metrics.rs` 的 `message`（例如「项目没有源码目录」）                                                           | 同一应答里的状态字段                                                                             | 界面按状态取文字                                              |
+| 显示位置                                                                                                    | 生产者                                                                                                                           | 结构化标识                                                                                                                                                                                                   | 翻译方式                                                      |
+| ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| 导入预览的「注意：…」（`project-data-modal.tsx:338`）                                                       | `service/src/work/import.rs` 的 `plan.warnings`（第 185、237 行等）                                                              | 服务内部生成结构化警告 `{ code, line? }`，**只由 `ui-bridge` 写进界面应答**的 `warningCodes`；`plan_view` 与 Agent HTTP（`rest.rs` 路由 25，CLI `import --preview` 走它）的应答形状不变，`warnings` 仍是中文 | 界面按 `code` 取文字，没有 `warningCodes` 时显示原文          |
+| 手机同步状态的失败原因、配对失败（`mobile-sync-support.ts:63` 的 `problemText`、`mobile-sync-pairing.tsx`） | `sync` 的状态（字符串或 `{code, message}`）、宿主桥错误                                                                          | `code`（`problemText` 现在把对象抽成 `message`、配对错误提前丢了码，改为保留整个错误）                                                                                                                       | `errorText`；只有字符串、没有码的按诊断文本处理               |
+| 数据源冲突页（`data-source-choice`）                                                                        | 宿主 `app.rs` 的 `data_source()`：`cause`、`reason`、`error`                                                                     | `cause` 已经是码（`conflict_cause`）；`error` 是宿主桥错误                                                                                                                                                   | `cause` 与 `error` 按码；`reason` 是诊断文本                  |
+| 坏库恢复页（`damaged-database`）                                                                            | `app.rs` 的 `damaged_backups()`：`reason`、`backupsError`、每份备份的 `status` 与 `problem`（`store/src/recover.rs` 的自由文本） | `status`（`USABLE` / `UNUSABLE`）是码                                                                                                                                                                        | `status` 按码；`reason`、`backupsError`、`problem` 是诊断文本 |
+| 更新状态（设置页、托盘、Toast）                                                                             | `jobs/src/update.rs` 的 `code` + `action_for(code)`                                                                              | `code`                                                                                                                                                                                                       | 界面按 `code`；原生侧的文字归 T-1235 的 `i18n.rs`             |
+| 派单记录的结束原因（`dispatch-panel.tsx:290` 的 `run.error`）                                               | `dispatch/src/dispatcher.rs` 写进历史的自由文本；同一个 `error` 也进手机快照（`sync/src/snapshot.rs` 按字段挑选，只取 `error`）  | 派单记录新增可选字段 `errorCode`；手机快照照旧逐字段挑选，不带它；派单的界面路由只有 User 能调                                                                                                               | 界面按码，旧记录显示原文                                      |
+| 工程统计的不可用说明                                                                                        | `service/src/read/metrics.rs` 的 `message`（例如「项目没有源码目录」）                                                           | 同一应答里的状态字段                                                                                                                                                                                         | 界面按状态取文字                                              |
+
+**界面专用元数据只在界面边界加上。** 本 ADR 为翻译新增的结构化字段，都不进共享的服务输出，只在界面一侧挂上：
+
+| 新增字段               | 挂在哪里                                               | 不进哪里                                                                      |
+| ---------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| `error.reason`         | `ui-bridge` 的 `domain_reply` / `envelope_reply`       | Agent 信封（`#[serde(skip)]`）                                                |
+| `warningCodes`         | `ui-bridge` 路由 25 的处理器，与它现在补字段的方式相同 | `plan_view` 本身；Agent HTTP 路由 25（`Disp::Au`，两边共用 `preview_import`） |
+| 派单记录的 `errorCode` | 派单历史与派单状态的界面路由                           | 手机快照（逐字段挑选）；Agent HTTP（派单状态路由是 `Disp::U`，Agent 侧 404）  |
+
+做法：服务内部给共享入口一个返回结构化附加信息的变体，例如 `preview_import_detailed` 返回 `(Value, Vec<ImportWarning>)`；原来的 `preview_import` 包一层、丢掉附加信息，Agent HTTP 继续调原来那个，签名与输出都不变。
+
+测试（`http/tests` 与 `ui-bridge/tests`）：
+
+- **导入预览**：取带警告（首个标题前有任务、未识别到标题两种）与不带警告的真实内容，断言 Agent HTTP 应答体与改动前的向量逐字节相同，`ui-bridge` 应答里 `warningCodes` 与 `warnings` 一一对应。
+- **派单**：断言手机快照的派单字段集合不变。
+- **新增字段的总规则**：以后再给翻译加元数据，只要它会经过 Agent HTTP 或 MCP 成功结果（`content[].text` 与 `structuredContent`），就要配同样的等价测试。导入预览与派单都不是 MCP 工具（当前 `tools/list` 只有 13 个 `atm_*`），不涉及 MCP 成功结果。
 
 **诊断文本的展示政策**：I/O 错误、路径、存储层给出的原因这类原样转述的诊断，在界面上放进一个标了翻译后标题的「详情」区（等宽字体，元素带 `data-diagnostic`），**不翻译**。英文界面里这块可能出现中文，属于预期；「英文渲染不漏中文」的检查跳过 `data-diagnostic` 元素。主句（发生了什么、该做什么）一律来自目录。
 
@@ -204,7 +252,14 @@ const t = useT();
 - 清单里的文件可以有中文、可以有裸字面量；
 - 条目必须存在、不重复、保持排序；
 - 清单里的文件已经干净时也报红，逼着删掉条目；
-- 清单只能缩小：T-1233 提交时把初始清单的 SHA-256 与条目数写进测试，此后任何条目不在初始清单里（新文件、已迁移的文件被加回）都报红。
+- 清单只能缩小，分两层：
+  - **离线规则**（任何环境都跑）：T-1233 把初始清单的 SHA-256 写进测试，当前清单必须是初始清单的子集，新文件进不来。
+  - **相对基线的集合差**：这一层才能抓住「已迁出的文件连同新违规一起加回」——加回的文件仍在初始集合里，离线规则拦不住。测试用 `git show <基线>:packages/ui/test/i18n-pending.json` 读基线清单，要求当前清单是它的子集。基线这样取：
+    - `pull_request` 事件取 PR 的目标分支（`GITHUB_BASE_REF`，CI 里先 `git fetch --depth=1 origin $GITHUB_BASE_REF`）；
+    - `push` 事件取 `HEAD^1`（`ci.yml` 的 checkout 改成 `fetch-depth: 2`）；
+    - 本地取 `origin/main`。
+    - 本地取不到基线时，这一条明确标为 skipped 并打印原因；CI 上（`CI=true`）取不到基线直接报红，不允许静默通过。
+  - 基线文件在目标分支上还不存在时（T-1233 本身那个 PR），以初始清单为基线。
 
 界面文案那一步完成时清单必须为空，视觉验收那一步把棘轮机制本身删掉。
 
@@ -213,6 +268,7 @@ const t = useT();
 - 一个已迁移的真实文件里，分别把一处 `t.x.y` 换回 `"设置"`、JSX 文本、`aria-label="关闭"`、模板字符串第二段里的中文、`<button>Settings</button>`、`{ label: "Restore" }`，每种都必须报出这个文件；
 - `// 中文注释`、`/** 中文 JSDoc */`、`className="atm-x"` 不报；
 - 棘轮清单里放一个不存在的路径、重复路径、一个已迁移的文件、一个初始清单外的文件，各自报红；
+- 「文件 A 在初始清单里 → 迁出并从基线清单删除 → 给 A 加回硬编码文案并把 A 加回当前清单」：以一个不含 A 的基线清单为输入，集合差检查必须报红，而离线规则对同一输入不报。两者都写进用例，证明这一层不是摆设；
 - 把扫描根改成空目录，报红。
 
 **TS：中英目录一致**（`packages/ui/test/i18n-catalog.test.ts`）
@@ -221,7 +277,7 @@ const t = useT();
 - 每个命名空间配一份样例表 `samples`，类型是 `SamplesOf<typeof zh.ns>`：每个函数条目必须给出至少一组参数，缺了 `tsc` 报错。带分支的条目（复数、`reason` 分派、有无可选参数）要给出覆盖每个分支的多组参数，例如复数给 `1` 和 `2`；这一点靠评审，测试检查的是「每个函数至少一组」。
 - 运行时比较（防 `as any` 与类型断言）：两边 key 树完全相同；对应条目同为字符串或同为函数；英文条目（函数用样例表里的每组参数各调一次）非空、不含中文字符集；中文条目非空。
 - 界面专有码与 Rust 目录里界面可达的码，每个在 `t.errors.code` 里都有英文条目（漏了就走兜底，但守卫要求补齐）；界面专有码另要求有中文条目。
-- `packages/ui/src` 不得导入 `protocol` 的 `*_LABELS`。
+- `packages/ui/src` 不得导入 `protocol` 的 `*_LABELS`，不得读取操作定义的 `.ui.label` / `.labelByStatus`；`t.tasks.operations` 覆盖 `WorkItemOperation` 的全部取值（类型保证）。
 
 **TS：英文渲染不漏中文**（视觉验收前的最后一道）：主要页面在 `en` 下用 ASCII 夹具渲染，断言输出的文字、`aria-label`、`title`、`placeholder` 里没有中文字符。语言本名与 `data-diagnostic` 元素除外，第 2 节的升级提示有意中英并列，也不计。它兜住静态守卫看不到的运行时拼接，比如漏改的服务端 message。夹具必须包含第 4 节清单里的异常状态：导入警告、同步失败、数据源冲突、坏库恢复页（带一份不可用的备份）、派单失败、更新失败。
 
@@ -262,13 +318,13 @@ const t = useT();
 
 依赖顺序：T-1233 → T-1234 / T-1235 / T-1236 并行 → T-1237。T-1233 先把所有共用的接口与文件交付完，并行阶段只剩按文件划分的独占工作。
 
-| 任务                    | 内容                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | 规模估计                                                       |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
-| ATM-T-1233 基础设施     | ① `i18n/` 核心：Provider、`useT`、`useFormat`、`Messages`、`SamplesOf`、`plural`、`format.ts`、`fixed.ts`。② 错误契约：`errors.ts` 的 `errorText` / `issuesOf` / 结构化错误类型、`UI_ONLY_ERROR_CODES`、冻结的更新状态码、客户端 `rawCode` / `reason` 贯通，`errors` 命名空间只放兜底条目。③ 架构规则调整与阳性对照。④ 中文状态叫法统一及其测试迁移；`common`、`status` 命名空间。⑤ 共享文件的迁移：`presentation.tsx`、`async-state.tsx`、`atm-dialogs.tsx`、`atm-select.tsx`、`use-notice` 的 notify 接口。⑥ 全部命名空间的空文件与汇总 `index.ts`。⑦ `atm-locale` crate；宿主 `setLanguage`、注入脚本、托盘重建；设置页语言选择；升级提示；浏览器模式的语言来源。⑧ 发布脚本的 `withLanguage` 与扫描测试；Playwright 钉中文。⑨ TS 两条字面量守卫（带棘轮）、目录一致守卫、Rust 守卫骨架。⑩ ADR-008 状态与 ADR 索引更新 | 约 2200 行（一半是测试），1 个 agent，2 天                     |
-| ATM-T-1234 界面文案     | 其余约 750 条文案迁入目录并写英文；在本批的功能文件里接入 `errorText`（显示错误的调用点就在这些文件里）；每批删掉自己在棘轮清单里的行，加 `en` 渲染用例                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 每批 150～250 条、600～900 行 diff；见下方并行方案             |
-| ATM-T-1235 原生部分     | 托盘、宿主对话框与 Toast、更新提示的原生文字（`jobs`）、根启动器、`atm-setup` 的提示与对话框、修复快捷方式的双名与安装记录字段、CLI 帮助与本地错误                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | 约 200 条、1000 行，1 个 agent（或 CLI 单独拆一个），1～1.5 天 |
-| ATM-T-1236 核心错误提示 | 只动错误数据与目录，不碰功能文件：`ERROR_POLICIES` 补齐与双向守卫；`errors` 命名空间的约 60 个码与界面专有码；`DomainError.reason` 与 `ui-bridge` 透传、30～40 处子码；第 4 节清单里的 `warningCodes`、派单 `errorCode`；Agent 内容等价测试与端到端向量                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 1000～1400 行，1 个 agent，1～1.5 天                           |
-| ATM-T-1237 视觉验收     | 中英 × 明暗 × 主要页面截图与逐页检查（英文普遍长 30%～60%：侧栏、标签页、按钮、徽章、表头最容易溢出）；托盘、安装器、对话框在英文下的截图；`english.spec.ts` 与英文渲染不漏中文的用例；删棘轮；`common` 去重；README / README.en.md 里「界面只有中文」的说明、发布说明                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 1 天，修 CSS 的量看截图                                        |
+| 任务                    | 内容                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | 规模估计                                                       |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| ATM-T-1233 基础设施     | ① `i18n/` 核心：Provider、`useT`、`useFormat`、`Messages`、`SamplesOf`、`plural`、`format.ts`、`fixed.ts`。② 错误契约：`errors.ts` 的 `errorText` / `issuesOf` / 结构化错误类型、`error-codes.ts` 的 `DisplayErrorCode`（含冻结的更新状态码）与 Rust 侧覆盖守卫、客户端 `rawCode` / `reason` 贯通（`ERROR_POLICIES` 不动），`errors` 命名空间只放兜底条目。③ 架构规则调整与阳性对照。④ 中文状态叫法统一及其测试迁移；`common`、`status` 命名空间。⑤ 共享文件的迁移：`presentation.tsx`、`async-state.tsx`、`atm-dialogs.tsx`、`atm-select.tsx`、`use-notice` 的 notify 接口。⑥ 全部命名空间的空文件与汇总 `index.ts`。⑦ `atm-locale` crate；宿主 `setLanguage`、注入脚本、托盘重建；设置页语言选择；升级提示（runtime 的 `BootOrigin`、偏好文件的 `languageNotice`、桥方法 `ackLanguageNotice`、外壳横幅）；浏览器模式的语言来源。⑧ 发布脚本的 `withLanguage` 与扫描测试；Playwright 钉中文；`ci.yml` 的 `fetch-depth: 2` 与目标分支拉取（棘轮基线）。⑨ TS 两条字面量守卫（带棘轮）、目录一致守卫、Rust 守卫骨架。⑩ ADR-008 状态与 ADR 索引更新 | 约 2200 行（一半是测试），1 个 agent，2 天                     |
+| ATM-T-1234 界面文案     | 其余约 750 条文案迁入目录并写英文；在本批的功能文件里接入 `errorText`（显示错误的调用点就在这些文件里）；每批删掉自己在棘轮清单里的行，加 `en` 渲染用例                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | 每批 150～250 条、600～900 行 diff；见下方并行方案             |
+| ATM-T-1235 原生部分     | 托盘、宿主对话框与 Toast、更新提示的原生文字（`jobs`）、根启动器、`atm-setup` 的提示与对话框、修复快捷方式的双名（`atm-install-state` 的开始菜单定位与 `repair_entry()`、事务内的 `repairShortcut`）、CLI 帮助与本地错误                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | 约 200 条、1000 行，1 个 agent（或 CLI 单独拆一个），1～1.5 天 |
+| ATM-T-1236 核心错误提示 | 只动错误数据与目录，不碰功能文件：`errors` 命名空间的约 60 个码与界面专有码；`DomainError.reason` 与 `ui-bridge` 透传、30～40 处子码；第 4 节清单里的 `warningCodes`（`preview_import_detailed` 与 `ui-bridge` 侧挂载）、派单 `errorCode`；Agent 内容等价测试（错误信封与导入预览成功应答）与端到端向量                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | 1000～1400 行，1 个 agent，1～1.5 天                           |
+| ATM-T-1237 视觉验收     | 中英 × 明暗 × 主要页面截图与逐页检查（英文普遍长 30%～60%：侧栏、标签页、按钮、徽章、表头最容易溢出）；托盘、安装器、对话框在英文下的截图；`english.spec.ts` 与英文渲染不漏中文的用例；删棘轮；`common` 去重；README / README.en.md 里「界面只有中文」的说明、发布说明                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | 1 天，修 CSS 的量看截图                                        |
 
 **T-1234 按文件独占分成五批**，每批独占列出的源文件、对应的命名空间文件和这些功能的测试文件：
 
@@ -364,7 +420,7 @@ const t = useT();
 ## 后果
 
 - 新增 `packages/ui/src/i18n/`、原生 crate `atm-locale`、各原生 crate 的 `src/i18n.rs`；`N\preferences.json` 成为宿主的第一份偏好文件，卸载与数据一样保留它。
-- 只增字段：2.0 形状的界面错误信封多一个可选的 `error.reason`；导入预览多 `warningCodes`；派单历史多 `errorCode`；安装记录多 `repairShortcut`。
+- 只增字段：2.0 形状的界面错误信封多一个可选的 `error.reason`；导入预览的界面应答多 `warningCodes`；派单记录多 `errorCode`；安装事务日志多一个事务内有效的 `repairShortcut`；偏好文件多 `languageNotice`。都只在界面或安装器一侧可见，Agent 的输出不变。
 - `packages/ui` 的架构规则多一层 `i18n/`；`protocol` 的状态叫法改成统一后的一套，第三份映射删除。
 - 新功能的每一句界面文字都要同时写中英两条；守卫保证不会只写一边、也不会把裸字面量放进可见位置。
 - Agent 侧文字、`docs/`、手机端保持中文。README.en.md 里「界面只有简体中文」的说明在 3.3.0 发布时更新。
@@ -432,3 +488,38 @@ const t = useT();
   - 注册表改为准确的「`HKCU`，同一 Windows 用户的进程共享」；
   - CI 改为「`windows-latest`、仓库未固定显示语言、按预期是英文、另有不跑界面的 Ubuntu job」；
   - `errorText` 的中文行为写明例外：界面专有码（含 Agent 接入的修复步骤）在中文下也取目录，并有兼容测试。
+
+## 评审回应（Codex peer r2，CHANGES_REQUESTED）
+
+逐条回到代码核实；全部成立。
+
+- **P1-01 界面专有码与现有错误类的策略契约不匹配**：成立，已改（第 3 节第 1、2 条）。核实了 `packages/errors/src/index.ts`：`AtmErrorCode = keyof typeof ERROR_POLICIES`，`errorPolicy` 直接按码索引，`AtmError` 构造时用 `errorPolicy(code)` 补 `httpStatus` / `retryable` 的默认值。扩大识别集合确实会让构造器读到 `undefined`。采用评审给的第一种方案：
+  - 领域码与策略契约一字不动，`isAtmErrorCode` 不扩大，`domain/tests/errors.rs` 的「108」照旧，r1 回应里「补齐 `ERROR_POLICIES`、两边相等」的做法撤回；
+  - 显示用的码是 `packages/ui` 里独立的 `DisplayErrorCode`，没有策略；客户端新增 `rawCode` / `reason` 两个字段承接；
+  - Rust 侧新增覆盖守卫：每个 Rust 码都在 `DisplayErrorCode` 里；
+  - 补了评审要求的客户端用例：界面专有码不带 `retryable`、未知码保留 `rawCode`。
+  - 另核实：`ui-bridge` 的 `error_reply` 总是写出布尔的 `retryable`，界面专有码经客户端时不依赖默认策略。
+- **P1-02 误写成删除整个任务操作模块**：成立，已改（第 1 节）。核实：`work-item-operations.ts` 里没被引用的只有第 48～59 行的重复常量；`WorkItemOperations`、类型与函数被包入口、`inputs/task-patch.ts`、`ui/src/task-actions.ts` 使用。改为只删那段常量。
+  - 顺带发现同一模块的 13 个操作带着中文按钮名 `ui.label` / `labelByStatus`，桌面 `task-actions.ts` 直接拿来显示——这是 r1 版本漏掉的一处中文来源。
+  - 处理：桌面按操作标识从目录取文字（`Record<WorkItemOperation, string>`），守卫禁止读 `.ui.label`；`task-actions.test.ts` 的 13 处断言列入迁移；`protocol` 里的中文留给 2.x。
+- **P1-03 `warningCodes` 缺少 Agent 输出隔离**：成立，已改（第 4 节）。核实：`preview_import` 同时被 `http/src/rest.rs` 的路由 25（`Disp::Au`）与 `ui-bridge/src/handlers.rs` 调用，`plan_view` 是共享的输出。改为：
+  - 服务提供 `preview_import_detailed` 变体，`warningCodes` 只由 `ui-bridge` 挂到界面应答上，`plan_view` 与 Agent HTTP 的形状不变；
+  - 新增一张「界面专用元数据挂在哪、不进哪」的表，把 `error.reason`、`warningCodes`、派单 `errorCode` 放在同一规则下。核实派单状态路由是 `Disp::U`（Agent HTTP 上 404），手机快照逐字段挑选 `error`，不会带上 `errorCode`；
+  - 加导入预览带 / 不带警告的 Agent 应答逐字节等价测试，并写明以后的新增元数据只要经过 Agent HTTP 或 MCP 成功结果就要配同样的测试。导入预览与派单都不是 MCP 工具，不涉及 MCP 成功结果。
+- **P2-01 快捷方式名的生命周期与回退**：成立，已改（第 2 节）。核实：`install.json` 是 `Transaction` 事务日志，每次安装新建、整体保存；根启动器在 `read_journal` 失败时显示的正是修复入口。改为：
+  - 不存永久字段，提示里的名字一律按开始菜单里实际存在的文件现查（`atm-install-state::repair_entry()`，开始菜单定位从 `setup` 挪进共享 crate），记录缺失或损坏都不影响；
+  - 规则覆盖了两个候选同时存在的情况，写明显示时去掉 `.lnk`；
+  - 只在事务内用可选字段 `repairShortcut` 固定选择，续做、`--recover`、撤销不换名；
+  - 补了评审列的用例。
+- **P2-02 首次英文通知的启动来源没有传给宿主**：成立，已改（第 2 节）。核实了 `host/src/service.rs` 的 `Booted`、`runtime/src/lib.rs` 的 `Serving` 都不带来源，`FreshInstall` / 首次转换分支做完后 `continue`。改为：
+  - runtime 在启动循环里得出 `BootOrigin`（`Fresh` / `Converted` / `Existing`），经 `Serving::origin()` 交给宿主，坏库与数据源冲突在之后真正进入服务的那次启动定来源；
+  - 资格只在第一次运行 3.3 时判定一次并立即写进偏好文件（`pending` / `none`），避免「新装首次后台启动、下次被当成老用户」；
+  - 「显示」由界面在横幅真正挂载后调 `ackLanguageNotice()` 才记录，后台启动与启动失败不会误记；
+  - 横幅不走 2800 ms 的 toast 定时器；
+  - 补了评审列的用例。
+- **P2-03 初始清单哈希不能防止重新豁免**：成立，已改（第 5 节）。评审的反例成立：加回的文件仍在初始集合里，离线规则拦不住。改为两层：离线的「当前 ⊆ 初始」，加上相对基线清单的「当前 ⊆ 基线」。
+  - 基线来源：PR 取目标分支，push 取 `HEAD^1`，本地取 `origin/main`；`ci.yml` 改 `fetch-depth: 2` 并拉取目标分支。
+  - CI 上取不到基线直接报红；本地取不到则明确标为 skipped，不静默通过。
+  - 阳性对照写入评审的反例：同一输入，离线规则不报、集合差检查报红。
+- **r1 部分解决项**：F-01、F-02 的剩余缺口即上面的 P1-01 与 P1-03，已一并关闭；F-05 的剩余缺口即 P1-02，已关闭；F-06 的成功应答部分由 P1-03 的等价测试覆盖；F-09 的棘轮部分由 P2-03 关闭。
+- **其余意见**：手机端「已认领 → 已领取」按评审建议补一条回归用例 `apps/mobile/test/labels.test.ts`（第 1 节）。评审指出新增测试与守卫目前只是设计，不能算作通过的证据——同意，实现阶段按 ADR 逐条落地并验红。
