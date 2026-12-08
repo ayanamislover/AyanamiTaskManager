@@ -72,6 +72,8 @@ ATM 把计划、任务、进度、阻塞、长期记录、证据和交接放进�
 | Claude Code    | 由官方 `claude` CLI 注册                      | 与 Claude Desktop 共用                          |
 | Kimi Code      | `~/.kimi-code/mcp.json`                       | `~/.kimi-code/AGENTS.md`、`~/.kimi-code/skills` |
 
+其他支持 MCP 的工具，例如 Antigravity、DSH（DeepSeek Harness），可以手动接入：添加一个 stdio MCP 服务，命令写 `%LOCALAPPDATA%\AyanamiTaskManager\current\resources\atm-mcp.exe`，参数写 `--profile core`；要用知识库，再加一个参数为 `--profile memory` 的服务。细节见 [Agent 接入指南](./docs/agent-integration.md)。
+
 ### 少走弯路
 
 工具面是照着 Agent 实际怎么犯错改出来的。Agent 不会把文档读完，所以错误本身要能指路：

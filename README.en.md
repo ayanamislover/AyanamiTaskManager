@@ -71,6 +71,8 @@ Agent integration writes the MCP registration, rules and four skills (`atm-plan`
 | Claude Code    | registered through the official `claude` CLI  | shared with Claude Desktop                      |
 | Kimi Code      | `~/.kimi-code/mcp.json`                       | `~/.kimi-code/AGENTS.md`, `~/.kimi-code/skills` |
 
+Any other MCP-capable tool — Antigravity or DSH (DeepSeek Harness), for example — can be connected by hand: add a stdio MCP server whose command is `%LOCALAPPDATA%\AyanamiTaskManager\current\resources\atm-mcp.exe` with the argument `--profile core`, and a second one with `--profile memory` for the knowledge base. Details are in the [agent integration guide](./docs/agent-integration.md).
+
 ### Built for how agents actually fail
 
 The tool surface was shaped by watching agents get things wrong. Agents don't read the manual, so the errors have to point the way:
