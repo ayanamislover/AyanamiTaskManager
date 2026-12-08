@@ -779,12 +779,16 @@ fn start_then_complete(e: &DomainError, ctx: &Ctx<'_>) -> Option<Fix> {
             [Value::Object(one)] => one.clone(),
             _ => return None,
         },
-        None => ctx
-            .args
-            .iter()
-            .filter(|(k, _)| !matches!(k.as_str(), "project" | "session" | "op_id"))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
+        // 顶层写法：只搬一条 patch 自己的字段。根上还有 project、session、op_id，以及桥补上的
+        // expected_target（resolve 的结果，只能在根上）；搬进 items 就过不了 schema，fix 退回重读。
+        None => {
+            let names = tools::patch_item_names();
+            ctx.args
+                .iter()
+                .filter(|(k, _)| names.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        }
     };
     // 调用方给的版本保护的是起始状态：挪到 start 上；complete 不带版本，靠批内接力拿 start 之后的版本
     // （peer r1 P1-01：留在 complete 上，start 推了一次版本，complete 必然 VERSION_CONFLICT）。
