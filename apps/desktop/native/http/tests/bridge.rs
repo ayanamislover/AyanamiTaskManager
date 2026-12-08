@@ -1582,3 +1582,55 @@ fn u6_the_rules_still_refuse_what_they_should() {
     );
     assert_eq!(status_of(&r, &project, &task), "IN_PROGRESS");
 }
+
+/// ATM-T-1211 的原子 fix 经真实的桥也要成立。桥在根上补 `expected_target`（resolve 的结果），生成
+/// `[start, complete]` 时不能把它搬进 items：搬进去过不了 schema，fix 退回重读并标 `fix_degraded`。
+/// http 内的用例直接调服务、不经过桥，抓不到这一条（宣传视频录制时实测发现）。
+#[test]
+fn the_atomic_complete_fix_survives_the_bridge() {
+    let r = rig("bridge-atomic-complete");
+    for (client, agent_id) in [
+        ("claude-code", "claude-code"),
+        ("codex-mcp-client", "codex"),
+    ] {
+        let cwd = u6_repo(&r, agent_id);
+        let mut a = Agent::start(&r, client);
+        a.call(
+            "atm_begin",
+            json!({"agent_id": agent_id, "cwd": cwd, "allow_project_create": true}),
+        );
+        let created = a.call("atm_task_create", json!({"items": [{"title": "实现"}]}));
+        let task = created["refs"]["1"].as_str().unwrap().to_owned();
+        a.call(
+            "atm_task_patch",
+            json!({"task_key": task, "operation": "block", "blocked_reason": "等接口"}),
+        );
+        let reply = a.b.call(
+            "atm_task_patch",
+            json!({"task_key": task, "operation": "complete", "note": "做完了"}),
+        );
+        let e = &reply["structuredContent"];
+        assert_eq!(e["code"], json!("COMPLETION_GATE_FAILED"), "{client}: {e}");
+        assert!(
+            e["details"].get("fix_degraded").is_none(),
+            "{client}: 原子 fix 不能退回重读：{e}"
+        );
+        let fix = &e["fix"]["call"];
+        let items = fix["arguments"]["items"].as_array().unwrap();
+        assert_eq!(
+            (
+                &items[0]["operation"],
+                &items[1]["operation"],
+                &items[1]["note"]
+            ),
+            (&json!("start"), &json!("complete"), &json!("做完了")),
+            "{client}: {e}"
+        );
+        let done = a.call(fix["name"].as_str().unwrap(), fix["arguments"].clone());
+        assert_eq!(
+            done["entities"][0]["status"],
+            json!("DONE"),
+            "{client}: {done}"
+        );
+    }
+}
