@@ -48,3 +48,6 @@ output/
 
 # Local build outputs and signing material (Android keystore lives in .local/android)
 .local/
+
+# Maintainer's original logo artwork (large source file, kept out of the repository)
+/ATM-ORIGINAL-LOGO.png
