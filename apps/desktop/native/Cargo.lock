@@ -219,6 +219,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "atm-locale"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "atm-metrics"
 version = "0.0.0"
 dependencies = [

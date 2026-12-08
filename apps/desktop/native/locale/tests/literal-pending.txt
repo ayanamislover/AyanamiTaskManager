@@ -1,0 +1,21 @@
+# 还没迁到 i18n.rs 的文件（ADR-018 T-1235 迁移时逐行删掉）。一行一个、排序。
+cli/src/discover.rs
+cli/src/main.rs
+cli/src/migrate.rs
+cli/src/offline.rs
+cli/src/recover.rs
+host/src/agents.rs
+host/src/app.rs
+host/src/keepalive_guard.rs
+host/src/main.rs
+host/src/tray.rs
+jobs/src/notify.rs
+jobs/src/update.rs
+launcher/src/main.rs
+setup/src/env.rs
+setup/src/log.rs
+setup/src/main.rs
+setup/src/maintain.rs
+setup/src/quiesce.rs
+setup/src/register.rs
+setup/src/txn.rs
