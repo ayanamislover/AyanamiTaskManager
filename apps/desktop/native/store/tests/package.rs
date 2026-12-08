@@ -351,7 +351,7 @@ fn entries(zip_path: &Path) -> Entries {
         let mut e = a.by_index(i).unwrap();
         let mut b = Vec::new();
         e.read_to_end(&mut b).unwrap();
-        out.push((e.name().to_string(), b));
+        out.push((e.name().unwrap().into_owned(), b));
     }
     out
 }
