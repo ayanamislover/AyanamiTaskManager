@@ -238,7 +238,10 @@ pub fn extract(package: &Package, target: &Path) -> io::Result<()> {
         let mut entry = archive
             .by_index(index)
             .map_err(|error| invalid(format!("PACKAGE_ARCHIVE_INVALID: {error}")))?;
-        let name = entry.name().to_owned();
+        let name = entry
+            .name()
+            .map_err(|error| invalid(format!("PACKAGE_ENTRY_NAME: {error}")))?
+            .into_owned();
         if entry.is_symlink() {
             return Err(invalid(format!("PACKAGE_ENTRY_LINK: {name}")));
         }
