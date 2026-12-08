@@ -701,7 +701,7 @@ fn scan(package: &Path, extract: Option<&Path>) -> Result<Scanned> {
     let mut artifacts = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        let name = entry.name().to_owned();
+        let name = entry.name()?.into_owned();
         if entry.is_symlink() {
             return Err(invalid(format!("entry {name:?} is a link")));
         }
