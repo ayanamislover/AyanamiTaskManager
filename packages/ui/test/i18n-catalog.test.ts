@@ -24,7 +24,7 @@ describe("中英目录一致", () => {
       catalogProblems(zh, en, sample).problems.join("\n");
     const good = { a: "A", b: "B", f: (n: number) => `${n} items`, g: (n: number) => `${n} pcs` };
     expect(check(good)).toBe("");
-    expect(check({ ...good, b: undefined })).toContain("b: empty English");
+    expect(check({ ...good, b: undefined })).toContain("b: English entry is an undefined");
     const withoutB: Record<string, unknown> = { ...good };
     delete withoutB.b;
     expect(check(withoutB)).toContain("b: missing in English");
@@ -35,6 +35,35 @@ describe("中英目录一致", () => {
     expect(check({ ...good, f: () => "项目" })).toContain("f: Chinese in English");
     expect(catalogProblems({ ...zh, a: "" }, good, { f: [[1]], g: [[2]] }).problems).toContain(
       "a: empty Chinese",
+    );
+  });
+
+  it("评审 r2 R2-P2-02：非函数叶子两边都必须是字符串；函数返回不可渲染或非文字的值报错", () => {
+    const zh = { a: "甲", f: () => "乙" };
+    const sample = { f: [[]] };
+    const problems = (en: unknown, zhCatalog: unknown = zh) =>
+      catalogProblems(zhCatalog, en, sample).problems.join("\n");
+    expect(problems({ a: "A", f: () => "B" })).toBe("");
+    expect(problems({ a: {}, f: () => "B" })).toContain(
+      "a: English entry is an object, not a string",
+    );
+    expect(problems({ a: 42, f: () => "B" })).toContain(
+      "a: English entry is a number, not a string",
+    );
+    expect(problems({ a: null, f: () => "B" })).toContain("a: English entry is null");
+    expect(problems({ a: createElement("b", null, "A"), f: () => "B" })).toContain(
+      "a: English entry is a React element",
+    );
+    expect(problems({ a: "A", f: () => "B" }, { a: 7, f: () => "乙" })).toContain(
+      "a: Chinese entry is a number",
+    );
+    for (const value of [{}, 42, true, null, undefined]) {
+      expect(problems({ a: "A", f: () => value }), String(value)).toContain(
+        "f: English output is not renderable",
+      );
+    }
+    expect(problems({ a: "A", f: () => [createElement("b", { key: "k" }, {})] })).toContain(
+      "f: English output is not renderable",
     );
   });
 

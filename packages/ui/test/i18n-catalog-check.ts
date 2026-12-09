@@ -53,10 +53,9 @@ type Output = { text: string; markup: string };
 
 export function outputOf(value: unknown): Output | null {
   if (typeof value === "string") return { text: value, markup: value };
-  if (value === null || value === undefined || typeof value === "boolean") {
-    return { text: "", markup: "" };
-  }
-  if (typeof value === "number") return { text: String(value), markup: String(value) };
+  // 函数条目只许返回字符串或富文本（元素、元素数组）：数字、布尔、null、普通对象都不是目录内容
+  // （评审 r2 R2-P2-02：不能让它们以「渲染出空」或「数字算非空」的方式混过去）。
+  if (!isValidElement(value) && !Array.isArray(value)) return null;
   try {
     const markup = renderToStaticMarkup(createElement(Fragment, null, value as never));
     const text = markup
@@ -71,8 +70,12 @@ export function outputOf(value: unknown): Output | null {
 
 function outputs(leaf: Leaf, value: unknown, problems: string[], side: string): Output[] {
   if (typeof value !== "function") {
-    const out = outputOf(value);
-    return out ? [out] : [];
+    // 非函数的叶子只能是字符串；富文本只在函数的返回值里（类型 Messages 同一口径）。
+    if (typeof value !== "string") {
+      problems.push(`${leaf.path}: ${side} entry is ${describe(value)}, not a string`);
+      return [];
+    }
+    return [{ text: value, markup: value }];
   }
   const sets = (leaf.sample ?? []) as unknown[][];
   return sets.flatMap((args) => {
@@ -80,6 +83,14 @@ function outputs(leaf: Leaf, value: unknown, problems: string[], side: string): 
     if (!out) problems.push(`${leaf.path}: ${side} output is not renderable`);
     return out ? [out] : [];
   });
+}
+
+function describe(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  if (isValidElement(value)) return "a React element";
+  if (value === undefined) return "an undefined";
+  return typeof value === "object" ? "an object" : `a ${typeof value}`;
 }
 
 export function catalogProblems(
