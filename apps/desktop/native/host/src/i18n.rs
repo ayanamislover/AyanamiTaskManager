@@ -52,3 +52,37 @@ pub const TOOLTIP_NEEDS_SOURCE: Text = Text::new(
     "AyanamiTaskManager：需要选择数据来源",
     "AyanamiTaskManager: choose which data to keep",
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atm_locale::{has_cjk, scoped};
+
+    /// 每个带参数的文字在两种语言下渲染一遍（有分支的给多组参数）；`literal_guard` 检查每个 `pub fn` 都在这里出现。
+    fn samples() -> Vec<String> {
+        let mut out = Vec::new();
+        for lang in [Lang::ZhCn, Lang::En] {
+            out.push(tray_counts(lang, 0, 3));
+            out.push(tray_update_ready(lang, "3.3.1"));
+            out.push(tray_notifications(lang, MODE_CRITICAL.pick(lang)));
+        }
+        out
+    }
+
+    #[test]
+    fn every_text_renders_in_both_languages() {
+        let rendered = samples();
+        let (zh, en) = rendered.split_at(rendered.len() / 2);
+        for text in zh {
+            assert!(!text.trim().is_empty());
+            assert!(has_cjk(text.as_bytes()), "{text}");
+        }
+        for text in en {
+            assert!(!text.trim().is_empty());
+            assert!(!has_cjk(text.as_bytes()), "{text}");
+        }
+        // 常量由 Text::new 在编译期检查；这里只确认取值跟着当前语言走。
+        assert_eq!(scoped(Lang::En, || TRAY_QUIT.get()), "Quit");
+        assert_eq!(scoped(Lang::ZhCn, || TRAY_QUIT.get()), "完全退出");
+    }
+}

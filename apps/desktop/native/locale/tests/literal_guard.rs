@@ -405,3 +405,47 @@ fn the_pending_list_rejects_bad_entries() {
     // 移除扫描根：同一判定面对空的扫描面会让第一条用例的计数断言变红；这里直接确认计数下限有意义。
     assert!(audit(&[], &[]).is_empty());
 }
+
+/// 各 crate 的 `i18n.rs` 里每个带参数的 `pub fn` 都在它自己的测试 `samples()` 里出现（ADR-018 第 5 节）：
+/// 两种语言下都渲染过一遍，英文不混中文、中文不为空由那个测试断言。
+fn functions_missing_from_samples(source: &str) -> Vec<String> {
+    let Some(at) = source.find("fn samples(") else {
+        return vec!["<no samples()>".into()];
+    };
+    let samples = &source[at..];
+    let public = &source[..at];
+    public
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("pub fn "))
+        .filter_map(|rest| rest.split('(').next())
+        .map(str::trim)
+        .filter(|name| !samples.contains(&format!("{name}(")))
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn every_i18n_function_is_rendered_by_its_samples() {
+    let root = native_root();
+    let mut checked = 0;
+    for (krate, _) in SCANNED {
+        let path = root.join(krate).join("src").join("i18n.rs");
+        let Ok(source) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        checked += 1;
+        assert_eq!(
+            functions_missing_from_samples(&source),
+            Vec::<String>::new(),
+            "{krate}/src/i18n.rs"
+        );
+    }
+    assert!(checked >= 1, "no i18n.rs found under the scanned crates");
+    // 阳性对照：漏了一个函数、整个没有 samples() 都报出来。
+    let source = "pub fn a(x: u8) -> String { x.to_string() }\npub fn b() -> String { String::new() }\n#[cfg(test)]\nmod tests {\n    fn samples() { a(1); }\n}\n";
+    assert_eq!(functions_missing_from_samples(source), ["b"]);
+    assert_eq!(
+        functions_missing_from_samples("pub fn a() {}"),
+        ["<no samples()>"]
+    );
+}

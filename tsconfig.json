@@ -3,5 +3,9 @@
   "compilerOptions": {
     "noEmit": true
   },
-  "include": ["scripts/**/*.ts"]
+  "include": [
+    "scripts/**/*.ts",
+    // ADR-018 第 5 节：目录样例表靠类型保证每个函数条目至少一组参数，必须进类型检查。
+    "packages/ui/test/i18n-samples/**/*.ts"
+  ]
 }
