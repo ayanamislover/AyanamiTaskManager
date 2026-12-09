@@ -1,6 +1,4 @@
 [
-  "packages/ui/src/features/agent-integration-card.tsx",
-  "packages/ui/src/features/agents.tsx",
   "packages/ui/src/features/damaged-database.tsx",
   "packages/ui/src/features/data-source-choice.tsx",
   "packages/ui/src/features/deleted-backup-recovery.tsx",
@@ -21,7 +19,6 @@
   "packages/ui/src/features/settings.tsx",
   "packages/ui/src/features/task-dispatch.tsx",
   "packages/ui/src/features/timeline.tsx",
-  "packages/ui/src/mcp-bridge-panel.tsx",
   "packages/ui/src/project-statistics-panel.tsx",
   "packages/ui/src/reconcile-actions.ts",
   "packages/ui/src/reconciliation.ts",

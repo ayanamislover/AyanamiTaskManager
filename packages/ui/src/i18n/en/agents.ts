@@ -1,4 +1,103 @@
+import { plural } from "../plural.js";
 import type { Messages } from "../types.js";
 import type { agents as zh } from "../zh-CN/agents.js";
 
-export const agents: Messages<typeof zh> = {};
+const sessions = (count: number) => plural(count, { one: "# session", other: "# sessions" });
+
+export const agents: Messages<typeof zh> = {
+  title: "Agents",
+  description:
+    "Formal sessions grouped by project and agent identity. Only agents online or active in the last 7 days are shown; older ones are under history at the bottom.",
+  conflict: (count, worktree, path) =>
+    `⚠ ${plural(count, { one: "# active session is", other: "# active sessions are" })} using the same ${worktree ? "worktree" : "Git branch"}: ${path}`,
+  empty: {
+    noSessions: "No agent sessions",
+    noSessionsText: "Agents appear here once they call atm_begin.",
+    noRecent: "No agents active in the last 7 days",
+    noRecentText: "Older agents are in the history below.",
+  },
+  agentCount: (count) => plural(count, { one: "# agent", other: "# agents" }),
+  sessionCount: sessions,
+  unnamed: "Unnamed agent",
+  idle: "Idle",
+  fields: {
+    currentTask: "Current task",
+    role: "Role",
+    branch: "Git branch",
+    worktree: "Worktree",
+    currentSession: "Current session",
+    cwd: "Working directory",
+    head: "HEAD",
+    gitState: "Git status",
+    lastActivity: "Last activity",
+    duration: "Duration",
+  },
+  unclaimed: "None claimed",
+  notGit: "Not a Git repo",
+  gitDirty: "dirty",
+  gitClean: "clean",
+  notObserved: "Not observed",
+  detailSummary: "Context and history",
+  sessionHistory: "Session history",
+  current: "Current",
+  recentActivity: (time) => `Last active: ${time}`,
+  refreshGit: "Refresh Git",
+  forceClose: {
+    button: "Close and release",
+    title: "Close and release",
+    message: "Close this stuck session and release the tasks it has claimed?",
+    confirm: "Close and release",
+  },
+  history: {
+    title: "Agent history",
+    stats: (count) => `${count}, inactive for more than 7 days`,
+  },
+  integration: {
+    install: "Install",
+    update: "Update",
+    repair: "Repair",
+    mcp: "MCP",
+    ruleAndSkills: "Rules/Skills",
+    sharedWith: (client) => `Shared with ${client}`,
+    globalRule: "Global ATM rules",
+    cli: "CLI",
+    client: "Client",
+    kimiMissing: "Not found. Install Kimi Code first.",
+    cliMissing: "Not found; install and uninstall are unavailable",
+    repairFailed: (message) => `Automatic repair failed: ${message}`,
+    preview: "Preview changes",
+    uninstall: "Remove ATM integration",
+  },
+  bridge: {
+    aria: "MCP bridge monitor",
+    expandAria: "Expand MCP bridge monitor",
+    collapseAria: "Collapse MCP bridge monitor",
+    title: "MCP bridge connections",
+    subtitle:
+      "Read-only, on-demand view of who owns each stdio connection and its real private memory",
+    observing: "Sampling",
+    refresh: "Refresh",
+    loadFailed: (message) => `Couldn't read bridge connections: ${message}`,
+    loading: "Reading current bridge connections…",
+    idle: "Sampling starts when expanded.",
+    connections: "Connections",
+    connectionCount: (count) => plural(count, { one: "# connection", other: "# connections" }),
+    clientProcesses: "Client processes",
+    clientProcessCount: (count) =>
+      plural(count, { one: "# client process", other: "# client processes" }),
+    totalPrivateBytes: "Total Private Bytes",
+    note: "Memory is summed as Private Bytes, the same measure the diagnostic script uses, so shared image pages aren't counted twice.",
+    empty: "No stdio bridge connections right now.",
+    listAria: "Current MCP bridge connections",
+    columns: {
+      client: "Client process",
+      pid: "Bridge PID",
+      startedAt: "Started",
+      privateBytes: "Private Bytes",
+    },
+    parentUnreadable: "Parent process unreadable",
+    ownerPid: (pid) => `PID ${pid}`,
+    bridgePid: (pid) => `bridge ${pid}`,
+    sampledAt: (time) => `Sampled ${time}`,
+  },
+};

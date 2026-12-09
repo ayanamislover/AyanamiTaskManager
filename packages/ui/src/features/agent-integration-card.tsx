@@ -1,5 +1,6 @@
 import { Fragment } from "react";
 import type { AgentIntegrationAction, AgentIntegrationReport } from "../contracts.js";
+import { useI18n } from "../i18n/index.js";
 import {
   AgentIntegrationBadge,
   agentClientLabel,
@@ -17,11 +18,13 @@ export function AgentIntegrationCard({
   pending: boolean;
   onAction(action: AgentIntegrationAction): void;
 }) {
+  const i18n = useI18n();
+  const t = i18n.t.agents.integration;
   const overall = integrationState(report);
   const primaryAction: AgentIntegrationAction =
     overall === "MODIFIED" ? "REPAIR" : overall === "NEEDS_UPDATE" ? "UPDATE" : "INSTALL";
   const primaryLabel =
-    primaryAction === "REPAIR" ? "修复" : primaryAction === "UPDATE" ? "更新" : "安装";
+    primaryAction === "REPAIR" ? t.repair : primaryAction === "UPDATE" ? t.update : t.install;
   // Claude Code 缺 CLI、Kimi Code 没装（~/.kimi-code 不存在）都算「本体不在」。
   const cliUnavailable = !report.cliAvailable;
   const installNeedsCli = cliUnavailable && !report.mcpInstalled;
@@ -32,16 +35,18 @@ export function AgentIntegrationCard({
         <AgentIntegrationBadge state={overall} />
       </header>
       <div className="atm-integration-checks">
-        <span>MCP</span>
+        <span>{t.mcp}</span>
         <AgentIntegrationBadge state={report.mcpInstalled ? "INSTALLED" : "NOT_INSTALLED"} />
         {report.sharesRuleAndSkillsWith ? (
           <>
-            <span>规则/技能</span>
-            <span className="atm-row-sub">与 Claude Desktop 共用</span>
+            <span>{t.ruleAndSkills}</span>
+            <span className="atm-row-sub">
+              {t.sharedWith(agentClientLabel(report.sharesRuleAndSkillsWith))}
+            </span>
           </>
         ) : (
           <>
-            <span>全局 ATM 规则</span>
+            <span>{t.globalRule}</span>
             <AgentIntegrationBadge state={report.rule.state} />
             {report.skills.skills.map((skill) => (
               <Fragment key={skill.name}>
@@ -53,23 +58,21 @@ export function AgentIntegrationCard({
         )}
         {cliUnavailable ? (
           <>
-            <span>{report.client === "CLAUDE_CODE" ? "CLI" : "客户端"}</span>
+            <span>{report.client === "CLAUDE_CODE" ? t.cli : t.client}</span>
             <span className="atm-row-sub">
-              {report.client === "KIMI_CODE"
-                ? "未检测到，请先安装 Kimi Code"
-                : "未检测到，安装/卸载不可用"}
+              {report.client === "KIMI_CODE" ? t.kimiMissing : t.cliMissing}
             </span>
           </>
         ) : null}
       </div>
       {report.repairError ? (
         <div className="atm-inline-error" role="alert">
-          自动修复失败：{agentIntegrationErrorMessage(report.repairError)}
+          {t.repairFailed(agentIntegrationErrorMessage(report.repairError, i18n) ?? "")}
         </div>
       ) : null}
       <div className="atm-actions">
         <button className="atm-button" disabled={pending} onClick={() => onAction("PREVIEW")}>
-          预览修改
+          {t.preview}
         </button>
         {overall !== "INSTALLED" ? (
           <button
@@ -86,7 +89,7 @@ export function AgentIntegrationCard({
             disabled={pending || cliUnavailable}
             onClick={() => onAction("UNINSTALL")}
           >
-            卸载 ATM 接入
+            {t.uninstall}
           </button>
         ) : null}
       </div>
