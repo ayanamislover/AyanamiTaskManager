@@ -88,6 +88,10 @@ function smokeHostExe(): string {
   return executable;
 }
 
+// 先拍 Run 快照再起宿主：快照读不到时宿主还没起来，没有要收拾的。
+const executable = smokeHostExe();
+const loginItems = snapshotLoginItems([executable]);
+
 type Box = { home: string; n: string; env: NodeJS.ProcessEnv };
 
 /** 一个场景一个沙箱：合成 home，N 在 home\Local\AyanamiTaskManager3。 */
@@ -280,8 +284,6 @@ async function main(): Promise<void> {
   });
 }
 
-const executable = smokeHostExe();
-const loginItems = snapshotLoginItems([executable]);
 let failure: unknown = null;
 try {
   await loginItems.restoreAfter(() => main());
