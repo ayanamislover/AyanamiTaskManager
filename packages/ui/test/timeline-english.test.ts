@@ -138,6 +138,12 @@ function event(vector: Vector, sequence: number): Record<string, unknown> {
   };
 }
 
+function withoutFacts(value: Record<string, unknown>): Record<string, unknown> {
+  const copy = { ...value };
+  delete copy.facts;
+  return copy;
+}
+
 describe("英文时间线保留用户数据（ATM-T-1240）", () => {
   it("向量覆盖 present.rs 的每种专门句式", () => {
     expect(vectors.map((v) => v.type)).toEqual(EXPECTED.map(([type]) => type));
@@ -193,7 +199,7 @@ describe("英文时间线保留用户数据（ATM-T-1240）", () => {
   });
 
   it("没有 facts 的事件（旧数据）退回事件叫法，不显示服务端中文", () => {
-    const { facts: _facts, ...legacy } = event(vectors[1]!, 2);
+    const legacy = withoutFacts(event(vectors[1]!, 2));
     const markup = row(legacy, "en");
     expect(summaryText(markup)).toBe("Task progress updated");
     expectInterfaceEnglish(markup);
@@ -202,7 +208,7 @@ describe("英文时间线保留用户数据（ATM-T-1240）", () => {
   it("中文照旧显示服务端正文：facts 不改变中文渲染的任何字节", () => {
     vectors.forEach((vector, i) => {
       const withFacts = row(event(vector, i + 1), "zh-CN");
-      const { facts: _facts, ...without } = event(vector, i + 1);
+      const without = withoutFacts(event(vector, i + 1));
       expect(withFacts).toBe(row(without, "zh-CN"));
       expect(summaryText(withFacts)).toBe(vector.detail);
       expect(withFacts).not.toContain("data-user-content");
