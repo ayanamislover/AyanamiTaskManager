@@ -16,6 +16,10 @@ jobs:
     steps:
       - name: Check out clean source
         uses: actions/checkout@v7
+        with:
+          # ADR-018: pnpm test runs the i18n ratchet, whose baseline here is HEAD^1 (CI=1); a
+          # shallow checkout has no parent and the guard fails on CI by design.
+          fetch-depth: 2
 
       - name: Set up pnpm
         uses: pnpm/setup@v2

@@ -280,38 +280,84 @@ export function addedSinceBaseline(pending: readonly string[], baseline: readonl
 
 export type Baseline =
   | { kind: "list"; ref: string; list: string[] }
+  /** 基线提交的树里确定没有清单（引入棘轮的那一个提交 / PR）：以初始清单为基线。 */
   | { kind: "initial"; ref: string }
-  | { kind: "unresolved"; ref: string; why: string };
+  /** 基线引用解析不出（浅检出缺父提交、目标分支没拉）。 */
+  | { kind: "unresolved"; ref: string; why: string }
+  /** 引用在，但列树、读文件或解析清单失败：不能当成「没有清单」。 */
+  | { kind: "unreadable"; ref: string; why: string };
 
-function git(args: string[]): string {
-  return execFileSync("git", args, {
+export type GitRunner = (args: string[]) => string;
+
+const runGit: GitRunner = (args) =>
+  execFileSync("git", args, {
     cwd: repositoryRoot,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
+
+/**
+ * 是不是 CI：`CI` 为 `1` / `true`（不分大小写；发布验证工作流与 release.ts 设的是 `CI=1`），
+ * 或 `GITHUB_ACTIONS=true`。
+ */
+export function isCi(env: NodeJS.ProcessEnv = process.env): boolean {
+  const ci = env.CI?.trim().toLowerCase();
+  return ci === "1" || ci === "true" || env.GITHUB_ACTIONS?.trim().toLowerCase() === "true";
 }
 
 /**
- * 基线：PR 取目标分支（`GITHUB_BASE_REF`），CI 的 push 取 `HEAD^1`，本地取 `origin/main`。
- * 基线提交上还没有清单（引入棘轮的那一个 PR）时，以初始清单为基线。
+ * 基线：PR 取目标分支（`GITHUB_BASE_REF`），CI 的 push / 手动触发取 `HEAD^1`，本地取 `origin/main`。
  */
 export function baselineRef(env: NodeJS.ProcessEnv = process.env): string {
   if (env.GITHUB_BASE_REF) return `origin/${env.GITHUB_BASE_REF}`;
-  if (env.CI === "true" || env.GITHUB_ACTIONS === "true") return "HEAD^1";
+  if (isCi(env)) return "HEAD^1";
   return "origin/main";
 }
 
-export function readBaseline(ref: string): Baseline {
+const reason = (error: unknown) =>
+  error instanceof Error ? error.message.split("\n")[0]! : String(error);
+
+/**
+ * 读基线清单。只有「引用解析得出、`git ls-tree` 成功且确定没有这个路径」才回退初始清单；
+ * 其余任何失败都如实报成 unresolved / unreadable，由 {@link baselineVerdict} 决定报红还是跳过。
+ */
+export function readBaseline(ref: string, git: GitRunner = runGit): Baseline {
   try {
     git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
-  } catch {
-    return { kind: "unresolved", ref, why: `${ref} does not resolve to a commit` };
+  } catch (error) {
+    return {
+      kind: "unresolved",
+      ref,
+      why: `${ref} does not resolve to a commit (${reason(error)})`,
+    };
   }
-  let text: string;
+  let listing: string;
   try {
-    text = git(["show", `${ref}:${PENDING_FILE}`]);
-  } catch {
-    return { kind: "initial", ref };
+    listing = git(["ls-tree", "--full-tree", ref, "--", PENDING_FILE]);
+  } catch (error) {
+    return { kind: "unreadable", ref, why: `cannot list ${ref}: ${reason(error)}` };
   }
-  return { kind: "list", ref, list: parseList(text) };
+  if (listing.trim() === "") return { kind: "initial", ref };
+  try {
+    return { kind: "list", ref, list: parseList(git(["show", `${ref}:${PENDING_FILE}`])) };
+  } catch (error) {
+    return { kind: "unreadable", ref, why: `cannot read ${ref}:${PENDING_FILE}: ${reason(error)}` };
+  }
+}
+
+export type BaselineVerdict =
+  | { action: "check"; ref: string; list: readonly string[] }
+  | { action: "skip"; why: string }
+  | { action: "fail"; why: string };
+
+/** CI 上取不到或读不出基线直接报红；本地明确跳过并给出原因。 */
+export function baselineVerdict(
+  baseline: Baseline,
+  initial: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): BaselineVerdict {
+  if (baseline.kind === "list") return { action: "check", ref: baseline.ref, list: baseline.list };
+  if (baseline.kind === "initial") return { action: "check", ref: baseline.ref, list: initial };
+  const why = `i18n ratchet baseline ${baseline.kind}: ${baseline.why}`;
+  return isCi(env) ? { action: "fail", why } : { action: "skip", why };
 }

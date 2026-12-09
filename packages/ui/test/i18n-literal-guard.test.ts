@@ -6,6 +6,8 @@ import {
   PENDING_FILE,
   addedSinceBaseline,
   baselineRef,
+  baselineVerdict,
+  isCi,
   offendingFiles,
   parseList,
   ratchetProblems,
@@ -49,20 +51,14 @@ describe("界面文字守卫：整个扫描面", () => {
   });
 
   it("待办清单相对基线只缩不增（PR 取目标分支，CI 的 push 取 HEAD^1，本地取 origin/main）", (context) => {
-    const ref = baselineRef();
-    const baseline = readBaseline(ref);
-    if (baseline.kind === "unresolved") {
-      // CI 上取不到基线直接报红；本地明确跳过并说明原因。
-      if (process.env.CI === "true") throw new Error(`baseline unavailable: ${baseline.why}`);
-      console.warn(`i18n ratchet baseline skipped: ${baseline.why}`);
+    const verdict = baselineVerdict(readBaseline(baselineRef()), initial);
+    if (verdict.action === "fail") throw new Error(verdict.why);
+    if (verdict.action === "skip") {
+      console.warn(verdict.why);
       context.skip();
       return;
     }
-    const list = baseline.kind === "list" ? baseline.list : initial;
-    expect(
-      addedSinceBaseline(pending, list),
-      `baseline ${baseline.ref} (${baseline.kind})`,
-    ).toEqual([]);
+    expect(addedSinceBaseline(pending, verdict.list), `baseline ${verdict.ref}`).toEqual([]);
   });
 });
 
@@ -174,10 +170,75 @@ describe("界面文字守卫：阳性对照", () => {
     expect(surfaceProblems(scanFiles("packages/ui/test/no-such-root", []))).not.toEqual([]);
   });
 
-  it("CI 上的基线引用按事件取", () => {
+  it("CI 上的基线引用按事件取；CI=1、CI=true、GITHUB_ACTIONS=true 都算 CI", () => {
     expect(baselineRef({ GITHUB_BASE_REF: "main", CI: "true" })).toBe("origin/main");
-    expect(baselineRef({ CI: "true" })).toBe("HEAD^1");
-    expect(baselineRef({})).toBe("origin/main");
-    expect(readBaseline("refs/heads/no-such-branch-for-i18n").kind).toBe("unresolved");
+    for (const env of [{ CI: "true" }, { CI: "1" }, { CI: "TRUE" }, { GITHUB_ACTIONS: "true" }]) {
+      expect(isCi(env), JSON.stringify(env)).toBe(true);
+      expect(baselineRef(env), JSON.stringify(env)).toBe("HEAD^1");
+    }
+    for (const env of [{}, { CI: "0" }, { CI: "false" }, { CI: "" }]) {
+      expect(isCi(env), JSON.stringify(env)).toBe(false);
+      expect(baselineRef(env), JSON.stringify(env)).toBe("origin/main");
+    }
+  });
+
+  it("P1：CI 环境取不到基线（引用解析不出 / 缺父提交）报红，本地跳过", () => {
+    // 真实仓库里一个不存在的引用。
+    const missing = readBaseline("refs/heads/no-such-branch-for-i18n");
+    expect(missing.kind).toBe("unresolved");
+    for (const env of [{ CI: "1" }, { CI: "true" }, { GITHUB_ACTIONS: "true" }]) {
+      expect(baselineVerdict(missing, initial, env).action, JSON.stringify(env)).toBe("fail");
+    }
+    expect(baselineVerdict(missing, initial, {}).action).toBe("skip");
+    // 浅检出没有父提交：`HEAD^1` 解析不出。
+    const shallow = readBaseline("HEAD^1", (args) => {
+      if (args[0] === "rev-parse") throw new Error("fatal: ambiguous argument 'HEAD^1'");
+      throw new Error("not reached");
+    });
+    expect(shallow.kind).toBe("unresolved");
+    expect(baselineVerdict(shallow, initial, { CI: "1" }).action).toBe("fail");
+  });
+
+  it("P1：引用在但读不出（列树失败、读文件失败、清单损坏）不当成没有清单，CI 上报红", () => {
+    const ok = () => "";
+    const cases: Array<[string, (args: string[]) => string]> = [
+      [
+        "ls-tree fails",
+        (args) => {
+          if (args[0] === "ls-tree") throw new Error("fatal: not a tree object");
+          return ok();
+        },
+      ],
+      [
+        "show fails",
+        (args) => {
+          if (args[0] === "ls-tree") return `100644 blob abc\t${PENDING_FILE}\n`;
+          if (args[0] === "show") throw new Error("fatal: bad object");
+          return ok();
+        },
+      ],
+      [
+        "corrupt list",
+        (args) => {
+          if (args[0] === "ls-tree") return `100644 blob abc\t${PENDING_FILE}\n`;
+          if (args[0] === "show") return "{ not json";
+          return ok();
+        },
+      ],
+    ];
+    for (const [name, git] of cases) {
+      const baseline = readBaseline("HEAD^1", git);
+      expect(baseline.kind, name).toBe("unreadable");
+      expect(baselineVerdict(baseline, initial, { CI: "1" }).action, name).toBe("fail");
+      expect(baselineVerdict(baseline, initial, {}).action, name).toBe("skip");
+    }
+    // 只有树里确定没有这个路径时才回退初始清单。
+    const absent = readBaseline("HEAD^1", ok);
+    expect(absent.kind).toBe("initial");
+    expect(baselineVerdict(absent, initial, { CI: "1" })).toEqual({
+      action: "check",
+      ref: "HEAD^1",
+      list: initial,
+    });
   });
 });
