@@ -68,7 +68,8 @@ describe("界面错误信封 → 客户端 → 中英文", () => {
     expect(errorInfo(error).reason).toBe("SESSION_TIMEOUT_RANGE");
     expect(zh.errorText(error)).toBe(body.error.message);
     expect(en.errorText(error)).toBe(reasonTexts.SESSION_TIMEOUT_RANGE);
-    const { reason: _dropped, ...withoutReason } = body.error;
+    const withoutReason = { ...body.error };
+    delete withoutReason.reason;
     const plain = await clientError({ ...body, error: withoutReason }, status);
     expect(en.errorText(plain)).toBe("Invalid value: value");
   });
