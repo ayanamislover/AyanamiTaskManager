@@ -4,6 +4,7 @@ import { PlusIcon as Plus } from "@phosphor-icons/react/dist/icons/Plus";
 import type { AyanamiClient, KnowledgeSaveInput } from "@ayanami-task/client";
 import { Empty, ErrorState, LoadingRows, MutationErrorAlert } from "../components/async-state.js";
 import type { Notify } from "../contracts.js";
+import { useI18n } from "../i18n/index.js";
 import { KnowledgeDetail } from "./knowledge-detail.js";
 import { KnowledgeEditor } from "./knowledge-editor.js";
 import { KnowledgeActions } from "./knowledge-actions.js";
@@ -12,12 +13,16 @@ import {
   formFromEntry,
   importedMarkdown,
   KNOWLEDGE_SOURCE_LIMIT,
+  KnowledgeProblem,
+  knowledgeErrorText,
+  knowledgeNoticeText,
   mergeImportedFileSource,
   readFullEntry,
   displayList,
   slugFromName,
   type KnowledgeDraftSeed,
   type KnowledgeForm,
+  type KnowledgeNotice,
   type PendingNavigation,
 } from "./knowledge-support.js";
 import type { KnowledgeSaveOverrides } from "./knowledge-editor.js";
@@ -36,6 +41,8 @@ export function KnowledgePage({
   onDraftConsumed?: () => void;
 }) {
   const queryClient = useQueryClient();
+  const i18n = useI18n();
+  const t = i18n.t.knowledge;
   const [queryText, setQueryText] = useState("");
   const [tagFilter, setTagFilter] = useState("");
   const [includeArchived, setIncludeArchived] = useState(false);
@@ -44,7 +51,7 @@ export function KnowledgePage({
   const [dirty, setDirty] = useState(false);
   const [form, setForm] = useState<KnowledgeForm>(() => emptyForm());
   const [showHistory, setShowHistory] = useState(false);
-  const [historyNotice, setHistoryNotice] = useState("");
+  const [historyNotice, setHistoryNotice] = useState<KnowledgeNotice | null>(null);
   const [pendingImportedFileSource, setPendingImportedFileSource] = useState<string | null>(null);
   const [pendingNavigation, setPendingNavigation] = useState<PendingNavigation | null>(null);
   const [searchGeneration, setSearchGeneration] = useState(0);
@@ -152,15 +159,15 @@ export function KnowledgePage({
       setDirty(false);
       setPendingImportedFileSource(null);
       setEditing(false);
-      setHistoryNotice("");
+      setHistoryNotice(null);
       saveOperation.current = null;
-      notify(form.id ? "知识修订已保存" : "知识条目已创建");
+      notify(form.id ? t.notify.saved : t.notify.created);
     },
   });
   const archive = useMutation({
     mutationFn: () => {
       invalidateNavigation();
-      if (!form.id || !form.revisionId) throw new Error("当前知识缺少不可变修订标识，请重新读取");
+      if (!form.id || !form.revisionId) throw new KnowledgeProblem("missingRevision");
       const fingerprint = JSON.stringify({
         id: form.id,
         expectedVersion: form.version,
@@ -189,7 +196,7 @@ export function KnowledgePage({
       setForm(formFromEntry(entry));
       setDirty(false);
       archiveOperation.current = null;
-      notify(entry.archived ? "知识条目已归档" : "知识条目已恢复");
+      notify(entry.archived ? t.notify.archived : t.notify.restored);
     },
   });
 
@@ -200,7 +207,7 @@ export function KnowledgePage({
     setEditing(true);
     setDirty(false);
     setPendingImportedFileSource(null);
-    setHistoryNotice("来源已固定为 Record 版本；请编辑并确认后再保存。");
+    setHistoryNotice({ kind: "fromRecord" });
     setForm({
       ...emptyForm(),
       title: draft.title,
@@ -225,13 +232,13 @@ export function KnowledgePage({
     setEditing(false);
     setDirty(false);
     setShowHistory(false);
-    setHistoryNotice("");
+    setHistoryNotice(null);
   };
   const selectEntry = (id: string) => {
     if (save.isPending) return;
     if (editing && (dirty || !form.id)) {
       setPendingNavigation({ kind: "select", id });
-      setHistoryNotice("当前草稿尚未保存；请选择继续编辑或放弃草稿后切换。");
+      setHistoryNotice({ kind: "unsaved", action: "select" });
       return;
     }
     selectEntryNow(id);
@@ -245,13 +252,13 @@ export function KnowledgePage({
     setDirty(false);
     setPendingImportedFileSource(null);
     setShowHistory(false);
-    setHistoryNotice("新条目尚未保存；关闭或切换前请先保存草稿。");
+    setHistoryNotice({ kind: "newDraft" });
   };
   const startCreate = () => {
     if (save.isPending) return;
     if (editing && (dirty || !form.id)) {
       setPendingNavigation({ kind: "create" });
-      setHistoryNotice("当前草稿尚未保存；请选择继续编辑或放弃草稿后新建。");
+      setHistoryNotice({ kind: "unsaved", action: "create" });
       return;
     }
     createDraft();
@@ -268,14 +275,15 @@ export function KnowledgePage({
     setDirty(false);
     setShowHistory(false);
     setPendingImportedFileSource(sourceMerge.outcome === "at-capacity" ? file.name : null);
+    const count = sourceMerge.sourceRefs.length;
     setHistoryNotice(
-      sourceMerge.outcome === "added"
-        ? "Markdown 已载入草稿；请补充元数据并确认保存。"
-        : sourceMerge.outcome === "duplicate"
-          ? "Markdown 已载入草稿；文件来源已存在，重复导入不会增加来源。"
-          : sourceMerge.sourceRefs.length > KNOWLEDGE_SOURCE_LIMIT
-            ? `Markdown 已载入草稿；当前有 ${sourceMerge.sourceRefs.length} 条来源，超过 ${KNOWLEDGE_SOURCE_LIMIT} 条上限，请先删除超额来源。本次导入文件仅作提示，未加入来源。`
-            : `Markdown 已载入草稿；原有 ${sourceMerge.sourceRefs.length} 条来源已完整保留，可直接保存。本次导入文件仅作提示，未加入来源。`,
+      sourceMerge.outcome !== "at-capacity"
+        ? { kind: "imported", outcome: sourceMerge.outcome }
+        : {
+            kind: "imported",
+            outcome: count > KNOWLEDGE_SOURCE_LIMIT ? "overLimit" : "kept",
+            count,
+          },
     );
     setForm({
       ...emptyForm(),
@@ -294,7 +302,7 @@ export function KnowledgePage({
     if (save.isPending) return;
     if (editing && (dirty || !form.id)) {
       setPendingNavigation({ kind: "import", file });
-      setHistoryNotice("当前草稿尚未保存；请选择继续编辑或放弃草稿后导入。");
+      setHistoryNotice({ kind: "unsaved", action: "import" });
       return;
     }
     await loadImportedFile(file);
@@ -320,18 +328,16 @@ export function KnowledgePage({
       setShowHistory(false);
       setPendingImportedFileSource(null);
       setPendingNavigation(null);
-      setHistoryNotice(
-        `已载入修订 v${old.revision} 的草稿；保存会创建新的当前修订，不会覆盖历史。`,
-      );
+      setHistoryNotice({ kind: "revisionLoaded", revision: old.revision });
     } catch (error) {
-      notify(`无法载入修订：${error instanceof Error ? error.message : String(error)}`);
+      notify(t.notify.revisionFailed(knowledgeErrorText(error, i18n)));
     }
   };
   const requestLoadRevision = (revisionId: string) => {
     if (save.isPending) return;
     if (editing && (dirty || !form.id)) {
       setPendingNavigation({ kind: "revision", revisionId });
-      setHistoryNotice("当前草稿尚未保存；请选择继续编辑或放弃草稿后载入历史。");
+      setHistoryNotice({ kind: "unsaved", action: "revision" });
       return;
     }
     void loadRevision(revisionId);
@@ -343,7 +349,7 @@ export function KnowledgePage({
     setEditing(false);
     setDirty(false);
     setPendingImportedFileSource(null);
-    setHistoryNotice("");
+    setHistoryNotice(null);
     if (!pending) {
       setForm(emptyForm());
       return;
@@ -359,12 +365,14 @@ export function KnowledgePage({
     if (merged.outcome === "added") {
       updateField("sourceRefs", merged.sourceRefs);
       setPendingImportedFileSource(null);
-      setHistoryNotice("导入文件来源已加入；请确认保存草稿。");
+      setHistoryNotice({ kind: "fileSourceAdded" });
     } else if (merged.outcome === "duplicate") {
       setPendingImportedFileSource(null);
-      setHistoryNotice("导入文件来源已存在，未重复添加。");
+      setHistoryNotice({ kind: "fileSourceDuplicate" });
     }
   };
+
+  const noticeText = knowledgeNoticeText(historyNotice, i18n.t);
 
   return (
     <>
@@ -375,30 +383,30 @@ export function KnowledgePage({
         onImport={importFile}
       />
       <div className="atm-knowledge-layout">
-        <section className="atm-panel atm-knowledge-catalog" aria-label="知识目录">
+        <section className="atm-panel atm-knowledge-catalog" aria-label={t.catalog.aria}>
           <div className="atm-panel-head">
             <div>
-              <h2>条目目录</h2>
-              <div className="atm-row-sub">按标题、标签、场景和正文关键词检索</div>
+              <h2>{t.catalog.title}</h2>
+              <div className="atm-row-sub">{t.catalog.hint}</div>
             </div>
             <span className="atm-key">{hits.length}</span>
           </div>
           <div className="atm-panel-body atm-knowledge-search">
             <div className="atm-field">
-              <label htmlFor="knowledge-search">搜索</label>
+              <label htmlFor="knowledge-search">{t.catalog.search}</label>
               <input
                 id="knowledge-search"
                 value={queryText}
-                placeholder="标题、标签或使用场景"
+                placeholder={t.catalog.searchPlaceholder}
                 onChange={(event) => setQueryText(event.target.value)}
               />
             </div>
             <div className="atm-field">
-              <label htmlFor="knowledge-tag-filter">标签筛选</label>
+              <label htmlFor="knowledge-tag-filter">{t.catalog.tagFilter}</label>
               <input
                 id="knowledge-tag-filter"
                 value={tagFilter}
-                placeholder="例如 sqlite"
+                placeholder={t.catalog.tagPlaceholder}
                 onChange={(event) => setTagFilter(event.target.value)}
               />
             </div>
@@ -408,7 +416,7 @@ export function KnowledgePage({
                 checked={includeArchived}
                 onChange={(event) => setIncludeArchived(event.target.checked)}
               />
-              <span>包括已归档</span>
+              <span>{t.catalog.includeArchived}</span>
             </label>
           </div>
           {results.isLoading ? (
@@ -422,7 +430,7 @@ export function KnowledgePage({
                   type="button"
                   onClick={() => setSearchGeneration((generation) => generation + 1)}
                 >
-                  重新搜索
+                  {t.catalog.retrySearch}
                 </button>
               </div>
             </>
@@ -440,23 +448,21 @@ export function KnowledgePage({
                   <span className="atm-row-title">{hit.title}</span>
                   <span className="atm-row-sub">{hit.summary}</span>
                   <span className="atm-knowledge-list-meta">
-                    {hit.tags.length ? displayList(hit.tags) : "无标签"} · v{hit.revision}
-                    {hit.archived ? " · 已归档" : ""}
+                    {hit.tags.length ? displayList(hit.tags, i18n.t) : t.catalog.noTags} ·{" "}
+                    {t.revision(hit.revision)}
+                    {hit.archived ? ` · ${t.catalog.archived}` : ""}
                   </span>
                 </button>
               ))}
               {hasSearchError ? (
                 <div className="atm-panel-body">
-                  <MutationErrorAlert
-                    error={results.error}
-                    prefix="后续页加载失败，已保留当前结果："
-                  />
+                  <MutationErrorAlert error={results.error} prefix={t.catalog.nextPageFailed} />
                   <button
                     className="atm-button"
                     type="button"
                     onClick={() => setSearchGeneration((generation) => generation + 1)}
                   >
-                    从首页重新搜索
+                    {t.catalog.restartSearch}
                   </button>
                 </div>
               ) : null}
@@ -468,25 +474,25 @@ export function KnowledgePage({
                     disabled={results.isFetchingNextPage}
                     onClick={() => void results.fetchNextPage()}
                   >
-                    {results.isFetchingNextPage ? "加载更多中…" : "加载更多知识"}
+                    {results.isFetchingNextPage ? t.catalog.loadingMore : t.catalog.loadMore}
                   </button>
                 </div>
               ) : null}
             </div>
           ) : (
             <Empty
-              title="还没有匹配知识"
-              text="创建条目或从 Markdown 导入一个可编辑草稿。"
+              title={t.catalog.emptyTitle}
+              text={t.catalog.emptyText}
               action={
                 <button className="atm-button primary" type="button" onClick={startCreate}>
                   <Plus size={16} />
-                  新建知识
+                  {t.catalog.createEntry}
                 </button>
               }
             />
           )}
         </section>
-        <section className="atm-panel atm-knowledge-detail" aria-label="知识详情">
+        <section className="atm-panel atm-knowledge-detail" aria-label={t.detailAria}>
           {editing ? (
             <KnowledgeEditor
               form={form}
@@ -517,21 +523,21 @@ export function KnowledgePage({
                   setEditing(false);
                   setDirty(false);
                   setPendingImportedFileSource(null);
-                  setHistoryNotice("");
+                  setHistoryNotice(null);
                 } else {
                   setForm(emptyForm());
                   setEditing(false);
                   setDirty(false);
                   setPendingImportedFileSource(null);
-                  setHistoryNotice("");
+                  setHistoryNotice(null);
                 }
               }}
               error={save.error}
-              notice={historyNotice}
+              notice={noticeText}
               discardPrompt={pendingNavigation !== null}
               onKeepDraft={() => {
                 setPendingNavigation(null);
-                setHistoryNotice("已保留当前草稿。");
+                setHistoryNotice({ kind: "kept" });
               }}
               onDiscardDraft={discardAndContinue}
             />
@@ -548,17 +554,17 @@ export function KnowledgePage({
                 invalidateNavigation();
                 setEditing(true);
                 setDirty(false);
-                setHistoryNotice("");
+                setHistoryNotice(null);
               }}
               onArchive={() => archive.mutate()}
               onCopyReference={async () => {
                 const reference = `${currentEntry.id}@${currentEntry.revisionId}`;
                 try {
-                  if (!navigator.clipboard) throw new Error("当前环境不支持剪贴板");
+                  if (!navigator.clipboard) throw new KnowledgeProblem("noClipboard");
                   await navigator.clipboard.writeText(reference);
-                  notify("已复制固定知识引用");
+                  notify(t.notify.copied);
                 } catch (error) {
-                  notify(`复制引用失败：${error instanceof Error ? error.message : String(error)}`);
+                  notify(t.notify.copyFailed(knowledgeErrorText(error, i18n)));
                 }
               }}
               onToggleHistory={() => {
@@ -570,10 +576,10 @@ export function KnowledgePage({
               onLoadRevision={requestLoadRevision}
               archivePending={archive.isPending}
               archiveError={archive.error}
-              notice={historyNotice}
+              notice={noticeText}
             />
           ) : (
-            <Empty title="选择一个知识条目" text="左侧目录显示当前数据根中的共享知识。" />
+            <Empty title={t.selectTitle} text={t.selectText} />
           )}
         </section>
       </div>

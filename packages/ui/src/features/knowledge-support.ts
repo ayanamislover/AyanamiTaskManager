@@ -4,6 +4,7 @@ import type {
   KnowledgeGetPage,
   KnowledgeSource,
 } from "@ayanami-task/client";
+import type { Catalog, I18n } from "../i18n/index.js";
 
 export type KnowledgeDraftSeed = {
   title: string;
@@ -27,6 +28,54 @@ export type KnowledgeForm = {
   bodyMarkdown: string;
   sourceRefs: KnowledgeSource[];
 };
+
+/**
+ * 界面自己发现的问题（不是服务端错误）：带目录里的 key，显示时按当前语言取文字，
+ * 不把中文句子塞进 `Error.message` 再交给 `errorText`（英文下会变成不带内容的兜底）。
+ */
+export class KnowledgeProblem extends Error {
+  constructor(readonly problem: keyof Catalog["knowledge"]["problems"]) {
+    super(problem);
+    this.name = "KnowledgeProblem";
+  }
+}
+
+/** 知识库页面显示错误：界面自己发现的问题取目录，其余经 `errorText`。 */
+export function knowledgeErrorText(error: unknown, i18n: I18n): string {
+  return error instanceof KnowledgeProblem
+    ? i18n.t.knowledge.problems[error.problem]
+    : i18n.errorText(error);
+}
+
+/**
+ * 编辑器与详情顶部的提示条。状态里存描述、不存译好的句子（ADR-018 第 1 节），
+ * 切换语言后跟着变。
+ */
+export type KnowledgeNotice =
+  | { kind: "fromRecord" | "newDraft" | "fileSourceAdded" | "fileSourceDuplicate" | "kept" }
+  | { kind: "unsaved"; action: PendingNavigation["kind"] }
+  | { kind: "imported"; outcome: "added" | "duplicate" }
+  | { kind: "imported"; outcome: "overLimit" | "kept"; count: number }
+  | { kind: "revisionLoaded"; revision: number };
+
+export function knowledgeNoticeText(notice: KnowledgeNotice | null, t: Catalog): string {
+  if (!notice) return "";
+  const text = t.knowledge.notice;
+  switch (notice.kind) {
+    case "unsaved":
+      return text.unsaved[notice.action];
+    case "imported":
+      if (notice.outcome === "overLimit") {
+        return text.imported.overLimit(notice.count, KNOWLEDGE_SOURCE_LIMIT);
+      }
+      if (notice.outcome === "kept") return text.imported.kept(notice.count);
+      return text.imported[notice.outcome];
+    case "revisionLoaded":
+      return text.revisionLoaded(notice.revision);
+    default:
+      return text[notice.kind];
+  }
+}
 
 export type PendingNavigation =
   | { kind: "select"; id: string }
@@ -73,8 +122,8 @@ export function listValue(value: string): string[] {
     .filter(Boolean);
 }
 
-export function displayList(values: string[]): string {
-  return values.join("、");
+export function displayList(values: string[], t: Catalog): string {
+  return values.join(t.knowledge.listSeparator);
 }
 
 export const KNOWLEDGE_SOURCE_LIMIT = 30;
@@ -233,9 +282,9 @@ export function importedMarkdown(content: string): {
   }
 }
 
-export function sourceLabel(source: KnowledgeSource): string {
+export function sourceLabel(source: KnowledgeSource, t: Catalog): string {
   if (source.type === "project_record") {
-    return `${source.projectId ?? "项目"} · ${source.reference}${source.sourceVersion === undefined ? "" : ` · v${source.sourceVersion}`}`;
+    return `${source.projectId ?? t.knowledge.sourceProject} · ${source.reference}${source.sourceVersion === undefined ? "" : ` · ${t.knowledge.revision(source.sourceVersion)}`}`;
   }
   return `${source.type} · ${source.reference}`;
 }
@@ -256,7 +305,7 @@ export async function readFullEntry(
   const body = [page.bodyMarkdown];
   const seen = new Set<string>();
   while (page.nextCursor) {
-    if (seen.has(page.nextCursor)) throw new Error("知识正文分页游标重复，已停止读取");
+    if (seen.has(page.nextCursor)) throw new KnowledgeProblem("cursorRepeated");
     seen.add(page.nextCursor);
     page = await entries.get(id, { cursor: page.nextCursor, maxChars: 600_000 });
     if (
@@ -264,7 +313,7 @@ export async function readFullEntry(
       page.revision !== fixedRevision ||
       page.revisionId !== fixedRevisionId
     )
-      throw new Error("知识正文分页返回了不一致的条目或修订，已停止读取");
+      throw new KnowledgeProblem("inconsistentPage");
     body.push(page.bodyMarkdown);
   }
   return { ...firstPage, bodyMarkdown: body.join(""), truncated: false, nextCursor: null };
