@@ -663,7 +663,7 @@ async function checkMcpProcessOutlivesHandshake(): Promise<void> {
   const launch = installedProfileLaunch("core");
   const child = spawn(launch.command, launch.args, {
     cwd: root,
-    env: { ...smokeEnvironment, ...launch.env },
+    env: withLanguage({ ...smokeEnvironment, ...launch.env }, languageArg()),
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -707,7 +707,7 @@ async function createThroughPackagedMcp(
     command: launch.command,
     args: launch.args,
     cwd: root,
-    env: { ...smokeEnvironment, ...launch.env },
+    env: withLanguage({ ...smokeEnvironment, ...launch.env }, languageArg()),
     stderr: "pipe",
   });
   const stderr: string[] = [];
@@ -757,7 +757,7 @@ async function packagedProfileTools(profile: McpProfile): Promise<string[]> {
     command: launch.command,
     args: launch.args,
     cwd: root,
-    env: { ...smokeEnvironment, ...launch.env },
+    env: withLanguage({ ...smokeEnvironment, ...launch.env }, languageArg()),
     stderr: "pipe",
   });
   const client = new McpClient({ name: `packaged-smoke-${profile}`, version: "1.0.0" });
@@ -779,7 +779,7 @@ async function readKnowledgeThroughPackagedMemory(
     command: launch.command,
     args: launch.args,
     cwd: root,
-    env: { ...smokeEnvironment, ...launch.env },
+    env: withLanguage({ ...smokeEnvironment, ...launch.env }, languageArg()),
     stderr: "pipe",
   });
   const client = new McpClient({ name: "packaged-smoke-knowledge", version: "1.0.0" });
@@ -998,7 +998,7 @@ async function shimRefuses(args: string[]): Promise<{ exitCode: number | null; s
   const launch = mcpLaunch({ execPath: executable, dataDir });
   const child = spawn(launch.command, args, {
     cwd: root,
-    env: { ...smokeEnvironment, ...launch.env },
+    env: withLanguage({ ...smokeEnvironment, ...launch.env }, languageArg()),
     stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,
   });
@@ -1048,7 +1048,7 @@ async function claimThroughPackagedActions(
     command: launch.command,
     args: launch.args,
     cwd: root,
-    env: { ...smokeEnvironment, ...launch.env },
+    env: withLanguage({ ...smokeEnvironment, ...launch.env }, languageArg()),
     stderr: "pipe",
   });
   const client = new McpClient({ name: "packaged-smoke-actions", version: "1.0.0" });

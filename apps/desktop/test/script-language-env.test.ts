@@ -3,7 +3,12 @@ import { join } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { languageArg, withLanguage } from "../../../scripts/language-env.js";
-import { scanScript } from "./script-language-scan.js";
+import {
+  carrierProblems,
+  producerProblems,
+  scanScript,
+  type ScanConfig,
+} from "./script-language-scan.js";
 
 // ADR-018 第 6 节：驱动真实宿主、安装器或 CLI 的脚本按启动入口钉中文。每个拉起这三个程序的环境都要经过
 // 公共的 withLanguage（值来自脚本参数，默认 zh-CN，不继承父进程的 ATM_LANG）。规则按启动点逐个检查，
@@ -14,7 +19,27 @@ const BUILDERS: Record<string, string> = {
   "scripts/smoke-host.ts": "smokeHostEnvironment",
   "scripts/distribution-common.ts": "hostEnvironment",
 };
-const builderNames = new Set(Object.values(BUILDERS));
+/** 启动封装：每个调用点按启动点检查（见 script-language-scan.ts）。 */
+const WRAPPERS: ScanConfig["wrappers"] = [
+  { module: "./smoke-host.js", name: "startSmokeHost", arg: 0, prop: "env" },
+  { module: "./distribution-common.js", name: "run", arg: 2 },
+];
+/** 载体类型：`文件 → 类型名`。用例核实这些类型在所在文件里构造时 env 都钉过。 */
+const CARRIERS: Record<string, string> = {
+  "scripts/smoke-host.ts": "SmokeHost",
+  "scripts/budget-measure.ts": "Host",
+};
+/** 跨文件、返回带 env 的对象的函数：`文件 → 函数名`。用例核实它们每个 return 的 env 都钉过。 */
+const PRODUCERS: Array<[string, string]> = [
+  ["scripts/smoke-host.ts", "prepareSandbox"],
+  ["scripts/distribution-common.ts", "decoyEnvironment"],
+];
+const config: ScanConfig = {
+  builders: new Set(Object.values(BUILDERS)),
+  wrappers: WRAPPERS,
+  carriers: new Set(Object.values(CARRIERS)),
+  producers: new Set(PRODUCERS.map(([, name]) => name)),
+};
 
 const root = process.cwd();
 const scripts = readdirSync(join(root, "scripts"))
@@ -28,7 +53,7 @@ function parse(file: string, text = read(file)): ts.SourceFile {
 }
 
 const scan = (file: string, text = read(file)) =>
-  scanScript(parse(file, text), builderNames).map((f) => `${file}:${f.line} ${f.rule} ${f.text}`);
+  scanScript(parse(file, text), config).map((f) => `${file}:${f.line} ${f.rule} ${f.text}`);
 
 function functionBody(source: ts.SourceFile, name: string): ts.Node | null {
   let body: ts.Node | null = null;
@@ -58,6 +83,28 @@ describe("驱动真实入口的脚本钉中文", () => {
         /\bwithLanguage\(/u,
       );
     }
+  });
+
+  it("载体类型在所在文件里构造时 env 都钉过", () => {
+    for (const [file, type] of Object.entries(CARRIERS)) {
+      expect(carrierProblems(parse(file), type, config), `${file} ${type}`).toEqual([]);
+    }
+    for (const [file, name] of PRODUCERS) {
+      expect(producerProblems(parse(file), name, config), `${file} ${name}`).toEqual([]);
+    }
+    expect(
+      producerProblems(
+        parse("scripts/x.ts", "function make() {\n  return { env: process.env };\n}"),
+        "make",
+        config,
+      ),
+    ).toEqual([2]);
+    const bad = parse(
+      "scripts/x.ts",
+      "type Host = { env: NodeJS.ProcessEnv };\nfunction start(): Host { return { env: process.env }; }",
+    );
+    expect(carrierProblems(bad, "Host", config)).toEqual([2]);
+    expect(carrierProblems(parse("scripts/x.ts", "const a = 1;"), "Host", config)).toEqual([0]);
   });
 
   it("scripts/*.ts：每个 ATM 3 环境、每个产品启动点都钉了语言", () => {
@@ -106,6 +153,37 @@ describe("驱动真实入口的脚本钉中文", () => {
       'run(join(root, "atm-setup.exe"));',
     ].join("\n");
     expect(scan("scripts/x.ts", viaHelper)).toHaveLength(1);
+  });
+
+  it("评审 r2 R2-P2-01：返回值、属性、带默认值的形参都按实际来源判断", () => {
+    const red = [
+      // 函数里调过 withLanguage，但返回的是没钉的环境。
+      'function env() {\n  withLanguage(process.env);\n  return process.env;\n}\nspawnSync("atm.exe", [], { env: env() });',
+      // 属性访问拿到的是 process.env。
+      'const holder = { env: process.env };\nspawnSync("atm.exe", [], { env: holder.env });',
+      // 默认值钉过，调用方却传了 process.env。
+      'function launch(env = withLanguage(process.env)) {\n  spawnSync("atm.exe", [], { env });\n}\nlaunch(process.env);',
+      // 解析不出的形参属性。
+      'function launch(box: { env: NodeJS.ProcessEnv }) {\n  spawnSync("atm.exe", [], { env: box.env });\n}',
+      // 后写的 process.env 覆盖了钉过的环境。
+      'spawnSync("atm.exe", [], { env: { ...withLanguage(process.env), ...process.env } });',
+      // 启动封装的调用点传了没钉的环境。
+      'import { startSmokeHost } from "./smoke-host.js";\nstartSmokeHost({ executable, v3Dir, env: process.env });',
+      'import { run } from "./distribution-common.js";\nrun(setup, ["install"], { ...process.env });',
+    ];
+    for (const source of red) expect(scan("scripts/x.ts", source), source).toHaveLength(1);
+    const green = [
+      'function env() {\n  return withLanguage(process.env);\n}\nspawnSync("atm.exe", [], { env: env() });',
+      'const holder = { env: withLanguage(process.env) };\nspawnSync("atm.exe", [], { env: holder.env });',
+      'function launch(env = withLanguage(process.env)) {\n  spawnSync("atm.exe", [], { env });\n}\nlaunch();\nlaunch(withLanguage(process.env, "en"));',
+      "function launch(host: SmokeHost) {\n  spawnSync(host.executable, [], { env: host.env });\n}",
+      // R2-P3-01：options 变量、后写的钉过的展开。
+      'const options = { env: withLanguage(process.env) };\nspawnSync("atm.exe", [], options);',
+      'spawnSync("atm.exe", [], { env: { ...process.env, ...withLanguage(process.env) } });',
+      'import { startSmokeHost } from "./smoke-host.js";\nconst box = { env: withLanguage(process.env) };\nstartSmokeHost({ executable, v3Dir, env: box.env });',
+      'import { run } from "./distribution-common.js";\nrun(setup, ["install"]);',
+    ];
+    for (const source of green) expect(scan("scripts/x.ts", source), source).toEqual([]);
   });
 
   it("阳性对照（真实脚本）：在已有合法启动的文件里加一个裸启动点，或把一个启动点的 env 换掉，都报红", () => {
