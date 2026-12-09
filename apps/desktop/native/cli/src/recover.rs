@@ -9,7 +9,7 @@
 //!
 //! 不构造任何 Principal，不连服务。`--list` 只读，不取准入。
 
-use crate::{FAILED, OK, Out, USAGE, show};
+use crate::{FAILED, OK, Out, USAGE, i18n, show};
 use atm_store::conversion::{self as cv, Layout, Quiesce};
 use atm_store::recover::{self, RecoverError, RecoverOptions};
 use serde_json::{Value, json};
@@ -38,18 +38,13 @@ fn say(out: Out, code: &str, message: &str, exit: i32) -> i32 {
 
 pub fn run(out: Out, r: Request) -> i32 {
     if r.yes && std::env::var("ATM_TEST_MODE").as_deref() != Ok("1") {
-        return say(
-            out,
-            "USAGE",
-            "--yes 只在测试模式（ATM_TEST_MODE=1）下有效：请在控制台输入备份 ID 确认",
-            USAGE,
-        );
+        return say(out, "USAGE", i18n::RECOVER_YES_TEST_ONLY.get(), USAGE);
     }
     let Some(root) = crate::discover::data_root() else {
         return say(
             out,
             "ATM_RUNTIME_UNAVAILABLE",
-            "找不到 ATM 数据目录：没有 LOCALAPPDATA；请设置 ATM3_DATA_DIR",
+            i18n::NO_DATA_ROOT.get(),
             FAILED,
         );
     };
@@ -68,7 +63,7 @@ pub fn run(out: Out, r: Request) -> i32 {
             return say(
                 out,
                 "ATM_RUNTIME_UNAVAILABLE",
-                &format!("找不到 ATM 数据目录：{e}"),
+                &i18n::recover_no_data_root(&e),
                 FAILED,
             );
         }
@@ -77,7 +72,7 @@ pub fn run(out: Out, r: Request) -> i32 {
         return say(
             out,
             "ATM_ADMISSION_CONFLICT",
-            "ATM 正在运行：请先在托盘退出 ATM，再运行 recover",
+            i18n::RECOVER_ATM_RUNNING.get(),
             ADMISSION,
         );
     };
@@ -87,7 +82,7 @@ pub fn run(out: Out, r: Request) -> i32 {
             return say(
                 out,
                 "ATM_ADMISSION_CONFLICT",
-                "ATM 的服务仍持有数据目录（可能挂住了）：请先在托盘退出 ATM 或结束它，再运行 recover",
+                i18n::RECOVER_SERVICE_HOLDS.get(),
                 ADMISSION,
             );
         }
@@ -95,7 +90,7 @@ pub fn run(out: Out, r: Request) -> i32 {
             return say(
                 out,
                 "ATM_RECOVER_FAILED",
-                &format!("取不到数据目录的准入：{e:?}"),
+                &i18n::recover_admission_failed(&format!("{e:?}")),
                 FAILED,
             );
         }
@@ -107,7 +102,7 @@ pub fn run(out: Out, r: Request) -> i32 {
             return say(
                 out,
                 "ATM_RECOVER_FAILED",
-                &format!("上次恢复的记录读不出来：{e}"),
+                &i18n::recover_record_unreadable(&e.to_string()),
                 FAILED,
             );
         }
@@ -118,7 +113,7 @@ pub fn run(out: Out, r: Request) -> i32 {
             return say(
                 out,
                 "ATM_RECOVER_FAILED",
-                &format!("列不出备份：{e}"),
+                &i18n::recover_list_failed(&e.to_string()),
                 FAILED,
             );
         }
@@ -128,9 +123,7 @@ pub fn run(out: Out, r: Request) -> i32 {
             return say(
                 out,
                 "ATM_RECOVER_UNFINISHED",
-                &format!(
-                    "上次恢复到备份 {p} 还没做完：只能先续做同一份（atm recover --offline --from {p}）"
-                ),
+                &i18n::recover_unfinished(p),
                 FAILED,
             );
         }
@@ -142,7 +135,7 @@ pub fn run(out: Out, r: Request) -> i32 {
                 return say(
                     out,
                     "ATM_RECOVER_NO_BACKUP",
-                    "没有可用的整库备份（atm recover --offline --list 看原因）",
+                    i18n::RECOVER_NO_USABLE_BACKUP.get(),
                     FAILED,
                 );
             }
@@ -155,7 +148,7 @@ pub fn run(out: Out, r: Request) -> i32 {
                 return say(
                     out,
                     "ATM_RECOVER_NO_BACKUP",
-                    &format!("没有备份 {id}"),
+                    &i18n::recover_no_such_backup(&id),
                     FAILED,
                 );
             }
@@ -163,10 +156,7 @@ pub fn run(out: Out, r: Request) -> i32 {
                 return say(
                     out,
                     "ATM_RECOVER_BACKUP_UNUSABLE",
-                    &format!(
-                        "备份 {id} 不能用：{}",
-                        c.problem.as_deref().unwrap_or_default()
-                    ),
+                    &i18n::recover_backup_unusable(&id, c.problem.as_deref().unwrap_or_default()),
                     FAILED,
                 );
             }
@@ -177,12 +167,11 @@ pub fn run(out: Out, r: Request) -> i32 {
     // R5：确认。
     let (kind, created) = chosen.map_or(("?", "?"), |c| (c.kind.as_str(), c.created_at.as_str()));
     eprintln!(
-        "将把 ATM 数据恢复到整库备份 {id}（{kind}，{created}）。\n\
-         当前数据会整代移入 {}\\quarantine\\，不会删除；备份点之后的写入不会保留，Agent 需要按 ATM_AGENT_GUIDE 重做。",
-        root.display()
+        "{}",
+        i18n::recover_confirm_plan(&id, kind, created, &root.display().to_string())
     );
     if !r.yes {
-        eprint!("请输入备份 ID 确认：");
+        eprint!("{}", i18n::RECOVER_PROMPT.get());
         let _ = std::io::stderr().flush();
         let mut line = String::new();
         let _ = std::io::stdin().lock().read_line(&mut line);
@@ -190,7 +179,7 @@ pub fn run(out: Out, r: Request) -> i32 {
             return say(
                 out,
                 "ATM_RECOVER_NOT_CONFIRMED",
-                "没有确认，什么都没改",
+                i18n::RECOVER_NOT_CONFIRMED.get(),
                 FAILED,
             );
         }
@@ -215,7 +204,7 @@ pub fn run(out: Out, r: Request) -> i32 {
                 "backup_id": done.backup_id,
                 "quarantine": done.quarantine.display().to_string(),
                 "ledgers_lost": done.ledgers_lost,
-                "next": "启动 ATM：第一次启动会记一条「数据库已恢复」并让所有游标失效",
+                "next": i18n::RECOVER_NEXT.get(),
             });
             show(out, &value, &[]);
             OK
@@ -223,13 +212,13 @@ pub fn run(out: Out, r: Request) -> i32 {
         Err(RecoverError::Unusable { id, why }) => say(
             out,
             "ATM_RECOVER_BACKUP_UNUSABLE",
-            &format!("备份 {id} 不能用：{why}"),
+            &i18n::recover_backup_unusable(&id, &why),
             FAILED,
         ),
         Err(e) => say(
             out,
             "ATM_RECOVER_FAILED",
-            &format!("恢复没有做完：{e}。再运行一次 atm recover --offline 会接着做"),
+            &i18n::recover_failed(&e.to_string()),
             FAILED,
         ),
     }
@@ -242,7 +231,7 @@ fn list(out: Out, layout: &Layout) -> i32 {
             return say(
                 out,
                 "ATM_RECOVER_FAILED",
-                &format!("列不出备份：{e}"),
+                &i18n::recover_list_failed(&e.to_string()),
                 FAILED,
             );
         }
@@ -263,7 +252,7 @@ fn list(out: Out, layout: &Layout) -> i32 {
     show(
         out,
         &json!({"backups": rows, "unfinished": pending}),
-        &[("backups", "")],
+        &[("backups", None)],
     );
     OK
 }
@@ -274,7 +263,7 @@ fn install_busy() -> Option<String> {
     let root = install_root(&exe)?;
     let busy = atm_install_state::lock_held(&root)
         || !matches!(atm_install_state::read_journal(&root), Ok(None));
-    busy.then(|| "正在安装或更新 ATM：等它结束后再运行 recover".to_owned())
+    busy.then(|| i18n::RECOVER_INSTALL_BUSY.get().to_owned())
 }
 
 /// `<安装根>\app-<版本>\resources\atm.exe` → `<安装根>`（有 `app.json` 才算）。

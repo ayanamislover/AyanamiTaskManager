@@ -14,12 +14,15 @@
 
 mod discover;
 mod http;
+mod i18n;
 mod migrate;
 mod offline;
 mod recover;
 mod ulid;
 
 use atm_domain::capability::Capability;
+use atm_locale::Text;
+use i18n::{Words, arg, usage};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -34,47 +37,6 @@ const UNAVAILABLE: i32 = 4;
 /// 普通请求的总期限：整库备份、导入预览这类慢操作也在这之内。
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 const AGENT_ID: &str = "atm-cli";
-
-const HELP: &str = "\
-AyanamiTaskManager 命令行
-
-用法：atm [--json] [--compact] <命令> [参数]
-
-  status                                   服务状态
-  doctor [--offline]                       健康检查；--offline 不连服务、只读文件
-  recover --offline [--from <备份 id>] [--list]
-                                           服务不在时从整库备份恢复（先在托盘退出 ATM）
-  migrate --dry-run --source <2.x 根> --out <目录> [--keep-data]
-                                           演练 2.x → 3.0 转换，只写 --out
-  project list | open <代码>
-  project create <路径> --name <名称> [--code <短代码>] [--mode solo|auto|multi]
-  quick add <标题> [--note <备注>]
-  quick list [--status <状态>]
-  quick promote <id> --project <代码> --version <版本>
-  brief <项目>
-  task list <项目> [--status <状态>] [--owner <agent>] [--ready] [--limit <数量>]
-            [--view core|context|full]
-  task show <任务键> [--view core|context|full]
-  task create <项目> --file <计划.json>
-  task patch <任务键> --version <版本> --operation <操作> [--reason <原因>] [--title <标题>]
-  progress <任务键> --summary <摘要> [--percent <0-100>] [--blocker <阻塞说明>]
-  record <项目> --kind <类型> --summary <摘要> [--title <标题>] [--detail <详情>]
-  events <项目> [--since <序列号>] [--limit <数量>]
-  search <关键词> [--project <代码>]
-  backup list [--limit <数量>]
-  import <文件> --project <代码> --preview
-
-只能由用户在 ATM 桌面端操作（本地拒绝，不发请求，退出码 3）：
-  project archive / restore、backup create / restore、export、import（不带 --preview）
-
---json   输出单行 JSON（错误也是，形如 {\"error\":{\"code\":…}}）
---compact 省略空字段与列表字段
-
-退出码：0 成功；1 服务回了错误；2 用法错误；3 只能由用户操作；4 服务不可用；
-5 recover 时 ATM 或安装程序在跑。
-发现服务：ATM_ENDPOINT + ATM_TOKEN（只允许 http://127.0.0.1），否则读 ATM3_DATA_DIR 或
-%LOCALAPPDATA%\\AyanamiTaskManager3 下的 runtime\\daemon.json。
-";
 
 #[derive(Clone, Copy, Default)]
 struct Out {
@@ -104,13 +66,14 @@ fn run(argv: Vec<String>) -> i32 {
             _ => rest.push(arg),
         }
     }
+    resolve_language(out);
     match rest.first().map(String::as_str) {
         None => {
-            eprint!("{HELP}");
+            eprint!("{}", i18n::HELP.get());
             return USAGE;
         }
         Some("-h" | "--help" | "help") => {
-            print!("{HELP}");
+            print!("{}", i18n::HELP.get());
             return OK;
         }
         _ => {}
@@ -124,6 +87,27 @@ fn run(argv: Vec<String>) -> i32 {
         Err(Usage { message, usage }) => return usage_error(out, &message, usage),
     };
     execute(out, plan)
+}
+
+/// 界面语言（ADR-018 第 2 节）：`ATM_LANG` → `N` 的偏好文件 → Windows 显示语言，只读。
+/// `--json` 的输出给 Agent 与脚本解析，字节不随语言变：整个进程固定用中文（与 3.2 相同）。
+fn resolve_language(out: Out) {
+    let lang = if out.json {
+        atm_locale::Lang::ZhCn
+    } else {
+        match discover::data_root() {
+            Some(n) => atm_locale::resolve(&n).lang,
+            None => {
+                atm_locale::resolve_with(
+                    &atm_locale::PrefsRead::Missing,
+                    std::env::var(atm_locale::ENV_VAR).ok().as_deref(),
+                    atm_locale::system_language,
+                )
+                .lang
+            }
+        }
+    };
+    atm_locale::set_current(lang);
 }
 
 // ---- 本地拒绝 ----------------------------------------------------------------------------------
@@ -148,8 +132,8 @@ fn user_only(args: &[String]) -> Option<(&'static str, Capability)> {
 }
 
 fn refuse(out: Out, name: &str, capability: Capability) -> i32 {
-    let entry = capability.user_entry().unwrap_or("ATM 桌面端");
-    let message = format!("该操作只能由用户在 ATM 桌面端操作：{entry}");
+    let entry = capability.user_entry().unwrap_or(i18n::DESKTOP_APP_ZH);
+    let message = i18n::user_only(name, entry);
     if out.json {
         println!(
             "{}",
@@ -175,8 +159,8 @@ struct Usage {
 }
 
 struct Spec {
-    usage: &'static str,
-    positional: &'static [&'static str],
+    usage: Words,
+    positional: &'static [Words],
     valued: &'static [&'static str],
     required: &'static [&'static str],
     flags: &'static [&'static str],
@@ -200,7 +184,7 @@ impl Parsed {
 fn parse_args(spec: &Spec, args: &[String]) -> Result<Parsed, Usage> {
     let bad = |message: String| Usage {
         message,
-        usage: spec.usage,
+        usage: spec.usage.get(),
     };
     let mut parsed = Parsed {
         pos: Vec::new(),
@@ -226,7 +210,7 @@ fn parse_args(spec: &Spec, args: &[String]) -> Result<Parsed, Usage> {
         };
         if spec.flags.contains(&name) {
             if inline.is_some() {
-                return Err(bad(format!("--{name} 不带值")));
+                return Err(bad(i18n::flag_takes_no_value(name)));
             }
             parsed.flags.insert(name.to_owned());
         } else if spec.valued.contains(&name) {
@@ -234,29 +218,27 @@ fn parse_args(spec: &Spec, args: &[String]) -> Result<Parsed, Usage> {
                 Some(value) => value,
                 None => {
                     let Some(value) = args.get(i) else {
-                        return Err(bad(format!("--{name} 缺少值")));
+                        return Err(bad(i18n::missing_value(name)));
                     };
                     i += 1;
                     value.clone()
                 }
             };
             if parsed.opts.insert(name.to_owned(), value).is_some() {
-                return Err(bad(format!("--{name} 给了不止一次")));
+                return Err(bad(i18n::given_twice(name)));
             }
         } else {
-            return Err(bad(format!("不认识的选项 --{name}")));
+            return Err(bad(i18n::unknown_option(name)));
         }
     }
     if parsed.pos.len() < spec.positional.len() {
-        return Err(bad(format!(
-            "缺少参数 {}",
-            spec.positional[parsed.pos.len()]
+        return Err(bad(i18n::missing_argument(
+            spec.positional[parsed.pos.len()].get(),
         )));
     }
     if parsed.pos.len() > spec.positional.len() {
-        return Err(bad(format!(
-            "多余的参数 {}",
-            parsed.pos[spec.positional.len()]
+        return Err(bad(i18n::extra_argument(
+            &parsed.pos[spec.positional.len()],
         )));
     }
     if let Some(missing) = spec
@@ -264,7 +246,7 @@ fn parse_args(spec: &Spec, args: &[String]) -> Result<Parsed, Usage> {
         .iter()
         .find(|r| !parsed.opts.contains_key(**r))
     {
-        return Err(bad(format!("缺少必填选项 --{missing}")));
+        return Err(bad(i18n::missing_required(missing)));
     }
     Ok(parsed)
 }
@@ -276,7 +258,7 @@ fn usage_error(out: Out, message: &str, usage: &str) -> i32 {
             json!({"error": {"code": "USAGE", "message": message, "usage": usage}})
         );
     } else {
-        eprintln!("用法错误：{message}\n用法：{usage}\n完整说明：atm --help");
+        eprintln!("{}", i18n::usage_error(message, usage));
     }
     USAGE
 }
@@ -292,7 +274,7 @@ enum Plan {
     /// 读：`list` 是人读输出时按行展开的列表字段（按顺序，每个一节）。
     Get {
         path: String,
-        list: &'static [(&'static str, &'static str)],
+        list: &'static [(&'static str, Option<Text>)],
     },
     Post {
         path: String,
@@ -313,7 +295,7 @@ enum Plan {
     },
 }
 
-const NO_LIST: &[(&str, &str)] = &[];
+const NO_LIST: &[(&str, Option<Text>)] = &[];
 
 fn plan(args: &[String]) -> Result<Plan, Usage> {
     let first = args[0].as_str();
@@ -323,8 +305,8 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
             Some(sub) => (format!("{first} {sub}"), &args[2..]),
             None => {
                 return Err(Usage {
-                    message: format!("{first} 后面要跟子命令"),
-                    usage: group_usage(first),
+                    message: i18n::needs_subcommand(first),
+                    usage: group_usage(first).get(),
                 });
             }
         }
@@ -332,37 +314,34 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
         (first.to_owned(), &args[1..])
     };
     let spec = spec(&name).ok_or_else(|| Usage {
-        message: format!("不认识的命令 {name}"),
+        message: i18n::unknown_command(&name),
         usage: if group {
             group_usage(first)
         } else {
-            "atm --help"
-        },
+            usage::HELP
+        }
+        .get(),
     })?;
     let p = parse_args(spec, rest)?;
     let bad = |message: String| Usage {
         message,
-        usage: spec.usage,
+        usage: spec.usage.get(),
     };
     let int = |name: &str, value: &str| -> Result<i64, Usage> {
         value
             .trim()
             .parse::<i64>()
-            .map_err(|_| bad(format!("--{name} 要写整数，收到 {value}")))
+            .map_err(|_| bad(i18n::not_an_integer(name, value)))
     };
     let pos = |i: usize| p.pos[i].clone();
     Ok(match name.as_str() {
         "status" => Plan::Status,
         "doctor" if p.flag("offline") => Plan::DoctorOffline,
         "recover" if !p.flag("offline") => {
-            return Err(bad(
-                "recover 只有离线形式：atm recover --offline（服务在跑时会被拒绝）".into(),
-            ));
+            return Err(bad(i18n::RECOVER_OFFLINE_ONLY.get().into()));
         }
         "migrate" if !p.flag("dry-run") => {
-            return Err(bad(
-                "migrate 只有演练形式：atm migrate --dry-run --source <2.x 根> --out <目录>（真正的转换由 ATM 启动时完成）".into(),
-            ));
+            return Err(bad(i18n::MIGRATE_DRY_RUN_ONLY.get().into()));
         }
         "migrate" => Plan::Migrate(migrate::Request {
             source: p.opt("source").unwrap_or_default().to_owned(),
@@ -377,7 +356,7 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
         "doctor" => Plan::Doctor,
         "project list" => Plan::Get {
             path: "/api/v1/projects".into(),
-            list: &[("projects", "")],
+            list: &[("projects", None)],
         },
         "project open" => Plan::Get {
             path: format!("/api/v1/projects/{}", seg(&pos(0))),
@@ -385,14 +364,12 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
         },
         "project create" => {
             let path = std::path::absolute(pos(0))
-                .map_err(|e| bad(format!("路径无效：{e}")))?
+                .map_err(|e| bad(i18n::invalid_path(&e.to_string())))?
                 .to_string_lossy()
                 .into_owned();
             let mode = p.opt("mode").unwrap_or("auto").to_ascii_uppercase();
             if !matches!(mode.as_str(), "SOLO" | "AUTO" | "MULTI") {
-                return Err(bad(format!(
-                    "--mode 只能是 solo、auto 或 multi，收到 {mode}"
-                )));
+                return Err(bad(i18n::mode_invalid(&mode)));
             }
             let mut body = json!({
                 "name": p.opt("name"),
@@ -424,7 +401,7 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
                 "/api/v1/quick-tasks",
                 &[("status", p.opt("status").map(str::to_ascii_uppercase))],
             ),
-            list: &[("quick_tasks", "")],
+            list: &[("quick_tasks", None)],
         },
         "quick promote" => Plan::Post {
             path: format!("/api/v1/quick-tasks/{}/promote", seg(&pos(0))),
@@ -445,7 +422,7 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
                 None => 20,
             };
             if limit < 1 {
-                return Err(bad("--limit 至少是 1".into()));
+                return Err(bad(i18n::LIMIT_AT_LEAST_ONE.get().into()));
             }
             let status = p.opt("status").map(|s| {
                 if matches!(s.to_ascii_lowercase().as_str(), "open" | "closed" | "all") {
@@ -491,15 +468,15 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
             let project = pos(0);
             let file = p.opt("file").unwrap_or_default();
             let text = std::fs::read_to_string(file)
-                .map_err(|e| bad(format!("读不了计划文件 {file}：{e}")))?;
+                .map_err(|e| bad(i18n::plan_unreadable(file, &e.to_string())))?;
             let plan: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-                .map_err(|e| bad(format!("计划文件不是 JSON：{e}")))?;
+                .map_err(|e| bad(i18n::plan_not_json(&e.to_string())))?;
             let Some(items) = plan.get("items").filter(|v| v.is_array()) else {
-                return Err(bad("计划文件要写成 {\"items\": [...]}".into()));
+                return Err(bad(i18n::PLAN_SHAPE.get().into()));
             };
             Plan::Session {
                 path: format!("/api/v1/projects/{}/work-items", seg(&project)),
-                title: "CLI 创建计划".into(),
+                title: i18n::SESSION_CREATE_PLAN.into(),
                 body: json!({"items": items}),
                 project,
             }
@@ -520,7 +497,7 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
             }
             Plan::Session {
                 path: format!("/api/v1/projects/{}/work-items/patch", seg(&project)),
-                title: format!("CLI 更新 {key}"),
+                title: format!("{} {key}", i18n::SESSION_PATCH_PREFIX),
                 body: json!({"items": [item]}),
                 project,
             }
@@ -575,7 +552,7 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
                         ("limit", limit.map(|l| l.to_string())),
                     ],
                 ),
-                list: &[("events", "")],
+                list: &[("events", None)],
             }
         }
         "search" => {
@@ -585,7 +562,7 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
             };
             Plan::Get {
                 path: with_query(&base, &[("query", Some(pos(0)))]),
-                list: &[("hits", "")],
+                list: &[("hits", None)],
             }
         }
         "backup list" => {
@@ -596,18 +573,15 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
                     &[("limit", limit.map(|l| l.to_string()))],
                 ),
                 list: &[
-                    ("backups", "3.0 整库备份"),
-                    (
-                        "legacyBackups",
-                        "2.x 备份（只能在应用内作为项目或知识库导入）",
-                    ),
+                    ("backups", Some(i18n::HEADING_BACKUPS)),
+                    ("legacyBackups", Some(i18n::HEADING_LEGACY_BACKUPS)),
                 ],
             }
         }
         "import" => {
             let file = pos(0);
-            let content =
-                std::fs::read_to_string(&file).map_err(|e| bad(format!("读不了 {file}：{e}")))?;
+            let content = std::fs::read_to_string(&file)
+                .map_err(|e| bad(i18n::file_unreadable(&file, &e.to_string())))?;
             let source = std::path::absolute(&file)
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or(file);
@@ -627,114 +601,72 @@ fn spec(name: &str) -> Option<&'static Spec> {
         };
     }
     Some(match name {
-        "status" => s!("atm status", [], [], [], []),
-        "doctor" => s!("atm doctor [--offline]", [], [], [], ["offline"]),
+        "status" => s!(usage::STATUS, [], [], [], []),
+        "doctor" => s!(usage::DOCTOR, [], [], [], ["offline"]),
         "migrate" => s!(
-            "atm migrate --dry-run --source <2.x 根> --out <目录> [--keep-data]",
+            usage::MIGRATE,
             [],
             ["source", "out"],
             ["source", "out"],
             ["dry-run", "keep-data"]
         ),
-        "recover" => s!(
-            "atm recover --offline [--from <备份 id>] [--list]",
-            [],
-            ["from"],
-            [],
-            ["offline", "list", "yes"]
-        ),
-        "project list" => s!("atm project list", [], [], [], []),
-        "project open" => s!("atm project open <代码>", ["<代码>"], [], [], []),
+        "recover" => s!(usage::RECOVER, [], ["from"], [], ["offline", "list", "yes"]),
+        "project list" => s!(usage::PROJECT_LIST, [], [], [], []),
+        "project open" => s!(usage::PROJECT_OPEN, [arg::CODE], [], [], []),
         "project create" => s!(
-            "atm project create <路径> --name <名称> [--code <短代码>] [--mode solo|auto|multi]",
-            ["<路径>"],
+            usage::PROJECT_CREATE,
+            [arg::PATH],
             ["name", "code", "mode"],
             ["name"],
             []
         ),
-        "quick add" => s!(
-            "atm quick add <标题> [--note <备注>]",
-            ["<标题>"],
-            ["note"],
-            [],
-            []
-        ),
-        "quick list" => s!("atm quick list [--status <状态>]", [], ["status"], [], []),
+        "quick add" => s!(usage::QUICK_ADD, [arg::TITLE], ["note"], [], []),
+        "quick list" => s!(usage::QUICK_LIST, [], ["status"], [], []),
         "quick promote" => s!(
-            "atm quick promote <id> --project <代码> --version <版本>",
-            ["<id>"],
+            usage::QUICK_PROMOTE,
+            [arg::ID],
             ["project", "version"],
             ["project", "version"],
             []
         ),
-        "brief" => s!("atm brief <项目>", ["<项目>"], [], [], []),
+        "brief" => s!(usage::BRIEF, [arg::PROJECT], [], [], []),
         "task list" => s!(
-            "atm task list <项目> [--status <状态>] [--owner <agent>] [--ready] [--limit <数量>] [--view core|context|full]",
-            ["<项目>"],
+            usage::TASK_LIST,
+            [arg::PROJECT],
             ["status", "owner", "limit", "view"],
             [],
             ["ready"]
         ),
-        "task show" => s!(
-            "atm task show <任务键> [--view core|context|full]",
-            ["<任务键>"],
-            ["view"],
-            [],
-            []
-        ),
-        "task create" => s!(
-            "atm task create <项目> --file <计划.json>",
-            ["<项目>"],
-            ["file"],
-            ["file"],
-            []
-        ),
+        "task show" => s!(usage::TASK_SHOW, [arg::TASK_KEY], ["view"], [], []),
+        "task create" => s!(usage::TASK_CREATE, [arg::PROJECT], ["file"], ["file"], []),
         "task patch" => s!(
-            "atm task patch <任务键> --version <版本> --operation <操作> [--reason <原因>] [--title <标题>]",
-            ["<任务键>"],
+            usage::TASK_PATCH,
+            [arg::TASK_KEY],
             ["version", "operation", "reason", "title"],
             ["version", "operation"],
             []
         ),
         "progress" => s!(
-            "atm progress <任务键> --summary <摘要> [--percent <0-100>] [--blocker <阻塞说明>]",
-            ["<任务键>"],
+            usage::PROGRESS,
+            [arg::TASK_KEY],
             ["summary", "percent", "blocker"],
             ["summary"],
             []
         ),
         "record" => s!(
-            "atm record <项目> --kind <类型> --summary <摘要> [--title <标题>] [--detail <详情>]",
-            ["<项目>"],
+            usage::RECORD,
+            [arg::PROJECT],
             ["kind", "summary", "title", "detail"],
             ["kind", "summary"],
             []
         ),
-        "events" => s!(
-            "atm events <项目> [--since <序列号>] [--limit <数量>]",
-            ["<项目>"],
-            ["since", "limit"],
-            [],
-            []
-        ),
-        "search" => s!(
-            "atm search <关键词> [--project <代码>]",
-            ["<关键词>"],
-            ["project"],
-            [],
-            []
-        ),
+        "events" => s!(usage::EVENTS, [arg::PROJECT], ["since", "limit"], [], []),
+        "search" => s!(usage::SEARCH, [arg::QUERY], ["project"], [], []),
         // 3.0 的备份是整库的：--project 照收不过滤（与服务端一致）。
-        "backup list" => s!(
-            "atm backup list [--limit <数量>]",
-            [],
-            ["limit", "project"],
-            [],
-            []
-        ),
+        "backup list" => s!(usage::BACKUP_LIST, [], ["limit", "project"], [], []),
         "import" => s!(
-            "atm import <文件> --project <代码> --preview",
-            ["<文件>"],
+            usage::IMPORT,
+            [arg::FILE],
             ["project"],
             ["project"],
             ["preview"]
@@ -743,14 +675,12 @@ fn spec(name: &str) -> Option<&'static Spec> {
     })
 }
 
-fn group_usage(group: &str) -> &'static str {
+fn group_usage(group: &str) -> Words {
     match group {
-        "project" => "atm project list | open <代码> | create <路径> --name <名称>",
-        "quick" => "atm quick add <标题> | list | promote <id> --project <代码> --version <版本>",
-        "task" => {
-            "atm task list <项目> | show <任务键> | create <项目> --file <计划.json> | patch <任务键> …"
-        }
-        _ => "atm backup list",
+        "project" => usage::GROUP_PROJECT,
+        "quick" => usage::GROUP_QUICK,
+        "task" => usage::GROUP_TASK,
+        _ => usage::GROUP_BACKUP,
     }
 }
 
@@ -765,7 +695,7 @@ fn project_of(key: &str) -> Result<String, String> {
         {
             Ok(upper[..at].to_owned())
         }
-        _ => Err(format!("无效任务键：{key}（应形如 ATM-T-0001）")),
+        _ => Err(i18n::invalid_task_key(key)),
     }
 }
 
@@ -884,7 +814,7 @@ fn execute(out: Out, plan: Plan) -> i32 {
         Ok(value) => {
             let list = match &plan {
                 Plan::Get { list, .. } => *list,
-                Plan::TaskList { .. } => &[("items", "")],
+                Plan::TaskList { .. } => &[("items", None)],
                 _ => NO_LIST,
             };
             show(out, &value, list);
@@ -924,7 +854,7 @@ fn in_session(
     else {
         return Err(Failure::Server {
             status: 200,
-            body: json!({"code": "INVALID_RESPONSE", "message": "开始 session 的回执里没有 session id"}),
+            body: json!({"code": "INVALID_RESPONSE", "message": i18n::NO_SESSION_ID.get()}),
         });
     };
     let mut body = body.clone();
@@ -937,15 +867,15 @@ fn in_session(
             "error",
             body.get("message")
                 .and_then(Value::as_str)
-                .unwrap_or("CLI 操作失败")
+                .unwrap_or(i18n::SESSION_FAILED)
                 .chars()
                 .take(500)
                 .collect(),
         ),
-        Err(_) => ("error", "CLI 操作没有收到完整的响应".to_owned()),
+        Err(_) => ("error", i18n::SESSION_INCOMPLETE.to_owned()),
     };
     let summary = if summary.trim().is_empty() {
-        "CLI 操作".to_owned()
+        i18n::SESSION_DEFAULT.to_owned()
     } else {
         summary
     };
@@ -972,7 +902,7 @@ fn in_session(
         ended = end("paused");
     }
     if ended.is_err() && result.is_ok() {
-        eprintln!("提示：写入已完成，但 session {session} 没有正常结束；它会按超时自动关闭。");
+        eprintln!("{}", i18n::session_not_closed(&session));
     }
     result
 }
@@ -1040,7 +970,7 @@ fn unavailable(out: Out, why: &discover::Unavailable, diagnose: bool) -> i32 {
     if out.json {
         println!("{}", json!({ "error": error }));
     } else {
-        eprintln!("{}：{}", why.code(), why.message());
+        eprintln!("{}", i18n::code_line(why.code(), &why.message()));
         if diagnose && let Some(local) = error.get("local") {
             let mut buf = String::new();
             lines(&mut buf, local, out.compact);
@@ -1055,12 +985,12 @@ fn fail(out: Out, failure: Failure) -> i32 {
         Failure::Server { status, body } => (Some(status), body),
         Failure::Unsent => (
             None,
-            json!({"code": "ATM_RUNTIME_UNAVAILABLE", "message": "连不上 ATM 服务：请求没有送到", "committed": false}),
+            json!({"code": "ATM_RUNTIME_UNAVAILABLE", "message": i18n::UNSENT.get(), "committed": false}),
         ),
         Failure::Response => (
             None,
             json!({"code": "ATM_RESPONSE_INCOMPLETE",
-                   "message": "请求已送到但响应没收全：写操作是否提交未知，请先读回核对再决定是否重试",
+                   "message": i18n::RESPONSE_INCOMPLETE.get(),
                    "committed": "unknown"}),
         ),
     };
@@ -1075,22 +1005,20 @@ fn fail(out: Out, failure: Failure) -> i32 {
         return exit;
     }
     let message = body.get("message").and_then(Value::as_str).unwrap_or("");
-    eprintln!("{code}：{message}");
+    eprintln!("{}", i18n::code_line(code, message));
     // 信封的 committed：false / true / "unknown"。
     match body.get("committed") {
-        Some(Value::Bool(true)) => eprintln!("已提交：是"),
-        Some(Value::String(state)) => {
-            eprintln!("是否已提交：{state}（先读回核对，再决定是否重试）")
-        }
+        Some(Value::Bool(true)) => eprintln!("{}", i18n::COMMITTED_YES.get()),
+        Some(Value::String(state)) => eprintln!("{}", i18n::committed_state(state)),
         _ => {}
     }
     if let Some(problems) = body.get("problems").filter(|p| !p.is_null()) {
-        eprintln!("问题：{problems}");
+        eprintln!("{}", i18n::problems_line(&problems.to_string()));
     }
     if let Some(fix) = body.get("fix").and_then(Value::as_object) {
         for key in ["why", "message"] {
             if let Some(text) = fix.get(key).and_then(Value::as_str) {
-                eprintln!("下一步：{text}");
+                eprintln!("{}", i18n::next_line(text));
             }
         }
     }
@@ -1099,13 +1027,13 @@ fn fail(out: Out, failure: Failure) -> i32 {
 
 // ---- 输出 ----------------------------------------------------------------------------------------
 
-fn show(out: Out, value: &Value, list: &[(&str, &str)]) {
+fn show(out: Out, value: &Value, list: &[(&str, Option<Text>)]) {
     let mut buf = String::new();
     if out.json {
         buf.push_str(&value.to_string());
         buf.push('\n');
     } else {
-        let sections: Vec<(&str, &Vec<Value>)> = list
+        let sections: Vec<(Option<Text>, &Vec<Value>)> = list
             .iter()
             .filter_map(|(key, heading)| {
                 value
@@ -1120,12 +1048,12 @@ fn show(out: Out, value: &Value, list: &[(&str, &str)]) {
             let headed = sections.len() > 1;
             for (heading, rows) in sections {
                 if headed {
-                    buf.push_str(&format!("{heading}：\n"));
+                    buf.push_str(&i18n::heading_line(heading.map_or("", Text::get)));
                 }
                 rows_into(&mut buf, rows);
             }
             if value.get("has_more").and_then(Value::as_bool) == Some(true) {
-                buf.push_str("……还有更多，用 --json 查看完整结果\n");
+                buf.push_str(i18n::MORE_ROWS.get());
             }
         }
     }
@@ -1135,7 +1063,7 @@ fn show(out: Out, value: &Value, list: &[(&str, &str)]) {
 
 fn rows_into(buf: &mut String, rows: &[Value]) {
     if rows.is_empty() {
-        buf.push_str("没有记录。\n");
+        buf.push_str(i18n::NO_ROWS.get());
         return;
     }
     let text = |row: &Value, keys: &[&str]| {

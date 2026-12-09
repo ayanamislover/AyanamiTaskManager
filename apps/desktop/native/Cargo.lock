@@ -93,6 +93,7 @@ dependencies = [
  "atm-http",
  "atm-install-state",
  "atm-jobs",
+ "atm-locale",
  "atm-service",
  "atm-store",
  "rusqlite",

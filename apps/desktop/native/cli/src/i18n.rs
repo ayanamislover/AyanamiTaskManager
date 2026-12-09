@@ -1,0 +1,832 @@
+//! atm.exe 自己给人看的文字（ADR-018 第 2、5 节）：帮助、用法与本地错误、`doctor` / `recover` / `migrate` 的说明。
+//!
+//! - 语言在 `run` 开头按 `ATM_LANG` → `N` 的偏好文件 → 系统显示语言解析一次（只读）。
+//! - **`--json` 时整个进程固定用中文**：JSON 是给 Agent 与脚本解析的，字节不随语言变（字段名、错误码、
+//!   `message` 都与 3.2 一致）。英文只出现在给人看的文本输出里。
+//! - 经 Agent HTTP 转来的服务端 `message` 属于 Agent 路径，保持中文（3.3.0 的已知限制），CLI 同时打印错误码。
+//! - 文末「固定中文」一节是写进 ATM 的数据（session 标题与结束摘要）和 JSON 里的固定值，不随语言变。
+
+use atm_locale::{Lang, Text, current};
+
+/// 用法里的一段：纯 ASCII 的（`atm status`）两种语言相同，其余中英成对。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Words {
+    Same(&'static str),
+    Pair(Text),
+}
+
+impl Words {
+    pub fn get(self) -> &'static str {
+        match self {
+            Words::Same(text) => text,
+            Words::Pair(text) => text.get(),
+        }
+    }
+}
+
+pub const HELP: Text = Text::new(
+    "\
+AyanamiTaskManager 命令行
+
+用法：atm [--json] [--compact] <命令> [参数]
+
+  status                                   服务状态
+  doctor [--offline]                       健康检查；--offline 不连服务、只读文件
+  recover --offline [--from <备份 id>] [--list]
+                                           服务不在时从整库备份恢复（先在托盘退出 ATM）
+  migrate --dry-run --source <2.x 根> --out <目录> [--keep-data]
+                                           演练 2.x → 3.0 转换，只写 --out
+  project list | open <代码>
+  project create <路径> --name <名称> [--code <短代码>] [--mode solo|auto|multi]
+  quick add <标题> [--note <备注>]
+  quick list [--status <状态>]
+  quick promote <id> --project <代码> --version <版本>
+  brief <项目>
+  task list <项目> [--status <状态>] [--owner <agent>] [--ready] [--limit <数量>]
+            [--view core|context|full]
+  task show <任务键> [--view core|context|full]
+  task create <项目> --file <计划.json>
+  task patch <任务键> --version <版本> --operation <操作> [--reason <原因>] [--title <标题>]
+  progress <任务键> --summary <摘要> [--percent <0-100>] [--blocker <阻塞说明>]
+  record <项目> --kind <类型> --summary <摘要> [--title <标题>] [--detail <详情>]
+  events <项目> [--since <序列号>] [--limit <数量>]
+  search <关键词> [--project <代码>]
+  backup list [--limit <数量>]
+  import <文件> --project <代码> --preview
+
+只能由用户在 ATM 桌面端操作（本地拒绝，不发请求，退出码 3）：
+  project archive / restore、backup create / restore、export、import（不带 --preview）
+
+--json   输出单行 JSON（错误也是，形如 {\"error\":{\"code\":…}}）
+--compact 省略空字段与列表字段
+
+退出码：0 成功；1 服务回了错误；2 用法错误；3 只能由用户操作；4 服务不可用；
+5 recover 时 ATM 或安装程序在跑。
+发现服务：ATM_ENDPOINT + ATM_TOKEN（只允许 http://127.0.0.1），否则读 ATM3_DATA_DIR 或
+%LOCALAPPDATA%\\AyanamiTaskManager3 下的 runtime\\daemon.json。
+",
+    "\
+AyanamiTaskManager command line
+
+Usage: atm [--json] [--compact] <command> [arguments]
+
+  status                                   Service status
+  doctor [--offline]                       Health check; --offline reads files only, no service
+  recover --offline [--from <backup-id>] [--list]
+                                           Restore a full backup while the service is down
+                                           (quit ATM from the tray first)
+  migrate --dry-run --source <2.x-root> --out <folder> [--keep-data]
+                                           Rehearse the 2.x -> 3.0 conversion, writing only to --out
+  project list | open <code>
+  project create <path> --name <name> [--code <short-code>] [--mode solo|auto|multi]
+  quick add <title> [--note <note>]
+  quick list [--status <status>]
+  quick promote <id> --project <code> --version <version>
+  brief <project>
+  task list <project> [--status <status>] [--owner <agent>] [--ready] [--limit <count>]
+            [--view core|context|full]
+  task show <task-key> [--view core|context|full]
+  task create <project> --file <plan.json>
+  task patch <task-key> --version <version> --operation <operation> [--reason <reason>] [--title <title>]
+  progress <task-key> --summary <summary> [--percent <0-100>] [--blocker <blocker>]
+  record <project> --kind <kind> --summary <summary> [--title <title>] [--detail <detail>]
+  events <project> [--since <sequence>] [--limit <count>]
+  search <query> [--project <code>]
+  backup list [--limit <count>]
+  import <file> --project <code> --preview
+
+Only the user can do these, in the ATM desktop app (refused locally, no request sent, exit code 3):
+  project archive / restore, backup create / restore, export, import (without --preview)
+
+--json    Print one line of JSON (errors too, like {\"error\":{\"code\":...}}).
+          JSON output is the same in every interface language.
+--compact Leave out empty and list fields
+
+Exit codes: 0 success; 1 the service returned an error; 2 usage error; 3 user only;
+4 service unavailable; 5 ATM or the installer is running (recover).
+Finding the service: ATM_ENDPOINT + ATM_TOKEN (http://127.0.0.1 only), otherwise
+runtime\\daemon.json under ATM3_DATA_DIR or %LOCALAPPDATA%\\AyanamiTaskManager3.
+",
+);
+
+// ---------- 本地拒绝（只能由用户操作） ----------
+
+/// `zh_entry` 是 `Capability::user_entry` 的中文入口（JSON 里原样给出）；英文按命令给出对应的入口。
+pub fn user_only(command: &str, zh_entry: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("该操作只能由用户在 ATM 桌面端操作：{zh_entry}"),
+        Lang::En => {
+            let entry = match command {
+                "project archive" => "ATM window > Project > Archive",
+                "project restore" => "ATM window > Project > Unarchive",
+                "backup create" => "ATM window > Project data > Back up",
+                "backup restore" => "ATM window > Project data > Restore from backup",
+                "export" => "ATM window > Project data > Export",
+                "import" => "ATM window > Project data > Import",
+                _ => "ATM desktop app",
+            };
+            format!("Only the user can do this, in the ATM desktop app: {entry}")
+        }
+    }
+}
+
+// ---------- 参数与用法 ----------
+
+pub fn flag_takes_no_value(name: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("--{name} 不带值"),
+        Lang::En => format!("--{name} doesn't take a value"),
+    }
+}
+
+pub fn missing_value(name: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("--{name} 缺少值"),
+        Lang::En => format!("--{name} needs a value"),
+    }
+}
+
+pub fn given_twice(name: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("--{name} 给了不止一次"),
+        Lang::En => format!("--{name} was given more than once"),
+    }
+}
+
+pub fn unknown_option(name: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("不认识的选项 --{name}"),
+        Lang::En => format!("Unknown option --{name}"),
+    }
+}
+
+pub fn missing_argument(placeholder: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("缺少参数 {placeholder}"),
+        Lang::En => format!("Missing argument {placeholder}"),
+    }
+}
+
+pub fn extra_argument(argument: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("多余的参数 {argument}"),
+        Lang::En => format!("Unexpected argument {argument}"),
+    }
+}
+
+pub fn missing_required(name: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("缺少必填选项 --{name}"),
+        Lang::En => format!("Missing required option --{name}"),
+    }
+}
+
+pub fn usage_error(message: &str, usage: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("用法错误：{message}\n用法：{usage}\n完整说明：atm --help"),
+        Lang::En => format!("Usage error: {message}\nUsage: {usage}\nFull help: atm --help"),
+    }
+}
+
+pub fn needs_subcommand(group: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("{group} 后面要跟子命令"),
+        Lang::En => format!("{group} needs a subcommand"),
+    }
+}
+
+pub fn unknown_command(name: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("不认识的命令 {name}"),
+        Lang::En => format!("Unknown command {name}"),
+    }
+}
+
+pub fn not_an_integer(name: &str, value: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("--{name} 要写整数，收到 {value}"),
+        Lang::En => format!("--{name} must be a whole number, got {value}"),
+    }
+}
+
+pub const RECOVER_OFFLINE_ONLY: Text = Text::new(
+    "recover 只有离线形式：atm recover --offline（服务在跑时会被拒绝）",
+    "recover only has an offline form: atm recover --offline (refused while the service runs)",
+);
+
+pub const MIGRATE_DRY_RUN_ONLY: Text = Text::new(
+    "migrate 只有演练形式：atm migrate --dry-run --source <2.x 根> --out <目录>（真正的转换由 ATM 启动时完成）",
+    "migrate only has a rehearsal form: atm migrate --dry-run --source <2.x-root> --out <folder> (the real conversion happens when ATM starts)",
+);
+
+pub fn invalid_path(error: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("路径无效：{error}"),
+        Lang::En => format!("Invalid path: {error}"),
+    }
+}
+
+pub fn mode_invalid(mode: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("--mode 只能是 solo、auto 或 multi，收到 {mode}"),
+        Lang::En => format!("--mode must be solo, auto or multi, got {mode}"),
+    }
+}
+
+pub const LIMIT_AT_LEAST_ONE: Text = Text::new("--limit 至少是 1", "--limit must be at least 1");
+
+pub fn plan_unreadable(file: &str, error: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("读不了计划文件 {file}：{error}"),
+        Lang::En => format!("Can't read the plan file {file}: {error}"),
+    }
+}
+
+pub fn plan_not_json(error: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("计划文件不是 JSON：{error}"),
+        Lang::En => format!("The plan file isn't JSON: {error}"),
+    }
+}
+
+pub const PLAN_SHAPE: Text = Text::new(
+    "计划文件要写成 {\"items\": [...]}",
+    "The plan file must look like {\"items\": [...]}",
+);
+
+pub fn file_unreadable(file: &str, error: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("读不了 {file}：{error}"),
+        Lang::En => format!("Can't read {file}: {error}"),
+    }
+}
+
+pub fn invalid_task_key(key: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("无效任务键：{key}（应形如 ATM-T-0001）"),
+        Lang::En => format!("Invalid task key: {key} (expected something like ATM-T-0001)"),
+    }
+}
+
+/// 各命令的用法（错误提示里给出）。
+pub mod usage {
+    use super::Words::{self, Pair, Same};
+    use atm_locale::Text;
+
+    pub const STATUS: Words = Same("atm status");
+    pub const DOCTOR: Words = Same("atm doctor [--offline]");
+    pub const HELP: Words = Same("atm --help");
+    pub const MIGRATE: Words = Pair(Text::new(
+        "atm migrate --dry-run --source <2.x 根> --out <目录> [--keep-data]",
+        "atm migrate --dry-run --source <2.x-root> --out <folder> [--keep-data]",
+    ));
+    pub const RECOVER: Words = Pair(Text::new(
+        "atm recover --offline [--from <备份 id>] [--list]",
+        "atm recover --offline [--from <backup-id>] [--list]",
+    ));
+    pub const PROJECT_LIST: Words = Same("atm project list");
+    pub const PROJECT_OPEN: Words = Pair(Text::new(
+        "atm project open <代码>",
+        "atm project open <code>",
+    ));
+    pub const PROJECT_CREATE: Words = Pair(Text::new(
+        "atm project create <路径> --name <名称> [--code <短代码>] [--mode solo|auto|multi]",
+        "atm project create <path> --name <name> [--code <short-code>] [--mode solo|auto|multi]",
+    ));
+    pub const QUICK_ADD: Words = Pair(Text::new(
+        "atm quick add <标题> [--note <备注>]",
+        "atm quick add <title> [--note <note>]",
+    ));
+    pub const QUICK_LIST: Words = Pair(Text::new(
+        "atm quick list [--status <状态>]",
+        "atm quick list [--status <status>]",
+    ));
+    pub const QUICK_PROMOTE: Words = Pair(Text::new(
+        "atm quick promote <id> --project <代码> --version <版本>",
+        "atm quick promote <id> --project <code> --version <version>",
+    ));
+    pub const BRIEF: Words = Pair(Text::new("atm brief <项目>", "atm brief <project>"));
+    pub const TASK_LIST: Words = Pair(Text::new(
+        "atm task list <项目> [--status <状态>] [--owner <agent>] [--ready] [--limit <数量>] [--view core|context|full]",
+        "atm task list <project> [--status <status>] [--owner <agent>] [--ready] [--limit <count>] [--view core|context|full]",
+    ));
+    pub const TASK_SHOW: Words = Pair(Text::new(
+        "atm task show <任务键> [--view core|context|full]",
+        "atm task show <task-key> [--view core|context|full]",
+    ));
+    pub const TASK_CREATE: Words = Pair(Text::new(
+        "atm task create <项目> --file <计划.json>",
+        "atm task create <project> --file <plan.json>",
+    ));
+    pub const TASK_PATCH: Words = Pair(Text::new(
+        "atm task patch <任务键> --version <版本> --operation <操作> [--reason <原因>] [--title <标题>]",
+        "atm task patch <task-key> --version <version> --operation <operation> [--reason <reason>] [--title <title>]",
+    ));
+    pub const PROGRESS: Words = Pair(Text::new(
+        "atm progress <任务键> --summary <摘要> [--percent <0-100>] [--blocker <阻塞说明>]",
+        "atm progress <task-key> --summary <summary> [--percent <0-100>] [--blocker <blocker>]",
+    ));
+    pub const RECORD: Words = Pair(Text::new(
+        "atm record <项目> --kind <类型> --summary <摘要> [--title <标题>] [--detail <详情>]",
+        "atm record <project> --kind <kind> --summary <summary> [--title <title>] [--detail <detail>]",
+    ));
+    pub const EVENTS: Words = Pair(Text::new(
+        "atm events <项目> [--since <序列号>] [--limit <数量>]",
+        "atm events <project> [--since <sequence>] [--limit <count>]",
+    ));
+    pub const SEARCH: Words = Pair(Text::new(
+        "atm search <关键词> [--project <代码>]",
+        "atm search <query> [--project <code>]",
+    ));
+    pub const BACKUP_LIST: Words = Pair(Text::new(
+        "atm backup list [--limit <数量>]",
+        "atm backup list [--limit <count>]",
+    ));
+    pub const IMPORT: Words = Pair(Text::new(
+        "atm import <文件> --project <代码> --preview",
+        "atm import <file> --project <code> --preview",
+    ));
+    pub const GROUP_PROJECT: Words = Pair(Text::new(
+        "atm project list | open <代码> | create <路径> --name <名称>",
+        "atm project list | open <code> | create <path> --name <name>",
+    ));
+    pub const GROUP_QUICK: Words = Pair(Text::new(
+        "atm quick add <标题> | list | promote <id> --project <代码> --version <版本>",
+        "atm quick add <title> | list | promote <id> --project <code> --version <version>",
+    ));
+    pub const GROUP_TASK: Words = Pair(Text::new(
+        "atm task list <项目> | show <任务键> | create <项目> --file <计划.json> | patch <任务键> …",
+        "atm task list <project> | show <task-key> | create <project> --file <plan.json> | patch <task-key> ...",
+    ));
+    pub const GROUP_BACKUP: Words = Same("atm backup list");
+}
+
+/// 位置参数的占位名（「缺少参数 <代码>」）。
+pub mod arg {
+    use super::Words::{self, Pair, Same};
+    use atm_locale::Text;
+
+    pub const CODE: Words = Pair(Text::new("<代码>", "<code>"));
+    pub const PATH: Words = Pair(Text::new("<路径>", "<path>"));
+    pub const TITLE: Words = Pair(Text::new("<标题>", "<title>"));
+    pub const ID: Words = Same("<id>");
+    pub const PROJECT: Words = Pair(Text::new("<项目>", "<project>"));
+    pub const TASK_KEY: Words = Pair(Text::new("<任务键>", "<task-key>"));
+    pub const QUERY: Words = Pair(Text::new("<关键词>", "<query>"));
+    pub const FILE: Words = Pair(Text::new("<文件>", "<file>"));
+}
+
+// ---------- 请求与应答 ----------
+
+pub const NO_SESSION_ID: Text = Text::new(
+    "开始 session 的回执里没有 session id",
+    "The response to starting a session had no session id",
+);
+
+pub fn session_not_closed(session: &str) -> String {
+    match current() {
+        Lang::ZhCn => {
+            format!("提示：写入已完成，但 session {session} 没有正常结束；它会按超时自动关闭。")
+        }
+        Lang::En => format!(
+            "Note: the write went through, but session {session} didn't close properly; it closes itself when it times out."
+        ),
+    }
+}
+
+pub const UNSENT: Text = Text::new(
+    "连不上 ATM 服务：请求没有送到",
+    "Can't reach the ATM service: the request wasn't sent",
+);
+
+pub const RESPONSE_INCOMPLETE: Text = Text::new(
+    "请求已送到但响应没收全：写操作是否提交未知，请先读回核对再决定是否重试",
+    "The request was sent but the response was cut off: it's unknown whether a write went through. Read it back before deciding whether to retry",
+);
+
+/// 错误一行：「CODE：说明」。
+pub fn code_line(code: &str, message: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("{code}：{message}"),
+        Lang::En => format!("{code}: {message}"),
+    }
+}
+
+pub const COMMITTED_YES: Text = Text::new("已提交：是", "Committed: yes");
+
+pub fn committed_state(state: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("是否已提交：{state}（先读回核对，再决定是否重试）"),
+        Lang::En => {
+            format!("Committed: {state} (read it back before deciding whether to retry)")
+        }
+    }
+}
+
+pub fn problems_line(problems: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("问题：{problems}"),
+        Lang::En => format!("Problems: {problems}"),
+    }
+}
+
+pub fn next_line(text: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("下一步：{text}"),
+        Lang::En => format!("Next: {text}"),
+    }
+}
+
+// ---------- 文本输出 ----------
+
+pub const HEADING_BACKUPS: Text = Text::new("3.0 整库备份", "3.0 full backups");
+pub const HEADING_LEGACY_BACKUPS: Text = Text::new(
+    "2.x 备份（只能在应用内作为项目或知识库导入）",
+    "2.x backups (import them in the app as a project or knowledge base)",
+);
+
+pub fn heading_line(heading: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("{heading}：\n"),
+        Lang::En => format!("{heading}:\n"),
+    }
+}
+
+pub const MORE_ROWS: Text = Text::new(
+    "……还有更多，用 --json 查看完整结果\n",
+    "... more not shown; use --json for the full result\n",
+);
+
+pub const NO_ROWS: Text = Text::new("没有记录。\n", "Nothing found.\n");
+
+// ---------- 发现服务 ----------
+
+pub const OVERRIDE_INCOMPLETE: Text = Text::new(
+    "ATM_ENDPOINT 与 ATM_TOKEN 必须同时设置（或都不设置）",
+    "Set both ATM_ENDPOINT and ATM_TOKEN, or neither",
+);
+pub const OVERRIDE_INVALID: Text = Text::new(
+    "ATM_ENDPOINT 只能是 http://127.0.0.1:<端口>，ATM_TOKEN 不能为空或含控制字符",
+    "ATM_ENDPOINT must be http://127.0.0.1:<port>, and ATM_TOKEN must be non-empty without control characters",
+);
+pub const NO_DATA_ROOT: Text = Text::new(
+    "找不到 ATM 数据目录：没有 LOCALAPPDATA；请设置 ATM3_DATA_DIR",
+    "Can't find the ATM data folder: LOCALAPPDATA isn't set. Set ATM3_DATA_DIR",
+);
+pub const DESCRIPTOR_INVALID: Text = Text::new(
+    "服务描述 runtime\\daemon.json 无效：请在托盘退出 ATM 后重新打开",
+    "The service descriptor runtime\\daemon.json is invalid. Quit ATM from the tray and open it again",
+);
+
+pub fn source_conflict(reason: &str) -> String {
+    match current() {
+        Lang::ZhCn => {
+            format!("ATM 需要用户在窗口里选择数据来源（{reason}）：请打开 ATM 窗口处理后再试")
+        }
+        Lang::En => format!(
+            "ATM needs you to choose a data source in its window ({reason}). Open the ATM window, choose, then try again"
+        ),
+    }
+}
+
+pub fn database_damaged(reason: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "ATM 的数据库读不出（{reason}）：请从托盘完全退出 ATM，运行 atm recover --offline 从备份恢复后再试"
+        ),
+        Lang::En => format!(
+            "ATM's database can't be read ({reason}). Quit ATM from the tray, run atm recover --offline to restore a backup, then try again"
+        ),
+    }
+}
+
+pub const NOT_RUNNING_WOKE: Text = Text::new(
+    "AyanamiTaskManager 服务未运行：已尝试在后台启动，45 秒内没有就绪；请打开 ATM 桌面端",
+    "The AyanamiTaskManager service isn't running: a background start didn't get ready within 45 seconds. Open the ATM desktop app",
+);
+pub const NOT_RUNNING: Text = Text::new(
+    "AyanamiTaskManager 服务未运行：请先启动 ATM 桌面端",
+    "The AyanamiTaskManager service isn't running. Start the ATM desktop app first",
+);
+
+// ---------- migrate --dry-run ----------
+
+pub const MIGRATE_INVALID_PATH: Text = Text::new("路径无效", "Invalid path");
+
+pub fn migrate_source_not_quiet(why: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("演练期间 2.x 的数据在变（{why}）：等它静止后再试"),
+        Lang::En => {
+            format!("The 2.x data changed during the rehearsal ({why}). Try again once it's idle")
+        }
+    }
+}
+
+pub fn migrate_source_busy(why: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("2.x 的服务还在跑（{why}）：先在托盘退出旧版 ATM，什么都没做"),
+        Lang::En => format!(
+            "The 2.x service is still running ({why}). Quit the old ATM from the tray first. Nothing was changed"
+        ),
+    }
+}
+
+pub fn migrate_refused(error: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("演练没有进行：{error}"),
+        Lang::En => format!("The rehearsal didn't run: {error}"),
+    }
+}
+
+// ---------- doctor --offline ----------
+
+pub const DOCTOR_NO_DATA_ROOT: Text = Text::new(
+    "数据目录不存在：ATM 3 还没有在这台电脑上运行过",
+    "The data folder doesn't exist: ATM 3 hasn't run on this computer yet",
+);
+pub const DOCTOR_MANIFEST_CORRUPT: Text = Text::new(
+    "转换清单 conversion.json 损坏",
+    "The conversion manifest conversion.json is corrupt",
+);
+
+pub fn doctor_conversion_unfinished(phase: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("数据转换没有完成（{phase}）"),
+        Lang::En => format!("The data conversion didn't finish ({phase})"),
+    }
+}
+
+pub fn doctor_source_choice(reason: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("等待用户在 ATM 窗口里选择数据来源（{reason}）"),
+        Lang::En => format!("Waiting for you to choose a data source in the ATM window ({reason})"),
+    }
+}
+
+pub fn doctor_damaged(reason: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "数据库读不出，等用户从备份恢复（{reason}）：退出 ATM 后运行 atm recover --offline"
+        ),
+        Lang::En => format!(
+            "The database can't be read and needs restoring from a backup ({reason}). Quit ATM, then run atm recover --offline"
+        ),
+    }
+}
+
+pub const DOCTOR_DESCRIPTOR_INVALID: Text = Text::new(
+    "服务描述 runtime\\daemon.json 无效",
+    "The service descriptor runtime\\daemon.json is invalid",
+);
+pub const KEEPALIVE_NOT_INSTALLED: Text = Text::new(
+    "不是安装版（便携版或开发构建）：没有保活任务",
+    "Not an installed copy (portable or a development build): no keepalive task",
+);
+pub const KEEPALIVE_NOT_RECORDED: Text = Text::new(
+    "setup 没有登记保活任务",
+    "Setup didn't record a keepalive task",
+);
+pub const KEEPALIVE_NOT_REGISTERED: Text =
+    Text::new("保活任务没有注册", "The keepalive task isn't registered");
+pub const KEEPALIVE_TRIPPED: Text = Text::new(
+    "熔断：30 分钟内异常退出 3 次，等用户自己启动一次",
+    "Stopped: 3 unexpected exits within 30 minutes. Waiting for you to start it yourself",
+);
+pub const KEEPALIVE_USER_QUIT: Text = Text::new(
+    "这次登录里用户从托盘退出过",
+    "You quit from the tray during this sign-in",
+);
+
+pub fn doctor_quick_check_failed(result: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("整库完整性检查没有通过：{result}"),
+        Lang::En => format!("The database integrity check failed: {result}"),
+    }
+}
+
+pub fn doctor_database_unopenable(error: &str, interrupted: bool) -> String {
+    match (current(), interrupted) {
+        (Lang::ZhCn, true) => {
+            format!("整库打不开：{error}（库旁有上次写入中断留下的回滚日志，读的是回滚之后的副本）")
+        }
+        (Lang::ZhCn, false) => format!("整库打不开：{error}"),
+        (Lang::En, true) => format!(
+            "The database can't be opened: {error} (an interrupted write left a rollback journal next to it; the rolled-back copy was read)"
+        ),
+        (Lang::En, false) => format!("The database can't be opened: {error}"),
+    }
+}
+
+// ---------- recover --offline ----------
+
+pub const RECOVER_YES_TEST_ONLY: Text = Text::new(
+    "--yes 只在测试模式（ATM_TEST_MODE=1）下有效：请在控制台输入备份 ID 确认",
+    "--yes only works in test mode (ATM_TEST_MODE=1). Confirm by typing the backup ID in the console",
+);
+
+pub fn recover_no_data_root(error: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("找不到 ATM 数据目录：{error}"),
+        Lang::En => format!("Can't find the ATM data folder: {error}"),
+    }
+}
+
+pub const RECOVER_ATM_RUNNING: Text = Text::new(
+    "ATM 正在运行：请先在托盘退出 ATM，再运行 recover",
+    "ATM is running. Quit ATM from the tray first, then run recover",
+);
+pub const RECOVER_SERVICE_HOLDS: Text = Text::new(
+    "ATM 的服务仍持有数据目录（可能挂住了）：请先在托盘退出 ATM 或结束它，再运行 recover",
+    "ATM's service still holds the data folder (it may be stuck). Quit ATM from the tray or end it, then run recover",
+);
+
+pub fn recover_admission_failed(error: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("取不到数据目录的准入：{error}"),
+        Lang::En => format!("Couldn't get exclusive access to the data folder: {error}"),
+    }
+}
+
+pub fn recover_record_unreadable(error: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("上次恢复的记录读不出来：{error}"),
+        Lang::En => format!("The record of the last restore can't be read: {error}"),
+    }
+}
+
+pub fn recover_list_failed(error: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("列不出备份：{error}"),
+        Lang::En => format!("Can't list the backups: {error}"),
+    }
+}
+
+pub fn recover_unfinished(pending: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "上次恢复到备份 {pending} 还没做完：只能先续做同一份（atm recover --offline --from {pending}）"
+        ),
+        Lang::En => format!(
+            "The last restore to backup {pending} isn't finished. Finish that one first (atm recover --offline --from {pending})"
+        ),
+    }
+}
+
+pub const RECOVER_NO_USABLE_BACKUP: Text = Text::new(
+    "没有可用的整库备份（atm recover --offline --list 看原因）",
+    "No usable full backup (atm recover --offline --list shows why)",
+);
+
+pub fn recover_no_such_backup(id: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("没有备份 {id}"),
+        Lang::En => format!("There's no backup {id}"),
+    }
+}
+
+pub fn recover_backup_unusable(id: &str, why: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("备份 {id} 不能用：{why}"),
+        Lang::En => format!("Backup {id} can't be used: {why}"),
+    }
+}
+
+pub fn recover_confirm_plan(id: &str, kind: &str, created: &str, root: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "将把 ATM 数据恢复到整库备份 {id}（{kind}，{created}）。\n当前数据会整代移入 {root}\\quarantine\\，不会删除；备份点之后的写入不会保留，Agent 需要按 ATM_AGENT_GUIDE 重做。"
+        ),
+        Lang::En => format!(
+            "ATM's data will be restored to full backup {id} ({kind}, {created}).\nThe current data moves to {root}\\quarantine\\ as a whole and isn't deleted. Writes after the backup point aren't kept; agents need to redo them as ATM_AGENT_GUIDE describes."
+        ),
+    }
+}
+
+pub const RECOVER_PROMPT: Text =
+    Text::new("请输入备份 ID 确认：", "Type the backup ID to confirm: ");
+pub const RECOVER_NOT_CONFIRMED: Text =
+    Text::new("没有确认，什么都没改", "Not confirmed. Nothing was changed");
+pub const RECOVER_NEXT: Text = Text::new(
+    "启动 ATM：第一次启动会记一条「数据库已恢复」并让所有游标失效",
+    "Start ATM: the first start records that the database was restored and invalidates every cursor",
+);
+
+pub fn recover_failed(error: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("恢复没有做完：{error}。再运行一次 atm recover --offline 会接着做"),
+        Lang::En => format!(
+            "The restore didn't finish: {error}. Run atm recover --offline again to continue"
+        ),
+    }
+}
+
+pub const RECOVER_INSTALL_BUSY: Text = Text::new(
+    "正在安装或更新 ATM：等它结束后再运行 recover",
+    "ATM is being installed or updated. Run recover once that's done",
+);
+
+// ---------- 固定中文（不随语言变） ----------
+// 写进 ATM 的数据（session 标题与结束摘要会出现在 Agent 的 brief 与时间线里），以及 JSON 里的固定值。
+
+/// `Capability::user_entry` 没有入口时 JSON 里 `user_entry` 的值。
+pub const DESKTOP_APP_ZH: &str = "ATM 桌面端";
+/// `task create` 开的 session 标题。
+pub const SESSION_CREATE_PLAN: &str = "CLI 创建计划";
+/// `task patch` 开的 session 标题前缀（后接任务键）。
+pub const SESSION_PATCH_PREFIX: &str = "CLI 更新";
+/// session 结束摘要：服务回了没有 message 的错误、没收到完整响应、标题为空。
+pub const SESSION_FAILED: &str = "CLI 操作失败";
+pub const SESSION_INCOMPLETE: &str = "CLI 操作没有收到完整的响应";
+pub const SESSION_DEFAULT: &str = "CLI 操作";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atm_locale::{has_cjk, scoped};
+
+    /// 每个带参数的文字在两种语言下渲染一遍（有分支的给多组参数）；`literal_guard` 检查每个 `pub fn` 都在这里出现。
+    fn samples() -> Vec<String> {
+        let mut out = Vec::new();
+        for lang in [Lang::ZhCn, Lang::En] {
+            out.extend(scoped(lang, || {
+                let mut texts = vec![
+                    user_only("export", "ATM 窗口 → 项目数据 → 导出"),
+                    flag_takes_no_value("ready"),
+                    missing_value("version"),
+                    given_twice("version"),
+                    unknown_option("nope"),
+                    missing_argument(arg::TASK_KEY.get()),
+                    extra_argument("B"),
+                    missing_required("operation"),
+                    usage_error("x", usage::TASK_SHOW.get()),
+                    needs_subcommand("task"),
+                    unknown_command("task nope"),
+                    not_an_integer("limit", "x"),
+                    invalid_path("os error 123"),
+                    mode_invalid("SOMETIMES"),
+                    plan_unreadable("plan.json", "os error 2"),
+                    plan_not_json("expected value"),
+                    file_unreadable("plan.md", "os error 2"),
+                    invalid_task_key("ATM"),
+                    session_not_closed("s1"),
+                    code_line("NOT_FOUND", "x"),
+                    committed_state("unknown"),
+                    problems_line("[]"),
+                    next_line("x"),
+                    heading_line(HEADING_BACKUPS.get()),
+                    source_conflict("BOTH_PRESENT"),
+                    database_damaged("PUBLISHED_UNREADABLE"),
+                    migrate_source_not_quiet("lease"),
+                    migrate_source_busy("lease"),
+                    migrate_refused("io"),
+                    doctor_conversion_unfinished("IMPORT"),
+                    doctor_source_choice("BOTH_PRESENT"),
+                    doctor_damaged("PUBLISHED_UNREADABLE"),
+                    doctor_quick_check_failed("\"*** page 2\""),
+                    doctor_database_unopenable("locked", true),
+                    doctor_database_unopenable("locked", false),
+                    recover_no_data_root("ATM_DATA_DIRECTORY_UNAVAILABLE"),
+                    recover_admission_failed("Io"),
+                    recover_record_unreadable("io"),
+                    recover_list_failed("io"),
+                    recover_unfinished("b1"),
+                    recover_no_such_backup("b1"),
+                    recover_backup_unusable("b1", "torn"),
+                    recover_confirm_plan("b1", "manual", "2026-12-09", r"C:\N"),
+                    recover_failed("io"),
+                    HELP.get().to_owned(),
+                ];
+                // 占位名与用法也要两种语言（纯 ASCII 的两边相同，不计）。
+                for words in [usage::TASK_PATCH, usage::GROUP_TASK, arg::CODE] {
+                    texts.push(words.get().to_owned());
+                }
+                texts
+            }));
+        }
+        out
+    }
+
+    #[test]
+    fn every_text_renders_in_both_languages() {
+        let rendered = samples();
+        let (zh, en) = rendered.split_at(rendered.len() / 2);
+        for text in zh {
+            assert!(!text.trim().is_empty());
+            assert!(has_cjk(text.as_bytes()), "{text}");
+        }
+        for text in en {
+            assert!(!text.trim().is_empty());
+            assert!(!has_cjk(text.as_bytes()), "{text}");
+        }
+    }
+
+    #[test]
+    fn ascii_usages_read_the_same_in_both_languages() {
+        for words in [usage::STATUS, usage::DOCTOR, arg::ID] {
+            assert_eq!(
+                scoped(Lang::ZhCn, || words.get()),
+                scoped(Lang::En, || words.get())
+            );
+        }
+    }
+}

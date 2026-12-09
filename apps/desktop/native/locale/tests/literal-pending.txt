@@ -1,6 +1,1 @@
 # 还没迁到 i18n.rs 的文件（ADR-018 T-1235 迁移时逐行删掉）。一行一个、排序。
-cli/src/discover.rs
-cli/src/main.rs
-cli/src/migrate.rs
-cli/src/offline.rs
-cli/src/recover.rs
