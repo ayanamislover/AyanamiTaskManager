@@ -70,8 +70,10 @@ describe("keyboard accessibility primitives", () => {
     const sources = ["overview.tsx", "project-task-views.tsx"].map((name) =>
       readFileSync(join(process.cwd(), "packages", "ui", "src", "features", name), "utf8"),
     );
+    // 行的读屏名来自目录（已迁移的文件）或仍是中文模板（尚未迁移的文件）。
     const hasInteractiveTaskRow = (source: string) =>
-      source.includes("...taskRowInteractionProps(") && source.includes("打开任务 ${task.key}");
+      source.includes("...taskRowInteractionProps(") &&
+      (source.includes("打开任务 ${task.key}") || /openTaskAria\(task\.key/u.test(source));
 
     expect(sources.map(hasInteractiveTaskRow)).toEqual([true, true]);
     expect(hasInteractiveTaskRow(sources[0]!.replace("...taskRowInteractionProps(", ""))).toBe(

@@ -31,6 +31,7 @@ import type {
 } from "./contracts.js";
 import "./styles.css";
 import { requestNewProjectTask } from "./hooks/new-project-task.js";
+import { useT } from "./i18n/index.js";
 
 /**
  * 宿主里服务的状态（07 §7）：数据源冲突、或正在按用户的选择启动时，内容区换成选源页。
@@ -80,6 +81,7 @@ function App({
   desktop?: DesktopBridge;
   brandLogoSrc?: string;
 }) {
+  const t = useT();
   const projects = useQuery({ queryKey: ["projects"], queryFn: () => client.projects.list() });
   const dataSource = useDataSource(desktop);
   const [route, setRoute] = useAppRouteState();
@@ -103,7 +105,7 @@ function App({
     setDrawer({ project, key });
   };
   const openTaskInPlace = (project: string, key: string) => setDrawer({ project, key });
-  const title = appRouteTitle(route, selectedProject?.name);
+  const title = appRouteTitle(route, selectedProject?.name, t);
   return (
     <AppShell
       route={route}
@@ -122,7 +124,7 @@ function App({
             copy={async (text, label) => {
               if (desktop?.copyText) await desktop.copyText(text);
               else await navigator.clipboard.writeText(text);
-              notify(`${label}已复制`);
+              notify(t.shell.copied(label));
             }}
           />
         ) : dataSource.source ? (

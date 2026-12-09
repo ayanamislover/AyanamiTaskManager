@@ -5,17 +5,18 @@ import { PauseIcon as Pause } from "@phosphor-icons/react/dist/icons/Pause";
 import type { AyanamiClient } from "@ayanami-task/client";
 import { CursorLoadStatus, Empty, LoadingRows } from "../components/async-state.js";
 import { useCursorCollections } from "../cursor-collection.js";
+import { useI18n, type Catalog } from "../i18n/index.js";
 import { formatTime } from "../presentation.js";
 
 /**
  * 「等你处理」：跨项目列出卡在人这边的任务——受阻、等你回复、待验收。
- * 颜色只在左侧图标块和类别字上出现，行本身保持中性。
+ * 颜色只在左侧图标块和类别字上出现，行本身保持中性。类别字取目录的 `overview.inbox.kind`。
  */
 const KINDS = {
-  BLOCKED: { label: "受阻", Icon: Pause, order: 0 },
-  WAITING_USER: { label: "等你回复", Icon: ChatCircle, order: 1 },
-  VERIFYING: { label: "待验收", Icon: Check, order: 2 },
-} as const satisfies Record<string, { label: string; Icon: ComponentType<any>; order: number }>;
+  BLOCKED: { Icon: Pause, order: 0 },
+  WAITING_USER: { Icon: ChatCircle, order: 1 },
+  VERIFYING: { Icon: Check, order: 2 },
+} as const satisfies Record<string, { Icon: ComponentType<any>; order: number }>;
 
 type Kind = keyof typeof KINDS;
 
@@ -56,12 +57,13 @@ export function NeedsYouList({
   tasks: NeedsYouTask[];
   onTask: (project: string, key: string) => void;
 }) {
-  if (!tasks.length)
-    return <Empty title="没有等你处理的事" text="受阻、等你回复和待验收的任务会出现在这里。" />;
+  const i18n = useI18n();
+  const t = i18n.t.overview.inbox;
+  if (!tasks.length) return <Empty title={t.emptyTitle} text={t.emptyText} />;
   return (
     <div className="atm-list atm-inbox">
       {tasks.map((task) => {
-        const { label, Icon } = KINDS[task.status];
+        const { Icon } = KINDS[task.status];
         return (
           <button
             type="button"
@@ -75,13 +77,13 @@ export function NeedsYouList({
             </span>
             <span className="atm-inbox-main">
               <span className="atm-inbox-meta">
-                <b>{label}</b>
+                <b>{t.kind[task.status]}</b>
                 <span className="atm-key">{task.key}</span>
               </span>
               <span className="atm-row-title">{task.title}</span>
               {task.reason ? <span className="atm-row-sub">{task.reason}</span> : null}
             </span>
-            <time className="atm-inbox-time">{formatTime(task.updatedAt)}</time>
+            <time className="atm-inbox-time">{formatTime(task.updatedAt, i18n)}</time>
           </button>
         );
       })}
@@ -159,13 +161,11 @@ export function useNeedsYou(
 }
 
 /** 页头结论只在读完时给数字；没读完或读失败时照实说，不提前下「没有」的结论。 */
-export function needsYouHeadline(state: NeedsYouState, active: number): string {
-  if (state.error) return "等你处理的事没能全部读出来，可在下方重试。";
-  if (!state.complete) return "正在汇总等你处理的事…";
-  const rest = active ? `${active} 个任务正在推进。` : "眼下没有进行中的任务。";
-  return state.tasks.length
-    ? `${state.tasks.length} 件事等你处理，${rest}`
-    : `没有要你处理的事，${rest}`;
+export function needsYouHeadline(state: NeedsYouState, active: number, t: Catalog): string {
+  const inbox = t.overview.inbox;
+  if (state.error) return inbox.headlineError;
+  if (!state.complete) return inbox.headlineLoading;
+  return inbox.headline(state.tasks.length, active);
 }
 
 export function NeedsYouPanel({
@@ -175,11 +175,12 @@ export function NeedsYouPanel({
   state: NeedsYouState;
   onTask: (project: string, key: string) => void;
 }) {
+  const t = useI18n().t.overview.inbox;
   const { tasks } = state;
   return (
     <section className="atm-panel atm-needs-you" aria-labelledby="atm-needs-you-title">
       <div className="atm-panel-head">
-        <h2 id="atm-needs-you-title">等你处理</h2>
+        <h2 id="atm-needs-you-title">{t.title}</h2>
         {tasks.length ? <span className="atm-badge warning">{tasks.length}</span> : null}
       </div>
       {!state.complete ? (

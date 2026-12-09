@@ -52,7 +52,7 @@ describe("侧栏服务状态灯", () => {
     );
     expect(shell).toContain("footerStatus={statusSlot}");
     expect(shell.slice(shell.indexOf('className="atm-top-actions"'))).not.toContain("{statusSlot}");
-    expect(sidebar).toMatch(/<span>设置<\/span>\s*<\/button>\s*\{footerStatus\}/u);
+    expect(sidebar).toMatch(/<span>\{nav\.settings\}<\/span>\s*<\/button>\s*\{footerStatus\}/u);
   });
 
   it("应用顶栏接的是服务状态组件，不是任务状态徽标", () => {

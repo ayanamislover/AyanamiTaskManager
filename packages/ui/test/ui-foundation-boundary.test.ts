@@ -166,7 +166,7 @@ describe("UI foundation boundaries", () => {
       "useRouteHash(route);",
       "useDesktopRouteNavigation(desktop, setRoute);",
       "useAppShortcuts(route, setRoute, setPalette);",
-      "appRouteTitle(route, selectedProject?.name)",
+      "appRouteTitle(route, selectedProject?.name, t)",
     ]) {
       expect(app).toContain(call);
     }
