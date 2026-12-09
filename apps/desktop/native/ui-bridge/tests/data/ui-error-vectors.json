@@ -1,0 +1,65 @@
+[
+  {
+    "name": "tool-envelope-issues",
+    "status": 400,
+    "body": {
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "参数不合法：items[0].title",
+        "retryable": false,
+        "details": {
+          "issues": [
+            {
+              "path": "items[0].title",
+              "problem": "missing"
+            }
+          ]
+        }
+      },
+      "request_id": "ui-test"
+    }
+  },
+  {
+    "name": "domain-field",
+    "status": 422,
+    "body": {
+      "error": {
+        "code": "VALIDATION_ERROR",
+        "message": "recovery.sessionTimeoutMinutes 必须是 1～1440 的整数",
+        "retryable": false,
+        "details": {
+          "field": "value",
+          "got": 0
+        }
+      },
+      "request_id": "ui-test"
+    }
+  },
+  {
+    "name": "domain-not-found",
+    "status": 404,
+    "body": {
+      "error": {
+        "code": "PROJECT_NOT_FOUND",
+        "message": "项目 NOPE 不存在",
+        "retryable": false,
+        "details": {
+          "project": "NOPE"
+        }
+      },
+      "request_id": "ui-test"
+    }
+  },
+  {
+    "name": "ui-only-code",
+    "status": 404,
+    "body": {
+      "error": {
+        "code": "DISPATCH_UNAVAILABLE",
+        "message": "当前 ATM 宿主没有启用 Claude 派单",
+        "retryable": false
+      },
+      "request_id": "ui-test"
+    }
+  }
+]

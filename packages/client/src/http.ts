@@ -10,6 +10,13 @@ export type ClientRequest = <T>(method: string, path: string, body?: unknown) =>
 export class AyanamiClientError extends AtmError<AtmErrorCode> {
   readonly status: number;
   readonly requestId: string | null;
+  /**
+   * 服务端信封里原样的码（ADR-018 第 3 节）：认不认识都保留。`code` 仍只取 `AtmErrorCode`（2.x 的策略表），
+   * 不认识的落成 `INVALID_RESPONSE`；界面按 `rawCode` 取文字。
+   */
+  readonly rawCode: string;
+  /** 通用码的子码，只在界面信封里有（`error.reason`）。 */
+  readonly reason: string | null;
 
   constructor(input: {
     code: AtmErrorCode;
@@ -18,6 +25,8 @@ export class AyanamiClientError extends AtmError<AtmErrorCode> {
     requestId?: string | null;
     details?: AtmBaseErrorDetails | null;
     retryable?: boolean;
+    rawCode?: string;
+    reason?: string | null;
   }) {
     super(input.code, {
       message: input.message,
@@ -28,6 +37,8 @@ export class AyanamiClientError extends AtmError<AtmErrorCode> {
     this.name = "AyanamiClientError";
     this.status = input.status;
     this.requestId = input.requestId ?? null;
+    this.rawCode = input.rawCode ?? input.code;
+    this.reason = input.reason ?? null;
   }
 }
 
@@ -75,6 +86,8 @@ export async function requestJson<T>(input: {
     const rawCode = payload?.error?.code;
     throw new AyanamiClientError({
       code: isAtmErrorCode(rawCode) ? rawCode : "INVALID_RESPONSE",
+      ...(typeof rawCode === "string" && rawCode ? { rawCode } : {}),
+      ...(typeof payload?.error?.reason === "string" ? { reason: payload.error.reason } : {}),
       message: payload?.error?.message ?? `请求失败（HTTP ${response.status}）`,
       status: response.status,
       requestId: payload?.request_id ?? response.headers.get("x-request-id"),

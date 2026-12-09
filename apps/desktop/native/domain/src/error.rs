@@ -350,6 +350,9 @@ pub struct DomainError {
     /// 报错的服务确知这次请求的提交状态时写在这里（例如 begin 遇到垃圾箱里的项目：恢复请求已经提交，
     /// 再报错）。信封以它为准，不按错误码推断（peer W4 r1 P1-05）。`None` 时由适配层按惯例判定。
     pub committed: Option<Committed>,
+    /// 通用码的子码，只给界面（ADR-018 第 3 节第 5 条）：`ui-bridge` 把它写成界面信封的 `error.reason`，
+    /// 界面按 `code.reason` 取英文。Agent 信封不带它（[`Envelope::reason`] 不序列化）。
+    pub reason: Option<&'static str>,
 }
 
 impl DomainError {
@@ -359,7 +362,14 @@ impl DomainError {
             message: message.into(),
             details: Map::new(),
             committed: None,
+            reason: None,
         }
+    }
+
+    /// 见 [`DomainError::reason`]。
+    pub fn reason(mut self, reason: &'static str) -> Self {
+        self.reason = Some(reason);
+        self
     }
 
     pub fn detail(mut self, key: &str, value: impl Into<Value>) -> Self {
@@ -409,6 +419,9 @@ pub struct Envelope {
     pub problems: Option<Value>,
     #[serde(skip_serializing_if = "Map::is_empty")]
     pub details: Map<String, Value>,
+    /// 只给界面的子码（见 [`DomainError::reason`]）：不序列化，Agent 拿到的字节不变；`ui-bridge` 单独读它。
+    #[serde(skip)]
+    pub reason: Option<&'static str>,
 }
 
 impl Envelope {
@@ -431,6 +444,7 @@ impl Envelope {
             state,
             fix,
             details,
+            reason: error.reason,
         }
     }
 }
