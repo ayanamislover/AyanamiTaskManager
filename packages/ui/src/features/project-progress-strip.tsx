@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { AyanamiClient } from "@ayanami-task/client";
+import { useT, type Catalog } from "../i18n/index.js";
 
 export type ProgressStripCounts = {
   since: string;
@@ -18,21 +19,16 @@ export type ProgressStripSegment = {
   percent: number;
 };
 
-const SEGMENTS = [
-  ["done", "已完成"],
-  ["active", "进行中"],
-  ["waiting", "等你"],
-  ["ready", "可开始"],
-] as const;
+const SEGMENTS = ["done", "active", "waiting", "ready"] as const;
 
-export const PROGRESS_STRIP_HINT =
-  "已完成只算本次 ATM 启动以来完成的任务，重启后清零。进行中含待整理、已领取、进行中、待验收和等待其他 Agent；等你含等你回复和受阻（受阻多半要你出手解除）。";
-
-export function progressStripSegments(counts: ProgressStripCounts): ProgressStripSegment[] {
+export function progressStripSegments(
+  counts: ProgressStripCounts,
+  t: Catalog,
+): ProgressStripSegment[] {
   const total = counts.done + counts.active + counts.waiting + counts.ready;
-  return SEGMENTS.map(([key, label]) => ({
+  return SEGMENTS.map((key) => ({
     key,
-    label,
+    label: t.project.strip.segments[key],
     count: counts[key],
     percent: total === 0 ? 0 : (counts[key] / total) * 100,
   }));
@@ -42,30 +38,36 @@ const NO_COUNTS: ProgressStripCounts = { since: "", done: 0, active: 0, waiting:
 
 /** counts 为 null 表示还在读：结构和尺寸与读完一样，数字位显示破折号。 */
 export function ProgressStripView({ counts }: { counts: ProgressStripCounts | null }) {
+  const t = useT();
+  const strip = t.project.strip;
   const loading = counts === null;
-  const segments = progressStripSegments(counts ?? NO_COUNTS);
+  const segments = progressStripSegments(counts ?? NO_COUNTS, t);
   const done = segments[0]!;
   const hintId = useId();
   return (
     // 口径说明只放在 title 里，键盘和读屏都够不着；再挂一份给 aria-describedby。
     <section
       className="atm-panel atm-progress-strip"
-      aria-label="项目进度"
+      aria-label={strip.aria}
       aria-describedby={hintId}
       aria-busy={loading || undefined}
     >
       <span className="atm-visually-hidden" id={hintId}>
-        {PROGRESS_STRIP_HINT}
+        {strip.hint}
       </span>
       <div className="atm-progress-strip-row">
         <div className="atm-progress-strip-big">
           {loading ? "—" : `${Math.round(done.percent)}%`}
-          <small>本次完成</small>
+          <small>{strip.doneThisRun}</small>
         </div>
         <div
           className="atm-progress-strip-bar"
           role="img"
-          aria-label={loading ? "正在读取" : stripSummary(segments)}
+          aria-label={
+            loading
+              ? strip.loading
+              : strip.summary(segments.map((segment) => [segment.label, segment.count]))
+          }
         >
           {segments
             .filter((segment) => segment.count > 0)
@@ -78,7 +80,7 @@ export function ProgressStripView({ counts }: { counts: ProgressStripCounts | nu
             ))}
         </div>
       </div>
-      <div className="atm-progress-strip-legend" title={PROGRESS_STRIP_HINT}>
+      <div className="atm-progress-strip-legend" title={strip.hint}>
         {segments.map((segment) => (
           <span key={segment.key} data-segment={segment.key}>
             {segment.label}
@@ -88,10 +90,6 @@ export function ProgressStripView({ counts }: { counts: ProgressStripCounts | nu
       </div>
     </section>
   );
-}
-
-function stripSummary(segments: ProgressStripSegment[]): string {
-  return segments.map((segment) => `${segment.label} ${segment.count}`).join("，");
 }
 
 export function ProjectProgressStrip({

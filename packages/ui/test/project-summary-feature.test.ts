@@ -154,9 +154,9 @@ function missingProjectContracts(source: string): string[] {
     'queryKey: ["reconciliation", projectCode]',
     "useState(true)",
     "<EngineeringMetricsPanel",
-    'aria-label="项目管理摘要"',
-    'aria-label="任务对账"',
-    'aria-label={collapsed ? "展开任务对账" : "折叠任务对账"}',
+    "aria-label={s.managementAria}",
+    "aria-label={r.aria}",
+    "aria-label={r.toggle(collapsed)}",
   ];
   return contracts.filter((contract) => !source.includes(contract));
 }

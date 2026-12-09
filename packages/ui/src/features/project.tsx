@@ -11,6 +11,7 @@ import { Presence } from "../components/presence.js";
 import type { DesktopBridge, Notify } from "../contracts.js";
 import { collectionIncomplete, useCursorCollection } from "../cursor-collection.js";
 import { isNewProjectTaskFor, NEW_PROJECT_TASK_EVENT } from "../hooks/new-project-task.js";
+import { useT } from "../i18n/index.js";
 import { useQueriesSettled } from "../queries-settled.js";
 import type { RouteStageSlot } from "../routes/route-stage.js";
 import type { ProjectTaskView } from "./project-task-controls.js";
@@ -46,6 +47,8 @@ export function ProjectPage({
 }) {
   const queryClient = useQueryClient();
   const dialogs = useDialogs();
+  const t = useT();
+  const p = t.project.page;
   const [create, setCreate] = useState(false);
   const [createRecord, setCreateRecord] = useState(false);
   const [dataTools, setDataTools] = useState(false);
@@ -82,14 +85,14 @@ export function ProjectPage({
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["projects"] });
       await queryClient.invalidateQueries({ queryKey: ["overview"] });
-      notify(project.lifecycle === "ARCHIVED" ? "项目已恢复" : "项目已归档");
+      notify(project.lifecycle === "ARCHIVED" ? p.notifyRestored : p.notifyArchived);
     },
   });
   const trash = useMutation({
     mutationFn: () => client.projects.trash(project.code),
     onSuccess: async () => {
       await queryClient.invalidateQueries();
-      notify("项目已移入垃圾箱，可在项目页恢复");
+      notify(p.notifyTrashed);
       onExit();
     },
   });
@@ -128,27 +131,27 @@ export function ProjectPage({
     <>
       <PageHead
         title={project.name}
-        description={project.description || `${project.code} 的正式项目工作区。`}
+        description={project.description || p.description(project.code)}
         actions={
           <>
             <button className="atm-button" onClick={() => setUpdateProject(true)}>
-              发布项目更新
+              {p.publishUpdate}
             </button>
             <button className="atm-button" onClick={() => setDataTools(true)}>
-              数据工具
+              {p.dataTools}
             </button>
             <button
               className="atm-button"
               onClick={async () => {
                 const configs = await desktop?.getMcpConfigs?.();
                 if (configs && desktop?.copyText) {
-                  await desktop.copyText(`${configs.agentRule}\n项目代码：${project.code}`);
-                  notify("Agent 开工规则与项目代码已复制");
-                } else notify("请让 Agent 调用 atm_begin，并传入当前项目代码");
+                  await desktop.copyText(p.agentRuleWithCode(configs.agentRule, project.code));
+                  notify(p.notifyAgentRuleCopied);
+                } else notify(p.notifyAgentBeginHint);
               }}
             >
               <Play size={16} />
-              启动 Agent 会话
+              {p.startAgent}
             </button>
             <button
               className={`atm-button ${project.lifecycle === "ARCHIVED" ? "" : "danger"}`}
@@ -160,7 +163,7 @@ export function ProjectPage({
               ) : (
                 <Archive size={16} />
               )}
-              {project.lifecycle === "ARCHIVED" ? "恢复项目" : "归档项目"}
+              {project.lifecycle === "ARCHIVED" ? p.restore : p.archive}
             </button>
             {project.lifecycle === "ARCHIVED" ? (
               <button
@@ -169,16 +172,16 @@ export function ProjectPage({
                 onClick={async () => {
                   if (
                     await dialogs.confirm({
-                      title: "移入垃圾箱",
-                      message: "移入垃圾箱前会创建备份，之后可从项目页恢复。继续吗？",
-                      confirmLabel: "移入垃圾箱",
+                      title: p.confirmTrash.title,
+                      message: p.confirmTrash.message,
+                      confirmLabel: p.confirmTrash.confirm,
                       tone: "danger",
                     })
                   )
                     trash.mutate();
                 }}
               >
-                移入垃圾箱
+                {p.trash}
               </button>
             ) : null}
             {view === "records" ? (
@@ -188,7 +191,7 @@ export function ProjectPage({
                 disabled={project.lifecycle !== "ACTIVE"}
               >
                 <Plus size={16} />
-                新建记录
+                {p.newRecord}
               </button>
             ) : (
               <button
@@ -197,7 +200,7 @@ export function ProjectPage({
                 disabled={project.lifecycle !== "ACTIVE"}
               >
                 <Plus size={16} />
-                新建任务
+                {p.newTask}
               </button>
             )}
           </>

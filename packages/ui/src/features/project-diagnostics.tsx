@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CaretDownIcon as CaretDown } from "@phosphor-icons/react/dist/icons/CaretDown";
 import type { AyanamiClient } from "@ayanami-task/client";
-import { formatTime } from "../presentation.js";
+import { useI18n } from "../i18n/index.js";
 import { EngineeringMetricsPanel } from "../project-statistics-panel.js";
 import { reconciliationSummary } from "../reconciliation.js";
 import { ProjectReconcile } from "./project-reconcile.js";
@@ -60,10 +60,12 @@ export function ProjectDiagnostics({
   diagnostics: ReturnType<typeof useProjectDiagnostics>;
 }) {
   const { open, setOpen, reconciliationAttention, attention } = diagnostics;
+  const i18n = useI18n();
+  const d = i18n.t.project.diagnostics;
   return (
     <section
       className={`atm-diagnostics${diagnostics.atTop ? " is-top" : ""}`}
-      aria-label="项目诊断"
+      aria-label={d.aria}
       data-attention={attention ? "true" : undefined}
     >
       <div className={`atm-panel atm-engineering${open ? "" : " is-collapsed"}`}>
@@ -71,20 +73,20 @@ export function ProjectDiagnostics({
           <button
             type="button"
             className="atm-engineering-toggle"
-            aria-label={open ? "折叠项目诊断" : "展开项目诊断"}
+            aria-label={d.toggle(open)}
             aria-expanded={open}
             aria-controls="project-diagnostics-content"
             onClick={() => setOpen(!open)}
           >
             <CaretDown size={17} aria-hidden="true" />
             <span>
-              <strong>诊断</strong>
-              <small>任务对账与工程统计</small>
+              <strong>{d.title}</strong>
+              <small>{d.subtitle}</small>
             </span>
           </button>
           <span className="atm-actions">
             <span className={`atm-badge${reconciliationAttention ? " warning" : ""}`}>
-              {reconciliationSummary({ attentionCount: reconciliationAttention })}
+              {reconciliationSummary({ attentionCount: reconciliationAttention }, i18n.t)}
             </span>
           </span>
         </div>
@@ -101,7 +103,7 @@ export function ProjectDiagnostics({
             <EngineeringMetricsPanel
               client={client}
               projectCode={projectCode}
-              formatCapturedAt={formatTime}
+              formatCapturedAt={i18n.format.time}
             />
           </>
         ) : null}

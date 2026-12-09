@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CaretDownIcon as CaretDown } from "@phosphor-icons/react/dist/icons/CaretDown";
 import type { AyanamiClient } from "@ayanami-task/client";
 import { useDialogs } from "../components/atm-dialogs.js";
-import { statusLabels } from "../presentation.js";
+import { useI18n, useT } from "../i18n/index.js";
+import { statusLabel } from "../presentation.js";
 import { ErrorState, LoadingRows, MutationErrorAlert } from "../components/async-state.js";
 import {
   completionGateLines,
@@ -36,6 +37,9 @@ export function ProjectReconcile({
   openTask: (key: string) => void;
 }) {
   const [collapsed, setCollapsed] = useState(true);
+  const i18n = useI18n();
+  const { t } = i18n;
+  const r = t.reconcile;
   const queryClient = useQueryClient();
   const dialogs = useDialogs();
   const reconciliation = useQuery({
@@ -63,9 +67,9 @@ export function ProjectReconcile({
     let reason: string | undefined;
     if (action.operation === "cancel") {
       const typed = await dialogs.prompt({
-        title: `取消任务 ${item.taskKey}`,
-        label: "取消原因",
-        confirmLabel: "取消任务",
+        title: r.cancelPrompt.title(item.taskKey),
+        label: r.cancelPrompt.label,
+        confirmLabel: r.cancelPrompt.confirm,
         multiline: true,
         maxLength: 2000,
         tone: "danger",
@@ -79,13 +83,13 @@ export function ProjectReconcile({
   return (
     <section
       className={`atm-panel atm-engineering atm-project-reconcile${collapsed ? " is-collapsed" : ""}`}
-      aria-label="任务对账"
+      aria-label={r.aria}
     >
       <div className="atm-panel-head">
         <button
           type="button"
           className="atm-engineering-toggle"
-          aria-label={collapsed ? "展开任务对账" : "折叠任务对账"}
+          aria-label={r.toggle(collapsed)}
           aria-expanded={!collapsed}
           aria-controls="task-reconciliation-content"
           onClick={() => setCollapsed((value) => !value)}
@@ -93,7 +97,7 @@ export function ProjectReconcile({
           <CaretDown size={17} aria-hidden="true" />
           <span>
             <strong>
-              {reconciliation.error ? "对账检查失败" : reconciliationSummary(reconciliation.data)}
+              {reconciliation.error ? r.checkFailed : reconciliationSummary(reconciliation.data, t)}
             </strong>
           </span>
         </button>
@@ -111,8 +115,8 @@ export function ProjectReconcile({
               openTask={openTask}
             />
             {reconciliation.data.items.map((item) => {
-              const actions = reconcileDispositions(item);
-              const clues = reconcileClues(item);
+              const actions = reconcileDispositions(item, t);
+              const clues = reconcileClues(item, t);
               return (
                 <article
                   className="atm-row atm-reconcile-row"
@@ -125,31 +129,42 @@ export function ProjectReconcile({
                   >
                     <div className="atm-row-title">{item.title}</div>
                     <div className="atm-row-sub">
-                      {item.taskKey} · {statusLabels[item.status] ?? item.status} · 已持续{" "}
-                      {formatReconciliationAge(item.ageSeconds)}
-                      {clues.length ? ` · ${clues.join(" · ")}` : ""}
+                      {[
+                        item.taskKey,
+                        statusLabel(item.status, i18n),
+                        r.lasted(formatReconciliationAge(item.ageSeconds, t)),
+                        ...clues,
+                      ].join(" · ")}
                     </div>
                     {item.lastProgress ? (
                       <div className="atm-row-sub atm-reconcile-note">{item.lastProgress}</div>
                     ) : null}
                     {item.session ? (
                       <div className="atm-row-sub">
-                        Session：{item.session.displayName} · {item.session.connectionState}
+                        {r.session(item.session.displayName, item.session.connectionState)}
                       </div>
                     ) : null}
                     {item.evidencePaths.length ? (
-                      <div className="atm-row-sub">已发现产物：{item.evidencePaths.join("、")}</div>
+                      <div className="atm-row-sub">{r.evidencePaths(item.evidencePaths)}</div>
                     ) : null}
                   </button>
                   <div className="atm-reconcile-side">
                     <span
                       className={`atm-badge ${BADGE_TONE[item.classification] ?? "primary"}`}
-                      title={item.suggestedAction}
+                      title={
+                        i18n.lang === "zh-CN"
+                          ? item.suggestedAction
+                          : (r.suggested as Record<string, string>)[item.classification]
+                      }
                     >
-                      {reconciliationLabel(item.classification)}
+                      {reconciliationLabel(item.classification, t)}
                     </span>
                     {actions.length ? (
-                      <div className="atm-actions" role="group" aria-label={`处置 ${item.taskKey}`}>
+                      <div
+                        className="atm-actions"
+                        role="group"
+                        aria-label={r.actionsAria(item.taskKey)}
+                      >
                         {actions.map((action) => (
                           <button
                             type="button"
@@ -170,7 +185,7 @@ export function ProjectReconcile({
           </div>
         ) : (
           <div className="atm-panel-body">
-            <div className="atm-row-title">当前没有需对账项</div>
+            <div className="atm-row-title">{r.empty}</div>
           </div>
         )}
       </div>
@@ -188,12 +203,13 @@ function DisposeError({
   taskKey: string;
   openTask: (key: string) => void;
 }) {
-  const lines = completionGateLines(error);
+  const t = useT();
+  const lines = completionGateLines(error, t);
   if (!lines) return <MutationErrorAlert errors={[error]} />;
   return (
     <div className="atm-inline-error atm-reconcile-gate" role="alert">
       <div>
-        <strong>{taskKey} 还不能完成</strong>
+        <strong>{t.reconcile.gate.title(taskKey)}</strong>
         <ul>
           {lines.map((line) => (
             <li key={line}>{line}</li>
@@ -201,7 +217,7 @@ function DisposeError({
         </ul>
       </div>
       <button type="button" className="atm-button" onClick={() => openTask(taskKey)}>
-        打开任务
+        {t.reconcile.gate.openTask}
       </button>
     </div>
   );

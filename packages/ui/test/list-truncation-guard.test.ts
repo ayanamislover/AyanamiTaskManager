@@ -35,7 +35,7 @@ const STRING_CLAMPS = new Map<string, string>([
     "git 短哈希",
   ],
   [
-    'packages/ui/src/project-statistics-panel.tsx|HEAD {String(engineering.data.project.head).slice(0, 10)} ·{" "}',
+    "packages/ui/src/project-statistics-panel.tsx|String(engineering.data.project.head).slice(0, 10),",
     "git 短哈希",
   ],
   [
