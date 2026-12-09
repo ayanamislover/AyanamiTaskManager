@@ -17,18 +17,13 @@ pub const REPAIR_EN: &str = "ATM Repair.lnk";
 pub const REPAIR_CANDIDATES: [&str; 2] = [REPAIR_ZH, REPAIR_EN];
 
 /// 开始菜单里本产品的文件夹：`%APPDATA%\Microsoft\Windows\Start Menu\Programs\ayanami`。
-/// 演练沙箱（`ATM_SETUP_SANDBOX`）里是 `<沙箱>\start-menu\ayanami`，与安装器的沙箱布局相同。
-/// 这里只用来查名字（只读），所以生产构建也认沙箱变量：它最多让提示里的名字换一个候选。
+/// 不认演练沙箱的变量：宿主、启动器、`jobs` 是发布构建，发布物里不许出现演练标记
+/// （`package-native.ts` 的 `PACKAGED_TEST_BUILD_MARKER`）。演练里它们按合成的 `APPDATA` 查，
+/// 查不到就是当前语言的默认名；只有安装器（drill 构建）按沙箱布局写快捷方式。
 pub fn start_menu_dir() -> Option<PathBuf> {
-    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    if let Some(sandbox) = var("ATM_SETUP_SANDBOX") {
-        return Some(
-            PathBuf::from(sandbox)
-                .join("start-menu")
-                .join(START_MENU_FOLDER),
-        );
-    }
-    var("APPDATA").map(|appdata| start_menu_dir_in(Path::new(&appdata)))
+    std::env::var_os("APPDATA")
+        .filter(|value| !value.is_empty())
+        .map(|appdata| start_menu_dir_in(Path::new(&appdata)))
 }
 
 /// `appdata` 下的开始菜单文件夹（安装器自己算 `APPDATA` 时用同一个拼法）。

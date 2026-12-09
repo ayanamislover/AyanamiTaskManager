@@ -1,6 +1,6 @@
 //! ADR-018 第 2 节：根启动器读不了安装记录时要给出修复入口，名字按开始菜单里实际存在的文件现查——
 //! 中文名的快捷方式配英文环境，提示仍指向「ATM 修复」；英文环境、没有快捷方式时是「ATM Repair」。
-//! 启动器拷进一个合成的安装根运行（它以自己所在的目录为安装根），开始菜单经 `ATM_SETUP_SANDBOX` 换到沙箱。
+//! 启动器拷进一个合成的安装根运行（它以自己所在的目录为安装根），开始菜单经合成的 `APPDATA` 换到用例目录。
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,7 +33,7 @@ fn broken_install(dir: &Path) -> PathBuf {
 fn run(dir: &Path, launcher: &Path, lang: &str) -> (Option<i32>, String) {
     let output = Command::new(launcher)
         .arg("--doctor")
-        .env("ATM_SETUP_SANDBOX", dir)
+        .env("APPDATA", dir.join("appdata"))
         .env("ATM3_DATA_DIR", dir.join("v3-data"))
         .env("ATM_DATA_DIR", dir.join("data"))
         .env("ATM_LANG", lang)
@@ -49,7 +49,7 @@ fn run(dir: &Path, launcher: &Path, lang: &str) -> (Option<i32>, String) {
 fn an_unreadable_journal_names_the_repair_entry_that_exists() {
     let dir = scratch("repair-hint");
     let launcher = broken_install(&dir);
-    let start_menu = dir.join("start-menu").join("ayanami");
+    let start_menu = atm_install_state::repair::start_menu_dir_in(&dir.join("appdata"));
     std::fs::create_dir_all(&start_menu).unwrap();
 
     // 没有修复入口：按语言。
