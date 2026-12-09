@@ -28,7 +28,6 @@ export const samples: SamplesOf<typeof zh> = {
     discoveredFromTitle: [["ATM-T-0001"]],
     discovered: [[1], [2]],
     discoveredTitle: [[1], [2]],
-    openTaskAria: [["ATM-T-0001", "Write docs"]],
     closed: {
       shown: [[3, 40]],
       remaining: [[1], [37]],

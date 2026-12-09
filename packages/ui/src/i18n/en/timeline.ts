@@ -24,7 +24,6 @@ export const timeline: Messages<typeof zh> = {
   },
   actor: {
     SYSTEM: "System",
-    USER: "Desktop user",
   },
   fallback: "Project changed",
   sentence: {

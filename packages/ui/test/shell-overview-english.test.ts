@@ -14,10 +14,7 @@ import { ServiceStatus } from "../src/shell/service-status.js";
 import { CJK } from "./i18n-guard.js";
 
 // ADR-018 第 5 节「英文渲染不漏中文」：第 1 批（外壳、总览、项目、临时任务、全局搜索）在 en 下用 ASCII 夹具渲染，
-// 输出的文字与属性里不得有汉字或全角标点。历史备份恢复归第 5 批，这里换成占位，不让它的中文混进来。
-vi.mock("../src/features/deleted-backup-recovery.js", () => ({
-  DeletedBackupRecovery: () => null,
-}));
+// 输出的文字与属性里不得有汉字或全角标点。
 
 const english: LanguageState = { preference: "en", resolved: "en", source: "preference" };
 

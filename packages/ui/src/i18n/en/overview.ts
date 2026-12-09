@@ -92,7 +92,6 @@ export const overview: Messages<typeof zh> = {
       assignee: "Assignee",
       progress: "Progress",
     },
-    openTaskAria: (key, title) => `Open task ${key}: ${title}`,
     unassigned: "Unassigned",
   },
   quickPage: {

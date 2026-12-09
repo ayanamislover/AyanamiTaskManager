@@ -10,11 +10,10 @@ export const dispatch: Messages<typeof zh> = {
     'Works only on tasks you explicitly hand to Claude; it never picks tasks on its own. After you tick "Hand to Claude" on the phone or click "Hand to Claude" in the task details, ATM starts a Claude Code session in the project folder that claims the task, refines the goal and gets to work.',
   autoStart: "Auto-start",
   autoStartHint: 'Off by default. While off, "Hand to Claude" from the phone is refused',
-  toggle: { pending: "Switching", on: "On", off: "Off" },
+  toggling: "Switching",
   turnedOn: "Claude auto-start turned on",
   turnedOff: "Claude auto-start turned off",
   saved: "Auto-start settings saved",
-  save: "Save settings",
   claude: {
     name: "Claude Code",
     notFound: "Not found",

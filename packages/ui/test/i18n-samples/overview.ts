@@ -37,7 +37,6 @@ export const samples: SamplesOf<typeof zh> = {
       [3, 0],
     ],
   },
-  across: { openTaskAria: [["ATM-T-1", "Write notes"]] },
   quickPage: {
     updated: [["Dec 8, 14:05"]],
     promoted: [["ATM"]],

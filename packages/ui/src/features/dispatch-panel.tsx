@@ -178,7 +178,11 @@ function DispatchSettings({
             disabled={toggle.isPending}
             onClick={() => toggle.mutate()}
           >
-            {toggle.isPending ? t.toggle.pending : status.enabled ? t.toggle.on : t.toggle.off}
+            {toggle.isPending
+              ? t.toggling
+              : status.enabled
+                ? i18n.t.common.toggle.on
+                : i18n.t.common.toggle.off}
           </button>
         </div>
         <div className="atm-row">
@@ -280,7 +284,7 @@ function DispatchSettings({
           disabled={!dirty || Boolean(parsedModel.problem) || save.isPending}
           onClick={() => void submit()}
         >
-          {t.save}
+          {i18n.t.common.saveSettings}
         </button>
       </div>
     </div>

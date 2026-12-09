@@ -20,7 +20,6 @@ export const tasks: Messages<typeof zh> = {
   operationsByStatus: {
     reopen: { VERIFYING: "Send back" },
   },
-  desktopUser: "Desktop user",
   drawer: {
     dialogAria: "Task details",
     collapse: "Collapse task details",
@@ -144,7 +143,6 @@ export const tasks: Messages<typeof zh> = {
       emptyText: "Task changes will show up here.",
     },
     noMatchFound: "no matching tasks",
-    scope: "tasks",
     emptyTitle: "No matching tasks",
     emptyText: "Adjust the filters or create a task.",
     board: {
@@ -168,7 +166,6 @@ export const tasks: Messages<typeof zh> = {
       progress: "Progress",
       updatedAt: "Updated",
     },
-    openTaskAria: (key, title) => `Open task ${key}: ${title}`,
     unassigned: "Unassigned",
     subtask: "Subtask",
     rootTask: "Root task",

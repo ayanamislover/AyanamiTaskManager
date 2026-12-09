@@ -20,7 +20,6 @@ export const data = {
     creating: "备份中…",
     created: "备份已创建并校验",
     restored: "知识库已从备份恢复",
-    manual: "手动备份",
     confirmRestore: {
       title: "恢复知识库",
       message: "恢复会先备份当前知识库，然后替换为所选快照。继续吗？",
@@ -127,7 +126,6 @@ export const data = {
     previousFailedPrefix: "上一次的选择没有做成：",
     /** 上一次没做成：后面是宿主启动失败的原话（诊断文本，英文界面放进 data-diagnostic）。 */
     previousFailed: (detail: string): ReactNode => `上一次的选择没有做成：${detail}`,
-    reason: "原因（原文）",
     since: "发现于",
     submitting: "正在提交…",
     continue: (label: string) => `${label}，继续`,
@@ -154,7 +152,6 @@ export const data = {
       middle: " 可以看每一份备份的问题；要用下面列表里别的一份，在命令末尾加 ",
       after: " 和它的 ID。",
     },
-    reason: "原因（原文）",
     dataDir: "数据目录",
     generation: "数据版本",
     backups: "整库备份",

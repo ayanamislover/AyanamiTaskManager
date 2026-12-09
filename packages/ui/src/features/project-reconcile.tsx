@@ -141,7 +141,10 @@ export function ProjectReconcile({
                     ) : null}
                     {item.session ? (
                       <div className="atm-row-sub">
-                        {r.session(item.session.displayName, item.session.connectionState)}
+                        {r.session(
+                          item.session.displayName,
+                          statusLabel(item.session.connectionState, i18n),
+                        )}
                       </div>
                     ) : null}
                     {item.evidencePaths.length ? (

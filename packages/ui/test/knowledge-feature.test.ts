@@ -188,6 +188,9 @@ describe("Knowledge feature", () => {
           createdAt: "2026-10-09T00:00:00.000Z",
           verifiedAt: "2026-10-09T00:00:01.000Z",
         },
+        // 只带 `kind` 的行（3.0 备份列表的原始形状）与什么都没带的行。
+        { id: "store-2", scope: "STORE", kind: "PRE_RESTORE", sizeBytes: 1024, createdAt: "" },
+        { id: "store-3", scope: "STORE", sizeBytes: 1024, createdAt: "" },
       ],
     );
     const markup = renderToStaticMarkup(
@@ -198,7 +201,12 @@ describe("Knowledge feature", () => {
       ),
     );
     // peer W5 r2：3.0 的备份是整库的（STORE），按知识库范围恢复；文案对 2.0、3.0 都成立。
-    expect(markup).toContain("整库备份 · DAILY");
+    // 种类按 `backupKindLabel` 出叫法：不显示原始枚举，没有种类时不冒充「手动备份」。
+    expect(markup).toContain("整库备份 · 每日备份 · 4.0 KB");
+    expect(markup).toContain("整库备份 · 恢复前的备份 · 1.0 KB");
+    expect(markup).toContain("整库备份 · 备份 · 1.0 KB");
+    expect(markup).not.toContain("DAILY");
+    expect(markup).not.toContain("手动备份");
     expect(markup).toContain(">恢复<");
     expect(markup).not.toContain("没有知识库备份");
     expect(markup).toContain("备份包含本地共享知识库");
@@ -274,7 +282,7 @@ describe("Knowledge feature", () => {
     );
     expect(markup).toContain('data-testid="knowledge-backup-panel"');
     expect(markup).toContain("知识库备份");
-    expect(markup).toContain("MANUAL");
+    expect(markup).toContain("手动备份 · 2.0 KB");
     expect(markup).toContain("恢复");
     const backupSource = readFileSync(
       join(process.cwd(), "packages", "ui", "src", "features", "knowledge-backup-panel.tsx"),

@@ -284,7 +284,7 @@ describe("项目页英文渲染不漏中文（第 3 批）", () => {
       "ATM-T-7 · In progress · for 3 days · Progress 90% · Has evidence",
       "for under a minute",
       "for 2 hours",
-      "Session: Codex · CLOSED",
+      "Session: Codex · Closed",
       "Artifacts found: docs/a.md, docs/b.md",
       'aria-label="Actions for ATM-T-7"',
       "Submit for review",

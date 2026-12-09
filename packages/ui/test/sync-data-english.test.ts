@@ -225,7 +225,16 @@ describe("data tools in English", () => {
       seed([
         [
           ["backups", "ATM"],
-          [{ id: "b1", scope: "STORE", sizeBytes: 4096, createdAt: "2026-12-08T06:00:00.000Z" }],
+          [
+            { id: "b1", scope: "STORE", sizeBytes: 4096, createdAt: "2026-12-08T06:00:00.000Z" },
+            {
+              id: "b2",
+              scope: "STORE",
+              kind: "WEEKLY",
+              sizeBytes: 2048,
+              createdAt: "2026-12-07T06:00:00.000Z",
+            },
+          ],
         ],
         [
           ["import-sources"],
@@ -257,7 +266,9 @@ describe("data tools in English", () => {
     expectEnglish(markup);
     for (const text of [
       "Backup, restore and data exchange",
-      "Full backup ·  · 4.0 KB",
+      // 没有种类时不留空位；只带 `kind` 的行按种类出叫法。
+      "Full backup · Backup · 4.0 KB",
+      "Full backup · Weekly backup · 2.0 KB",
       "Not verified",
       "Export .aytproj",
       "2.x export · ",

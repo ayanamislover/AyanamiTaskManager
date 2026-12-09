@@ -77,7 +77,7 @@ export function AppShell({
             </button>
             <button className="atm-button" onClick={onCreate}>
               <Plus size={16} />
-              {route.startsWith("project:") ? t.shell.create.task : t.shell.create.quick}
+              {route.startsWith("project:") ? t.shell.create.task : t.common.quickTask}
               <kbd>{t.shell.shortcuts.create}</kbd>
             </button>
           </div>

@@ -81,7 +81,7 @@ export function ProjectSummary({
         loading={tasksIncomplete.reading}
         error={tasksIncomplete.error}
         found={found}
-        scope={s.scope}
+        scope={t.common.scopeTasks}
       />
     ) : (
       <Empty title={title} text={text} />

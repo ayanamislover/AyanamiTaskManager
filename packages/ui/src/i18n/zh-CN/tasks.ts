@@ -138,7 +138,6 @@ const views = {
   },
   /** 填进 `common.incomplete` 的句子：「已读到的部分里没有匹配的任务」。 */
   noMatchFound: "没有匹配的任务",
-  scope: "任务",
   emptyTitle: "没有匹配任务",
   emptyText: "调整筛选或创建任务。",
   /** 看板列不是状态名：「未开始」把 BACKLOG 与 READY 合成一列。 */
@@ -157,7 +156,6 @@ const views = {
     progress: "进度",
     updatedAt: "更新时间",
   },
-  openTaskAria: (key: string, title: string) => `打开任务 ${key}：${title}`,
   unassigned: "未分配",
   subtask: "子任务",
   rootTask: "根任务",
@@ -190,8 +188,6 @@ export const tasks = {
   operationsByStatus: {
     reopen: { VERIFYING: "退回" },
   },
-  /** 负责人是桌面用户本人（`assigneeAgentId === "USER"`）时的叫法。 */
-  desktopUser: "桌面用户",
   drawer,
   controls,
   views,

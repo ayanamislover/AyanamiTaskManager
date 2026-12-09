@@ -120,8 +120,14 @@ describe("settings in English", () => {
     ]) {
       expect(markup).toContain(text);
     }
-    // 项目库检查没过：灯带码，英文按码给出句子，不显示中文的条数句。
-    expect(markup).toMatch(/data-state="error"[^>]*title="The database failed its health check/u);
+    // 项目库检查没过：灯的悬停原因由目录给出，英文同样带上条数。
+    expect(markup).toMatch(
+      /data-state="error"[^>]*title="2 project databases failed their checks"/u,
+    );
+    // 宿主写下的失败原因（哈希不符）不翻译，放进诊断详情区。
+    expect(markup).toContain(
+      '<code class="atm-row-sub" data-diagnostic="">3.3.1 的安装包不完整（哈希不符）</code>',
+    );
   });
 
   it("update status: Chinese keeps the host's own words, English goes by code", () => {
@@ -134,7 +140,12 @@ describe("settings in English", () => {
     expect(updateStatusText(failedUpdate, en)).toEqual({
       message: "The installer for 3.3.1 is incomplete",
       action: "The update package is incomplete. Rebuild and deliver the complete installer.",
+      diagnostic: failedUpdate.message,
     });
+    // 没失败时宿主的说明不进详情区。
+    expect(
+      updateStatusText({ ...failedUpdate, outcome: "SUCCESS", code: "UP_TO_DATE" }, en).diagnostic,
+    ).toBeUndefined();
     // 宿主没给说明时（拿码顶替）中文也按码取目录。
     const bare = { ...failedUpdate, code: "UP_TO_DATE", message: "UP_TO_DATE", action: "" };
     expect(updateStatusText(bare, zh).message).toBe("当前已是最新版本");
@@ -179,8 +190,8 @@ describe("settings in English", () => {
     expectEnglish(markup);
     for (const text of [
       "Knowledge base backups",
-      "Full backup · DAILY · 4.0 KB",
-      "Manual backup · 2.0 KB",
+      "Full backup · Daily backup · 4.0 KB",
+      "Backup · 2.0 KB",
       "Not verified",
       ">Restore<",
       "2.x knowledge base backups",

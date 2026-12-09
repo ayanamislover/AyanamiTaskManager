@@ -10,7 +10,20 @@ export const common = {
   unselected: "未选择",
   loadFailed: "载入失败",
   backup: "备份",
+  /** 用户本人：任务负责人是 `USER`、时间线里的主体是 `USER` 时的叫法。 */
+  desktopUser: "桌面用户",
+  /** 单个临时任务（新建按钮、搜索结果里没有项目的那一行）。 */
+  quickTask: "临时任务",
+  /** 打开一条任务的读屏名（总览、任务列表）。 */
+  openTaskAria: (key: string, title: string) => `打开任务 ${key}：${title}`,
+  /** 开关按钮上的当前状态。 */
+  toggle: { on: "已开启", off: "已关闭" },
+  saveSettings: "保存设置",
+  /** 诊断原话的标题：后面是宿主或存储层原样给出的原因，不翻译。 */
+  reasonVerbatim: "原因（原文）",
+  /** 填进 `incomplete.title` 的范围词。 */
   scopeProjects: "项目",
+  scopeTasks: "任务",
   incomplete: {
     title: (loading: boolean, scope: string) => (loading ? `还有${scope}没读完` : "结果还不完整"),
     text: (found: string, error: boolean, loading: boolean) =>

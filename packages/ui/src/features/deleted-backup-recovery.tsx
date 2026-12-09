@@ -113,7 +113,7 @@ export function DeletedBackupRecovery({
               key={String(backup.id)}
               onClick={() => setSelectedBackup(String(backup.id))}
             >
-              {backupKindLabel(String(backup.reason), i18n)} ·{" "}
+              {backupKindLabel(backup.reason ?? backup.kind, i18n)} ·{" "}
               {formatTime(String(backup.createdAt), i18n)}
             </button>
           ))}

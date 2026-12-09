@@ -111,7 +111,7 @@ function englishSentence(
           return s.work.other(label, data(field("operation")), status(), summary());
       }
     }
-    const agent = () => named(t.timeline.actor, field("agent") ?? actor);
+    const agent = () => named(actorNames(t), field("agent") ?? actor);
     if (type.startsWith("backup."))
       return s.backup(data(field("scope")), data(field("reason")), data(field("code")));
     switch (type) {
@@ -217,8 +217,13 @@ export function visibleSubjectKey(item: TimelineEventPresentation): string | nul
   return key;
 }
 
+/** 两个不是 Agent 的主体：系统，以及用户本人（叫法与任务负责人 `USER` 共用 `common.desktopUser`）。 */
+function actorNames(t: Catalog): Record<"SYSTEM" | "USER", string> {
+  return { SYSTEM: t.timeline.actor.SYSTEM, USER: t.common.desktopUser };
+}
+
 export function timelineActorLabel(actor: string | null, t: Catalog): string | null {
   if (!actor) return null;
-  if (actor === "SYSTEM" || actor === "USER") return t.timeline.actor[actor];
+  if (actor === "SYSTEM" || actor === "USER") return actorNames(t)[actor];
   return actor;
 }

@@ -24,7 +24,6 @@ export const shell = {
   },
   create: {
     task: "新建任务",
-    quick: "临时任务",
   },
   service: {
     connecting: "连接中",
@@ -41,7 +40,6 @@ export const shell = {
     placeholder: "搜索任务、记录、阻塞和临时任务",
     emptyTitle: "没有搜索结果",
     emptyText: "换一个更短或更具体的关键词。",
-    quickTask: "临时任务",
   },
   /**
    * 界面自己的分页读取失败（`cursor-collection.ts`）。和服务端的 message 一样只作为中文原文写进错误：

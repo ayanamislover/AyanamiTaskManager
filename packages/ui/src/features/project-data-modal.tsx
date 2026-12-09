@@ -8,7 +8,7 @@ import type { PresenceRootProps } from "../components/presence.js";
 import type { Notify } from "../contracts.js";
 import { useDialogAccessibility } from "../hooks/use-dialog-accessibility.js";
 import { useI18n, type Catalog } from "../i18n/index.js";
-import { formatTime } from "../presentation.js";
+import { backupKindLabel, formatTime } from "../presentation.js";
 
 /**
  * 导入预览的警告（ADR-018 第 4 节）：界面应答的 `warningCodes` 与 `warnings` 一一对应，按码取目录；
@@ -202,7 +202,7 @@ export function ProjectDataModal({
                         <div className="atm-row-title">
                           {shared.rowTitle(
                             backup.scope === "STORE",
-                            String(backup.reason ?? ""),
+                            backupKindLabel(backup.reason ?? backup.kind, i18n),
                             (Number(backup.sizeBytes) / 1024).toFixed(1),
                           )}
                         </div>

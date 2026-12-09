@@ -4,10 +4,7 @@ import type { UpdateStatusCode } from "../error-codes.js";
 export const settings = {
   title: "设置",
   description: "本地服务、Agent 接入、手机同步、自动备份和 Windows 启动行为。",
-  save: "保存设置",
   saved: "设置已保存",
-  /** 开关按钮上的当前状态。 */
-  toggle: { on: "已开启", off: "已关闭" },
   service: {
     title: "服务与数据库",
     local: "本地服务",

@@ -204,7 +204,7 @@ export function ProjectTaskViews({
           loading={incomplete.reading}
           error={incomplete.error}
           found={v.noMatchFound}
-          scope={v.scope}
+          scope={t.common.scopeTasks}
         />
       ) : (
         <Empty title={v.emptyTitle} text={v.emptyText} />
@@ -358,7 +358,9 @@ export function ProjectTaskViews({
   const taskRow = (task: any) => (
     <tr
       key={task.id}
-      {...taskRowInteractionProps(v.openTaskAria(task.key, task.title), () => onOpenTask(task.key))}
+      {...taskRowInteractionProps(t.common.openTaskAria(task.key, task.title), () =>
+        onOpenTask(task.key),
+      )}
     >
       <td>
         <div className="atm-row-title">{task.title}</div>
@@ -370,7 +372,7 @@ export function ProjectTaskViews({
       <td>{priorityLabel(task.priority, i18n)}</td>
       <td>
         {task.assigneeAgentId === "USER"
-          ? t.tasks.desktopUser
+          ? t.common.desktopUser
           : (task.assigneeAgentId ?? v.unassigned)}
       </td>
       <td className="atm-key">{task.parentId ? v.subtask : v.rootTask}</td>

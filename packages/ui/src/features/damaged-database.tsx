@@ -70,7 +70,8 @@ export function DamagedDatabasePage({
   source: Damaged;
   copy: (text: string, label: string) => Promise<void>;
 }) {
-  const t = useI18n().t.data.damaged;
+  const { t: all } = useI18n();
+  const t = all.data.damaged;
   return (
     <div className="atm-source-choice">
       <PageHead title={t.title} description={t.description} />
@@ -106,7 +107,7 @@ export function DamagedDatabasePage({
             {t.hint.after}
           </p>
           <dl className="atm-source-choice-detail">
-            <dt>{t.reason}</dt>
+            <dt>{all.common.reasonVerbatim}</dt>
             <dd>
               <code data-diagnostic="">{source.reason}</code>
             </dd>

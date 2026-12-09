@@ -5,7 +5,7 @@ import { useDialogs } from "../components/atm-dialogs.js";
 import { Empty, ErrorState, LoadingRows, MutationErrorAlert } from "../components/async-state.js";
 import type { Notify } from "../contracts.js";
 import { useI18n } from "../i18n/index.js";
-import { formatTime } from "../presentation.js";
+import { backupKindLabel, formatTime } from "../presentation.js";
 
 export function KnowledgeBackupPanel({
   client,
@@ -104,7 +104,7 @@ export function KnowledgeBackupPanel({
                   <div className="atm-row-title">
                     {shared.rowTitle(
                       backup.scope === "STORE",
-                      String(backup.reason ?? t.manual),
+                      backupKindLabel(backup.reason ?? backup.kind, i18n),
                       (Number(backup.sizeBytes ?? 0) / 1024).toFixed(1),
                     )}
                   </div>

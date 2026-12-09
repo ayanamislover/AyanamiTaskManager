@@ -36,7 +36,6 @@ export const project = {
     /** 读取失败时的占位：不拿缺省值（「尚未设置」「尚无」）顶替。 */
     readFailed: "读取失败",
     managementAria: "项目管理摘要",
-    scope: "任务",
     inProgress: {
       title: "当前进行",
       found: "没有进行中任务",

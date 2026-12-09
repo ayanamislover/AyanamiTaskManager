@@ -37,7 +37,6 @@ export const project: Messages<typeof zh> = {
     notSet: "Not set",
     readFailed: "Couldn't load",
     managementAria: "Project management summary",
-    scope: "tasks",
     inProgress: {
       title: "In progress",
       found: "no tasks in progress",

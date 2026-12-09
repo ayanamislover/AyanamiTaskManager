@@ -18,7 +18,6 @@ export const timeline = {
   },
   actor: {
     SYSTEM: "系统",
-    USER: "桌面用户",
   },
   /** 认不得的事件类型。 */
   fallback: "项目发生变化",

@@ -24,11 +24,10 @@ export const shell: Messages<typeof zh> = {
   },
   create: {
     task: "New task",
-    quick: "Quick task",
   },
   service: {
     connecting: "Connecting",
-    ok: "Online",
+    ok: "Connected",
     error: "Error",
     nameAria: "Local service",
     unreadable: (message) => `Couldn't read the project list: ${message}`,
@@ -41,7 +40,6 @@ export const shell: Messages<typeof zh> = {
     placeholder: "Search tasks, records, blockers, and quick tasks",
     emptyTitle: "No results",
     emptyText: "Try a shorter or more specific keyword.",
-    quickTask: "Quick task",
   },
   pagination: {
     drainLimit: "Paged read hit the safety limit; continue with the resume cursor",

@@ -33,6 +33,22 @@ describe("侧栏服务状态灯", () => {
       '<span class="atm-service-status is-inline" data-state="ok">正常</span>',
     );
     expect(inline(new Error("2 个项目库未通过检查"))).toContain('title="2 个项目库未通过检查"');
+    // 给了文字就用它，不经错误码：英文界面也留得住条数。
+    const withText = renderToStaticMarkup(
+      createElement(ServiceStatus, {
+        error: true,
+        loading: false,
+        inline: true,
+        text: "2 project databases failed their checks",
+      }),
+    );
+    expect(withText).toContain('title="2 project databases failed their checks"');
+    expect(withText).toContain('data-state="error"');
+    expect(
+      renderToStaticMarkup(
+        createElement(ServiceStatus, { error: null, loading: false, inline: true, text: "x" }),
+      ),
+    ).not.toContain("title=");
     const css = readFileSync(
       join(process.cwd(), "packages", "ui", "src", "styles", "shell.css"),
       "utf8",

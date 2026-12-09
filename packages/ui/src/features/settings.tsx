@@ -184,17 +184,11 @@ export function SettingsPage({
                 <ServiceStatus
                   inline
                   loading={false}
-                  error={
-                    query.data!.ok
-                      ? null
-                      : // 灯按码出文字：带上码，英文界面也说得出是库检查没过；中文显示这句。
-                        {
-                          code: "PROJECT_DB_QUICK_CHECK_FAILED",
-                          message: t.service.failedProjects(
-                            (query.data!.projectFailures as unknown[] | undefined)?.length ?? 0,
-                          ),
-                        }
-                  }
+                  error={!query.data!.ok}
+                  // 原因由目录直接给出：两种语言都带上没通过检查的库有几个。
+                  text={t.service.failedProjects(
+                    (query.data!.projectFailures as unknown[] | undefined)?.length ?? 0,
+                  )}
                 />
               </div>
               <div className="atm-row">
@@ -282,8 +276,8 @@ export function SettingsPage({
                           {memoryProfilePending
                             ? t.integrations.memorySyncing
                             : memoryProfile
-                              ? t.toggle.on
-                              : t.toggle.off}
+                              ? i18n.t.common.toggle.on
+                              : i18n.t.common.toggle.off}
                         </button>
                       </div>
                     ) : null}
@@ -400,7 +394,7 @@ export function SettingsPage({
                     disabled={autoLaunch === null}
                     onClick={async () => setAutoLaunch(await desktop.setAutoLaunch!(!autoLaunch))}
                   >
-                    {autoLaunch ? t.toggle.on : t.toggle.off}
+                    {autoLaunch ? i18n.t.common.toggle.on : i18n.t.common.toggle.off}
                   </button>
                 </div>
               ) : null}
@@ -422,6 +416,11 @@ export function SettingsPage({
                             )
                           : t.update.never}
                     </div>
+                    {updateText?.diagnostic ? (
+                      <code className="atm-row-sub" data-diagnostic="">
+                        {updateText.diagnostic}
+                      </code>
+                    ) : null}
                   </div>
                   <div className="atm-actions">
                     {updateStatus.data ? (
@@ -479,7 +478,7 @@ export function SettingsPage({
                 disabled={savePolicy.isPending || settings.data === undefined}
                 onClick={() => savePolicy.mutate()}
               >
-                {t.save}
+                {i18n.t.common.saveSettings}
               </button>
               <MutationErrorAlert error={savePolicy.error} />
             </div>

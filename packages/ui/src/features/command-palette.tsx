@@ -17,7 +17,8 @@ export function CommandPalette({
   onProject: (code: string) => void;
   onTask: (project: string, key: string) => void;
 }) {
-  const t = useT().shell.palette;
+  const all = useT();
+  const t = all.shell.palette;
   const dialogRef = useDialogAccessibility(close);
   const [query, setQuery] = useState("");
   const result = useQuery({
@@ -71,7 +72,7 @@ export function CommandPalette({
                 <div>
                   <div className="atm-row-title">{hit.title}</div>
                   <div className="atm-row-sub">
-                    {hit.entityKey} · {hit.project ?? t.quickTask}
+                    {hit.entityKey} · {hit.project ?? all.common.quickTask}
                   </div>
                 </div>
                 <ArrowRight size={16} />

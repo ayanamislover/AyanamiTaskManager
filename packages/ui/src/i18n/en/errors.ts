@@ -226,7 +226,7 @@ const code: ErrorTexts = {
     return "That project code is already taken.";
   },
   PROJECT_CODE_EXHAUSTED: say("No automatic project codes are left. Enter a code yourself."),
-  PROJECT_DB_QUICK_CHECK_FAILED: say("The database failed its health check. Restore a backup."),
+  PROJECT_DB_QUICK_CHECK_FAILED: say("A project database failed its health check."),
   PROJECT_DB_UNAVAILABLE: (e) =>
     byReason(e) ??
     lifecycleTexts[detail(e, "lifecycle") ?? ""] ??

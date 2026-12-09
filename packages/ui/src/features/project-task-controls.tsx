@@ -266,7 +266,7 @@ function ProjectTaskFilterBar({
           { value: "", label: c.allAssignees },
           ...assignees.map((agent) => ({
             value: agent,
-            label: agent === "USER" ? t.tasks.desktopUser : agent,
+            label: agent === "USER" ? t.common.desktopUser : agent,
           })),
         ]}
         onChange={(assignee) => patch({ assignee })}

@@ -468,7 +468,7 @@ export function TasksAcrossProjectsView({
             {tasks.map((task: any) => (
               <tr
                 key={task.key}
-                {...taskRowInteractionProps(t.openTaskAria(task.key, task.title), () =>
+                {...taskRowInteractionProps(i18n.t.common.openTaskAria(task.key, task.title), () =>
                   onTask(task.project, task.key),
                 )}
               >

@@ -13,7 +13,14 @@ export const common: Messages<typeof zh> = {
   unselected: "Not selected",
   loadFailed: "Couldn't load",
   backup: "Backup",
+  desktopUser: "Desktop user",
+  quickTask: "Quick task",
+  openTaskAria: (key, title) => `Open task ${key}: ${title}`,
+  toggle: { on: "On", off: "Off" },
+  saveSettings: "Save settings",
+  reasonVerbatim: "Reason (verbatim)",
   scopeProjects: "projects",
+  scopeTasks: "tasks",
   incomplete: {
     title: (loading, scope) => (loading ? `Still loading ${scope}` : "Results are incomplete"),
     text: (found, error, loading) =>

@@ -28,7 +28,6 @@ export const data: Messages<typeof zh> = {
     creating: "Backing up…",
     created: "Backup created and verified",
     restored: "Knowledge base restored from backup",
-    manual: "Manual backup",
     confirmRestore: {
       title: "Restore knowledge base",
       message:
@@ -153,7 +152,6 @@ export const data: Messages<typeof zh> = {
     confirmTitle: (label) => `${label}?`,
     previousFailedPrefix: "Your last choice didn't go through: ",
     previousFailed: (detail) => withDiagnostic("Your last choice didn't go through: ", detail),
-    reason: "Reason (verbatim)",
     since: "Detected at",
     submitting: "Submitting…",
     continue: (label) => `${label} and continue`,
@@ -180,7 +178,6 @@ export const data: Messages<typeof zh> = {
         " to the end of the command to see what's wrong with each backup. To use another backup from the list below, add ",
       after: " and its ID.",
     },
-    reason: "Reason (verbatim)",
     dataDir: "Data folder",
     generation: "Data version",
     backups: "Full backups",

@@ -6,9 +6,7 @@ export const settings: Messages<typeof zh> = {
   title: "Settings",
   description:
     "Local service, agent integration, phone sync, automatic backups and Windows startup.",
-  save: "Save settings",
   saved: "Settings saved",
-  toggle: { on: "On", off: "Off" },
   service: {
     title: "Service and database",
     local: "Local service",
@@ -102,7 +100,7 @@ export const settings: Messages<typeof zh> = {
       UPDATE_READY: (version) =>
         `${version ?? "The new version"} is ready. Click "Update now" to restart and apply it`,
       INSTALLING: (version) =>
-        `Installing ${version ?? "the update"}. The app reopens when it's done`,
+        `Installing ${version ?? "the update"}. AyanamiTaskManager reopens when it's done`,
       UPDATE_INSTALLED: (version) => `Updated to ${version ?? "the latest version"}`,
     },
     actions: {
@@ -122,7 +120,7 @@ export const settings: Messages<typeof zh> = {
       UPDATE_AVAILABLE: "Found a new version. Downloading and verifying it.",
       UP_TO_DATE: "You're on the latest version.",
       UPDATE_READY: 'The new version is ready. Click "Update now" to restart and apply it.',
-      INSTALLING: "Installing the update. The app reopens when it's done.",
+      INSTALLING: "Installing the update. AyanamiTaskManager reopens when it's done.",
       UPDATE_INSTALLED: "Updated to the latest version.",
     },
     unknownAction: "The current version still works. Check the update log, then try again.",

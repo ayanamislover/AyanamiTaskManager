@@ -131,7 +131,7 @@ export function DataSourceChoicePage({
             </div>
           ) : null}
           <dl className="atm-source-choice-detail">
-            <dt>{texts.reason}</dt>
+            <dt>{t.common.reasonVerbatim}</dt>
             <dd>
               <code data-diagnostic="">{source.reason}</code>
             </dd>

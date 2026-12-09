@@ -83,7 +83,6 @@ export const overview = {
       assignee: "负责人",
       progress: "进度",
     },
-    openTaskAria: (key: string, title: string) => `打开任务 ${key}：${title}`,
     unassigned: "未分配",
   },
   /** 临时任务页。 */

@@ -24,15 +24,21 @@ export function ServiceStatus({
   error,
   loading,
   inline = false,
+  text,
 }: {
   error: unknown;
   loading: boolean;
   /** 设置页「本地服务」一行里的版本：行标题已经写了「本地服务」，不再重复，也不当作实时播报。 */
   inline?: boolean;
+  /**
+   * 出错时悬停看到的原因，已经按当前语言写好（例如「2 个项目库未通过检查」）。
+   * 不给就按错误码经 `errorText` 出文字；给了就不经错误码，条数这类细节在两种语言里都留得住。
+   */
+  text?: string;
 }) {
   const { t, errorText } = useI18n();
   const state = serviceState({ error, loading });
-  const message = state === "error" ? errorText(error) : "";
+  const message = state === "error" ? (text ?? errorText(error)) : "";
   const detail =
     state === "error" ? (inline ? message : t.shell.service.unreadable(message)) : undefined;
   return (

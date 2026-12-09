@@ -7,11 +7,11 @@ export const dispatch = {
     "只处理你明确交给 Claude 的任务，不会自己挑任务。手机上勾选「交给 Claude」或在任务详情里点「交给 Claude」后，ATM 在项目目录里拉起一个 Claude Code 会话：领取任务、完善目标，然后开工。",
   autoStart: "自动开工",
   autoStartHint: "默认关闭；关闭后手机上的「交给 Claude」会被拒绝",
-  toggle: { pending: "正在切换", on: "已开启", off: "已关闭" },
+  /** 开关切换中；开与关的状态用 `common.toggle`。 */
+  toggling: "正在切换",
   turnedOn: "Claude 自动开工已开启",
   turnedOff: "Claude 自动开工已关闭",
   saved: "自动开工设置已保存",
-  save: "保存设置",
   claude: {
     name: "Claude Code",
     notFound: "未找到",
