@@ -26,7 +26,6 @@
   "packages/ui/src/features/project-task-views.tsx",
   "packages/ui/src/features/project-update-modal.tsx",
   "packages/ui/src/features/project.tsx",
-  "packages/ui/src/features/projects.tsx",
   "packages/ui/src/features/settings-panels.tsx",
   "packages/ui/src/features/settings.tsx",
   "packages/ui/src/features/task-dispatch.tsx",
