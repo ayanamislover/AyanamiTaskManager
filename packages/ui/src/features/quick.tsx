@@ -13,9 +13,12 @@ import {
   PageHead,
 } from "../components/async-state.js";
 import type { Notify } from "../contracts.js";
+import { useI18n } from "../i18n/index.js";
 import { Status, formatTime } from "../presentation.js";
 
 export function QuickPage({ client, notify }: { client: AyanamiClient; notify: Notify }) {
+  const i18n = useI18n();
+  const t = i18n.t.overview.quickPage;
   const queryClient = useQueryClient();
   const [title, setTitle] = useState("");
   const [targetProject, setTargetProject] = useState("");
@@ -33,7 +36,7 @@ export function QuickPage({ client, notify }: { client: AyanamiClient; notify: N
       setTitle("");
       await queryClient.invalidateQueries({ queryKey: ["quick"] });
       await queryClient.invalidateQueries({ queryKey: ["overview"] });
-      notify("已添加临时任务");
+      notify(t.added);
     },
   });
   const patch = useMutation({
@@ -50,7 +53,7 @@ export function QuickPage({ client, notify }: { client: AyanamiClient; notify: N
       }),
     onSuccess: async () => {
       await queryClient.invalidateQueries();
-      notify(`临时任务已晋升到 ${targetProject}`);
+      notify(t.promoted(targetProject));
     },
   });
   const submit = (event: FormEvent) => {
@@ -60,15 +63,15 @@ export function QuickPage({ client, notify }: { client: AyanamiClient; notify: N
   return (
     <>
       <PageHead
-        title="临时任务"
-        description="一次性、低复杂度工作留在全局注册库，需要持续管理时再晋升为项目。"
+        title={t.title}
+        description={t.description}
         actions={
           <AtmSelect
             className="wide"
-            ariaLabel="晋升目标项目"
+            ariaLabel={t.targetAria}
             value={targetProject}
             options={[
-              { value: "", label: "选择晋升目标" },
+              { value: "", label: t.targetPlaceholder },
               ...(projects.data ?? [])
                 .filter((project) => project.lifecycle === "ACTIVE")
                 .map((project) => ({
@@ -85,14 +88,14 @@ export function QuickPage({ client, notify }: { client: AyanamiClient; notify: N
           <input
             className="atm-filter"
             style={{ flex: 1 }}
-            aria-label="临时任务标题"
-            placeholder="添加一件临时任务"
+            aria-label={t.titleAria}
+            placeholder={t.titlePlaceholder}
             value={title}
             onChange={(event) => setTitle(event.target.value)}
           />
           <button className="atm-button primary" disabled={!title.trim() || create.isPending}>
             <Plus size={16} />
-            添加
+            {t.add}
           </button>
         </form>
       </section>
@@ -102,7 +105,7 @@ export function QuickPage({ client, notify }: { client: AyanamiClient; notify: N
         ) : query.error ? (
           <ErrorState error={query.error} />
         ) : query.data!.length === 0 ? (
-          <Empty title="没有临时任务" text="适合几分钟内完成、无需拆分的工作。" />
+          <Empty title={t.emptyTitle} text={i18n.t.overview.quick.emptyText} />
         ) : (
           <div className="atm-list">
             {query.data!.map((task: any) => (
@@ -110,7 +113,7 @@ export function QuickPage({ client, notify }: { client: AyanamiClient; notify: N
                 <div>
                   <div className="atm-row-title">{task.title}</div>
                   <div className="atm-row-sub">
-                    {task.key} · 更新于 {formatTime(task.updatedAt)}
+                    {task.key} · {t.updated(formatTime(task.updatedAt, i18n))}
                   </div>
                 </div>
                 <div className="atm-actions">
@@ -121,13 +124,13 @@ export function QuickPage({ client, notify }: { client: AyanamiClient; notify: N
                       disabled={!targetProject || promote.isPending}
                       onClick={() => promote.mutate(task)}
                     >
-                      晋升
+                      {t.promote}
                     </button>
                   ) : null}
                   {task.status === "OPEN" ? (
                     <button
                       className="atm-button atm-icon-button"
-                      aria-label="开始"
+                      aria-label={t.startAria}
                       onClick={() =>
                         patch.mutate({ id: task.id, status: "IN_PROGRESS", version: task.version })
                       }
@@ -138,7 +141,7 @@ export function QuickPage({ client, notify }: { client: AyanamiClient; notify: N
                   {["OPEN", "IN_PROGRESS", "BLOCKED"].includes(task.status) ? (
                     <button
                       className="atm-button atm-icon-button"
-                      aria-label="完成"
+                      aria-label={t.completeAria}
                       onClick={() =>
                         patch.mutate({ id: task.id, status: "DONE", version: task.version })
                       }

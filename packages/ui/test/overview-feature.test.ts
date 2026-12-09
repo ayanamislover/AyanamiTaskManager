@@ -17,8 +17,11 @@ import {
   needsYouState,
   needsYouTasks,
 } from "../src/features/overview-inbox.js";
+import { catalogs } from "../src/i18n/index.js";
 import { PROJECT_ORDER_SETTING } from "../src/project-order.js";
 import { uiCssText } from "./css-source-graph.js";
+
+const zh = catalogs["zh-CN"];
 
 const sourcePath = join(process.cwd(), "packages", "ui", "src", "features", "overview.tsx");
 
@@ -448,7 +451,7 @@ describe("Overview feature", () => {
         [entry({ items: [{ key: "ATM-T-1", title: "验收", status: "VERIFYING" }] })],
         vi.fn(),
       );
-      expect(needsYouHeadline(state, 2)).toBe("1 件事等你处理，2 个任务正在推进。");
+      expect(needsYouHeadline(state, 2, zh)).toBe("1 件事等你处理，2 个任务正在推进。");
       const markup = panel(state);
       expect(markup).toContain('<span class="atm-badge warning">1</span>');
       expect(markup.match(/data-kind=/g)).toHaveLength(1);
@@ -456,20 +459,20 @@ describe("Overview feature", () => {
 
     it("全部读完且为 0 才说没有", () => {
       const state = needsYouState(["ATM"], [entry()], vi.fn());
-      expect(needsYouHeadline(state, 0)).toBe("没有要你处理的事，眼下没有进行中的任务。");
+      expect(needsYouHeadline(state, 0, zh)).toBe("没有要你处理的事，眼下没有进行中的任务。");
       expect(panel(state)).toContain("没有等你处理的事");
     });
 
     it("还在读时不下结论，也不显示空态", () => {
       const state = needsYouState(["ATM", "MAPX"], [entry()], vi.fn());
-      expect(needsYouHeadline(state, 1)).toBe("正在汇总等你处理的事…");
+      expect(needsYouHeadline(state, 1, zh)).toBe("正在汇总等你处理的事…");
       expect(panel(state)).not.toContain("没有等你处理的事");
     });
 
     it("首屏读失败：页头说明、面板报错并可重试，不显示空态", () => {
       const retry = vi.fn();
       const state = needsYouState(["ATM"], [entry({ error: new Error("503") })], retry);
-      expect(needsYouHeadline(state, 1)).toBe("等你处理的事没能全部读出来，可在下方重试。");
+      expect(needsYouHeadline(state, 1, zh)).toBe("等你处理的事没能全部读出来，可在下方重试。");
       const markup = panel(state);
       expect(markup).toContain('role="alert"');
       expect(markup).toContain("已找到 0 项，部分任务读取失败");
@@ -492,7 +495,7 @@ describe("Overview feature", () => {
       const markup = panel(state);
       expect(markup).toContain("已找到 1 项，部分任务读取失败");
       expect(markup.match(/data-kind=/g)).toHaveLength(1);
-      expect(needsYouHeadline(state, 0)).toContain("没能全部读出来");
+      expect(needsYouHeadline(state, 0, zh)).toContain("没能全部读出来");
     });
   });
 

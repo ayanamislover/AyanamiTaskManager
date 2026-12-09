@@ -1,9 +1,6 @@
 [
-  "packages/ui/src/app.tsx",
-  "packages/ui/src/cursor-collection.ts",
   "packages/ui/src/features/agent-integration-card.tsx",
   "packages/ui/src/features/agents.tsx",
-  "packages/ui/src/features/command-palette.tsx",
   "packages/ui/src/features/create-record-modal.tsx",
   "packages/ui/src/features/create-task-modal.tsx",
   "packages/ui/src/features/damaged-database.tsx",
@@ -20,8 +17,6 @@
   "packages/ui/src/features/mobile-sync-pairing.tsx",
   "packages/ui/src/features/mobile-sync-panel.tsx",
   "packages/ui/src/features/mobile-sync-support.ts",
-  "packages/ui/src/features/overview-inbox.tsx",
-  "packages/ui/src/features/overview.tsx",
   "packages/ui/src/features/project-data-modal.tsx",
   "packages/ui/src/features/project-diagnostics.tsx",
   "packages/ui/src/features/project-progress-strip.tsx",
@@ -32,7 +27,6 @@
   "packages/ui/src/features/project-update-modal.tsx",
   "packages/ui/src/features/project.tsx",
   "packages/ui/src/features/projects.tsx",
-  "packages/ui/src/features/quick.tsx",
   "packages/ui/src/features/settings-panels.tsx",
   "packages/ui/src/features/settings.tsx",
   "packages/ui/src/features/task-dispatch.tsx",
@@ -42,11 +36,5 @@
   "packages/ui/src/project-statistics-panel.tsx",
   "packages/ui/src/reconcile-actions.ts",
   "packages/ui/src/reconciliation.ts",
-  "packages/ui/src/routes/app-router.tsx",
-  "packages/ui/src/routes/use-app-route.ts",
-  "packages/ui/src/shell/app-shell.tsx",
-  "packages/ui/src/shell/service-status.tsx",
-  "packages/ui/src/shell/sidebar.tsx",
-  "packages/ui/src/shell/wordmark.tsx",
   "packages/ui/src/timeline-events.ts"
 ]

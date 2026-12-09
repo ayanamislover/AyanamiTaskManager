@@ -1,10 +1,6 @@
-export type ServiceState = "connecting" | "ok" | "error";
+import { useI18n } from "../i18n/index.js";
 
-const labels: Record<ServiceState, string> = {
-  connecting: "连接中",
-  ok: "正常",
-  error: "异常",
-};
+export type ServiceState = "connecting" | "ok" | "error";
 
 export function serviceState({
   error,
@@ -34,10 +30,11 @@ export function ServiceStatus({
   /** 设置页「本地服务」一行里的版本：行标题已经写了「本地服务」，不再重复，也不当作实时播报。 */
   inline?: boolean;
 }) {
+  const { t, errorText } = useI18n();
   const state = serviceState({ error, loading });
-  const message = error instanceof Error ? error.message : String(error);
+  const message = state === "error" ? errorText(error) : "";
   const detail =
-    state === "error" ? (inline ? message : `无法读取项目列表：${message}`) : undefined;
+    state === "error" ? (inline ? message : t.shell.service.unreadable(message)) : undefined;
   return (
     <span
       className={inline ? "atm-service-status is-inline" : "atm-service-status"}
@@ -45,8 +42,8 @@ export function ServiceStatus({
       role={inline ? undefined : "status"}
       title={detail}
     >
-      {inline ? null : <span className="atm-visually-hidden">本地服务</span>}
-      {labels[state]}
+      {inline ? null : <span className="atm-visually-hidden">{t.shell.service.nameAria}</span>}
+      {t.shell.service[state]}
     </span>
   );
 }
