@@ -83,6 +83,21 @@ const ADDED: &[(&str, &str, &str, &str)] = &[
         "warningCodes",
         "ADR-018 第 4 节：导入警告的码，与 warnings 一一对应，界面按码取文字",
     ),
+    // ATM-T-1240：英文时间线按事件类型与这些字段从目录拼正文，任务标题与 Agent 写的说明原样带出。
+    // 只在界面路由上挂；Agent 的 delta 与事件页不带（http/tests/timeline_equivalence.rs 逐字节钉住）。
+    (
+        "events",
+        "$.events[]",
+        "facts",
+        "ATM-T-1240：时间线正文的结构化字段（标题、说明、进度、关系……）",
+    ),
+    (
+        "overview",
+        "$.recentEvents[]",
+        "facts",
+        "ATM-T-1240：同上，另带恢复撤销标记 `undone`",
+    ),
+    ("overview", "$.lastBackup", "facts", "ATM-T-1240：同上"),
 ];
 
 fn added(step: &str, path: &str, key: &str) -> bool {

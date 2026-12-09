@@ -528,10 +528,15 @@ fn feed_rows(tx: &Transaction<'_>, tail: &str) -> Result<Vec<Value>, DomainError
                 payload.insert("key".into(), code);
             }
             let shown = present::present(&kind, Some(&aggregate), Some(&actor), &payload);
-            // 10 R6：这一行之后被按范围恢复撤销了。界面只显示正文，标注写进正文，「最近变化」与时间线都看得见；
-            // 不加字段：界面 API 保持 2.0 的形状（ui-bridge tests/compat.rs）。
+            // 10 R6：这一行之后被按范围恢复撤销了。中文正文里写上标注，「最近变化」与时间线都看得见。
+            // 英文界面按 `facts` 拼正文（ATM-T-1240），撤销标记作为 `facts.undone` 给它；总览是只有 User
+            // 能调的界面路由（`Disp::U`），`facts` 在 ui-bridge tests/compat.rs 的 ADDED 里登记。
+            let mut facts = present::facts(&kind, &shown.actor, &payload);
             let detail = match undone {
-                Some(_) => format!("{}（已被恢复撤销）", shown.detail),
+                Some(_) => {
+                    facts["undone"] = Value::Bool(true);
+                    format!("{}（已被恢复撤销）", shown.detail)
+                }
                 None => shown.detail,
             };
             Ok(json!({
@@ -548,6 +553,7 @@ fn feed_rows(tx: &Transaction<'_>, tail: &str) -> Result<Vec<Value>, DomainError
                 "payload_json": payload_json,
                 "projectCode": project.get("code").cloned().unwrap_or(Value::Null),
                 "projectName": project.get("name").cloned().unwrap_or(Value::Null),
+                "facts": facts,
             }))
         })
         .map_err(db)?

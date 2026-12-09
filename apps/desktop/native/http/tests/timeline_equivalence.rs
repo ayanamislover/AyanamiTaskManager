@@ -169,14 +169,24 @@ fn cases() -> Vec<(&'static str, &'static str, &'static str, Value)> {
             "SYSTEM",
             json!({ "scope": "PROJECT", "reason": "scheduled" }),
         ),
-        ("backup.failed", "B2", "SYSTEM", json!({ "code": "IO_ERROR" })),
+        (
+            "backup.failed",
+            "B2",
+            "SYSTEM",
+            json!({ "code": "IO_ERROR" }),
+        ),
         (
             "objective.created",
             "O1",
             "USER",
             json!({ "title": "交付桌面体验" }),
         ),
-        ("milestone.created", "M1", "USER", json!({ "title": "Beta" })),
+        (
+            "milestone.created",
+            "M1",
+            "USER",
+            json!({ "title": "Beta" }),
+        ),
         (
             "quick.created",
             "Q1",
