@@ -13,8 +13,8 @@ pub const UNINSTALL_NAME: &str = "AyanamiTaskManagerDesktop";
 pub const INSTALL_DIR_NAME: &str = "AyanamiTaskManagerDesktop";
 pub const DISPLAY_NAME: &str = "AyanamiTaskManager";
 pub const PUBLISHER: &str = "ayanami";
-/// Start-menu folder Squirrel used (`Programs\ayanami\AyanamiTaskManager.lnk`).
-pub const START_MENU_FOLDER: &str = atm_install_state::repair::START_MENU_FOLDER;
+/// In the Start-menu folder Squirrel used (`Programs\ayanami\AyanamiTaskManager.lnk`,
+/// `atm_install_state::repair::START_MENU_FOLDER`).
 pub const SHORTCUT_NAME: &str = "AyanamiTaskManager.lnk";
 /// The repair entry has two names (ADR-018): new installs follow the installer's language,
 /// an existing entry keeps its name. See `register::chosen_repair_name`.
@@ -136,7 +136,9 @@ impl Env {
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| sandbox.join("v3-data")),
-            start_menu_dir: sandbox.join("start-menu").join(START_MENU_FOLDER),
+            start_menu_dir: sandbox
+                .join("start-menu")
+                .join(atm_install_state::repair::START_MENU_FOLDER),
             desktop_dir: sandbox.join("desktop"),
             uninstall_key: format!(r"{registry}\Uninstall\{UNINSTALL_NAME}"),
             run_key: format!(r"{registry}\Run"),
