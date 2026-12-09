@@ -424,7 +424,13 @@ fn boot(o: &Options, background: Compare) -> Result<Started, BootError> {
             }
             step @ (Startup::FirstConversion | Startup::Restart { .. }) => {
                 if let Startup::Restart { generation } = step {
+                    let fresh = cv::restarting_fresh_install(&layout);
                     cv::discard_attempt(&layout, &generation).map_err(failed)?;
+                    if fresh {
+                        // 新装停在 PUBLISHING、尚未改名：丢弃后 `N` 回到什么都没发布的样子，重新判定走 S1 建空库，
+                        // 不当成 2.x 转换（ATM-T-1239）。
+                        continue;
+                    }
                 }
                 let g = rng::ulid();
                 reporter.set_generation(Some(&g));
