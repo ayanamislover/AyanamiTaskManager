@@ -9,15 +9,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          # ADR-018: the i18n ratchet compares against a baseline list — HEAD^1 on push (needs two
-          # levels of history), the target branch on pull requests (fetched below). CI fails when
-          # the baseline cannot be read.
-          fetch-depth: 2
-      - name: Fetch the pull request base for the i18n ratchet baseline
-        if: github.event_name == 'pull_request'
-        shell: bash
-        run: git fetch --no-tags --depth=1 origin "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
       - uses: pnpm/setup@v2
         with:
           version: 11.16.0

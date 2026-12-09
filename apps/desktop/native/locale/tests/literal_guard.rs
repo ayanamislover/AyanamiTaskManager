@@ -6,8 +6,7 @@
 //! **刻意不扫**的 crate 写在 [`EXCLUDED`] 里并附理由：它们的中文是 Agent 路径的内容（MCP / Agent HTTP 拿到的字节），
 //! 或是界面按错误码渲染时的中文原文。顺手「修掉」它们会改动 Agent 看到的内容。
 //!
-//! 迁移期（T-1235 之前）还没迁走的文件列在 `tests/literal-pending.txt`：清单里的文件可以有中文；
-//! 清单里的文件已经干净、路径不存在、重复或没排序都报红；不在清单里的文件不许有中文。
+//! 扫描面里一个中文字面量都不许有：迁移期的待办清单已随最后一个文件迁走删除（T-1237）。
 
 use atm_locale::has_cjk;
 use std::path::{Path, PathBuf};
@@ -235,45 +234,11 @@ fn cjk_literal_lines(source: &str) -> Vec<usize> {
     hits
 }
 
-fn pending_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/literal-pending.txt")
-}
-
-fn read_pending() -> Vec<String> {
-    std::fs::read_to_string(pending_path())
-        .unwrap_or_default()
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// 守卫的判定：返回所有问题（空 = 通过）。
-fn audit(files: &[(String, String)], pending: &[String]) -> Vec<String> {
+/// 守卫的判定：扫描面里任何文件有中文字面量都报出来（返回所有问题，空 = 通过）。
+/// 迁移期的待办清单在 T-1237 随最后一个文件迁走一并删除（ADR-018 第 5 节）。
+fn audit(files: &[(String, String)]) -> Vec<String> {
     let mut problems = Vec::new();
-    let mut sorted = pending.to_vec();
-    sorted.sort();
-    sorted.dedup();
-    if sorted.len() != pending.len() {
-        problems.push("literal-pending.txt has duplicates".to_owned());
-    }
-    if sorted != pending {
-        problems.push("literal-pending.txt is not sorted".to_owned());
-    }
-    for entry in pending {
-        match files.iter().find(|(rel, _)| rel == entry) {
-            None => problems.push(format!("{entry}: listed as pending but not a scanned file")),
-            Some((_, text)) if cjk_literal_lines(text).is_empty() => problems.push(format!(
-                "{entry}: already clean, remove it from literal-pending.txt"
-            )),
-            Some(_) => {}
-        }
-    }
     for (rel, text) in files {
-        if pending.contains(rel) {
-            continue;
-        }
         for line in cjk_literal_lines(text) {
             problems.push(format!("{rel}:{line}: Chinese literal outside i18n.rs"));
         }
@@ -306,7 +271,7 @@ fn surface_problems(files: &[(String, String)]) -> Vec<String> {
 fn native_user_facing_crates_keep_their_text_in_i18n_rs() {
     let files = scanned_files();
     assert_eq!(surface_problems(&files), Vec::<String>::new());
-    let problems = audit(&files, &read_pending());
+    let problems = audit(&files);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
@@ -329,16 +294,15 @@ fn agent_facing_crates_are_excluded_on_purpose() {
 #[test]
 fn the_guard_turns_red_on_real_regressions() {
     let files = scanned_files();
-    let pending = read_pending();
     let (rel, text) = files
         .iter()
-        .find(|(rel, text)| !pending.contains(rel) && text.contains("fn "))
-        .expect("at least one clean scanned file");
+        .find(|(_, text)| text.contains("fn "))
+        .expect("at least one scanned file with code");
     let with = |extra: &str| {
         let mut changed = files.clone();
         let entry = changed.iter_mut().find(|(r, _)| r == rel).unwrap();
         entry.1 = format!("{text}\n{extra}\n");
-        audit(&changed, &pending)
+        audit(&changed)
     };
     assert!(
         !with("fn regression() -> &'static str { \"中文\" }").is_empty(),
@@ -377,38 +341,8 @@ fn the_guard_turns_red_on_real_regressions() {
 }
 
 #[test]
-fn the_pending_list_rejects_bad_entries() {
+fn the_surface_check_catches_a_moved_scan_root() {
     let files = scanned_files();
-    let pending = read_pending();
-    let clean = files
-        .iter()
-        .find(|(rel, _)| !pending.contains(rel))
-        .map(|(rel, _)| rel.clone())
-        .expect("a clean file");
-    let mut with_clean = pending.clone();
-    with_clean.push(clean);
-    with_clean.sort();
-    assert!(
-        !audit(&files, &with_clean).is_empty(),
-        "a clean file in the list"
-    );
-    let mut missing = pending.clone();
-    missing.push("host/src/nope.rs".into());
-    missing.sort();
-    assert!(
-        !audit(&files, &missing).is_empty(),
-        "a path that does not exist"
-    );
-    if let Some(first) = pending.first() {
-        let mut duplicated = pending.clone();
-        duplicated.insert(0, first.clone());
-        assert!(!audit(&files, &duplicated).is_empty(), "a duplicate");
-    }
-    if pending.len() > 1 {
-        let mut unsorted = pending.clone();
-        unsorted.reverse();
-        assert!(!audit(&files, &unsorted).is_empty(), "unsorted");
-    }
     // 移除扫描根（评审 r1）：空扫描面与缺了点名文件的扫描面都由生产用例用的同一个自检报出来。
     assert!(!surface_problems(&[]).is_empty(), "an empty surface");
     let without_tray: Vec<_> = files
