@@ -1,78 +1,74 @@
+import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 import { catalogs } from "../src/i18n/index.js";
 import { UI_ONLY_ERROR_CODES } from "../src/i18n/error-codes.js";
-import { CJK, read, scanFiles } from "./i18n-guard.js";
+import { catalogProblems } from "./i18n-catalog-check.js";
+import { read, scanFiles } from "./i18n-guard.js";
 import { samples } from "./i18n-samples/index.js";
 
 // ADR-018 第 5 节「中英目录一致」：主要靠类型（en 标注为 Messages<typeof zh>、样例表是 SamplesOf<…>），
 // 这里在运行时再比一遍，防 `as any` 与类型断言绕过。`errors.code` 归 T-1236（中文为空、英文逐步补齐），不比 key 树。
+// 富文本条目（函数返回 ReactNode）按渲染结果检查，见 i18n-catalog-check.ts。
 
-type Node = string | ((...args: never[]) => string) | { [key: string]: Node | undefined };
-type Leaf = { path: string; zh: unknown; en: unknown; sample: unknown };
-
-const EXCLUDED = new Set(["errors.code"]);
-
-function leaves(zh: unknown, en: unknown, sample: unknown, path: string, out: Leaf[]): void {
-  if (EXCLUDED.has(path)) return;
-  if (typeof zh === "object" && zh !== null) {
-    const zhKeys = Object.keys(zh).sort();
-    const enKeys = typeof en === "object" && en !== null ? Object.keys(en).sort() : [];
-    expect(enKeys, `keys of ${path || "<root>"}`).toEqual(zhKeys);
-    for (const key of zhKeys) {
-      leaves(
-        (zh as Record<string, unknown>)[key],
-        (en as Record<string, unknown>)[key],
-        typeof sample === "object" && sample !== null
-          ? (sample as Record<string, unknown>)[key]
-          : undefined,
-        path ? `${path}.${key}` : key,
-        out,
-      );
-    }
-    return;
-  }
-  out.push({ path, zh, en, sample });
-}
-
-function render(leaf: Leaf, value: unknown): string[] {
-  if (typeof value === "string") return [value];
-  if (typeof value !== "function") return [];
-  const sets = (leaf.sample ?? []) as unknown[][];
-  return sets.map((args) => (value as (...a: unknown[]) => unknown)(...args) as string);
-}
-
-const all: Leaf[] = [];
-leaves(catalogs["zh-CN"] as Node, catalogs.en as Node, samples, "", all);
+const real = catalogProblems(catalogs["zh-CN"], catalogs.en, samples, new Set(["errors.code"]));
 
 describe("中英目录一致", () => {
-  it("两边 key 树完全相同（errors.code 除外），条目同为字符串或同为函数", () => {
-    expect(all.length).toBeGreaterThan(40);
-    for (const leaf of all) {
-      expect(typeof leaf.en, leaf.path).toBe(typeof leaf.zh);
-      expect(["string", "function"], leaf.path).toContain(typeof leaf.zh);
-    }
+  it("真实目录：key 树相同、同为字符串或函数、每个函数有样例、英文非空无中文、中文非空", () => {
+    expect(real.leaves).toBeGreaterThan(40);
+    expect(real.problems).toEqual([]);
   });
 
-  it("每个函数条目至少一组样例参数", () => {
-    const missing = all
-      .filter((leaf) => typeof leaf.zh === "function")
-      .filter((leaf) => !Array.isArray(leaf.sample) || leaf.sample.length === 0)
-      .map((leaf) => leaf.path);
-    expect(missing).toEqual([]);
+  it("阳性对照：缺 key、多 key、类型不一、缺样例、空译文、英文混中文各自报出", () => {
+    const zh = { a: "甲", b: "乙", f: (n: number) => `${n} 项`, g: (n: number) => `${n} 个` };
+    const check = (en: unknown, sample: unknown = { f: [[1]], g: [[2]] }) =>
+      catalogProblems(zh, en, sample).problems.join("\n");
+    const good = { a: "A", b: "B", f: (n: number) => `${n} items`, g: (n: number) => `${n} pcs` };
+    expect(check(good)).toBe("");
+    expect(check({ ...good, b: undefined })).toContain("b: empty English");
+    const { b: _b, ...withoutB } = good;
+    expect(check(withoutB)).toContain("b: missing in English");
+    expect(check({ ...good, extra: "x" })).toContain("extra: only in English");
+    expect(check({ ...good, a: () => "A" })).toContain("a: text in Chinese, function in English");
+    expect(check(good, { f: [[1]] })).toContain("g: no sample arguments");
+    expect(check({ ...good, a: " " })).toContain("a: empty English");
+    expect(check({ ...good, f: () => "项目" })).toContain("f: Chinese in English");
+    expect(catalogProblems({ ...zh, a: "" }, good, { f: [[1]], g: [[2]] }).problems).toContain(
+      "a: empty Chinese",
+    );
   });
 
-  it("英文条目（函数按每组样例各调一次）非空、不含中文；中文条目非空", () => {
-    const problems: string[] = [];
-    for (const leaf of all) {
-      for (const text of render(leaf, leaf.en)) {
-        if (!text.trim()) problems.push(`${leaf.path}: empty English`);
-        if (CJK.test(text)) problems.push(`${leaf.path}: Chinese in English: ${text}`);
-      }
-      for (const text of render(leaf, leaf.zh)) {
-        if (!text.trim()) problems.push(`${leaf.path}: empty Chinese`);
-      }
-    }
-    expect(problems).toEqual([]);
+  it("评审 r1 P2-03：富文本条目——中英文各自可以返回字符串或 ReactNode，按渲染结果检查", () => {
+    const code = (text: string) => createElement("code", null, text);
+    const zh = { hint: (cmd: string) => ["运行 ", code(cmd), " 后重启"] };
+    const sample = { hint: [["atm doctor"]] };
+    // 中文富文本、英文字符串；中文字符串、英文富文本：都合法。
+    expect(
+      catalogProblems(zh, { hint: (cmd: string) => `Run ${cmd}, then restart` }, sample).problems,
+    ).toEqual([]);
+    expect(
+      catalogProblems(
+        { hint: (cmd: string) => `运行 ${cmd} 后重启` },
+        { hint: (cmd: string) => ["Run ", code(cmd), ", then restart"] },
+        sample,
+      ).problems,
+    ).toEqual([]);
+    // 富文本里混进中文译文（文字或属性）、富文本渲染出来是空的，都报。
+    expect(
+      catalogProblems(zh, { hint: (cmd: string) => ["运行 ", code(cmd)] }, sample).problems.join(),
+    ).toContain("Chinese in English");
+    expect(
+      catalogProblems(
+        zh,
+        { hint: (cmd: string) => createElement("abbr", { title: "命令" }, cmd) },
+        sample,
+      ).problems.join(),
+    ).toContain("Chinese in English");
+    expect(
+      catalogProblems(zh, { hint: () => createElement("span", null) }, sample).problems.join(),
+    ).toContain("empty English");
+    expect(
+      catalogProblems({ hint: () => createElement("span", null, " ") }, zh, sample).problems.join(),
+    ).toContain("empty Chinese");
   });
 
   it("界面自己写提示的码（errors.override）两种语言都有，且都是界面专有码或领域码", () => {

@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 /** 生效语言（ADR-018）：界面目录与 `document.lang` 用同一套标签。 */
 export type Lang = "zh-CN" | "en";
 /** 用户的偏好：跟随系统，或固定一种语言。 */
@@ -15,14 +17,22 @@ export type LanguageState = {
 };
 
 /**
- * 由中文目录推出英文目录的类型：字符串条目是 `string`，函数条目保留参数与返回类型，对象递归。
+ * 由中文目录推出英文目录的类型：字符串条目是 `string`，函数条目保留参数，对象递归。
  * 英文少一个 key、多一个 key、参数不对都是编译错误。
+ *
+ * 函数条目的返回值（ADR-018 第 1 节，评审 r1 P2-03）：
+ * - 中文函数声明返回 `string`：两边都返回字符串，调用处可以放进 `aria-label`、`title` 这类只收字符串的位置；
+ * - 中文函数声明返回 `ReactNode`（富文本条目，例如句中嵌 `<code>`，文件用 `.tsx`）：两边各自可以返回
+ *   字符串或 React 节点，调用处拿到 `ReactNode`。中文暂时只是纯文字也可以先把返回类型标成 `ReactNode`。
  */
 export type Messages<T> = { [K in keyof T]: Entry<T[K]> };
 
+/** 函数条目的返回类型：中文是纯字符串的仍是字符串，否则放宽成 `ReactNode`。 */
+export type EntryResult<R> = [R] extends [string] ? string : ReactNode;
+
 /** 按成员分配：可选条目（`Partial<Record<…>>`）的 `undefined` 原样保留。 */
 type Entry<V> = V extends (...args: infer A) => infer R
-  ? (...args: A) => R
+  ? (...args: A) => EntryResult<R>
   : V extends string
     ? string
     : V extends undefined
