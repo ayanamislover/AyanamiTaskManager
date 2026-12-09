@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AyanamiClient, DispatchStatus, SyncStatus } from "@ayanami-task/client";
 import { describe, expect, it, vi } from "vitest";
 import { DispatchPanel } from "../src/features/dispatch-panel.js";
+import { zhCN } from "../src/i18n/catalog.js";
 import { MobileSyncPanel } from "../src/features/mobile-sync-panel.js";
 import { TaskDispatchBadge, TaskDispatchButton } from "../src/features/task-dispatch.js";
 
@@ -132,7 +133,11 @@ describe("手机同步面板", () => {
     expect(pairing).toContain("client.createSyncPairing()");
     expect(pairing).not.toMatch(/useQuery|useMutation|queryClient|console\./u);
     expect(pairing).toContain("PAIRING_VISIBLE_MS");
-    expect(pairing).toContain("配对码包含中继 token 和加密密钥，只给自己的手机看。");
+    // 文字在目录里（ADR-018）：源码引用目录条目，中文叫法照旧。
+    expect(pairing).toContain("{t.secretWarning}");
+    expect(zhCN.mobileSync.pairing.secretWarning).toBe(
+      "配对码包含中继 token 和加密密钥，只给自己的手机看。",
+    );
     for (const file of ["mobile-sync-panel.tsx", "mobile-sync-form.tsx"]) {
       expect(source(file)).not.toContain("createSyncPairing");
     }
@@ -425,8 +430,9 @@ describe("Claude 自动开工面板", () => {
     );
     expect(cancel).not.toMatch(/onSuccess:[^\n]*invalidateQueries/u);
     expect(panelSource).toContain(
-      '<MutationErrorAlert error={cancel.error} prefix="结束派单失败：" />',
+      "<MutationErrorAlert error={cancel.error} prefix={t.cancelFailed} />",
     );
+    expect(zhCN.dispatch.runs.cancelFailed).toBe("结束派单失败：");
   });
 
   it("派单请求账本出过问题：列表上方一条 warning 提示，说明影响哪段时间、在手机上重新交给 Claude", () => {

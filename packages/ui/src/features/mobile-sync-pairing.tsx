@@ -5,6 +5,7 @@ import { LoadingRows } from "../components/async-state.js";
 import type { PresenceRootProps } from "../components/presence.js";
 import { QrCode } from "../components/qr-code.js";
 import type { DesktopBridge, Notify } from "../contracts.js";
+import { useI18n } from "../i18n/index.js";
 import { useDialogAccessibility } from "../hooks/use-dialog-accessibility.js";
 import {
   copyToClipboard,
@@ -17,7 +18,8 @@ type PairingState =
   | { phase: "loading" }
   | { phase: "shown"; code: string; shownAt: number }
   | { phase: "hidden" }
-  | { phase: "error"; message: string };
+  // 存原始错误，渲染时经 errorText 出文字（ADR-018 第 1、4 节：保留码，不提前转成句子）。
+  | { phase: "error"; error: unknown };
 
 /**
  * 「添加手机」对话框：二维码 + 可复制的配对码。
@@ -37,6 +39,8 @@ export function PairingDialog({
   notify: Notify;
   close: () => void;
 } & PresenceRootProps) {
+  const i18n = useI18n();
+  const t = i18n.t.mobileSync.pairing;
   const closing = presenceRootProps["data-presence"] === "closing";
   const dialogRef = useDialogAccessibility(close, !closing);
   const [state, setState] = useState<PairingState>({ phase: "loading" });
@@ -55,10 +59,7 @@ export function PairingDialog({
       },
       (error: unknown) => {
         if (request.current !== id) return;
-        setState({
-          phase: "error",
-          message: problemText(error instanceof Error ? error.message : error) ?? "未知错误",
-        });
+        setState({ phase: "error", error });
       },
     );
   }, [client]);
@@ -94,9 +95,9 @@ export function PairingDialog({
   const copy = async (code: string) => {
     try {
       await copyToClipboard(desktop, code);
-      notify("配对码已复制，粘贴到手机上后记得清空剪贴板");
+      notify(t.copied);
     } catch (error) {
-      notify(`复制失败：${error instanceof Error ? error.message : String(error)}`);
+      notify(i18n.t.mobileSync.copyFailed(i18n.errorText(error)));
     }
   };
 
@@ -111,8 +112,12 @@ export function PairingDialog({
         tabIndex={-1}
       >
         <header className="atm-modal-head">
-          <h2 id="sync-pairing-title">添加手机</h2>
-          <button className="atm-button atm-icon-button" onClick={close} aria-label="关闭">
+          <h2 id="sync-pairing-title">{t.title}</h2>
+          <button
+            className="atm-button atm-icon-button"
+            onClick={close}
+            aria-label={i18n.t.common.close}
+          >
             <X size={17} />
           </button>
         </header>
@@ -122,33 +127,33 @@ export function PairingDialog({
           ) : state.phase === "error" ? (
             <div className="atm-form">
               <div className="atm-inline-error" role="alert">
-                配对码生成失败：{state.message}
+                {t.failed(problemText(state.error, i18n) ?? i18n.t.common.unknown)}
               </div>
               <div className="atm-actions">
                 <button className="atm-button" type="button" onClick={generate}>
-                  重试
+                  {i18n.t.common.retry}
                 </button>
               </div>
             </div>
           ) : state.phase === "hidden" ? (
             <div className="atm-pairing-hidden">
-              <strong>配对码已隐藏</strong>
-              <span className="atm-row-sub">配对码只显示 2 分钟。还没扫完的话，再生成一次。</span>
+              <strong>{t.hidden}</strong>
+              <span className="atm-row-sub">{t.hiddenHint}</span>
               <button className="atm-button" type="button" onClick={generate}>
-                重新显示
+                {t.showAgain}
               </button>
             </div>
           ) : (
             <div className="atm-pairing">
               <div className="atm-qr-tile">
-                <QrCode text={state.code} label="手机同步配对二维码" />
+                <QrCode text={state.code} label={t.qrLabel} />
               </div>
               <div className="atm-pairing-side">
                 <ol className="atm-pairing-steps">
-                  <li>在手机上打开 ATM，点「扫码配对」。</li>
-                  <li>扫描左边的二维码；扫不了就复制下面的配对码，在手机上粘贴。</li>
+                  <li>{t.stepOpen}</li>
+                  <li>{t.stepScan}</li>
                 </ol>
-                <div className="atm-pairing-code" role="group" aria-label="配对码">
+                <div className="atm-pairing-code" role="group" aria-label={t.codeAria}>
                   <code>{state.code}</code>
                 </div>
                 <div className="atm-pairing-meta">
@@ -158,14 +163,14 @@ export function PairingDialog({
                     data-dialog-autofocus
                     onClick={() => void copy(state.code)}
                   >
-                    复制配对码
+                    {t.copy}
                   </button>
                   <span className="atm-row-sub">
-                    {formatCountdown(PAIRING_VISIBLE_MS - (now - state.shownAt))} 后自动隐藏
+                    {t.countdown(formatCountdown(PAIRING_VISIBLE_MS - (now - state.shownAt)))}
                   </span>
                 </div>
                 <p className="atm-sync-note" data-tone="warning">
-                  配对码包含中继 token 和加密密钥，只给自己的手机看。
+                  {t.secretWarning}
                 </p>
               </div>
             </div>
@@ -173,7 +178,7 @@ export function PairingDialog({
         </div>
         <footer className="atm-modal-foot">
           <button className="atm-button" type="button" onClick={close}>
-            完成
+            {t.done}
           </button>
         </footer>
       </section>

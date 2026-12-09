@@ -1,15 +1,1 @@
-[
-  "packages/ui/src/features/damaged-database.tsx",
-  "packages/ui/src/features/data-source-choice.tsx",
-  "packages/ui/src/features/deleted-backup-recovery.tsx",
-  "packages/ui/src/features/dispatch-panel.tsx",
-  "packages/ui/src/features/knowledge-backup-panel.tsx",
-  "packages/ui/src/features/mobile-sync-form.tsx",
-  "packages/ui/src/features/mobile-sync-pairing.tsx",
-  "packages/ui/src/features/mobile-sync-panel.tsx",
-  "packages/ui/src/features/mobile-sync-support.ts",
-  "packages/ui/src/features/project-data-modal.tsx",
-  "packages/ui/src/features/settings-panels.tsx",
-  "packages/ui/src/features/settings.tsx",
-  "packages/ui/src/features/task-dispatch.tsx"
-]
+[]

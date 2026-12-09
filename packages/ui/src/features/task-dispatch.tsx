@@ -2,11 +2,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AyanamiClient } from "@ayanami-task/client";
 import { MutationErrorAlert } from "../components/async-state.js";
 import type { Notify } from "../contracts.js";
+import { useI18n } from "../i18n/index.js";
 import {
   dispatchFailureReason,
   dispatchRefetchInterval,
   DISPATCH_STATUS_QUERY_KEY,
-  dispatchStateLabels,
+  dispatchStateLabel,
   dispatchStateTone,
   featureUnavailable,
   isActiveRun,
@@ -43,16 +44,17 @@ export function TaskDispatchBadge({
   taskKey: string;
 }) {
   const status = useDispatchStatus(client);
+  const i18n = useI18n();
   const run = status.data ? latestRunFor(status.data.runs, project, taskKey) : null;
   if (!run) return null;
-  const reason = dispatchFailureReason(run);
+  const reason = dispatchFailureReason(run, i18n);
   return (
     <>
       <span
         className={`atm-badge ${dispatchStateTone(run.state)}`}
         data-testid="task-dispatch-state"
       >
-        Claude {dispatchStateLabels[run.state] ?? run.state}
+        {i18n.t.dispatch.task.badge(dispatchStateLabel(run.state, i18n.t))}
       </span>
       {reason ? (
         <span className="atm-row-sub atm-task-dispatch-reason" title={reason}>
@@ -82,6 +84,7 @@ export function TaskDispatchButton({
 }) {
   const queryClient = useQueryClient();
   const status = useDispatchStatus(client);
+  const t = useI18n().t.dispatch.task;
   const dispatch = useMutation({
     mutationFn: () => client.dispatchTask(project, taskKey),
     onSuccess: async () => {
@@ -89,7 +92,7 @@ export function TaskDispatchButton({
         queryClient.invalidateQueries({ queryKey: DISPATCH_STATUS_QUERY_KEY }),
         queryClient.invalidateQueries({ queryKey: ["task", project, taskKey] }),
       ]);
-      notify(`${taskKey} 已交给 Claude`);
+      notify(t.handedOff(taskKey));
     },
   });
   if (!status.data) return null;
@@ -105,13 +108,13 @@ export function TaskDispatchButton({
           disabled={dispatch.isPending}
           onClick={() => dispatch.mutate()}
         >
-          {dispatch.isPending ? "正在交给 Claude" : "交给 Claude"}
+          {dispatch.isPending ? t.handingOff : t.handOff}
         </button>
       ) : null}
       {/* 在操作行里独占一整行：派单被拒的原因（未开启、项目没绑定路径、已有人领取……）要看得见。 */}
       <MutationErrorAlert
         error={dispatch.error}
-        prefix="交给 Claude 失败："
+        prefix={t.failed}
         className="atm-task-dispatch-error"
       />
     </>

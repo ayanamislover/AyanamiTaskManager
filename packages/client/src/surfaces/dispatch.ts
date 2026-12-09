@@ -45,6 +45,11 @@ export type DispatchRunView = {
   exitCode?: number | null;
   summary?: DispatchRunSummary;
   error?: string;
+  /**
+   * 结束原因的码（ADR-018 第 4 节，`dispatch/src/failure.rs`）：界面按它取文字；认不出的原因
+   * （例如 Claude 自己的 result 文本）与旧记录没有它，界面显示 `error` 原文。只在界面路由的应答里有。
+   */
+  errorCode?: string;
 };
 
 export type DispatchClaudeStatus = {

@@ -1,2 +1,108 @@
-/** mobileSync：由 T-1234 对应批次填写（ADR-018 第 7 节）。 */
-export const mobileSync = {};
+import type { ReactNode } from "react";
+
+/** 手机同步：设置页面板、中继表单与配对对话框（ADR-018 第 7 节第 5 批）。配对码、URL 等是数据，原样显示。 */
+export const mobileSync = {
+  title: "手机同步",
+  lamp: { off: "未启用", error: "出错", ok: "正常", connecting: "连接中" },
+  unknownReason: "原因未知",
+  /** 出错的原因：`diagnostic` 为真时是同步服务原样给出的诊断文字（没有码）。 */
+  syncError: (reason: string, _diagnostic: boolean): ReactNode => `同步出错：${reason}`,
+  intro:
+    "像 RustDesk 一样用你自己的中继服务器；ATM 不内置任何服务器。可以自建 atm-relay，也可以填兼容的应用数据服务。内容端到端加密，中继只看得到密文。",
+  hostWithoutSync: "这个 ATM 宿主没有启用手机同步（独立 daemon 或旧版本）。",
+  loadFailed: "同步状态没能读出来，暂时无法显示或修改。",
+  plaintextSecrets:
+    "开发模式：中继 token 和配对密钥以明文存放在数据目录里（独立 daemon 没有系统加密存储）。日常使用请在桌面应用里配置。",
+  facts: {
+    relay: "中继",
+    lastSync: "上次同步",
+    pendingCommands: "待处理命令",
+    polling: "轮询方式",
+    relayUnset: "未设置",
+  },
+  polling: {
+    never: "尚未连上",
+    longPoll: "长轮询（有变更立即收到）",
+    interval: "定时轮询（每 4 秒）",
+  },
+  latencyUnknown: "未知",
+  relative: {
+    never: "从未",
+    justNow: "刚刚",
+    minutes: (count: number) => `${count} 分钟前`,
+    hours: (count: number) => `${count} 小时前`,
+  },
+  relayTest: {
+    failed: (reason: string) => `连接失败：${reason}`,
+    noResponse: "中继没有响应",
+    ok: "连接正常",
+    latency: (latency: string) => `延迟 ${latency}`,
+    longPoll: "支持长轮询",
+    noLongPoll: "不支持长轮询，将每 4 秒轮询一次",
+  },
+  actions: {
+    edit: "连接设置",
+    disable: "停用同步",
+    reset: "重置配对",
+    pair: "添加手机",
+    test: "测试连接",
+    testing: "正在测试",
+    enable: "保存并启用",
+    save: "保存",
+  },
+  notify: {
+    enabled: "手机同步已启用",
+    saved: "连接设置已保存",
+    disabled: "手机同步已停用",
+    reset: "配对已重置，旧手机需要重新扫码",
+  },
+  confirmReset: {
+    title: "重置配对",
+    message:
+      "会换一把新的配对密钥，并删除中继上这台电脑写过的数据。已配对的手机全部失效，需要重新扫码。",
+    confirm: "重置配对",
+  },
+  devices: {
+    title: "已配对设备",
+    kind: { android: "Android 手机", windows: "Windows 电脑", other: "其他设备" },
+    row: (kind: string, seen: string) => `${kind} · 最后在线 ${seen}`,
+    online: "在线",
+    offline: "离线",
+    empty: "还没有配对的手机。点「添加手机」，用 ATM 手机 App 扫码。",
+  },
+  form: {
+    relayUrl: "中继地址",
+    appId: "应用 ID",
+    token: "中继 token",
+    tokenSaved: "已保存 · 重新填写可替换",
+    tokenPlaceholder: "中继签发的 token",
+    deviceName: "本机名称",
+    deviceNamePlaceholder: "例如：书房电脑",
+  },
+  problems: {
+    relayMissing: "请填写中继地址",
+    relayInvalid: "中继地址不是有效的网址",
+    relayInsecure: "中继地址必须是 https://（本机调试可用 http://127.0.0.1）",
+    appId: "应用 ID 只能用小写字母、数字、- 和 _",
+    tokenMissing: "请填写中继 token",
+    deviceNameMissing: "请填写本机名称",
+    deviceNameTooLong: "本机名称最多 64 个字",
+  },
+  pairing: {
+    title: "添加手机",
+    failed: (message: string) => `配对码生成失败：${message}`,
+    hidden: "配对码已隐藏",
+    hiddenHint: "配对码只显示 2 分钟。还没扫完的话，再生成一次。",
+    showAgain: "重新显示",
+    qrLabel: "手机同步配对二维码",
+    stepOpen: "在手机上打开 ATM，点「扫码配对」。",
+    stepScan: "扫描左边的二维码；扫不了就复制下面的配对码，在手机上粘贴。",
+    codeAria: "配对码",
+    copy: "复制配对码",
+    copied: "配对码已复制，粘贴到手机上后记得清空剪贴板",
+    countdown: (time: string) => `${time} 后自动隐藏`,
+    secretWarning: "配对码包含中继 token 和加密密钥，只给自己的手机看。",
+    done: "完成",
+  },
+  copyFailed: (message: string) => `复制失败：${message}`,
+};

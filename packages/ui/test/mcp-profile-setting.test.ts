@@ -10,6 +10,13 @@ describe("memory Profile 设置说明", () => {
       .map((file) =>
         readFileSync(join(process.cwd(), "packages", "ui", "src", "features", file), "utf8"),
       )
+      // 设置页的文字在目录里（ADR-018）。
+      .concat(
+        readFileSync(
+          join(process.cwd(), "packages", "ui", "src", "i18n", "zh-CN", "settings.ts"),
+          "utf8",
+        ),
+      )
       .join("\n");
     expect(source).toContain("默认开启");
     expect(source).toContain("关闭后将失去");

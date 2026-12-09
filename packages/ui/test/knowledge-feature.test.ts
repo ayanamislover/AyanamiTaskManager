@@ -282,6 +282,6 @@ describe("Knowledge feature", () => {
     );
     expect(backupSource).toContain('scope === "KNOWLEDGE"');
     expect(backupSource).toContain("createKnowledge");
-    expect(backupSource).toContain("显示全部备份");
+    expect(backupSource).toContain("t.showAll");
   });
 });
