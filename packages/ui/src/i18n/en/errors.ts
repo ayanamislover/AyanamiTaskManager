@@ -17,6 +17,7 @@ export const errors: Messages<typeof zh> = {
     AGENT_RULE_MODIFIED_REQUIRES_REPAIR:
       "ATM's block in the global rules was edited by hand. Click Repair (it is backed up first).",
     AGENT_RULE_NEEDS_EXPLICIT_UPDATE: "The global rules have a new version. Click Update.",
+    LANGUAGE_SAVE_FAILED: "The interface language wasn't saved. Try again later.",
   },
   /** 按码的英文提示（ADR-018 第 3 节，T-1236 填写）。 */
   code: {} as ErrorTexts,

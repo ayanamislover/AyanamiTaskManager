@@ -8,7 +8,7 @@ const read = (path: string) => readFileSync(join(root, path), "utf8");
 /** 宿主注入页面的 window.ayanamiDesktop 桥（取代 Electron 的 preload）。 */
 function bridgeScript(): string {
   const source = read("apps/desktop/native/host/src/bridge.rs");
-  const script = /pub const INIT_SCRIPT: &str = r#"([\s\S]*?)"#;/u.exec(source)?.[1];
+  const script = /const INIT_SCRIPT: &str = r#"([\s\S]*?)"#;/u.exec(source)?.[1];
   if (script === undefined) throw new Error("INIT_SCRIPT block not found");
   return script;
 }

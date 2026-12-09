@@ -246,6 +246,8 @@ pub struct App {
     startup_delay_pending: bool,
     quitting: bool,
     exit_code: i32,
+    /// 界面语言与首次升级提示的记录（ADR-018 第 2 节）。
+    language: crate::language::Language,
 }
 
 #[derive(Default)]
@@ -516,6 +518,7 @@ pub fn run(
     autostart_target: PathBuf,
     version: String,
     handoff: Option<Handoff>,
+    language: crate::language::Language,
 ) -> i32 {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -592,6 +595,7 @@ pub fn run(
         },
         quitting: false,
         exit_code: 0,
+        language,
     };
 
     event_loop.run(move |event, target, control_flow| {
@@ -751,6 +755,12 @@ impl App {
                 }
                 self.legacy_wait = None;
                 self.service = Service::Serving(serving);
+                // ADR-018 第 2 节第二步：第一次真正服务时定首次升级提示的资格（只改 undecided）。
+                let before = self.language.notice;
+                crate::language::settle(&self.layout.v3_root, &mut self.language);
+                if self.language.notice != before {
+                    self.emit("language", self.language.state());
+                }
                 self.answer_queued();
                 self.source_settled(None);
             }
@@ -1560,8 +1570,49 @@ impl App {
                     }
                 }
             }
+            Local::GetLanguage => self.language.state(),
+            Local::SetLanguage => {
+                let preference = args[0]
+                    .as_str()
+                    .and_then(atm_locale::Preference::parse)
+                    .unwrap_or(atm_locale::Preference::System);
+                if let Err(error) =
+                    crate::language::choose(&self.layout.v3_root, &mut self.language, preference)
+                {
+                    self.language_failed(id, &error);
+                    return;
+                }
+                self.rebuild_tray();
+                self.language.state()
+            }
+            Local::AckLanguageNotice => {
+                if let Err(error) =
+                    crate::language::acknowledge(&self.layout.v3_root, &mut self.language)
+                {
+                    self.language_failed(id, &error);
+                    return;
+                }
+                self.language.state()
+            }
         };
         self.deliver(&bridge::ok(id, value));
+    }
+
+    /// The preference file could not be written: the renderer shows its own text for the code.
+    fn language_failed(&self, id: u64, error: &str) {
+        crate::log(
+            &self.layout.v3_root,
+            &format!("language not saved: {error}"),
+        );
+        self.deliver(&bridge::error(id, "LANGUAGE_SAVE_FAILED", error));
+    }
+
+    /// Menu and tooltip follow `atm_locale::current()` (ADR-018): rebuilt after a switch.
+    fn rebuild_tray(&self) {
+        if let Some(tray) = &self.tray {
+            tray.set_menu(Some(Box::new(tray::menu(&self.snapshot))));
+            let _ = tray.set_tooltip(Some(tray::tooltip(&self.snapshot)));
+        }
     }
 
     /// Where the service is, for the window (07 §7). Conflict details carry no credential.
@@ -1814,6 +1865,7 @@ impl App {
         } else {
             LIGHT_BACKGROUND
         };
+        let init_script = bridge::init_script(&self.language.state());
         let builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
             // wry 默认建好就 MoveFocus：宿主窗口成了它线程的活动窗口，前台锁一放开（用户几分钟没动键鼠）就到了前台。
             .with_focused(!background_window())
@@ -1822,7 +1874,7 @@ impl App {
             .with_devtools(cfg!(feature = "smoke"))
             .with_browser_accelerator_keys(false)
             .with_default_context_menus(false)
-            .with_initialization_script(bridge::INIT_SCRIPT)
+            .with_initialization_script(&init_script)
             .with_custom_protocol("atm".into(), move |_id, request| {
                 assets::serve(&renderer_dir, &request)
             })

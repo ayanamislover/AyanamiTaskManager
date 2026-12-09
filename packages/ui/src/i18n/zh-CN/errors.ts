@@ -17,6 +17,7 @@ export const errors = {
     AGENT_RULE_MODIFIED_REQUIRES_REPAIR:
       "全局规则里 ATM 的区块被手动改过，请点「修复」（会先备份）。",
     AGENT_RULE_NEEDS_EXPLICIT_UPDATE: "全局规则有新版本，请点「更新」。",
+    LANGUAGE_SAVE_FAILED: "界面语言没有保存，请稍后再试。",
   },
   /** 按码的英文提示由 T-1236 填进英文目录；中文界面用服务端 message，这里保持为空。 */
   code: {} as ErrorTexts,

@@ -8,7 +8,6 @@ host/src/agents.rs
 host/src/app.rs
 host/src/keepalive_guard.rs
 host/src/main.rs
-host/src/tray.rs
 jobs/src/notify.rs
 jobs/src/update.rs
 launcher/src/main.rs

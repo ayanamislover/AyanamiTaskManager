@@ -11,8 +11,10 @@ mod child_env;
 mod frame;
 mod headless;
 mod health;
+mod i18n;
 #[cfg(test)]
 mod keepalive_guard;
+mod language;
 mod lifecycle;
 mod notify;
 mod paths;
@@ -341,6 +343,8 @@ fn real_main() -> i32 {
         single_instance::send(&layout.data_dir, &command, Duration::from_secs(5));
         return 0;
     };
+    // ADR-018 第 2 节：首次运行在启动 runtime 之前写下偏好文件（含 hadData），之后解析一次界面语言。
+    let language = language::start(&layout.v3_root);
     publish_host_record(&layout.v3_root);
     // 主实例记下清掉了哪些变量（只记名字）：安装态的验收凭它确认注入的 WebView2 参数真送到了宿主
     // （W8 关口 peer r15 P2-01）。
@@ -373,7 +377,7 @@ fn real_main() -> i32 {
         }),
         _ => None,
     };
-    app::run(layout, parsed, primary, target, version, handoff)
+    app::run(layout, parsed, primary, target, version, handoff, language)
 }
 
 fn main() {
