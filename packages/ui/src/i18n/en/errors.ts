@@ -323,7 +323,7 @@ const code: ErrorTexts = {
       START_FAILED: "Phone sync couldn't start (see the log). Restart ATM and try again.",
       NOT_ENABLED: "Phone sync isn't enabled in this ATM host.",
     })[e.reason ?? ""] ?? "Phone sync isn't available.",
-  DISPATCH_DISABLED: say("Dispatch is off. Turn on Hand to Claude in Settings first."),
+  DISPATCH_DISABLED: say("Claude auto-start is off. Turn it on in Settings first."),
   DISPATCH_INVALID_ARGUMENT: say("The dispatch request isn't valid."),
   DISPATCH_PROJECT_NOT_FOUND: say("That project doesn't exist."),
   DISPATCH_PROJECT_PATH_MISSING: say(

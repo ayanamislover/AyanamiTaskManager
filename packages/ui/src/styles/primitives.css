@@ -118,6 +118,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  /* 标题区折成多行时（英文说明更长）也和右边的按钮隔开，不贴在一起。 */
+  gap: 12px;
   min-height: 54px;
   padding: 14px 20px 8px;
 }
@@ -127,6 +129,10 @@
 }
 .atm-panel-body {
   padding: 12px 20px 18px;
+}
+/* 面板里直接放的加载状态行（记录视图）：与面板内容同样缩进，不贴着圆角被裁掉首字。 */
+.atm-panel > .atm-cursor-load-status {
+  padding: 12px 20px 0;
 }
 .atm-list {
   display: grid;

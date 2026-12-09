@@ -56,6 +56,8 @@ export const status = {
     PRE_ARCHIVE: "归档项目前的备份",
     PRE_TRASH: "删除项目前的备份",
   },
+  /** Agent 会话手上的工作状态（`agent_sessions.work_state`），Agent 页每个会话右上角。 */
+  sessionWork: { PLANNING: "规划中", WORKING: "工作中", WAITING: "等待中", IDLE: "空闲" },
   integration: {
     NOT_INSTALLED: "未安装",
     INSTALLED: "已安装",

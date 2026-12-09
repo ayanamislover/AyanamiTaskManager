@@ -266,8 +266,8 @@ describe("知识库与 Agent 的英文渲染", () => {
       ATM: {
         owner: "ATM",
         items: [
-          session("s-1", "codex", { displayName: "Codex" }),
-          session("s-2", "claude", { git: { available: false } }),
+          session("s-1", "codex", { displayName: "Codex", workState: "WORKING" }),
+          session("s-2", "claude", { git: { available: false }, workState: "WAITING" }),
           session("s-3", "claude", { connectionState: "CLOSED" }),
           session("s-4", "codex", { workState: "editing" }),
           session("s-old", "old-agent", {
@@ -292,6 +292,9 @@ describe("知识库与 Agent 的英文渲染", () => {
     expect(markup).toContain("Primary agent");
     expect(markup).toContain("Agent history");
     expect(markup).toContain("1, inactive for more than 7 days");
+    // 会话的工作状态按目录出叫法，不显示原始枚举。
+    expect(markup).toMatch(/>(Working|Waiting)</u);
+    expect(markup).not.toMatch(/>(WORKING|WAITING)</u);
     expectNoChinese(markup);
   });
 

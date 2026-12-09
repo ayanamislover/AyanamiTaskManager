@@ -87,13 +87,16 @@ export function ProjectTaskViews({
         );
       return records.items.length ? (
         <>
-          <CursorLoadStatus
-            loadedCount={records.items.length}
-            hasMore={records.hasMore}
-            loading={records.isFetchingNextPage}
-            error={records.error}
-            onRetry={() => void records.retry()}
-          />
+          {/* 与任务列表同一口径：全部读完且没出错时不显示「已加载 N 项，已全部加载」。 */}
+          {records.error || records.isFetchingNextPage || records.hasMore ? (
+            <CursorLoadStatus
+              loadedCount={records.items.length}
+              hasMore={records.hasMore}
+              loading={records.isFetchingNextPage}
+              error={records.error}
+              onRetry={() => void records.retry()}
+            />
+          ) : null}
           <div className="atm-list">
             {records.items.map((record: any) => (
               <article className="atm-record" key={record.id}>
@@ -293,13 +296,15 @@ export function ProjectTaskViews({
       <table className="atm-table">
         {/* 比例定死，窗口变窄时一起等比缩，而不是让任务列把别人挤没。
             数值按 1366 宽下的实测下限定：可排序表头自带图标，「更新时间」表头
-            本身就要 76px、「优先级」要 65px，比单元格文本更吃宽度。 */}
+            本身就要 76px、「优先级」要 65px，比单元格文本更吃宽度。
+            状态与层级按英文定（T-1237）：「Waiting on you」徽章约 100px、「Root task」约 70px，
+            9% / 7% 在 1440 宽下会把徽章截掉；从任务列匀出两个点。 */}
         <colgroup>
-          <col style={{ width: "27%" }} />
-          <col style={{ width: "9%" }} />
-          <col style={{ width: "9%" }} />
+          <col style={{ width: "25%" }} />
           <col style={{ width: "11%" }} />
-          <col style={{ width: "7%" }} />
+          <col style={{ width: "8%" }} />
+          <col style={{ width: "11%" }} />
+          <col style={{ width: "8%" }} />
           <col style={{ width: "16%" }} />
           <col style={{ width: "7%" }} />
           <col style={{ width: "14%" }} />

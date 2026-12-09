@@ -197,7 +197,13 @@ export function AgentsPage({
                         </div>
                         <div className="agent-session-status">
                           <Status value={String(session.connectionState || "UNKNOWN")} />
-                          <span className="atm-row-sub">{session.workState || t.idle}</span>
+                          <span className="atm-row-sub">
+                            {session.workState
+                              ? ((i18n.t.status.sessionWork as Record<string, string>)[
+                                  session.workState
+                                ] ?? session.workState)
+                              : t.idle}
+                          </span>
                         </div>
                       </header>
 

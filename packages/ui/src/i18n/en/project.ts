@@ -83,7 +83,7 @@ export const project: Messages<typeof zh> = {
       ready: "Ready",
     },
     hint: "Done counts only tasks finished since ATM last started and resets on restart. In progress covers Backlog, Claimed, In progress, In review and Waiting on agent. Needs you covers Waiting on you and Blocked (blocked tasks usually need you to clear them).",
-    doneThisRun: "done this session",
+    doneThisRun: "done since launch",
     loading: "Loading",
     summary: (parts) => parts.map(([label, count]) => `${label}: ${count}`).join(", "),
   },

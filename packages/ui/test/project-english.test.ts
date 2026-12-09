@@ -253,7 +253,7 @@ describe("项目页英文渲染不漏中文（第 3 批）", () => {
     );
     expectNoChinese(strip);
     expect(strip).toContain('aria-label="Done: 1, In progress: 2, Needs you: 3, Ready: 4"');
-    expect(strip).toContain("done this session");
+    expect(strip).toContain("done since launch");
     expectNoChinese(render(createElement(ProgressStripView, { counts: null })));
 
     const queryClient = seeded();
