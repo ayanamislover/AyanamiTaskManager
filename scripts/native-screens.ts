@@ -10,7 +10,8 @@
  *
  * 两边都在 output/ 下的沙箱里起（数据根、合成 home、示例 git 仓库），不碰本机真实的 ATM 数据根与安装；
  * 结束时删掉沙箱，只留截图（output/native-screens/<backend>/，英文是 <backend>-en/）与报告（report.json）。
- * 导航按界面文字定位，文字取自与 `--lang` 同一种语言的目录（ADR-018 第 6 节）；示例数据是中文，原样显示。
+ * 导航按界面文字定位，文字取自与 `--lang` 同一种语言的目录（ADR-018 第 6 节）；示例数据跟随 `--lang`
+ * （英文经 `scripts/readme-seed-en.ts` 逐句换成英文后写入）。
  * 令牌只在内存里：v2 每次随机生成，v3 从沙箱的 daemon.json 读，不打印、不写进报告。
  * v3 给了 ATM_SMOKE_HOST_EXE 就用它（跳过构建）。
  */
