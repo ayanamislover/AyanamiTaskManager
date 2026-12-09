@@ -22,6 +22,7 @@ import { chromium, type Browser, type Page } from "@playwright/test";
 import { applyRunRestore, loginItemRestorePlan, readRunSnapshot } from "./login-item-guard.js";
 import { assertSmokeHost } from "./package-native.js";
 import { withLanguage, type ScriptLanguage } from "./language-env.js";
+import { uiCatalog, type Catalog } from "./ui-catalog.js";
 
 export type SmokeRuntime = {
   endpoint: string;
@@ -400,9 +401,14 @@ export async function connectRenderer(host: SmokeHost, timeoutMs = 30_000): Prom
  * 刷新列表才出现（query-policy.ts 每 30 秒一轮），所以最多等 40 秒。
  * 不改 hash 再 reload：宿主只放行入口文档本身的导航，带 hash 的 reload 会被拦下。
  */
-export async function openProjectFromSidebar(page: Page, name: string): Promise<void> {
+/** `t` 与宿主环境里的 `ATM_LANG` 同一种语言；默认中文，与 {@link smokeHostEnvironment} 的默认一致。 */
+export async function openProjectFromSidebar(
+  page: Page,
+  name: string,
+  t: Catalog = uiCatalog("zh-CN"),
+): Promise<void> {
   await page
-    .getByRole("navigation", { name: "活动项目" })
+    .getByRole("navigation", { name: t.shell.nav.activeProjects })
     .getByRole("button", { name, exact: true })
     .click({ timeout: 40_000 });
 }

@@ -107,7 +107,9 @@ describe("掉电演练本身（scripts/power-loss-drill.ts）", () => {
     );
     expect(drill).toMatch(/"坏库没有被隔离，也没有建新库，字节不变", untouched\(\)\)/u);
     expect(drill).toMatch(/refused\.code === 5 && untouched\(\)/u);
-    expect(drill).toContain('page.getByText("数据库读不出，需要从备份恢复")');
+    // 恢复页标题取自目录（ADR-018 第 6 节），与宿主环境同为中文。
+    expect(drill).toContain('const damagedPage = uiCatalog("zh-CN").data.damaged;');
+    expect(drill).toContain("page.getByText(damagedPage.title)");
     expect(drill).toContain('check("看过恢复页之后库仍然没动", untouched());');
     expect(drill).not.toContain('"--yes"');
     expect(drill.match(/`\$\{backupId\}\\n`/gu)?.length).toBeGreaterThanOrEqual(3);
