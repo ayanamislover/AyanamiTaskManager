@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { zhCN } from "../src/i18n/catalog.js";
 import { Sidebar } from "../src/shell/sidebar.js";
 
 describe("Knowledge navigation", () => {
@@ -42,6 +43,8 @@ describe("Knowledge navigation", () => {
     expect(router).toContain('route === "knowledge"');
     expect(router).toContain("previewRecord");
     expect(app).toContain("knowledgeDraft");
-    expect(records).toContain("提炼为共享知识草稿");
+    // 按钮文字来自目录（ADR-018）：源码里接的是目录条目，中文叫法照旧。
+    expect(records).toContain("{t.records.extractKnowledge}");
+    expect(zhCN.records.extractKnowledge).toBe("提炼为共享知识草稿");
   });
 });

@@ -12,7 +12,7 @@ import { AtmSelect } from "../components/atm-select.js";
 import { MutationErrorAlert } from "../components/async-state.js";
 import { moveRovingFocus } from "../components/keyboard-interactions.js";
 import type { Notify } from "../contracts.js";
-import { progressSourceLabels, statusLabels } from "../presentation.js";
+import { useT } from "../i18n/index.js";
 import {
   DEFAULT_PROJECT_TASK_SORT,
   sortProjectTasks,
@@ -23,12 +23,13 @@ import {
 
 export type ProjectTaskView = "list" | "board" | "timeline" | "tree" | "records";
 
+/** 视图标签的文字按 `value` 从目录 `tasks.controls.views` 取。 */
 const PROJECT_TASK_VIEWS = [
-  { value: "list", label: "列表", Icon: ListBullets },
-  { value: "board", label: "看板", Icon: Kanban },
-  { value: "timeline", label: "时间线", Icon: ClockCounterClockwise },
-  { value: "tree", label: "层级", Icon: Rows },
-  { value: "records", label: "记录", Icon: CheckSquare },
+  { value: "list", Icon: ListBullets },
+  { value: "board", Icon: Kanban },
+  { value: "timeline", Icon: ClockCounterClockwise },
+  { value: "tree", Icon: Rows },
+  { value: "records", Icon: CheckSquare },
 ] as const;
 
 export type ProjectTaskFilters = {
@@ -187,6 +188,8 @@ function ProjectTaskFilterBar({
 }) {
   const queryClient = useQueryClient();
   const dialogs = useDialogs();
+  const t = useT();
+  const c = t.tasks.controls;
   const [selected, setSelected] = useState("");
   const views = useQuery({
     queryKey: ["saved-views", project],
@@ -208,7 +211,7 @@ function ProjectTaskFilterBar({
     onSuccess: async (created) => {
       await queryClient.invalidateQueries({ queryKey: ["saved-views", project] });
       setSelected(String(created.id));
-      notify("已保存当前视图");
+      notify(c.notifySaved);
     },
   });
   const remove = useMutation({
@@ -216,7 +219,7 @@ function ProjectTaskFilterBar({
     onSuccess: async () => {
       setSelected("");
       await queryClient.invalidateQueries({ queryKey: ["saved-views", project] });
-      notify("已删除保存视图");
+      notify(c.notifyDeleted);
     },
   });
   const chosen = views.data?.find((view) => view.id === selected);
@@ -229,10 +232,10 @@ function ProjectTaskFilterBar({
   return (
     <div className="atm-filterbar">
       <AtmSelect
-        ariaLabel="保存视图"
+        ariaLabel={c.savedViews}
         value={selected}
         options={[
-          { value: "", label: "保存视图" },
+          { value: "", label: c.savedViews },
           ...(views.data ?? []).map((view) => ({ value: String(view.id), label: view.name })),
         ]}
         onChange={(id) => {
@@ -246,48 +249,34 @@ function ProjectTaskFilterBar({
         }}
       />
       <AtmSelect
-        ariaLabel="状态筛选"
+        ariaLabel={c.statusFilter}
         value={value.status}
         options={[
-          { value: "", label: "全部状态" },
-          ...Object.entries(statusLabels)
-            .filter(([key]) =>
-              [
-                "BACKLOG",
-                "READY",
-                "CLAIMED",
-                "IN_PROGRESS",
-                "BLOCKED",
-                "WAITING_USER",
-                "WAITING_AGENT",
-                "VERIFYING",
-                "DONE",
-                "CANCELLED",
-              ].includes(key),
-            )
-            .map(([key, label]) => ({ value: key, label })),
+          { value: "", label: c.allStatuses },
+          // 工作项的全部状态，顺序与目录 `status.workItem` 一致。
+          ...Object.entries(t.status.workItem).map(([key, label]) => ({ value: key, label })),
         ]}
         onChange={(status) => patch({ status })}
       />
       <AtmSelect
-        ariaLabel="Agent 筛选"
+        ariaLabel={c.assigneeFilter}
         className="wide"
         value={value.assignee}
         options={[
-          { value: "", label: "全部负责人" },
+          { value: "", label: c.allAssignees },
           ...assignees.map((agent) => ({
             value: agent,
-            label: agent === "USER" ? "桌面用户" : agent,
+            label: agent === "USER" ? t.tasks.desktopUser : agent,
           })),
         ]}
         onChange={(assignee) => patch({ assignee })}
       />
       <AtmSelect
-        ariaLabel="里程碑筛选"
+        ariaLabel={c.milestoneFilter}
         className="medium"
         value={value.milestone}
         options={[
-          { value: "", label: "全部里程碑" },
+          { value: "", label: c.allMilestones },
           ...(milestones.data ?? []).map((milestone) => ({
             value: String(milestone.id),
             label: milestone.title,
@@ -296,12 +285,15 @@ function ProjectTaskFilterBar({
         onChange={(milestone) => patch({ milestone })}
       />
       <AtmSelect
-        ariaLabel="进度来源筛选"
+        ariaLabel={c.progressSourceFilter}
         className="medium"
         value={value.progressSource}
         options={[
-          { value: "", label: "全部进度来源" },
-          ...Object.entries(progressSourceLabels).map(([key, label]) => ({ value: key, label })),
+          { value: "", label: c.allProgressSources },
+          ...Object.entries(t.status.progressSource).map(([key, label]) => ({
+            value: key,
+            label,
+          })),
         ]}
         onChange={(progressSource) => patch({ progressSource })}
       />
@@ -311,22 +303,22 @@ function ProjectTaskFilterBar({
           checked={value.blockedOnly}
           onChange={(event) => patch({ blockedOnly: event.target.checked })}
         />
-        仅阻塞
+        {c.blockedOnly}
       </label>
       <button
         className="atm-button"
         onClick={async () => {
           const name = await dialogs.prompt({
-            title: "保存当前视图",
-            label: "视图名称",
-            placeholder: "例如：本周阻塞",
-            confirmLabel: "保存",
+            title: c.saveView.title,
+            label: c.saveView.label,
+            placeholder: c.saveView.placeholder,
+            confirmLabel: c.saveView.confirm,
             maxLength: 80,
           });
           if (name !== null) create.mutate(name);
         }}
       >
-        保存当前
+        {c.saveCurrent}
       </button>
       {chosen ? (
         <button
@@ -334,7 +326,7 @@ function ProjectTaskFilterBar({
           disabled={remove.isPending}
           onClick={() => remove.mutate(chosen)}
         >
-          删除视图
+          {c.deleteView}
         </button>
       ) : null}
       {Object.values(value).some(Boolean) ? (
@@ -345,7 +337,7 @@ function ProjectTaskFilterBar({
             onChange(EMPTY_PROJECT_TASK_FILTERS);
           }}
         >
-          清除筛选
+          {c.clearFilters}
         </button>
       ) : null}
       <MutationErrorAlert errors={[create.error, remove.error]} />
@@ -372,11 +364,12 @@ export function ProjectTaskControls({
   onFiltersChange: (filters: ProjectTaskFilters) => void;
   notify: Notify;
 }) {
+  const t = useT();
   return (
     <>
       <div className="atm-toolbar">
-        <div className="atm-tabs" role="tablist" aria-label="项目任务视图">
-          {PROJECT_TASK_VIEWS.map(({ value, label, Icon }, index) => (
+        <div className="atm-tabs" role="tablist" aria-label={t.tasks.controls.viewsAria}>
+          {PROJECT_TASK_VIEWS.map(({ value, Icon }, index) => (
             <button
               key={value}
               id={`project-task-tab-${value}`}
@@ -394,7 +387,7 @@ export function ProjectTaskControls({
                 })
               }
             >
-              <Icon size={15} /> {label}
+              <Icon size={15} /> {t.tasks.controls.views[value]}
             </button>
           ))}
         </div>
@@ -424,6 +417,8 @@ export function ProjectTaskSortHeader({
   sort: ProjectTaskSort | null;
   onSort: (field: ProjectTaskSortField) => void;
 }) {
+  const t = useT();
+  const c = t.tasks.controls;
   const active = sort?.field === field;
   return (
     <th aria-sort={active ? (sort.direction === "asc" ? "ascending" : "descending") : undefined}>
@@ -431,10 +426,8 @@ export function ProjectTaskSortHeader({
         className="atm-table-sort"
         data-active={active ? "true" : "false"}
         data-direction={active ? sort.direction : undefined}
-        aria-label={`按${label}排序`}
-        title={
-          active ? `当前${sort.direction === "asc" ? "正序" : "倒序"}，点击切换` : "点击倒序排列"
-        }
+        aria-label={c.sortAria(label)}
+        title={active ? c.sortCurrent(sort.direction === "asc") : c.sortHint}
         onClick={() => onSort(field)}
       >
         <span>{label}</span>
