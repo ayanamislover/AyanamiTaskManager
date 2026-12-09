@@ -21,6 +21,8 @@ apps/desktop/native/sync-protocol/tests/data/rust-sealed.json
 apps/desktop/native/sync/tests/data/secret-vectors.json
 # 界面错误信封的样本（ui-bridge 的 error_vectors 用例产出，ATM_UI_ERROR_VECTORS_BLESS=1 重写）。
 apps/desktop/native/ui-bridge/tests/data/ui-error-vectors.json
+# 界面时间线的样本（ui-bridge 的 timeline 用例产出，ATM_UI_TIMELINE_VECTORS_BLESS=1 重写）。
+apps/desktop/native/ui-bridge/tests/data/ui-timeline-vectors.json
 # 文末矩阵由 spec_trace 测试生成并逐字核对（ATM_TRACE_BLESS=1 重写）。
 apps/desktop/native/service/TRACE.md
 # atm-http 的 tools/list 快照，tools 用例逐字节比对（ATM_UPDATE_SNAPSHOTS=1 重写）。

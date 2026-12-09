@@ -305,6 +305,90 @@ pub(crate) fn present(
     }
 }
 
+/// 界面拼正文用的结构化字段（ATM-T-1240，ADR-018 第 4 节）：[`present`] 读到的 payload 字段，按它的口径
+/// 归一（JS trim 后非空的字符串、有限的数字），没有的不写。英文界面按 `type` 与这些字段从目录拼句子，
+/// 任务标题、Agent 写的说明原样带出；中文界面照旧显示 `detail`。
+///
+/// **只进界面应答**（`ui_events`、总览的 `feed_rows`）：Agent 的 delta 与事件页不带它
+/// （`http/tests/timeline_equivalence.rs` 逐字节钉住）。
+pub(crate) fn facts(kind: &str, actor: &str, payload: &Map<String, Value>) -> Value {
+    let mut out = Map::new();
+    let mut put = |name: &str, value: Option<&str>| {
+        if let Some(v) = value {
+            out.insert(name.into(), Value::String(v.to_owned()));
+        }
+    };
+    if kind.starts_with("work.") {
+        put(
+            "title",
+            text(payload, "title").or_else(|| text(payload, "taskTitle")),
+        );
+        put("operation", text(payload, "operation"));
+    } else {
+        put("title", text(payload, "title"));
+        put("name", text(payload, "name"));
+        put("kind", text(payload, "kind"));
+        put("taskKey", text(payload, "taskKey"));
+        put("role", text(payload, "role"));
+        put("branch", text(payload, "branch"));
+        put(
+            "head",
+            text(payload, "head").map(|h| super::codec::utf16_prefix(h, 8)),
+        );
+        put("scope", text(payload, "scope"));
+        put("reason", text(payload, "reason"));
+        put("code", text(payload, "code"));
+        if kind.starts_with("agent.") {
+            put("agent", Some(text(payload, "agentId").unwrap_or(actor)));
+        }
+    }
+    put("status", text(payload, "status"));
+    put("summary", text(payload, "summary"));
+    let finite = |k: &str| {
+        payload
+            .get(k)
+            .and_then(Value::as_f64)
+            .filter(|f| f.is_finite())
+    };
+    for k in ["from", "to"] {
+        if kind.starts_with("work.")
+            && let Some(n) = finite(k)
+        {
+            out.insert(k.into(), Value::from(n));
+        }
+    }
+    if let Some(dirty) = payload.get("dirty").and_then(Value::as_bool) {
+        out.insert("dirty".into(), Value::Bool(dirty));
+    }
+    if let Some(items) = payload.get("items").and_then(Value::as_array) {
+        out.insert("itemCount".into(), Value::from(items.len()));
+    }
+    if kind.starts_with("work.")
+        && let Some(relations) = payload.get("relations").and_then(Value::as_object)
+    {
+        let mut r = Map::new();
+        if let Some(deps) = relations.get("dependsOn").and_then(Value::as_array) {
+            let list: Vec<Value> = deps
+                .iter()
+                .map(|d| Value::String(d.as_str().map_or_else(|| d.to_string(), str::to_owned)))
+                .collect();
+            r.insert("dependsOn".into(), Value::Array(list));
+        }
+        if let Some(from) = relations.get("discoveredFrom") {
+            let source = from
+                .as_str()
+                .map(atm_domain::text::js_trim)
+                .filter(|s| !s.is_empty());
+            r.insert(
+                "discoveredFrom".into(),
+                source.map_or(Value::Null, |s| Value::String(s.to_owned())),
+            );
+        }
+        out.insert("relations".into(), Value::Object(r));
+    }
+    super::codec::jsify(Value::Object(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,6 +424,37 @@ mod tests {
             json!({ "key": "K", "relations": { "dependsOn": [] } }),
         );
         assert_eq!(e.detail, "调整 K 的关系：前置依赖 清空");
+    }
+
+    /// `facts` 按 `present` 的口径取字段：任务事件的标题可以来自 `taskTitle`，空白不算，数字转成 JS 的写法。
+    #[test]
+    fn facts_follow_what_present_reads() {
+        let f = |kind: &str, payload: Value| facts(kind, "claude", payload.as_object().unwrap());
+        assert_eq!(
+            f(
+                "work.blocked",
+                json!({ "taskTitle": " 一 ", "summary": "  ", "from": 1.5, "to": "x" })
+            ),
+            json!({ "title": "一", "from": 1.5 })
+        );
+        assert_eq!(
+            f(
+                "checklist.batch_updated",
+                json!({ "taskKey": "K", "items": [1, 2] })
+            ),
+            json!({ "taskKey": "K", "itemCount": 2 })
+        );
+        assert_eq!(
+            f(
+                "backup.failed",
+                json!({ "scope": "PROJECT", "code": "IO", "from": 3 })
+            ),
+            json!({ "scope": "PROJECT", "code": "IO" })
+        );
+        assert_eq!(
+            f("agent.left", json!({ "summary": "收工" })),
+            json!({ "agent": "claude", "summary": "收工" })
+        );
     }
 
     #[test]

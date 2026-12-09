@@ -28,7 +28,9 @@ export function TimelineEventRow({ event }: { event: Record<string, unknown> }) 
       data-event-type={item.type}
       data-sequence={item.sequence ?? undefined}
     >
-      <div className="atm-row-title atm-event-summary">{item.detail ?? item.title}</div>
+      <div className="atm-row-title atm-event-summary">
+        {item.sentence ?? item.detail ?? item.title}
+      </div>
       <div className="atm-row-sub atm-event-meta">
         {project ? <span>{project}</span> : null}
         {subjectKey ? <strong>{subjectKey}</strong> : null}

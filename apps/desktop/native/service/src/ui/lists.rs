@@ -150,10 +150,13 @@ impl Service {
         self.read_project(principal, Capability::EventsRead, project, |cx| {
             let page = delta::events(cx, since, limit.clamp(1, 100), types)?;
             let project = json!({ "id": cx.p.id, "code": cx.p.code, "name": cx.p.name });
+            // `facts`（ATM-T-1240）：英文界面拼正文用的结构化字段，只在这条界面路由上挂；
+            // Agent HTTP 的同一路由走 `events_page`，不带它。
             let events: Vec<Value> = page
                 .events
                 .into_iter()
-                .map(|mut e| {
+                .zip(page.facts)
+                .map(|(mut e, facts)| {
                     if let Value::Object(m) = &mut e {
                         if let Some(op) = m.remove("op_id") {
                             m.insert("opId".into(), op);
@@ -161,6 +164,7 @@ impl Service {
                         m.insert("project".into(), project.clone());
                         m.insert("projectCode".into(), json!(cx.p.code));
                         m.insert("projectName".into(), json!(cx.p.name));
+                        m.insert("facts".into(), facts);
                     }
                     e
                 })
