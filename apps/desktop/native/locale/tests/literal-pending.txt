@@ -10,11 +10,3 @@ host/src/keepalive_guard.rs
 host/src/main.rs
 jobs/src/notify.rs
 jobs/src/update.rs
-launcher/src/main.rs
-setup/src/env.rs
-setup/src/log.rs
-setup/src/main.rs
-setup/src/maintain.rs
-setup/src/quiesce.rs
-setup/src/register.rs
-setup/src/txn.rs

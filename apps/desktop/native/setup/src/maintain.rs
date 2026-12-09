@@ -45,7 +45,7 @@ fn live(env: &Env) -> Result<Snapshot, String> {
 pub fn repair(setup: &mut Setup) -> Result<(), String> {
     if let Some(mut txn) = setup.store.load(&setup.env).map_err(io)? {
         if txn.kind == TxnKind::Uninstall && !txn.is_terminal() {
-            return Err("REPAIR_UNINSTALLING: 卸载没有完成，请从系统「应用」里再卸载一次".into());
+            return Err(crate::i18n::REPAIR_UNINSTALLING.get().into());
         }
         if txn.outcome == Some(Outcome::RecoveryFailed) {
             if txn.state == TxnState::Done {
@@ -78,10 +78,7 @@ pub fn repair(setup: &mut Setup) -> Result<(), String> {
             let outcome = setup.recover()?;
             say!("repair: recovery finished with {outcome:?}");
             if outcome == Outcome::RecoveryFailed {
-                return Err(
-                    "REPAIR_RECOVERY_FAILED: 撤销仍然没有完成，原因见安装目录的 state\\setup.log"
-                        .into(),
-                );
+                return Err(crate::i18n::REPAIR_RECOVERY_FAILED.get().into());
             }
         }
     }
@@ -89,16 +86,17 @@ pub fn repair(setup: &mut Setup) -> Result<(), String> {
     if let Some(txn) = setup.store.load(&setup.env).map_err(io)?
         && (!txn.is_terminal() || txn.outcome == Some(Outcome::RecoveryFailed))
     {
-        return Err(format!(
-            "REPAIR_BARRIER_REMAINS: 安装记录 {} 仍是 {:?}/{:?}，没有修复；原因见安装目录的 state\\setup.log",
-            txn.id, txn.state, txn.outcome
+        return Err(crate::i18n::repair_barrier(
+            &txn.id,
+            &format!("{:?}", txn.state),
+            &format!("{:?}", txn.outcome),
         ));
     }
     let pointer = setup
         .store
         .pointer(&setup.env)
         .map_err(io)?
-        .ok_or("REPAIR_NOT_INSTALLED: 没有找到已安装的版本，请重新运行安装包")?;
+        .ok_or(crate::i18n::REPAIR_NOT_INSTALLED.get())?;
     if let Some(version) = legacy::parse_legacy_pointer(&pointer.current) {
         // The recovery put Electron back: that is the consistent state; its own updater
         // maintains it from here.
@@ -107,17 +105,22 @@ pub fn repair(setup: &mut Setup) -> Result<(), String> {
     }
     let app = setup.env.app_dir(&pointer.current);
     if !legacy::is_new_style_dir(&app) {
-        return Err(format!(
-            "REPAIR_VERSION_MISSING: app-{} 不完整",
-            pointer.current
-        ));
+        return Err(crate::i18n::repair_version_missing(&pointer.current));
     }
     for (from, relative) in env::stable_sources(&app) {
         fsx::replace_file(&setup.env.install_root.join(relative), &from)
             .map_err(|error| format!("{relative}: {error}"))?;
     }
     fsx::retarget_junction(&setup.env.current_link(), &setup.env.install_root).map_err(io)?;
-    register::commit(&setup.env, &pointer.current, &live(&setup.env)?, false)?;
+    // No transaction: an existing entry keeps its name, a missing one follows the language.
+    let repair = register::chosen_repair_name(&setup.env, None);
+    register::commit(
+        &setup.env,
+        &pointer.current,
+        &live(&setup.env)?,
+        false,
+        repair,
+    )?;
     say!("repair: {} consistent", pointer.current);
     Ok(())
 }
@@ -171,24 +174,29 @@ fn resumable_failure(
 /// What a person has to do when an old failed record cannot be resumed. The record stays:
 /// declaring the install consistent without the undo having run would be a guess.
 fn manual_repair(env: &Env, txn: &Transaction, snapshot_loads: bool) -> String {
+    use crate::i18n::{
+        MANUAL_NEXT_LEGACY, MANUAL_NEXT_UNINSTALL, MANUAL_NO_MIGRATION_RECORD, MANUAL_NO_SNAPSHOT,
+        MANUAL_NO_STEP,
+    };
     let missing = if txn.undo.is_none() {
-        "没有记录失败在哪一步"
+        MANUAL_NO_STEP
     } else if !txn.snapshot_complete || !snapshot_loads {
-        "撤销所需的快照不完整或已丢失"
+        MANUAL_NO_SNAPSHOT
     } else {
-        "缺少回到 Electron 所需的迁移记录"
+        MANUAL_NO_MIGRATION_RECORD
     };
     let next = if legacy::detect(&env.install_root).is_some() {
-        "安装目录里同时有旧版（Electron）文件，卸载也会拒绝处理：请保持安装目录原样，按日志里最后失败的那一步人工核对后再处理。"
+        MANUAL_NEXT_LEGACY
     } else {
-        "请从系统「应用」里卸载 AyanamiTaskManager（任务数据会保留），再重新运行安装包。"
+        MANUAL_NEXT_UNINSTALL
     };
-    format!(
-        "REPAIR_MANUAL_REQUIRED: 上一次撤销失败的记录（{} → {}，事务 {}）来自旧版安装器，{missing}，无法确定安装处于什么状态，因此没有自动修复，也没有把它标记为完成。{next}详情见 {}",
+    crate::i18n::manual_repair(
         txn.from.as_deref().unwrap_or("(none)"),
-        txn.to,
-        txn.id,
-        env.state_dir().join("setup.log").display()
+        &txn.to,
+        &txn.id,
+        missing.get(),
+        next.get(),
+        &env.state_dir().join("setup.log").display().to_string(),
     )
 }
 
@@ -204,9 +212,8 @@ fn launcher_running_from(env: &Env) -> bool {
 /// install root, it re-runs itself from a temporary copy so the root can be deleted.
 pub fn uninstall(env: &Env, quiet: bool, force: bool) -> Result<(), String> {
     if !quiet
-        && !log::confirm(&format!(
-            "卸载 AyanamiTaskManager？\n\n你的任务数据会保留在：\n{}",
-            env.data_dir.display()
+        && !log::confirm(&crate::i18n::confirm_uninstall(
+            &env.data_dir.display().to_string(),
         ))
     {
         return Err("UNINSTALL_CANCELLED".into());
@@ -229,9 +236,7 @@ pub fn uninstall(env: &Env, quiet: bool, force: bool) -> Result<(), String> {
                 say!("uninstall: unfinished transaction not recovered ({error}); removing anyway");
             }
             if legacy::detect(&env.install_root).is_some() {
-                return Err(
-                    "UNINSTALL_LEGACY: 这是旧版（Electron）安装，请用系统「应用」里的卸载".into(),
-                );
+                return Err(crate::i18n::UNINSTALL_LEGACY.get().into());
             }
             let from = setup
                 .store
@@ -255,10 +260,9 @@ pub fn uninstall(env: &Env, quiet: bool, force: bool) -> Result<(), String> {
     let left = remove_install(&setup)?;
     if !left.is_empty() {
         say!("uninstall incomplete; in use: {left:?}");
-        return Err(format!(
-            "UNINSTALL_INCOMPLETE: {} 个文件仍被占用（{}）。关闭使用它们的程序后，从系统「应用」里再卸载一次即可继续。",
+        return Err(crate::i18n::uninstall_incomplete(
             left.len(),
-            left[0].display()
+            &left[0].display().to_string(),
         ));
     }
     register::remove_uninstall_entry(env)?;

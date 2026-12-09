@@ -19,6 +19,8 @@ drill = []
 
 [dependencies]
 atm-install-state = { path = "../install-state" }
+# 安装器的提示与对话框按界面语言（ADR-018）。
+atm-locale = { path = "../locale" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

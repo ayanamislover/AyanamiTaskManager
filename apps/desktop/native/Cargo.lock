@@ -190,6 +190,7 @@ dependencies = [
 name = "atm-install-state"
 version = "0.0.0"
 dependencies = [
+ "atm-locale",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
@@ -216,6 +217,7 @@ version = "0.0.0"
 dependencies = [
  "atm-build-support",
  "atm-install-state",
+ "atm-locale",
  "windows-sys 0.61.2",
 ]
 
@@ -277,6 +279,7 @@ version = "0.0.0"
 dependencies = [
  "atm-build-support",
  "atm-install-state",
+ "atm-locale",
  "serde",
  "serde_json",
  "sha2",

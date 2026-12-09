@@ -215,6 +215,7 @@ impl Setup {
         }
         let mut txn = Transaction::new(store::new_txn_id(), from, to.clone(), kind);
         txn.started_at_ms = store::now_ms();
+        txn.repair_shortcut = Some(register::chosen_repair_name(&self.env, None).into());
         txn.from_running = quiesce::service_running(&self.env);
         say!(
             "LOCK {} {:?} {:?} -> {to} (service running: {})",
@@ -257,6 +258,7 @@ impl Setup {
             TxnKind::Activate,
         );
         txn.started_at_ms = store::now_ms();
+        txn.repair_shortcut = Some(register::chosen_repair_name(&self.env, None).into());
         txn.from_running = quiesce::service_running(&self.env);
         say!("LOCK {} Activate {} -> {previous}", txn.id, pointer.current);
         self.enter(&mut txn, TxnState::Lock)?;
@@ -265,11 +267,12 @@ impl Setup {
 
     fn recover_if_needed(&mut self) -> Result<(), String> {
         if let Some(mut txn) = self.store.load(&self.env).map_err(io)? {
+            let entry = atm_install_state::repair::repair_label(register::chosen_repair_name(
+                &self.env,
+                Some(&txn),
+            ));
             if txn.outcome == Some(Outcome::RecoveryFailed) {
-                return Err(
-                    "RECOVERY_FAILED: 上一次安装没能撤销干净，请先运行开始菜单里的「ATM 修复」"
-                        .into(),
-                );
+                return Err(crate::i18n::recovery_failed_run_repair(entry));
             }
             if !txn.is_terminal() {
                 say!(
@@ -278,7 +281,7 @@ impl Setup {
                     txn.state
                 );
                 if self.recover()? == Outcome::RecoveryFailed {
-                    return Err("RECOVERY_FAILED: 未完成的事务没能撤销，请运行「ATM 修复」".into());
+                    return Err(crate::i18n::unfinished_not_undone(entry));
                 }
             } else if txn.commit_pending {
                 self.finish_commit(&mut txn);
@@ -733,10 +736,11 @@ impl Setup {
     /// `commitPending` for the launcher/setup to finish later (§6 step 11).
     fn commit(&self, txn: &mut Transaction, snap: &Snapshot) {
         let first_install = txn.from.is_none();
-        let mut result = register::commit(&self.env, &txn.to, snap, first_install);
+        let repair = register::chosen_repair_name(&self.env, Some(txn));
+        let mut result = register::commit(&self.env, &txn.to, snap, first_install, repair);
         if let Err(error) = &result {
             say!("COMMIT registration failed once: {error}; retrying");
-            result = register::commit(&self.env, &txn.to, snap, first_install);
+            result = register::commit(&self.env, &txn.to, snap, first_install, repair);
         }
         txn.commit_pending = result.is_err();
         if let Err(error) = result {
@@ -992,9 +996,7 @@ impl Setup {
             }
             // A killed uninstall: only an uninstall run resumes it (it must run from a copy
             // outside the root it deletes); every start stays behind the barrier until then.
-            TxnState::Uninstall => {
-                Err("UNINSTALL_IN_PROGRESS: 卸载没有完成，请从系统「应用」里再卸载一次".into())
-            }
+            TxnState::Uninstall => Err(crate::i18n::UNINSTALL_IN_PROGRESS.get().into()),
             TxnState::Commit => {
                 let snap = snapshot::load(&self.env, &txn.id)?;
                 self.commit(&mut txn, &snap);
@@ -1028,7 +1030,8 @@ impl Setup {
         let Ok(snap) = snapshot::load(&self.env, &txn.id) else {
             return;
         };
-        if register::commit(&self.env, &txn.to, &snap, txn.from.is_none()).is_ok() {
+        let repair = register::chosen_repair_name(&self.env, Some(txn));
+        if register::commit(&self.env, &txn.to, &snap, txn.from.is_none(), repair).is_ok() {
             txn.commit_pending = false;
             let _ = self.store.save(txn);
             say!("commitPending finished for {}", txn.id);
