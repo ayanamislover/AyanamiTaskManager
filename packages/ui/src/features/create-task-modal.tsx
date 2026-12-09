@@ -9,9 +9,6 @@ import type { Notify } from "../contracts.js";
 import { useDialogAccessibility } from "../hooks/use-dialog-accessibility.js";
 import { useT } from "../i18n/index.js";
 
-/** 没有活动目标时 mutationFn 抛出的内部码；界面按它显示目录里的提示，不显示码本身。 */
-const NO_ACTIVE_OBJECTIVE = "TASK_NO_ACTIVE_OBJECTIVE";
-
 export function CreateTaskModal({
   client,
   project,
@@ -40,16 +37,16 @@ export function CreateTaskModal({
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState("NORMAL");
   const [acceptance, setAcceptance] = useState("");
+  // 项目还没有目标时不发请求，提交时就地提示（文字来自目录，不靠抛错再显示 message）。
+  const [noObjective, setNoObjective] = useState(false);
   const mutation = useMutation({
-    mutationFn: async () => {
-      const objective = context.data?.find((item) => item.status === "ACTIVE") ?? context.data?.[0];
-      if (!objective) throw new Error(NO_ACTIVE_OBJECTIVE);
-      return client.tasks.createAsUser(project, {
+    mutationFn: (objectiveId: string) =>
+      client.tasks.createAsUser(project, {
         opId: `ui-create-${crypto.randomUUID()}`,
         items: [
           {
             clientRef: "ui-task",
-            objectiveId: objective.id,
+            objectiveId,
             title,
             description,
             type: "TASK",
@@ -66,8 +63,7 @@ export function CreateTaskModal({
             verificationRequired: false,
           },
         ],
-      });
-    },
+      }),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["tasks", project] }),
@@ -137,13 +133,12 @@ export function CreateTaskModal({
                 placeholder={c.acceptancePlaceholder}
               />
             </div>
-            {mutation.error instanceof Error && mutation.error.message === NO_ACTIVE_OBJECTIVE ? (
+            <MutationErrorAlert error={mutation.error} />
+            {noObjective ? (
               <div className="atm-inline-error" role="alert">
                 {c.noObjective}
               </div>
-            ) : (
-              <MutationErrorAlert error={mutation.error} />
-            )}
+            ) : null}
           </div>
         </div>
         <footer className="atm-modal-foot">
@@ -153,7 +148,12 @@ export function CreateTaskModal({
           <button
             className="atm-button primary"
             disabled={!title.trim() || mutation.isPending || context.isLoading}
-            onClick={() => mutation.mutate()}
+            onClick={() => {
+              const objective =
+                context.data?.find((item) => item.status === "ACTIVE") ?? context.data?.[0];
+              setNoObjective(!objective);
+              if (objective) mutation.mutate(objective.id);
+            }}
           >
             {c.submit}
           </button>
