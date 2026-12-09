@@ -22,7 +22,7 @@ const STRING_CLAMPS = new Map<string, string>([
     "错误消息夹到 500 字，补省略号",
   ],
   [
-    'packages/ui/src/features/agents.tsx|<strong>{String(session.git?.head || "不可用").slice(0, 10)}</strong>',
+    "packages/ui/src/features/agents.tsx|{String(session.git?.head || i18n.t.common.unavailable).slice(0, 10)}",
     "git 短哈希",
   ],
   ["packages/ui/src/features/knowledge-support.ts|.slice(0, 160);", "知识摘要夹到 160 字"],
