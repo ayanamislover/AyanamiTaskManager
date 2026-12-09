@@ -565,7 +565,7 @@ pub enum Startup {
     /// S2：没有 `M`，`L` 存在：从 SNAPSHOT 开始。
     FirstConversion,
     /// S3：`M` 停在 SNAPSHOT / IMPORT / VERIFY / FAILED，或停在 PUBLISHING 但还没改名：
-    /// [`discard_attempt`] 后换新 generation 重来。
+    /// [`discard_attempt`] 后换新 generation 重来；新装留下的尝试（[`restarting_fresh_install`]）丢弃后重新判定。
     Restart { generation: String },
     /// S4：`M` 停在 PUBLISHING，发布物的 generation 与文件摘要都与 `M` 一致：[`finish_publishing`]。
     FinishPublishing { generation: String },
@@ -1377,7 +1377,8 @@ pub fn finish_publishing(layout: &Layout, at: &str) -> Result<Manifest> {
 }
 
 /// S1：`L` 不存在、也没有 `M`。建一个空库，走同样的 PUBLISHING → PUBLISHED，
-/// `M{phase: PUBLISHED, source_root: null}`、`A = v3 by publish`。中断后按 S3 / S4 续做，与转换相同。
+/// `M{phase: PUBLISHED, source_root: null}`、`A = v3 by publish`。改名之后中断按 S4 补完；改名之前中断按 S3
+/// 丢弃，但不按转换重来，而是重新判定（[`restarting_fresh_install`]）。
 pub fn fresh_install(layout: &Layout, generation: &str, at: &str) -> Result<Manifest> {
     let generation = path_name(generation)?;
     clear_startup_state(layout)?;
@@ -1415,6 +1416,14 @@ pub fn fresh_install(layout: &Layout, generation: &str, at: &str) -> Result<Mani
     publish(layout, &mut m, at, &mut |_| true)?;
     let _ = std::fs::remove_dir_all(&staging);
     Ok(m)
+}
+
+/// S3 要丢弃的这次尝试是不是全新安装（S1）留下的：`M` 在，`source_root` 为空。只有 [`fresh_install`]
+/// 写 `None`，[`run`] 写下的第一份 `M` 就带着 `L`。新装的尝试不能按转换重来：纯新装没有 2.x 的
+/// `registry\registry.sqlite`，转换必然失败（ADR-018 r4 P2-02）。它丢弃后重新判定：`L` 不在就是 S1。
+/// `M` 读不出时答否，按转换重来。
+pub fn restarting_fresh_install(layout: &Layout) -> bool {
+    matches!(read_manifest(layout), ManifestState::Present(m) if m.source_root.is_none())
 }
 
 /// S3：丢弃上一次尝试的 staging 与 `M`（换新 generation 重来之前）。
