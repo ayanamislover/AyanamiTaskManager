@@ -70,8 +70,9 @@ describe("keyboard accessibility primitives", () => {
     const sources = ["overview.tsx", "project-task-views.tsx"].map((name) =>
       readFileSync(join(process.cwd(), "packages", "ui", "src", "features", name), "utf8"),
     );
+    // 行的读屏名字带上任务标识：中文字面量或目录函数（ADR-018 迁移后）都算，只要传进了 task.key。
     const hasInteractiveTaskRow = (source: string) =>
-      source.includes("...taskRowInteractionProps(") && source.includes("打开任务 ${task.key}");
+      /\.\.\.taskRowInteractionProps\([^;]*task\.key/su.test(source);
 
     expect(sources.map(hasInteractiveTaskRow)).toEqual([true, true]);
     expect(hasInteractiveTaskRow(sources[0]!.replace("...taskRowInteractionProps(", ""))).toBe(
