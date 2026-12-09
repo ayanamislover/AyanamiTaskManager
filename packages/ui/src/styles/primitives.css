@@ -11,6 +11,10 @@
   line-height: 1.15;
   letter-spacing: -0.035em;
 }
+/* 标题旁的按钮组放不下一行时（英文按钮更长）靠右折行，主按钮仍在最右，不跑到左下角。 */
+.atm-page-head > .atm-actions {
+  justify-content: flex-end;
+}
 .atm-page-head p {
   max-width: 62ch;
   margin: 7px 0 0;
