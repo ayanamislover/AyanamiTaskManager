@@ -2,6 +2,7 @@ import type {
   AyanamiClient,
   RegisteredProject as ClientRegisteredProject,
 } from "@ayanami-task/client";
+import type { LanguageBridge } from "./i18n/index.js";
 
 export type SidebarProject = Pick<ClientRegisteredProject, "id" | "code" | "name" | "lifecycle">;
 
@@ -146,7 +147,7 @@ export type DesktopBridge = {
   /** 只有桌面窗口里的用户能选（07 §7）；返回选择之后的状态。 */
   chooseDataSource?: (choice: DataSourceChoice) => Promise<DataSourceState>;
   onDataSourceChange?: (listener: (state: DataSourceState) => void) => () => void;
-};
+} & LanguageBridge;
 
 export type AyanamiTaskManagerProps = {
   client: AyanamiClient;

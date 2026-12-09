@@ -93,6 +93,7 @@ dependencies = [
  "atm-http",
  "atm-install-state",
  "atm-jobs",
+ "atm-locale",
  "atm-service",
  "atm-store",
  "rusqlite",
@@ -151,6 +152,7 @@ dependencies = [
  "atm-domain",
  "atm-install-state",
  "atm-jobs",
+ "atm-locale",
  "atm-runtime",
  "atm-service",
  "atm-store",
@@ -189,6 +191,7 @@ dependencies = [
 name = "atm-install-state"
 version = "0.0.0"
 dependencies = [
+ "atm-locale",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
@@ -201,6 +204,7 @@ dependencies = [
  "atm-agents",
  "atm-domain",
  "atm-install-state",
+ "atm-locale",
  "atm-metrics",
  "atm-service",
  "atm-store",
@@ -215,6 +219,15 @@ version = "0.0.0"
 dependencies = [
  "atm-build-support",
  "atm-install-state",
+ "atm-locale",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "atm-locale"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 
@@ -235,6 +248,7 @@ dependencies = [
  "atm-http",
  "atm-install-state",
  "atm-jobs",
+ "atm-locale",
  "atm-service",
  "atm-store",
  "atm-sync",
@@ -267,6 +281,7 @@ version = "0.0.0"
 dependencies = [
  "atm-build-support",
  "atm-install-state",
+ "atm-locale",
  "serde",
  "serde_json",
  "sha2",

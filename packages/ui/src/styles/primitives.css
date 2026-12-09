@@ -11,6 +11,10 @@
   line-height: 1.15;
   letter-spacing: -0.035em;
 }
+/* 标题旁的按钮组放不下一行时（英文按钮更长）靠右折行，主按钮仍在最右，不跑到左下角。 */
+.atm-page-head > .atm-actions {
+  justify-content: flex-end;
+}
 .atm-page-head p {
   max-width: 62ch;
   margin: 7px 0 0;
@@ -118,6 +122,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  /* 标题区折成多行时（英文说明更长）也和右边的按钮隔开，不贴在一起。 */
+  gap: 12px;
   min-height: 54px;
   padding: 14px 20px 8px;
 }
@@ -125,8 +131,20 @@
   margin: 0;
   font-size: 15px;
 }
+/* 标题 + 按钮 + 说明：标题和按钮同一行，说明另起一行占满宽度。 */
+.atm-panel-head-hinted {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.atm-panel-head-hinted > .atm-panel-hint {
+  flex: 1 0 100%;
+}
 .atm-panel-body {
   padding: 12px 20px 18px;
+}
+/* 面板里直接放的加载状态行（记录视图）：与面板内容同样缩进，不贴着圆角被裁掉首字。 */
+.atm-panel > .atm-cursor-load-status {
+  padding: 12px 20px 0;
 }
 .atm-list {
   display: grid;

@@ -36,6 +36,11 @@ import {
   type SmokeHost,
   type SmokeRenderer,
 } from "./smoke-host.js";
+import { languageArg, withLanguage } from "./language-env.js";
+import { escapeRegExp, uiCatalog } from "./ui-catalog.js";
+
+/** 界面文字取自目录，与写进宿主环境的 `ATM_LANG` 同一种语言（`--lang`，默认中文）。 */
+const ui = uiCatalog(languageArg()).data.sourceChoice;
 
 const native = join(repoRoot, "apps", "desktop", "native");
 const fixture = join(outputRoot, "source-choice-fixture", "L");
@@ -98,14 +103,17 @@ function environment(dataDir?: string): NodeJS.ProcessEnv {
         !["ATM_DATA_DIR", "AYANAMI_TASK_DATA_DIR", "ATM3_DATA_DIR"].includes(entry[0]),
     ),
   );
-  return {
-    ...inherited,
-    LOCALAPPDATA: join(home, "Local"),
-    APPDATA: join(home, "Roaming"),
-    ATM_SMOKE_CORE_USERPROFILE: home,
-    ATM_DEV_REPOSITORY_ROOT: repoRoot,
-    ...(dataDir ? { ATM_DATA_DIR: dataDir } : {}),
-  };
+  return withLanguage(
+    {
+      ...inherited,
+      LOCALAPPDATA: join(home, "Local"),
+      APPDATA: join(home, "Roaming"),
+      ATM_SMOKE_CORE_USERPROFILE: home,
+      ATM_DEV_REPOSITORY_ROOT: repoRoot,
+      ...(dataDir ? { ATM_DATA_DIR: dataDir } : {}),
+    },
+    languageArg(),
+  );
 }
 
 const readJson = (path: string): Record<string, unknown> | null =>
@@ -144,14 +152,15 @@ async function run(
 /** 冲突时的选源页：在页里点选项、点继续、在确认框里确认，然后等服务开起来、侧栏出现项目。 */
 async function choose(
   renderer: SmokeRenderer,
-  option: "沿用 3.0" | "从 2.x 重新转换",
+  choice: "KEEP_V3" | "RECONVERT",
   shotName: string,
 ): Promise<void> {
   const page = renderer.page;
-  await page.getByRole("heading", { name: "需要选择数据来源" }).waitFor({ timeout: 60_000 });
+  const option = ui.options[choice].label;
+  await page.getByRole("heading", { name: ui.title }).waitFor({ timeout: 60_000 });
   await shot(page, shotName);
-  await page.getByRole("radio", { name: new RegExp(`^${option.replace(".", "\\.")}`) }).click();
-  await page.getByRole("button", { name: `${option}，继续` }).click();
+  await page.getByRole("radio", { name: new RegExp(`^${escapeRegExp(option)}`, "u") }).click();
+  await page.getByRole("button", { name: ui.continue(option) }).click();
   const dialog = page.getByRole("alertdialog");
   await dialog.waitFor({ timeout: 10_000 });
   // 等确认框的进场动效走完再截（截到一半是半透明的）。
@@ -159,7 +168,7 @@ async function choose(
   await shot(page, `${shotName}-confirm`);
   await dialog.getByRole("button", { name: option, exact: true }).click();
   await page
-    .getByRole("navigation", { name: "活动项目" })
+    .getByRole("navigation", { name: uiCatalog(languageArg()).shell.nav.activeProjects })
     .getByRole("button", { name: PROJECT, exact: true })
     .waitFor({ timeout: 180_000 });
   await shot(page, `${shotName}-done`);
@@ -206,7 +215,7 @@ async function main(executable: string): Promise<void> {
     const renderer = await connectRenderer(host, 120_000);
     try {
       const page = renderer.page;
-      await page.getByRole("heading", { name: "需要选择数据来源" }).waitFor({ timeout: 120_000 });
+      await page.getByRole("heading", { name: ui.title }).waitFor({ timeout: 120_000 });
       check("冲突时写了启动状态", existsSync(join(n, "runtime", "startup-state.json")));
       check("冲突时 Agent 入口没开（没有 daemon.json）", !existsSync(descriptor()));
       const source = (await page.evaluate("window.ayanamiDesktop.getDataSource()")) as {
@@ -219,7 +228,7 @@ async function main(executable: string): Promise<void> {
         source,
       );
       check("两边都可选", (await page.getByRole("radio", { disabled: true }).count()) === 0);
-      await choose(renderer, "沿用 3.0", "conflict-unreadable");
+      await choose(renderer, "KEEP_V3", "conflict-unreadable");
       const a = authority();
       check(
         "A=v3 by user-choice，同一个 generation",
@@ -253,15 +262,14 @@ async function main(executable: string): Promise<void> {
     const renderer = await connectRenderer(host, 120_000);
     try {
       const page = renderer.page;
-      await page.getByRole("heading", { name: "需要选择数据来源" }).waitFor({ timeout: 120_000 });
-      check("沿用 3.0 不可选", await page.getByRole("radio", { name: /^沿用 3\.0/u }).isDisabled());
-      check(
-        "重新转换已经选上",
-        (await page
-          .getByRole("radio", { name: /^从 2\.x 重新转换/u })
-          .getAttribute("aria-checked")) === "true",
-      );
-      await choose(renderer, "从 2.x 重新转换", "conflict-other-source");
+      await page.getByRole("heading", { name: ui.title }).waitFor({ timeout: 120_000 });
+      const radio = (choice: "KEEP_V3" | "RECONVERT") =>
+        page.getByRole("radio", {
+          name: new RegExp(`^${escapeRegExp(ui.options[choice].label)}`, "u"),
+        });
+      check("沿用 3.0 不可选", await radio("KEEP_V3").isDisabled());
+      check("重新转换已经选上", (await radio("RECONVERT").getAttribute("aria-checked")) === "true");
+      await choose(renderer, "RECONVERT", "conflict-other-source");
       const g2 = generation();
       check("重新转换出了新 generation", g2 !== undefined && g2 !== g1, { g1, g2 });
       check("A=v3 by publish（新的一代）", authority()?.by === "publish", authority());

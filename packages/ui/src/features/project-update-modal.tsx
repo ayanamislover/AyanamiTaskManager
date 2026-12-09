@@ -7,7 +7,11 @@ import { Empty, MutationErrorAlert } from "../components/async-state.js";
 import type { PresenceRootProps } from "../components/presence.js";
 import type { Notify } from "../contracts.js";
 import { useDialogAccessibility } from "../hooks/use-dialog-accessibility.js";
-import { formatTime, statusLabels } from "../presentation.js";
+import { useI18n } from "../i18n/index.js";
+import { statusLabel } from "../presentation.js";
+
+/** 健康度选项，叫法取 `status.other`。 */
+const HEALTH = ["UNKNOWN", "ON_TRACK", "AT_RISK", "OFF_TRACK"] as const;
 
 export function ProjectUpdateModal({
   client,
@@ -22,6 +26,9 @@ export function ProjectUpdateModal({
   notify: Notify;
 } & PresenceRootProps) {
   const queryClient = useQueryClient();
+  const i18n = useI18n();
+  const { t } = i18n;
+  const u = t.project.update;
   const dialogRef = useDialogAccessibility(close, presenceRootProps["data-presence"] !== "closing");
   const history = useQuery({
     queryKey: ["project-updates", project],
@@ -55,7 +62,7 @@ export function ProjectUpdateModal({
         queryClient.invalidateQueries({ queryKey: ["overview"] }),
         queryClient.invalidateQueries({ queryKey: ["brief", project] }),
       ]);
-      notify("项目更新已发布");
+      notify(u.notifyPublished);
       close();
     },
   });
@@ -70,8 +77,12 @@ export function ProjectUpdateModal({
         tabIndex={-1}
       >
         <header className="atm-modal-head">
-          <h2 id="project-update-title">发布项目更新</h2>
-          <button className="atm-button atm-icon-button" onClick={close} aria-label="关闭">
+          <h2 id="project-update-title">{u.title}</h2>
+          <button
+            className="atm-button atm-icon-button"
+            onClick={close}
+            aria-label={t.common.close}
+          >
             <X size={17} />
           </button>
         </header>
@@ -79,15 +90,15 @@ export function ProjectUpdateModal({
           {!draft ? (
             <section className="atm-panel">
               <Empty
-                title="生成确定性草稿"
-                text="系统根据上次发布后的完成项、当前风险和下一批活动任务生成草稿。"
+                title={u.draftTitle}
+                text={u.draftText}
                 action={
                   <button
                     className="atm-button primary"
                     disabled={generate.isPending}
                     onClick={() => generate.mutate()}
                   >
-                    {generate.isPending ? "正在生成" : "生成更新草稿"}
+                    {generate.isPending ? u.generating : u.generate}
                   </button>
                 }
               />
@@ -95,22 +106,17 @@ export function ProjectUpdateModal({
           ) : (
             <>
               <div className="atm-field">
-                <label htmlFor="project-health">项目健康度</label>
+                <label htmlFor="project-health">{u.health}</label>
                 <AtmSelect
                   id="project-health"
-                  ariaLabel="项目健康度"
+                  ariaLabel={u.health}
                   value={health}
-                  options={[
-                    { value: "UNKNOWN", label: "未知" },
-                    { value: "ON_TRACK", label: "正常" },
-                    { value: "AT_RISK", label: "有风险" },
-                    { value: "OFF_TRACK", label: "偏离计划" },
-                  ]}
+                  options={HEALTH.map((value) => ({ value, label: statusLabel(value, i18n) }))}
                   onChange={setHealth}
                 />
               </div>
               <div className="atm-field">
-                <label htmlFor="project-update-summary">当前判断</label>
+                <label htmlFor="project-update-summary">{u.summary}</label>
                 <textarea
                   id="project-update-summary"
                   value={summary}
@@ -119,7 +125,7 @@ export function ProjectUpdateModal({
               </div>
               <div className="atm-form-grid">
                 <div className="atm-panel-body">
-                  <strong>已完成</strong>
+                  <strong>{u.completed}</strong>
                   {(draft.completed as string[]).length ? (
                     (draft.completed as string[]).map((item) => (
                       <div className="atm-row-sub" key={item}>
@@ -127,11 +133,11 @@ export function ProjectUpdateModal({
                       </div>
                     ))
                   ) : (
-                    <div className="atm-row-sub">暂无新增完成项</div>
+                    <div className="atm-row-sub">{u.noCompleted}</div>
                   )}
                 </div>
                 <div className="atm-panel-body">
-                  <strong>风险</strong>
+                  <strong>{u.risks}</strong>
                   {(draft.risks as string[]).length ? (
                     (draft.risks as string[]).map((item) => (
                       <div className="atm-row-sub" key={item}>
@@ -139,12 +145,12 @@ export function ProjectUpdateModal({
                       </div>
                     ))
                   ) : (
-                    <div className="atm-row-sub">当前无阻塞风险</div>
+                    <div className="atm-row-sub">{u.noRisks}</div>
                   )}
                 </div>
               </div>
               <div className="atm-panel-body">
-                <strong>下一步</strong>
+                <strong>{u.next}</strong>
                 {(draft.next as string[]).map((item) => (
                   <div className="atm-row-sub" key={item}>
                     · {item}
@@ -155,7 +161,7 @@ export function ProjectUpdateModal({
           )}
           {history.data?.some((item) => item.status === "PUBLISHED") ? (
             <section className="atm-section atm-scroll-list">
-              <h3>最近发布</h3>
+              <h3>{u.recent}</h3>
               {history.data
                 .filter((item) => item.status === "PUBLISHED")
                 .map((item) => (
@@ -163,7 +169,7 @@ export function ProjectUpdateModal({
                     <div>
                       <div className="atm-row-title">{item.summary}</div>
                       <div className="atm-row-sub">
-                        {formatTime(item.publishedAt)} · {statusLabels[item.health] ?? item.health}
+                        {i18n.format.time(item.publishedAt)} · {statusLabel(item.health, i18n)}
                       </div>
                     </div>
                   </div>
@@ -174,7 +180,7 @@ export function ProjectUpdateModal({
         </div>
         <footer className="atm-modal-foot">
           <button className="atm-button" onClick={close}>
-            取消
+            {t.common.cancel}
           </button>
           {draft ? (
             <button
@@ -182,7 +188,7 @@ export function ProjectUpdateModal({
               disabled={!summary.trim() || publish.isPending}
               onClick={() => publish.mutate()}
             >
-              发布更新
+              {u.publish}
             </button>
           ) : null}
         </footer>

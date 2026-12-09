@@ -20,11 +20,14 @@ import {
 import { useDialogs } from "../components/atm-dialogs.js";
 import { useCursorCollections } from "../cursor-collection.js";
 import { useFirstScreen } from "../hooks/use-first-screen.js";
-import { Status, compactPath, formatDuration, formatTime, statusLabels } from "../presentation.js";
+import { useI18n, useT } from "../i18n/index.js";
+import { Status, compactPath, formatDuration, formatTime, statusLabel } from "../presentation.js";
 
-// 加载、出错、读完用同一段页头：以前加载时是另一句，冷启动时页头文字要变两次。
-const AGENTS_DESCRIPTION =
-  "按项目与 Agent 身份聚合正式 Session。默认只显示在线和 7 天内活跃的 Agent，更早的收在底部历史里。";
+// 加载、出错、读完用同一段页头（`agents.description`）：以前加载时是另一句，冷启动时页头文字要变两次。
+function AgentsHead() {
+  const t = useT().agents;
+  return <PageHead title={t.title} description={t.description} />;
+}
 
 /**
  * Agent 页的加载占位；项目列表还没读回来时路由也用它，避免先判成「没有 Agent 会话」。
@@ -33,7 +36,7 @@ const AGENTS_DESCRIPTION =
 export function AgentsLoading({ children }: { children?: ReactNode }) {
   return (
     <>
-      <PageHead title="Agent" description={AGENTS_DESCRIPTION} />
+      <AgentsHead />
       {children ?? <LoadingRows />}
     </>
   );
@@ -48,6 +51,8 @@ export function AgentsPage({
 }) {
   const queryClient = useQueryClient();
   const dialogs = useDialogs();
+  const i18n = useI18n();
+  const t = i18n.t.agents;
   // 历史清单只在展开时渲染，几百个身份不进 DOM。
   const [historyOpen, setHistoryOpen] = useState(false);
   const agentSources = projects
@@ -88,7 +93,7 @@ export function AgentsPage({
   if (error && loadedSessionCount === 0)
     return (
       <>
-        <PageHead title="Agent" description={AGENTS_DESCRIPTION} />
+        <AgentsHead />
         <CursorLoadStatus
           loadedCount={loadedSessionCount}
           hasMore={false}
@@ -112,15 +117,17 @@ export function AgentsPage({
   const complete = !reading && !error && !entries.some((entry) => entry.hasMore);
   return (
     <>
-      <PageHead title="Agent" description={AGENTS_DESCRIPTION} />
+      <AgentsHead />
       {conflicts.length ? (
         // 页内警告，不能用 atm-notice：那是右下角浮层提示条，会盖在卡片上。
         <div className="atm-inline-warning agent-conflicts" role="status">
           {conflicts.map((conflict) => (
             <div key={`${conflict.kind}:${conflict.value}`}>
-              ⚠ {conflict.count} 个活动 Session 正在使用同一
-              {conflict.kind === "SAME_WORKTREE" ? " Worktree" : " Git branch"}：
-              {compactPath(conflict.value)}
+              {t.conflict(
+                conflict.count,
+                conflict.kind === "SAME_WORKTREE",
+                compactPath(conflict.value, i18n),
+              )}
             </div>
           ))}
         </div>
@@ -145,12 +152,12 @@ export function AgentsPage({
           <IncompleteEmpty
             loading={reading}
             error={Boolean(error)}
-            found={projectGroups.length === 0 ? "没有 Agent 会话" : "最近 7 天没有活跃的 Agent"}
+            found={projectGroups.length === 0 ? t.empty.noSessions : t.empty.noRecent}
           />
         ) : projectGroups.length === 0 ? (
-          <Empty title="没有 Agent 会话" text="Agent 调用 atm_begin 后会在这里出现。" />
+          <Empty title={t.empty.noSessions} text={t.empty.noSessionsText} />
         ) : activeGroups.length === 0 ? (
-          <Empty title="最近 7 天没有活跃的 Agent" text="更早的 Agent 在下方历史里。" />
+          <Empty title={t.empty.noRecent} text={t.empty.noRecentText} />
         ) : (
           <div className="agent-project-groups">
             {activeGroups.map((group) => (
@@ -166,8 +173,8 @@ export function AgentsPage({
                     <span>{group.project}</span>
                   </span>
                   <span className="agent-project-stats">
-                    <span>{group.agents.length} 个 Agent</span>
-                    <span>{group.sessionCount} 个 Session</span>
+                    <span>{t.agentCount(group.agents.length)}</span>
+                    <span>{t.sessionCount(group.sessionCount)}</span>
                     <Status value={group.onlineCount ? "ONLINE" : "CLOSED"} />
                   </span>
                 </summary>
@@ -181,88 +188,99 @@ export function AgentsPage({
                       <header className="agent-session-card-header">
                         <div className="agent-session-identity">
                           <div className="atm-row-title">
-                            {session.displayName || session.agentId || "未命名 Agent"}
+                            {session.displayName || session.agentId || t.unnamed}
                           </div>
                           <div className="atm-row-sub">
                             <span className="atm-key">{session.agentId}</span> ·{" "}
-                            {session.sessionCount} 个 Session
+                            {t.sessionCount(session.sessionCount)}
                           </div>
                         </div>
                         <div className="agent-session-status">
                           <Status value={String(session.connectionState || "UNKNOWN")} />
-                          <span className="atm-row-sub">{session.workState || "空闲"}</span>
+                          <span className="atm-row-sub">
+                            {session.workState
+                              ? ((i18n.t.status.sessionWork as Record<string, string>)[
+                                  session.workState
+                                ] ?? session.workState)
+                              : t.idle}
+                          </span>
                         </div>
                       </header>
 
                       <div className="agent-session-primary-grid">
                         <div className="agent-session-field">
-                          <span>当前任务</span>
-                          <strong>{session.currentTaskKey || "未领取"}</strong>
+                          <span>{t.fields.currentTask}</span>
+                          <strong>{session.currentTaskKey || t.unclaimed}</strong>
                         </div>
                         <div className="agent-session-field">
-                          <span>角色</span>
-                          <strong>{statusLabels[session.role] ?? session.role ?? "未知"}</strong>
-                        </div>
-                        <div className="agent-session-field">
-                          <span>Git branch</span>
-                          <strong title={session.git?.branch || ""}>
-                            {session.git?.branch || "非 Git"}
+                          <span>{t.fields.role}</span>
+                          <strong>
+                            {session.role ? statusLabel(session.role, i18n) : i18n.t.common.unknown}
                           </strong>
                         </div>
                         <div className="agent-session-field">
-                          <span>Worktree</span>
+                          <span>{t.fields.branch}</span>
+                          <strong title={session.git?.branch || ""}>
+                            {session.git?.branch || t.notGit}
+                          </strong>
+                        </div>
+                        <div className="agent-session-field">
+                          <span>{t.fields.worktree}</span>
                           <strong title={session.git?.worktreeRoot || ""}>
-                            {compactPath(session.git?.worktreeRoot)}
+                            {compactPath(session.git?.worktreeRoot, i18n)}
                           </strong>
                         </div>
                       </div>
 
                       <details className="agent-session-audit">
                         <summary>
-                          详细上下文与历史 <span className="atm-key">({session.sessionCount})</span>
+                          {t.detailSummary}{" "}
+                          <span className="atm-key">({session.sessionCount})</span>
                         </summary>
                         <div className="agent-session-detail-grid">
                           <div>
-                            <span>当前 Session</span>
+                            <span>{t.fields.currentSession}</span>
                             <strong>{session.id}</strong>
                           </div>
                           <div title={session.cwd || ""}>
-                            <span>工作目录</span>
-                            <strong>{compactPath(session.cwd)}</strong>
+                            <span>{t.fields.cwd}</span>
+                            <strong>{compactPath(session.cwd, i18n)}</strong>
                           </div>
                           <div>
-                            <span>HEAD</span>
-                            <strong>{String(session.git?.head || "不可用").slice(0, 10)}</strong>
-                          </div>
-                          <div>
-                            <span>Git 状态</span>
+                            <span>{t.fields.head}</span>
                             <strong>
-                              {session.git?.available
-                                ? session.git.dirty
-                                  ? "dirty"
-                                  : "clean"
-                                : session.git?.error || "未观察"}
+                              {String(session.git?.head || i18n.t.common.unavailable).slice(0, 10)}
                             </strong>
                           </div>
                           <div>
-                            <span>最后活动</span>
-                            <strong>{formatTime(session.lastSeenAt)}</strong>
+                            <span>{t.fields.gitState}</span>
+                            <strong>
+                              {session.git?.available
+                                ? session.git.dirty
+                                  ? t.gitDirty
+                                  : t.gitClean
+                                : session.git?.error || t.notObserved}
+                            </strong>
                           </div>
                           <div>
-                            <span>持续时间</span>
-                            <strong>{formatDuration(session.startedAt)}</strong>
+                            <span>{t.fields.lastActivity}</span>
+                            <strong>{formatTime(session.lastSeenAt, i18n)}</strong>
+                          </div>
+                          <div>
+                            <span>{t.fields.duration}</span>
+                            <strong>{formatDuration(session.startedAt, i18n)}</strong>
                           </div>
                         </div>
                         {session.sessionHistory.length > 1 ? (
-                          <div className="agent-session-history" aria-label="历史 Session">
-                            <div className="agent-session-history-title">历史 Session</div>
+                          <div className="agent-session-history" aria-label={t.sessionHistory}>
+                            <div className="agent-session-history-title">{t.sessionHistory}</div>
                             {session.sessionHistory.map((history: any) => (
                               <div className="agent-session-history-row" key={history.id}>
                                 <span className="atm-key">{history.id}</span>
                                 <Status value={String(history.connectionState || "UNKNOWN")} />
-                                <span>{formatTime(history.lastSeenAt)}</span>
+                                <span>{formatTime(history.lastSeenAt, i18n)}</span>
                                 {history.id === session.id ? (
-                                  <span className="atm-row-sub">当前</span>
+                                  <span className="atm-row-sub">{t.current}</span>
                                 ) : null}
                               </div>
                             ))}
@@ -272,7 +290,7 @@ export function AgentsPage({
 
                       <footer className="agent-session-actions">
                         <span className="atm-row-sub">
-                          最近活动：{formatTime(session.lastSeenAt)}
+                          {t.recentActivity(formatTime(session.lastSeenAt, i18n))}
                         </span>
                         <span className="atm-actions">
                           <button
@@ -280,7 +298,7 @@ export function AgentsPage({
                             disabled={refreshGit.isPending}
                             onClick={() => refreshGit.mutate(session)}
                           >
-                            刷新 Git
+                            {t.refreshGit}
                           </button>
                           {session.connectionState === "ONLINE" ? (
                             <button
@@ -289,16 +307,16 @@ export function AgentsPage({
                               onClick={async () => {
                                 if (
                                   await dialogs.confirm({
-                                    title: "关闭并释放",
-                                    message: "关闭该异常 Session 并释放其任务领取？",
-                                    confirmLabel: "关闭并释放",
+                                    title: t.forceClose.title,
+                                    message: t.forceClose.message,
+                                    confirmLabel: t.forceClose.confirm,
                                     tone: "danger",
                                   })
                                 )
                                   forceClose.mutate(session);
                               }}
                             >
-                              关闭并释放
+                              {t.forceClose.button}
                             </button>
                           ) : null}
                         </span>
@@ -318,14 +336,14 @@ export function AgentsPage({
         >
           <summary className="agent-project-heading">
             <span className="agent-project-title">
-              <span>历史 Agent</span>
+              <span>{t.history.title}</span>
             </span>
             <span className="agent-project-stats">
-              <span>{history.length} 个，7 天以上没有活动</span>
+              <span>{t.history.stats(history.length)}</span>
             </span>
           </summary>
           {historyOpen ? (
-            <div className="agent-history-list atm-disclosure-body" aria-label="历史 Agent">
+            <div className="agent-history-list atm-disclosure-body" aria-label={t.history.title}>
               {history.map((agent) => (
                 <div className="agent-history-row" key={`${agent.project}:${agent.agentId}`}>
                   <span className="agent-history-name">
@@ -333,8 +351,8 @@ export function AgentsPage({
                     <span className="atm-key">{agent.agentId}</span>
                   </span>
                   <span className="atm-badge">{agent.project}</span>
-                  <span className="atm-row-sub">{agent.sessionCount} 个 Session</span>
-                  <span className="atm-row-sub">{formatTime(agent.lastSeenAt)}</span>
+                  <span className="atm-row-sub">{t.sessionCount(agent.sessionCount)}</span>
+                  <span className="atm-row-sub">{formatTime(agent.lastSeenAt, i18n)}</span>
                 </div>
               ))}
             </div>

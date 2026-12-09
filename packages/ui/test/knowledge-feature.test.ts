@@ -7,6 +7,7 @@ import type { AyanamiClient } from "@ayanami-task/client";
 import { describe, expect, it, vi } from "vitest";
 import { KnowledgePage } from "../src/features/knowledge.js";
 import { KnowledgeBackupPanel } from "../src/features/knowledge-backup-panel.js";
+import { catalogs } from "../src/i18n/index.js";
 import {
   displayList,
   listValue,
@@ -86,7 +87,12 @@ describe("Knowledge feature", () => {
       "desktop",
       "server",
     ]);
-    expect(listValue(displayList(["sqlite", "windows"]))).toEqual(["sqlite", "windows"]);
+    // 显示用的分隔符随语言变（中文顿号、英文逗号），输入时两种都认。
+    for (const t of [catalogs["zh-CN"], catalogs.en]) {
+      expect(listValue(displayList(["sqlite", "windows"], t))).toEqual(["sqlite", "windows"]);
+    }
+    expect(displayList(["sqlite", "windows"], catalogs["zh-CN"])).toBe("sqlite、windows");
+    expect(displayList(["sqlite", "windows"], catalogs.en)).toBe("sqlite, windows");
     expect(listValue("sqlite,")).toEqual(["sqlite"]);
   });
 
@@ -122,7 +128,8 @@ describe("Knowledge feature", () => {
     expect(pageSource).toContain("operation !== navigationEpoch.current");
     expect(pageSource).toContain("nextRevision");
     expect(pageSource).toContain("fetchNextPage()");
-    expect(detailSource).toContain("加载更早修订");
+    expect(detailSource).toContain("t.loadEarlier");
+    expect(catalogs["zh-CN"].knowledge.detail.loadEarlier).toBe("加载更早修订");
   });
 
   it("renders a global catalog with Markdown actions and no native select or HTML injection", () => {
@@ -145,16 +152,24 @@ describe("Knowledge feature", () => {
       "client.knowledge.search",
       "readFullEntry",
       "sourceVersion",
-      "确认保存修订",
-      "修订历史",
-      "载入为新修订",
-      "复制引用",
+      "t.save",
+      "t.history",
+      "t.loadRevision",
+      "t.copyReference",
       "JSON.stringify(metadata, null, 2)",
       "results.fetchNextPage()",
       "saveOperation",
     ]) {
       expect(source).toContain(contract);
     }
+    // 按钮文字来自目录（ADR-018），中文叫法照旧。
+    const { editor, detail } = catalogs["zh-CN"].knowledge;
+    expect([editor.save, detail.history, detail.loadRevision, detail.copyReference]).toEqual([
+      "确认保存修订",
+      "修订历史",
+      "载入为新修订",
+      "复制引用",
+    ]);
     expect(styles).toContain(".atm-knowledge-layout");
     expect(styles).toContain(".atm-knowledge-markdown");
     expect(styles).toContain(".atm-knowledge-body-editor");
@@ -173,6 +188,9 @@ describe("Knowledge feature", () => {
           createdAt: "2026-10-09T00:00:00.000Z",
           verifiedAt: "2026-10-09T00:00:01.000Z",
         },
+        // 只带 `kind` 的行（3.0 备份列表的原始形状）与什么都没带的行。
+        { id: "store-2", scope: "STORE", kind: "PRE_RESTORE", sizeBytes: 1024, createdAt: "" },
+        { id: "store-3", scope: "STORE", sizeBytes: 1024, createdAt: "" },
       ],
     );
     const markup = renderToStaticMarkup(
@@ -183,7 +201,12 @@ describe("Knowledge feature", () => {
       ),
     );
     // peer W5 r2：3.0 的备份是整库的（STORE），按知识库范围恢复；文案对 2.0、3.0 都成立。
-    expect(markup).toContain("整库备份 · DAILY");
+    // 种类按 `backupKindLabel` 出叫法：不显示原始枚举，没有种类时不冒充「手动备份」。
+    expect(markup).toContain("整库备份 · 每日备份 · 4.0 KB");
+    expect(markup).toContain("整库备份 · 恢复前的备份 · 1.0 KB");
+    expect(markup).toContain("整库备份 · 备份 · 1.0 KB");
+    expect(markup).not.toContain("DAILY");
+    expect(markup).not.toContain("手动备份");
     expect(markup).toContain(">恢复<");
     expect(markup).not.toContain("没有知识库备份");
     expect(markup).toContain("备份包含本地共享知识库");
@@ -259,7 +282,7 @@ describe("Knowledge feature", () => {
     );
     expect(markup).toContain('data-testid="knowledge-backup-panel"');
     expect(markup).toContain("知识库备份");
-    expect(markup).toContain("MANUAL");
+    expect(markup).toContain("手动备份 · 2.0 KB");
     expect(markup).toContain("恢复");
     const backupSource = readFileSync(
       join(process.cwd(), "packages", "ui", "src", "features", "knowledge-backup-panel.tsx"),
@@ -267,6 +290,6 @@ describe("Knowledge feature", () => {
     );
     expect(backupSource).toContain('scope === "KNOWLEDGE"');
     expect(backupSource).toContain("createKnowledge");
-    expect(backupSource).toContain("显示全部备份");
+    expect(backupSource).toContain("t.showAll");
   });
 });

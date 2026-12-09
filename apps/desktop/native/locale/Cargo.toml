@@ -1,0 +1,15 @@
+[package]
+name = "atm-locale"
+version = "0.0.0"
+description = "AyanamiTaskManager interface language: resolution, the host preference file and bilingual texts (ADR-018)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Globalization"] }

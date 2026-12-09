@@ -110,7 +110,18 @@ pub(crate) fn domain_reply(e: DomainError) -> Reply {
     } else {
         Some(Value::Object(details))
     };
-    error_reply(status, e.code.as_str(), &e.message, retryable, details)
+    with_reason(
+        error_reply(status, e.code.as_str(), &e.message, retryable, details),
+        e.reason,
+    )
+}
+
+/// 通用码的子码只进界面信封（ADR-018 第 3 节第 5 条）：`error.reason`，与 `code` 同级。
+pub(crate) fn with_reason(mut reply: Reply, reason: Option<&'static str>) -> Reply {
+    if let (Some(reason), Some(error)) = (reason, reply.body.get_mut("error")) {
+        error["reason"] = json!(reason);
+    }
+    reply
 }
 
 /// Agent 工具处理器的信封（共用 schema 的写）→ 2.0 信封。`problems` 放进 details（2.0 的 INVALID_ARGUMENT 也是这样）。
@@ -122,12 +133,15 @@ pub(crate) fn envelope_reply(e: Envelope) -> Reply {
     if e.committed != atm_domain::error::Committed::No {
         details.insert("committed".into(), json!(e.committed));
     }
-    error_reply(
-        e.code.http_status(),
-        e.code.as_str(),
-        &e.message,
-        e.retryable,
-        Some(Value::Object(details)),
+    with_reason(
+        error_reply(
+            e.code.http_status(),
+            e.code.as_str(),
+            &e.message,
+            e.retryable,
+            Some(Value::Object(details)),
+        ),
+        e.reason,
     )
 }
 
@@ -257,4 +271,29 @@ pub fn webview(generation: u64, epoch: u64) -> Principal {
 /// 托盘菜单（03 §2.4：只有白名单里的动作）。
 pub fn tray() -> Principal {
     Principal::trusted_ui(UiSurface::Tray)
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::*;
+    use atm_domain::error::{Committed, Fix};
+
+    /// ADR-018 第 3 节第 5 条：两条 reply 路径都把子码写成 `error.reason`；没有子码时不出现这个字段。
+    #[test]
+    fn both_reply_paths_carry_the_ui_only_reason() {
+        let e = DomainError::new(ErrorCode::VALIDATION_ERROR, "x")
+            .detail("field", "title")
+            .reason("TITLE_REQUIRED");
+        assert_eq!(
+            domain_reply(e.clone()).body["error"]["reason"],
+            json!("TITLE_REQUIRED")
+        );
+        let envelope = Envelope::new(e, Committed::No, None, Fix::None);
+        assert_eq!(
+            envelope_reply(envelope).body["error"]["reason"],
+            json!("TITLE_REQUIRED")
+        );
+        let plain = domain_reply(DomainError::new(ErrorCode::VALIDATION_ERROR, "x"));
+        assert!(plain.body["error"].get("reason").is_none());
+    }
 }

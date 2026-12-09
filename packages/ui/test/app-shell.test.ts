@@ -54,8 +54,9 @@ function missingShellContracts(source: string): string[] {
     "onClick={onSearch}",
     "onClick={onToggleTheme}",
     "onClick={onCreate}",
-    "搜索任务、记录和项目<kbd>Ctrl K</kbd>",
-    "<kbd>Ctrl N</kbd>",
+    "{t.shell.search}",
+    "<kbd>{t.shell.shortcuts.search}</kbd>",
+    "<kbd>{t.shell.shortcuts.create}</kbd>",
     'className="atm-notice" role="status"',
   ];
   return contracts.filter((contract) => !source.includes(contract));

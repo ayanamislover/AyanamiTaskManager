@@ -28,6 +28,12 @@ pub enum Local {
     GetDataSource,
     /// 用户对数据源冲突的选择（`KEEP_V3` / `RECONVERT`）。只有这个可信的 WebView 能发（B2）。
     ChooseDataSource,
+    /// 界面语言的当前状态 `{ preference, resolved, source, notice? }`（ADR-018 第 2 节）。
+    GetLanguage,
+    /// 保存语言偏好（只认 `system` / `zh-CN` / `en`），立即生效，重建托盘；答新的状态。
+    SetLanguage,
+    /// 首次升级提示：用户点了关闭或「切换为简体中文」之后记成 `done`。挂载、显示都不调。
+    AckLanguageNotice,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +57,9 @@ fn method(name: &str) -> Option<Method> {
         "startWindowResize" => Method::Local(Local::StartWindowResize),
         "getDataSource" => Method::Local(Local::GetDataSource),
         "chooseDataSource" => Method::Local(Local::ChooseDataSource),
+        "getLanguage" => Method::Local(Local::GetLanguage),
+        "setLanguage" => Method::Local(Local::SetLanguage),
+        "ackLanguageNotice" => Method::Local(Local::AckLanguageNotice),
         "runtimeRequest" => Method::Core("runtimeRequest"),
         "getUpdateStatus" => Method::Core("getUpdateStatus"),
         "checkForUpdates" => Method::Core("checkForUpdates"),
@@ -88,7 +97,8 @@ fn arity(method: &Method) -> usize {
             Local::SetAutoLaunch
             | Local::CopyText
             | Local::ChooseDataSource
-            | Local::StartWindowResize,
+            | Local::StartWindowResize
+            | Local::SetLanguage,
         ) => 1,
         Method::Core("runtimeRequest" | "setMemoryProfile" | "installMcp") => 1,
         Method::Core("manageAgentIntegration") => 2,
@@ -109,6 +119,9 @@ fn arguments_valid(method: &Method, args: &[Value]) -> bool {
         Method::Local(Local::ChooseDataSource) => {
             matches!(args[0].as_str(), Some("KEEP_V3" | "RECONVERT"))
         }
+        Method::Local(Local::SetLanguage) => args[0]
+            .as_str()
+            .is_some_and(|tag| atm_locale::Preference::parse(tag).is_some()),
         Method::Local(Local::StartWindowResize) => args[0]
             .as_str()
             .is_some_and(|edge| crate::frame::resize_direction(edge).is_some()),
@@ -183,9 +196,20 @@ pub fn emit_script(name: &str, value: Value) -> String {
     call_script("emit", &json!({ "event": name, "value": value }))
 }
 
-/// Injected before any page script runs. Only the top document gets a working bridge;
-/// frames are forbidden by CSP and the host, and their messages never reach the handler.
-pub const INIT_SCRIPT: &str = r#"(() => {
+/// Injected before any page script runs, with the interface language already in it
+/// (`window.ayanamiDesktop.language`, ADR-018 §2): the first frame is in the right language.
+/// The state goes through serde_json like every other payload.
+pub fn init_script(language: &Value) -> String {
+    let json = serde_json::to_string(language)
+        .unwrap_or_else(|_| "null".into())
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    INIT_SCRIPT.replacen("__ATM_LANGUAGE__", &json, 1)
+}
+
+/// Only the top document gets a working bridge; frames are forbidden by CSP and the host,
+/// and their messages never reach the handler.
+const INIT_SCRIPT: &str = r#"(() => {
   if (window.top !== window || window.ayanamiDesktop) return;
   const post = (message) => window.ipc.postMessage(JSON.stringify(message));
   const pending = new Map();
@@ -195,7 +219,7 @@ pub const INIT_SCRIPT: &str = r#"(() => {
     pending.set(id, { resolve, reject });
     post({ id, method, args });
   });
-  const listeners = { maximized: new Set(), navigate: new Set(), dataSource: new Set() };
+  const listeners = { maximized: new Set(), navigate: new Set(), dataSource: new Set(), language: new Set() };
   const subscribe = (set) => (listener) => {
     set.add(listener);
     return () => set.delete(listener);
@@ -215,12 +239,13 @@ pub const INIT_SCRIPT: &str = r#"(() => {
         }
       },
       emit(message) {
-        const set = message.event === "maximized" ? listeners.maximized : message.event === "navigate" ? listeners.navigate : message.event === "dataSource" ? listeners.dataSource : null;
+        const set = message.event === "maximized" ? listeners.maximized : message.event === "navigate" ? listeners.navigate : message.event === "dataSource" ? listeners.dataSource : message.event === "language" ? listeners.language : null;
         if (set) for (const listener of set) listener(message.value);
       },
     }),
   });
   const bridge = {
+    language: Object.freeze(__ATM_LANGUAGE__),
     notifyRendererReady: () => post({ id: 0, method: "notifyRendererReady", args: [] }),
     runtimeRequest: (input) => call("runtimeRequest", [input]),
     setAutoLaunch: (enabled) => call("setAutoLaunch", [enabled]),
@@ -245,6 +270,10 @@ pub const INIT_SCRIPT: &str = r#"(() => {
     getDataSource: () => call("getDataSource", []),
     chooseDataSource: (choice) => call("chooseDataSource", [choice]),
     onDataSourceChange: subscribe(listeners.dataSource),
+    getLanguage: () => call("getLanguage", []),
+    setLanguage: (preference) => call("setLanguage", [preference]),
+    ackLanguageNotice: () => call("ackLanguageNotice", []),
+    onLanguageChange: subscribe(listeners.language),
     onWindowMaximizedChange: subscribe(listeners.maximized),
     onNavigate: subscribe(listeners.navigate),
   };
@@ -466,6 +495,72 @@ mod tests {
                 .method,
             Method::Local(Local::GetWindowFrame)
         );
+    }
+
+    /// ADR-018：语言偏好只收三个取值，别的（大小写不同、繁体标签、数组、数字）在桥上就被拒。
+    #[test]
+    fn the_language_preference_takes_one_of_three_values() {
+        for preference in ["system", "zh-CN", "en"] {
+            let call = parse(
+                SOURCE,
+                &format!(r#"{{"id":8,"method":"setLanguage","args":["{preference}"]}}"#),
+            )
+            .unwrap();
+            assert_eq!(call.method, Method::Local(Local::SetLanguage));
+        }
+        for args in [
+            r#"["zh-TW"]"#,
+            r#"["EN"]"#,
+            r#"["zh"]"#,
+            r#"[""]"#,
+            r#"[1]"#,
+            r#"[]"#,
+            r#"["en","zh-CN"]"#,
+        ] {
+            assert_eq!(
+                parse(
+                    SOURCE,
+                    &format!(r#"{{"id":8,"method":"setLanguage","args":{args}}}"#)
+                ),
+                Err(Rejected::Arguments),
+                "{args}"
+            );
+        }
+        for (name, local) in [
+            ("getLanguage", Local::GetLanguage),
+            ("ackLanguageNotice", Local::AckLanguageNotice),
+        ] {
+            assert_eq!(
+                parse(
+                    SOURCE,
+                    &format!(r#"{{"id":9,"method":"{name}","args":[]}}"#)
+                )
+                .unwrap()
+                .method,
+                Method::Local(local)
+            );
+            assert_eq!(
+                parse(
+                    SOURCE,
+                    &format!(r#"{{"id":9,"method":"{name}","args":["x"]}}"#)
+                ),
+                Err(Rejected::Arguments)
+            );
+        }
+    }
+
+    /// 首帧语言写进注入脚本：占位符换成 JSON，状态里的文字跳不出字面量。
+    #[test]
+    fn the_init_script_carries_the_language() {
+        let script =
+            init_script(&json!({ "preference": "en", "resolved": "en", "source": "preference" }));
+        assert!(!script.contains("__ATM_LANGUAGE__"));
+        assert!(script.contains(
+            r#"language: Object.freeze({"preference":"en","resolved":"en","source":"preference"})"#
+        ));
+        let hostile = init_script(&json!({ "x": "\u{2028}\"); alert(1); (\"" }));
+        assert!(!hostile.contains('\u{2028}'));
+        assert!(hostile.contains(r#"\"); alert(1); (\""#));
     }
 
     #[test]

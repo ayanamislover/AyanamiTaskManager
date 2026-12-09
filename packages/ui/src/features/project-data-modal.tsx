@@ -7,7 +7,25 @@ import { Empty, LoadingRows, MutationErrorAlert } from "../components/async-stat
 import type { PresenceRootProps } from "../components/presence.js";
 import type { Notify } from "../contracts.js";
 import { useDialogAccessibility } from "../hooks/use-dialog-accessibility.js";
-import { formatTime } from "../presentation.js";
+import { useI18n, type Catalog } from "../i18n/index.js";
+import { backupKindLabel, formatTime } from "../presentation.js";
+
+/**
+ * 导入预览的警告（ADR-018 第 4 节）：界面应答的 `warningCodes` 与 `warnings` 一一对应，按码取目录；
+ * 没有码（旧应答）或认不出的码显示 `warnings` 原文。
+ */
+export function importWarnings(
+  preview: { warnings?: unknown; warningCodes?: unknown },
+  t: Catalog,
+): string[] {
+  const warnings = Array.isArray(preview.warnings) ? preview.warnings.map(String) : [];
+  const codes = Array.isArray(preview.warningCodes) ? preview.warningCodes : [];
+  const byCode = t.errors.importWarning as Record<string, string | undefined>;
+  return warnings.map((warning, index) => {
+    const code = codes[index];
+    return (typeof code === "string" && byCode[code]) || warning;
+  });
+}
 
 export function ProjectDataModal({
   client,
@@ -23,6 +41,9 @@ export function ProjectDataModal({
 } & PresenceRootProps) {
   const queryClient = useQueryClient();
   const dialogs = useDialogs();
+  const i18n = useI18n();
+  const t = i18n.t.data.projectData;
+  const shared = i18n.t.data.backup;
   const dialogRef = useDialogAccessibility(close, presenceRootProps["data-presence"] !== "closing");
   const backups = useQuery({
     queryKey: ["backups", project],
@@ -34,7 +55,7 @@ export function ProjectDataModal({
     mutationFn: () => client.backups.create(project),
     onSuccess: async () => {
       await backups.refetch();
-      notify("项目备份已创建并校验");
+      notify(t.created);
     },
   });
   const restore = useMutation({
@@ -42,13 +63,13 @@ export function ProjectDataModal({
     mutationFn: (id: string) => client.backups.restore(id, { scope: "PROJECT", project }),
     onSuccess: async () => {
       await queryClient.invalidateQueries();
-      notify("项目已从备份恢复");
+      notify(t.restored);
     },
   });
   const exportData = useMutation({
     mutationFn: (format: "aytproj" | "json" | "csv") => client.data.exportProject(project, format),
     onSuccess: async (result) => {
-      notify(`导出完成：${String(result.path)}`);
+      notify(t.export.done(String(result.path)));
       await queryClient.invalidateQueries({ queryKey: ["import-sources"] });
     },
   });
@@ -67,14 +88,16 @@ export function ProjectDataModal({
     },
   });
   const applyPackage = useMutation({
-    mutationFn: async () => {
-      if (!packagePreview) throw new Error("请先预览要导入的项目包");
-      return client.data.applyImport(packagePreview.source as ImportSourceRef, importCode.trim());
-    },
+    // 按钮只在有预览时出现，这里只是兜底：没有预览就什么都不做。
+    mutationFn: async () =>
+      packagePreview
+        ? client.data.applyImport(packagePreview.source as ImportSourceRef, importCode.trim())
+        : null,
     onSuccess: async (result) => {
+      if (!result) return;
       setPackagePreview(null);
       await queryClient.invalidateQueries();
-      notify(`已导入为新项目 ${String(result.code)}`);
+      notify(t.packages.imported(String(result.code)));
     },
   });
   const packageRows = [
@@ -82,41 +105,55 @@ export function ProjectDataModal({
       key: `package:${String(item.origin)}:${String(item.name)}`,
       source: item.source as ImportSourceRef,
       title: String(item.name),
-      sub: `${item.origin === "LEGACY_EXPORTS" ? "2.x 导出 · " : ""}${formatTime(String(item.modifiedAt ?? ""))} · ${(Number(item.sizeBytes ?? 0) / 1024).toFixed(1)} KB`,
+      sub: t.packages.packageSub(
+        item.origin === "LEGACY_EXPORTS",
+        formatTime(String(item.modifiedAt ?? ""), i18n),
+        (Number(item.sizeBytes ?? 0) / 1024).toFixed(1),
+      ),
     })),
     ...(importSources.data?.legacyBackups ?? [])
       .filter((item) => item.importable === "AS_PROJECT")
       .map((item) => ({
         key: `legacy:${String(item.id)}`,
         source: item.source as ImportSourceRef,
-        title: `2.x 项目备份${item.project ? ` · ${String(item.project)}` : ""} · ${String(item.reason ?? "")}`,
-        sub: `${formatTime(String(item.createdAt ?? ""))} · ${(Number(item.sizeBytes ?? 0) / 1024).toFixed(1)} KB`,
+        title: t.packages.legacyTitle(
+          item.project ? String(item.project) : null,
+          String(item.reason ?? ""),
+        ),
+        sub: t.packages.sizeSub(
+          formatTime(String(item.createdAt ?? ""), i18n),
+          (Number(item.sizeBytes ?? 0) / 1024).toFixed(1),
+        ),
       })),
   ];
   const previewImport = useMutation({
-    mutationFn: async () => {
-      if (!source) throw new Error("请先选择 agenttask.md");
-      return client.data.previewAgentTask({
-        project,
-        content: source.content,
-        sourceName: source.name,
-      });
+    // 「生成预览」在没选文件时不可点；这里同样只是兜底。
+    mutationFn: async () =>
+      source
+        ? client.data.previewAgentTask({
+            project,
+            content: source.content,
+            sourceName: source.name,
+          })
+        : null,
+    onSuccess: (result) => {
+      if (result) setPreview(result);
     },
-    onSuccess: setPreview,
   });
   const applyImport = useMutation({
-    mutationFn: async () => {
-      if (!source || !preview) throw new Error("请先生成导入预览");
-      return client.data.applyAgentTask({
-        project,
-        content: source.content,
-        sourceName: source.name,
-        expectedSha256: preview.sha256,
-      });
-    },
+    mutationFn: async () =>
+      source && preview
+        ? client.data.applyAgentTask({
+            project,
+            content: source.content,
+            sourceName: source.name,
+            expectedSha256: preview.sha256,
+          })
+        : null,
     onSuccess: async (result) => {
+      if (!result) return;
       await queryClient.invalidateQueries();
-      notify(result.alreadyImported ? "该文件已经导入过" : "旧任务账本已导入");
+      notify(result.alreadyImported ? t.agentTask.notifyAlready : t.agentTask.imported);
     },
   });
   return (
@@ -130,8 +167,12 @@ export function ProjectDataModal({
         tabIndex={-1}
       >
         <header className="atm-modal-head">
-          <h2 id="data-tools-title">备份、恢复与数据交换</h2>
-          <button className="atm-button atm-icon-button" onClick={close} aria-label="关闭">
+          <h2 id="data-tools-title">{t.title}</h2>
+          <button
+            className="atm-button atm-icon-button"
+            onClick={close}
+            aria-label={i18n.t.common.close}
+          >
             <X size={17} />
           </button>
         </header>
@@ -139,17 +180,15 @@ export function ProjectDataModal({
           <section className="atm-section">
             <div className="atm-actions" style={{ justifyContent: "space-between" }}>
               <div>
-                <h3>项目备份</h3>
-                <div className="atm-row-sub">
-                  使用 SQLite Online Backup 创建一致性快照，并校验 SHA-256。
-                </div>
+                <h3>{t.backups}</h3>
+                <div className="atm-row-sub">{t.backupsHint}</div>
               </div>
               <button
                 className="atm-button primary"
                 disabled={createBackup.isPending}
                 onClick={() => createBackup.mutate()}
               >
-                立即备份
+                {shared.create}
               </button>
             </div>
             <div className="atm-panel" style={{ marginTop: 12 }}>
@@ -161,11 +200,15 @@ export function ProjectDataModal({
                     <div className="atm-row" key={backup.id}>
                       <div>
                         <div className="atm-row-title">
-                          {backup.scope === "STORE" ? "整库备份 · " : ""}
-                          {backup.reason} · {(Number(backup.sizeBytes) / 1024).toFixed(1)} KB
+                          {shared.rowTitle(
+                            backup.scope === "STORE",
+                            backupKindLabel(backup.reason ?? backup.kind, i18n),
+                            (Number(backup.sizeBytes) / 1024).toFixed(1),
+                          )}
                         </div>
                         <div className="atm-row-sub">
-                          {formatTime(backup.createdAt)} · {backup.verifiedAt ? "已验证" : "未验证"}
+                          {formatTime(backup.createdAt, i18n)} ·{" "}
+                          {backup.verifiedAt ? shared.verified : shared.unverified}
                         </div>
                       </div>
                       <button
@@ -174,29 +217,29 @@ export function ProjectDataModal({
                         onClick={async () => {
                           if (
                             await dialogs.confirm({
-                              title: "恢复项目",
-                              message: "恢复会先备份当前项目，然后以所选快照替换项目数据。继续吗？",
-                              confirmLabel: "恢复",
+                              title: t.confirmRestore.title,
+                              message: t.confirmRestore.message,
+                              confirmLabel: shared.restore,
                               tone: "danger",
                             })
                           )
                             restore.mutate(String(backup.id));
                         }}
                       >
-                        恢复
+                        {shared.restore}
                       </button>
                     </div>
                   ))}
                 </div>
               ) : (
-                <Empty title="没有项目备份" text="创建首个手动备份后会显示在这里。" />
+                <Empty title={t.emptyTitle} text={shared.emptyText} />
               )}
             </div>
           </section>
           <section className="atm-section">
-            <h3>导出项目</h3>
+            <h3>{t.export.title}</h3>
             <div className="atm-row-sub" style={{ marginBottom: 10 }}>
-              .aytproj 含数据库一致性快照和校验清单；JSON/CSV 用于只读检查。
+              {t.export.hint}
             </div>
             <div className="atm-actions">
               <button
@@ -204,29 +247,28 @@ export function ProjectDataModal({
                 disabled={exportData.isPending}
                 onClick={() => exportData.mutate("aytproj")}
               >
-                导出 .aytproj
+                {t.export.aytproj}
               </button>
               <button
                 className="atm-button"
                 disabled={exportData.isPending}
                 onClick={() => exportData.mutate("json")}
               >
-                导出 JSON
+                {t.export.json}
               </button>
               <button
                 className="atm-button"
                 disabled={exportData.isPending}
                 onClick={() => exportData.mutate("csv")}
               >
-                导出 CSV
+                {t.export.csv}
               </button>
             </div>
           </section>
           <section className="atm-section">
-            <h3>导入项目包</h3>
+            <h3>{t.packages.title}</h3>
             <div className="atm-row-sub" style={{ marginBottom: 10 }}>
-              导出目录里的 .aytproj（含 2.0 的导出）和 2.x
-              的项目备份会导入为新项目，现有项目不受影响。
+              {t.packages.hint}
             </div>
             <div className="atm-panel">
               {importSources.isLoading ? (
@@ -244,16 +286,13 @@ export function ProjectDataModal({
                         disabled={previewPackage.isPending}
                         onClick={() => previewPackage.mutate(row.source)}
                       >
-                        预览
+                        {t.packages.preview}
                       </button>
                     </div>
                   ))}
                 </div>
               ) : (
-                <Empty
-                  title="没有可导入的项目包"
-                  text="导出的 .aytproj 放在数据目录的 exports 文件夹里，会显示在这里。"
-                />
+                <Empty title={t.packages.emptyTitle} text={t.packages.emptyText} />
               )}
             </div>
             {packagePreview ? (
@@ -263,19 +302,22 @@ export function ProjectDataModal({
                 data-testid="package-preview"
               >
                 <div>
-                  {String(packagePreview.project?.code)} · {String(packagePreview.project?.name)}
-                  {packagePreview.counts?.work_items !== undefined
-                    ? ` · 任务 ${String(packagePreview.counts.work_items)}`
-                    : ""}
-                  {` · 附件 ${String(packagePreview.attachments ?? 0)}`}
+                  {t.packages.summary(
+                    String(packagePreview.project?.code),
+                    String(packagePreview.project?.name),
+                    packagePreview.counts?.work_items !== undefined
+                      ? Number(packagePreview.counts.work_items)
+                      : null,
+                    Number(packagePreview.attachments ?? 0),
+                  )}
                 </div>
                 {packagePreview.codeTaken ? (
                   <div className="atm-row-sub">
-                    项目代码 {String(packagePreview.project?.code)} 已被占用，已填入一个空着的代码。
+                    {t.packages.codeTaken(String(packagePreview.project?.code))}
                   </div>
                 ) : null}
                 <div className="atm-field" style={{ marginTop: 10 }}>
-                  <label htmlFor="import-code">导入后的项目代码</label>
+                  <label htmlFor="import-code">{t.packages.code}</label>
                   <input
                     id="import-code"
                     value={importCode}
@@ -289,19 +331,19 @@ export function ProjectDataModal({
                     disabled={!importCode.trim() || applyPackage.isPending}
                     onClick={() => applyPackage.mutate()}
                   >
-                    导入为新项目
+                    {t.packages.apply}
                   </button>
                   <button className="atm-button" onClick={() => setPackagePreview(null)}>
-                    取消
+                    {i18n.t.common.cancel}
                   </button>
                 </div>
               </div>
             ) : null}
           </section>
           <section className="atm-section">
-            <h3>导入旧 agenttask.md</h3>
+            <h3>{t.agentTask.title}</h3>
             <div className="atm-field">
-              <label htmlFor="agenttask-file">选择 Markdown 文件</label>
+              <label htmlFor="agenttask-file">{t.agentTask.file}</label>
               <input
                 id="agenttask-file"
                 type="file"
@@ -319,7 +361,7 @@ export function ProjectDataModal({
                 disabled={!source || previewImport.isPending}
                 onClick={() => previewImport.mutate()}
               >
-                生成预览
+                {t.agentTask.preview}
               </button>
               {preview ? (
                 <button
@@ -327,17 +369,21 @@ export function ProjectDataModal({
                   disabled={preview.alreadyImported || applyImport.isPending}
                   onClick={() => applyImport.mutate()}
                 >
-                  {preview.alreadyImported ? "已经导入" : "确认导入"}
+                  {preview.alreadyImported ? t.agentTask.alreadyImported : t.agentTask.apply}
                 </button>
               ) : null}
             </div>
             {preview ? (
               <div className="atm-panel-body" style={{ marginTop: 8 }}>
-                目标 {preview.objectiveCount} · 里程碑 {preview.milestoneCount} · 任务{" "}
-                {preview.taskCount} · 参考记录 {preview.recordCount}
-                {(preview.warnings as string[]).map((warning) => (
-                  <div className="atm-row-sub" key={warning}>
-                    注意：{warning}
+                {t.agentTask.summary(
+                  Number(preview.objectiveCount),
+                  Number(preview.milestoneCount),
+                  Number(preview.taskCount),
+                  Number(preview.recordCount),
+                )}
+                {importWarnings(preview, i18n.t).map((warning, index) => (
+                  <div className="atm-row-sub" key={`${index}:${warning}`}>
+                    {t.agentTask.warning(warning)}
                   </div>
                 ))}
               </div>
@@ -358,7 +404,7 @@ export function ProjectDataModal({
         </div>
         <footer className="atm-modal-foot">
           <button className="atm-button" onClick={close}>
-            关闭
+            {i18n.t.common.close}
           </button>
         </footer>
       </section>

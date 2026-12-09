@@ -2,6 +2,7 @@ import { DownloadSimpleIcon as Download } from "@phosphor-icons/react/dist/icons
 import { FileArrowUpIcon as FileArrowUp } from "@phosphor-icons/react/dist/icons/FileArrowUp";
 import { PlusIcon as Plus } from "@phosphor-icons/react/dist/icons/Plus";
 import { PageHead } from "../components/async-state.js";
+import { useT } from "../i18n/index.js";
 import { exportMarkdown, type KnowledgeForm } from "./knowledge-support.js";
 
 export function KnowledgeActions({
@@ -15,10 +16,11 @@ export function KnowledgeActions({
   onCreate: () => void;
   onImport: (file: File) => void | Promise<void>;
 }) {
+  const t = useT().knowledge;
   return (
     <PageHead
-      title="知识库"
-      description="跨项目共享的本地 Markdown 知识。正文按需读取，归档条目不会出现在默认搜索中。"
+      title={t.title}
+      description={t.description}
       actions={
         <>
           <button
@@ -28,15 +30,15 @@ export function KnowledgeActions({
             onClick={onCreate}
           >
             <Plus size={16} />
-            新建
+            {t.actions.create}
           </button>
           <label
             className="atm-button atm-knowledge-import-button"
-            title="从本地 Markdown 文件创建可编辑草稿"
+            title={t.actions.importTitle}
             aria-disabled={pending}
           >
             <FileArrowUp size={16} />
-            导入 Markdown
+            {t.actions.import}
             <input
               type="file"
               accept=".md,.markdown,.txt,text/markdown,text/plain"
@@ -56,7 +58,7 @@ export function KnowledgeActions({
             onClick={() => exportMarkdown(form)}
           >
             <Download size={16} />
-            导出 Markdown
+            {t.actions.export}
           </button>
         </>
       }

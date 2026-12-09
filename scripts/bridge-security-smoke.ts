@@ -58,6 +58,7 @@ import {
 } from "./smoke-host.js";
 import { withPowerShellScratch } from "./powershell-scratch.js";
 import { powershellArgs } from "./windows-text.js";
+import { languageArg, withLanguage } from "./language-env.js";
 
 const ENTRY = "https://atm.localhost/index.html";
 const RESOLVE_PREFIX = "window.__atmBridge&&window.__atmBridge.resolve(";
@@ -113,13 +114,16 @@ function sandbox(): { home: string; n: string; env: NodeJS.ProcessEnv } {
   return {
     home,
     n: join(home, "Local", "AyanamiTaskManager3"),
-    env: {
-      ...inherited,
-      LOCALAPPDATA: join(home, "Local"),
-      APPDATA: join(home, "Roaming"),
-      ATM_SMOKE_CORE_USERPROFILE: home,
-      ATM_DEV_REPOSITORY_ROOT: repoRoot,
-    },
+    env: withLanguage(
+      {
+        ...inherited,
+        LOCALAPPDATA: join(home, "Local"),
+        APPDATA: join(home, "Roaming"),
+        ATM_SMOKE_CORE_USERPROFILE: home,
+        ATM_DEV_REPOSITORY_ROOT: repoRoot,
+      },
+      languageArg(),
+    ),
   };
 }
 

@@ -13,10 +13,12 @@ pub const UNINSTALL_NAME: &str = "AyanamiTaskManagerDesktop";
 pub const INSTALL_DIR_NAME: &str = "AyanamiTaskManagerDesktop";
 pub const DISPLAY_NAME: &str = "AyanamiTaskManager";
 pub const PUBLISHER: &str = "ayanami";
-/// Start-menu folder Squirrel used (`Programs\ayanami\AyanamiTaskManager.lnk`).
-pub const START_MENU_FOLDER: &str = "ayanami";
+/// In the Start-menu folder Squirrel used (`Programs\ayanami\AyanamiTaskManager.lnk`,
+/// `atm_install_state::repair::START_MENU_FOLDER`).
 pub const SHORTCUT_NAME: &str = "AyanamiTaskManager.lnk";
-pub const REPAIR_SHORTCUT_NAME: &str = "ATM 修复.lnk";
+/// The repair entry has two names (ADR-018): new installs follow the installer's language,
+/// an existing entry keeps its name. See `register::chosen_repair_name`.
+pub use atm_install_state::repair::REPAIR_CANDIDATES;
 
 pub const LAUNCHER: &str = "AyanamiTaskManager.exe";
 pub const SETUP: &str = "atm-setup.exe";
@@ -62,10 +64,9 @@ pub fn check_roots_apart(install_root: &Path, data_dir: &Path) -> Result<(), Str
             || crate::fsx::is_within(&data, &install)
             || crate::fsx::is_within(&install, &data)
         {
-            return Err(format!(
-                "DATA_DIR_OVERLAPS_INSTALL_ROOT: 数据目录 {} 与安装目录 {} 互相包含；请先把数据目录移到别处",
-                data_dir.display(),
-                install_root.display()
+            return Err(crate::i18n::roots_overlap(
+                &data_dir.display().to_string(),
+                &install_root.display().to_string(),
             ));
         }
     }
@@ -106,12 +107,7 @@ impl Env {
             install_root: local.join(INSTALL_DIR_NAME),
             data_dir,
             v3_root: atm_install_state::startup::v3_root()?,
-            start_menu_dir: appdata
-                .join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs")
-                .join(START_MENU_FOLDER),
+            start_menu_dir: atm_install_state::repair::start_menu_dir_in(&appdata),
             desktop_dir: profile.join("Desktop"),
             uninstall_key: format!(
                 r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{UNINSTALL_NAME}"
@@ -140,7 +136,9 @@ impl Env {
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| sandbox.join("v3-data")),
-            start_menu_dir: sandbox.join("start-menu").join(START_MENU_FOLDER),
+            start_menu_dir: sandbox
+                .join("start-menu")
+                .join(atm_install_state::repair::START_MENU_FOLDER),
             desktop_dir: sandbox.join("desktop"),
             uninstall_key: format!(r"{registry}\Uninstall\{UNINSTALL_NAME}"),
             run_key: format!(r"{registry}\Run"),
@@ -193,8 +191,13 @@ impl Env {
     pub fn start_menu_shortcut(&self) -> PathBuf {
         self.start_menu_dir.join(SHORTCUT_NAME)
     }
-    pub fn repair_shortcut(&self) -> PathBuf {
-        self.start_menu_dir.join(REPAIR_SHORTCUT_NAME)
+    /// The repair entry under one of its names ([`REPAIR_CANDIDATES`]).
+    pub fn repair_shortcut(&self, name: &str) -> PathBuf {
+        self.start_menu_dir.join(name)
+    }
+    /// Both names: snapshots, rollback and uninstall cover each, so neither is left behind.
+    pub fn repair_shortcuts(&self) -> [PathBuf; 2] {
+        REPAIR_CANDIDATES.map(|name| self.repair_shortcut(name))
     }
     pub fn desktop_shortcut(&self) -> PathBuf {
         self.desktop_dir.join(SHORTCUT_NAME)

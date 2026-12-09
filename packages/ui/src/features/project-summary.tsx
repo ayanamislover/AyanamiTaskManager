@@ -3,14 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowRightIcon as ArrowRight } from "@phosphor-icons/react/dist/icons/ArrowRight";
 import type { AyanamiClient } from "@ayanami-task/client";
 import { Empty, IncompleteEmpty, LoadingRows } from "../components/async-state.js";
-import {
-  Status,
-  compactPath,
-  formatTime,
-  priorityLabels,
-  progressSourceLabels,
-  statusLabels,
-} from "../presentation.js";
+import { useI18n } from "../i18n/index.js";
+import { Status, compactPath, priorityLabel, statusLabel } from "../presentation.js";
 import { ProjectProgressStrip } from "./project-progress-strip.js";
 
 /**
@@ -40,6 +34,10 @@ export function ProjectSummary({
   openTask: (key: string) => void;
   children?: ReactNode;
 }) {
+  const i18n = useI18n();
+  const { t, format } = i18n;
+  const s = t.project.summary;
+  const FAILED = s.readFailed;
   const brief = useQuery({
     queryKey: ["brief", projectCode],
     queryFn: () => client.projects.brief(projectCode),
@@ -74,16 +72,16 @@ export function ProjectSummary({
   // 各块由查询自己的 30 秒刷新重读，读到了就换回正常内容。
   const unavailable = (query: { isPending: boolean; data: unknown }) =>
     query.isPending ? PENDING : query.data === undefined ? FAILED : null;
-  const briefValue = (value: unknown) => unavailable(brief) ?? String(value ?? "尚未设置");
+  const briefValue = (value: unknown) => unavailable(brief) ?? String(value ?? s.notSet);
   const tasksCount = (count: number) =>
-    tasksLoading ? PENDING : tasksIncomplete ? (count ? `${count}+` : PENDING) : count;
+    tasksLoading ? PENDING : tasksIncomplete ? (count ? `${count}+` : PENDING) : String(count);
   const tasksEmpty = (found: string, title: string, text: string) =>
     tasksIncomplete ? (
       <IncompleteEmpty
         loading={tasksIncomplete.reading}
         error={tasksIncomplete.error}
         found={found}
-        scope="任务"
+        scope={t.common.scopeTasks}
       />
     ) : (
       <Empty title={title} text={text} />
@@ -96,49 +94,51 @@ export function ProjectSummary({
     <>
       <section className="atm-metrics five">
         <div className="atm-metric">
-          <div className="label">当前目标</div>
+          <div className="label">{s.objective}</div>
           <div style={{ marginTop: 12, fontWeight: 650 }}>{briefValue(brief.data?.objective)}</div>
         </div>
         <div className="atm-metric">
-          <div className="label">当前里程碑</div>
+          <div className="label">{s.milestone}</div>
           <div style={{ marginTop: 12, fontWeight: 650 }}>{briefValue(brief.data?.milestone)}</div>
         </div>
         <div className="atm-metric">
-          <div className="label">健康度</div>
+          <div className="label">{s.health}</div>
           <div style={{ marginTop: 12 }}>
             {overviewValue ?? <Status value={String(projectSummary?.health ?? "UNKNOWN")} />}
           </div>
           <div className="detail">
-            最近活动 {overviewValue ?? formatTime(projectSummary?.last_activity_at)}
+            {s.lastActivity(overviewValue ?? format.time(projectSummary?.last_activity_at))}
           </div>
         </div>
         <div className="atm-metric">
-          <div className="label">项目进度</div>
+          <div className="label">{s.progress}</div>
           <div className="value">
             {overviewValue ?? `${Math.round(Number(projectSummary?.progress ?? 0))}%`}
           </div>
           <div className="detail">
             {overviewValue ??
-              progressSourceLabels[String(projectSummary?.progress_source ?? "NONE")] ??
-              "尚无进度"}
+              (t.status.progressSource as Record<string, string>)[
+                String(projectSummary?.progress_source ?? "NONE")
+              ] ??
+              s.noProgress}
           </div>
         </div>
         <div className="atm-metric">
-          <div className="label">下一目标日期</div>
+          <div className="label">{s.nextTargetDate}</div>
           <div style={{ marginTop: 12, fontWeight: 650 }}>
-            {overviewValue ?? String(projectSummary?.next_target_date ?? "尚未设置")}
+            {overviewValue ?? String(projectSummary?.next_target_date ?? s.notSet)}
           </div>
           <div className="detail">
-            项目更新 {overviewValue ?? formatTime(projectSummary?.last_project_update_at)}
+            {s.lastUpdate(overviewValue ?? format.time(projectSummary?.last_project_update_at))}
           </div>
         </div>
       </section>
       <ProjectProgressStrip client={client} projectCode={projectCode} />
       {children}
-      <section className="atm-management-grid atm-project-management" aria-label="项目管理摘要">
+      <section className="atm-management-grid atm-project-management" aria-label={s.managementAria}>
         <article className="atm-panel atm-management-card">
           <div className="atm-panel-head">
-            <h2>当前进行</h2>
+            <h2>{s.inProgress.title}</h2>
             <span className="atm-badge primary">{tasksCount(inProgress.length)}</span>
           </div>
           {tasksLoading ? (
@@ -158,12 +158,12 @@ export function ProjectSummary({
               ))}
             </div>
           ) : (
-            tasksEmpty("没有进行中任务", "没有进行中任务", "从可开始任务中选择下一项。")
+            tasksEmpty(s.inProgress.found, s.inProgress.emptyTitle, s.inProgress.emptyText)
           )}
         </article>
         <article className="atm-panel atm-management-card">
           <div className="atm-panel-head">
-            <h2>阻塞与等待</h2>
+            <h2>{s.blockers.title}</h2>
             <span
               className={`atm-badge ${tasksLoading ? "" : blockers.length ? "danger" : tasksIncomplete ? "" : "success"}`}
             >
@@ -179,7 +179,7 @@ export function ProjectSummary({
                   <div>
                     <div className="atm-row-title">{task.title}</div>
                     <div className="atm-row-sub">
-                      {task.blockedReason || task.waitingFor || "等待条件未说明"}
+                      {task.blockedReason || task.waitingFor || s.blockers.unexplained}
                     </div>
                   </div>
                   <Status value={task.status} />
@@ -187,23 +187,27 @@ export function ProjectSummary({
               ))}
             </div>
           ) : (
-            tasksEmpty("没有阻塞或等待", "没有阻塞", "当前没有需要外部处理的条件。")
+            tasksEmpty(s.blockers.found, s.blockers.emptyTitle, s.blockers.emptyText)
           )}
         </article>
         <article className="atm-panel atm-management-card">
           <div className="atm-panel-head">
-            <h2>Agent 与领取</h2>
-            <span className="atm-badge">在线 {agentsValue ?? onlineAgents.length}</span>
+            <h2>{s.agents.title}</h2>
+            <span className="atm-badge">
+              {s.agents.online(agentsValue ?? String(onlineAgents.length))}
+            </span>
           </div>
           <div className="atm-panel-body">
-            <div className="atm-row-title">{tasksCount(claimedCount)} 项任务已领取</div>
+            <div className="atm-row-title">{s.agents.claimed(tasksCount(claimedCount))}</div>
             <div className="atm-row-sub">
               {agentsValue === FAILED
-                ? "Agent 会话没能读出来，稍后会自动重读。"
+                ? s.agents.failed
                 : (agentsValue ??
                   (onlineAgents.length
-                    ? onlineAgents.map((agent) => agent.displayName || agent.agentId).join("、")
-                    : "尚无在线 Agent 会话"))}
+                    ? onlineAgents
+                        .map((agent) => agent.displayName || agent.agentId)
+                        .join(s.agents.separator)
+                    : s.agents.none))}
             </div>
             {onlineAgents.map((agent: any) => (
               <div
@@ -211,33 +215,34 @@ export function ProjectSummary({
                 key={agent.id}
                 title={agent.git?.worktreeRoot || agent.cwd || ""}
               >
-                {agent.displayName || agent.agentId} · {agent.currentTaskKey || "未领取"} ·{" "}
-                {agent.git?.branch || "非 Git"} · {compactPath(agent.git?.worktreeRoot)}
+                {agent.displayName || agent.agentId} · {agent.currentTaskKey || s.agents.unclaimed}{" "}
+                · {agent.git?.branch || s.agents.notGit} ·{" "}
+                {compactPath(agent.git?.worktreeRoot, i18n)}
               </div>
             ))}
           </div>
           <div className="atm-panel-head">
-            <h2>最近项目更新</h2>
+            <h2>{s.updates.title}</h2>
           </div>
           <div className="atm-panel-body">
             <div className="atm-row-title">
-              {updatesValue ?? latestUpdate?.summary ?? "尚未发布项目更新"}
+              {updatesValue ?? latestUpdate?.summary ?? s.updates.none}
             </div>
             <div className="atm-row-sub">
               {updatesValue === FAILED
-                ? "项目更新没能读出来，稍后会自动重读。"
+                ? s.updates.failed
                 : updatesValue
                   ? updatesValue
                   : latestUpdate
-                    ? `${statusLabels[latestUpdate.health] ?? latestUpdate.health} · ${formatTime(latestUpdate.publishedAt)}`
-                    : "发布后会形成可追溯的项目判断"}
+                    ? `${statusLabel(latestUpdate.health, i18n)} · ${format.time(latestUpdate.publishedAt)}`
+                    : s.updates.hint}
             </div>
           </div>
         </article>
         <article className="atm-panel atm-management-card">
           <div className="atm-panel-head">
-            <h2>下一步</h2>
-            <span className="atm-badge">可开始 {tasksCount(ready.length)}</span>
+            <h2>{s.next.title}</h2>
+            <span className="atm-badge">{s.next.ready(tasksCount(ready.length))}</span>
           </div>
           {tasksLoading ? (
             <LoadingRows count={2} />
@@ -248,7 +253,7 @@ export function ProjectSummary({
                   <div>
                     <div className="atm-row-title">{task.title}</div>
                     <div className="atm-row-sub">
-                      {task.key} · {priorityLabels[task.priority] ?? task.priority}
+                      {task.key} · {priorityLabel(task.priority, i18n)}
                     </div>
                   </div>
                   <ArrowRight size={16} />
@@ -256,7 +261,7 @@ export function ProjectSummary({
               ))}
             </div>
           ) : (
-            tasksEmpty("没有 READY 任务", "没有 READY 任务", "拆解并创建下一项可执行工作。")
+            tasksEmpty(s.next.found, s.next.emptyTitle, s.next.emptyText)
           )}
         </article>
       </section>
@@ -264,7 +269,5 @@ export function ProjectSummary({
   );
 }
 
-/** 读取中的占位：一个破折号，不是「0」也不是「尚未设置」。 */
+/** 读取中的占位：一个破折号，不是「0」也不是「尚未设置」。读取失败的占位是 `summary.readFailed`。 */
 const PENDING = "—";
-/** 读取失败时的占位：不拿缺省值（「尚未设置」「尚无」）顶替。 */
-const FAILED = "读取失败";

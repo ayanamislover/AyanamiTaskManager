@@ -39,12 +39,12 @@ Getting an agent to write code is easy. Getting the **next** session to know whe
 ATM keeps plans, tasks, progress, blockers, long-lived records, evidence and handoffs in one local database. An agent starts work by reading a brief and carries on from where the last session stopped. ATM does not store conversations, only the facts that move the project. The desktop app, MCP, the CLI and the local HTTP API all read and write the same database: what you see in the window is what the agent reads.
 
 > [!NOTE]
-> The desktop UI and the tool descriptions are in Simplified Chinese today. Agents work with them in any language; the documents under `docs/` are in Chinese as well.
+> The desktop app comes in English and Simplified Chinese. It follows your Windows display language; switch it any time under **Settings → Maintenance and Windows → Interface language**. What agents read (tool descriptions, briefs, error messages) stays in Chinese, and agents work with it in any language. The documents under `docs/` are in Chinese.
 
 ## Get started
 
 1. Download `atm-setup.exe` from the [latest release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest) and run it. Windows 10/11 x64; the UI renders in the WebView2 runtime that ships with Windows. Prefer no installer? Use `AyanamiTaskManager-*-win-x64-portable.zip`.
-2. Open ATM, go to **设置 (Settings) → Agent 接入 (Agent integration)** and click **安装 (Install)** for each client you use: Codex, Claude Desktop, Claude Code, Kimi Code. ATM merges only its own entries and backs up the original config first. Restart the client afterwards.
+2. Open ATM, go to **Settings → Agent integration** and click **Install** for each client you use: Codex, Claude Desktop, Claude Code, Kimi Code. ATM merges only its own entries and backs up the original config first. Restart the client afterwards.
 3. Tell your agent once:
 
    > Before working on a project, open the ATM tools and read `%LOCALAPPDATA%\AyanamiTaskManager\ATM_AGENT_GUIDE.md`. Plans, progress, evidence and handoffs for managed work all go through ATM.

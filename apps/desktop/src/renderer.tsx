@@ -5,7 +5,7 @@ import { XIcon as X } from "@phosphor-icons/react/dist/icons/X";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AyanamiClient } from "@ayanami-task/client";
-import { AyanamiTaskManager } from "@ayanami-task/ui";
+import { AyanamiTaskManager, LanguageProvider, useT, type LanguageBridge } from "@ayanami-task/ui";
 import brandLogoUrl from "../../../logo.png?url";
 import "./window-chrome.css";
 
@@ -69,7 +69,7 @@ type McpBridgeObservation = {
   }>;
 };
 
-type DesktopBridge = {
+type DesktopBridge = LanguageBridge & {
   notifyRendererReady(): void;
   runtimeRequest(input: {
     path: string;
@@ -235,15 +235,16 @@ function DesktopWindowEdges({ desktop }: { desktop: DesktopBridge }) {
 
 function DesktopWindowChrome({ desktop }: { desktop: DesktopBridge }) {
   const [maximized, setMaximized] = useWindowMaximized(desktop);
+  const t = useT().common.window;
 
   return (
-    <div className="atm-window-chrome" role="toolbar" aria-label="窗口控制">
+    <div className="atm-window-chrome" role="toolbar" aria-label={t.controls}>
       <button
         className="atm-window-button"
         data-testid="window-minimize"
         type="button"
-        aria-label="最小化窗口"
-        title="最小化窗口"
+        aria-label={t.minimize}
+        title={t.minimize}
         onClick={() => void desktop.minimizeWindow()}
       >
         <Minus size={16} weight="bold" />
@@ -252,8 +253,8 @@ function DesktopWindowChrome({ desktop }: { desktop: DesktopBridge }) {
         className="atm-window-button"
         data-testid="window-maximize"
         type="button"
-        aria-label={maximized ? "还原窗口" : "最大化窗口"}
-        title={maximized ? "还原窗口" : "最大化窗口"}
+        aria-label={maximized ? t.restore : t.maximize}
+        title={maximized ? t.restore : t.maximize}
         onClick={() => void desktop.toggleMaximizeWindow().then(setMaximized)}
       >
         {maximized ? <CornersIn size={15} /> : <Square size={14} />}
@@ -262,8 +263,8 @@ function DesktopWindowChrome({ desktop }: { desktop: DesktopBridge }) {
         className="atm-window-button atm-window-button-close"
         data-testid="window-close"
         type="button"
-        aria-label="关闭窗口并保留托盘运行"
-        title="关闭窗口并保留托盘运行"
+        aria-label={t.close}
+        title={t.close}
         onClick={() => void desktop.closeWindow()}
       >
         <X size={16} weight="bold" />
@@ -314,13 +315,15 @@ if (!root) throw new Error("ROOT_ELEMENT_MISSING");
 
 createRoot(root).render(
   <StrictMode>
-    {desktop ? <DesktopWindowChrome desktop={desktop} /> : null}
-    <AyanamiTaskManager
-      client={client}
-      brandLogoSrc={brandLogoUrl}
-      {...(desktop === undefined ? {} : { desktop })}
-    />
-    {desktop ? <DesktopWindowEdges desktop={desktop} /> : null}
-    {desktop ? <RendererReadySignal desktop={desktop} /> : null}
+    <LanguageProvider {...(desktop === undefined ? {} : { bridge: desktop })}>
+      {desktop ? <DesktopWindowChrome desktop={desktop} /> : null}
+      <AyanamiTaskManager
+        client={client}
+        brandLogoSrc={brandLogoUrl}
+        {...(desktop === undefined ? {} : { desktop })}
+      />
+      {desktop ? <DesktopWindowEdges desktop={desktop} /> : null}
+      {desktop ? <RendererReadySignal desktop={desktop} /> : null}
+    </LanguageProvider>
   </StrictMode>,
 );

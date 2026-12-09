@@ -10,7 +10,7 @@
  */
 import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describeAppProcesses } from "./app-processes.js";
 import { binariesOf } from "./candidate-binaries.js";
 import {
@@ -41,6 +41,7 @@ import { registryValues, scheduledTaskXml } from "./windows-text.js";
 import {
   assertSafeInstallRoot as assertInstallRootIsProduct,
   findProductShortcuts,
+  isRepairShortcutName,
 } from "./product-install-sites.js";
 
 const uninstallRegistryKey =
@@ -105,7 +106,9 @@ export async function installed(): Promise<"verified"> {
     const shortcuts = await findProductShortcuts();
     check(
       "开始菜单有应用与「ATM 修复」",
-      shortcuts.length >= 2 && shortcuts.some((path) => path.includes("修复")),
+      // 修复入口两个候选名（ADR-018）：按安装时语言命名，恰好一个。
+      shortcuts.length >= 2 &&
+        shortcuts.filter((path) => isRepairShortcutName(basename(path))).length === 1,
       shortcuts.join(", "),
     );
     const launcher = join(installRoot, "AyanamiTaskManager.exe");

@@ -11,8 +11,10 @@ mod child_env;
 mod frame;
 mod headless;
 mod health;
+mod i18n;
 #[cfg(test)]
 mod keepalive_guard;
+mod language;
 mod lifecycle;
 mod notify;
 mod paths;
@@ -33,6 +35,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use atm_install_state::repair::repair_entry_label;
 use atm_install_state::{Admission, Context, LaunchIntent};
 
 // 正式宿主永远不带 e2e 的界面来源（09 §2）：e2e 适配器只在测试构建里，特性一旦被合并进宿主的构建就编译失败。
@@ -122,7 +125,7 @@ fn relaunch_through(launcher: &Path, argv: &[String], headless: bool) -> i32 {
     match Command::new(launcher).args(argv).spawn() {
         Ok(_) => 0,
         Err(error) => {
-            message_box(&format!("无法启动当前版本：{error}"));
+            message_box(&i18n::cannot_start_current(&error.to_string()));
             2
         }
     }
@@ -194,10 +197,7 @@ fn admit(layout: &paths::Layout, parsed: &args::Args, argv: &[String]) -> Result
                 std::thread::sleep(Duration::from_millis(500));
             }
             Admission::WaitForInstaller => {
-                refuse(
-                    headless,
-                    "正在安装或更新 AyanamiTaskManager，请稍后再打开。",
-                );
+                refuse(headless, i18n::INSTALLING.get());
                 return Err(3);
             }
             Admission::NeedsRecovery if !recovered => {
@@ -208,12 +208,15 @@ fn admit(layout: &paths::Layout, parsed: &args::Args, argv: &[String]) -> Result
                     .map(Path::to_path_buf)
                     .unwrap_or_default();
                 if !run_recovery(&root, &layout.app_dir) {
-                    refuse(headless, "安装状态不完整，请运行开始菜单里的「ATM 修复」。");
+                    refuse(
+                        headless,
+                        &i18n::install_state_incomplete(repair_entry_label()),
+                    );
                     return Err(3);
                 }
             }
             Admission::NeedsRecovery | Admission::RecoveryFailed => {
-                refuse(headless, "安装未完成，请运行开始菜单里的「ATM 修复」。");
+                refuse(headless, &i18n::install_unfinished(repair_entry_label()));
                 return Err(3);
             }
             Admission::Reject(reason) => {
@@ -270,11 +273,8 @@ fn keepalive_user_started(v3_root: &Path, lifecycle: &lifecycle::Lifecycle) {
     );
     notify::show(
         v3_root,
-        "AyanamiTaskManager 曾停止自动恢复",
-        &format!(
-            "30 分钟内异常退出了 {exits} 次，所以没有再自动拉起。这次由你启动，自动恢复已重新打开；\
-             如果还反复退出，请按排障指南查看日志。"
-        ),
+        i18n::KEEPALIVE_RESET_TITLE.get(),
+        &i18n::keepalive_reset_body(exits),
     );
 }
 
@@ -301,6 +301,8 @@ fn real_main() -> i32 {
             return 2;
         }
     };
+    // 准入阶段的提示（对话框、stderr）也按界面语言：先只读地解析一次，偏好文件留给主实例的 `language::start`。
+    language::preview(&layout.v3_root);
     if let Some(txn) = &parsed.health_probe {
         // Decided before admission: an unbound probe must not fall into the GUI paths
         // (recovery prompt, redirect), get nothing, and leave nothing in the data root.
@@ -341,6 +343,8 @@ fn real_main() -> i32 {
         single_instance::send(&layout.data_dir, &command, Duration::from_secs(5));
         return 0;
     };
+    // ADR-018 第 2 节：首次运行在启动 runtime 之前写下偏好文件（含 hadData），之后解析一次界面语言。
+    let language = language::start(&layout.v3_root);
     publish_host_record(&layout.v3_root);
     // 主实例记下清掉了哪些变量（只记名字）：安装态的验收凭它确认注入的 WebView2 参数真送到了宿主
     // （W8 关口 peer r15 P2-01）。
@@ -373,7 +377,7 @@ fn real_main() -> i32 {
         }),
         _ => None,
     };
-    app::run(layout, parsed, primary, target, version, handoff)
+    app::run(layout, parsed, primary, target, version, handoff, language)
 }
 
 fn main() {

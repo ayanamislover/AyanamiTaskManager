@@ -1,0 +1,114 @@
+[
+  {
+    "name": "tool-envelope-issues",
+    "status": 400,
+    "body": {
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "参数不合法：items[0].title",
+        "retryable": false,
+        "details": {
+          "issues": [
+            {
+              "path": "items[0].title",
+              "problem": "missing"
+            }
+          ]
+        }
+      },
+      "request_id": "ui-test"
+    }
+  },
+  {
+    "name": "domain-field",
+    "status": 422,
+    "body": {
+      "error": {
+        "code": "VALIDATION_ERROR",
+        "message": "recovery.sessionTimeoutMinutes 必须是 1～1440 的整数",
+        "retryable": false,
+        "details": {
+          "field": "value",
+          "got": 0
+        },
+        "reason": "SESSION_TIMEOUT_RANGE"
+      },
+      "request_id": "ui-test"
+    }
+  },
+  {
+    "name": "domain-not-found",
+    "status": 404,
+    "body": {
+      "error": {
+        "code": "PROJECT_NOT_FOUND",
+        "message": "项目 NOPE 不存在",
+        "retryable": false,
+        "details": {
+          "project": "NOPE"
+        }
+      },
+      "request_id": "ui-test"
+    }
+  },
+  {
+    "name": "ui-only-code",
+    "status": 404,
+    "body": {
+      "error": {
+        "code": "DISPATCH_UNAVAILABLE",
+        "message": "当前 ATM 宿主没有启用 Claude 派单",
+        "retryable": false,
+        "reason": "NOT_ENABLED"
+      },
+      "request_id": "ui-test"
+    }
+  },
+  {
+    "name": "domain-entity-not-found",
+    "status": 404,
+    "body": {
+      "error": {
+        "code": "NOT_FOUND",
+        "message": "知识条目不存在",
+        "retryable": false,
+        "details": {
+          "entity": "KNOWLEDGE",
+          "id": "NOPE"
+        }
+      },
+      "request_id": "ui-test"
+    }
+  },
+  {
+    "name": "domain-lifecycle-reason",
+    "status": 409,
+    "body": {
+      "error": {
+        "code": "PROJECT_LIFECYCLE_CONFLICT",
+        "message": "只有垃圾箱项目可永久删除",
+        "retryable": false,
+        "reason": "PURGE_NOT_IN_TRASH"
+      },
+      "request_id": "ui-test"
+    }
+  },
+  {
+    "name": "domain-version-conflict",
+    "status": 409,
+    "body": {
+      "error": {
+        "code": "VERSION_CONFLICT",
+        "message": "设置项尚不存在：expected_version 用 -1 或不传",
+        "retryable": true,
+        "details": {
+          "entity": "SETTING",
+          "key": "recovery.sessionTimeoutMinutes",
+          "expected": 99,
+          "actual": -1
+        }
+      },
+      "request_id": "ui-test"
+    }
+  }
+]

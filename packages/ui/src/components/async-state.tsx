@@ -1,4 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
+import { errorInfo } from "../i18n/error-info.js";
+import { useI18n, useT } from "../i18n/index.js";
 
 export function LoadingRows({ count = 4 }: { count?: number }) {
   return (
@@ -39,47 +41,86 @@ export function IncompleteEmpty({
   loading,
   error = false,
   found,
-  scope = "项目",
+  scope,
 }: {
   loading: boolean;
   error?: boolean;
   found: string;
   scope?: string;
 }) {
-  const next = error
-    ? "重试后才能确定。"
-    : loading
-      ? "全部读完后才能确定。"
-      : "还有没读取的部分，结果可能不全。";
+  const t = useT();
   return (
     <Empty
-      title={loading ? `还有${scope}没读完` : "结果还不完整"}
-      text={`已读到的部分里${found}；${next}`}
+      title={t.common.incomplete.title(loading, scope ?? t.common.scopeProjects)}
+      text={t.common.incomplete.text(found, error, loading)}
     />
   );
 }
 
 /** 页面里某一块读失败时的行内提示：说清楚是哪一块，给出重试，不拿空态顶替。 */
 export function SectionLoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  const t = useT();
   return (
     <div className="atm-inline-error" role="alert">
       {message}
       <button className="atm-button" style={{ marginLeft: 8 }} onClick={onRetry}>
-        重试
+        {t.common.retry}
       </button>
     </div>
   );
 }
 
-export function ErrorState({ error }: { error: unknown }) {
+/**
+ * 读失败的整块提示。`error` 是捕获到的错误，按码经 `errorText` 渲染；
+ * 已经从目录取好的文字走 `message`（`errorText` 对没有码的字符串在英文下只给兜底，
+ * 把本地化好的句子当 `error` 传进来会丢内容）。两者都给时 `message` 优先。
+ */
+export function ErrorState({
+  error,
+  message,
+  title,
+}: {
+  error?: unknown;
+  message?: ReactNode;
+  title?: ReactNode;
+}) {
+  const i18n = useI18n();
+  // 中文的原话本身就是技术说明；英文只给一句白话，技术细节进诊断区（不翻译、不参与漏翻检查）。
+  const diagnostic =
+    message === undefined && i18n.lang !== "zh-CN" ? pagingDiagnostic(error) : null;
   return (
     <div className="atm-error">
       <div>
-        <strong>载入失败</strong>
-        <div>{error instanceof Error ? error.message : String(error)}</div>
+        <strong>{title ?? i18n.t.common.loadFailed}</strong>
+        <div>{message ?? i18n.errorText(error)}</div>
+        {diagnostic ? (
+          <code className="atm-row-sub" data-diagnostic="">
+            {diagnostic}
+          </code>
+        ) : null}
       </div>
     </div>
   );
+}
+
+/** 界面与客户端自己判出的分页错误（`INVALID_RESPONSE` 的分页子码）：子码加上 details 里的计数与续读位置。 */
+const PAGING_REASONS = new Set([
+  "DRAIN_LIMIT_REACHED",
+  "INVALID_PAGE",
+  "MISSING_NEXT_CURSOR",
+  "REPEATED_CURSOR",
+  "INVALID_DRAIN_LIMIT",
+]);
+
+export function pagingDiagnostic(error: unknown): string | null {
+  const info = errorInfo(error);
+  const reason = info.details?.reason;
+  if (info.code !== "INVALID_RESPONSE" || typeof reason !== "string" || !PAGING_REASONS.has(reason))
+    return null;
+  const facts = Object.entries(info.details ?? {})
+    .filter(([key, value]) => key !== "reason" && ["string", "number"].includes(typeof value))
+    .map(([key, value]) => `${key}=${String(value)}`);
+  return [reason, ...facts].join(" · ");
 }
 
 /**
@@ -87,9 +128,10 @@ export function ErrorState({ error }: { error: unknown }) {
  * 不把空列表当成「没有项目」「没有活动任务」。
  */
 export function ProjectsUnavailable({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  const t = useT();
   return (
     <>
-      <SectionLoadError message="项目列表没能读出来，暂时无法判断这里有什么。" onRetry={onRetry} />
+      <SectionLoadError message={t.common.projectsUnavailable} onRetry={onRetry} />
       <ErrorState error={error} />
     </>
   );
@@ -119,10 +161,11 @@ export function MutationErrorAlert({
   className?: string;
   style?: CSSProperties;
 }) {
+  const i18n = useI18n();
   const current =
     error ?? errors?.find((candidate) => candidate !== null && candidate !== undefined);
   if (current === null || current === undefined) return null;
-  const rawMessage = current instanceof Error ? current.message : String(current);
+  const rawMessage = i18n.errorText(current);
   const message = rawMessage.length > 500 ? `${rawMessage.slice(0, 499)}…` : rawMessage;
   return (
     <div
@@ -155,6 +198,7 @@ export function CursorLoadStatus({
   error?: unknown;
   onRetry?: () => void;
 }) {
+  const t = useT();
   if (matchedCount !== undefined) {
     return (
       <MatchedLoadStatus
@@ -169,10 +213,10 @@ export function CursorLoadStatus({
   if (error) {
     return (
       <div className="atm-inline-error" role="alert">
-        已加载 {loadedCount} 项，后续分页加载失败。
+        {t.common.cursor.loadedFailed(loadedCount)}
         {onRetry ? (
           <button className="atm-button" style={{ marginLeft: 8 }} onClick={onRetry}>
-            重试
+            {t.common.retry}
           </button>
         ) : null}
       </div>
@@ -181,10 +225,10 @@ export function CursorLoadStatus({
   return (
     <div className="atm-row-sub atm-cursor-load-status" role="status" aria-live="polite">
       {loading
-        ? `已加载 ${loadedCount} 项，正在加载后续…`
+        ? t.common.cursor.loadedLoading(loadedCount)
         : hasMore
-          ? `已加载 ${loadedCount} 项`
-          : `已加载 ${loadedCount} 项，已全部加载`}
+          ? t.common.cursor.loadedMore(loadedCount)
+          : t.common.cursor.loadedAll(loadedCount)}
     </div>
   );
 }
@@ -202,13 +246,14 @@ function MatchedLoadStatus({
   error?: unknown;
   onRetry?: () => void;
 }) {
+  const t = useT();
   if (error) {
     return (
       <div className="atm-inline-error" role="alert">
-        已找到 {matchedCount} 项，部分任务读取失败，可能还有没列出的。
+        {t.common.cursor.matchedFailed(matchedCount)}
         {onRetry ? (
           <button className="atm-button" style={{ marginLeft: 8 }} onClick={onRetry}>
-            重试
+            {t.common.retry}
           </button>
         ) : null}
       </div>
@@ -217,10 +262,10 @@ function MatchedLoadStatus({
   return (
     <div className="atm-row-sub atm-cursor-load-status" role="status" aria-live="polite">
       {loading
-        ? `已找到 ${matchedCount} 项，正在加载后续…`
+        ? t.common.cursor.matchedLoading(matchedCount)
         : hasMore
-          ? `已找到 ${matchedCount} 项，还有任务未加载`
-          : `共 ${matchedCount} 项`}
+          ? t.common.cursor.matchedMore(matchedCount)
+          : t.common.cursor.matchedAll(matchedCount)}
     </div>
   );
 }

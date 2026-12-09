@@ -34,7 +34,7 @@ function event(sequence: number, title: string) {
 
 function missingTimelineContracts(source: string): string[] {
   const contracts = [
-    "presentTimelineEvent(event)",
+    "presentTimelineEvent(event, i18n)",
     'className="atm-event"',
     'className="atm-row-title atm-event-summary"',
     'className="atm-row-sub atm-event-meta"',
@@ -130,7 +130,7 @@ describe("Timeline feature", () => {
     expect(missingTimelineContracts(source)).toEqual([]);
 
     for (const contract of [
-      "presentTimelineEvent(event)",
+      "presentTimelineEvent(event, i18n)",
       'queryKey: ["overview"]',
       "queryFn: () => client.overview()",
     ]) {

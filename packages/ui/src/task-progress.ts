@@ -1,3 +1,5 @@
+import { defaultI18n, type I18n } from "./i18n/index.js";
+
 export type TaskProgressInput = {
   status?: unknown;
   phase?: unknown;
@@ -10,29 +12,13 @@ export type TaskProgressInput = {
   checklist?: unknown;
 };
 
-const phaseLabels: Record<string, string> = {
-  BACKLOG: "待规划",
-  READY: "待开始",
-  CLAIMED: "已领取",
-  IN_PROGRESS: "执行中",
-  BLOCKED: "受阻",
-  VERIFYING: "验收中",
-  DONE: "已完成",
-  CANCELLED: "已取消",
-};
-
-const waitingLabels: Record<string, string> = {
-  AGENT: "等待 Agent",
-  USER: "等待用户",
-  EXTERNAL: "等待外部条件",
-};
-
 const finiteNumber = (value: unknown): number | null => {
   const number = typeof value === "number" ? value : Number(value);
   return Number.isFinite(number) ? number : null;
 };
 
-export function taskProgressPresentation(task: TaskProgressInput) {
+export function taskProgressPresentation(task: TaskProgressInput, i18n: I18n = defaultI18n) {
+  const { status: labels } = i18n.t;
   const status = String(task.status ?? "BACKLOG");
   const legacyWaiting =
     status === "WAITING_AGENT" ? "AGENT" : status === "WAITING_USER" ? "USER" : null;
@@ -46,15 +32,17 @@ export function taskProgressPresentation(task: TaskProgressInput) {
   const totalWeight = checklist.reduce((sum, item) => sum + (finiteNumber(item.weight) ?? 1), 0);
   const completed = checklist.filter((item) => ["DONE", "SKIPPED"].includes(String(item.status)));
   const doneWeight = completed.reduce((sum, item) => sum + (finiteNumber(item.weight) ?? 1), 0);
-  const baseLabel = phaseLabels[phase] ?? phase;
-  const waitLabel = waitingOn ? (waitingLabels[waitingOn] ?? `等待 ${waitingOn}`) : null;
+  const baseLabel = (labels.workItem as Record<string, string>)[phase] ?? phase;
+  const waitLabel = waitingOn
+    ? ((labels.waitingOn as Record<string, string>)[waitingOn] ?? labels.waitingOnOther(waitingOn))
+    : null;
   const blockedReason = typeof task.blockedReason === "string" ? task.blockedReason.trim() : "";
   const waitingFor = typeof task.waitingFor === "string" ? task.waitingFor.trim() : "";
 
   return {
     phase,
     waitingOn,
-    phaseLabel: waitLabel ? `${baseLabel} · ${waitLabel}` : baseLabel,
+    phaseLabel: waitLabel ? labels.phaseWithWaiting(baseLabel, waitLabel) : baseLabel,
     computed: finiteNumber(task.progress) ?? 0,
     reported: finiteNumber(task.reportedProgress),
     source: String(task.progressSource ?? "NONE"),

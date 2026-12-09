@@ -82,6 +82,12 @@ import {
   type RawProcessTree,
 } from "./budget-probe.js";
 import { powershellArgs } from "./windows-text.js";
+import { uiCatalog } from "./ui-catalog.js";
+
+/** 首批数据可交互的判定按「活动项目」导航定位，文字取自目录（宿主环境钉的是中文，见 smokeHostEnvironment）。 */
+const ACTIVE_PROJECTS = JSON.stringify(
+  `nav[aria-label="${uiCatalog("zh-CN").shell.nav.activeProjects}"] button`,
+);
 
 const MIB = 1024 * 1024;
 const jsonPath = resolve(
@@ -774,11 +780,11 @@ async function coldStartSmoke(executable: string, probe: ProcessProbe, windows: 
       const marks = (window.__budgetMarks = { installedAt: Date.now(), shell: null, data: null, shellAlready: false, dataAlready: false });
       const check = () => {
         if (marks.shell === null && document.querySelector(".atm-shell")) marks.shell = Date.now();
-        if (marks.data === null && document.querySelector('nav[aria-label="活动项目"] button')) marks.data = Date.now();
+        if (marks.data === null && document.querySelector(${ACTIVE_PROJECTS})) marks.data = Date.now();
         return marks.shell !== null && marks.data !== null;
       };
       if (document.querySelector(".atm-shell")) marks.shellAlready = true;
-      if (document.querySelector('nav[aria-label="活动项目"] button')) marks.dataAlready = true;
+      if (document.querySelector(${ACTIVE_PROJECTS})) marks.dataAlready = true;
       if (check()) return;
       const observer = new MutationObserver(() => { if (check()) observer.disconnect(); });
       observer.observe(document.documentElement, { childList: true, subtree: true });

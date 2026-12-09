@@ -5,7 +5,7 @@
 //! 2.x 服务还在跑（它的租约有效）就只报告、什么都不做（退出码 5）。DPAPI 密文的自检要解密，只在真正转换时由宿主做，
 //! 演练不做。源是这台电脑上真正的 2.x 根时照样读（只读），这正是演练的用途。
 
-use crate::{FAILED, OK, Out, USAGE, show};
+use crate::{FAILED, OK, Out, USAGE, i18n, show};
 use atm_store::conversion::{self as cv, DryRun, DryRunOptions, Quiesce};
 use serde_json::json;
 use std::path::PathBuf;
@@ -27,7 +27,7 @@ pub fn run(out: Out, r: Request) -> i32 {
     };
     let (Ok(source), Ok(target)) = (std::path::absolute(&r.source), std::path::absolute(&r.out))
     else {
-        return fail("USAGE", "路径无效".into(), USAGE);
+        return fail("USAGE", i18n::MIGRATE_INVALID_PATH.get().into(), USAGE);
     };
     let v3_root: Option<PathBuf> = crate::discover::data_root();
     let at = atm_install_state::startup::iso_utc(atm_install_state::handoff::now_ms());
@@ -74,14 +74,18 @@ pub fn run(out: Out, r: Request) -> i32 {
         }
         Ok(DryRun::SourceNotQuiet(why)) => fail(
             "ATM_MIGRATE_SOURCE_NOT_QUIET",
-            format!("演练期间 2.x 的数据在变（{why}）：等它静止后再试"),
+            i18n::migrate_source_not_quiet(&why),
             FAILED,
         ),
         Ok(DryRun::SourceBusy(why)) => fail(
             "ATM_ADMISSION_CONFLICT",
-            format!("2.x 的服务还在跑（{why}）：先在托盘退出旧版 ATM，什么都没做"),
+            i18n::migrate_source_busy(&why),
             crate::recover::ADMISSION,
         ),
-        Err(e) => fail("ATM_MIGRATE_REFUSED", format!("演练没有进行：{e}"), FAILED),
+        Err(e) => fail(
+            "ATM_MIGRATE_REFUSED",
+            i18n::migrate_refused(&e.to_string()),
+            FAILED,
+        ),
     }
 }

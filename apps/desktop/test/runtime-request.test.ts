@@ -6,7 +6,7 @@ describe("renderer runtime request capability", () => {
     const desktop = join(process.cwd(), "apps", "desktop");
     const bridge = readFileSync(join(desktop, "native", "host", "src", "bridge.rs"), "utf8");
     const renderer = readFileSync(join(desktop, "src", "renderer.tsx"), "utf8");
-    expect(bridge).toContain("pub const INIT_SCRIPT");
+    expect(bridge).toContain("const INIT_SCRIPT: &str");
     expect(bridge).not.toMatch(/getRuntime|atm:get-runtime/u);
     expect(bridge).not.toMatch(/\bruntime\s*[:,]/u);
     expect(renderer).not.toContain("desktop?.runtime");

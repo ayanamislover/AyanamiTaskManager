@@ -1,43 +1,5 @@
-const eventLabels: Record<string, string> = {
-  "quick.created": "创建临时任务",
-  "quick.updated": "更新临时任务",
-  "quick.promoted": "临时任务已晋升",
-  "project.creating": "开始创建项目",
-  "project.created": "项目已创建",
-  "project.archived": "项目已归档",
-  "project.restored": "项目已恢复",
-  "project.restore_requested": "Agent 请求恢复项目",
-  "project.restore_approved": "已授权恢复项目",
-  "project.restore_rejected": "已拒绝恢复项目",
-  "project.summary.updated": "项目摘要已更新",
-  "project.trashed": "项目已移入垃圾箱",
-  "project.update.drafted": "项目更新草稿已生成",
-  "project.update.published": "项目更新已发布",
-  "objective.created": "目标已创建",
-  "milestone.created": "里程碑已创建",
-  "work.created": "任务已创建",
-  "work.started": "任务已开始",
-  "work.claimed": "任务已领取",
-  "work.blocked": "任务进入阻塞",
-  "work.waiting": "任务进入等待",
-  "work.completed": "任务已完成",
-  "work.cancelled": "任务已取消",
-  "work.reopened": "任务已重新打开",
-  "work.verification_requested": "任务已提交验收",
-  "work.progressed": "任务进度已更新",
-  "progress.added": "任务进度已更新",
-  "project.progress.added": "项目进度已更新",
-  "checklist.updated": "检查项已更新",
-  "record.created": "项目记录已创建",
-  "agent.joined": "Agent 已加入",
-  "agent.resumed": "Agent 已接回会话",
-  "agent.left": "Agent 已离开",
-  "agent.git_context.updated": "Agent Git 上下文已刷新",
-  "backup.created": "备份已创建",
-  "backup.restored": "备份已恢复",
-  "database.recovered": "项目数据库已恢复",
-  "import.agenttask.applied": "旧任务账本已导入",
-};
+import { createElement, type ReactNode } from "react";
+import { defaultI18n, type Catalog, type I18n } from "./i18n/index.js";
 
 export interface TimelineEventPresentation {
   id: string;
@@ -45,7 +7,12 @@ export interface TimelineEventPresentation {
   type: string;
   category: string;
   title: string;
+  /** 服务端拼好的中文正文（`present.rs`，与 Agent 看到的同一句）：只在中文界面里有。 */
   detail: string | null;
+  /** 英文界面按事件类型与 `facts` 从目录拼的正文；没有 `facts` 的事件为 `null`，退回事件叫法。 */
+  sentence: ReactNode;
+  /** 英文正文里原样带出的用户数据，判断业务键是否已经写进正文。 */
+  mentions: readonly string[];
   projectCode: string | null;
   projectName: string | null;
   subjectKey: string | null;
@@ -62,20 +29,147 @@ function numeric(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-export function eventLabel(code: string): string {
-  return eventLabels[code] ?? "项目发生变化";
+function finite(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-export function presentTimelineEvent(event: Record<string, unknown>): TimelineEventPresentation {
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+export function eventLabel(code: string, t: Catalog): string {
+  return (t.timeline.events as Record<string, string>)[code] ?? t.timeline.fallback;
+}
+
+/**
+ * 英文正文（ATM-T-1240）：与 `service/src/read/present.rs` 的句式一一对应，字段来自界面应答里的 `facts`
+ * （服务端按 `present.rs` 的口径从 payload 取出、归一）。任务标题、Agent 写的说明、业务键这些用户数据
+ * 原样带出，包进 `data-user-content` 节点：它们可能是中文，那是数据，不是界面文字。
+ */
+function englishSentence(
+  type: string,
+  facts: Record<string, unknown>,
+  key: string | null,
+  actor: string | null,
+  t: Catalog,
+): { sentence: ReactNode; mentions: string[] } {
+  const s = t.timeline.sentence;
+  const mentions: string[] = [];
+  const data = (value: string | null): ReactNode => {
+    if (value === null) return null;
+    mentions.push(value);
+    return createElement("bdi", { "data-user-content": "" }, value);
+  };
+  const field = (name: string) => text(facts[name]);
+  const named = (labels: Record<string, string>, value: string | null): ReactNode =>
+    value !== null && Object.hasOwn(labels, value) ? labels[value] : data(value);
+  // 用到才取：只有真正写进正文的数据才算「正文里出现过」。
+  const summary = () => data(field("summary"));
+
+  const sentence = ((): ReactNode => {
+    if (type.startsWith("work.")) {
+      const label = s.label(data(key), data(field("title")));
+      const status = () => named(t.status.workItem, field("status"));
+      switch (type) {
+        case "work.created":
+          return s.work.created(label, status());
+        case "work.progressed":
+        case "work.blocked":
+          return s.work.progressed(label, finite(facts.from), finite(facts.to), summary());
+        case "work.completed":
+          return s.work.completed(label);
+        case "work.started":
+          return s.work.started(label);
+        case "work.claimed":
+          return s.work.claimed(label);
+        case "work.released":
+          return s.work.released(label);
+        case "work.verification_requested":
+          return s.work.verificationRequested(label);
+        case "work.waiting":
+          return s.work.waiting(label, summary());
+        case "work.cancelled":
+          return s.work.cancelled(label);
+        case "work.reopened":
+          return s.work.reopened(label);
+        case "work.moved":
+          return s.work.moved(label);
+        case "work.readied":
+          return s.work.readied(label);
+        case "work.relations_changed": {
+          const relations = record(facts.relations);
+          const changes: ReactNode[] = [];
+          if (Array.isArray(relations?.dependsOn))
+            changes.push(s.work.dependsOn(relations.dependsOn.map((item) => data(String(item)))));
+          if (relations && "discoveredFrom" in relations)
+            changes.push(s.work.discoveredFrom(data(text(relations.discoveredFrom))));
+          return s.work.relations(label, changes);
+        }
+        default:
+          return s.work.other(label, data(field("operation")), status(), summary());
+      }
+    }
+    const agent = () => named(actorNames(t), field("agent") ?? actor);
+    if (type.startsWith("backup."))
+      return s.backup(data(field("scope")), data(field("reason")), data(field("code")));
+    switch (type) {
+      case "record.created":
+        return s.record(field("kind") === "DECISION", data(key), data(field("title")), summary());
+      case "project.update.published":
+      case "project.update.drafted":
+        return s.projectUpdate(summary());
+      case "checklist.updated":
+        return s.checklist(data(field("taskKey")), named(s.checklistStatus, field("status")));
+      case "checklist.batch_updated":
+        return s.checklistBatch(data(field("taskKey") ?? key), finite(facts.itemCount));
+      case "agent.joined":
+        return s.agentJoined(agent(), named(t.status.other, field("role")));
+      case "agent.left":
+      case "agent.force_closed":
+        return s.agentLeft(agent(), summary());
+      case "agent.git_context.updated": {
+        const dirty = typeof facts.dirty === "boolean" ? facts.dirty : null;
+        return s.gitContext(agent(), data(field("branch")), data(field("head")), dirty);
+      }
+      case "objective.created":
+        return s.objective(data(field("title")));
+      case "milestone.created":
+        return s.milestone(data(field("title")));
+      default:
+        return (
+          summary() ??
+          data(field("title")) ??
+          data(field("name")) ??
+          s.other(eventLabel(type, t), data(key))
+        );
+    }
+  })();
+  return { sentence: facts.undone === true ? s.undone(sentence) : sentence, mentions };
+}
+
+/**
+ * 中文界面照旧显示服务端拼好的标题与正文（`present.rs`）。英文界面按事件类型与 `facts` 从目录拼正文，
+ * 用户数据原样带出；没有 `facts` 的事件只显示事件叫法（ADR-018 第 4 节）。`i18n` 缺省是中文，只给只取
+ * `id` 的调用点用。
+ */
+export function presentTimelineEvent(
+  event: Record<string, unknown>,
+  i18n: I18n = defaultI18n,
+): TimelineEventPresentation {
   const type = text(event.type) ?? "unknown";
   const sequence = numeric(event.sequence ?? event.seq);
-  const category = eventLabel(type);
-  const title = text(event.title) ?? text(event.summary) ?? category;
+  const category = eventLabel(type, i18n.t);
+  const serverText = i18n.lang === "zh-CN";
+  const title = (serverText ? (text(event.title) ?? text(event.summary)) : null) ?? category;
   const projectCode = text(event.projectCode ?? event.project_code);
   const projectName = text(event.projectName ?? event.project_name);
   const subjectKey = text(event.key ?? event.subjectKey ?? event.workItemKey ?? event.taskKey);
   const actor = text(event.actor ?? event.actor_id);
   const occurredAt = text(event.created_at ?? event.createdAt ?? event.at);
+  const facts = serverText ? null : record(event.facts);
+  const english = facts ? englishSentence(type, facts, subjectKey, actor, i18n.t) : null;
 
   return {
     id: String(sequence ?? text(event.id) ?? `${type}:${occurredAt ?? title}`),
@@ -83,7 +177,9 @@ export function presentTimelineEvent(event: Record<string, unknown>): TimelineEv
     type,
     category,
     title,
-    detail: text(event.detail),
+    detail: serverText ? text(event.detail) : null,
+    sentence: english?.sentence ?? null,
+    mentions: english?.mentions ?? [],
     projectCode,
     projectName,
     subjectKey,
@@ -115,14 +211,19 @@ const INTERNAL_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/u;
 
 /** 时间线上要显示的业务键；内部 id 和已经写在正文里的键都不再单独重复一遍。 */
 export function visibleSubjectKey(item: TimelineEventPresentation): string | null {
-  if (!item.subjectKey || INTERNAL_ID.test(item.subjectKey)) return null;
-  if (item.detail?.includes(item.subjectKey)) return null;
-  return item.subjectKey;
+  const key = item.subjectKey;
+  if (!key || INTERNAL_ID.test(key)) return null;
+  if (item.detail?.includes(key) || item.mentions.some((value) => value.includes(key))) return null;
+  return key;
 }
 
-export function timelineActorLabel(actor: string | null): string | null {
+/** 两个不是 Agent 的主体：系统，以及用户本人（叫法与任务负责人 `USER` 共用 `common.desktopUser`）。 */
+function actorNames(t: Catalog): Record<"SYSTEM" | "USER", string> {
+  return { SYSTEM: t.timeline.actor.SYSTEM, USER: t.common.desktopUser };
+}
+
+export function timelineActorLabel(actor: string | null, t: Catalog): string | null {
   if (!actor) return null;
-  if (actor === "SYSTEM") return "系统";
-  if (actor === "USER") return "桌面用户";
+  if (actor === "SYSTEM" || actor === "USER") return actorNames(t)[actor];
   return actor;
 }

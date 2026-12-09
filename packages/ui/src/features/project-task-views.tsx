@@ -10,7 +10,8 @@ import {
   SectionLoadError,
 } from "../components/async-state.js";
 import { taskRowInteractionProps } from "../components/keyboard-interactions.js";
-import { formatTime, priorityLabels, Status } from "../presentation.js";
+import { useI18n } from "../i18n/index.js";
+import { formatTime, priorityLabel, Status } from "../presentation.js";
 import { presentTimelineEvent } from "../timeline-events.js";
 import type { ProjectTaskSort, ProjectTaskSortField } from "../task-sort.js";
 import { SystemEventsToggle, TimelineEventRow, useTimelineEvents } from "./timeline.js";
@@ -55,6 +56,9 @@ export function ProjectTaskViews({
   onOpenTask: (key: string) => void;
   onExtractKnowledge?: (recordKey: string) => void | Promise<void>;
 }) {
+  const i18n = useI18n();
+  const { t } = i18n;
+  const v = t.tasks.views;
   const timeline = useTimelineEvents((events.data?.events ?? []) as Record<string, unknown>[]);
   const content = () => {
     if (tasks.isLoading && tasks.items.length === 0) return <LoadingRows count={6} />;
@@ -63,7 +67,7 @@ export function ProjectTaskViews({
         <>
           <ErrorState error={tasks.error} />
           <button className="atm-button" onClick={() => void tasks.retry()}>
-            重试加载
+            {v.retryLoad}
           </button>
         </>
       );
@@ -83,54 +87,43 @@ export function ProjectTaskViews({
         );
       return records.items.length ? (
         <>
-          <CursorLoadStatus
-            loadedCount={records.items.length}
-            hasMore={records.hasMore}
-            loading={records.isFetchingNextPage}
-            error={records.error}
-            onRetry={() => void records.retry()}
-          />
+          {/* 与任务列表同一口径：全部读完且没出错时不显示「已加载 N 项，已全部加载」。 */}
+          {records.error || records.isFetchingNextPage || records.hasMore ? (
+            <CursorLoadStatus
+              loadedCount={records.items.length}
+              hasMore={records.hasMore}
+              loading={records.isFetchingNextPage}
+              error={records.error}
+              onRetry={() => void records.retry()}
+            />
+          ) : null}
           <div className="atm-list">
             {records.items.map((record: any) => (
               <article className="atm-record" key={record.id}>
                 <div className="atm-actions" style={{ justifyContent: "space-between" }}>
                   <span className="atm-badge">
-                    {(
-                      {
-                        DECISION: "决策",
-                        CONSTRAINT: "约束",
-                        FACT: "事实",
-                        RISK: "风险",
-                        REFERENCE: "参考",
-                        LESSON: "经验",
-                        VERIFICATION: "验证",
-                        WAIVER: "豁免",
-                      } as Record<string, string>
-                    )[record.kind] ?? record.kind}
+                    {(t.records.kind as Record<string, string>)[record.kind] ?? record.kind}
                   </span>
                   <span className="atm-row-sub">
-                    {record.sourceType === "USER"
-                      ? "用户"
-                      : record.sourceType === "AGENT"
-                        ? "Agent"
-                        : record.sourceType === "IMPORT"
-                          ? "导入"
-                          : "系统"}{" "}
-                    · {formatTime(record.updatedAt)}
+                    {(t.records.source as Record<string, string>)[record.sourceType] ??
+                      t.records.source.SYSTEM}{" "}
+                    · {formatTime(record.updatedAt, i18n)}
                   </span>
                 </div>
                 <h3>{record.title}</h3>
-                {record.topic ? <div className="atm-key">主题：{record.topic}</div> : null}
+                {record.topic ? (
+                  <div className="atm-key">{t.records.topic(record.topic)}</div>
+                ) : null}
                 {record.subjectKey ? (
-                  <div className="atm-key">主题标识：{record.subjectKey}</div>
+                  <div className="atm-key">{t.records.subjectKey(record.subjectKey)}</div>
                 ) : null}
                 <p>{record.summary}</p>
                 {record.relatedRecords.length ? (
-                  <div className="atm-row-sub">相关记录：{record.relatedRecords.join("、")}</div>
+                  <div className="atm-row-sub">{t.records.related(record.relatedRecords)}</div>
                 ) : null}
                 {record.detail ? (
                   <details>
-                    <summary>查看详情</summary>
+                    <summary>{t.records.showDetail}</summary>
                     <div className="atm-description">{record.detail}</div>
                   </details>
                 ) : null}
@@ -141,7 +134,7 @@ export function ProjectTaskViews({
                       type="button"
                       onClick={() => void onExtractKnowledge(record.key)}
                     >
-                      提炼为共享知识草稿
+                      {t.records.extractKnowledge}
                     </button>
                   </div>
                 ) : null}
@@ -152,7 +145,7 @@ export function ProjectTaskViews({
       ) : (
         <>
           <CursorLoadStatus loadedCount={0} hasMore={false} />
-          <Empty title="还没有项目记录" text="把决策、约束、风险和验证保存为持久上下文。" />
+          <Empty title={t.records.emptyTitle} text={t.records.emptyText} />
         </>
       );
     }
@@ -161,9 +154,7 @@ export function ProjectTaskViews({
       // 读失败不是「没有项目事件」：首读失败给错误和重试；读到过就留着，并说明刷新失败。
       const failure = events.error ? (
         <SectionLoadError
-          message={
-            events.data ? "项目时间线刷新失败，下面是上次读到的内容。" : "项目时间线没能读出来。"
-          }
+          message={events.data ? v.timeline.refreshFailed : v.timeline.loadFailed}
           onRetry={() => void events.refetch()}
         />
       ) : null;
@@ -193,11 +184,11 @@ export function ProjectTaskViews({
             </div>
           ) : (
             <Empty
-              title="没有项目事件"
+              title={v.timeline.emptyTitle}
               text={
                 timeline.hiddenCount
-                  ? `只有 ${timeline.hiddenCount} 条系统事件，勾选「显示系统事件」查看。`
-                  : "任务发生变化后会显示在这里。"
+                  ? v.timeline.onlySystem(timeline.hiddenCount)
+                  : v.timeline.emptyText
               }
             />
           )}
@@ -215,19 +206,19 @@ export function ProjectTaskViews({
         <IncompleteEmpty
           loading={incomplete.reading}
           error={incomplete.error}
-          found="没有匹配的任务"
-          scope="任务"
+          found={v.noMatchFound}
+          scope={t.common.scopeTasks}
         />
       ) : (
-        <Empty title="没有匹配任务" text="调整筛选或创建任务。" />
+        <Empty title={v.emptyTitle} text={v.emptyText} />
       );
     }
     if (view === "board") {
       const columns = [
-        ["待开始", ["BACKLOG", "READY"]],
-        ["进行中", ["CLAIMED", "IN_PROGRESS"]],
-        ["受阻", ["BLOCKED", "WAITING_USER", "WAITING_AGENT"]],
-        ["验收与完成", ["VERIFYING", "DONE"]],
+        [v.board.notStarted, ["BACKLOG", "READY"]],
+        [v.board.inProgress, ["CLAIMED", "IN_PROGRESS"]],
+        [v.board.blocked, ["BLOCKED", "WAITING_USER", "WAITING_AGENT"]],
+        [v.board.done, ["VERIFYING", "DONE"]],
       ] as const;
       return (
         <div className="atm-board">
@@ -283,13 +274,13 @@ export function ProjectTaskViews({
             {task.title}
           </span>
           {task.discoveredFrom ? (
-            <span className="atm-badge" title={`工作中发现于 ${task.discoveredFrom}`}>
-              发现于 {task.discoveredFrom}
+            <span className="atm-badge" title={v.discoveredFromTitle(task.discoveredFrom)}>
+              {v.discoveredFrom(task.discoveredFrom)}
             </span>
           ) : null}
           {task.discoveredCount ? (
-            <span className="atm-badge" title={`工作中发现 ${task.discoveredCount} 项`}>
-              发现 {task.discoveredCount}
+            <span className="atm-badge" title={v.discoveredTitle(task.discoveredCount)}>
+              {v.discovered(task.discoveredCount)}
             </span>
           ) : null}
           <Status value={task.status} />
@@ -305,39 +296,47 @@ export function ProjectTaskViews({
       <table className="atm-table">
         {/* 比例定死，窗口变窄时一起等比缩，而不是让任务列把别人挤没。
             数值按 1366 宽下的实测下限定：可排序表头自带图标，「更新时间」表头
-            本身就要 76px、「优先级」要 65px，比单元格文本更吃宽度。 */}
+            本身就要 76px、「优先级」要 65px，比单元格文本更吃宽度。
+            状态与层级按英文定（T-1237）：「Waiting on you」徽章约 105px，加单元格内边距要 130px 上下，
+            「Root task」约 70px；9% / 7% 在 1366~1440 宽下会把它们截掉。从任务列与阻塞列匀出来，
+            阻塞原因本来就折成两行、超出截断，在任务抽屉里看全文。 */}
         <colgroup>
-          <col style={{ width: "27%" }} />
-          <col style={{ width: "9%" }} />
-          <col style={{ width: "9%" }} />
+          <col style={{ width: "25%" }} />
+          <col style={{ width: "13%" }} />
+          <col style={{ width: "8%" }} />
           <col style={{ width: "11%" }} />
-          <col style={{ width: "7%" }} />
-          <col style={{ width: "16%" }} />
+          <col style={{ width: "8%" }} />
+          <col style={{ width: "14%" }} />
           <col style={{ width: "7%" }} />
           <col style={{ width: "14%" }} />
         </colgroup>
         <thead>
           <tr>
-            <ProjectTaskSortHeader field="task" label="任务" sort={taskSort} onSort={onTaskSort} />
+            <ProjectTaskSortHeader
+              field="task"
+              label={v.column.task}
+              sort={taskSort}
+              onSort={onTaskSort}
+            />
             <ProjectTaskSortHeader
               field="status"
-              label="状态"
+              label={v.column.status}
               sort={taskSort}
               onSort={onTaskSort}
             />
             <ProjectTaskSortHeader
               field="priority"
-              label="优先级"
+              label={v.column.priority}
               sort={taskSort}
               onSort={onTaskSort}
             />
-            <th>负责人</th>
-            <th>层级</th>
-            <th>阻塞 / 等待</th>
-            <th>进度</th>
+            <th>{v.column.assignee}</th>
+            <th>{v.column.level}</th>
+            <th>{v.column.blocker}</th>
+            <th>{v.column.progress}</th>
             <ProjectTaskSortHeader
               field="updatedAt"
-              label="更新时间"
+              label={v.column.updatedAt}
               sort={taskSort}
               onSort={onTaskSort}
             />
@@ -348,10 +347,10 @@ export function ProjectTaskViews({
           <tbody className="atm-closed-tasks">
             <tr className="atm-table-section">
               <th colSpan={8} scope="rowgroup">
-                最近结束
+                {v.closed.title}
                 {closedTasks ? (
                   <span className="atm-row-sub">
-                    显示 {closedRows.length} / {closedTasks.total} 项
+                    {v.closed.shown(closedRows.length, closedTasks.total)}
                   </span>
                 ) : null}
               </th>
@@ -365,7 +364,7 @@ export function ProjectTaskViews({
   const taskRow = (task: any) => (
     <tr
       key={task.id}
-      {...taskRowInteractionProps(`打开任务 ${task.key}：${task.title}`, () =>
+      {...taskRowInteractionProps(t.common.openTaskAria(task.key, task.title), () =>
         onOpenTask(task.key),
       )}
     >
@@ -376,14 +375,18 @@ export function ProjectTaskViews({
       <td>
         <Status value={task.status} />
       </td>
-      <td>{priorityLabels[task.priority] ?? task.priority}</td>
-      <td>{task.assigneeAgentId === "USER" ? "桌面用户" : (task.assigneeAgentId ?? "未分配")}</td>
-      <td className="atm-key">{task.parentId ? "子任务" : "根任务"}</td>
+      <td>{priorityLabel(task.priority, i18n)}</td>
+      <td>
+        {task.assigneeAgentId === "USER"
+          ? t.common.desktopUser
+          : (task.assigneeAgentId ?? v.unassigned)}
+      </td>
+      <td className="atm-key">{task.parentId ? v.subtask : v.rootTask}</td>
       <td>
         <span className="atm-cell-wrap">{task.blockedReason || task.waitingFor || "—"}</span>
       </td>
       <td className="atm-key">{Math.round(task.progress ?? 0)}%</td>
-      <td title={formatTime(task.updatedAt)}>{formatTime(task.updatedAt)}</td>
+      <td title={formatTime(task.updatedAt, i18n)}>{formatTime(task.updatedAt, i18n)}</td>
     </tr>
   );
   const showsTasks = view === "list" || view === "board" || view === "tree";
@@ -413,10 +416,10 @@ export function ProjectTaskViews({
           <div className="atm-closed-more">
             {closedTasks.error ? (
               <span className="atm-inline-error" role="alert">
-                已结束任务加载失败
+                {v.closed.failed}
               </span>
             ) : (
-              <span className="atm-row-sub">还有 {remainingClosed} 项已结束任务未加载</span>
+              <span className="atm-row-sub">{v.closed.remaining(remainingClosed)}</span>
             )}
             <button
               className="atm-button"
@@ -425,10 +428,10 @@ export function ProjectTaskViews({
               onClick={closedTasks.loadMore}
             >
               {closedTasks.isFetchingMore
-                ? "正在加载…"
+                ? v.closed.loading
                 : closedTasks.error
-                  ? "重试"
-                  : "加载更多已结束任务"}
+                  ? t.common.retry
+                  : v.closed.loadMore}
             </button>
           </div>
         ) : null}

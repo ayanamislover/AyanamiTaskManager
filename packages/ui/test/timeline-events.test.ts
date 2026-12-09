@@ -22,6 +22,8 @@ describe("presentTimelineEvent", () => {
       category: "任务已完成",
       title: "ATM-T-0049 已完成",
       detail: "Git Context 十类场景验收通过",
+      sentence: null,
+      mentions: [],
       projectCode: "ATM",
       projectName: "AyanamiTaskManager",
       subjectKey: "ATM-T-0049",

@@ -7,6 +7,7 @@ import { MutationErrorAlert } from "../components/async-state.js";
 import type { PresenceRootProps } from "../components/presence.js";
 import type { Notify } from "../contracts.js";
 import { useDialogAccessibility } from "../hooks/use-dialog-accessibility.js";
+import { useT } from "../i18n/index.js";
 
 export function CreateTaskModal({
   client,
@@ -22,6 +23,12 @@ export function CreateTaskModal({
 } & PresenceRootProps) {
   const queryClient = useQueryClient();
   const dialogRef = useDialogAccessibility(close, presenceRootProps["data-presence"] !== "closing");
+  const t = useT();
+  const c = t.tasks.create;
+  const priorityOptions = Object.entries(t.status.priority).map(([value, label]) => ({
+    value,
+    label,
+  }));
   const context = useQuery({
     queryKey: ["objectives", project],
     queryFn: () => client.projects.objectives(project),
@@ -30,16 +37,16 @@ export function CreateTaskModal({
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState("NORMAL");
   const [acceptance, setAcceptance] = useState("");
+  // 项目还没有目标时不发请求，提交时就地提示（文字来自目录，不靠抛错再显示 message）。
+  const [noObjective, setNoObjective] = useState(false);
   const mutation = useMutation({
-    mutationFn: async () => {
-      const objective = context.data?.find((item) => item.status === "ACTIVE") ?? context.data?.[0];
-      if (!objective) throw new Error("请先为项目创建活动目标");
-      return client.tasks.createAsUser(project, {
+    mutationFn: (objectiveId: string) =>
+      client.tasks.createAsUser(project, {
         opId: `ui-create-${crypto.randomUUID()}`,
         items: [
           {
             clientRef: "ui-task",
-            objectiveId: objective.id,
+            objectiveId,
             title,
             description,
             type: "TASK",
@@ -56,8 +63,7 @@ export function CreateTaskModal({
             verificationRequired: false,
           },
         ],
-      });
-    },
+      }),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["tasks", project] }),
@@ -65,7 +71,7 @@ export function CreateTaskModal({
         queryClient.invalidateQueries({ queryKey: ["brief", project] }),
         queryClient.invalidateQueries({ queryKey: ["overview"] }),
       ]);
-      notify("任务已创建");
+      notify(c.created);
       close();
     },
   });
@@ -80,15 +86,19 @@ export function CreateTaskModal({
         tabIndex={-1}
       >
         <header className="atm-modal-head">
-          <h2 id="create-task-title">新建任务</h2>
-          <button className="atm-button atm-icon-button" onClick={close} aria-label="关闭">
+          <h2 id="create-task-title">{c.title}</h2>
+          <button
+            className="atm-button atm-icon-button"
+            onClick={close}
+            aria-label={t.common.close}
+          >
             <X size={17} />
           </button>
         </header>
         <div className="atm-modal-body">
           <div className="atm-form">
             <div className="atm-field">
-              <label htmlFor="task-title">标题</label>
+              <label htmlFor="task-title">{c.fieldTitle}</label>
               <input
                 id="task-title"
                 value={title}
@@ -97,7 +107,7 @@ export function CreateTaskModal({
               />
             </div>
             <div className="atm-field">
-              <label htmlFor="task-description">说明</label>
+              <label htmlFor="task-description">{c.description}</label>
               <textarea
                 id="task-description"
                 value={description}
@@ -105,42 +115,47 @@ export function CreateTaskModal({
               />
             </div>
             <div className="atm-field">
-              <label htmlFor="task-priority">优先级</label>
+              <label htmlFor="task-priority">{c.priority}</label>
               <AtmSelect
                 id="task-priority"
-                ariaLabel="优先级"
+                ariaLabel={c.priority}
                 value={priority}
-                options={[
-                  { value: "LOW", label: "低" },
-                  { value: "NORMAL", label: "普通" },
-                  { value: "HIGH", label: "高" },
-                  { value: "CRITICAL", label: "紧急" },
-                ]}
+                options={priorityOptions}
                 onChange={setPriority}
               />
             </div>
             <div className="atm-field">
-              <label htmlFor="task-acceptance">验收标准</label>
+              <label htmlFor="task-acceptance">{c.acceptance}</label>
               <textarea
                 id="task-acceptance"
                 value={acceptance}
                 onChange={(e) => setAcceptance(e.target.value)}
-                placeholder="每行一条"
+                placeholder={c.acceptancePlaceholder}
               />
             </div>
             <MutationErrorAlert error={mutation.error} />
+            {noObjective ? (
+              <div className="atm-inline-error" role="alert">
+                {c.noObjective}
+              </div>
+            ) : null}
           </div>
         </div>
         <footer className="atm-modal-foot">
           <button className="atm-button" onClick={close}>
-            取消
+            {t.common.cancel}
           </button>
           <button
             className="atm-button primary"
             disabled={!title.trim() || mutation.isPending || context.isLoading}
-            onClick={() => mutation.mutate()}
+            onClick={() => {
+              const objective =
+                context.data?.find((item) => item.status === "ACTIVE") ?? context.data?.[0];
+              setNoObjective(!objective);
+              if (objective) mutation.mutate(objective.id);
+            }}
           >
-            创建任务
+            {c.submit}
           </button>
         </footer>
       </section>

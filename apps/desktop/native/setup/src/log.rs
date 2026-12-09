@@ -65,7 +65,7 @@ pub fn inform(text: &str) {
         MessageBoxW(
             std::ptr::null_mut(),
             wide(text).as_ptr(),
-            wide("AyanamiTaskManager 安装").as_ptr(),
+            wide(crate::i18n::DIALOG_TITLE.get()).as_ptr(),
             MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
         )
     };
@@ -80,7 +80,7 @@ pub fn warn(text: &str) {
         MessageBoxW(
             std::ptr::null_mut(),
             wide(text).as_ptr(),
-            wide("AyanamiTaskManager 安装").as_ptr(),
+            wide(crate::i18n::DIALOG_TITLE.get()).as_ptr(),
             MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
         )
     };
@@ -96,7 +96,7 @@ pub fn confirm(text: &str) -> bool {
         MessageBoxW(
             std::ptr::null_mut(),
             wide(text).as_ptr(),
-            wide("AyanamiTaskManager 安装").as_ptr(),
+            wide(crate::i18n::DIALOG_TITLE.get()).as_ptr(),
             MB_OKCANCEL | MB_ICONINFORMATION | MB_SETFOREGROUND,
         ) == IDOK
     }

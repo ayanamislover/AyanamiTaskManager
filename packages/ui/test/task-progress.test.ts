@@ -21,7 +21,7 @@ describe("taskProgressPresentation", () => {
     ).toEqual({
       phase: "VERIFYING",
       waitingOn: "AGENT",
-      phaseLabel: "验收中 · 等待 Agent",
+      phaseLabel: "待验收 · 等待 Agent",
       computed: 40,
       reported: 90,
       source: "CHECKLIST",
@@ -44,7 +44,7 @@ describe("taskProgressPresentation", () => {
     ).toMatchObject({
       phase: "IN_PROGRESS",
       waitingOn: "USER",
-      phaseLabel: "执行中 · 等待用户",
+      phaseLabel: "进行中 · 等待用户",
       totalWeight: 0,
       totalStages: 0,
     });
@@ -55,10 +55,10 @@ describe("taskProgressPresentation", () => {
       phaseBadgeLabel(taskProgressPresentation(task), String(task.status));
     expect(badge({ status: "IN_PROGRESS", phase: "IN_PROGRESS" })).toBeNull();
     expect(badge({ status: "IN_PROGRESS" })).toBeNull();
-    expect(badge({ status: "IN_PROGRESS", phase: "VERIFYING" })).toBe("验收中");
+    expect(badge({ status: "IN_PROGRESS", phase: "VERIFYING" })).toBe("待验收");
     expect(badge({ status: "IN_PROGRESS", phase: "IN_PROGRESS", waitingOn: "USER" })).toBe(
-      "执行中 · 等待用户",
+      "进行中 · 等待用户",
     );
-    expect(badge({ status: "WAITING_USER" })).toBe("执行中 · 等待用户");
+    expect(badge({ status: "WAITING_USER" })).toBe("进行中 · 等待用户");
   });
 });

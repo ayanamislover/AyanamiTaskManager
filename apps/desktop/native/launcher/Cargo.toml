@@ -16,6 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 atm-install-state = { path = "../install-state" }
+# 拒绝启动时的提示按界面语言（ADR-018）。
+atm-locale = { path = "../locale" }
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_UI_WindowsAndMessaging",

@@ -6,7 +6,7 @@
 //! - 续读参数带上 `types`（C-04）。
 
 use super::codec::{js_len, jsify};
-use super::present::present;
+use super::present::{facts, present};
 use super::views::parse_json;
 use super::{Ctx, db};
 use crate::write::Service;
@@ -39,6 +39,9 @@ impl Default for DeltaRequest {
 /// 服务层的一页事件（呈现之后）。
 pub(crate) struct Events {
     pub events: Vec<Value>,
+    /// 与 `events` 一一对应的界面拼句字段（[`facts`]）。只有界面的 `ui_events` 读它；
+    /// Agent 的 delta 与事件页只输出 `events`，形状与字节不变。
+    pub facts: Vec<Value>,
     pub has_more: bool,
 }
 
@@ -109,7 +112,7 @@ pub(crate) fn events(
         rows.reverse();
     }
     let has_more = rows.len() > bounded;
-    let events = rows
+    let (events, facts) = rows
         .into_iter()
         .take(bounded)
         .map(|(seq, kind, aggregate, actor, payload, at, op_id)| {
@@ -131,10 +134,15 @@ pub(crate) fn events(
             }
             e.insert("op_id".into(), json!(op_id));
             e.insert("at".into(), json!(at));
-            jsify(Value::Object(e))
+            let parts = facts(&kind, &shown.actor, &payload);
+            (jsify(Value::Object(e)), parts)
         })
-        .collect();
-    Ok(Events { events, has_more })
+        .unzip();
+    Ok(Events {
+        events,
+        facts,
+        has_more,
+    })
 }
 
 fn rest_path(code: &str, seq: i64) -> String {

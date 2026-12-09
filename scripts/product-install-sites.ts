@@ -56,11 +56,22 @@ export async function walkProductFiles(
 }
 
 /**
- * atm-setup 在开始菜单写的修复入口（`setup/src/env.rs` 的 `REPAIR_SHORTCUT_NAME`，有用例核对）。
+ * atm-setup 在开始菜单写的修复入口的两个候选名（`install-state/src/repair.rs` 的 `REPAIR_ZH` /
+ * `REPAIR_EN`，有用例核对）：新安装按安装时的语言命名，已有安装不改名（ADR-018）。
  * 名字里没有产品名：只按产品名找会漏掉它。distribution-smoke 第一次在干净机器上跑时，
- * 安装后的检查因此说「没有修复入口」，其实是查找漏了它（W8 关口在 CI 上）。
+ * 安装后的检查因此说「没有修复入口」，其实是查找漏了它（W8 关口在 CI 上）。两个名字都要认，
+ * 否则卸载后残留的 `ATM Repair.lnk` 会被漏查。
  */
-export const REPAIR_SHORTCUT_NAME = "ATM 修复.lnk";
+export const REPAIR_SHORTCUT_NAMES = ["ATM 修复.lnk", "ATM Repair.lnk"] as const;
+
+/** 这种语言下新安装写的修复入口名。 */
+export function repairShortcutName(language: "zh-CN" | "en"): string {
+  return language === "en" ? REPAIR_SHORTCUT_NAMES[1] : REPAIR_SHORTCUT_NAMES[0];
+}
+
+export function isRepairShortcutName(name: string): boolean {
+  return REPAIR_SHORTCUT_NAMES.some((candidate) => candidate.toLowerCase() === name.toLowerCase());
+}
 
 export async function findProductShortcuts(
   roots: string[] = productShortcutRoots(),
@@ -69,8 +80,7 @@ export async function findProductShortcuts(
   return found.filter((path) => {
     const name = basename(path).toLowerCase();
     return (
-      name.endsWith(".lnk") &&
-      (name.includes("ayanamitaskmanager") || name === REPAIR_SHORTCUT_NAME.toLowerCase())
+      name.endsWith(".lnk") && (name.includes("ayanamitaskmanager") || isRepairShortcutName(name))
     );
   });
 }

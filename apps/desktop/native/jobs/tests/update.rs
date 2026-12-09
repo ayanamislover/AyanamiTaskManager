@@ -284,6 +284,34 @@ fn portable_and_source_runs_do_not_take_part() {
     assert!(w.events().is_empty());
 }
 
+/// ADR-018：状态的说明与建议操作按宿主的当前语言生成；码与阶段不变（界面按码渲染）。
+#[test]
+fn the_status_text_follows_the_current_language() {
+    let w = world("update-english", true);
+    deliver(&w.feed, "3.1.0", 9, |_| {});
+    let status = atm_locale::scoped(atm_locale::Lang::En, || {
+        w.coordinator.check(&user()).unwrap().unwrap()
+    });
+    assert_eq!(
+        (status.phase.as_str(), status.code.as_str()),
+        ("READY", "UPDATE_READY")
+    );
+    assert_eq!(
+        status.message,
+        "3.1.0 is ready. Click \"Update now\" to restart and apply it"
+    );
+    assert_eq!(
+        status.action,
+        "The new version is ready. Click \"Update now\" to restart and apply it."
+    );
+    // 同一个协调器、中文：照旧。
+    let status = atm_locale::scoped(atm_locale::Lang::ZhCn, || {
+        w.coordinator.check(&user()).unwrap().unwrap()
+    });
+    assert_eq!(status.message, "3.1.0 已就绪，点击「立即更新」重启生效");
+    assert_eq!(status.action, "新版本已就绪，点击「立即更新」重启生效。");
+}
+
 #[test]
 fn a_check_reports_ready_once_and_apply_hands_over_the_manifest() {
     let w = world("update-ready", true);

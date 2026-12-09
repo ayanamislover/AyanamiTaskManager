@@ -44,7 +44,7 @@ export type Priority = z.infer<typeof PrioritySchema>;
 export const WORK_ITEM_STATUS_LABELS: Record<WorkItemStatus, string> = {
   BACKLOG: "待整理",
   READY: "可开始",
-  CLAIMED: "已认领",
+  CLAIMED: "已领取",
   IN_PROGRESS: "进行中",
   BLOCKED: "受阻",
   WAITING_AGENT: "等待其他 Agent",

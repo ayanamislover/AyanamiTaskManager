@@ -305,6 +305,18 @@ fn cancelling_kills_the_whole_tree_and_queued_runs_are_cancelled_directly() {
     let cancelled = d.cancel(&user(), &rb).unwrap();
     assert_eq!(cancelled["state"], "cancelled");
     assert_eq!(cancelled["error"], "用户取消");
+    // ADR-018 第 4 节：结束原因的码只在给用户的状态里（界面按码取文字）；共用的 `view()`
+    // （取消的回执、账本快照、手机端）字段集合不变。
+    assert!(cancelled.get("errorCode").is_none(), "{cancelled:?}");
+    let listed = d.status(&user()).unwrap()["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["run"] == rb.as_str())
+        .cloned()
+        .unwrap();
+    assert_eq!(listed["errorCode"], "CANCELLED_BY_USER", "{listed}");
+    assert_eq!(listed["error"], "用户取消");
     let view = d.cancel(&user(), &ra).unwrap();
     assert_eq!(view["state"], "cancelled");
     wait_for(

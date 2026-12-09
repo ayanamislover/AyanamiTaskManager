@@ -20,7 +20,7 @@ pub use checklist::{
     ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle, CompleteChecklist,
 };
 pub use create::{CreateItem, NewChecklist};
-pub use import::{ImportPlan, parse as parse_agenttask};
+pub use import::{ImportPlan, ImportWarning, parse as parse_agenttask};
 pub use patch::{COMPLETE_NOTE, EditFields, ExpectedFields, PatchItem, VerifyAndComplete};
 pub(crate) use patch::{auto_start_for_progress, claim_not_owned, invalid_transition};
 pub use planning::{

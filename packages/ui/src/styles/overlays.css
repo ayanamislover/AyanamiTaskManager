@@ -31,6 +31,10 @@
 .atm-command {
   transition: none;
 }
+/* 搜索结果每一行是按钮：不设网格时按内容收窄，只占对话框左半边。 */
+.atm-command-results {
+  display: grid;
+}
 .atm-modal-backdrop[data-presence="closing"] {
   opacity: 0;
   pointer-events: none;
@@ -285,6 +289,13 @@
 }
 .atm-check input {
   margin-top: 3px;
+}
+/* 勾选框旁的标题与副标题各占一行（总览的临时任务）：都是 span，不设块级会接在一起，长标题折到副标题里。 */
+.atm-check > span {
+  min-width: 0;
+}
+.atm-check > span > :is(.atm-row-title, .atm-row-sub) {
+  display: block;
 }
 .atm-checkline {
   padding: 2px 0;

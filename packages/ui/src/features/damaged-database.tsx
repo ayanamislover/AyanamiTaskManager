@@ -1,29 +1,33 @@
 import { Empty, ErrorState, LoadingRows, PageHead } from "../components/async-state.js";
 import type { DamagedBackup, DataSourceState } from "../contracts.js";
+import { useI18n } from "../i18n/index.js";
 import { backupKindLabel, formatTime } from "../presentation.js";
 
 type Damaged = Extract<DataSourceState, { state: "DAMAGED" }>;
+
+/** 恢复命令里的目录名与参数：命令行写法，原样显示。 */
+const QUARANTINE_DIR = "quarantine";
+const LIST_FLAG = "--list";
+const FROM_FLAG = "--from";
 
 /**
  * 恢复命令能用的整库备份（W8h）。宿主在后台逐份核对，核对完才有列表；`recover --offline` 默认用第一份可用的，
  * 这里把它标出来，命令里要输入的 ID 和这里显示的一致。
  */
 function BackupList({ source }: { source: Damaged }) {
+  const i18n = useI18n();
+  const t = i18n.t.data.damaged;
   if (source.backupsError) {
+    // 原因是存储层的原话（诊断文本）：主句来自目录，原话不翻译（ADR-018 第 4 节）。
     return (
       <div className="atm-panel-body">
-        <ErrorState error={new Error(`列不出备份：${source.backupsError}`)} />
+        <ErrorState message={t.listFailed(source.backupsError)} />
       </div>
     );
   }
   if (!source.backups) return <LoadingRows count={2} />;
   if (!source.backups.length) {
-    return (
-      <Empty
-        title="没有找到整库备份"
-        text="数据目录的 backups 里没有整库备份，恢复命令找不到可用的来源。请不要删除数据目录；可以先把它整个复制一份留存。"
-      />
-    );
+    return <Empty title={t.noBackupsTitle} text={t.noBackupsText} />;
   }
   const chosen = source.backups.find((backup) => backup.status === "USABLE");
   return (
@@ -32,19 +36,22 @@ function BackupList({ source }: { source: Damaged }) {
         <div className="atm-row" key={backup.id}>
           <div>
             <div className="atm-row-title">
-              {backupKindLabel(backup.kind)} · {formatTime(backup.createdAt)}
+              {backupKindLabel(backup.kind, i18n)} · {formatTime(backup.createdAt, i18n)}
             </div>
             <div className="atm-row-sub">
-              ID <code>{backup.id}</code>
-              {backup.problem ? ` · ${backup.problem}` : ""}
+              {t.id} <code>{backup.id}</code>
+              {backup.problem ? (
+                <>
+                  {" · "}
+                  <code data-diagnostic="">{backup.problem}</code>
+                </>
+              ) : null}
             </div>
           </div>
           {backup.status === "USABLE" ? (
-            <span className="atm-badge success">
-              {backup === chosen ? "恢复命令默认用这一份" : "可用"}
-            </span>
+            <span className="atm-badge success">{backup === chosen ? t.chosen : t.usable}</span>
           ) : (
-            <span className="atm-badge danger">不能用</span>
+            <span className="atm-badge danger">{t.unusable}</span>
           )}
         </div>
       ))}
@@ -63,55 +70,57 @@ export function DamagedDatabasePage({
   source: Damaged;
   copy: (text: string, label: string) => Promise<void>;
 }) {
+  const { t: all } = useI18n();
+  const t = all.data.damaged;
   return (
     <div className="atm-source-choice">
-      <PageHead
-        title="数据库读不出，需要从备份恢复"
-        description="ATM 这次没能打开 3.0 的数据库。为了不丢数据，ATM 没有改动它，也没有新建空库；恢复之前 Agent 暂时连不上。"
-      />
+      <PageHead title={t.title} description={t.description} />
       <section className="atm-panel">
         <div className="atm-panel-head">
-          <h2>从备份恢复</h2>
+          <h2>{t.restore}</h2>
         </div>
         <div className="atm-panel-body atm-source-choice-body">
           <ol className="atm-damaged-steps">
-            <li>从托盘菜单选「完全退出」，关掉 ATM。恢复时 ATM 不能开着。</li>
+            <li>{t.stepQuit}</li>
             <li>
-              打开
-              PowerShell（开始菜单搜索「PowerShell」），运行下面这条命令。它会选最近一份可用的整库备份，输入它显示的备份
-              ID 确认后开始恢复；当前的数据库整体移进 <code>quarantine</code>
-              ，不会删除。备份之后的修改不会回来。
+              {t.stepRun.before}
+              <code>{QUARANTINE_DIR}</code>
+              {t.stepRun.after}
             </li>
-            <li>恢复完成后重新打开 ATM。</li>
+            <li>{t.stepReopen}</li>
           </ol>
           <code className="atm-damaged-command">{source.command}</code>
           <div className="atm-actions">
             <button
               className="atm-button primary"
               type="button"
-              onClick={() => void copy(source.command, "恢复命令")}
+              onClick={() => void copy(source.command, t.copyLabel)}
             >
-              复制恢复命令
+              {t.copy}
             </button>
           </div>
           <p className="atm-muted atm-damaged-hint">
-            命令报告没有可用的备份时，在命令末尾加 <code>--list</code>{" "}
-            可以看每一份备份的问题；要用下面列表里别的一份，在命令末尾加 <code>--from</code> 和它的
-            ID。
+            {t.hint.before}
+            <code>{LIST_FLAG}</code>
+            {t.hint.middle}
+            <code>{FROM_FLAG}</code>
+            {t.hint.after}
           </p>
           <dl className="atm-source-choice-detail">
-            <dt>原因（原文）</dt>
-            <dd>{source.reason}</dd>
-            <dt>数据目录</dt>
+            <dt>{all.common.reasonVerbatim}</dt>
+            <dd>
+              <code data-diagnostic="">{source.reason}</code>
+            </dd>
+            <dt>{t.dataDir}</dt>
             <dd>{source.dataDir}</dd>
-            <dt>数据版本</dt>
+            <dt>{t.generation}</dt>
             <dd>{source.generation}</dd>
           </dl>
         </div>
       </section>
       <section className="atm-panel">
         <div className="atm-panel-head">
-          <h2>整库备份</h2>
+          <h2>{t.backups}</h2>
         </div>
         <BackupList source={source} />
       </section>

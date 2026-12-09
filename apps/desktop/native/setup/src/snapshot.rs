@@ -65,12 +65,14 @@ fn saved_root(env: &Env, txn: &str) -> PathBuf {
     env.txn_dir(txn).join("root")
 }
 
+/// Every shortcut a transaction may write or remove — the repair entry under both of its
+/// names (ADR-018), so a rollback puts back exactly the one that was there and uninstall
+/// misses neither. Snapshots taken by an older setup list only the Chinese name; restoring
+/// one of those leaves an English entry alone (that setup never wrote one).
 pub fn shortcut_paths(env: &Env) -> Vec<PathBuf> {
-    vec![
-        env.start_menu_shortcut(),
-        env.desktop_shortcut(),
-        env.repair_shortcut(),
-    ]
+    let mut paths = vec![env.start_menu_shortcut(), env.desktop_shortcut()];
+    paths.extend(env.repair_shortcuts());
+    paths
 }
 
 pub fn take(

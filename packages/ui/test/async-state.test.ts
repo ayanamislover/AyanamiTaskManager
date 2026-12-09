@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { LanguageProvider } from "../src/i18n/index.js";
 import {
   CursorLoadStatus,
   Empty,
@@ -34,6 +35,25 @@ describe("async state primitives", () => {
     expect(renderToStaticMarkup(createElement(ErrorState, { error: new Error("boom") }))).toBe(
       '<div class="atm-error"><div><strong>载入失败</strong><div>boom</div></div></div>',
     );
+  });
+
+  it("已本地化的 message 在英文下原样显示，不被 errorText 换成兜底", () => {
+    const render = (props: Parameters<typeof ErrorState>[0]) =>
+      renderToStaticMarkup(
+        createElement(
+          LanguageProvider,
+          { bridge: { language: { preference: "en", resolved: "en", source: "preference" } } },
+          createElement(ErrorState, props),
+        ),
+      );
+    expect(render({ message: "Project not found." })).toBe(
+      '<div class="atm-error"><div><strong>Couldn&#x27;t load</strong><div>Project not found.</div></div></div>',
+    );
+    expect(render({ title: "Backups", message: "Listing failed.", error: new Error("x") })).toBe(
+      '<div class="atm-error"><div><strong>Backups</strong><div>Listing failed.</div></div></div>',
+    );
+    // 对照：同一句话当 error 传，英文下只剩兜底——这正是 message 存在的理由。
+    expect(render({ error: "Project not found." })).not.toContain("Project not found.");
   });
 
   it("保持 cursor error/retry 与 live status 文案", () => {

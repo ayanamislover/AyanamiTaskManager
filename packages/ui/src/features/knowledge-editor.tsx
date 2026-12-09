@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { MutationErrorAlert } from "../components/async-state.js";
+import { useI18n } from "../i18n/index.js";
+import { KnowledgeErrorAlert } from "./knowledge-detail.js";
 import {
   displayList,
   KNOWLEDGE_SOURCE_LIMIT,
@@ -41,22 +42,27 @@ export function KnowledgeEditor({
   onKeepDraft: () => void;
   onDiscardDraft: () => void;
 }) {
+  const i18n = useI18n();
+  const all = i18n.t.knowledge;
+  const t = all.editor;
+  const catalog = i18n.t;
+  const list = (values: string[]) => displayList(values, catalog);
   const [listDrafts, setListDrafts] = useState({
-    tags: displayList(form.tags),
-    aliases: displayList(form.aliases),
-    appliesTo: displayList(form.appliesTo),
+    tags: list(form.tags),
+    aliases: list(form.aliases),
+    appliesTo: list(form.appliesTo),
   });
   useEffect(() => {
     setListDrafts((current) => {
       const next = { ...current };
       if (listValue(current.tags).join("\u0000") !== form.tags.join("\u0000")) {
-        next.tags = displayList(form.tags);
+        next.tags = displayList(form.tags, catalog);
       }
       if (listValue(current.aliases).join("\u0000") !== form.aliases.join("\u0000")) {
-        next.aliases = displayList(form.aliases);
+        next.aliases = displayList(form.aliases, catalog);
       }
       if (listValue(current.appliesTo).join("\u0000") !== form.appliesTo.join("\u0000")) {
-        next.appliesTo = displayList(form.appliesTo);
+        next.appliesTo = displayList(form.appliesTo, catalog);
       }
       return next.tags === current.tags &&
         next.aliases === current.aliases &&
@@ -64,7 +70,7 @@ export function KnowledgeEditor({
         ? current
         : next;
     });
-  }, [form.aliases, form.appliesTo, form.tags]);
+  }, [catalog, form.aliases, form.appliesTo, form.tags]);
   const updateListDraft = (key: keyof typeof listDrafts, value: string) => {
     onDirty();
     setListDrafts((current) => ({ ...current, [key]: value }));
@@ -82,12 +88,8 @@ export function KnowledgeEditor({
     <>
       <div className="atm-panel-head">
         <div>
-          <h2>{form.id ? "编辑知识" : "新建知识草稿"}</h2>
-          <div className="atm-row-sub">
-            {form.id
-              ? `当前版本 v${form.version}；保存会产生不可变新修订。`
-              : "导入和 Record 提炼只创建草稿，不会自动发布。"}
-          </div>
+          <h2>{form.id ? t.editTitle : t.draftTitle}</h2>
+          <div className="atm-row-sub">{form.id ? t.editHint(form.version) : t.draftHint}</div>
         </div>
       </div>
       <fieldset disabled={pending} className="atm-panel-body atm-form atm-knowledge-editor-form">
@@ -98,21 +100,21 @@ export function KnowledgeEditor({
         ) : null}
         {discardPrompt ? (
           <div className="atm-inline-warning atm-knowledge-discard-prompt" role="alert">
-            <strong>当前草稿尚未保存</strong>
-            <span>切换操作不会自动丢弃内容，请选择下一步。</span>
+            <strong>{t.discardTitle}</strong>
+            <span>{t.discardText}</span>
             <div className="atm-actions">
               <button className="atm-button" type="button" onClick={onKeepDraft}>
-                继续编辑
+                {t.keepEditing}
               </button>
               <button className="atm-button danger" type="button" onClick={onDiscardDraft}>
-                放弃草稿并继续
+                {t.discard}
               </button>
             </div>
           </div>
         ) : null}
         <div className="atm-form-grid">
           <div className="atm-field">
-            <label htmlFor="knowledge-title">标题</label>
+            <label htmlFor="knowledge-title">{all.fields.title}</label>
             <input
               id="knowledge-title"
               value={form.title}
@@ -121,7 +123,7 @@ export function KnowledgeEditor({
             />
           </div>
           <div className="atm-field">
-            <label htmlFor="knowledge-slug">Slug</label>
+            <label htmlFor="knowledge-slug">{all.fields.slug}</label>
             <input
               id="knowledge-slug"
               value={form.slug}
@@ -130,7 +132,7 @@ export function KnowledgeEditor({
           </div>
         </div>
         <div className="atm-field">
-          <label htmlFor="knowledge-summary">摘要</label>
+          <label htmlFor="knowledge-summary">{all.fields.summary}</label>
           <textarea
             id="knowledge-summary"
             rows={3}
@@ -139,7 +141,7 @@ export function KnowledgeEditor({
           />
         </div>
         <div className="atm-field">
-          <label htmlFor="knowledge-use-when">使用场景</label>
+          <label htmlFor="knowledge-use-when">{all.fields.useWhen}</label>
           <textarea
             id="knowledge-use-when"
             rows={2}
@@ -149,38 +151,38 @@ export function KnowledgeEditor({
         </div>
         <div className="atm-form-grid">
           <div className="atm-field">
-            <label htmlFor="knowledge-tags">标签</label>
+            <label htmlFor="knowledge-tags">{all.fields.tags}</label>
             <input
               id="knowledge-tags"
               value={listDrafts.tags}
-              placeholder="用逗号、顿号或换行分隔"
+              placeholder={t.tagsPlaceholder}
               onChange={(event) => updateListDraft("tags", event.target.value)}
               onBlur={() => commitListDraft("tags")}
             />
           </div>
           <div className="atm-field">
-            <label htmlFor="knowledge-applies-to">适用范围</label>
+            <label htmlFor="knowledge-applies-to">{all.fields.appliesTo}</label>
             <input
               id="knowledge-applies-to"
               value={listDrafts.appliesTo}
-              placeholder="例如 Windows、SQLite"
+              placeholder={t.appliesToPlaceholder}
               onChange={(event) => updateListDraft("appliesTo", event.target.value)}
               onBlur={() => commitListDraft("appliesTo")}
             />
           </div>
         </div>
         <div className="atm-field">
-          <label htmlFor="knowledge-aliases">别名</label>
+          <label htmlFor="knowledge-aliases">{all.fields.aliases}</label>
           <input
             id="knowledge-aliases"
             value={listDrafts.aliases}
-            placeholder="可选，用逗号、顿号或换行分隔"
+            placeholder={t.aliasesPlaceholder}
             onChange={(event) => updateListDraft("aliases", event.target.value)}
             onBlur={() => commitListDraft("aliases")}
           />
         </div>
         <div className="atm-field">
-          <label htmlFor="knowledge-body">Markdown 正文</label>
+          <label htmlFor="knowledge-body">{all.fields.body}</label>
           <textarea
             id="knowledge-body"
             className="atm-knowledge-body-editor"
@@ -189,11 +191,11 @@ export function KnowledgeEditor({
             onChange={(event) => onChange("bodyMarkdown", event.target.value)}
             spellCheck={false}
           />
-          <small>正文按 Markdown 原文保存，不渲染不可信 HTML。</small>
+          <small>{t.bodyHint}</small>
         </div>
         <div className="atm-knowledge-sources">
           <div className="atm-row-title">
-            来源引用（{form.sourceRefs.length}/{KNOWLEDGE_SOURCE_LIMIT}）
+            {t.sourcesCount(form.sourceRefs.length, KNOWLEDGE_SOURCE_LIMIT)}
           </div>
           {form.sourceRefs.length ? (
             form.sourceRefs.map((source, index) => (
@@ -201,31 +203,35 @@ export function KnowledgeEditor({
                 className="atm-knowledge-source-row"
                 key={`${source.type}:${source.reference}:${index}`}
               >
-                <span className="atm-row-sub">{sourceLabel(source)}</span>
+                <span className="atm-row-sub">{sourceLabel(source, i18n.t)}</span>
                 <button
                   className="atm-button"
                   type="button"
-                  aria-label={`删除来源 ${sourceLabel(source)}`}
+                  aria-label={t.removeSourceAria(sourceLabel(source, i18n.t))}
                   onClick={() => onRemoveSource(index)}
                 >
-                  删除
+                  {t.removeSource}
                 </button>
               </div>
             ))
           ) : (
-            <div className="atm-row-sub">暂无来源引用。</div>
+            <div className="atm-row-sub">{t.noSources}</div>
           )}
           {form.sourceRefs.length > KNOWLEDGE_SOURCE_LIMIT ? (
             <div className="atm-inline-warning" role="alert">
-              来源引用超过 {KNOWLEDGE_SOURCE_LIMIT} 条上限，请删除多余来源后再保存。
+              {t.overLimit(KNOWLEDGE_SOURCE_LIMIT)}
             </div>
           ) : null}
           {pendingFileSource ? (
             <div className="atm-inline-warning" role="alert">
               <span>
                 {form.sourceRefs.length > KNOWLEDGE_SOURCE_LIMIT
-                  ? `当前有 ${form.sourceRefs.length} 条来源，超过 ${KNOWLEDGE_SOURCE_LIMIT} 条上限；请先删除超额来源，再决定是否加入本次导入文件“${pendingFileSource}”。`
-                  : `原有来源已完整保留，可直接保存；本次导入文件“${pendingFileSource}”仅作提示，尚未加入来源。`}
+                  ? t.pendingOverLimit(
+                      form.sourceRefs.length,
+                      KNOWLEDGE_SOURCE_LIMIT,
+                      pendingFileSource,
+                    )
+                  : t.pendingKept(pendingFileSource)}
               </span>
               <button
                 className="atm-button"
@@ -233,16 +239,16 @@ export function KnowledgeEditor({
                 disabled={form.sourceRefs.length >= KNOWLEDGE_SOURCE_LIMIT}
                 onClick={() => onAddFileSource?.()}
               >
-                添加导入文件来源
+                {t.addFileSource}
               </button>
             </div>
           ) : null}
         </div>
-        <MutationErrorAlert error={error} />
+        <KnowledgeErrorAlert error={error} />
       </fieldset>
       <footer className="atm-knowledge-actions">
         <button className="atm-button" type="button" onClick={onCancel} disabled={pending}>
-          取消编辑
+          {t.cancel}
         </button>
         <button
           className="atm-button primary"
@@ -256,7 +262,7 @@ export function KnowledgeEditor({
           }
           onClick={() => onSave(saveOverrides)}
         >
-          {pending ? "保存中…" : "确认保存修订"}
+          {pending ? t.saving : t.save}
         </button>
       </footer>
     </>

@@ -753,6 +753,8 @@ fn envelope_fields() -> Vec<(&'static str, &'static str, &'static str)> {
         fix: _,
         problems: _,
         details: _,
+        // 只给界面的子码（ADR-018 第 3 节第 6 条），不序列化，Agent 看不到，所以不进字段表。
+        reason: _,
     } = probe;
     vec![
         ("ok", "总有", "恒为 `false`。"),
