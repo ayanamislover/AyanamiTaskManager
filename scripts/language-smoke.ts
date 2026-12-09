@@ -18,6 +18,7 @@
 // 先于一切：这里拉起的宿主窗口不抢焦点、压在最底层（scripts/test-windows.ts）。
 import "./test-windows.js";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Page } from "@playwright/test";
@@ -43,7 +44,16 @@ const reportDir = assertSandboxDataDir(join(outputRoot, "language-smoke"));
 const shotsDir = join(outputRoot, "i18n-shots");
 const sandbox = assertSandboxDataDir(join(outputRoot, "language-smoke-sandbox"));
 
-const report: { checks: Array<{ name: string; passed: boolean; detail?: string }> } = {
+/** 报告带上这次跑的是哪个提交、哪个宿主二进制（评审 r2：报告要能对应到被评审的提交）。 */
+const report: {
+  commit: string | null;
+  dirty: boolean;
+  host: { path: string; sha256: string } | null;
+  checks: Array<{ name: string; passed: boolean; detail?: string }>;
+} = {
+  commit: null,
+  dirty: false,
+  host: null,
   checks: [],
 };
 
@@ -91,6 +101,16 @@ function smokeHostExe(): string {
 // 先拍 Run 快照再起宿主：快照读不到时宿主还没起来，没有要收拾的。
 const executable = smokeHostExe();
 const loginItems = snapshotLoginItems([executable]);
+{
+  const git = (args: string[]) =>
+    spawnSync("git", args, { cwd: repoRoot, encoding: "utf8", windowsHide: true }).stdout.trim();
+  report.commit = git(["rev-parse", "HEAD"]) || null;
+  report.dirty = git(["status", "--porcelain", "--untracked-files=no"]) !== "";
+  report.host = {
+    path: executable,
+    sha256: createHash("sha256").update(readFileSync(executable)).digest("hex"),
+  };
+}
 
 type Box = { home: string; n: string; env: NodeJS.ProcessEnv };
 
