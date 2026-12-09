@@ -252,26 +252,10 @@ pub struct UpdateStatus {
     pub version: Option<String>,
 }
 
-fn action_for(code: &str) -> &'static str {
-    match code {
-        "CHECK_FAILED" => "请检查本地更新目录中的安装包清单（atm-*.json）与安装包是否完整。",
-        "DOWNLOAD_FAILED" => "请确认更新包仍在本地更新目录中，并稍后重试。",
-        "VERIFY_FAILED" => "更新包不完整，请重新生成并投递完整安装包。",
-        "INSTALL_FAILED" => {
-            "更新没有装上，当前版本仍可使用；安装日志在安装目录的 state\\setup.log。"
-        }
-        "UPDATE_SOURCE_MISSING" => "当前没有待安装的本地更新，无需处理。",
-        "UPDATE_SOURCE_CONSUMED" => "本地更新已经装好，旧安装包已清理。",
-        "UPDATE_RUNNER_MISSING" => "找不到安装程序，请运行开始菜单里的「ATM 修复」。",
-        "UPDATE_UNSUPPORTED" => "便携版与源码运行不参与自动更新。",
-        "CHECKING" => "正在检查本地更新。",
-        "UPDATE_AVAILABLE" => "已发现新版本，正在下载并校验。",
-        "UP_TO_DATE" => "当前已是最新版本。",
-        "UPDATE_READY" => "新版本已就绪，点击「立即更新」重启生效。",
-        "INSTALLING" => "正在安装更新，完成后会自动重新打开。",
-        "UPDATE_INSTALLED" => "已更新到最新版本。",
-        _ => "当前版本仍可使用；请打开更新日志排查后重试。",
-    }
+/// 建议操作（ADR-018：按宿主进程的当前语言；修复入口的名字以开始菜单里实际存在的为准）。
+/// 码集合冻结在界面的 `DisplayErrorCode` 里，界面按 `code` 取自己的文字。
+fn action_for(code: &str) -> String {
+    crate::i18n::update_action(code, atm_install_state::repair::repair_entry_label())
 }
 
 /// 2.0 `sanitizeUpdateDetail`：空白归一，令牌（Authorization / Bearer / token= 一类）与本机路径换成占位
@@ -345,7 +329,7 @@ impl Diagnostics {
             } else {
                 message
             },
-            action: action_for(code).into(),
+            action: action_for(code),
             at: atm_install_state::startup::iso_utc((self.now)()),
             version: version.map(str::to_owned),
         };
@@ -481,7 +465,7 @@ impl Coordinator {
             "INSTALL",
             "IN_PROGRESS",
             "INSTALLING",
-            &format!("正在安装 {}，完成后会自动重新打开", candidate.version),
+            &crate::i18n::update_installing(&candidate.version),
             Some(&candidate.version),
         );
         Ok(Applied {
@@ -497,7 +481,7 @@ impl Coordinator {
             "INSTALL",
             "ERROR",
             "INSTALL_FAILED",
-            "安装程序没有启动",
+            crate::i18n::UPDATE_LAUNCH_FAILED.get(),
             version.as_deref(),
         )
     }
@@ -537,7 +521,7 @@ impl Coordinator {
                 "CHECK",
                 "SKIPPED",
                 "UPDATE_UNSUPPORTED",
-                "便携版与源码运行不参与自动更新",
+                crate::i18n::UPDATE_UNSUPPORTED.get(),
                 None,
             ));
         }
@@ -563,7 +547,7 @@ impl Coordinator {
                 "VERIFY",
                 "ERROR",
                 "VERIFY_FAILED",
-                &format!("{version} 的安装包不完整（{reason}）"),
+                &crate::i18n::update_package_incomplete(&version, reason),
                 Some(&version),
             ));
         }
@@ -573,7 +557,7 @@ impl Coordinator {
                 "READY",
                 "SUCCESS",
                 "UPDATE_READY",
-                &format!("{version} 已就绪，点击「立即更新」重启生效"),
+                &crate::i18n::update_ready(&version),
                 Some(&version),
             );
             self.set_ready(Some(candidate));
@@ -589,7 +573,7 @@ impl Coordinator {
                 "CHECK",
                 "SKIPPED",
                 "UPDATE_SOURCE_CONSUMED",
-                &format!("本地更新已安装完毕，已清理 {} 个文件", removed.len()),
+                &crate::i18n::update_source_consumed(removed.len()),
                 None,
             ));
         }
@@ -597,7 +581,7 @@ impl Coordinator {
             "CHECK",
             "SKIPPED",
             "UPDATE_SOURCE_MISSING",
-            "当前没有待安装的本地更新",
+            crate::i18n::UPDATE_SOURCE_MISSING.get(),
             None,
         ))
     }
@@ -631,7 +615,7 @@ impl Coordinator {
                 "READY",
                 "SUCCESS",
                 "UPDATE_INSTALLED",
-                &format!("已更新到 {}", self.current),
+                &crate::i18n::update_installed(&self.current),
                 Some(&self.current),
             ));
         }
@@ -649,7 +633,7 @@ impl Coordinator {
                 "INSTALL",
                 "ERROR",
                 "INSTALL_FAILED",
-                &format!("{target} 没有装上（{outcome}），当前仍是 {}", self.current),
+                &crate::i18n::update_not_installed(&target, outcome, &self.current),
                 Some(&target),
             ));
         }

@@ -7,6 +7,7 @@ mod log;
 mod env;
 mod fault;
 mod fsx;
+mod i18n;
 mod keepalive;
 mod legacy;
 mod maintain;
@@ -115,13 +116,13 @@ fn outcome_exit(outcome: Outcome) -> i32 {
 
 fn install(env: env::Env, args: &Args) -> i32 {
     let Some(manifest) = args.manifest.clone().or_else(manifest_beside_me) else {
-        log::warn("没有找到安装包清单（atm-x.y.z-win-x64.json）。");
+        log::warn(i18n::NO_MANIFEST.get());
         return EXIT_USAGE;
     };
     let package = match package::load(&manifest) {
         Ok(package) => package,
         Err(error) => {
-            log::warn(&format!("安装包无效：{error}"));
+            log::warn(&i18n::package_invalid(&error.to_string()));
             return EXIT_FAILED;
         }
     };
@@ -135,7 +136,7 @@ fn install(env: env::Env, args: &Args) -> i32 {
     ) {
         Ok(setup) => setup,
         Err(error) => {
-            log::warn(&format!("无法开始安装：{error}"));
+            log::warn(&i18n::cannot_start(&error));
             return EXIT_FAILED;
         }
     };
@@ -149,20 +150,18 @@ fn install(env: env::Env, args: &Args) -> i32 {
     match setup.install(&package, args.retry) {
         Ok(outcome) => {
             if !args.quiet {
-                log::inform(&format!("AyanamiTaskManager {version} 已安装。"));
+                log::inform(&i18n::installed(&version));
             }
             outcome_exit(outcome)
         }
         Err(error) if error.starts_with("ALREADY_INSTALLED") => {
             if !args.quiet {
-                log::inform(&format!(
-                    "AyanamiTaskManager {version} 已经安装，无需重复安装。"
-                ));
+                log::inform(&i18n::already_installed(&version));
             }
             EXIT_OK
         }
         Err(error) => {
-            log::warn(&format!("安装没有完成，原来的版本保持不变。\n\n{error}"));
+            log::warn(&i18n::install_failed(&error));
             // A transaction this call started has its outcome in the journal. Refused before
             // LOCK, the journal is still the previous one — its COMMITTED says nothing here.
             match journal_id(&setup) {
@@ -266,9 +265,24 @@ fn real_main() -> i32 {
     }
 }
 
+/// 界面语言（ADR-018 第 2 节）：`ATM_LANG` → `N` 的偏好文件 → Windows 显示语言，只读，不写偏好文件。
+/// 找不到 `N`（没有 `LOCALAPPDATA`）时跳过偏好文件。
+fn resolve_language() {
+    let resolved = match atm_install_state::startup::v3_root() {
+        Ok(n) => atm_locale::resolve(&n),
+        Err(_) => atm_locale::resolve_with(
+            &atm_locale::PrefsRead::Missing,
+            std::env::var(atm_locale::ENV_VAR).ok().as_deref(),
+            atm_locale::system_language,
+        ),
+    };
+    atm_locale::set_current(resolved.lang);
+}
+
 fn main() {
     #[cfg(feature = "drill")]
     env::pin_sandbox_v3_root();
+    resolve_language();
     atm_install_state::stop_std_handle_inheritance();
     fault::capture();
     std::process::exit(real_main());

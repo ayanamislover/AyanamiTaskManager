@@ -1,10 +1,13 @@
 //! COMMIT (§6 step 11) and uninstall's inverse: the Uninstall key, shortcuts (plus the
-//! "ATM 修复" entry), and the Run value — only if the user had it, keeping its arguments,
+//! repair entry, "ATM 修复" or "ATM Repair"), and the Run value — only if the user had it, keeping its arguments,
 //! now pointing straight at the root launcher instead of through `current`.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+
+use atm_install_state::{Transaction, repair};
+use atm_locale::Lang;
 
 use crate::env::{self, Env};
 use crate::fsx;
@@ -105,17 +108,55 @@ fn app_shortcut(env: &Env, toast_clsid: Option<String>) -> Shortcut {
     }
 }
 
-fn repair_shortcut(env: &Env) -> Shortcut {
+fn repair_shortcut(env: &Env, name: &str) -> Shortcut {
+    // The description goes with the entry's own name, not with this run's language.
+    let lang = if name == repair::REPAIR_EN {
+        Lang::En
+    } else {
+        Lang::ZhCn
+    };
     Shortcut {
         target: env.setup().display().to_string(),
         arguments: "--repair".into(),
         working_dir: env.install_root.display().to_string(),
         icon_path: env.launcher().display().to_string(),
         icon_index: 0,
-        description: "修复 AyanamiTaskManager 的安装".into(),
+        description: crate::i18n::REPAIR_SHORTCUT_DESCRIPTION.pick(lang).into(),
         app_user_model_id: None,
         toast_activator_clsid: None,
     }
+}
+
+/// The repair entry's name for a registration (ADR-018): the one this transaction fixed at
+/// LOCK, else whatever is in the Start menu now (an existing entry keeps its name), else the
+/// installer's language. Every writer of the shortcut — COMMIT, the `commitPending` retry and
+/// `--repair` — takes its name from here.
+pub fn chosen_repair_name(env: &Env, txn: Option<&Transaction>) -> &'static str {
+    if let Some(name) = txn
+        .and_then(|txn| txn.repair_shortcut.as_deref())
+        .and_then(|name| env::REPAIR_CANDIDATES.into_iter().find(|c| *c == name))
+    {
+        return name;
+    }
+    repair::repair_entry_in(Some(&env.start_menu_dir), atm_locale::current())
+}
+
+/// Write the repair entry under `name`, and never leave two: the other name goes if it is
+/// this install's (left by an interrupted transaction or copied by hand). The snapshot covers
+/// both names, so an undo puts back whichever was there before.
+fn write_repair_entry(env: &Env, name: &str) -> Result<(), String> {
+    shortcut::write(&env.repair_shortcut(name), &repair_shortcut(env, name))?;
+    for other in env::REPAIR_CANDIDATES.into_iter().filter(|c| *c != name) {
+        let path = env.repair_shortcut(other);
+        if let Some(value) = shortcut::read(&path)? {
+            if ours(env, &value.target) {
+                fs::remove_file(&path).map_err(|error| error.to_string())?;
+            } else {
+                say!("register: {} points elsewhere, kept", path.display());
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn commit(
@@ -123,6 +164,7 @@ pub fn commit(
     version: &str,
     snapshot: &Snapshot,
     first_install: bool,
+    repair_name: &str,
 ) -> Result<(), String> {
     registry::restore_key(
         &env.uninstall_key,
@@ -151,7 +193,7 @@ pub fn commit(
     if desktop.is_some() || first_install {
         shortcut::write(&env.desktop_shortcut(), &app_shortcut(env, toast))?;
     }
-    shortcut::write(&env.repair_shortcut(), &repair_shortcut(env))?;
+    write_repair_entry(env, repair_name)?;
     if let Some(run) = &snapshot.run {
         let arguments = run
             .as_string()
@@ -274,6 +316,98 @@ mod tests {
             r"C:\x\a b.exe"
         );
         assert_eq!(command_exe(r"C:\x\a.exe --background"), r"C:\x\a.exe");
+    }
+
+    fn scratch_env(name: &str) -> Env {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("target")
+            .join("setup-tests")
+            .join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let dir = std::path::absolute(dir).unwrap();
+        Env {
+            install_root: dir.join("install"),
+            data_dir: dir.join("data"),
+            v3_root: dir.join("v3-data"),
+            start_menu_dir: dir.join("start-menu"),
+            desktop_dir: dir.join("desktop"),
+            uninstall_key: r"Software\AyanamiTaskManagerUnitTest\Uninstall".into(),
+            run_key: r"Software\AyanamiTaskManagerUnitTest\Run".into(),
+            scheduler_dir: Some(dir.join("scheduler")),
+            sandbox: true,
+        }
+    }
+
+    fn entries(env: &Env) -> Vec<&'static str> {
+        env::REPAIR_CANDIDATES
+            .into_iter()
+            .filter(|name| env.repair_shortcut(name).is_file())
+            .collect()
+    }
+
+    fn txn_naming(name: Option<&str>) -> Transaction {
+        let mut txn = Transaction::new(
+            "t".into(),
+            Some("3.2.0".into()),
+            "3.3.0".into(),
+            atm_install_state::TxnKind::Install,
+        );
+        txn.repair_shortcut = name.map(str::to_owned);
+        txn
+    }
+
+    /// ADR-018：已有的修复入口不改名；没有时按语言命名；事务里定下的名字续做、撤销都不换；
+    /// 写完之后只剩一个入口（另一个名字是本安装的就删掉，指向别处的不动）。
+    #[test]
+    fn the_repair_entry_keeps_its_name_and_never_doubles() {
+        use atm_locale::scoped;
+        let (zh, en) = (repair::REPAIR_ZH, repair::REPAIR_EN);
+        let env = scratch_env("repair-entry-names");
+        let chosen =
+            |lang, txn: Option<&Transaction>| scoped(lang, || chosen_repair_name(&env, txn));
+        // 都没有：按语言。
+        assert_eq!(chosen(Lang::En, None), en);
+        assert_eq!(chosen(Lang::ZhCn, None), zh);
+        // 中文名 + 英文环境的升级（或 --repair）：沿用中文名，不多出第二个。
+        write_repair_entry(&env, zh).unwrap();
+        assert_eq!(chosen(Lang::En, None), zh);
+        write_repair_entry(&env, chosen(Lang::En, None)).unwrap();
+        assert_eq!(entries(&env), [zh]);
+        let written = shortcut::read(&env.repair_shortcut(zh)).unwrap().unwrap();
+        assert_eq!(written.arguments, "--repair");
+        assert_eq!(written.description, "修复 AyanamiTaskManager 的安装");
+        // 两个都在（被打断的事务、手工复制）：按语言取一个，写完只剩它。
+        fs::copy(env.repair_shortcut(zh), env.repair_shortcut(en)).unwrap();
+        assert_eq!(chosen(Lang::En, None), en);
+        write_repair_entry(&env, chosen(Lang::En, None)).unwrap();
+        assert_eq!(entries(&env), [en]);
+        let written = shortcut::read(&env.repair_shortcut(en)).unwrap().unwrap();
+        assert_eq!(
+            written.description,
+            "Repair the AyanamiTaskManager installation"
+        );
+        // 事务里记下的名字优先于开始菜单里现有的文件与语言（续做、--recover、撤销不换名）。
+        assert_eq!(chosen(Lang::En, Some(&txn_naming(Some(zh)))), zh);
+        // 旧日志没有这个字段、或写着不认识的名字：现查。
+        assert_eq!(chosen(Lang::ZhCn, Some(&txn_naming(None))), en);
+        assert_eq!(
+            chosen(Lang::ZhCn, Some(&txn_naming(Some(r"..\evil.lnk")))),
+            en
+        );
+        // 另一个名字指向别的程序：不是本安装的，不删。
+        let mut foreign = written.clone();
+        foreign.target = r"C:\Other\other.exe".into();
+        shortcut::write(&env.repair_shortcut(zh), &foreign).unwrap();
+        write_repair_entry(&env, en).unwrap();
+        assert_eq!(entries(&env), [zh, en]);
+        // 快照、回滚与卸载覆盖两个名字。
+        let paths = crate::snapshot::shortcut_paths(&env);
+        assert!(
+            paths.contains(&env.repair_shortcut(zh)) && paths.contains(&env.repair_shortcut(en))
+        );
+        let _ = fs::remove_dir_all(env.install_root.parent().unwrap());
     }
 
     #[test]

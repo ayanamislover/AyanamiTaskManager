@@ -63,7 +63,8 @@ import {
   writeShortcut,
   type ShortcutFields,
 } from "./windows-text.js";
-import { languageArg, withLanguage } from "./language-env.js";
+import { languageArg, withLanguage, type ScriptLanguage } from "./language-env.js";
+import { REPAIR_SHORTCUT_NAMES, repairShortcutName } from "./product-install-sites.js";
 
 const root = resolve(process.cwd());
 const drillRoot = resolve(root, "output", "drill");
@@ -101,6 +102,7 @@ type Journal = {
   commitPending?: boolean;
   undo?: { target: string; step: number } | null;
   started?: { pid: number } | null;
+  repairShortcut?: string | null;
 };
 
 const results: Array<{ scenario: string; check: string; passed: boolean; detail?: string }> = [];
@@ -142,7 +144,11 @@ class Sandbox {
     this.v3 = join(this.dir, "v3-data");
     this.registry = registryBase(this.dir);
   }
-  env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  /** `language`: the drill's `--lang` unless a scenario pins one (repair-name mixes both). */
+  env(
+    extra: Record<string, string> = {},
+    language: ScriptLanguage = languageArg(),
+  ): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = withLanguage(
       {
         ...process.env,
@@ -154,7 +160,7 @@ class Sandbox {
         APPDATA: join(this.dir, "appdata"),
         ...extra,
       },
-      languageArg(),
+      language,
     );
     for (const key of [
       "ATM_SETUP_DIE_AFTER",
@@ -236,9 +242,10 @@ function runSetup(
   setup: string,
   args: string[],
   extra: Record<string, string> = {},
+  language: ScriptLanguage = languageArg(),
 ): number {
   const result = spawnSync(setup, args, {
-    env: sandbox.env(extra),
+    env: sandbox.env(extra, language),
     stdio: "ignore",
     windowsHide: true,
     timeout: 240_000,
@@ -838,8 +845,11 @@ async function scenarioLifecycle(pkg: Packages): Promise<void> {
     "first install creates a desktop shortcut",
     existsSync(join(sandbox.dir, "desktop", "AyanamiTaskManager.lnk")),
   );
-  const repair = shortcut(join(sandbox.dir, "start-menu", "ayanami", "ATM 修复.lnk"));
-  check("repair shortcut → atm-setup --repair", repair?.args === "--repair", repair);
+  // ADR-018: a new install names the repair entry in the installer's language.
+  const repairName = repairShortcutName(languageArg());
+  const repair = shortcut(join(sandbox.dir, "start-menu", "ayanami", repairName));
+  check(`repair shortcut ${repairName} → atm-setup --repair`, repair?.args === "--repair", repair);
+  check("only one repair shortcut", repairEntries(sandbox).length === 1, repairEntries(sandbox));
   const uninstallKey = `${sandbox.registry}\\Uninstall\\AyanamiTaskManagerDesktop`;
   check(
     "Uninstall key points at atm-setup",
@@ -1075,6 +1085,109 @@ async function scenarioUpdate(pkg: Packages): Promise<void> {
     host,
     window,
   });
+  teardown(sandbox);
+}
+
+/** The repair entries in the sandbox's Start menu, by name. */
+function repairEntries(sandbox: Sandbox): string[] {
+  const dir = join(sandbox.dir, "start-menu", "ayanami");
+  return REPAIR_SHORTCUT_NAMES.filter((name) => existsSync(join(dir, name)));
+}
+
+/**
+ * ADR-018: the repair entry keeps the name it has. A Chinese-named entry survives an update, a
+ * `--repair` and a rollback run in English, and never gets a second (English) twin; with both
+ * names present (an interrupted transaction, a hand copy) the next registration keeps the one
+ * matching the language and removes the other; with none, `--repair` follows the language.
+ * Shortcuts are read through Shell.Application (`windows-text.ts`): on an English runner
+ * WScript.Shell reads a Chinese-named .lnk back empty.
+ */
+async function scenarioRepairName(pkg: Packages): Promise<void> {
+  currentScenario = "repair-name";
+  const sandbox = new Sandbox("repair-name");
+  reset(sandbox);
+  const [zh, en] = REPAIR_SHORTCUT_NAMES;
+  const dir = join(sandbox.dir, "start-menu", "ayanami");
+  const entryArgs = (name: string) => shortcut(join(dir, name))?.args;
+  process.stdout.write(`\n[${currentScenario}] install ${VERSION_A} in Chinese\n`);
+  check(
+    "install (zh-CN) exit 0",
+    runSetup(sandbox, pkg.a.setup, ["install", pkg.a.manifest, "--quiet"], {}, "zh-CN") === 0,
+    sandbox.log(),
+  );
+  check(
+    `a Chinese install writes ${zh}`,
+    repairEntries(sandbox).join() === zh,
+    repairEntries(sandbox),
+  );
+  check(`${zh} → atm-setup --repair`, entryArgs(zh) === "--repair", shortcut(join(dir, zh)));
+  killAll(sandbox.dir);
+
+  process.stdout.write(`[${currentScenario}] update to ${VERSION_B} in English\n`);
+  check(
+    "update (en) exit 0",
+    runSetup(
+      sandbox,
+      join(sandbox.install, "atm-setup.exe"),
+      ["--update", pkg.b.manifest, "--quiet"],
+      {},
+      "en",
+    ) === 0,
+    sandbox.log(),
+  );
+  await installed(sandbox, VERSION_B, VERSION_A);
+  check(
+    "the English update keeps the Chinese name, no second entry",
+    repairEntries(sandbox).join() === zh,
+    repairEntries(sandbox),
+  );
+  check(
+    "the transaction fixed that name at LOCK",
+    sandbox.journal()?.repairShortcut === zh,
+    sandbox.journal(),
+  );
+  check(
+    "--repair (en) exit 0, still only the Chinese entry",
+    runSetup(sandbox, join(sandbox.install, "atm-setup.exe"), ["--repair", "--quiet"], {}, "en") ===
+      0 && repairEntries(sandbox).join() === zh,
+    { entries: repairEntries(sandbox), log: sandbox.log() },
+  );
+
+  process.stdout.write(`[${currentScenario}] both names present\n`);
+  copyFileSync(join(dir, zh), join(dir, en));
+  check(
+    "--repair (en) with both: only the English one is left",
+    runSetup(sandbox, join(sandbox.install, "atm-setup.exe"), ["--repair", "--quiet"], {}, "en") ===
+      0 && repairEntries(sandbox).join() === en,
+    { entries: repairEntries(sandbox), log: sandbox.log() },
+  );
+  check(
+    "a rollback (zh-CN) keeps the existing English name",
+    runSetup(
+      sandbox,
+      join(sandbox.install, "atm-setup.exe"),
+      ["--rollback", "--quiet"],
+      {},
+      "zh-CN",
+    ) === 0 && repairEntries(sandbox).join() === en,
+    { entries: repairEntries(sandbox), log: sandbox.log() },
+  );
+  killAll(sandbox.dir);
+
+  process.stdout.write(`[${currentScenario}] none left\n`);
+  rmSync(join(dir, en));
+  check(
+    "--repair (zh-CN) with none: the Chinese name",
+    runSetup(
+      sandbox,
+      join(sandbox.install, "atm-setup.exe"),
+      ["--repair", "--quiet"],
+      {},
+      "zh-CN",
+    ) === 0 && repairEntries(sandbox).join() === zh,
+    { entries: repairEntries(sandbox), log: sandbox.log() },
+  );
+  check(`${zh} → atm-setup --repair`, entryArgs(zh) === "--repair", shortcut(join(dir, zh)));
   teardown(sandbox);
 }
 
@@ -2610,6 +2723,7 @@ async function main(): Promise<void> {
   const scenarios: Array<[string, (pkg: Packages) => Promise<void>]> = [
     ["lifecycle", scenarioLifecycle],
     ["update", scenarioUpdate],
+    ["repair-name", scenarioRepairName],
     ["review", scenarioReview],
     ["delayed", scenarioDelayed],
     ["job", scenarioJob],

@@ -20,6 +20,8 @@ atm-domain = { path = "../domain" }
 # doctor --offline 读转换清单与启动状态，与宿主同一套解析。
 atm-store = { path = "../store" }
 atm-install-state = { path = "../install-state" }
+# 帮助、用法与本地错误按界面语言（ADR-018）；--json 的输出不随语言变。
+atm-locale = { path = "../locale" }
 # doctor --offline 只读打开整库（与 store 同一个版本，不新增下载）。
 rusqlite = { version = "0.39", features = ["bundled"] }
 serde_json = { workspace = true }

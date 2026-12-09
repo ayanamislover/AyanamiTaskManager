@@ -60,33 +60,16 @@ impl Unavailable {
     }
 
     pub fn message(&self) -> String {
+        use crate::i18n;
         match self {
-            Unavailable::OverrideIncomplete => {
-                "ATM_ENDPOINT 与 ATM_TOKEN 必须同时设置（或都不设置）".into()
-            }
-            Unavailable::OverrideInvalid => {
-                "ATM_ENDPOINT 只能是 http://127.0.0.1:<端口>，ATM_TOKEN 不能为空或含控制字符".into()
-            }
-            Unavailable::NoDataRoot => {
-                "找不到 ATM 数据目录：没有 LOCALAPPDATA；请设置 ATM3_DATA_DIR".into()
-            }
-            Unavailable::DescriptorInvalid => {
-                "服务描述 runtime\\daemon.json 无效：请在托盘退出 ATM 后重新打开".into()
-            }
-            Unavailable::SourceConflict(s) => format!(
-                "ATM 需要用户在窗口里选择数据来源（{}）：请打开 ATM 窗口处理后再试",
-                s.reason
-            ),
-            Unavailable::Damaged(s) => format!(
-                "ATM 的数据库读不出（{}）：请从托盘完全退出 ATM，运行 atm recover --offline 从备份恢复后再试",
-                s.reason
-            ),
-            Unavailable::NotRunning { woke: true } => {
-                "AyanamiTaskManager 服务未运行：已尝试在后台启动，45 秒内没有就绪；请打开 ATM 桌面端".into()
-            }
-            Unavailable::NotRunning { woke: false } => {
-                "AyanamiTaskManager 服务未运行：请先启动 ATM 桌面端".into()
-            }
+            Unavailable::OverrideIncomplete => i18n::OVERRIDE_INCOMPLETE.get().into(),
+            Unavailable::OverrideInvalid => i18n::OVERRIDE_INVALID.get().into(),
+            Unavailable::NoDataRoot => i18n::NO_DATA_ROOT.get().into(),
+            Unavailable::DescriptorInvalid => i18n::DESCRIPTOR_INVALID.get().into(),
+            Unavailable::SourceConflict(s) => i18n::source_conflict(&s.reason),
+            Unavailable::Damaged(s) => i18n::database_damaged(&s.reason),
+            Unavailable::NotRunning { woke: true } => i18n::NOT_RUNNING_WOKE.get().into(),
+            Unavailable::NotRunning { woke: false } => i18n::NOT_RUNNING.get().into(),
         }
     }
 }

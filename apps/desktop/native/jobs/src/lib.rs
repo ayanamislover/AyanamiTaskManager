@@ -4,6 +4,7 @@
 //! System 主体只在这个 crate 里构造（`domain/tests/principal_guard.rs`）。
 
 pub mod agents;
+mod i18n;
 pub mod liveness;
 pub mod maintenance;
 pub mod metrics;

@@ -13,6 +13,7 @@
 //! 热回滚日志如实报出（`interrupted_write`），读的是 SQLite 在副本上回滚之后的状态；它不算问题，正常启动时服务会回滚。
 
 use crate::discover::{self, Unavailable};
+use crate::i18n;
 use atm_store::conversion::{Layout, ManifestState, read_manifest};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -29,18 +30,18 @@ pub fn doctor(root: &Path) -> Report {
     let layout = Layout::new(root);
     let exists = root.is_dir();
     if !exists {
-        problems.push("数据目录不存在：ATM 3 还没有在这台电脑上运行过".to_owned());
+        problems.push(i18n::DOCTOR_NO_DATA_ROOT.get().to_owned());
     }
 
     let conversion = match read_manifest(&layout) {
         ManifestState::Missing => json!({ "state": "MISSING" }),
         ManifestState::Corrupt => {
-            problems.push("转换清单 conversion.json 损坏".to_owned());
+            problems.push(i18n::DOCTOR_MANIFEST_CORRUPT.get().to_owned());
             json!({ "state": "CORRUPT" })
         }
         ManifestState::Present(m) => {
             if m.phase.as_str() != "PUBLISHED" {
-                problems.push(format!("数据转换没有完成（{}）", m.phase.as_str()));
+                problems.push(i18n::doctor_conversion_unfinished(m.phase.as_str()));
             }
             json!({
                 "state": "PRESENT",
@@ -53,15 +54,12 @@ pub fn doctor(root: &Path) -> Report {
     };
 
     let startup = discover::startup_state(root).map(|s| {
-        problems.push(format!("等待用户在 ATM 窗口里选择数据来源（{}）", s.reason));
+        problems.push(i18n::doctor_source_choice(&s.reason));
         json!({ "state": s.state, "since": s.since, "reason": s.reason })
     });
 
     let damaged = discover::damaged(root).map(|d| {
-        problems.push(format!(
-            "数据库读不出，等用户从备份恢复（{}）：退出 ATM 后运行 atm recover --offline",
-            d.reason
-        ));
+        problems.push(i18n::doctor_damaged(&d.reason));
         json!({ "since": d.since, "generation": d.generation, "reason": d.reason })
     });
 
@@ -71,7 +69,7 @@ pub fn doctor(root: &Path) -> Report {
             json!({ "descriptor": "PRESENT", "pid": d.pid, "pid_alive": discover::pid_alive(d.pid) })
         }
         Err(Unavailable::DescriptorInvalid) => {
-            problems.push("服务描述 runtime\\daemon.json 无效".to_owned());
+            problems.push(i18n::DOCTOR_DESCRIPTOR_INVALID.get().to_owned());
             json!({ "descriptor": "INVALID" })
         }
         Err(_) => json!({ "descriptor": "UNREADABLE" }),
@@ -131,17 +129,15 @@ pub fn keepalive(n: &Path, install_root: Option<&Path>) -> Value {
         .count();
     let user_quit = k::user_quit_applies(n, k::logon_id().as_deref());
     let reason = match (install_root, &registration) {
-        (None, _) => Some("不是安装版（便携版或开发构建）：没有保活任务".to_owned()),
-        (Some(_), None) => Some("setup 没有登记保活任务".to_owned()),
+        (None, _) => Some(i18n::KEEPALIVE_NOT_INSTALLED.get().to_owned()),
+        (Some(_), None) => Some(i18n::KEEPALIVE_NOT_RECORDED.get().to_owned()),
         (Some(_), Some(r)) if !r.registered => Some(
             r.reason
                 .clone()
-                .unwrap_or_else(|| "保活任务没有注册".to_owned()),
+                .unwrap_or_else(|| i18n::KEEPALIVE_NOT_REGISTERED.get().to_owned()),
         ),
-        _ if breaker.tripped() => {
-            Some("熔断：30 分钟内异常退出 3 次，等用户自己启动一次".to_owned())
-        }
-        _ if user_quit => Some("这次登录里用户从托盘退出过".to_owned()),
+        _ if breaker.tripped() => Some(i18n::KEEPALIVE_TRIPPED.get().to_owned()),
+        _ if user_quit => Some(i18n::KEEPALIVE_USER_QUIT.get().to_owned()),
         _ => None,
     };
     json!({
@@ -179,18 +175,16 @@ fn database(path: &Path, problems: &mut Vec<String>) -> Value {
     match read {
         Ok(facts) => {
             if facts["quick_check"] != "ok" {
-                problems.push(format!("整库完整性检查没有通过：{}", facts["quick_check"]));
+                problems.push(i18n::doctor_quick_check_failed(
+                    &facts["quick_check"].to_string(),
+                ));
             }
             if let (Value::Object(o), Value::Object(f)) = (&mut out, facts) {
                 o.extend(f);
             }
         }
         Err(e) => {
-            problems.push(if interrupted {
-                format!("整库打不开：{e}（库旁有上次写入中断留下的回滚日志，读的是回滚之后的副本）")
-            } else {
-                format!("整库打不开：{e}")
-            });
+            problems.push(i18n::doctor_database_unopenable(&e, interrupted));
             out["error"] = json!(e);
         }
     }

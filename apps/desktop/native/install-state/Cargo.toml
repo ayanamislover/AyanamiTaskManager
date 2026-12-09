@@ -13,6 +13,8 @@ publish.workspace = true
 smoke = []
 
 [dependencies]
+# 修复入口的名字按语言选（ADR-018，repair.rs）。
+atm-locale = { path = "../locale" }
 serde.workspace = true
 serde_json.workspace = true
 

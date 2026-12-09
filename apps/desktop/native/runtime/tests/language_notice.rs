@@ -6,7 +6,7 @@
 //!
 //! 每个新装中断用例都按顺序断言三件事：先断言恢复后真的进入了 `Serving`；再断言数据来源仍是新装
 //! （清单 `source_root` 为空，偏好文件里的 `hadData` 为假）；最后才断言记录为 `none`。
-//! 「发布未完成（`PUBLISHING`、尚未改名）」这一个中断点依赖 `Restart` 的前置修复，归 T-1235 验收。
+//! 「发布未完成（`PUBLISHING`、尚未改名）」这一个中断点依赖 `Restart` 的前置修复（ATM-T-1239），由 T-1235 验收。
 
 mod support;
 
@@ -88,6 +88,56 @@ fn a_fresh_install_interrupted_after_publishing_is_not_prompted() {
     let converted = boot_to_serving(&n, &l);
     assert!(!converted, "source_root must stay empty");
     assert_eq!(had_data(&n), Some(false));
+    assert_eq!(
+        settle_notice(&n, SYSTEM_EN, converted).unwrap(),
+        Some(LanguageNotice::None)
+    );
+}
+
+/// 新装英文系统，发布未完成时被打断（ADR-018 r4 P2-02，前置修复 ATM-T-1239）：上一次启动的 S1 写下了
+/// `PUBLISHING` 的清单、建好的空库还在 staging，没来得及改名发布。下次启动判定为 `Restart`，丢弃后重新建库。
+#[test]
+fn a_fresh_install_interrupted_while_publishing_is_not_prompted() {
+    let d = dir("lang-fresh-publishing");
+    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let layout = Layout::new(&n);
+    assert_eq!(host_first_run(&n), FirstRun::Written { had_data: false });
+    // 照 `fresh_install` 的步骤留下它在写清单与改名之间的样子：清单停在 PUBLISHING，发布物与 `A` 都还没有。
+    let interrupted = "01J000000000000000000GEN02";
+    let done = cv::fresh_install(&layout, interrupted, T).unwrap();
+    std::fs::create_dir_all(layout.staging(interrupted)).unwrap();
+    std::fs::rename(layout.data(), layout.staging(interrupted).join("data")).unwrap();
+    std::fs::remove_file(layout.authority()).unwrap();
+    cv::write_manifest(
+        &layout,
+        &cv::Manifest {
+            phase: cv::Phase::Publishing,
+            published_at: None,
+            ..done
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        cv::decide(&layout, false),
+        cv::Startup::Restart {
+            generation: interrupted.into()
+        }
+    );
+    // 再次启动：偏好文件已经有了，第一步不改它（这时 `N` 里有清单与 staging，重新判定会得出「有过数据」）。
+    assert_eq!(host_first_run(&n), FirstRun::Existing);
+    // 一：真的进入了 Serving，而且是重新发布的一代。
+    let converted = boot_to_serving(&n, &l);
+    let m = match cv::read_manifest(&layout) {
+        ManifestState::Present(m) => m,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(m.phase, cv::Phase::Published);
+    assert_ne!(m.generation, interrupted, "the attempt is discarded");
+    // 二：数据来源仍是新装。
+    assert!(!converted, "source_root must stay empty");
+    assert_eq!(m.source_root, None);
+    assert_eq!(had_data(&n), Some(false));
+    // 三：记录为 none。
     assert_eq!(
         settle_notice(&n, SYSTEM_EN, converted).unwrap(),
         Some(LanguageNotice::None)
