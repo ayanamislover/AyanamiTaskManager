@@ -298,11 +298,11 @@ fn the_status_text_follows_the_current_language() {
     );
     assert_eq!(
         status.message,
-        "3.1.0 is ready. Click Update now to restart into it"
+        "3.1.0 is ready. Click \"Update now\" to restart and apply it"
     );
     assert_eq!(
         status.action,
-        "The new version is ready. Click Update now to restart into it."
+        "The new version is ready. Click \"Update now\" to restart and apply it."
     );
     // 同一个协调器、中文：照旧。
     let status = atm_locale::scoped(atm_locale::Lang::ZhCn, || {

@@ -17,7 +17,7 @@ pub const NOTICE_BACKUP_FAILED: Text = Text::new("备份失败", "Backup failed"
 
 const ACTION_CHECK_FAILED: Text = Text::new(
     "请检查本地更新目录中的安装包清单（atm-*.json）与安装包是否完整。",
-    "Check that the package manifest (atm-*.json) and the package in the local update folder are complete.",
+    "Check that the installer manifest (atm-*.json) and the installer in the local update folder are complete.",
 );
 const ACTION_DOWNLOAD_FAILED: Text = Text::new(
     "请确认更新包仍在本地更新目录中，并稍后重试。",
@@ -25,11 +25,11 @@ const ACTION_DOWNLOAD_FAILED: Text = Text::new(
 );
 const ACTION_VERIFY_FAILED: Text = Text::new(
     "更新包不完整，请重新生成并投递完整安装包。",
-    "The update package is incomplete. Build and deliver a complete package again.",
+    "The update package is incomplete. Rebuild and deliver the complete installer.",
 );
 const ACTION_INSTALL_FAILED: Text = Text::new(
     "更新没有装上，当前版本仍可使用；安装日志在安装目录的 state\\setup.log。",
-    "The update wasn't installed; the current version still works. The install log is state\\setup.log in the install folder.",
+    "The update wasn't installed and the current version still works. The install log is at state\\setup.log in the install folder.",
 );
 const ACTION_SOURCE_MISSING: Text = Text::new(
     "当前没有待安装的本地更新，无需处理。",
@@ -37,21 +37,21 @@ const ACTION_SOURCE_MISSING: Text = Text::new(
 );
 const ACTION_SOURCE_CONSUMED: Text = Text::new(
     "本地更新已经装好，旧安装包已清理。",
-    "The local update is installed and the old package was cleaned up.",
+    "The local update is installed and the old installer was removed.",
 );
 const ACTION_UNSUPPORTED: Text = Text::new(
     "便携版与源码运行不参与自动更新。",
-    "The portable version and source runs don't update automatically.",
+    "Portable and source builds don't take part in automatic updates.",
 );
-const ACTION_CHECKING: Text = Text::new("正在检查本地更新。", "Checking for a local update.");
+const ACTION_CHECKING: Text = Text::new("正在检查本地更新。", "Checking for local updates.");
 const ACTION_AVAILABLE: Text = Text::new(
     "已发现新版本，正在下载并校验。",
-    "A new version was found. Downloading and verifying it.",
+    "Found a new version. Downloading and verifying it.",
 );
 const ACTION_UP_TO_DATE: Text = Text::new("当前已是最新版本。", "You're on the latest version.");
 const ACTION_READY: Text = Text::new(
     "新版本已就绪，点击「立即更新」重启生效。",
-    "The new version is ready. Click Update now to restart into it.",
+    "The new version is ready. Click \"Update now\" to restart and apply it.",
 );
 const ACTION_INSTALLING: Text = Text::new(
     "正在安装更新，完成后会自动重新打开。",
@@ -76,7 +76,7 @@ pub fn update_action(code: &str, entry: &str) -> String {
             return match current() {
                 Lang::ZhCn => format!("找不到安装程序，请运行开始菜单里的「{entry}」。"),
                 Lang::En => {
-                    format!("The installer can't be found. Run \"{entry}\" from the Start menu.")
+                    format!("Installer not found. Run \"{entry}\" from the Start menu.")
                 }
             };
         }
@@ -105,21 +105,21 @@ pub const UPDATE_LAUNCH_FAILED: Text = Text::new("安装程序没有启动", "Th
 
 pub const UPDATE_UNSUPPORTED: Text = Text::new(
     "便携版与源码运行不参与自动更新",
-    "The portable version and source runs don't update automatically",
+    "Portable and source builds don't update automatically",
 );
 
 /// `reason` 是清单检查的错误码（`PACKAGE_SIZE_MISMATCH` 之类），原样带上。
 pub fn update_package_incomplete(version: &str, reason: &str) -> String {
     match current() {
         Lang::ZhCn => format!("{version} 的安装包不完整（{reason}）"),
-        Lang::En => format!("The {version} package is incomplete ({reason})"),
+        Lang::En => format!("The installer for {version} is incomplete ({reason})"),
     }
 }
 
 pub fn update_ready(version: &str) -> String {
     match current() {
         Lang::ZhCn => format!("{version} 已就绪，点击「立即更新」重启生效"),
-        Lang::En => format!("{version} is ready. Click Update now to restart into it"),
+        Lang::En => format!("{version} is ready. Click \"Update now\" to restart and apply it"),
     }
 }
 
@@ -133,7 +133,7 @@ pub fn update_source_consumed(files: usize) -> String {
 
 pub const UPDATE_SOURCE_MISSING: Text = Text::new(
     "当前没有待安装的本地更新",
-    "No local update is waiting to be installed",
+    "No local update is waiting to install",
 );
 
 pub fn update_installed(version: &str) -> String {
@@ -233,7 +233,7 @@ mod tests {
                 "UPDATE_RUNNER_MISSING",
                 "ATM 修复"
             )),
-            "The installer can't be found. Run \"ATM 修复\" from the Start menu."
+            "Installer not found. Run \"ATM 修复\" from the Start menu."
         );
     }
 

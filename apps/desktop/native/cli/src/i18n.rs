@@ -111,18 +111,19 @@ runtime\\daemon.json under ATM3_DATA_DIR or %LOCALAPPDATA%\\AyanamiTaskManager3.
 
 // ---------- 本地拒绝（只能由用户操作） ----------
 
-/// `zh_entry` 是 `Capability::user_entry` 的中文入口（JSON 里原样给出）；英文按命令给出对应的入口。
+/// `zh_entry` 是 `Capability::user_entry` 的中文入口（JSON 里原样给出）；英文按命令给出对应的入口，
+/// 每一级都照抄英文界面上的叫法（项目页的按钮、「Data tools」对话框里的按钮）。
 pub fn user_only(command: &str, zh_entry: &str) -> String {
     match current() {
         Lang::ZhCn => format!("该操作只能由用户在 ATM 桌面端操作：{zh_entry}"),
         Lang::En => {
             let entry = match command {
-                "project archive" => "ATM window > Project > Archive",
-                "project restore" => "ATM window > Project > Unarchive",
-                "backup create" => "ATM window > Project data > Back up",
-                "backup restore" => "ATM window > Project data > Restore from backup",
-                "export" => "ATM window > Project data > Export",
-                "import" => "ATM window > Project data > Import",
+                "project archive" => "ATM window > project page > Archive project",
+                "project restore" => "ATM window > project page > Restore project",
+                "backup create" => "ATM window > project page > Data tools > Back up now",
+                "backup restore" => "ATM window > project page > Data tools > Restore",
+                "export" => "ATM window > project page > Data tools > Export project",
+                "import" => "ATM window > project page > Data tools > Import project package",
                 _ => "ATM desktop app",
             };
             format!("Only the user can do this, in the ATM desktop app: {entry}")

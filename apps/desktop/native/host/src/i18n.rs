@@ -69,7 +69,9 @@ pub const UPDATE_TOAST_TITLE: Text = Text::new(
 pub fn update_toast_body(version: &str) -> String {
     match current() {
         Lang::ZhCn => format!("{version} 已就绪，在托盘或设置里点「立即更新」。"),
-        Lang::En => format!("{version} is ready. Choose Update now in the tray or in Settings."),
+        Lang::En => format!(
+            "{version} is ready. Update from the tray menu, or choose \"Update now\" in Settings."
+        ),
     }
 }
 

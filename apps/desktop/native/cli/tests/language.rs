@@ -74,7 +74,7 @@ fn human_output_follows_the_language() {
     assert_eq!(refused.code, 3);
     assert_eq!(
         refused.stderr,
-        "Only the user can do this, in the ATM desktop app: ATM window > Project data > Back up\n"
+        "Only the user can do this, in the ATM desktop app: ATM window > project page > Data tools > Back up now\n"
     );
     // 用法错误。
     let usage = en(&root, &["task", "patch", "ATM-T-1"]);
