@@ -378,3 +378,36 @@
   visibility: hidden;
   pointer-events: none;
 }
+/*
+ * 首次升级的语言提示（ADR-018 第 2 节）：顶栏下面、内容上面的一条横幅，宽度与内容区对齐。
+ * 用 info 色的淡底，和同步面板的提示条同一套取色；不自动消失。
+ */
+.atm-language-banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: min(calc(100% - 56px), 2224px);
+  margin: 14px auto 0;
+  padding: 10px 12px 10px 16px;
+  border-radius: var(--atm-radius);
+  color: var(--atm-text);
+  background: color-mix(in srgb, var(--atm-info) 9%, var(--atm-surface));
+  box-shadow: var(--atm-shadow-subtle);
+}
+.atm-language-banner-icon {
+  flex: none;
+  color: var(--atm-info);
+}
+.atm-language-banner-text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+}
+.atm-language-banner-text > span + span {
+  color: var(--atm-text-muted);
+}
+.atm-language-banner > .atm-button {
+  flex: none;
+}

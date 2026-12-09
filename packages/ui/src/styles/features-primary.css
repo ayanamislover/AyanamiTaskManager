@@ -216,6 +216,18 @@
 .atm-settings-maintenance .atm-row.atm-update-ready .atm-actions {
   justify-content: flex-end;
 }
+/* 语言选择（ADR-018）：标题旁的 info 图标只在 ATM_LANG 钉住时出现，悬停看原因。 */
+.atm-language-setting-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.atm-info-tip {
+  display: inline-flex;
+  color: var(--atm-text-muted);
+  cursor: help;
+}
 .atm-settings-maintenance-save {
   grid-column: 1 / -1;
   display: flex;

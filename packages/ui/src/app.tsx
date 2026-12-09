@@ -8,6 +8,7 @@ import { useAppShortcuts } from "./hooks/use-app-shortcuts.js";
 import { useNotice } from "./hooks/use-notice.js";
 import { useTheme } from "./hooks/use-theme.js";
 import { AppShell } from "./shell/app-shell.js";
+import { LanguageNoticeBanner } from "./shell/language-banner.js";
 import { useProjectOrder } from "./project-order.js";
 import { ServiceStatus } from "./shell/service-status.js";
 import { CommandPalette } from "./features/command-palette.js";
@@ -113,6 +114,7 @@ function App({
       title={title}
       theme={theme}
       statusSlot={<ServiceStatus error={projects.error} loading={projects.isPending} />}
+      bannerSlot={<LanguageNoticeBanner />}
       content={
         dataSource.source?.state === "DAMAGED" ? (
           <DamagedDatabasePage

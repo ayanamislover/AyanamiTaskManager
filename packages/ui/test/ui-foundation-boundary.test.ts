@@ -61,10 +61,15 @@ function appShellForbiddenImports(source: string): string[] {
 }
 
 describe("UI foundation boundaries", () => {
-  it("公共入口仍只导出 AyanamiTaskManager", () => {
-    expect(readFileSync(join(sourceRoot, "index.ts"), "utf8").trim()).toBe(
+  it("公共入口只导出 AyanamiTaskManager 与语言 Provider（ADR-018：renderer 在最外层挂它）", () => {
+    const exported = readFileSync(join(sourceRoot, "index.ts"), "utf8")
+      .split("\n")
+      .filter((line) => line.startsWith("export"));
+    expect(exported).toEqual([
       'export { AyanamiTaskManager } from "./app.js";',
-    );
+      'export { LanguageProvider, useT } from "./i18n/index.js";',
+      'export type { LanguageBridge, LanguageState } from "./i18n/index.js";',
+    ]);
   });
 
   it("递归扫描 production import DAG，内部模块不反向依赖 app/index", () => {

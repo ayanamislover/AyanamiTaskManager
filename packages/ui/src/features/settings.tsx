@@ -24,6 +24,7 @@ import { DispatchPanel } from "./dispatch-panel.js";
 import { KnowledgeBackupPanel } from "./knowledge-backup-panel.js";
 import { MobileSyncPanel } from "./mobile-sync-panel.js";
 import { NotificationPolicy } from "./settings-panels.js";
+import { LanguageSetting } from "./language-setting.js";
 
 export function SettingsPage({
   client,
@@ -389,6 +390,7 @@ export function SettingsPage({
               <LoadingRows count={3} />
             )}
             <div className="atm-form">
+              <LanguageSetting notify={notify} />
               {desktop?.setAutoLaunch ? (
                 <div className="atm-row">
                   <div>

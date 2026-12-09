@@ -21,6 +21,7 @@ export function AppShell({
   paletteSlot,
   drawerSlot,
   noticeSlot,
+  bannerSlot,
   onSearch,
   onToggleTheme,
   onCreate,
@@ -37,6 +38,8 @@ export function AppShell({
   paletteSlot?: ReactNode;
   drawerSlot?: ReactNode;
   noticeSlot?: ReactNode;
+  /** 外壳顶部的常驻横幅（首次升级的语言提示）：不自动消失，不是 toast。 */
+  bannerSlot?: ReactNode;
   onSearch: () => void;
   onToggleTheme: () => void;
   onCreate: () => void;
@@ -75,6 +78,7 @@ export function AppShell({
             </button>
           </div>
         </header>
+        {bannerSlot}
         <div className="atm-content">{content}</div>
       </main>
       {paletteSlot}
