@@ -236,4 +236,31 @@ mod tests {
             "The installer can't be found. Run \"ATM 修复\" from the Start menu."
         );
     }
+
+    /// 码集合在 T-1233 冻结：界面的 `UPDATE_STATUS_CODES`（`packages/ui/src/i18n/error-codes.ts`）与这里
+    /// 有自己文字的码一一对应，两边谁多一个都报出来。
+    #[test]
+    fn the_codes_match_the_frozen_interface_set() {
+        let source = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../../packages/ui/src/i18n/error-codes.ts"),
+        )
+        .expect("read error-codes.ts");
+        let block = source
+            .split("export const UPDATE_STATUS_CODES = [")
+            .nth(1)
+            .and_then(|rest| rest.split("] as const;").next())
+            .expect("UPDATE_STATUS_CODES in error-codes.ts");
+        let mut frozen: Vec<&str> = block
+            .split(',')
+            .map(|item| item.trim().trim_matches('"'))
+            .filter(|item| !item.is_empty())
+            .collect();
+        let mut here = CODES[..14].to_vec();
+        frozen.sort_unstable();
+        here.sort_unstable();
+        assert_eq!(frozen, here);
+        // 阳性对照：解析不是空转（读到的条目确实是码）。
+        assert!(frozen.len() == 14 && frozen.contains(&"UPDATE_RUNNER_MISSING"));
+    }
 }
