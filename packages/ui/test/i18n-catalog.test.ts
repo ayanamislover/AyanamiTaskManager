@@ -5,9 +5,10 @@ import { UI_ONLY_ERROR_CODES } from "../src/i18n/error-codes.js";
 import { catalogProblems } from "./i18n-catalog-check.js";
 import { read, scanFiles } from "./i18n-guard.js";
 import { samples } from "./i18n-samples/index.js";
+import { codesWithoutEnglish, type ErrorCatalog } from "./error-catalog-check.js";
 
 // ADR-018 第 5 节「中英目录一致」：主要靠类型（en 标注为 Messages<typeof zh>、样例表是 SamplesOf<…>），
-// 这里在运行时再比一遍，防 `as any` 与类型断言绕过。`errors.code` 归 T-1236（中文为空、英文逐步补齐），不比 key 树。
+// 这里在运行时再比一遍，防 `as any` 与类型断言绕过。`errors.code` 中文为空、英文按码给出，不比 key 树（另有覆盖守卫）。
 // 富文本条目（函数返回 ReactNode）按渲染结果检查，见 i18n-catalog-check.ts。
 
 const real = catalogProblems(catalogs["zh-CN"], catalogs.en, samples, new Set(["errors.code"]));
@@ -110,7 +111,14 @@ describe("中英目录一致", () => {
     }
   });
 
-  it.todo("界面专有码与界面可达的领域码在 errors.code 里都有英文条目（T-1236 填写目录后启用）");
+  it("Rust 目录的每个码与每个界面专有码在 errors.code（或 errors.override）里都有英文条目", () => {
+    // 逐个渲染与阳性对照见 error-catalog.test.ts。
+    expect(codesWithoutEnglish(catalogs.en.errors as unknown as ErrorCatalog)).toEqual([]);
+    // 界面自己写提示的码两种语言都有（中文界面对其余码显示服务端原文）。
+    for (const code of Object.keys(catalogs.en.errors.override)) {
+      expect(catalogs["zh-CN"].errors.override, code).toHaveProperty(code);
+    }
+  });
 
   it("packages/ui/src 不读协议层的中文叫法：不导入 *_LABELS，不读 .ui.label / .labelByStatus", () => {
     const offenders: string[] = [];

@@ -60,15 +60,29 @@ export async function requestJson<T>(input: {
   path: string;
   body?: unknown;
 }): Promise<T> {
-  const response = await input.fetchImpl(`${input.endpoint}${input.path}`, {
-    method: input.method,
-    headers: {
-      authorization: `Bearer ${input.token}`,
-      accept: "application/json",
-      ...(input.body === undefined ? {} : { "content-type": "application/json" }),
-    },
-    ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
-  });
+  let response: Response;
+  try {
+    response = await input.fetchImpl(`${input.endpoint}${input.path}`, {
+      method: input.method,
+      headers: {
+        authorization: `Bearer ${input.token}`,
+        accept: "application/json",
+        ...(input.body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
+    });
+  } catch (error) {
+    // 宿主桥拒绝的调用自带码（SERVICE_BUSY、SOURCE_CONFLICT……），原样交给界面按码渲染。
+    if (typeof (error as { code?: unknown } | null)?.code === "string") throw error;
+    // 连不上（fetch 本身失败、没有应答）：给一个界面专有码（ADR-018 第 3 节），不再是没有码的 TypeError。
+    throw new AyanamiClientError({
+      code: "INVALID_RESPONSE",
+      rawCode: "NETWORK_ERROR",
+      message: "无法连接 ATM 服务，请确认 ATM 正在运行后再试",
+      status: 0,
+      retryable: true,
+    });
+  }
   const text = await response.text();
   let payload: any = null;
   if (text) {
@@ -79,6 +93,7 @@ export async function requestJson<T>(input: {
         code: "INVALID_RESPONSE",
         message: `服务返回了非 JSON 响应（HTTP ${response.status}）`,
         status: response.status,
+        reason: "NON_JSON_RESPONSE",
       });
     }
   }

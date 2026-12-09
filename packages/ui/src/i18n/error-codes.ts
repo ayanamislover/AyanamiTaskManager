@@ -146,6 +146,8 @@ export const UI_ONLY_ERROR_CODES = [
   "DISPATCH_STARTING",
   "SYNC_STARTING",
   "ATM_BRIDGE_FAILED",
+  // 客户端连不上服务（fetch 本身失败，没有任何应答）：`packages/client` 的 `requestJson` 给出。
+  "NETWORK_ERROR",
   "KIMI_CODE_CONFIG_INVALID_JSON",
   "CLAUDE_CONFIG_INVALID_JSON",
   "CLAUDE_CODE_CLI_NOT_FOUND",

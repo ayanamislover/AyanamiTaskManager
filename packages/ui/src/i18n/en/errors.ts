@@ -9,6 +9,7 @@ const invalidField = (field: string) => `Invalid value: ${field}`;
  * 到界面；`ui-bridge/tests/i18n.rs` 核对每个子码都在这里。带字段的几条用逐项问题里的字段名。
  */
 export const reasonTexts: Record<string, string | ((field: string) => string)> = {
+  NON_JSON_RESPONSE: "ATM sent a response that couldn't be read. Try again.",
   SESSION_TIMEOUT_RANGE: "Session timeout must be a whole number from 1 to 1440 minutes.",
   PROJECT_ORDER_INVALID: "The project order couldn't be saved. Refresh and try again.",
   PROJECT_NAME_LENGTH: "Project name must be 1–200 characters.",
@@ -113,6 +114,18 @@ const lifecycleTexts: Record<string, string> = {
   TRASHED: "This project is in the Trash. Restore it first.",
 };
 
+/**
+ * `INVALID_RESPONSE` 的 `details.reason`：客户端或界面自己判出来的坏应答（`packages/client` 的
+ * `cursor-drain.ts`、界面 `cursor-collection.ts` 的分页校验；后者的中文 message 取 `shell.pagination`）。
+ */
+const invalidResponse: Record<string, string> = {
+  DRAIN_LIMIT_REACHED: "Reached the safe limit for loading pages. Continue from where it stopped.",
+  INVALID_PAGE: "A page of results came back malformed.",
+  MISSING_NEXT_CURSOR: "A page said there was more but didn't say where to continue.",
+  REPEATED_CURSOR: "Paging returned a position it had already returned.",
+  INVALID_DRAIN_LIMIT: "The page limit for loading a list isn't valid.",
+};
+
 const migration = say(
   "The database needs an update that couldn't be applied. Restore from a backup or reinstall ATM.",
 );
@@ -172,7 +185,10 @@ const code: ErrorTexts = {
   INVALID_PROJECT_CODE: say(
     "A project code must start with an uppercase letter and use 2–12 uppercase letters, digits, or hyphens.",
   ),
-  INVALID_RESPONSE: say("ATM sent an unexpected response. Try again."),
+  INVALID_RESPONSE: (e) =>
+    byReason(e) ??
+    invalidResponse[detail(e, "reason") ?? ""] ??
+    "ATM sent an unexpected response. Try again.",
   INVALID_TOOL_DESCRIPTION: toolCatalog,
   INVALID_TRANSITION: say(
     "The work item can't move to that status from where it is now. Refresh and try again.",
@@ -290,6 +306,7 @@ const code: ErrorTexts = {
   COMMAND_EXPIRED: say("This command has expired."),
   // —— 界面专有码 ——
   SERVICE_BUSY: say("ATM is busy. Try again in a moment."),
+  NETWORK_ERROR: say("Couldn't reach the ATM service. Make sure ATM is running, then try again."),
   DISPATCH_STARTING: say("Dispatch is starting. Try again in a moment."),
   SYNC_STARTING: say("Phone sync is starting. Try again in a moment."),
   DISPATCH_UNAVAILABLE: (e) =>
