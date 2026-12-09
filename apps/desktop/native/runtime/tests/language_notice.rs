@@ -128,8 +128,19 @@ fn a_publication_with_a_corrupt_manifest_is_quarantined_and_still_prompted() {
     std::fs::write(n.join("data").join("atm.sqlite"), b"an old 3.x database").unwrap();
     std::fs::write(n.join("conversion.json"), "{ torn").unwrap();
     assert_eq!(host_first_run(&n), FirstRun::Written { had_data: true });
+    // 一：真的进入了 Serving。
     let converted = boot_to_serving(&n, &l);
-    assert!(!converted);
+    // 二：来源是隔离后重建的新库，旧发布物在隔离区；hadData 仍是第一步记下的真。
+    assert!(!converted, "the rebuilt database is a fresh one");
+    assert!(
+        std::fs::read_dir(n.join("quarantine"))
+            .unwrap()
+            .next()
+            .is_some(),
+        "the old publication was quarantined"
+    );
+    assert_eq!(had_data(&n), Some(true));
+    // 三：资格为 pending。
     assert_eq!(
         settle_notice(&n, SYSTEM_EN, converted).unwrap(),
         Some(LanguageNotice::Pending)
@@ -149,6 +160,58 @@ fn a_conversion_from_2x_is_prompted() {
         settle_notice(&n, SYSTEM_EN, converted).unwrap(),
         Some(LanguageNotice::Pending)
     );
+}
+
+/// 评审 r1 P2-04：2.x 转换被打断（导入中、改名之后），下次启动恢复转换。
+/// 顺序断言：恢复后进入 Serving → 来源是 2.x 转换（source_root 不为空）、hadData 是第一步记下的假 → pending。
+#[test]
+fn an_interrupted_conversion_is_prompted_after_it_resumes() {
+    for (name, stop_at) in [
+        ("lang-conversion-importing", cv::Step::Importing),
+        ("lang-conversion-renamed", cv::Step::Renamed),
+    ] {
+        let d = dir(name);
+        let n = d.join("N");
+        let l = legacy_root(&d);
+        assert_eq!(
+            host_first_run(&n),
+            FirstRun::Written { had_data: false },
+            "{name}"
+        );
+        // 上一次启动的转换在这一步被杀（不做任何收尾）。
+        let mut hook = |step: cv::Step| step != stop_at;
+        let interrupted = cv::run(
+            &Layout::new(&n),
+            cv::RunOptions {
+                at: T,
+                generation: "g-interrupted",
+                legacy_root: &l,
+                allow_real_data_root: false,
+                real_data_root: None,
+                secrets_check: Some(atm_runtime::secrets::check),
+                accept_unconvertible: &[],
+                hook: &mut hook,
+                progress: None,
+            },
+        );
+        assert!(
+            matches!(interrupted, Err(cv::Error::Interrupted(_))),
+            "{name}: {interrupted:?}"
+        );
+        // 再次启动：偏好文件已有，第一步不改它。
+        assert_eq!(host_first_run(&n), FirstRun::Existing, "{name}");
+        let converted = boot_to_serving(&n, &l);
+        assert!(
+            converted,
+            "{name}: the resumed conversion writes source_root"
+        );
+        assert_eq!(had_data(&n), Some(false), "{name}");
+        assert_eq!(
+            settle_notice(&n, SYSTEM_EN, converted).unwrap(),
+            Some(LanguageNotice::Pending),
+            "{name}"
+        );
+    }
 }
 
 /// 已有 3.x 数据（正常发布过）的英文系统：提示；处理之前每次启动都还是 pending。

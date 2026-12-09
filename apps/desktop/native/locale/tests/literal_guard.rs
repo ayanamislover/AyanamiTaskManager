@@ -281,11 +281,12 @@ fn audit(files: &[(String, String)], pending: &[String]) -> Vec<String> {
     problems
 }
 
-#[test]
-fn native_user_facing_crates_keep_their_text_in_i18n_rs() {
-    let files = scanned_files();
-    // 扫描面不能是空的，否则永远是绿的。
-    assert!(files.len() > 40, "only {} files scanned", files.len());
+/// 扫描面自检：文件够多、点名的文件都在。扫描根被改错或移走时报红（不然永远是绿的）。
+fn surface_problems(files: &[(String, String)]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if files.len() <= 40 {
+        problems.push(format!("only {} files scanned", files.len()));
+    }
     for named in [
         "host/src/tray.rs",
         "host/src/main.rs",
@@ -294,11 +295,17 @@ fn native_user_facing_crates_keep_their_text_in_i18n_rs() {
         "cli/src/main.rs",
         "jobs/src/notify.rs",
     ] {
-        assert!(
-            files.iter().any(|(rel, _)| rel == named),
-            "{named} is not scanned"
-        );
+        if !files.iter().any(|(rel, _)| rel == named) {
+            problems.push(format!("{named} is not scanned"));
+        }
     }
+    problems
+}
+
+#[test]
+fn native_user_facing_crates_keep_their_text_in_i18n_rs() {
+    let files = scanned_files();
+    assert_eq!(surface_problems(&files), Vec::<String>::new());
     let problems = audit(&files, &read_pending());
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
@@ -402,8 +409,17 @@ fn the_pending_list_rejects_bad_entries() {
         unsorted.reverse();
         assert!(!audit(&files, &unsorted).is_empty(), "unsorted");
     }
-    // 移除扫描根：同一判定面对空的扫描面会让第一条用例的计数断言变红；这里直接确认计数下限有意义。
-    assert!(audit(&[], &[]).is_empty());
+    // 移除扫描根（评审 r1）：空扫描面与缺了点名文件的扫描面都由生产用例用的同一个自检报出来。
+    assert!(!surface_problems(&[]).is_empty(), "an empty surface");
+    let without_tray: Vec<_> = files
+        .iter()
+        .filter(|(rel, _)| rel != "host/src/tray.rs")
+        .cloned()
+        .collect();
+    assert_eq!(
+        surface_problems(&without_tray),
+        ["host/src/tray.rs is not scanned"]
+    );
 }
 
 /// 各 crate 的 `i18n.rs` 里每个带参数的 `pub fn` 都在它自己的测试 `samples()` 里出现（ADR-018 第 5 节）：

@@ -29,6 +29,26 @@ impl Language {
     }
 }
 
+/// The smoke build lets a test pick the "Windows display language" (ADR-018 §2 acceptance of the
+/// upgrade notice needs an English system language on any machine). Production builds always ask
+/// Windows.
+#[cfg(feature = "smoke")]
+pub const SMOKE_SYSTEM_LANGUAGE: &str = "ATM_SMOKE_SYSTEM_LANGUAGE";
+
+fn system_language() -> Option<String> {
+    #[cfg(feature = "smoke")]
+    if let Some(tag) = std::env::var_os(SMOKE_SYSTEM_LANGUAGE) {
+        return Some(tag.to_string_lossy().into_owned());
+    }
+    atm_locale::system_language()
+}
+
+/// `atm_locale::resolve` with the host's system-language source.
+fn resolve(n: &Path) -> Resolved {
+    let env = std::env::var(atm_locale::ENV_VAR).ok();
+    atm_locale::resolve_with(&atm_locale::read_prefs(n), env.as_deref(), system_language)
+}
+
 /// Step one, before the runtime boots: write the preference file if there is none (with
 /// `hadData` read from `N` without side effects), then resolve once and set the process-wide
 /// language. Only the primary instance calls this.
@@ -52,7 +72,7 @@ pub fn start(n: &Path) -> Language {
     {
         crate::log(n, &format!("{} ignored: {value:?}", atm_locale::ENV_VAR));
     }
-    let resolved = atm_locale::resolve(n);
+    let resolved = resolve(n);
     atm_locale::set_current(resolved.lang);
     crate::log(
         n,
@@ -98,7 +118,7 @@ pub fn settle(n: &Path, language: &mut Language) {
 pub fn choose(n: &Path, language: &mut Language, preference: Preference) -> Result<(), String> {
     atm_locale::update_prefs(n, |prefs| prefs.set_preference(preference))
         .map_err(|error| error.to_string())?;
-    language.resolved = atm_locale::resolve(n);
+    language.resolved = resolve(n);
     atm_locale::set_current(language.resolved.lang);
     Ok(())
 }

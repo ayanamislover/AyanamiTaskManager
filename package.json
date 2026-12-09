@@ -39,6 +39,7 @@
     "smoke:window": "tsx scripts/window-smoke.ts",
     "benchmark:blur-packaged": "tsx scripts/packaged-blur-benchmark.ts",
     "smoke:history": "tsx scripts/default-history-smoke.ts",
+    "smoke:language": "tsx scripts/language-smoke.ts",
     "benchmark": "tsx scripts/benchmark.ts",
     "migrate:data-root": "tsx scripts/migrate-data-root.ts"
   },
