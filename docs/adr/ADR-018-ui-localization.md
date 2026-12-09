@@ -593,3 +593,11 @@ r4 批准设计，留下两条 P2 在实施时落实。两条都回到代码核�
 - **T-1236**：Agent HTTP 的 `reason` 等价测试改为经实际 `reply()`（响应体、状态与相关头逐字节比较，并在实际响应路径注入泄漏验红）。r2 判为 P2 后续，当前无泄漏路径。同时启用 `errors.code` 覆盖守卫（现为 `it.todo`）。
 - **T-1233 的 CI 验收**：棘轮基线在真实 CI 上的解析（PR 取目标分支、push 取 `HEAD^1`）随第一次推送的草稿 PR 验收，结果记入该 PR。
 - **T-1235**：「发布未完成」中断点的前置修复与用例（原定，不变）。
+
+## 实施记录（ATM-T-1237 视觉验收与收尾）
+
+- **棘轮删除**：两份待迁移清单都已清空，TS 的 `i18n-pending.json` / `i18n-pending.initial.json`、基线比较（`git show` 基线、CI 判定）与 Rust 的 `literal-pending.txt` 一并删除；`ci.yml` 的 `fetch-depth: 2` 与目标分支拉取、`windows-release-validation.yml` 的 `fetch-depth: 2` 只为基线存在，一并撤回。守卫改为「扫描面里一个违规都不许有」，各自验红（往 `features/settings.tsx` 写回中文标题、往 `host/src/tray.rs` 加中文常量，都变红）。
+- **按界面文字定位的脚本**：经 `scripts/ui-catalog.ts` 从目录取文字（`native-screens`、`source-choice-smoke` 跟随 `--lang`，其余脚本与宿主环境同为中文默认）；改动前后中文值逐条相等。第 6 节列出的 `packaged-blur-benchmark.ts` 里的中文只是种子数据，不是定位，未改。`native-screens --lang en` 配英文示例数据（`scripts/readme-seed-en.ts`，同一套灌数据步骤经映射写入英文，漏译即报错）。
+- **`english.spec.ts` 与第 5 节「ASCII 夹具」的出入**：e2e 服务整轮共用一个库，别的 spec 已写入中文名字的项目与任务，夹具无法保证全是 ASCII。判定改为：拦下页面自己的 API 应答，只收数据字段（名称、标题、摘要、Agent 写的说明、时间线 `facts` 等）里的字符串，页面文字与读屏属性去掉这些数据后不得再有中文；服务端生成的说明（`message`、`detail`、`reason`、`action` 等）不算数据。`data-diagnostic`、`data-user-content` 照旧豁免。验红：在 Agent 页插入一个中文 span，用例报出。
+- **视觉验收的截法**：中英 × 明暗 × 29 个画面在浏览器模式（Playwright + `atm-core-e2e`，1440×900）截取；真实宿主（WebView2）另用 `native-screens --backend v3 --lang en` 截 12 个主要页面。托盘菜单、安装器与宿主对话框没有截图：前者要在真实桌面上弹出并保持菜单，后者要构造安装失败，均不在隔离环境里可控；它们的英文由 `tray.rs` / `i18n.rs` 的逐行用例覆盖。
+- **视觉验收顺带改变的中文显示**（都是缺陷修复，各有用例）：备份行按 `backupKindLabel` 显示种类（不再一律「手动备份」或空着）；Agent 页会话工作状态、对账行会话连接状态显示叫法而非原始枚举；记录视图读完后不再显示「已加载 N 项，已全部加载」，与任务列表一致。
