@@ -1,6 +1,11 @@
 import type { ReactNode } from "react";
 import type { AyanamiClient, RegisteredProject } from "@ayanami-task/client";
-import { LoadingRows, PageHead, ProjectsUnavailable } from "../components/async-state.js";
+import {
+  ErrorState,
+  LoadingRows,
+  PageHead,
+  ProjectsUnavailable,
+} from "../components/async-state.js";
 import type { DesktopBridge, Notify, Route } from "../contracts.js";
 import { AgentsLoading, AgentsPage } from "../features/agents.js";
 import { OverviewPage, TasksAcrossProjects } from "../features/overview.js";
@@ -184,20 +189,5 @@ function routePage(
       />
     );
   if (projectsPending) return awaitingProjects;
-  return <ProjectNotFound message={t.shell.projectNotFound} heading={t.common.loadFailed} />;
-}
-
-/**
- * 找不到项目不是服务错误：没有码，`ErrorState` 在英文下会把它渲染成带码的兜底文字，
- * 所以这里沿用同一套样式直接显示目录里的说明。
- */
-function ProjectNotFound({ heading, message }: { heading: string; message: string }) {
-  return (
-    <div className="atm-error">
-      <div>
-        <strong>{heading}</strong>
-        <div>{message}</div>
-      </div>
-    </div>
-  );
+  return <ErrorState message={t.shell.projectNotFound} />;
 }

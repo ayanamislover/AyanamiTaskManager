@@ -69,13 +69,26 @@ export function SectionLoadError({ message, onRetry }: { message: string; onRetr
   );
 }
 
-export function ErrorState({ error }: { error: unknown }) {
+/**
+ * 读失败的整块提示。`error` 是捕获到的错误，按码经 `errorText` 渲染；
+ * 已经从目录取好的文字走 `message`（`errorText` 对没有码的字符串在英文下只给兜底，
+ * 把本地化好的句子当 `error` 传进来会丢内容）。两者都给时 `message` 优先。
+ */
+export function ErrorState({
+  error,
+  message,
+  title,
+}: {
+  error?: unknown;
+  message?: ReactNode;
+  title?: ReactNode;
+}) {
   const i18n = useI18n();
   return (
     <div className="atm-error">
       <div>
-        <strong>{i18n.t.common.loadFailed}</strong>
-        <div>{i18n.errorText(error)}</div>
+        <strong>{title ?? i18n.t.common.loadFailed}</strong>
+        <div>{message ?? i18n.errorText(error)}</div>
       </div>
     </div>
   );
