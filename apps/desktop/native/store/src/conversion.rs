@@ -565,7 +565,7 @@ pub enum Startup {
     /// S2：没有 `M`，`L` 存在：从 SNAPSHOT 开始。
     FirstConversion,
     /// S3：`M` 停在 SNAPSHOT / IMPORT / VERIFY / FAILED，或停在 PUBLISHING 但还没改名：
-    /// [`discard_attempt`] 后换新 generation 重来。
+    /// [`discard_attempt`] 后换新 generation 重来；新装留下的尝试（[`restarting_fresh_install`]）丢弃后重新判定。
     Restart { generation: String },
     /// S4：`M` 停在 PUBLISHING，发布物的 generation 与文件摘要都与 `M` 一致：[`finish_publishing`]。
     FinishPublishing { generation: String },
@@ -586,6 +586,27 @@ pub enum Startup {
 /// 发布物在不在：`N\data\` 里有任何东西都算在。
 fn publication_exists(layout: &Layout) -> bool {
     std::fs::read_dir(layout.data()).is_ok_and(|mut d| d.next().is_some())
+}
+
+/// 这台机器的 `N` 在动任何数据之前有没有过数据（ADR-018 第 2 节「升级的老用户」第一步）。
+///
+/// 满足任一即为真：清单 `Present`（任何阶段）或 `Corrupt`；发布物存在（`N\data` 非空，与
+/// [`publication_exists`] 同一口径）；封存意图存在；以上任何一项读不出（`NotFound` 以外的错误）。
+/// 未知一律按「有过数据」处理。三者都确定为空时才为假。只读，不建任何目录。
+pub fn had_data(layout: &Layout) -> bool {
+    let manifest = match std::fs::symlink_metadata(layout.manifest()) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
+    let published = match std::fs::read_dir(layout.data()) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
+    let sealing = match std::fs::symlink_metadata(layout.seal_intent()) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
+    manifest || published || sealing
 }
 
 /// 库内的 `app_meta.generation`。只在 `M` 可信时调用。
@@ -1377,7 +1398,8 @@ pub fn finish_publishing(layout: &Layout, at: &str) -> Result<Manifest> {
 }
 
 /// S1：`L` 不存在、也没有 `M`。建一个空库，走同样的 PUBLISHING → PUBLISHED，
-/// `M{phase: PUBLISHED, source_root: null}`、`A = v3 by publish`。中断后按 S3 / S4 续做，与转换相同。
+/// `M{phase: PUBLISHED, source_root: null}`、`A = v3 by publish`。改名之后中断按 S4 补完；改名之前中断按 S3
+/// 丢弃，但不按转换重来，而是重新判定（[`restarting_fresh_install`]）。
 pub fn fresh_install(layout: &Layout, generation: &str, at: &str) -> Result<Manifest> {
     let generation = path_name(generation)?;
     clear_startup_state(layout)?;
@@ -1415,6 +1437,14 @@ pub fn fresh_install(layout: &Layout, generation: &str, at: &str) -> Result<Mani
     publish(layout, &mut m, at, &mut |_| true)?;
     let _ = std::fs::remove_dir_all(&staging);
     Ok(m)
+}
+
+/// S3 要丢弃的这次尝试是不是全新安装（S1）留下的：`M` 在，`source_root` 为空。只有 [`fresh_install`]
+/// 写 `None`，[`run`] 写下的第一份 `M` 就带着 `L`。新装的尝试不能按转换重来：纯新装没有 2.x 的
+/// `registry\registry.sqlite`，转换必然失败（ADR-018 r4 P2-02）。它丢弃后重新判定：`L` 不在就是 S1。
+/// `M` 读不出时答否，按转换重来。
+pub fn restarting_fresh_install(layout: &Layout) -> bool {
+    matches!(read_manifest(layout), ManifestState::Present(m) if m.source_root.is_none())
 }
 
 /// S3：丢弃上一次尝试的 staging 与 `M`（换新 generation 重来之前）。
@@ -2466,5 +2496,51 @@ mod tests {
         let why = publishable(&Report::default()).unwrap_err();
         assert!(why.starts_with("pending families: "), "{why}");
         assert!(why.contains("needs the data root"), "{why}");
+    }
+
+    /// ADR-018 r4 P2-01：「有没有过数据」三态口径。只有清单、发布物、封存意图三者都确定为空时才为假；
+    /// 清单缺失但发布物仍在（启动会走隔离）也算有过数据；读不出（这里用「本该是目录的位置是文件」制造）按有过数据。
+    #[test]
+    fn had_data_counts_every_trace_and_treats_unknown_as_data() {
+        let base = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .join("target")
+            })
+            .join("store-unit")
+            .join("had-data");
+        let _ = std::fs::remove_dir_all(&base);
+        let case = |name: &str, setup: &dyn Fn(&Layout)| -> bool {
+            let layout = Layout::new(base.join(name));
+            std::fs::create_dir_all(&layout.root).unwrap();
+            setup(&layout);
+            had_data(&layout)
+        };
+        assert!(!case("absent-root", &|l| std::fs::remove_dir(&l.root).unwrap()));
+        assert!(!case("empty", &|_| {}));
+        assert!(!case("empty-data", &|l| std::fs::create_dir(l.data()).unwrap()));
+        assert!(case("manifest", &|l| std::fs::write(l.manifest(), "{}").unwrap()));
+        assert!(case("corrupt-manifest", &|l| {
+            std::fs::write(l.manifest(), "not json").unwrap()
+        }));
+        assert!(case("publication-only", &|l| {
+            std::fs::create_dir(l.data()).unwrap();
+            std::fs::write(l.database(), b"").unwrap();
+        }));
+        assert!(case("seal-intent", &|l| {
+            std::fs::create_dir(l.runtime()).unwrap();
+            std::fs::write(l.seal_intent(), "{}").unwrap();
+        }));
+        // 读不出：`data` 是个文件，read_dir 报的不是 NotFound。
+        assert!(case("unreadable-data", &|l| std::fs::write(l.data(), b"")
+            .unwrap()));
+        // 运行时目录本身（锁、日志）不算数据。
+        assert!(!case("runtime-only", &|l| {
+            std::fs::create_dir_all(l.runtime().join("logs")).unwrap()
+        }));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -73,7 +73,40 @@ pub struct ImportPlan {
     pub milestones: Vec<ImportMilestone>,
     pub tasks: Vec<ImportTask>,
     pub records: Vec<ImportRecord>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<ImportWarning>,
+}
+
+/// 解析时的警告（ADR-018 第 4 节）。Agent 拿到的仍是 [`ImportWarning::text`] 的中文；码只由 `ui-bridge`
+/// 写进界面应答的 `warningCodes`，界面按码取文字。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportWarning {
+    /// 首个一级标题前就有任务：归入自动建的「导入任务」目标。
+    TasksBeforeFirstHeading,
+    /// 没有标题也没有 checkbox：全部内容保留为参考记录。
+    NoStructure,
+}
+
+impl ImportWarning {
+    pub const fn code(self) -> &'static str {
+        match self {
+            ImportWarning::TasksBeforeFirstHeading => "TASKS_BEFORE_FIRST_HEADING",
+            ImportWarning::NoStructure => "NO_STRUCTURE",
+        }
+    }
+
+    /// 2.x 的原文，Agent 与旧界面看到的就是它。
+    pub const fn text(self) -> &'static str {
+        match self {
+            ImportWarning::TasksBeforeFirstHeading => {
+                "源文件在首个一级标题前包含任务，已归入“导入任务”目标。"
+            }
+            ImportWarning::NoStructure => "未识别到标题或 checkbox，全部内容将保留为参考记录。",
+        }
+    }
+}
+
+fn warning_texts(warnings: &[ImportWarning]) -> Vec<&'static str> {
+    warnings.iter().map(|w| w.text()).collect()
 }
 
 /// JS 正则的 `.` 不匹配的行终止符。
@@ -182,8 +215,7 @@ pub fn parse(content: &str, source_name: &str) -> ImportPlan {
                 title: "导入任务".into(),
                 line,
             });
-            plan.warnings
-                .push("源文件在首个一级标题前包含任务，已归入“导入任务”目标。".into());
+            plan.warnings.push(ImportWarning::TasksBeforeFirstHeading);
             objective = Some(plan.objectives.len() - 1);
             plan.objectives.len() - 1
         };
@@ -234,8 +266,7 @@ pub fn parse(content: &str, source_name: &str) -> ImportPlan {
         });
     }
     if !js_trim(content).is_empty() && plan.objectives.is_empty() && plan.tasks.is_empty() {
-        plan.warnings
-            .push("未识别到标题或 checkbox，全部内容将保留为参考记录。".into());
+        plan.warnings.push(ImportWarning::NoStructure);
     }
     plan
 }
@@ -248,7 +279,7 @@ fn plan_view(plan: &ImportPlan) -> Value {
         "milestones": plan.milestones.iter().map(|m| json!({ "ref": m.r#ref, "objectiveRef": m.objective_ref, "title": m.title, "line": m.line })).collect::<Vec<_>>(),
         "tasks": plan.tasks.iter().map(|t| json!({ "ref": t.r#ref, "objectiveRef": t.objective_ref, "milestoneRef": t.milestone_ref, "title": t.title, "completed": t.completed, "line": t.line })).collect::<Vec<_>>(),
         "records": plan.records.iter().map(|r| json!({ "title": r.title, "detail": r.detail, "line": r.line })).collect::<Vec<_>>(),
-        "warnings": plan.warnings,
+        "warnings": warning_texts(&plan.warnings),
         "objectiveCount": plan.objectives.len(),
         "milestoneCount": plan.milestones.len(),
         "taskCount": plan.tasks.len(),
@@ -390,7 +421,7 @@ fn apply(w: &mut Work<'_>, plan: &ImportPlan) -> Result<Value, DomainError> {
         "importedMilestones": plan.milestones.len(),
         "importedTasks": plan.tasks.len(),
         "importedRecords": plan.records.len(),
-        "warnings": plan.warnings,
+        "warnings": warning_texts(&plan.warnings),
         "alreadyImported": false,
     });
     w.tx.execute(
@@ -404,7 +435,7 @@ fn apply(w: &mut Work<'_>, plan: &ImportPlan) -> Result<Value, DomainError> {
 }
 
 impl Service {
-    /// 预览导入（`import.preview`；A18：只解析，不落账）。
+    /// 预览导入（`import.preview`；A18：只解析，不落账）。Agent HTTP 用它：输出形状与 2.x 相同。
     pub fn preview_import(
         &self,
         principal: &Principal,
@@ -412,6 +443,19 @@ impl Service {
         content: &str,
         source: Option<&str>,
     ) -> Result<Value, DomainError> {
+        self.preview_import_detailed(principal, project, content, source)
+            .map(|(view, _)| view)
+    }
+
+    /// 同 [`Service::preview_import`]，另给出结构化的警告（与 `warnings` 一一对应）。只有界面用它
+    /// （ADR-018 第 4 节：`ui-bridge` 把码写成 `warningCodes`，共享的预览输出不变）。
+    pub fn preview_import_detailed(
+        &self,
+        principal: &Principal,
+        project: &str,
+        content: &str,
+        source: Option<&str>,
+    ) -> Result<(Value, Vec<ImportWarning>), DomainError> {
         capability::require(principal, Capability::ImportPreview)?;
         check_content(content)?;
         let plan = parse(content, &source_name(source)?);
@@ -431,7 +475,7 @@ impl Service {
         let mut v = plan_view(&plan);
         v["project"] = json!({ "code": code, "name": name });
         v["alreadyImported"] = json!(imported);
-        Ok(v)
+        Ok((v, plan.warnings))
     }
 
     /// 应用导入（`import.apply`；U13，只有 User）。`expected_sha256` 给了就必须等于这次内容的摘要

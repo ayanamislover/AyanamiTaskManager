@@ -10,6 +10,7 @@ import {
   dispatchFailureReason,
   dispatchLedgerNotice,
   dispatchRefetchInterval,
+  dispatchRunError,
   featureUnavailable,
   formatCountdown,
   formatLatency,
@@ -27,7 +28,12 @@ import {
   syncLamp,
   taskAcceptsDispatch,
 } from "../src/features/mobile-sync-support.js";
+import { i18nFor } from "../src/i18n/index.js";
 import { ATM_QUERY_REFRESH_INTERVAL_MS } from "../src/query-policy.js";
+
+// 这些纯函数显式接收语言（ADR-018 第 1 节）；既有用例钉中文，英文另见文末。
+const zh = i18nFor("zh-CN");
+const en = i18nFor("en");
 
 const NOW = Date.parse("2026-09-30T12:00:00.000Z");
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
@@ -48,20 +54,24 @@ function run(overrides: Partial<DispatchRunView>): DispatchRunView {
 
 describe("同步状态灯", () => {
   it("未启用、连接中、正常、出错各有中文说法，出错带原因", () => {
-    expect(syncLamp({ enabled: false, state: "online", lastError: null })).toMatchObject({
+    expect(syncLamp({ enabled: false, state: "online", lastError: null }, zh)).toMatchObject({
       state: "off",
       label: "未启用",
     });
-    expect(syncLamp({ enabled: true, state: "connecting", lastError: null }).label).toBe("连接中");
-    expect(syncLamp({ enabled: true, state: "online", lastError: null })).toMatchObject({
+    expect(syncLamp({ enabled: true, state: "connecting", lastError: null }, zh).label).toBe(
+      "连接中",
+    );
+    expect(syncLamp({ enabled: true, state: "online", lastError: null }, zh)).toMatchObject({
       state: "ok",
       label: "正常",
       reason: null,
     });
     expect(
-      syncLamp({ enabled: true, state: "error", lastError: "中继拒绝了 token" }),
+      syncLamp({ enabled: true, state: "error", lastError: "中继拒绝了 token" }, zh),
     ).toMatchObject({ state: "error", label: "出错", reason: "中继拒绝了 token" });
-    expect(syncLamp({ enabled: true, state: "error", lastError: null }).reason).toBe("原因未知");
+    expect(syncLamp({ enabled: true, state: "error", lastError: null }, zh).reason).toBe(
+      "原因未知",
+    );
   });
 
   it("宿主没有这项功能（404）和读失败分开处理", () => {
@@ -74,49 +84,55 @@ describe("同步状态灯", () => {
   });
 
   it("错误可能是一句话，也可能是 {code, message}", () => {
-    expect(problemText("断网")).toBe("断网");
-    expect(problemText({ code: "UNAUTHORIZED", message: "token 无效" })).toBe("token 无效");
-    expect(problemText(null)).toBeNull();
-    expect(problemText("")).toBeNull();
+    expect(problemText("断网", zh)).toBe("断网");
+    expect(problemText({ code: "UNAUTHORIZED", message: "token 无效" }, zh)).toBe("token 无效");
+    expect(problemText(null, zh)).toBeNull();
+    expect(problemText("", zh)).toBeNull();
   });
 });
 
 describe("测试连接与状态文案", () => {
   it("延迟、长轮询与服务身份拼成一行", () => {
-    expect(formatLatency(42.4)).toBe("42 ms");
-    expect(formatLatency(1530)).toBe("1.5 s");
-    expect(formatLatency(null)).toBe("未知");
+    expect(formatLatency(42.4, zh.t)).toBe("42 ms");
+    expect(formatLatency(1530, zh.t)).toBe("1.5 s");
+    expect(formatLatency(null, zh.t)).toBe("未知");
     expect(
-      describeRelayTest({
-        ok: true,
-        latencyMs: 42,
-        longPoll: true,
-        server: { name: "atm-relay", version: "1.0.0" },
-      }),
+      describeRelayTest(
+        {
+          ok: true,
+          latencyMs: 42,
+          longPoll: true,
+          server: { name: "atm-relay", version: "1.0.0" },
+        },
+        zh,
+      ),
     ).toBe("连接正常 · 延迟 42 ms · 支持长轮询 · atm-relay 1.0.0");
-    expect(describeRelayTest({ ok: true, latencyMs: 80, longPoll: false })).toBe(
+    expect(describeRelayTest({ ok: true, latencyMs: 80, longPoll: false }, zh)).toBe(
       "连接正常 · 延迟 80 ms · 不支持长轮询，将每 4 秒轮询一次",
     );
     expect(
-      describeRelayTest({
-        ok: false,
-        latencyMs: null,
-        longPoll: false,
-        error: { code: "UNAUTHORIZED", message: "中继拒绝了 token" },
-      }),
+      describeRelayTest(
+        {
+          ok: false,
+          latencyMs: null,
+          longPoll: false,
+          error: { code: "UNAUTHORIZED", message: "中继拒绝了 token" },
+        },
+        zh,
+      ),
     ).toBe("连接失败：中继拒绝了 token");
   });
 
   it("轮询方式、相对时间与设备类型", () => {
-    expect(pollingLabel(null)).toBe("尚未连上");
-    expect(pollingLabel(true)).toContain("长轮询");
-    expect(pollingLabel(false)).toContain("每 4 秒");
-    expect(relativeTime(null, NOW)).toBe("从未");
-    expect(relativeTime(ago(10_000), NOW)).toBe("刚刚");
-    expect(relativeTime(ago(5 * 60_000), NOW)).toBe("5 分钟前");
-    expect(relativeTime(ago(3 * 3_600_000), NOW)).toBe("3 小时前");
-    expect(deviceKindLabel("android")).toBe("Android 手机");
-    expect(deviceKindLabel("toaster")).toBe("其他设备");
+    expect(pollingLabel(null, zh.t)).toBe("尚未连上");
+    expect(pollingLabel(true, zh.t)).toContain("长轮询");
+    expect(pollingLabel(false, zh.t)).toContain("每 4 秒");
+    expect(relativeTime(null, zh, NOW)).toBe("从未");
+    expect(relativeTime(ago(10_000), zh, NOW)).toBe("刚刚");
+    expect(relativeTime(ago(5 * 60_000), zh, NOW)).toBe("5 分钟前");
+    expect(relativeTime(ago(3 * 3_600_000), zh, NOW)).toBe("3 小时前");
+    expect(deviceKindLabel("android", zh.t)).toBe("Android 手机");
+    expect(deviceKindLabel("toaster", zh.t)).toBe("其他设备");
   });
 
   it("设备在线：状态为 online 且 7 分钟内写过", () => {
@@ -137,21 +153,21 @@ describe("中继表单校验", () => {
   };
 
   it("中继地址必须 https，只有本机回环可以用 http", () => {
-    expect(relayUrlProblem("https://relay.example.com")).toBeNull();
-    expect(relayUrlProblem("http://127.0.0.1:8790")).toBeNull();
-    expect(relayUrlProblem("http://localhost:8790")).toBeNull();
-    expect(relayUrlProblem("http://192.168.1.5:8790")).toContain("https://");
-    expect(relayUrlProblem("relay.example.com")).toBe("中继地址不是有效的网址");
-    expect(relayUrlProblem(" ")).toBe("请填写中继地址");
+    expect(relayUrlProblem("https://relay.example.com", zh.t)).toBeNull();
+    expect(relayUrlProblem("http://127.0.0.1:8790", zh.t)).toBeNull();
+    expect(relayUrlProblem("http://localhost:8790", zh.t)).toBeNull();
+    expect(relayUrlProblem("http://192.168.1.5:8790", zh.t)).toContain("https://");
+    expect(relayUrlProblem("relay.example.com", zh.t)).toBe("中继地址不是有效的网址");
+    expect(relayUrlProblem(" ", zh.t)).toBe("请填写中继地址");
   });
 
   it("token 已保存时可留空；测试连接不要求本机名称", () => {
-    expect(syncDraftProblem(draft, false)).toBeNull();
-    expect(syncDraftProblem({ ...draft, token: "" }, false)).toBe("请填写中继 token");
-    expect(syncDraftProblem({ ...draft, token: "" }, true)).toBeNull();
-    expect(syncDraftProblem({ ...draft, appId: "ATM!" }, true)).toContain("应用 ID");
-    expect(syncDraftProblem({ ...draft, deviceName: " " }, true)).toBe("请填写本机名称");
-    expect(syncDraftProblem({ ...draft, deviceName: " " }, true, true)).toBeNull();
+    expect(syncDraftProblem(draft, false, zh.t)).toBeNull();
+    expect(syncDraftProblem({ ...draft, token: "" }, false, zh.t)).toBe("请填写中继 token");
+    expect(syncDraftProblem({ ...draft, token: "" }, true, zh.t)).toBeNull();
+    expect(syncDraftProblem({ ...draft, appId: "ATM!" }, true, zh.t)).toContain("应用 ID");
+    expect(syncDraftProblem({ ...draft, deviceName: " " }, true, zh.t)).toBe("请填写本机名称");
+    expect(syncDraftProblem({ ...draft, deviceName: " " }, true, zh.t, true)).toBeNull();
   });
 
   it("留空的 token 不发出去（空串会被服务端当成清除）", () => {
@@ -168,22 +184,20 @@ describe("中继表单校验", () => {
 
 describe("派单", () => {
   it("请求账本提示：读不出来、丢过数据各一句；正常或旧版宿主没给字段时不提示", () => {
-    expect(dispatchLedgerNotice(undefined)).toBeNull();
+    expect(dispatchLedgerNotice(undefined, zh)).toBeNull();
     expect(
-      dispatchLedgerNotice({ lostBefore: null, lostUntil: null, unavailable: false }),
+      dispatchLedgerNotice({ lostBefore: null, lostUntil: null, unavailable: false }, zh),
     ).toBeNull();
-    const unreadable = dispatchLedgerNotice({
-      lostBefore: null,
-      lostUntil: null,
-      unavailable: true,
-    });
+    const unreadable = dispatchLedgerNotice(
+      { lostBefore: null, lostUntil: null, unavailable: true },
+      zh,
+    );
     expect(unreadable).toContain("暂时读不出来");
     expect(unreadable).toContain("在电脑上直接派单不受影响");
-    const lost = dispatchLedgerNotice({
-      lostBefore: ago(0),
-      lostUntil: ago(-9 * 86_400_000),
-      unavailable: false,
-    })!;
+    const lost = dispatchLedgerNotice(
+      { lostBefore: ago(0), lostUntil: ago(-9 * 86_400_000), unavailable: false },
+      zh,
+    )!;
     expect(lost).toContain("派单记录损坏过");
     expect(lost).toContain("及之前从手机发出");
     expect(lost).toContain("在手机上重新「交给 Claude」即可");
@@ -231,12 +245,12 @@ describe("派单", () => {
     // 路径用正斜杠写，compactPath 统一换成反斜杠并只留最后两段。
     const base = { found: true, path: "C:/Users/me/.local/bin/claude.exe", version: "2.1.93" };
     const shortPath = String.raw`…\bin\claude.exe`;
-    expect(claudeReadiness({ found: false, path: null, loggedIn: null })).toMatchObject({
+    expect(claudeReadiness({ found: false, path: null, loggedIn: null }, zh)).toMatchObject({
       tone: "warning",
       label: "未找到",
       needsLogin: false,
     });
-    expect(claudeReadiness({ ...base, loggedIn: false })).toEqual({
+    expect(claudeReadiness({ ...base, loggedIn: false }, zh)).toEqual({
       tone: "warning",
       label: "未登录",
       detail: `${shortPath} · 2.1.93`,
@@ -244,29 +258,32 @@ describe("派单", () => {
     });
     // null 与旧版 daemon 缺字段一样：不下结论。
     for (const claude of [{ ...base, loggedIn: null }, base]) {
-      expect(claudeReadiness(claude)).toEqual({
+      expect(claudeReadiness(claude, zh)).toEqual({
         tone: "success",
         label: "已找到 · 2.1.93",
         detail: shortPath,
         needsLogin: false,
       });
     }
-    expect(claudeReadiness({ ...base, loggedIn: true, authMethod: "claude.ai" }).detail).toBe(
+    expect(claudeReadiness({ ...base, loggedIn: true, authMethod: "claude.ai" }, zh).detail).toBe(
       `${shortPath} · 已登录（claude.ai）`,
     );
   });
 
   it("只有失败的派单带原因，空白原因不算", () => {
-    expect(dispatchFailureReason({ state: "failed", error: " 登录过期 " })).toBe("登录过期");
-    expect(dispatchFailureReason({ state: "failed", error: "  " })).toBeNull();
-    expect(dispatchFailureReason({ state: "failed" })).toBeNull();
-    expect(dispatchFailureReason({ state: "cancelled", error: "用户结束" })).toBeNull();
+    expect(dispatchFailureReason({ state: "failed", error: " 登录过期 " }, zh)).toBe("登录过期");
+    expect(dispatchFailureReason({ state: "failed", error: "  " }, zh)).toBeNull();
+    expect(dispatchFailureReason({ state: "failed" }, zh)).toBeNull();
+    expect(dispatchFailureReason({ state: "cancelled", error: "用户结束" }, zh)).toBeNull();
   });
 
   it("模型名留空跟随默认，非法字符拒绝；权限模式里只有 bypass 标成有风险", () => {
-    expect(modelInput("  ")).toEqual({ model: null, problem: null });
-    expect(modelInput(" claude-opus-5-5 ")).toEqual({ model: "claude-opus-5-5", problem: null });
-    expect(modelInput("opus; rm -rf").problem).toContain("模型名");
+    expect(modelInput("  ", zh.t)).toEqual({ model: null, problem: null });
+    expect(modelInput(" claude-opus-5-5 ", zh.t)).toEqual({
+      model: "claude-opus-5-5",
+      problem: null,
+    });
+    expect(modelInput("opus; rm -rf", zh.t).problem).toContain("模型名");
     expect(PERMISSION_MODES.map((mode) => mode.value)).toEqual([
       "auto",
       "acceptEdits",
@@ -276,7 +293,7 @@ describe("派单", () => {
     expect(PERMISSION_MODES.filter((mode) => mode.risky).map((mode) => mode.value)).toEqual([
       "bypassPermissions",
     ]);
-    expect(PERMISSION_MODES[0]!.label).toContain("推荐");
+    expect(zh.t.dispatch.permission[PERMISSION_MODES[0]!.value].label).toContain("推荐");
   });
 
   it("会话 ID、倒计时与起止时间", () => {
@@ -285,9 +302,72 @@ describe("派单", () => {
     expect(formatCountdown(120_000)).toBe("2:00");
     expect(formatCountdown(61_001)).toBe("1:02");
     expect(formatCountdown(-5)).toBe("0:00");
-    expect(runWindow({ createdAt: ago(0) })).toMatch(/^提交 /u);
-    expect(runWindow({ createdAt: ago(0), startedAt: ago(0), endedAt: ago(0) })).toMatch(
+    expect(runWindow({ createdAt: ago(0) }, zh)).toMatch(/^提交 /u);
+    expect(runWindow({ createdAt: ago(0), startedAt: ago(0), endedAt: ago(0) }, zh)).toMatch(
       /^开始 .+ · 结束 /u,
     );
+  });
+});
+
+describe("English", () => {
+  it("lamp, relay test, polling and relative time come from the English catalog", () => {
+    expect(syncLamp({ enabled: true, state: "online", lastError: null }, en).label).toBe(
+      "Connected",
+    );
+    // 带码的原因按码出英文；只有一句话、没有码的原因是诊断原话，标出来交给界面放进详情区。
+    expect(
+      syncLamp(
+        {
+          enabled: true,
+          state: "error",
+          lastError: { code: "NETWORK_ERROR", message: "断网" } as never,
+        },
+        en,
+      ),
+    ).toMatchObject({ state: "error", label: "Error", diagnostic: false });
+    expect(syncLamp({ enabled: true, state: "error", lastError: "io: reset" }, en)).toMatchObject({
+      reason: "io: reset",
+      diagnostic: true,
+    });
+    expect(describeRelayTest({ ok: true, latencyMs: 80, longPoll: false }, en)).toBe(
+      "Connected · Latency 80 ms · No long polling; will poll every 4 seconds",
+    );
+    expect(pollingLabel(null, en.t)).toBe("Not connected yet");
+    expect(relativeTime(ago(60_000), en, NOW)).toBe("1 minute ago");
+    expect(relativeTime(ago(5 * 60_000), en, NOW)).toBe("5 minutes ago");
+    expect(deviceKindLabel("toaster", en.t)).toBe("Other device");
+    expect(relayUrlProblem(" ", en.t)).toBe("Enter the relay address");
+    expect(modelInput("opus; rm -rf", en.t).problem).toContain("model name");
+    expect(runWindow({ createdAt: ago(0) }, en)).toMatch(/^Submitted /u);
+  });
+
+  it("dispatch run reasons go by errorCode in English and keep the raw text elsewhere", () => {
+    const launch = { error: "启动失败：spawn ENOENT", errorCode: "LAUNCH_FAILED" };
+    expect(dispatchFailureReason({ state: "failed", ...launch }, zh)).toBe(launch.error);
+    expect(dispatchFailureReason({ state: "failed", ...launch }, en)).toBe(
+      en.t.errors.dispatchRun.LAUNCH_FAILED,
+    );
+    // 原文比主句多出的诊断尾巴单独给出，界面放进 data-diagnostic 详情区；没有尾巴时不给。
+    expect(dispatchRunError(launch, en)).toEqual({
+      text: en.t.errors.dispatchRun.LAUNCH_FAILED,
+      diagnostic: launch.error,
+    });
+    expect(dispatchRunError({ error: "用户取消", errorCode: "CANCELLED_BY_USER" }, en)).toEqual({
+      text: en.t.errors.dispatchRun.CANCELLED_BY_USER,
+      diagnostic: null,
+    });
+    // 认不出的码与没有码的原因（Claude 自己的 result 文本）照旧显示原文。
+    expect(dispatchFailureReason({ state: "failed", error: "Tests failed" }, en)).toBe(
+      "Tests failed",
+    );
+    expect(
+      dispatchFailureReason({ state: "failed", error: "x", errorCode: "SOMETHING_NEW" }, en),
+    ).toBe("x");
+    expect(claudeReadiness({ found: false, path: null, loggedIn: null }, en).label).toBe(
+      "Not found",
+    );
+    expect(
+      dispatchLedgerNotice({ lostBefore: null, lostUntil: null, unavailable: true }, en),
+    ).toContain("can't be read right now");
   });
 });

@@ -16,6 +16,7 @@ import { parseTasklistCsv, type AppProcess } from "./app-processes.js";
 import type { BinarySet } from "./candidate-binaries.js";
 import { withPowerShellScratch } from "./powershell-scratch.js";
 import { powershellArgs } from "./windows-text.js";
+import { withLanguage, type ScriptLanguage } from "./language-env.js";
 
 export type Check = { name: string; passed: boolean; detail?: string };
 export type Runtime = { endpoint: string; token: string; pid: number; version: string };
@@ -66,7 +67,11 @@ export async function waitUntil<T>(
   return null;
 }
 
-export function run(command: string, args: string[], env: NodeJS.ProcessEnv = process.env): number {
+export function run(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv = withLanguage(process.env),
+): number {
   const result = spawnSync(command, args, {
     cwd: root,
     env,
@@ -195,19 +200,25 @@ export type HostRoots = { l: string; n: string } | { l: null; n: string };
  * 宿主的环境：隔离运行把两个根都显式给出，LOCALAPPDATA 也指到它们旁边（宿主里还有按它找默认根的
  * 地方，一律落进 output/）；产品默认运行去掉所有数据根覆盖。变量名按大写比较（Windows 不分大小写）。
  */
-export function hostEnvironment(roots: HostRoots): NodeJS.ProcessEnv {
+export function hostEnvironment(
+  roots: HostRoots,
+  language: ScriptLanguage = "zh-CN",
+): NodeJS.ProcessEnv {
   const replaced =
     roots.l === null ? DATA_ROOT_OVERRIDES : [...DATA_ROOT_OVERRIDES, "LOCALAPPDATA"];
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !replaced.includes(key.toUpperCase())),
   );
-  if (roots.l === null) return env;
-  return {
-    ...env,
-    ATM_DATA_DIR: roots.l,
-    ATM3_DATA_DIR: roots.n,
-    LOCALAPPDATA: join(dirname(roots.n), "LocalAppData"),
-  };
+  if (roots.l === null) return withLanguage(env, language);
+  return withLanguage(
+    {
+      ...env,
+      ATM_DATA_DIR: roots.l,
+      ATM3_DATA_DIR: roots.n,
+      LOCALAPPDATA: join(dirname(roots.n), "LocalAppData"),
+    },
+    language,
+  );
 }
 
 /** 注入的两个 WebView2 变量，生产宿主必须在建任何进程前清掉。 */

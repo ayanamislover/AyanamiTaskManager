@@ -38,6 +38,7 @@ import {
   type SmokeHost,
 } from "./smoke-host.js";
 import { resolveSystemTool } from "./system-tar.js";
+import { languageArg, withLanguage } from "./language-env.js";
 
 const native = join(repoRoot, "apps", "desktop", "native");
 const reportPath = join(outputRoot, "lifecycle-smoke-report.json");
@@ -83,14 +84,17 @@ function sandbox(): { home: string; n: string; env: NodeJS.ProcessEnv } {
   return {
     home,
     n: join(home, "Local", "AyanamiTaskManager3"),
-    env: {
-      ...inherited,
-      LOCALAPPDATA: join(home, "Local"),
-      APPDATA: join(home, "Roaming"),
-      ATM_SMOKE_CORE_USERPROFILE: home,
-      ATM_DEV_REPOSITORY_ROOT: repoRoot,
-      ATM_SMOKE_WATCHDOG_MS: String(WATCHDOG_MS),
-    },
+    env: withLanguage(
+      {
+        ...inherited,
+        LOCALAPPDATA: join(home, "Local"),
+        APPDATA: join(home, "Roaming"),
+        ATM_SMOKE_CORE_USERPROFILE: home,
+        ATM_DEV_REPOSITORY_ROOT: repoRoot,
+        ATM_SMOKE_WATCHDOG_MS: String(WATCHDOG_MS),
+      },
+      languageArg(),
+    ),
   };
 }
 

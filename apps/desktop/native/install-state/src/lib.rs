@@ -19,6 +19,7 @@ pub mod ipc;
 pub mod keepalive;
 #[cfg(windows)]
 pub mod procs;
+pub mod repair;
 #[cfg(windows)]
 pub mod service;
 pub mod startup;
@@ -165,6 +166,11 @@ pub struct Transaction {
     /// Short failure code of the step that sent the transaction into undo.
     #[serde(default)]
     pub error: Option<String>,
+    /// The repair entry's file name this transaction writes (ADR-018): chosen once at LOCK
+    /// ([`repair::repair_entry`]), so a resume, `--recover` or an undo never switches names
+    /// mid-way. Older journals read as `None` (look it up again).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair_shortcut: Option<String>,
 }
 
 impl Transaction {
@@ -186,6 +192,7 @@ impl Transaction {
             started: None,
             started_at_ms: 0,
             error: None,
+            repair_shortcut: None,
         }
     }
 

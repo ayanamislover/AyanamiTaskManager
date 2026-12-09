@@ -1,0 +1,140 @@
+import { plural } from "../plural.js";
+import type { Messages } from "../types.js";
+import type { knowledge as zh } from "../zh-CN/knowledge.js";
+
+const sources = (count: number) => plural(count, { one: "# source", other: "# sources" });
+
+export const knowledge: Messages<typeof zh> = {
+  title: "Knowledge base",
+  description:
+    "Local Markdown knowledge shared across projects. Bodies load on demand; archived entries stay out of default search.",
+  revision: (revision) => `v${revision}`,
+  listSeparator: ", ",
+  actions: {
+    create: "New",
+    import: "Import Markdown",
+    importTitle: "Create an editable draft from a local Markdown file",
+    export: "Export Markdown",
+  },
+  catalog: {
+    aria: "Knowledge catalog",
+    title: "Entries",
+    hint: "Search by title, tag, use case, and body text",
+    search: "Search",
+    searchPlaceholder: "Title, tag, or use case",
+    tagFilter: "Filter by tag",
+    tagPlaceholder: "e.g. sqlite",
+    includeArchived: "Include archived",
+    retrySearch: "Search again",
+    noTags: "No tags",
+    archived: "Archived",
+    nextPageFailed: "Couldn't load the next page; current results kept: ",
+    restartSearch: "Search again from the start",
+    loadingMore: "Loading more…",
+    loadMore: "Load more entries",
+    emptyTitle: "No matching entries",
+    emptyText: "Create an entry, or import Markdown as an editable draft.",
+    createEntry: "New entry",
+  },
+  detailAria: "Entry details",
+  selectTitle: "Select an entry",
+  selectText: "The catalog on the left lists the shared knowledge in the current data root.",
+  notify: {
+    saved: "Revision saved",
+    created: "Entry created",
+    archived: "Entry archived",
+    restored: "Entry restored",
+    copied: "Pinned reference copied",
+    copyFailed: (message) => `Couldn't copy the reference: ${message}`,
+    revisionFailed: (message) => `Couldn't load the revision: ${message}`,
+  },
+  notice: {
+    fromRecord: "Sources are pinned to the record's version. Edit and confirm before saving.",
+    newDraft: "This new entry isn't saved yet. Save the draft before closing or switching away.",
+    unsaved: {
+      select: "This draft isn't saved. Keep editing, or discard the draft to switch.",
+      create: "This draft isn't saved. Keep editing, or discard the draft to start a new one.",
+      import: "This draft isn't saved. Keep editing, or discard the draft to import.",
+      revision: "This draft isn't saved. Keep editing, or discard the draft to load history.",
+    },
+    imported: {
+      added: "Markdown loaded as a draft. Fill in the metadata, then save.",
+      duplicate:
+        "Markdown loaded as a draft. This file is already a source, so importing it again adds nothing.",
+      overLimit: (count, limit) =>
+        `Markdown loaded as a draft. It has ${sources(count)}, over the limit of ${limit}; remove the extra sources first. The imported file is only noted and wasn't added as a source.`,
+      kept: (count) =>
+        `Markdown loaded as a draft. ${plural(count, { one: "The # existing source was", other: "All # existing sources were" })} kept, so you can save as is. The imported file is only noted and wasn't added as a source.`,
+    },
+    revisionLoaded: (revision) =>
+      `Revision v${revision} loaded as a draft. Saving creates a new current revision and keeps history intact.`,
+    fileSourceAdded: "The imported file was added as a source. Save the draft to keep it.",
+    fileSourceDuplicate: "The imported file is already a source; nothing added.",
+    kept: "Draft kept.",
+  },
+  problems: {
+    missingRevision: "This entry has no fixed revision ID. Reload it and try again.",
+    noClipboard: "The clipboard isn't available here.",
+    cursorRepeated: "The entry body returned a repeated page cursor, so reading stopped.",
+    inconsistentPage:
+      "The entry body returned a page from a different entry or revision, so reading stopped.",
+  },
+  fields: {
+    title: "Title",
+    slug: "Slug",
+    summary: "Summary",
+    useWhen: "Use when",
+    tags: "Tags",
+    appliesTo: "Applies to",
+    aliases: "Aliases",
+    body: "Markdown body",
+    sources: "Sources",
+  },
+  sourceProject: "Project",
+  editor: {
+    editTitle: "Edit entry",
+    draftTitle: "New entry draft",
+    editHint: (version) => `Current version v${version}. Saving creates a new immutable revision.`,
+    draftHint:
+      "Imports and record extracts only create drafts; nothing is published automatically.",
+    discardTitle: "This draft isn't saved",
+    discardText: "Switching won't discard your changes on its own. Choose what to do next.",
+    keepEditing: "Keep editing",
+    discard: "Discard draft and continue",
+    tagsPlaceholder: "Separate with commas or new lines",
+    appliesToPlaceholder: "e.g. Windows, SQLite",
+    aliasesPlaceholder: "Optional; separate with commas or new lines",
+    bodyHint: "The body is saved as raw Markdown; untrusted HTML is never rendered.",
+    sourcesCount: (count, limit) => `Sources (${count}/${limit})`,
+    removeSourceAria: (label) => `Remove source ${label}`,
+    removeSource: "Remove",
+    noSources: "No sources yet.",
+    overLimit: (limit) => `More than ${limit} sources. Remove the extra ones before saving.`,
+    pendingOverLimit: (count, limit, file) =>
+      `This entry has ${sources(count)}, over the limit of ${limit}. Remove the extra sources first, then decide whether to add the imported file "${file}".`,
+    pendingKept: (file) =>
+      `Existing sources were kept and you can save as is. The imported file "${file}" is only noted and hasn't been added as a source.`,
+    addFileSource: "Add imported file as source",
+    cancel: "Cancel editing",
+    saving: "Saving…",
+    save: "Save revision",
+  },
+  detail: {
+    archived: "Archived",
+    published: "Published",
+    meta: (revision, time) => `Revision v${revision} · Updated ${time}`,
+    edit: "Edit",
+    copyReference: "Copy reference",
+    history: "Revision history",
+    hideHistory: "Hide history",
+    restore: "Restore entry",
+    archive: "Archive entry",
+    notFilled: "Not set",
+    none: "None",
+    toc: (count) => `Contents (${count})`,
+    noEarlier: "No earlier revisions.",
+    loadRevision: "Load as new revision",
+    loadingEarlier: "Loading earlier revisions…",
+    loadEarlier: "Load earlier revisions",
+  },
+};

@@ -1,0 +1,346 @@
+[
+  {
+    "type": "work.created",
+    "key": "K-T-0001",
+    "actor": "claude",
+    "title": "创建任务",
+    "detail": "创建任务 K-T-0001「拆分列表」，初始状态 READY",
+    "facts": {
+      "title": "拆分列表",
+      "status": "READY"
+    }
+  },
+  {
+    "type": "work.progressed",
+    "key": "K-T-0001",
+    "actor": "claude",
+    "title": "更新任务进度",
+    "detail": "K-T-0001「Split the list」 更新进度（40% → 50%）：做了一半 half done",
+    "facts": {
+      "title": "Split the list",
+      "summary": "做了一半 half done",
+      "from": 40,
+      "to": 50
+    }
+  },
+  {
+    "type": "work.blocked",
+    "key": "K-T-0001",
+    "actor": "claude",
+    "title": "任务受阻",
+    "detail": "K-T-0001「拆分列表」 更新进度：等接口",
+    "facts": {
+      "title": "拆分列表",
+      "summary": "等接口"
+    }
+  },
+  {
+    "type": "work.waiting",
+    "key": "K-T-0001",
+    "actor": "codex",
+    "title": "任务进入等待",
+    "detail": "K-T-0001「拆分列表」 进入等待：等用户确认",
+    "facts": {
+      "title": "拆分列表",
+      "summary": "等用户确认"
+    }
+  },
+  {
+    "type": "work.completed",
+    "key": "K-T-0001",
+    "actor": "claude",
+    "title": "完成任务",
+    "detail": "完成任务 K-T-0001「拆分列表」",
+    "facts": {
+      "title": "拆分列表"
+    }
+  },
+  {
+    "type": "work.started",
+    "key": "K-T-0001",
+    "actor": "claude",
+    "title": "开始任务",
+    "detail": "开始执行 K-T-0001",
+    "facts": {}
+  },
+  {
+    "type": "work.claimed",
+    "key": "K-T-0001",
+    "actor": "claude",
+    "title": "领取任务",
+    "detail": "领取任务 K-T-0001「拆分列表」",
+    "facts": {
+      "title": "拆分列表"
+    }
+  },
+  {
+    "type": "work.released",
+    "key": "K-T-0001",
+    "actor": "claude",
+    "title": "释放任务",
+    "detail": "释放任务 K-T-0001「拆分列表」",
+    "facts": {
+      "title": "拆分列表"
+    }
+  },
+  {
+    "type": "work.verification_requested",
+    "key": "K-T-0001",
+    "actor": "claude",
+    "title": "请求任务验收",
+    "detail": "请求验收 K-T-0001「拆分列表」",
+    "facts": {
+      "title": "拆分列表"
+    }
+  },
+  {
+    "type": "work.cancelled",
+    "key": "K-T-0001",
+    "actor": "USER",
+    "title": "取消任务",
+    "detail": "取消任务 K-T-0001「拆分列表」",
+    "facts": {
+      "title": "拆分列表"
+    }
+  },
+  {
+    "type": "work.reopened",
+    "key": "K-T-0001",
+    "actor": "USER",
+    "title": "重新打开任务",
+    "detail": "重新打开 K-T-0001「拆分列表」",
+    "facts": {
+      "title": "拆分列表"
+    }
+  },
+  {
+    "type": "work.moved",
+    "key": "K-T-0001",
+    "actor": "USER",
+    "title": "移动任务",
+    "detail": "移动任务 K-T-0001「拆分列表」",
+    "facts": {
+      "title": "拆分列表"
+    }
+  },
+  {
+    "type": "work.readied",
+    "key": "K-T-0001",
+    "actor": "SYSTEM",
+    "title": "任务就绪",
+    "detail": "K-T-0001「拆分列表」 从待办转为就绪",
+    "facts": {
+      "title": "拆分列表"
+    }
+  },
+  {
+    "type": "work.relations_changed",
+    "key": "K-T-0001",
+    "actor": "claude",
+    "title": "调整任务关系",
+    "detail": "调整 K-T-0001「拆分列表」 的关系：前置依赖 K-T-0002、K-T-0003；来源 K-T-0009",
+    "facts": {
+      "title": "拆分列表",
+      "relations": {
+        "dependsOn": [
+          "K-T-0002",
+          "K-T-0003"
+        ],
+        "discoveredFrom": "K-T-0009"
+      }
+    }
+  },
+  {
+    "type": "work.relations_changed",
+    "key": "K-T-0001",
+    "actor": "claude",
+    "title": "调整任务关系",
+    "detail": "调整 K-T-0001 的关系：前置依赖 清空；来源 解除",
+    "facts": {
+      "relations": {
+        "dependsOn": [],
+        "discoveredFrom": null
+      }
+    }
+  },
+  {
+    "type": "work.updated",
+    "key": "K-T-0001",
+    "actor": "USER",
+    "title": "更新任务",
+    "detail": "K-T-0001「拆分列表」（edit），状态 IN_PROGRESS：改了标题",
+    "facts": {
+      "title": "拆分列表",
+      "operation": "edit",
+      "status": "IN_PROGRESS",
+      "summary": "改了标题"
+    }
+  },
+  {
+    "type": "record.created",
+    "key": "K-D-001",
+    "actor": "claude",
+    "title": "记录决策",
+    "detail": "记录决策 K-D-001「选 SQLite」：单库更简单",
+    "facts": {
+      "title": "选 SQLite",
+      "kind": "DECISION",
+      "summary": "单库更简单"
+    }
+  },
+  {
+    "type": "record.created",
+    "key": "K-F-002",
+    "actor": "claude",
+    "title": "新增记录",
+    "detail": "新增记录 K-F-002「Port 9999」",
+    "facts": {
+      "title": "Port 9999",
+      "kind": "FACT"
+    }
+  },
+  {
+    "type": "project.update.published",
+    "key": "AGG",
+    "actor": "USER",
+    "title": "发布项目摘要",
+    "detail": "项目摘要：本周完成拆分",
+    "facts": {
+      "summary": "本周完成拆分"
+    }
+  },
+  {
+    "type": "project.update.drafted",
+    "key": "AGG",
+    "actor": "USER",
+    "title": "草拟项目摘要",
+    "detail": "项目摘要已更新",
+    "facts": {}
+  },
+  {
+    "type": "checklist.updated",
+    "key": "AGG",
+    "actor": "claude",
+    "title": "更新验收清单",
+    "detail": "验收清单（K-T-0001）状态变为 DONE",
+    "facts": {
+      "taskKey": "K-T-0001",
+      "status": "DONE"
+    }
+  },
+  {
+    "type": "checklist.batch_updated",
+    "key": "AGG",
+    "actor": "claude",
+    "title": "批量更新验收清单",
+    "detail": "批量更新验收清单（K-T-0001）：3 项",
+    "facts": {
+      "taskKey": "K-T-0001",
+      "itemCount": 3
+    }
+  },
+  {
+    "type": "agent.joined",
+    "key": "AGG",
+    "actor": "claude",
+    "title": "Agent 加入",
+    "detail": "codex 加入（REVIEWER）",
+    "facts": {
+      "role": "REVIEWER",
+      "agent": "codex"
+    }
+  },
+  {
+    "type": "agent.left",
+    "key": "AGG",
+    "actor": "codex",
+    "title": "Agent 离开",
+    "detail": "codex 结束会话：复核完成",
+    "facts": {
+      "agent": "codex",
+      "summary": "复核完成"
+    }
+  },
+  {
+    "type": "agent.force_closed",
+    "key": "AGG",
+    "actor": "USER",
+    "title": "Agent 会话关闭",
+    "detail": "USER 结束会话",
+    "facts": {
+      "agent": "USER"
+    }
+  },
+  {
+    "type": "agent.git_context.updated",
+    "key": "AGG",
+    "actor": "claude",
+    "title": "刷新 Git 上下文",
+    "detail": "claude 的 Git 上下文：分支 功能/时间线，HEAD 01234567，工作区有改动",
+    "facts": {
+      "branch": "功能/时间线",
+      "head": "01234567",
+      "agent": "claude",
+      "dirty": true
+    }
+  },
+  {
+    "type": "backup.created",
+    "key": "AGG",
+    "actor": "SYSTEM",
+    "title": "创建备份",
+    "detail": "PROJECT 备份（scheduled）",
+    "facts": {
+      "scope": "PROJECT",
+      "reason": "scheduled"
+    }
+  },
+  {
+    "type": "backup.failed",
+    "key": "AGG",
+    "actor": "SYSTEM",
+    "title": "备份失败",
+    "detail": "备份：IO_ERROR",
+    "facts": {
+      "code": "IO_ERROR"
+    }
+  },
+  {
+    "type": "objective.created",
+    "key": "AGG",
+    "actor": "USER",
+    "title": "创建目标",
+    "detail": "创建目标「交付桌面体验」",
+    "facts": {
+      "title": "交付桌面体验"
+    }
+  },
+  {
+    "type": "milestone.created",
+    "key": "AGG",
+    "actor": "USER",
+    "title": "创建里程碑",
+    "detail": "创建里程碑「Beta」",
+    "facts": {
+      "title": "Beta"
+    }
+  },
+  {
+    "type": "quick.created",
+    "key": "AGG",
+    "actor": "USER",
+    "title": "创建临时任务",
+    "detail": "买咖啡豆",
+    "facts": {
+      "title": "买咖啡豆"
+    }
+  },
+  {
+    "type": "custom.thing_done",
+    "key": "AGG",
+    "actor": "claude",
+    "title": "Custom Thing_done",
+    "detail": "Custom Thing_done（AGG）",
+    "facts": {}
+  }
+]

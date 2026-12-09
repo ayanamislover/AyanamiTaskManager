@@ -204,3 +204,41 @@ fn invalid_argument_carries_problems() {
         json!({"problems": [{"path": "items[0].operaton", "problem": "unknown", "got": "complete"}]})
     );
 }
+
+/// ADR-018 第 3 节第 1 条：界面能显示的码（`packages/ui/src/i18n/error-codes.ts` 的 `DOMAIN_ERROR_CODES`）
+/// 覆盖 ATM 3 目录里的每个码。`ERROR_POLICIES` 是 2.x 的策略表，不扩大；显示用的码另起一套。
+#[test]
+fn every_catalog_code_is_a_display_code_in_the_ui() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../packages/ui/src/i18n/error-codes.ts");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let body = text
+        .split("export const DOMAIN_ERROR_CODES = [")
+        .nth(1)
+        .expect("DOMAIN_ERROR_CODES")
+        .split("] as const;")
+        .next()
+        .unwrap();
+    let listed: std::collections::BTreeSet<&str> = body
+        .lines()
+        .map(|l| l.trim().trim_end_matches(',').trim_matches('"'))
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert!(
+        listed.len() >= ErrorCode::ALL.len(),
+        "{} listed",
+        listed.len()
+    );
+    for code in ErrorCode::ALL {
+        assert!(
+            listed.contains(code.as_str()),
+            "{code} missing from error-codes.ts"
+        );
+    }
+    for code in &listed {
+        assert!(
+            ErrorCode::parse(code).is_some(),
+            "{code} is not an ATM 3 code"
+        );
+    }
+}

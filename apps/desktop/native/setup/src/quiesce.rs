@@ -270,13 +270,11 @@ pub fn stop_legacy(
             continue;
         }
         if Instant::now() >= deadline {
-            return Err("LEGACY_STILL_RUNNING: 旧版 ATM 没有退出".into());
+            return Err(crate::i18n::LEGACY_STILL_RUNNING.get().into());
         }
         if !asked || Instant::now() + Duration::from_secs(1) >= deadline {
             asked = true;
-            if !log::confirm(
-                "旧版 AyanamiTaskManager 仍在运行。\n\n请在任务栏托盘的 ATM 图标上右键，选择「完全退出」，然后点「确定」继续安装。\n点「取消」放弃这次安装，旧版保持不变。",
-            ) {
+            if !log::confirm(crate::i18n::LEGACY_QUIT_PROMPT.get()) {
                 return Err("LEGACY_QUIT_DECLINED".into());
             }
         }

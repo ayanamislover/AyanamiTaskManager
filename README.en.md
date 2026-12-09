@@ -39,12 +39,12 @@ Getting an agent to write code is easy. Getting the **next** session to know whe
 ATM keeps plans, tasks, progress, blockers, long-lived records, evidence and handoffs in one local database. An agent starts work by reading a brief and carries on from where the last session stopped. ATM does not store conversations, only the facts that move the project. The desktop app, MCP, the CLI and the local HTTP API all read and write the same database: what you see in the window is what the agent reads.
 
 > [!NOTE]
-> The desktop UI and the tool descriptions are in Simplified Chinese today. Agents work with them in any language; the documents under `docs/` are in Chinese as well.
+> The desktop app comes in English and Simplified Chinese. It follows your Windows display language; switch it any time under **Settings → Maintenance and Windows → Interface language**. What agents read (tool descriptions, briefs, error messages) stays in Chinese, and agents work with it in any language. The documents under `docs/` are in Chinese.
 
 ## Get started
 
-1. From the [latest release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest), download `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` into the same folder and run `atm-setup.exe`. The installer reads the manifest and package from its own folder; with `atm-setup.exe` alone it stops with 「没有找到安装包清单」 (no package manifest found). Windows 10/11 x64; the UI renders in the WebView2 runtime that ships with Windows. Prefer no installer? Use `AyanamiTaskManager-*-win-x64-portable.zip`.
-2. Open ATM, go to **设置 (Settings) → Agent 接入 (Agent integration)** and click **安装 (Install)** for each client you use: Codex, Claude Desktop, Claude Code, Kimi Code. ATM merges only its own entries and backs up the original config first. Restart the client afterwards.
+1. From the [latest release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest), download `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` into the same folder and run `atm-setup.exe`. The installer reads the manifest and package from its own folder; with `atm-setup.exe` alone it stops with "No installer manifest was found". Windows 10/11 x64; the UI renders in the WebView2 runtime that ships with Windows. Prefer no installer? Use `AyanamiTaskManager-*-win-x64-portable.zip`.
+2. Open ATM, go to **Settings → Agent integration** and click **Install** for each client you use: Codex, Claude Desktop, Claude Code, Kimi Code. ATM merges only its own entries and backs up the original config first. Restart the client afterwards.
 3. Tell your agent once:
 
    > Before working on a project, open the ATM tools and read `%LOCALAPPDATA%\AyanamiTaskManager\ATM_AGENT_GUIDE.md`. Plans, progress, evidence and handoffs for managed work all go through ATM.
@@ -176,7 +176,7 @@ The totals matter less than the rhythm: 693 work sessions spread across 348 agen
 ## Upgrading
 
 - **Where your data lives**: `%LOCALAPPDATA%\AyanamiTaskManager3`, with projects, shared knowledge and settings in one `data\atm.sqlite`. `%LOCALAPPDATA%\AyanamiTaskManager` holds the guide, documents and skills ATM syncs for agents, plus read-only data left by 2.x.
-- **How**: same as a first install — put `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` in one folder and run `atm-setup.exe`. The in-app 「立即更新」 (Update now) does not go online; it only reads `updates\` under the local data folder.
+- **How**: same as a first install — put `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` in one folder and run `atm-setup.exe`. The in-app **Update now** does not go online; it only reads `updates\` under the local data folder.
 - **Within 3.x**: your data carries over as is; a failed upgrade rolls back to the previous version.
 - **From 2.x**: The first start converts 2.x data into the new folder and leaves the old one untouched; a failed conversion rolls back to 2.x.
 - **From 1.x**: install [v2.0.0](https://github.com/ayanamislover/AyanamiTaskManager/releases/tag/v2.0.0) first, then the latest release.

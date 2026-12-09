@@ -201,6 +201,8 @@
 }
 .atm-settings-maintenance .atm-form-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* 三个标题长短不一（英文会折成两三行）：按底边对齐，三个输入框留在同一条线上。 */
+  align-items: end;
 }
 .atm-settings-maintenance-grid {
   display: grid;
@@ -215,6 +217,18 @@
 }
 .atm-settings-maintenance .atm-row.atm-update-ready .atm-actions {
   justify-content: flex-end;
+}
+/* 语言选择（ADR-018）：标题旁的 info 图标只在 ATM_LANG 钉住时出现，悬停看原因。 */
+.atm-language-setting-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.atm-info-tip {
+  display: inline-flex;
+  color: var(--atm-text-muted);
+  cursor: help;
 }
 .atm-settings-maintenance-save {
   grid-column: 1 / -1;
@@ -256,7 +270,9 @@
 }
 .atm-integration-checks {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  /* 左列是检查项的名字，按最长的那个定宽、不压缩；右列放状态胶囊或说明，长说明在右列里折行，
+     不会把左列挤成零宽、和名字叠在一起（英文的「Not found; install and uninstall are unavailable」）。 */
+  grid-template-columns: max-content minmax(0, 1fr);
   align-items: center;
   gap: 7px 12px;
   color: var(--atm-text-muted);
@@ -265,6 +281,10 @@
 /* 第二列被「未检测到，安装/卸载不可用」这类长说明撑宽时，状态胶囊不跟着拉长：靠右、按内容宽。 */
 .atm-integration-checks > .atm-integration-status {
   justify-self: end;
+}
+.atm-integration-checks > .atm-row-sub {
+  justify-self: end;
+  text-align: right;
 }
 .atm-integration-status {
   display: inline-flex;
@@ -511,13 +531,13 @@
 .atm-engineering-toggle strong {
   font-size: 14px;
 }
+/* 说明放不下时折行而不是截成省略号：英文说明更长，截掉的往往是后半句的要点。 */
 .atm-engineering-toggle small {
-  overflow: hidden;
   color: var(--atm-text-muted);
   font-size: 12px;
   font-weight: 400;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 .atm-engineering-body {
   display: grid;

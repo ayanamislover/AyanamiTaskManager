@@ -60,7 +60,7 @@ function missingProjectContracts(source: string): string[] {
     "client.projects.purge(code, version, typed)",
     "verbatim: true",
     "if (!isCommittedError(error)) return;",
-    "notify(error.message);",
+    "notify(i18n.errorText(error));",
     "uncommittedError(purge.error)",
     "client.backups.deletedProjects(selectedBackup!)",
     "client.backups.importDeletedProject(backupId, projectId, code)",
@@ -75,7 +75,7 @@ function missingProjectContracts(source: string): string[] {
     "desktop!.installMcp!(target)",
     "desktop.copyText!(configs.data!.stdio)",
     "await client.status()",
-    "浏览器预览模式可创建项目；Agent 自动安装请在桌面应用设置中完成。",
+    "{t.browserHint}",
   ];
   return contracts.filter((contract) => !source.includes(contract));
 }

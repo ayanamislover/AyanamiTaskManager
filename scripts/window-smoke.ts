@@ -18,6 +18,7 @@ import { computeReleaseFingerprint } from "./release-fingerprint.js";
 import { sha256, treeDigest } from "./tree-digest.js";
 import type { Page } from "@playwright/test";
 import { rendererPost, rendererRequest } from "./renderer-user-request.js";
+import { escapeRegExp, uiCatalog } from "./ui-catalog.js";
 import {
   HTCAPTION,
   HTCLIENT,
@@ -53,6 +54,14 @@ import {
   logicalWindowSize,
   windowSizeMatches,
 } from "./window-smoke-sizing.js";
+
+/** 界面文字取自目录，与宿主环境同为中文（smokeHostEnvironment 的默认）。 */
+const ui = uiCatalog("zh-CN");
+/** 主题按钮的读屏名随当前主题变（切换至暗黑 / 亮色模式），两种都认。 */
+const THEME_TOGGLE = new RegExp(
+  `${escapeRegExp(ui.shell.theme.toDark)}|${escapeRegExp(ui.shell.theme.toLight)}`,
+  "u",
+);
 
 const executable = smokeExecutable();
 const screenshotDir = join(outputRoot, "playwright");
@@ -208,7 +217,7 @@ async function expectClientFrame(page: Page, nativeWindow: NativeWindowState): P
     );
   for (let attempt = 0; attempt < 2; attempt++) {
     if ((await page.locator("html").getAttribute("data-theme")) === "dark") break;
-    await page.getByRole("button", { name: /切换至.+模式/u }).click();
+    await page.getByRole("button", { name: THEME_TOGGLE }).click();
   }
   check("暗色主题", (await page.locator("html").getAttribute("data-theme")) === "dark");
   // 等主题切换的过渡走完再拍。
@@ -284,7 +293,9 @@ async function runSmoke(host: SmokeHost): Promise<Record<string, unknown>> {
       (await page.evaluate(() => document.documentElement.dataset.atmDesktop)) === "true",
     );
     await page.locator(".atm-brand img").waitFor({ state: "visible" });
-    await page.getByRole("toolbar", { name: "窗口控制" }).waitFor({ state: "visible" });
+    await page
+      .getByRole("toolbar", { name: ui.common.window.controls })
+      .waitFor({ state: "visible" });
 
     const initialLogical = logicalWindowSize(shown.client, shown.dpi);
     const monitorLogical = logicalWindowSize(shown.monitor, shown.dpi);
@@ -318,15 +329,17 @@ async function runSmoke(host: SmokeHost): Promise<Record<string, unknown>> {
     await expectNativeRegion(page, shown, ".atm-titlebar-drag", "drag", HTCAPTION);
     await expectNativeRegion(page, shown, ".atm-search-button", "no-drag", HTCLIENT);
 
-    await page.getByRole("button", { name: /搜索任务、记录和项目/u }).click();
+    await page
+      .getByRole("button", { name: new RegExp(escapeRegExp(ui.shell.search), "u") })
+      .click();
     await log.eventually(
       "全局搜索对话框可打开",
-      () => page.getByRole("dialog", { name: "全局搜索" }).isVisible(),
+      () => page.getByRole("dialog", { name: ui.shell.palette.aria }).isVisible(),
       Boolean,
     );
     await page.keyboard.press("Escape");
     const themeBefore = await page.locator("html").getAttribute("data-theme");
-    await page.getByRole("button", { name: /切换至.+模式/u }).click();
+    await page.getByRole("button", { name: THEME_TOGGLE }).click();
     await log.eventually(
       "主题可切换",
       () => page.locator("html").getAttribute("data-theme"),
@@ -346,17 +359,19 @@ async function runSmoke(host: SmokeHost): Promise<Record<string, unknown>> {
     if (windowFrame === "client") await expectClientFrame(page, shown);
 
     // 走侧栏导航，不改 hash 再 reload：宿主只放行入口文档本身的导航，带 hash 的 reload 会被拦下。
-    await page.getByRole("button", { name: "设置", exact: true }).click();
-    const criticalNotifications = page.getByRole("radio", { name: /仅严重事件/u });
+    await page.getByRole("button", { name: ui.shell.nav.settings, exact: true }).click();
+    const criticalNotifications = page.getByRole("radio", {
+      name: new RegExp(escapeRegExp(ui.settings.notification.modes.CRITICAL.label), "u"),
+    });
     await criticalNotifications.click();
     // 派单可用时「Claude 自动开工」面板也有一个「保存设置」，点维护区的那个。
     await page
       .locator(".atm-settings-maintenance")
-      .getByRole("button", { name: "保存设置" })
+      .getByRole("button", { name: ui.common.saveSettings })
       .click();
     await log.eventually(
       "设置保存提示出现",
-      () => page.getByText("设置已保存", { exact: true }).isVisible(),
+      () => page.getByText(ui.settings.saved, { exact: true }).isVisible(),
       Boolean,
     );
     // 设置是用户专属路由：Agent 凭证读它得 404（凭证边界，不是缺路由）。以用户身份经界面的桥读回。
@@ -408,7 +423,7 @@ async function runSmoke(host: SmokeHost): Promise<Record<string, unknown>> {
       .getByRole("button", { name: /验证窗口控制安全区/u })
       .first()
       .click();
-    const drawer = page.getByRole("dialog", { name: "任务详情" });
+    const drawer = page.getByRole("dialog", { name: ui.tasks.drawer.dialogAria });
     await drawer.waitFor({ state: "visible" });
     await drawer.getByRole("heading", { name: "验证窗口控制安全区" }).waitFor();
     await log.eventually(
@@ -423,13 +438,13 @@ async function runSmoke(host: SmokeHost): Promise<Record<string, unknown>> {
     const drawerBox = await drawer.boundingBox();
     // 按钮不在时 boundingBox 会一直等到超时；限时并记成 null，让下面那条断言给出名字。
     const drawerCollapseBox = await drawer
-      .getByRole("button", { name: "收起任务详情" })
+      .getByRole("button", { name: ui.tasks.drawer.collapse })
       .boundingBox({ timeout: 5_000 })
       .catch(() => null);
     check("任务抽屉与左侧收起按钮可见", drawerBox !== null && drawerCollapseBox !== null);
     check(
       "抽屉没有右上角的关闭按钮（右上角留给窗口控件）",
-      (await drawer.getByRole("button", { name: "关闭", exact: true }).count()) === 0,
+      (await drawer.getByRole("button", { name: ui.common.close, exact: true }).count()) === 0,
     );
     const drawerLayout = await drawer.locator(".atm-drawer-head").evaluate((element) => ({
       desktop: document.documentElement.dataset.atmDesktop,
@@ -543,7 +558,7 @@ async function runSmoke(host: SmokeHost): Promise<Record<string, unknown>> {
     await page.screenshot({ path: screenshot });
 
     // 关窗前停在设置页、窗口是上面改过的尺寸：重开要回到这里（宿主在关窗时记下路由与外框）。
-    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: ui.shell.nav.settings, exact: true }).click();
     await log.eventually(
       "关窗前停在设置页",
       () => page.evaluate(() => location.hash),

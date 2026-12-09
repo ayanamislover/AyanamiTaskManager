@@ -217,7 +217,7 @@ pub(crate) struct NewProjectSpec {
 pub(crate) fn spec(r: &CreateProjectRequest) -> Result<NewProjectSpec, DomainError> {
     let name = js_trim(&r.name).to_owned();
     if name.is_empty() || utf16_len(&name) > 200 {
-        return Err(invalid("name", "name 必须是 1～200 个字符"));
+        return Err(invalid("name", "name 必须是 1～200 个字符").reason("PROJECT_NAME_LENGTH"));
     }
     let code = match r.code.as_deref().map(js_trim).filter(|c| !c.is_empty()) {
         Some(c) => {
@@ -236,7 +236,8 @@ pub(crate) fn spec(r: &CreateProjectRequest) -> Result<NewProjectSpec, DomainErr
     };
     let description = r.description.clone().unwrap_or_default();
     if utf16_len(&description) > 5000 {
-        return Err(invalid("description", "description 最多 5000 个字符"));
+        return Err(invalid("description", "description 最多 5000 个字符")
+            .reason("PROJECT_DESCRIPTION_TOO_LONG"));
     }
     let coordination_mode = match r.coordination_mode.as_deref().map(js_trim) {
         None | Some("") => "AUTO".to_owned(),
@@ -255,7 +256,7 @@ pub(crate) fn spec(r: &CreateProjectRequest) -> Result<NewProjectSpec, DomainErr
         Some(p) => {
             let canonical = js_trim(&p.canonical_path).to_owned();
             if canonical.is_empty() {
-                return Err(invalid("path", "项目目录不能为空"));
+                return Err(invalid("path", "项目目录不能为空").reason("PROJECT_PATH_REQUIRED"));
             }
             Some(PathInfo {
                 canonical_path: canonical,
@@ -837,7 +838,8 @@ impl Service {
             .read(move |tx| project_row(tx, &key).map(|p| p.code))
             .map_err(dom_read_error)?;
         if confirm_code != code {
-            return Err(invalid("confirmCode", "请完整输入项目代码以确认永久删除"));
+            return Err(invalid("confirmCode", "请完整输入项目代码以确认永久删除")
+                .reason("PURGE_CONFIRM_MISMATCH"));
         }
         let outcome = atm_store::purge::purge_project(self.store(), &id, &code, expected_version)
             .map_err(|e| match e {
@@ -845,7 +847,8 @@ impl Service {
             PurgeError::NotTrashed => DomainError::new(
                 ErrorCode::PROJECT_LIFECYCLE_CONFLICT,
                 "只有垃圾箱项目可永久删除",
-            ),
+            )
+            .reason("PURGE_NOT_IN_TRASH"),
             PurgeError::VersionChanged => DomainError::new(
                 ErrorCode::VERSION_CONFLICT,
                 "项目在确认后发生变化，请刷新再试",
@@ -853,16 +856,19 @@ impl Service {
             PurgeError::ActiveDispatch => DomainError::new(
                 ErrorCode::PROJECT_LIFECYCLE_CONFLICT,
                 "项目还有正在执行或排队的派单，请先停止",
-            ),
+            )
+            .reason("PURGE_DISPATCH_ACTIVE"),
             PurgeError::SyncEnabled => DomainError::new(
                 ErrorCode::PROJECT_LIFECYCLE_CONFLICT,
                 "请先关闭手机同步，再永久删除项目",
-            ),
+            )
+            .reason("PURGE_SYNC_ENABLED"),
             PurgeError::CleanupPending(message) => DomainError::new(
                 ErrorCode::INTERNAL_ERROR,
                 format!("项目已删除，文件清理会在启动时重试：{message}"),
             )
-            .committed(Committed::Yes),
+            .committed(Committed::Yes)
+            .reason("PURGE_CLEANUP_PENDING"),
             PurgeError::Storage(message) => DomainError::new(ErrorCode::INTERNAL_ERROR, message),
         })?;
         Ok(json!({ "deleted": true, "id": outcome.id, "code": outcome.code }))
@@ -986,7 +992,7 @@ impl Service {
         capability::require(principal, Capability::ProjectPathAttach)?;
         let canonical = js_trim(&path.canonical_path).to_owned();
         if canonical.is_empty() {
-            return Err(invalid("path", "项目目录不能为空"));
+            return Err(invalid("path", "项目目录不能为空").reason("PROJECT_PATH_REQUIRED"));
         }
         let target = self.project_scope(project)?;
         let common = path

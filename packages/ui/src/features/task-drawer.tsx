@@ -11,7 +11,8 @@ import type { PresenceRootProps } from "../components/presence.js";
 import type { Notify } from "../contracts.js";
 import { useCursorCollection } from "../cursor-collection.js";
 import { useDialogAccessibility } from "../hooks/use-dialog-accessibility.js";
-import { compactPath, progressSourceLabels, Status } from "../presentation.js";
+import { defaultI18n, useI18n, type Catalog, type I18n } from "../i18n/index.js";
+import { compactPath, Status } from "../presentation.js";
 import { workItemUiActions } from "../task-actions.js";
 import { phaseBadgeLabel, taskProgressPresentation } from "../task-progress.js";
 import { TaskDispatchBadge, TaskDispatchButton } from "./task-dispatch.js";
@@ -33,6 +34,9 @@ export function TaskDrawer({
   const queryClient = useQueryClient();
   const dialogRef = useDialogAccessibility(close, presenceRootProps["data-presence"] !== "closing");
   const dialogs = useDialogs();
+  const i18n = useI18n();
+  const { t } = i18n;
+  const d = t.tasks.drawer;
   // 正在为哪个检查项补证据；null 表示没有展开的输入框。
   const [evidenceDraft, setEvidenceDraft] = useState<{ id: string; text: string } | null>(null);
   const query = useQuery({
@@ -72,7 +76,7 @@ export function TaskDrawer({
         queryClient.invalidateQueries({ queryKey: ["brief", project] }),
         queryClient.invalidateQueries({ queryKey: ["overview"] }),
       ]);
-      notify("任务状态已更新");
+      notify(d.notifyUpdated);
     },
   });
   const check = useMutation({
@@ -99,17 +103,16 @@ export function TaskDrawer({
       setEvidenceDraft(null);
     },
     // 失败必须可见：证据闸门是最常见的拒绝原因，静默会让人以为勾选框坏了。
-    onError: (error) =>
-      notify(`检查项更新失败：${error instanceof Error ? error.message : String(error)}`),
+    onError: (error) => notify(d.checklistFailed(i18n.errorText(error))),
   });
   const runAction = async (operation: string) => {
     const input: Record<string, unknown> = { operation };
     if (operation === "block") {
       const reason = await dialogs.prompt({
-        title: "标记阻塞",
-        label: "阻塞原因",
-        placeholder: "例如：等待上游接口发布",
-        confirmLabel: "标记阻塞",
+        title: d.block.title,
+        label: d.block.label,
+        placeholder: d.block.placeholder,
+        confirmLabel: d.block.confirm,
         multiline: true,
         maxLength: 2000,
       });
@@ -117,10 +120,11 @@ export function TaskDrawer({
       input.blockedReason = reason;
     }
     if (operation === "wait_user" || operation === "wait_agent") {
+      const wait = operation === "wait_user" ? d.waitUser : d.waitAgent;
       const waitingFor = await dialogs.prompt({
-        title: operation === "wait_user" ? "等待用户" : "等待 Agent",
-        label: operation === "wait_user" ? "需要用户提供什么" : "需要 Agent 完成什么",
-        confirmLabel: "确认等待",
+        title: wait.title,
+        label: wait.label,
+        confirmLabel: d.waitConfirm,
         multiline: true,
         maxLength: 2000,
       });
@@ -130,16 +134,16 @@ export function TaskDrawer({
     if (
       operation === "cancel" &&
       !(await dialogs.confirm({
-        title: "取消任务",
-        message: "确认取消这个任务？",
-        confirmLabel: "取消任务",
+        title: d.cancel.title,
+        message: d.cancel.message,
+        confirmLabel: d.cancel.confirm,
         tone: "danger",
       }))
     )
       return;
     patch.mutate(input);
   };
-  const progress = query.data ? taskProgressPresentation(query.data) : null;
+  const progress = query.data ? taskProgressPresentation(query.data, i18n) : null;
   const phaseBadge =
     progress && query.data ? phaseBadgeLabel(progress, String(query.data.status)) : null;
   return (
@@ -154,7 +158,7 @@ export function TaskDrawer({
         className="atm-drawer"
         role="dialog"
         aria-modal="true"
-        aria-label="任务详情"
+        aria-label={d.dialogAria}
         tabIndex={-1}
         onMouseDown={(event) => event.stopPropagation()}
       >
@@ -163,8 +167,8 @@ export function TaskDrawer({
             type="button"
             className="atm-drawer-collapse"
             onClick={close}
-            aria-label="收起任务详情"
-            title="收起任务详情"
+            aria-label={d.collapse}
+            title={d.collapse}
           >
             <CaretRight size={18} weight="bold" aria-hidden="true" />
           </button>
@@ -175,7 +179,7 @@ export function TaskDrawer({
                 <h2 style={{ margin: "6px 0 0", fontSize: 19 }}>{String(query.data.title)}</h2>
               </>
             ) : (
-              <span>载入任务</span>
+              <span>{d.loading}</span>
             )}
           </div>
         </header>
@@ -186,25 +190,28 @@ export function TaskDrawer({
         ) : (
           <div className="atm-drawer-body">
             <div className="atm-drawer-status">
-              <span className="atm-drawer-status-label">状态</span>
+              <span className="atm-drawer-status-label">{d.status}</span>
               <Status value={String(query.data!.status)} />
               {phaseBadge ? <span className="atm-badge">{phaseBadge}</span> : null}
               <TaskDispatchBadge client={client} project={project} taskKey={taskKey} />
             </div>
             <div className="atm-actions atm-drawer-actions">
-              {workItemUiActions({
-                status: String(query.data!.status) as WorkItemStatus,
-                actor: "USER",
-                claimOwner:
-                  typeof (query.data as Record<string, unknown>).assigneeAgentId === "string"
-                    ? String((query.data as Record<string, unknown>).assigneeAgentId)
-                    : null,
-                claimStale: Boolean(
-                  (query.data as Record<string, unknown>).claimLeaseUntil &&
-                    Date.parse(String((query.data as Record<string, unknown>).claimLeaseUntil)) <=
-                      Date.now(),
-                ),
-              }).map(({ operation, label }) => (
+              {workItemUiActions(
+                {
+                  status: String(query.data!.status) as WorkItemStatus,
+                  actor: "USER",
+                  claimOwner:
+                    typeof (query.data as Record<string, unknown>).assigneeAgentId === "string"
+                      ? String((query.data as Record<string, unknown>).assigneeAgentId)
+                      : null,
+                  claimStale: Boolean(
+                    (query.data as Record<string, unknown>).claimLeaseUntil &&
+                      Date.parse(String((query.data as Record<string, unknown>).claimLeaseUntil)) <=
+                        Date.now(),
+                  ),
+                },
+                i18n,
+              ).map(({ operation, label }) => (
                 <button
                   className={`atm-button ${["start", "verify", "complete"].includes(operation) ? "primary" : operation === "cancel" ? "danger" : ""}`}
                   disabled={patch.isPending}
@@ -229,7 +236,7 @@ export function TaskDrawer({
             <MutationErrorAlert errors={[patch.error, check.error]} />
             {query.data!.description ? (
               <section className="atm-section">
-                <h3>说明</h3>
+                <h3>{d.section.description}</h3>
                 <div className="atm-description">{String(query.data!.description)}</div>
               </section>
             ) : null}
@@ -239,31 +246,33 @@ export function TaskDrawer({
             */}
             {query.data!.targetDate ? (
               <section className="atm-section">
-                <h3>计划日</h3>
+                <h3>{d.section.targetDate}</h3>
                 <div className="atm-row-sub">{String(query.data!.targetDate)}</div>
               </section>
             ) : null}
             <section className="atm-section">
-              <h3>进度</h3>
+              <h3>{d.section.progress}</h3>
               <div className="atm-progress">
                 <span style={{ width: `${progress!.computed}%` }} />
               </div>
               <div className="atm-row-sub">
-                派生 {Math.round(progress!.computed)}% ·{" "}
-                {progressSourceLabels[progress!.source] ?? "状态计算"}
+                {d.derived(Math.round(progress!.computed))}
+                {" · "}
+                {(t.status.progressSource as Record<string, string>)[progress!.source] ??
+                  t.status.progressSource.STATUS}
                 {progress!.totalStages
-                  ? ` · ${progress!.doneStages}/${progress!.totalStages} 阶段 · 权重 ${progress!.doneWeight}/${progress!.totalWeight}`
+                  ? ` · ${d.stages(progress!.doneStages, progress!.totalStages, progress!.doneWeight, progress!.totalWeight)}`
                   : ""}
               </div>
               {progress!.reported !== null && progress!.reported !== progress!.computed ? (
-                <div className="atm-row-sub">Agent 报告：{Math.round(progress!.reported)}%</div>
+                <div className="atm-row-sub">{d.reported(Math.round(progress!.reported))}</div>
               ) : null}
               {progress!.blocker ? (
-                <div className="atm-inline-error">当前门禁：{progress!.blocker}</div>
+                <div className="atm-inline-error">{d.gate(progress!.blocker)}</div>
               ) : null}
             </section>
             <section className="atm-section">
-              <h3>执行 Session</h3>
+              <h3>{d.section.sessions}</h3>
               {executionSessionCollection.isLoading &&
               executionSessionCollection.loadedCount === 0 ? (
                 <LoadingRows count={1} />
@@ -273,34 +282,37 @@ export function TaskDrawer({
                     <article className="atm-row atm-execution-session" key={session.id}>
                       <div className="atm-execution-session-copy">
                         <div className="atm-row-title">
-                          {session.displayName || session.agentId || "未命名 Agent"}
+                          {session.displayName || session.agentId || d.session.unnamed}
                         </div>
                         <div className="atm-row-sub">
-                          <Status value={String(session.connectionState || "UNKNOWN")} /> · Git
-                          branch：
+                          <Status value={String(session.connectionState || "UNKNOWN")} />
+                          {" · "}
+                          {d.session.branch}
                           <span title={session.git?.branch || ""}>
-                            {session.git?.branch || "非 Git"}
+                            {session.git?.branch || d.session.noGit}
                           </span>
                         </div>
                         <div className="atm-row-sub" title={session.git?.worktreeRoot || ""}>
-                          Worktree：{compactPath(session.git?.worktreeRoot)}
+                          {d.session.worktree}
+                          {compactPath(session.git?.worktreeRoot, i18n)}
                         </div>
                         <div className="atm-row-sub" title={session.git?.head || ""}>
-                          HEAD：{String(session.git?.head || "不可用").slice(0, 12)}
+                          {d.session.head}
+                          {String(session.git?.head || t.common.unavailable).slice(0, 12)}
                         </div>
                       </div>
                     </article>
                   ))}
                 </div>
               ) : executionSessionCollection.error ? (
-                <div className="atm-row-sub">执行 Session 暂时不可用，任务详情仍可继续使用。</div>
+                <div className="atm-row-sub">{d.session.unavailable}</div>
               ) : (
-                <div className="atm-row-sub">当前没有领取此任务的 Session。</div>
+                <div className="atm-row-sub">{d.session.none}</div>
               )}
             </section>
             {(query.data!.acceptance as string[]).length ? (
               <section className="atm-section">
-                <h3>验收标准</h3>
+                <h3>{d.section.acceptance}</h3>
                 {(query.data!.acceptance as string[]).map((item) => (
                   <div className="atm-check" key={item}>
                     <CheckCircle size={17} color="var(--atm-success)" />
@@ -311,7 +323,7 @@ export function TaskDrawer({
             ) : null}
             {(query.data!.checklist as any[]).length ? (
               <section className="atm-section">
-                <h3>检查项</h3>
+                <h3>{d.section.checklist}</h3>
                 {(query.data!.checklist as any[]).map((item) => {
                   const evidence: unknown[] = item.evidence ?? [];
                   const draft = evidenceDraft?.id === item.id ? evidenceDraft : null;
@@ -334,10 +346,10 @@ export function TaskDrawer({
                         <span>
                           {item.title}
                           {item.evidenceRequired ? (
-                            <span className="atm-row-sub"> · 需要证据</span>
+                            <span className="atm-row-sub">{d.checklist.evidenceRequired}</span>
                           ) : null}
                           {item.status === "SKIPPED" ? (
-                            <span className="atm-row-sub"> · 已跳过</span>
+                            <span className="atm-row-sub">{d.checklist.skipped}</span>
                           ) : null}
                         </span>
                       </label>
@@ -350,12 +362,12 @@ export function TaskDrawer({
                       ) : null}
                       {draft ? (
                         <div className="atm-field atm-evidence-form">
-                          <label htmlFor={`evidence-${item.id}`}>证据</label>
+                          <label htmlFor={`evidence-${item.id}`}>{d.checklist.evidence}</label>
                           <textarea
                             id={`evidence-${item.id}`}
                             value={draft.text}
                             autoFocus
-                            placeholder="例如：packaged smoke 11/11，或 commit ab06501"
+                            placeholder={d.checklist.evidencePlaceholder}
                             onChange={(event) =>
                               setEvidenceDraft({ id: item.id, text: event.target.value })
                             }
@@ -373,14 +385,14 @@ export function TaskDrawer({
                                 })
                               }
                             >
-                              附上并完成
+                              {d.checklist.attachAndComplete}
                             </button>
                             <button
                               className="atm-button"
                               type="button"
                               onClick={() => setEvidenceDraft(null)}
                             >
-                              取消
+                              {t.common.cancel}
                             </button>
                           </div>
                         </div>
@@ -392,7 +404,7 @@ export function TaskDrawer({
                             disabled={check.isPending}
                             onClick={() => setEvidenceDraft({ id: item.id, text: "" })}
                           >
-                            添加证据
+                            {d.checklist.addEvidence}
                           </button>
                           {item.status === "SKIPPED" ? (
                             <button
@@ -401,7 +413,7 @@ export function TaskDrawer({
                               disabled={check.isPending}
                               onClick={() => check.mutate({ item, status: "TODO" })}
                             >
-                              恢复
+                              {d.checklist.restore}
                             </button>
                           ) : (
                             <button
@@ -410,7 +422,7 @@ export function TaskDrawer({
                               disabled={check.isPending}
                               onClick={() => check.mutate({ item, status: "SKIPPED" })}
                             >
-                              跳过
+                              {d.checklist.skip}
                             </button>
                           )}
                         </div>
@@ -422,25 +434,10 @@ export function TaskDrawer({
             ) : null}
             {query.data!.relations.length ? (
               <section className="atm-section">
-                <h3>任务关系</h3>
+                <h3>{d.section.relations}</h3>
                 <div className="atm-actions">
                   {query.data!.relations.map((relation) => {
-                    const label =
-                      relation.type === "PARENT"
-                        ? "父任务"
-                        : relation.type === "CHILD"
-                          ? "子任务"
-                          : relation.type === "BLOCKS"
-                            ? relation.direction === "INCOMING"
-                              ? "依赖"
-                              : "阻塞"
-                            : relation.type === "DISCOVERED_FROM"
-                              ? relation.direction === "OUTGOING"
-                                ? "发现于"
-                                : "发现"
-                              : relation.type === "DUPLICATES"
-                                ? "重复"
-                                : "相关";
+                    const label = d.relation[relationKind(relation.type, relation.direction)];
                     return (
                       <span
                         className={`atm-badge ${relation.type === "DISCOVERED_FROM" ? "primary" : ""}`}
@@ -453,11 +450,11 @@ export function TaskDrawer({
                 </div>
               </section>
             ) : null}
-            {missingDetails(query.data!).length ? (
-              <section className="atm-section atm-drawer-missing" aria-label="尚未填写">
-                <h3>尚未填写</h3>
+            {missingDetails(query.data!, i18n).length ? (
+              <section className="atm-section atm-drawer-missing" aria-label={d.section.missing}>
+                <h3>{d.section.missing}</h3>
                 <div className="atm-actions">
-                  {missingDetails(query.data!).map((label) => (
+                  {missingDetails(query.data!, i18n).map((label) => (
                     <span className="atm-badge" key={label}>
                       {label}
                     </span>
@@ -467,45 +464,45 @@ export function TaskDrawer({
             ) : null}
             {engineering.data?.available && engineering.data.workItem?.metrics ? (
               <section className="atm-section">
-                <h3>工程变更</h3>
+                <h3>{d.section.engineering}</h3>
                 <div className="atm-engineering-kpis compact">
                   <div>
-                    <span>修改</span>
+                    <span>{d.metrics.filesChanged}</span>
                     <strong>{engineering.data.workItem.metrics.filesChanged}</strong>
                   </div>
                   <div>
-                    <span>新建</span>
+                    <span>{d.metrics.filesCreated}</span>
                     <strong>{engineering.data.workItem.metrics.filesCreated}</strong>
                   </div>
                   <div>
-                    <span>删除</span>
+                    <span>{d.metrics.filesDeleted}</span>
                     <strong>{engineering.data.workItem.metrics.filesDeleted}</strong>
                   </div>
                   <div>
-                    <span>新增行</span>
+                    <span>{d.metrics.linesAdded}</span>
                     <strong>+{engineering.data.workItem.metrics.linesAdded}</strong>
                   </div>
                   <div>
-                    <span>删除行</span>
+                    <span>{d.metrics.linesDeleted}</span>
                     <strong>-{engineering.data.workItem.metrics.linesDeleted}</strong>
                   </div>
                   <div>
-                    <span>净行数</span>
+                    <span>{d.metrics.netLines}</span>
                     <strong>{engineering.data.workItem.metrics.netLines}</strong>
                   </div>
                   <div>
-                    <span>Source +</span>
+                    <span>{d.metrics.sourceLines}</span>
                     <strong>{engineering.data.workItem.metrics.sourceLinesAdded}</strong>
                   </div>
                   <div>
-                    <span>Test +</span>
+                    <span>{d.metrics.testLines}</span>
                     <strong>{engineering.data.workItem.metrics.testLinesAdded}</strong>
                   </div>
                 </div>
                 <div className="atm-row-sub">
-                  新增依赖：
-                  {(engineering.data.workItem.metrics.dependenciesAdded as string[]).join("、") ||
-                    "无"}
+                  {d.metrics.dependencies(
+                    (engineering.data.workItem.metrics.dependenciesAdded as string[]) ?? [],
+                  )}
                 </div>
               </section>
             ) : null}
@@ -516,18 +513,34 @@ export function TaskDrawer({
   );
 }
 
+/** 关系徽标用哪种叫法：`BLOCKS` 与 `DISCOVERED_FROM` 按方向区分，认不得的类型算「相关」。 */
+function relationKind(
+  type: string,
+  direction: string,
+): keyof Catalog["tasks"]["drawer"]["relation"] {
+  if (type === "PARENT" || type === "CHILD" || type === "DUPLICATES") return type;
+  if (type === "BLOCKS") return direction === "INCOMING" ? "DEPENDS_ON" : "BLOCKS";
+  if (type === "DISCOVERED_FROM")
+    return direction === "OUTGOING" ? "DISCOVERED_FROM" : "DISCOVERED";
+  return "RELATED";
+}
+
 /** 空着的详情不各占一块写「未设置」，收成一行「尚未填写」。 */
-export function missingDetails(task: {
-  description?: unknown;
-  acceptance?: unknown;
-  checklist?: unknown;
-  relations?: unknown;
-}): string[] {
+export function missingDetails(
+  task: {
+    description?: unknown;
+    acceptance?: unknown;
+    checklist?: unknown;
+    relations?: unknown;
+  },
+  i18n: I18n = defaultI18n,
+): string[] {
+  const { section } = i18n.t.tasks.drawer;
   const empty = (value: unknown) => !Array.isArray(value) || value.length === 0;
   return [
-    ...(task.description ? [] : ["说明"]),
-    ...(empty(task.acceptance) ? ["验收标准"] : []),
-    ...(empty(task.checklist) ? ["检查项"] : []),
-    ...(empty(task.relations) ? ["任务关系"] : []),
+    ...(task.description ? [] : [section.description]),
+    ...(empty(task.acceptance) ? [section.acceptance] : []),
+    ...(empty(task.checklist) ? [section.checklist] : []),
+    ...(empty(task.relations) ? [section.relations] : []),
   ];
 }

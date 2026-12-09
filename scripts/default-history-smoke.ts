@@ -15,6 +15,7 @@ import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { rendererPost } from "./renderer-user-request.js";
+import { uiCatalog } from "./ui-catalog.js";
 import {
   CheckLog,
   assertSandboxDataDir,
@@ -111,10 +112,14 @@ try {
         .first();
       await projectButton.waitFor({ state: "visible", timeout: 15_000 });
       await projectButton.click();
-      await page.getByRole("region", { name: "项目管理摘要" }).waitFor({ state: "visible" });
+      // 界面文字取自目录，与宿主环境同为中文（smokeHostEnvironment 的默认）。
+      const t = uiCatalog("zh-CN");
       await page
-        .getByRole("tablist", { name: "项目任务视图" })
-        .getByRole("tab", { name: "记录", exact: true })
+        .getByRole("region", { name: t.project.summary.managementAria })
+        .waitFor({ state: "visible" });
+      await page
+        .getByRole("tablist", { name: t.tasks.controls.viewsAria })
+        .getByRole("tab", { name: t.tasks.controls.views.records, exact: true })
         .click();
       for (const title of RECORDS) {
         const visible = await page

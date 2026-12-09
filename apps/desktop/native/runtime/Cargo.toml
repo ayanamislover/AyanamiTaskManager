@@ -49,6 +49,8 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# ADR-018：首次升级提示的资格与真实启动流程一起验收（tests/language_notice.rs）。
+atm-locale = { path = "../locale" }
 # W7e：用例借 sync 的内存中继与手机一侧（`sync/tests/support`）。
 atm-sync-protocol = { path = "../sync-protocol" }
 url = "2"

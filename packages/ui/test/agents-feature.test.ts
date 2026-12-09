@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AyanamiClient } from "@ayanami-task/client";
 import { describe, expect, it, vi } from "vitest";
 import { AgentsPage } from "../src/features/agents.js";
+import { zhCN } from "../src/i18n/catalog.js";
 
 const sourcePath = join(process.cwd(), "packages", "ui", "src", "features", "agents.tsx");
 
@@ -27,12 +28,12 @@ function missingAgentContracts(source: string): string[] {
     'queryClient.invalidateQueries({ queryKey: ["overview"] })',
     "groupAgentSessions(allSessions)",
     "findAgentSessionConflicts(allSessions)",
-    'message: "关闭该异常 Session 并释放其任务领取？"',
+    "message: t.forceClose.message",
     "data-agent-project={group.project}",
     "data-agent-id={session.agentId}",
-    'aria-label="历史 Session"',
-    "compactPath(session.git?.worktreeRoot)",
-    "formatDuration(session.startedAt)",
+    "aria-label={t.sessionHistory}",
+    "compactPath(session.git?.worktreeRoot, i18n)",
+    "formatDuration(session.startedAt, i18n)",
   ];
   return contracts.filter((contract) => !source.includes(contract));
 }
@@ -107,12 +108,14 @@ describe("Agents feature", () => {
   it("分页、聚合、Git context 与 mutation 契约有阳性变异红灯", () => {
     const source = readFileSync(sourcePath, "utf8");
     expect(missingAgentContracts(source)).toEqual([]);
+    // 确认框的文字来自目录（ADR-018），中文叫法照旧。
+    expect(zhCN.agents.forceClose.message).toBe("关闭该异常 Session 并释放其任务领取？");
 
     for (const contract of [
       "client.projects.agentPage(project.code, 100, cursor)",
       "client.sessions.refreshGitContext(String(session.id), String(session.project))",
       "groupAgentSessions(allSessions)",
-      'message: "关闭该异常 Session 并释放其任务领取？"',
+      "message: t.forceClose.message",
     ]) {
       expect(missingAgentContracts(source.replaceAll(contract, "MUTATED"))).toContain(contract);
     }

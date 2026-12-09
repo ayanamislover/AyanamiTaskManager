@@ -5,6 +5,7 @@ import { useDialogs } from "../components/atm-dialogs.js";
 import { LoadingRows, MutationErrorAlert, SectionLoadError } from "../components/async-state.js";
 import { Presence } from "../components/presence.js";
 import type { DesktopBridge, Notify } from "../contracts.js";
+import { useI18n, useT } from "../i18n/index.js";
 import { SyncConfigForm } from "./mobile-sync-form.js";
 import { PairingDialog } from "./mobile-sync-pairing.js";
 import {
@@ -37,18 +38,21 @@ export function MobileSyncPanel({
     refetchInterval: (query) =>
       featureUnavailable(query.state.error) ? false : SYNC_STATUS_REFRESH_MS,
   });
+  const i18n = useI18n();
+  const t = i18n.t.mobileSync;
   const [pairingOpen, setPairingOpen] = useState(false);
-  const lamp = status.data ? syncLamp(status.data) : null;
+  const lamp = status.data ? syncLamp(status.data, i18n) : null;
   return (
     <>
       <section className="atm-panel atm-settings-sync" aria-labelledby="sync-panel-title">
         <div className="atm-panel-head">
-          <h2 id="sync-panel-title">手机同步</h2>
+          <h2 id="sync-panel-title">{t.title}</h2>
           {lamp ? (
             <span
               className="atm-service-status is-inline atm-sync-lamp"
               data-state={lamp.state}
-              title={lamp.reason ?? undefined}
+              // 英文界面里没有码的诊断原文只放进下面的 data-diagnostic 详情区，不进悬停提示。
+              title={(lamp.diagnostic && i18n.lang !== "zh-CN" ? null : lamp.reason) ?? undefined}
             >
               {lamp.label}
             </span>
@@ -65,10 +69,7 @@ export function MobileSyncPanel({
               />
             ) : (
               <div className="atm-form">
-                <p className="atm-row-sub atm-sync-intro">
-                  像 RustDesk 一样用你自己的中继服务器；ATM 不内置任何服务器。可以自建
-                  atm-relay，也可以填兼容的应用数据服务。内容端到端加密，中继只看得到密文。
-                </p>
+                <p className="atm-row-sub atm-sync-intro">{t.intro}</p>
                 <PlaintextSecretNote status={status.data} />
                 <SyncConfigForm
                   client={client}
@@ -79,12 +80,9 @@ export function MobileSyncPanel({
               </div>
             )
           ) : status.error && featureUnavailable(status.error) ? (
-            <p className="atm-sync-note">这个 ATM 宿主没有启用手机同步（独立 daemon 或旧版本）。</p>
+            <p className="atm-sync-note">{t.hostWithoutSync}</p>
           ) : status.error && !status.isFetching ? (
-            <SectionLoadError
-              message="同步状态没能读出来，暂时无法显示或修改。"
-              onRetry={() => void status.refetch()}
-            />
+            <SectionLoadError message={t.loadFailed} onRetry={() => void status.refetch()} />
           ) : (
             <LoadingRows count={3} />
           )}
@@ -105,11 +103,11 @@ export function MobileSyncPanel({
 }
 
 function PlaintextSecretNote({ status }: { status: SyncStatus }) {
+  const t = useT();
   if (status.secretStore !== "plaintext") return null;
   return (
     <p className="atm-sync-note" data-tone="warning">
-      开发模式：中继 token 和配对密钥以明文存放在数据目录里（独立 daemon 没有系统加密存储）。
-      日常使用请在桌面应用里配置。
+      {t.mobileSync.plaintextSecrets}
     </p>
   );
 }
@@ -127,29 +125,30 @@ function SyncEnabledView({
 }) {
   const queryClient = useQueryClient();
   const dialogs = useDialogs();
+  const i18n = useI18n();
+  const t = i18n.t.mobileSync;
   const [editing, setEditing] = useState(false);
-  const lamp = syncLamp(status);
+  const lamp = syncLamp(status, i18n);
   const refresh = () => queryClient.invalidateQueries({ queryKey: SYNC_STATUS_QUERY_KEY });
   const disable = useMutation({
     mutationFn: () => client.updateSyncConfig({ enabled: false }),
     onSuccess: async () => {
       await refresh();
-      notify("手机同步已停用");
+      notify(t.notify.disabled);
     },
   });
   const reset = useMutation({
     mutationFn: () => client.resetSyncSpace(),
     onSuccess: async () => {
       await refresh();
-      notify("配对已重置，旧手机需要重新扫码");
+      notify(t.notify.reset);
     },
   });
   const confirmReset = async () => {
     const confirmed = await dialogs.confirm({
-      title: "重置配对",
-      message:
-        "会换一把新的配对密钥，并删除中继上这台电脑写过的数据。已配对的手机全部失效，需要重新扫码。",
-      confirmLabel: "重置配对",
+      title: t.confirmReset.title,
+      message: t.confirmReset.message,
+      confirmLabel: t.confirmReset.confirm,
       tone: "danger",
     });
     if (confirmed) reset.mutate();
@@ -162,25 +161,27 @@ function SyncEnabledView({
         <PlaintextSecretNote status={status} />
         {lamp.reason ? (
           <div className="atm-inline-error" role="alert">
-            同步出错：{lamp.reason}
+            {t.syncError(lamp.reason, lamp.diagnostic)}
           </div>
         ) : null}
         <dl className="atm-sync-facts">
           <div>
-            <dt>中继</dt>
-            <dd title={status.relayUrl ?? undefined}>{relayHost(status.relayUrl)}</dd>
+            <dt>{t.facts.relay}</dt>
+            <dd title={status.relayUrl ?? undefined}>
+              {relayHost(status.relayUrl) ?? t.facts.relayUnset}
+            </dd>
           </div>
           <div>
-            <dt>上次同步</dt>
-            <dd>{relativeTime(status.lastSyncAt)}</dd>
+            <dt>{t.facts.lastSync}</dt>
+            <dd>{relativeTime(status.lastSyncAt, i18n)}</dd>
           </div>
           <div>
-            <dt>待处理命令</dt>
+            <dt>{t.facts.pendingCommands}</dt>
             <dd>{status.pendingCommands}</dd>
           </div>
           <div>
-            <dt>轮询方式</dt>
-            <dd>{pollingLabel(status.longPoll)}</dd>
+            <dt>{t.facts.polling}</dt>
+            <dd>{pollingLabel(status.longPoll, i18n.t)}</dd>
           </div>
         </dl>
         {editing ? (
@@ -201,7 +202,7 @@ function SyncEnabledView({
               disabled={pending}
               onClick={() => setEditing(true)}
             >
-              连接设置
+              {t.actions.edit}
             </button>
             <button
               className="atm-button"
@@ -209,7 +210,7 @@ function SyncEnabledView({
               disabled={pending}
               onClick={() => disable.mutate()}
             >
-              停用同步
+              {t.actions.disable}
             </button>
             <button
               className="atm-button danger"
@@ -217,7 +218,7 @@ function SyncEnabledView({
               disabled={pending}
               onClick={() => void confirmReset()}
             >
-              重置配对
+              {t.actions.reset}
             </button>
             <button
               className="atm-button primary"
@@ -225,14 +226,14 @@ function SyncEnabledView({
               disabled={pending}
               onClick={onPair}
             >
-              添加手机
+              {t.actions.pair}
             </button>
           </div>
         )}
       </div>
       <div className="atm-sync-devices">
         <div className="atm-sync-subhead">
-          <h3>已配对设备</h3>
+          <h3>{t.devices.title}</h3>
           <span className="atm-badge">{devices.length}</span>
         </div>
         {devices.length ? (
@@ -246,28 +247,29 @@ function SyncEnabledView({
                       {device.name}
                     </div>
                     <div className="atm-row-sub">
-                      {deviceKindLabel(device.kind)} · 最后在线 {relativeTime(device.at)}
+                      {t.devices.row(
+                        deviceKindLabel(device.kind, i18n.t),
+                        relativeTime(device.at, i18n),
+                      )}
                     </div>
                   </div>
                   <span className={`atm-badge ${online ? "success" : ""}`}>
-                    {online ? "在线" : "离线"}
+                    {online ? t.devices.online : t.devices.offline}
                   </span>
                 </article>
               );
             })}
           </div>
         ) : (
-          <p className="atm-row-sub atm-sync-empty">
-            还没有配对的手机。点「添加手机」，用 ATM 手机 App 扫码。
-          </p>
+          <p className="atm-row-sub atm-sync-empty">{t.devices.empty}</p>
         )}
       </div>
     </div>
   );
 }
 
-function relayHost(relayUrl: string | null): string {
-  if (!relayUrl) return "未设置";
+function relayHost(relayUrl: string | null): string | null {
+  if (!relayUrl) return null;
   try {
     return new URL(relayUrl).host;
   } catch {

@@ -25,6 +25,7 @@ import {
 } from "./smoke-host.js";
 import { withPowerShellScratch } from "./powershell-scratch.js";
 import { powershellArgs } from "./windows-text.js";
+import { withLanguage } from "./language-env.js";
 
 const run = promisify(execFile);
 
@@ -202,7 +203,7 @@ type Bridge = { child: ChildProcess; stderr: string[] };
 
 function startBridge(launch: Launch, env: NodeJS.ProcessEnv, index: number): Bridge {
   const child = spawn(launch.command, launch.args, {
-    env: { ...env, ...launch.env },
+    env: withLanguage({ ...env, ...launch.env }),
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });

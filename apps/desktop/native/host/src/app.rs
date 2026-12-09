@@ -25,6 +25,7 @@ use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder, WebViewBuilderExtW
 use crate::args::Args;
 use crate::assets;
 use crate::bridge::{self, Call, Local, Method};
+use crate::i18n;
 use crate::lifecycle::{self as life, Event as Life};
 use crate::paths::Layout;
 use crate::service::{BootSlot, Booted};
@@ -246,6 +247,8 @@ pub struct App {
     startup_delay_pending: bool,
     quitting: bool,
     exit_code: i32,
+    /// 界面语言与首次升级提示的记录（ADR-018 第 2 节）。
+    language: crate::language::Language,
 }
 
 #[derive(Default)]
@@ -326,10 +329,13 @@ fn unavailable_in(phase: Phase) -> Option<(&'static str, &'static str)> {
     match phase {
         Phase::Starting | Phase::Serving { open: true } => None,
         Phase::Conflict | Phase::Serving { open: false } => {
-            Some(("SOURCE_CONFLICT", "数据源冲突，需要先选择数据源"))
+            Some(("SOURCE_CONFLICT", i18n::BRIDGE_SOURCE_CONFLICT.get()))
         }
-        Phase::Unavailable => Some(("SERVICE_UNAVAILABLE", "服务暂时不可用")),
-        Phase::Damaged => Some(("DATABASE_DAMAGED", "数据库读不出，需要先从备份恢复")),
+        Phase::Unavailable => Some((
+            "SERVICE_UNAVAILABLE",
+            i18n::BRIDGE_SERVICE_UNAVAILABLE.get(),
+        )),
+        Phase::Damaged => Some(("DATABASE_DAMAGED", i18n::BRIDGE_DATABASE_DAMAGED.get())),
     }
 }
 
@@ -516,6 +522,7 @@ pub fn run(
     autostart_target: PathBuf,
     version: String,
     handoff: Option<Handoff>,
+    language: crate::language::Language,
 ) -> i32 {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -592,6 +599,7 @@ pub fn run(
         },
         quitting: false,
         exit_code: 0,
+        language,
     };
 
     event_loop.run(move |event, target, control_flow| {
@@ -751,6 +759,12 @@ impl App {
                 }
                 self.legacy_wait = None;
                 self.service = Service::Serving(serving);
+                // ADR-018 第 2 节第二步：第一次真正服务时定首次升级提示的资格（只改 undecided）。
+                let before = self.language.notice;
+                crate::language::settle(&self.layout.v3_root, &mut self.language);
+                if self.language.notice != before {
+                    self.emit("language", self.language.state());
+                }
                 self.answer_queued();
                 self.source_settled(None);
             }
@@ -1077,8 +1091,8 @@ impl App {
         if let (true, Some(version)) = (announce, version) {
             crate::notify::show(
                 &self.layout.v3_root,
-                "AyanamiTaskManager 有新版本",
-                &format!("{version} 已就绪，在托盘或设置里点「立即更新」。"),
+                i18n::UPDATE_TOAST_TITLE.get(),
+                &i18n::update_toast_body(&version),
             );
         }
     }
@@ -1089,7 +1103,7 @@ impl App {
             self.deliver(&bridge::error(
                 id,
                 "UPDATE_UNAVAILABLE",
-                "更新协调还没有启动",
+                i18n::BRIDGE_UPDATES_NOT_STARTED.get(),
             ));
             return;
         };
@@ -1134,7 +1148,7 @@ impl App {
                 self.deliver(&bridge::error(
                     id,
                     "UPDATE_UNAVAILABLE",
-                    "更新协调还没有启动",
+                    i18n::BRIDGE_UPDATES_NOT_STARTED.get(),
                 ));
             }
             return;
@@ -1315,7 +1329,11 @@ impl App {
                     args,
                 });
             } else {
-                self.deliver(&bridge::error(id, "SERVICE_BUSY", "服务尚未就绪"));
+                self.deliver(&bridge::error(
+                    id,
+                    "SERVICE_BUSY",
+                    i18n::BRIDGE_SERVICE_NOT_READY.get(),
+                ));
             }
             return;
         }
@@ -1333,7 +1351,11 @@ impl App {
         };
         let endpoint = serving.agent_endpoint();
         let Some(agents) = self.agents.clone() else {
-            self.deliver(&bridge::error(id, "SERVICE_UNAVAILABLE", "服务暂时不可用"));
+            self.deliver(&bridge::error(
+                id,
+                "SERVICE_UNAVAILABLE",
+                i18n::BRIDGE_SERVICE_UNAVAILABLE.get(),
+            ));
             return;
         };
         if !self.take_ui_slot(id) {
@@ -1355,7 +1377,11 @@ impl App {
             });
         if spawned.is_err() {
             self.ui_in_flight = self.ui_in_flight.saturating_sub(1);
-            self.deliver(&bridge::error(id, "SERVICE_BUSY", "服务尚未就绪"));
+            self.deliver(&bridge::error(
+                id,
+                "SERVICE_BUSY",
+                i18n::BRIDGE_SERVICE_NOT_READY.get(),
+            ));
         }
     }
 
@@ -1364,7 +1390,11 @@ impl App {
     /// （`UiReply` / `HostReply`），旧页面的应答也释放。
     fn take_ui_slot(&mut self, id: u64) -> bool {
         if self.ui_in_flight >= MAX_UI_IN_FLIGHT {
-            self.deliver(&bridge::error(id, "SERVICE_BUSY", "界面请求太多，稍后再试"));
+            self.deliver(&bridge::error(
+                id,
+                "SERVICE_BUSY",
+                i18n::BRIDGE_TOO_MANY_REQUESTS.get(),
+            ));
             return false;
         }
         self.ui_in_flight += 1;
@@ -1381,7 +1411,7 @@ impl App {
             self.deliver(&bridge::error(
                 id,
                 "SOURCE_CONFLICT",
-                "数据源冲突，需要先选择数据源",
+                i18n::BRIDGE_SOURCE_CONFLICT.get(),
             ));
             return;
         };
@@ -1390,7 +1420,7 @@ impl App {
         let call = match crate::ui_api::parse(input) {
             Ok(call) => call,
             Err(code) => {
-                self.deliver(&bridge::error(id, code, "界面请求不合格"));
+                self.deliver(&bridge::error(id, code, i18n::BRIDGE_BAD_REQUEST.get()));
                 return;
             }
         };
@@ -1454,7 +1484,7 @@ impl App {
             None => self.deliver(&bridge::error(
                 js_id,
                 "SERVICE_UNAVAILABLE",
-                "服务暂时不可用",
+                i18n::BRIDGE_SERVICE_UNAVAILABLE.get(),
             )),
         }
     }
@@ -1560,8 +1590,49 @@ impl App {
                     }
                 }
             }
+            Local::GetLanguage => self.language.state(),
+            Local::SetLanguage => {
+                let preference = args[0]
+                    .as_str()
+                    .and_then(atm_locale::Preference::parse)
+                    .unwrap_or(atm_locale::Preference::System);
+                if let Err(error) =
+                    crate::language::choose(&self.layout.v3_root, &mut self.language, preference)
+                {
+                    self.language_failed(id, &error);
+                    return;
+                }
+                self.rebuild_tray();
+                self.language.state()
+            }
+            Local::AckLanguageNotice => {
+                if let Err(error) =
+                    crate::language::acknowledge(&self.layout.v3_root, &mut self.language)
+                {
+                    self.language_failed(id, &error);
+                    return;
+                }
+                self.language.state()
+            }
         };
         self.deliver(&bridge::ok(id, value));
+    }
+
+    /// The preference file could not be written: the renderer shows its own text for the code.
+    fn language_failed(&self, id: u64, error: &str) {
+        crate::log(
+            &self.layout.v3_root,
+            &format!("language not saved: {error}"),
+        );
+        self.deliver(&bridge::error(id, "LANGUAGE_SAVE_FAILED", error));
+    }
+
+    /// Menu and tooltip follow `atm_locale::current()` (ADR-018): rebuilt after a switch.
+    fn rebuild_tray(&self) {
+        if let Some(tray) = &self.tray {
+            tray.set_menu(Some(Box::new(tray::menu(&self.snapshot))));
+            let _ = tray.set_tooltip(Some(tray::tooltip(&self.snapshot)));
+        }
     }
 
     /// Where the service is, for the window (07 §7). Conflict details carry no credential.
@@ -1606,10 +1677,10 @@ impl App {
     /// that boot finds the conflict on disk and records the choice the same way.
     fn choose_source(&mut self, choice: SourceChoice) -> Result<(), (&'static str, &'static str)> {
         if self.choosing {
-            return Err(("SOURCE_CHOICE_RUNNING", "正在按上一次的选择启动"));
+            return Err(("SOURCE_CHOICE_RUNNING", i18n::BRIDGE_CHOICE_RUNNING.get()));
         }
         if self.conflict.is_none() || self.quitting {
-            return Err(("SOURCE_NOT_IN_CONFLICT", "现在没有需要选择的数据来源"));
+            return Err(("SOURCE_NOT_IN_CONFLICT", i18n::BRIDGE_NOT_IN_CONFLICT.get()));
         }
         let held = match std::mem::replace(&mut self.service, Service::Booting) {
             Service::Conflict { held } => Some(held),
@@ -1620,7 +1691,7 @@ impl App {
             }
             other => {
                 self.service = other;
-                return Err(("SOURCE_NOT_IN_CONFLICT", "现在没有需要选择的数据来源"));
+                return Err(("SOURCE_NOT_IN_CONFLICT", i18n::BRIDGE_NOT_IN_CONFLICT.get()));
             }
         };
         crate::log(
@@ -1814,6 +1885,7 @@ impl App {
         } else {
             LIGHT_BACKGROUND
         };
+        let init_script = bridge::init_script(&self.language.state());
         let builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
             // wry 默认建好就 MoveFocus：宿主窗口成了它线程的活动窗口，前台锁一放开（用户几分钟没动键鼠）就到了前台。
             .with_focused(!background_window())
@@ -1822,7 +1894,7 @@ impl App {
             .with_devtools(cfg!(feature = "smoke"))
             .with_browser_accelerator_keys(false)
             .with_default_context_menus(false)
-            .with_initialization_script(bridge::INIT_SCRIPT)
+            .with_initialization_script(&init_script)
             .with_custom_protocol("atm".into(), move |_id, request| {
                 assets::serve(&renderer_dir, &request)
             })

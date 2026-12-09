@@ -271,12 +271,36 @@ function firstCycle(graph: ReadonlyMap<string, readonly string[]>): string[] | n
   return null;
 }
 
+/**
+ * `packages/ui/src/i18n/` 是界面的最底层能力（ADR-018 第 1 节）：外壳、基础组件、hooks、presentation 都可以依赖它；
+ * 它自己只能依赖 `i18n/` 内部、`react`，以及 `@ayanami-task/protocol` 的类型导入（状态与操作的枚举），
+ * 不得依赖功能页面、外壳、组件、hooks、`contracts.ts`、客户端与查询层。
+ */
+function i18nSeamViolation(
+  file: ProductionSourceFile,
+  specifier: string,
+  target: string | null,
+  runtime: boolean,
+): string | null {
+  if (!file.path.startsWith("packages/ui/src/i18n/")) return null;
+  if (target) {
+    return target.startsWith("packages/ui/src/i18n/")
+      ? null
+      : `${file.path} imports higher UI module ${target}`;
+  }
+  if (specifier === "react") return null;
+  if (specifier === "@ayanami-task/protocol" && !runtime) return null;
+  return `${file.path} imports ${specifier}`;
+}
+
 function uiSeamViolation(
   file: ProductionSourceFile,
   specifier: string,
   target: string | null,
   runtime: boolean,
 ): string | null {
+  const i18n = i18nSeamViolation(file, specifier, target, runtime);
+  if (i18n || file.path.startsWith("packages/ui/src/i18n/")) return i18n;
   const inShell = file.path.startsWith("packages/ui/src/shell/");
   const inPrimitive = file.path.startsWith("packages/ui/src/components/");
   const inHook = file.path.startsWith("packages/ui/src/hooks/");
@@ -289,6 +313,7 @@ function uiSeamViolation(
   }
   if (!target) return null;
   const sharedLowLevelTargets = [
+    "packages/ui/src/i18n/",
     "packages/ui/src/components/",
     "packages/ui/src/hooks/",
     "packages/ui/src/contracts.ts",
@@ -301,8 +326,10 @@ function uiSeamViolation(
       : inHook
         ? [...sharedLowLevelTargets, "packages/ui/src/notice-lifecycle.ts"]
         : isPresentation
-          ? ["packages/ui/src/contracts.ts"]
-          : [];
+          ? ["packages/ui/src/contracts.ts", "packages/ui/src/i18n/"]
+          : isContracts
+            ? ["packages/ui/src/i18n/"]
+            : [];
   return allowedTargets.some((prefix) => target.startsWith(prefix))
     ? null
     : `${file.path} imports higher UI module ${target}`;

@@ -426,6 +426,66 @@ describe("workspace Module import architecture", () => {
     }
   });
 
+  it("i18n 是界面最底层：低层模块可以依赖它，它不能反向依赖功能页面、组件、契约、客户端与查询层", () => {
+    const packages = collectRepositorySources(repositoryRoot).packages;
+    const policy = DEFAULT_WORKSPACE_DEPENDENCIES;
+    const i18nFile = {
+      path: "packages/ui/src/i18n/index.tsx",
+      packageName: "@ayanami-task/ui",
+      source: "export {};",
+    };
+    const allowed = auditImportArchitecture(
+      fixture(
+        [
+          i18nFile,
+          {
+            path: "packages/ui/src/components/ok.tsx",
+            packageName: "@ayanami-task/ui",
+            source: 'import "../i18n/index.js";',
+          },
+          {
+            path: "packages/ui/src/presentation.tsx",
+            packageName: "@ayanami-task/ui",
+            source: 'import "./i18n/index.js";',
+          },
+          {
+            path: "packages/ui/src/i18n/zh-CN/status.ts",
+            packageName: "@ayanami-task/ui",
+            source: 'import type { WorkItemStatus } from "@ayanami-task/protocol"; import "react";',
+          },
+        ],
+        packages,
+      ),
+      policy,
+    );
+    expect(allowed.violations.filter((entry) => entry.code === "UI_SEAM_VIOLATION")).toEqual([]);
+    for (const [source, extra] of [
+      ['import "../features/task.js";', "packages/ui/src/features/task.ts"],
+      ['import "../components/x.js";', "packages/ui/src/components/x.ts"],
+      ['import "../contracts.js";', "packages/ui/src/contracts.ts"],
+      ['import "@ayanami-task/client";', null],
+      ['import "@tanstack/react-query";', null],
+      ['import { WORK_ITEM_STATUS_LABELS } from "@ayanami-task/protocol";', null],
+    ] as const) {
+      const red = auditImportArchitecture(
+        fixture(
+          [
+            { ...i18nFile, path: "packages/ui/src/i18n/bad.ts", source },
+            ...(extra
+              ? [{ path: extra, packageName: "@ayanami-task/ui", source: "export {};" }]
+              : []),
+          ],
+          packages,
+        ),
+        policy,
+      );
+      expect(
+        red.violations.map((entry) => entry.code),
+        source,
+      ).toContain("UI_SEAM_VIOLATION");
+    }
+  });
+
   it("canonical policy 必须与全部19个生产 package 一一对应，防止空扫描", () => {
     const inventory = collectRepositorySources(repositoryRoot);
     expect(inventory.packages.map((entry) => entry.name).sort()).toEqual(

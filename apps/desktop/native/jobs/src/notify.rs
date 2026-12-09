@@ -46,14 +46,19 @@ pub fn should_notify(mode: &str, kind: &str) -> bool {
     mode == "ALL" || CRITICAL.contains(&kind)
 }
 
+/// 标题按宿主进程的当前语言（ADR-018）：切换语言之后的下一条通知就是新语言。
 fn project_title(kind: &str) -> Option<&'static str> {
-    Some(match kind {
-        "work.waiting" => "任务正在等待",
-        "work.blocked" => "任务受阻",
-        "work.completed" => "任务已完成",
-        "agent.recovered_stale" => "Agent 异常退出",
-        _ => return None,
-    })
+    use crate::i18n::{NOTICE_AGENT_EXITED, NOTICE_BLOCKED, NOTICE_COMPLETED, NOTICE_WAITING};
+    Some(
+        match kind {
+            "work.waiting" => NOTICE_WAITING,
+            "work.blocked" => NOTICE_BLOCKED,
+            "work.completed" => NOTICE_COMPLETED,
+            "agent.recovered_stale" => NOTICE_AGENT_EXITED,
+            _ => return None,
+        }
+        .get(),
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,7 +170,7 @@ impl Observer {
                 }
                 self.dedup.insert(key, now_ms);
                 Some(Notice {
-                    title: "备份失败".into(),
+                    title: crate::i18n::NOTICE_BACKUP_FAILED.get().into(),
                     body: event.summary.clone(),
                 })
             }

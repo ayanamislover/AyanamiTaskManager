@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CancelledError, useQuery } from "@tanstack/react-query";
 import { AyanamiClientError, type CursorPage } from "@ayanami-task/client";
+import { catalogs } from "./i18n/index.js";
+
+/**
+ * 分页读取失败的 message 和服务端的一样固定写中文原文：中文界面原样显示；
+ * 英文界面经 `errorText` 按 `INVALID_RESPONSE` 与 `details.reason` 渲染（ADR-018 第 3 节）。
+ */
+const PAGINATION = catalogs["zh-CN"].shell.pagination;
 
 const MAX_PAGES = 100;
 const MAX_ITEMS = 10_000;
@@ -92,7 +99,7 @@ export function advanceCursorPage<T>(
     error: errorFor(reason, message, details),
   });
   if (current.pageCount >= maxPages) {
-    return invalid("DRAIN_LIMIT_REACHED", "分页读取达到安全上限，请使用 resume cursor 继续", {
+    return invalid("DRAIN_LIMIT_REACHED", PAGINATION.drainLimit, {
       maxPages,
       maxItems,
       pageCount: current.pageCount,
@@ -105,12 +112,12 @@ export function advanceCursorPage<T>(
     !Array.isArray((page as { items?: unknown }).items) ||
     typeof (page as { hasMore?: unknown }).hasMore !== "boolean"
   ) {
-    return invalid("INVALID_PAGE", "分页返回了无效分页响应");
+    return invalid("INVALID_PAGE", PAGINATION.invalidPage);
   }
   const typedPage = page as { items: T[]; hasMore: boolean; nextCursor?: unknown };
   const pageCount = current.pageCount + 1;
   if (current.items.length + typedPage.items.length > maxItems) {
-    return invalid("DRAIN_LIMIT_REACHED", "分页读取达到安全上限，请使用 resume cursor 继续", {
+    return invalid("DRAIN_LIMIT_REACHED", PAGINATION.drainLimit, {
       maxPages,
       maxItems,
       pageCount,
@@ -119,11 +126,11 @@ export function advanceCursorPage<T>(
     });
   }
   if (typedPage.hasMore && (typeof typedPage.nextCursor !== "string" || !typedPage.nextCursor)) {
-    return invalid("MISSING_NEXT_CURSOR", "分页声明 hasMore=true 但未返回 nextCursor");
+    return invalid("MISSING_NEXT_CURSOR", PAGINATION.missingNextCursor);
   }
   const nextCursor = typedPage.nextCursor as string | undefined;
   if (typedPage.hasMore && nextCursor !== undefined && current.seenCursors.includes(nextCursor)) {
-    return invalid("REPEATED_CURSOR", "分页返回了重复 cursor", {
+    return invalid("REPEATED_CURSOR", PAGINATION.repeatedCursor, {
       resumeCursor: current.cursor ?? null,
     });
   }
@@ -204,7 +211,7 @@ async function drainCursorPages<T>(
       return {
         ok: false,
         state,
-        error: errorFor("DRAIN_LIMIT_REACHED", "分页读取达到安全上限，请使用 resume cursor 继续", {
+        error: errorFor("DRAIN_LIMIT_REACHED", PAGINATION.drainLimit, {
           maxPages: MAX_PAGES,
           maxItems: MAX_ITEMS,
           pageCount: state.pageCount,

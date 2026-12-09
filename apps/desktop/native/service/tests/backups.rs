@@ -143,8 +143,11 @@ fn r6_restored_away_events_stay_in_the_feed_marked_as_undone() {
         !before["detail"].as_str().unwrap().contains("撤销"),
         "{before}"
     );
-    // 界面 API 保持 2.0 的形状：标注只在正文里，不加字段。
+    // 中文标注写在正文里；英文界面拼正文用的 `facts` 带撤销标记（ATM-T-1240），没撤销的不带。
     assert!(after.get("undoneByRestore").is_none(), "{after}");
+    assert_eq!(after["facts"]["undone"], true, "{after}");
+    assert!(before["facts"].get("undone").is_none(), "{before}");
+    assert_eq!(after["facts"]["title"], "备份后的任务", "{after}");
     assert!(
         after["detail"]
             .as_str()

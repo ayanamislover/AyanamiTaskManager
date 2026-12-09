@@ -32,6 +32,7 @@ import {
 import { rendererRequest } from "./renderer-user-request.js";
 import { reclaimSmokeWorkspaces } from "./smoke-workspace.js";
 import { powershellArgs } from "./windows-text.js";
+import { languageArg, withLanguage } from "./language-env.js";
 
 type Runtime = {
   endpoint: string;
@@ -103,19 +104,22 @@ const hostileInheritedTokenOverride = "packaged-smoke-inherited-token-must-be-ig
 const inheritedEnvironment = Object.fromEntries(
   Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
 );
-const smokeEnvironment = {
-  ...inheritedEnvironment,
-  ATM_DATA_DIR: dataDir,
-  ATM3_DATA_DIR: v3Dir,
-  AYANAMI_TASK_TOKEN: hostileInheritedTokenOverride,
-  ATM_PACKAGED_SMOKE: "1",
-  ATM_SMOKE_MCP_CONFIG_REPAIR: "1",
-  ATM_SMOKE_AGENT_CONFIG_ROOT: agentConfigRoot,
-  HOME: smokeHome,
-  USERPROFILE: smokeHome,
-  APPDATA: smokeAppData,
-  LOCALAPPDATA: smokeLocalAppData,
-};
+const smokeEnvironment = withLanguage(
+  {
+    ...inheritedEnvironment,
+    ATM_DATA_DIR: dataDir,
+    ATM3_DATA_DIR: v3Dir,
+    AYANAMI_TASK_TOKEN: hostileInheritedTokenOverride,
+    ATM_PACKAGED_SMOKE: "1",
+    ATM_SMOKE_MCP_CONFIG_REPAIR: "1",
+    ATM_SMOKE_AGENT_CONFIG_ROOT: agentConfigRoot,
+    HOME: smokeHome,
+    USERPROFILE: smokeHome,
+    APPDATA: smokeAppData,
+    LOCALAPPDATA: smokeLocalAppData,
+  },
+  languageArg(),
+);
 /**
  * 宿主进程用的环境：WebView2 在合成的 USERPROFILE 下起不来，宿主保留真实 profile；
  * smoke 构建的宿主用 ATM_SMOKE_CORE_USERPROFILE 作 Agent 接入的 home（agents.rs），
@@ -659,7 +663,7 @@ async function checkMcpProcessOutlivesHandshake(): Promise<void> {
   const launch = installedProfileLaunch("core");
   const child = spawn(launch.command, launch.args, {
     cwd: root,
-    env: { ...smokeEnvironment, ...launch.env },
+    env: withLanguage({ ...smokeEnvironment, ...launch.env }, languageArg()),
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -703,7 +707,7 @@ async function createThroughPackagedMcp(
     command: launch.command,
     args: launch.args,
     cwd: root,
-    env: { ...smokeEnvironment, ...launch.env },
+    env: withLanguage({ ...smokeEnvironment, ...launch.env }, languageArg()),
     stderr: "pipe",
   });
   const stderr: string[] = [];
@@ -753,7 +757,7 @@ async function packagedProfileTools(profile: McpProfile): Promise<string[]> {
     command: launch.command,
     args: launch.args,
     cwd: root,
-    env: { ...smokeEnvironment, ...launch.env },
+    env: withLanguage({ ...smokeEnvironment, ...launch.env }, languageArg()),
     stderr: "pipe",
   });
   const client = new McpClient({ name: `packaged-smoke-${profile}`, version: "1.0.0" });
@@ -775,7 +779,7 @@ async function readKnowledgeThroughPackagedMemory(
     command: launch.command,
     args: launch.args,
     cwd: root,
-    env: { ...smokeEnvironment, ...launch.env },
+    env: withLanguage({ ...smokeEnvironment, ...launch.env }, languageArg()),
     stderr: "pipe",
   });
   const client = new McpClient({ name: "packaged-smoke-knowledge", version: "1.0.0" });
@@ -994,7 +998,7 @@ async function shimRefuses(args: string[]): Promise<{ exitCode: number | null; s
   const launch = mcpLaunch({ execPath: executable, dataDir });
   const child = spawn(launch.command, args, {
     cwd: root,
-    env: { ...smokeEnvironment, ...launch.env },
+    env: withLanguage({ ...smokeEnvironment, ...launch.env }, languageArg()),
     stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,
   });
@@ -1044,7 +1048,7 @@ async function claimThroughPackagedActions(
     command: launch.command,
     args: launch.args,
     cwd: root,
-    env: { ...smokeEnvironment, ...launch.env },
+    env: withLanguage({ ...smokeEnvironment, ...launch.env }, languageArg()),
     stderr: "pipe",
   });
   const client = new McpClient({ name: "packaged-smoke-actions", version: "1.0.0" });

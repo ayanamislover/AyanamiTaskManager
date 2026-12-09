@@ -45,19 +45,6 @@ export type WorkItemOperationDefinition = {
   };
 };
 
-export const WORK_ITEM_STATUS_LABELS = {
-  BACKLOG: "待整理",
-  READY: "可开始",
-  CLAIMED: "已领取",
-  IN_PROGRESS: "进行中",
-  BLOCKED: "已阻塞",
-  WAITING_USER: "等待用户",
-  WAITING_AGENT: "等待 Agent",
-  VERIFYING: "验收中",
-  DONE: "已完成",
-  CANCELLED: "已取消",
-} as const satisfies Record<WorkItemStatus, string>;
-
 /**
  * COMPLETION_GATE 对当前状态的额外要求：完成之前任务必须已经开工。
  *

@@ -7,6 +7,9 @@ import {
   EngineeringMetricsPanel,
   engineeringUnavailable,
 } from "../src/project-statistics-panel.js";
+import { i18nFor } from "../src/i18n/index.js";
+
+const zh = i18nFor("zh-CN");
 
 function renderPanel(
   engineeringMetrics: (code: string, task?: string, refresh?: boolean) => Promise<any>,
@@ -127,19 +130,30 @@ describe("EngineeringMetricsPanel", () => {
 
   it("刷新时 git 失败：显示服务端的说明", () => {
     expect(
-      engineeringUnavailable({
-        available: false,
-        reason: "METRICS_FAILED",
-        message: "git rev-parse 失败",
-      }),
-    ).toEqual({ title: "此项目暂不可统计", detail: "git rev-parse 失败" });
-    expect(engineeringUnavailable({ available: false })).toEqual({
+      engineeringUnavailable(
+        { available: false, reason: "METRICS_FAILED", message: "git rev-parse 失败" },
+        zh,
+      ),
+    ).toEqual({ title: "此项目暂不可统计", detail: "git rev-parse 失败", diagnostic: null });
+    expect(engineeringUnavailable({ available: false }, zh)).toEqual({
       title: "此项目暂不可统计",
       detail: "源码目录不是可读取的 Git 仓库",
+      diagnostic: null,
     });
-    expect(engineeringUnavailable({ available: false, reason: "NO_SOURCE_PATH" }).detail).toBe(
+    expect(engineeringUnavailable({ available: false, reason: "NO_SOURCE_PATH" }, zh).detail).toBe(
       "项目没有源码目录",
     );
+    // 英文界面：主句按状态取目录，服务端的原话只作为诊断附上。
+    expect(
+      engineeringUnavailable(
+        { available: false, reason: "METRICS_FAILED", message: "GIT_METRICS_FAILED: git" },
+        i18nFor("en"),
+      ),
+    ).toEqual({
+      title: "Stats aren't available for this project",
+      detail: "The source folder isn't a readable Git repository",
+      diagnostic: "GIT_METRICS_FAILED: git",
+    });
   });
 
   it("读失败时给出可重试的行内错误，不拿「不可统计」顶替", () => {

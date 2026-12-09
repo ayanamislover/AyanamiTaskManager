@@ -41,6 +41,7 @@ import { binariesOf } from "./candidate-binaries.js";
 import { POWER_LOSS_SCENARIOS, type PowerLossScenario } from "./power-loss-report.js";
 import { unpackPortable } from "./portable-unpack.js";
 import { rendererRequest } from "./renderer-user-request.js";
+import { uiCatalog } from "./ui-catalog.js";
 import { copySampleLibrary, ensureSampleLibrary } from "./sample-library.js";
 import {
   assertSandboxDataDir,
@@ -916,7 +917,9 @@ async function scenarioRecover(executable: string): Promise<void> {
   try {
     const { browser, page } = await rendererPage();
     try {
-      const title = page.getByText("数据库读不出，需要从备份恢复");
+      // 文字取自目录，与宿主环境同为中文（smokeHostEnvironment 的默认）。
+      const damagedPage = uiCatalog("zh-CN").data.damaged;
+      const title = page.getByText(damagedPage.title);
       const visible = await title
         .waitFor({ timeout: 60_000 })
         .then(() => true)
@@ -940,7 +943,7 @@ async function scenarioRecover(executable: string): Promise<void> {
       const rowText = listedOnPage ? ((await row.textContent()) ?? "") : "";
       check(
         "恢复页列出这份备份，标为恢复命令默认用的那一份",
-        listedOnPage && rowText.includes("恢复命令默认用这一份"),
+        listedOnPage && rowText.includes(damagedPage.chosen),
         rowText,
       );
     } finally {

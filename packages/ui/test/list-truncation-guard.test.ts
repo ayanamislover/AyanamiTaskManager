@@ -22,7 +22,7 @@ const STRING_CLAMPS = new Map<string, string>([
     "错误消息夹到 500 字，补省略号",
   ],
   [
-    'packages/ui/src/features/agents.tsx|<strong>{String(session.git?.head || "不可用").slice(0, 10)}</strong>',
+    "packages/ui/src/features/agents.tsx|{String(session.git?.head || i18n.t.common.unavailable).slice(0, 10)}",
     "git 短哈希",
   ],
   ["packages/ui/src/features/knowledge-support.ts|.slice(0, 160);", "知识摘要夹到 160 字"],
@@ -31,11 +31,11 @@ const STRING_CLAMPS = new Map<string, string>([
     "Claude 会话 ID 只露头 8 位，复制按钮给完整的",
   ],
   [
-    'packages/ui/src/features/task-drawer.tsx|HEAD：{String(session.git?.head || "不可用").slice(0, 12)}',
+    "packages/ui/src/features/task-drawer.tsx|{String(session.git?.head || t.common.unavailable).slice(0, 12)}",
     "git 短哈希",
   ],
   [
-    'packages/ui/src/project-statistics-panel.tsx|HEAD {String(engineering.data.project.head).slice(0, 10)} ·{" "}',
+    "packages/ui/src/project-statistics-panel.tsx|String(engineering.data.project.head).slice(0, 10),",
     "git 短哈希",
   ],
   [

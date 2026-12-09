@@ -1,26 +1,30 @@
 import type { ReconciliationClassification } from "@ayanami-task/client";
+import type { Catalog } from "./i18n/index.js";
 
-const LABELS: Record<ReconciliationClassification, string> = {
-  ACTIVE: "正常",
-  LEASE_EXPIRED_ONLINE: "在线但领取过期",
-  STALLED: "任务停滞",
-  CLOSABLE_PARENT: "可以收口",
-  UNOWNED: "没人在做",
-  POSSIBLY_COMPLETE: "可能已完成",
-};
-
-export function reconciliationLabel(classification: ReconciliationClassification): string {
-  return LABELS[classification];
+export function reconciliationLabel(
+  classification: ReconciliationClassification,
+  t: Catalog,
+): string {
+  // 按协议的分类类型核对目录覆盖：新增分类而目录没跟上时这里编译失败。
+  const labels: Record<ReconciliationClassification, string> = t.reconcile.classification;
+  return labels[classification];
 }
 
-export function reconciliationSummary(result: { attentionCount: number } | undefined): string {
-  if (!result) return "正在检查需对账项…";
-  return result.attentionCount === 0 ? "无需对账" : `需对账 ${result.attentionCount} 项`;
+export function reconciliationSummary(
+  result: { attentionCount: number } | undefined,
+  t: Catalog,
+): string {
+  if (!result) return t.reconcile.checking;
+  return result.attentionCount === 0
+    ? t.reconcile.nothing
+    : t.reconcile.attention(result.attentionCount);
 }
 
-export function formatReconciliationAge(seconds: number): string {
-  if (seconds < 60) return "刚刚";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟`;
-  if (seconds < 86_400) return `${Math.floor(seconds / 3600)} 小时`;
-  return `${Math.floor(seconds / 86_400)} 天`;
+/** 已持续多久（不是「多久以前」）：不足一分钟、分钟、小时、天。 */
+export function formatReconciliationAge(seconds: number, t: Catalog): string {
+  const { age } = t.reconcile;
+  if (seconds < 60) return age.justNow;
+  if (seconds < 3600) return age.minutes(Math.floor(seconds / 60));
+  if (seconds < 86_400) return age.hours(Math.floor(seconds / 3600));
+  return age.days(Math.floor(seconds / 86_400));
 }

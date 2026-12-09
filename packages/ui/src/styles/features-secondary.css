@@ -171,21 +171,23 @@
 }
 .agent-session-actions {
   min-width: 0;
+  /* 放不下时按钮整组换到下一行靠右，「最近活动」保持一行，不被挤成三行。 */
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--atm-border);
 }
+/* 「最近活动」在按钮左边，英文更长：不截成省略号（时间不能被截掉），放不下时让按钮换行。 */
 .agent-session-actions > .atm-row-sub {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: 0 0 auto;
   white-space: nowrap;
 }
 .agent-session-actions .atm-actions {
   flex: 0 0 auto;
   flex-wrap: wrap;
   justify-content: flex-end;
+  margin-left: auto;
 }
 @media (max-width: 760px) {
   .agent-project-heading {

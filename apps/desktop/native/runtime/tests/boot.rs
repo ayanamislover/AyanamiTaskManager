@@ -182,6 +182,142 @@ fn s_generation_plus_one(lease: &Value) -> u64 {
     lease["generation"].as_u64().unwrap() + 1
 }
 
+const INTERRUPTED: &str = "01J000000000000000000GEN01";
+
+fn published_manifest(n: &std::path::Path) -> cv::Manifest {
+    match cv::read_manifest(&Layout::new(n)) {
+        cv::ManifestState::Present(m) => m,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// 启动必须真的进入服务：失败、冲突都不算恢复。
+fn recovered(started: Result<Started, atm_runtime::BootError>) -> atm_runtime::Serving {
+    match started {
+        Ok(Started::Serving(s)) => s,
+        Ok(Started::Conflict(c)) => panic!("recovered into a conflict: {}", c.state.reason),
+        Err(e) => panic!("the interrupted attempt did not recover: {e:?}"),
+    }
+}
+
+/// 新装在写下 PUBLISHING 的 `M` 之后、把 staging 改名发布之前被杀（ATM-T-1239，ADR-018 r4 P2-02）：
+/// 下次启动判定为 S3 `Restart`。这次尝试没有来源（`source_root` 为空），丢弃后按 S1 重新建空库，
+/// 不能当成 2.x 转换去找 `L\registry\registry.sqlite`。先断言真的进入了服务、发布完成，再断言来源仍是新装。
+#[test]
+fn a_fresh_install_killed_before_the_rename_is_installed_afresh() {
+    let d = dir("fresh-before-rename");
+    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let layout = Layout::new(&n);
+    // 照 `fresh_install` 的步骤留下它在 `write_manifest` 与 `rename_durable` 之间的样子：
+    // 建好的空库还在 staging，`M` 停在 PUBLISHING，发布物与 `A` 都还没有。
+    let done = cv::fresh_install(&layout, INTERRUPTED, T).unwrap();
+    std::fs::create_dir_all(layout.staging(INTERRUPTED)).unwrap();
+    std::fs::rename(layout.data(), layout.staging(INTERRUPTED).join("data")).unwrap();
+    std::fs::remove_file(layout.authority()).unwrap();
+    cv::write_manifest(
+        &layout,
+        &cv::Manifest {
+            phase: cv::Phase::Publishing,
+            published_at: None,
+            ..done
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        cv::decide(&layout, false),
+        cv::Startup::Restart {
+            generation: INTERRUPTED.into()
+        }
+    );
+
+    let events = Events::default();
+    let s = recovered(atm_runtime::start(&options(&n, &l, &events)));
+    // 1. 恢复后真的在服务，而且发布完成：入口按顺序开放，这一代是 PUBLISHED。
+    // 后台比较随后才报，可能已经记上，只比前面这一段。
+    let seen = events.take();
+    assert_eq!(
+        seen[..6],
+        [vec![Event::Admitted, Event::Published], ENTRIES.to_vec()].concat()
+    );
+    assert_eq!(s.conversion()["phase"], "PUBLISHED");
+    assert_ne!(s.generation(), INTERRUPTED, "the attempt is discarded");
+    let m = published_manifest(&n);
+    assert_eq!(m.phase, cv::Phase::Published);
+    assert_eq!(m.generation, s.generation());
+    assert_eq!(
+        cv::decide(&layout, false),
+        cv::Startup::Published(m.clone())
+    );
+    assert!(descriptor(&n).is_some());
+    // 2. 来源仍是新装，不是 2.x 转换。
+    assert_eq!(m.source_root, None, "a fresh install has no 2.x source");
+    assert!(m.source_files.is_empty() && m.business_digest.is_empty());
+    let a = authority(&n);
+    assert_eq!((a.authority.as_str(), a.by.as_str()), ("v3", "publish"));
+    assert_eq!(a.generation.as_deref(), Some(s.generation()));
+    assert!(!layout.staging(INTERRUPTED).exists());
+    assert!(!l.exists(), "nothing is read from or written to L");
+    s.stop(&|_| {});
+}
+
+/// 对照：2.x 转换停在同一处（PUBLISHING 已写、尚未改名）时，恢复照旧是丢弃后从 `L` 重新转换，来源还是 `L`。
+#[test]
+fn a_conversion_killed_before_the_rename_is_converted_again() {
+    let d = dir("convert-before-rename");
+    let (n, l) = (d.join("N"), legacy_root(&d));
+    let layout = Layout::new(&n);
+    {
+        let _admission = cv::admit(&layout, || cv::Quiesce::Quiet).unwrap();
+        let interrupted = cv::run(
+            &layout,
+            cv::RunOptions {
+                at: T,
+                generation: INTERRUPTED,
+                legacy_root: &l,
+                allow_real_data_root: false,
+                real_data_root: None,
+                secrets_check: Some(atm_runtime::secrets::check),
+                accept_unconvertible: &[],
+                hook: &mut |step| step != cv::Step::BeforeRename,
+                progress: None,
+            },
+        );
+        assert!(
+            matches!(interrupted, Err(cv::Error::Interrupted(_))),
+            "{interrupted:?}"
+        );
+    }
+    assert_eq!(published_manifest(&n).phase, cv::Phase::Publishing);
+    assert_eq!(
+        cv::decide(&layout, true),
+        cv::Startup::Restart {
+            generation: INTERRUPTED.into()
+        }
+    );
+
+    let events = Events::default();
+    let s = recovered(atm_runtime::start(&options(&n, &l, &events)));
+    // 后台比较随后才报，可能已经记上，只比前面这一段。
+    let seen = events.take();
+    assert_eq!(
+        seen[..6],
+        [vec![Event::Admitted, Event::Published], ENTRIES.to_vec()].concat()
+    );
+    assert_eq!(s.conversion()["phase"], "PUBLISHED");
+    assert_ne!(s.generation(), INTERRUPTED, "the attempt is discarded");
+    let m = published_manifest(&n);
+    assert_eq!(m.phase, cv::Phase::Published);
+    assert_eq!(m.generation, s.generation());
+    assert_eq!(
+        m.source_root.as_deref(),
+        Some(l.to_string_lossy().as_ref()),
+        "the restart converts from L again"
+    );
+    assert!(!m.business_digest.is_empty());
+    assert!(!layout.staging(INTERRUPTED).exists());
+    s.stop(&|_| {});
+}
+
 /// S2：从 `L` 转换，进度在任何入口之前写下；转换结束后才开放入口。
 #[test]
 fn a_conversion_reports_progress_before_any_entry() {

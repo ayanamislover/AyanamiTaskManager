@@ -102,7 +102,8 @@ function missingDrawerContracts(source: string): string[] {
     "checklistToggleIntent",
     "evidenceText",
     "useDialogAccessibility(",
-    'aria-label="收起任务详情"',
+    // 收起按钮的读屏名字来自目录；渲染出的「收起任务详情」由上面的 DOM 用例断言。
+    "aria-label={d.collapse}",
     'className="atm-drawer"',
   ];
   return contracts.filter((contract) => !source.includes(contract));
@@ -151,7 +152,7 @@ describe("TaskDrawer feature", () => {
       "client.tasks.patchAsUser",
       "client.tasks.checklistAsUser",
       "useDialogAccessibility(",
-      'aria-label="收起任务详情"',
+      "aria-label={d.collapse}",
     ]) {
       expect(missingDrawerContracts(source.replaceAll(contract, "MUTATED"))).toContain(contract);
     }

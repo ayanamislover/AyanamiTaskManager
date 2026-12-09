@@ -9,7 +9,8 @@ function missingExecutionSessionContracts(source: string): string[] {
     '["task", project, taskKey, "execution-sessions"]',
     // 过滤在 SQL 里做：整表拉回来再前端筛，项目里三百多条 session 就是四个来回。
     "client.projects.agentPage(project, 100, cursor, taskKey)",
-    "<h3>执行 Session</h3>",
+    // 标题文字来自目录（ADR-018），渲染结果「执行 Session」由 task-drawer-feature 断言。
+    "<h3>{d.section.sessions}</h3>",
     "session.displayName || session.agentId",
     "session.git?.branch",
     "session.git?.worktreeRoot",

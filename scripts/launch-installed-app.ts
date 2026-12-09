@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { withLanguage } from "./language-env.js";
 
 type Run = (
   command: string,
@@ -29,5 +30,10 @@ export function launchThroughShell(executable: string, run: Run = spawnSync): vo
  * 调用方必须提示用户从开始菜单重启。
  */
 export function launchDirect(executable: string): void {
-  spawn(executable, [], { detached: true, stdio: "ignore" }).unref();
+  // 用户自己的真实安装：不继承本进程的 ATM_LANG，跟随用户的偏好（ADR-018 第 6 节）。
+  spawn(executable, [], {
+    detached: true,
+    stdio: "ignore",
+    env: withLanguage(process.env, "user"),
+  }).unref();
 }

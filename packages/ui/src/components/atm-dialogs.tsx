@@ -9,6 +9,7 @@ import {
 } from "react";
 import { XIcon as X } from "@phosphor-icons/react/dist/icons/X";
 import { useDialogAccessibility } from "../hooks/use-dialog-accessibility.js";
+import { useT } from "../i18n/index.js";
 import { Presence, type PresenceRootProps } from "./presence.js";
 
 /**
@@ -56,8 +57,7 @@ export function promptValue(value: string, verbatim?: boolean): string | null {
   return verbatim ? value : trimmed;
 }
 
-const missingProvider = () =>
-  Promise.reject(new Error("DialogProvider 未挂载：确认框和输入框需要在应用根部提供"));
+const missingProvider = () => Promise.reject(new Error("ATM_DIALOG_PROVIDER_MISSING"));
 
 // 渲染期拿不到 Provider 不报错（静态渲染的组件测试不挂 Provider），真正调用时才失败，
 // 不会悄悄当成「用户取消」吞掉。
@@ -123,6 +123,7 @@ function RequestDialog({
   request: DialogRequest;
   settle: (value: boolean | string | null) => void;
 } & PresenceRootProps) {
+  const t = useT();
   const closing = presenceRootProps["data-presence"] === "closing";
   const cancel = () => settle(request.kind === "confirm" ? false : null);
   const dialogRef = useDialogAccessibility(cancel, !closing);
@@ -163,7 +164,7 @@ function RequestDialog({
               className="atm-button atm-icon-button"
               type="button"
               onClick={cancel}
-              aria-label="关闭"
+              aria-label={t.common.close}
             >
               <X size={17} />
             </button>
@@ -212,7 +213,7 @@ function RequestDialog({
               onClick={cancel}
               {...(danger && request.kind === "confirm" ? { "data-dialog-autofocus": true } : {})}
             >
-              取消
+              {t.common.cancel}
             </button>
             <button
               className={`atm-button ${danger ? "danger" : "primary"}`}

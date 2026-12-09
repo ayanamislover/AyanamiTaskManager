@@ -120,5 +120,36 @@ describe("项目任务分组", () => {
     expect(markup).toContain("加载更多已结束任务");
     // 全部读完且没出错时，不再显示「已加载 N 项，已全部加载」。
     expect(markup).not.toContain("已全部加载");
+    // 记录视图同一口径：读完了不显示；还有下一页时才显示。
+    const records = (hasMore: boolean) =>
+      renderToStaticMarkup(
+        createElement(ProjectTaskViews, {
+          view: "records",
+          tasks: collection(open),
+          records: {
+            ...collection([
+              {
+                id: "r-1",
+                key: "P-R-1",
+                kind: "FACT",
+                title: "R",
+                summary: "",
+                relatedRecords: [],
+              },
+            ]),
+            hasMore,
+          },
+          events: { isLoading: false, data: { events: [] }, error: null, refetch: vi.fn() },
+          filteredTasks: groups.filteredTasks,
+          sortedTasks: groups.sortedTasks,
+          closedRows: groups.closedRows,
+          closedTasks: null,
+          taskSort: null,
+          onTaskSort: vi.fn(),
+          onOpenTask: vi.fn(),
+        } as never),
+      );
+    expect(records(false)).not.toContain("atm-cursor-load-status");
+    expect(records(true)).toContain("已加载 1 项");
   });
 });

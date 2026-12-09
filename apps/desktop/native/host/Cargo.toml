@@ -25,6 +25,8 @@ atm-agents = { path = "../agents" }
 atm-jobs = { path = "../jobs" }
 atm-service = { path = "../service" }
 atm-install-state = { path = "../install-state" }
+# ADR-018：界面语言的解析、偏好文件、首次升级提示，与中英成对的文字。
+atm-locale = { path = "../locale" }
 # W5a：服务在宿主进程里（不再拉起 Node core）。
 atm-runtime = { path = "../runtime" }
 # 手机同步的连接器在宿主进程里起（W7e）。

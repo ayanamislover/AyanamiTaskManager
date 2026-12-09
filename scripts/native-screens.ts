@@ -6,9 +6,12 @@
  *   --backend v3  3.0 smoke 构建的原生宿主（tao 窗口 + WebView2），经 CDP 驱动真实窗口。
  *
  *   pnpm exec tsx scripts/native-screens.ts --backend v3
+ *   pnpm exec tsx scripts/native-screens.ts --backend v3 --lang en   英文界面（视觉验收用）
  *
  * 两边都在 output/ 下的沙箱里起（数据根、合成 home、示例 git 仓库），不碰本机真实的 ATM 数据根与安装；
- * 结束时删掉沙箱，只留截图（output/native-screens/<backend>/）与报告（report.json）。
+ * 结束时删掉沙箱，只留截图（output/native-screens/<backend>/，英文是 <backend>-en/）与报告（report.json）。
+ * 导航按界面文字定位，文字取自与 `--lang` 同一种语言的目录（ADR-018 第 6 节）；示例数据跟随 `--lang`
+ * （英文经 `scripts/readme-seed-en.ts` 逐句换成英文后写入）。
  * 令牌只在内存里：v2 每次随机生成，v3 从沙箱的 daemon.json 读，不打印、不写进报告。
  * v3 给了 ATM_SMOKE_HOST_EXE 就用它（跳过构建）。
  */
@@ -22,7 +25,8 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { chromium, type Browser, type Page } from "@playwright/test";
 import { assertSmokeHost } from "./package-native.js";
-import { PROJECT_NAME, seed, type SeedIo } from "./readme-seed.js";
+import { PROJECT_NAME as SEED_PROJECT_NAME, seed, type SeedIo } from "./readme-seed.js";
+import { english, englishSeedIo } from "./readme-seed-en.js";
 import {
   assertSandboxDataDir,
   connectRenderer,
@@ -36,6 +40,8 @@ import {
   type SmokeHost,
   type SmokeRenderer,
 } from "./smoke-host.js";
+import { languageArg, withLanguage } from "./language-env.js";
+import { uiCatalog } from "./ui-catalog.js";
 
 type Backend = "v2" | "v3";
 const backend = ((): Backend => {
@@ -45,15 +51,21 @@ const backend = ((): Backend => {
   return value;
 })();
 
+const language = languageArg();
+const ui = uiCatalog(language);
+const run = language === "en" ? `${backend}-en` : backend;
 const native = join(repoRoot, "apps", "desktop", "native");
-const shotsDir = assertSandboxDataDir(join(outputRoot, "native-screens", backend));
-const sandboxRoot = assertSandboxDataDir(join(outputRoot, "native-screens-sandbox", backend));
+const shotsDir = assertSandboxDataDir(join(outputRoot, "native-screens", run));
+const sandboxRoot = assertSandboxDataDir(join(outputRoot, "native-screens-sandbox", run));
 const repoDir = join(sandboxRoot, "repo");
 const VIEWPORT = { width: 1600, height: 1000 };
-const STAT_NAME = "工程统计示例";
-const DRAWER_TASK = "重写等轴相机的拖拽与选中判定";
-const KNOWLEDGE_TITLE = "WAL 文件只涨不缩时先查长读事务";
-const QUICK_TITLE = "整理发布说明里的截图清单";
+/** 英文界面配英文示例数据（readme-seed-en.ts）：灌数据时整份换成英文，点名的几条也按英文找。 */
+const shown = (text: string) => (language === "en" ? english(text) : text);
+const PROJECT_NAME = shown(SEED_PROJECT_NAME);
+const STAT_NAME = shown("工程统计示例");
+const DRAWER_TASK = shown("重写等轴相机的拖拽与选中判定");
+const KNOWLEDGE_TITLE = shown("WAL 文件只涨不缩时先查长读事务");
+const QUICK_TITLE = shown("整理发布说明里的截图清单");
 const report: { backend: Backend; shots: string[]; problems: string[] } = {
   backend,
   shots: [],
@@ -247,18 +259,18 @@ async function shots(page: Page): Promise<void> {
         (await sidebar(page).getByRole("button", { name: label, exact: true }).count()) === 0 ||
         ((await disclosure.count()) > 0 &&
           (await disclosure.getAttribute("aria-expanded")) === "false" &&
-          !["总览", "项目"].includes(label))
+          ![ui.shell.nav.overview, ui.shell.nav.projects].includes(label))
       )
         await disclosure.click().catch(() => undefined);
       return click(page, label, () =>
         sidebar(page).getByRole("button", { name: label, exact: true }),
       );
     };
-    if (await nav("总览")) await shot(page, `overview-${mode}`);
+    if (await nav(ui.shell.nav.overview)) await shot(page, `overview-${mode}`);
     if (
       await click(page, PROJECT_NAME, () =>
         page
-          .getByRole("navigation", { name: "活动项目" })
+          .getByRole("navigation", { name: ui.shell.nav.activeProjects })
           .getByRole("button", { name: PROJECT_NAME, exact: true }),
       )
     ) {
@@ -272,19 +284,19 @@ async function shots(page: Page): Promise<void> {
     if (
       await click(page, STAT_NAME, () =>
         page
-          .getByRole("navigation", { name: "活动项目" })
+          .getByRole("navigation", { name: ui.shell.nav.activeProjects })
           .getByRole("button", { name: STAT_NAME, exact: true }),
       )
     ) {
       // 工程统计在页尾默认折叠的「诊断」区里，面板本身也默认折叠。
-      for (const label of ["展开项目诊断", "展开工程统计"]) {
+      for (const label of [ui.project.diagnostics.toggle(false), ui.project.metrics.toggle(true)]) {
         const expand = page.getByRole("button", { name: label });
         if ((await expand.count()) > 0) {
           await expand.first().click();
           await delay(800);
         }
       }
-      const refresh = page.getByRole("button", { name: "刷新统计" });
+      const refresh = page.getByRole("button", { name: ui.project.metrics.refresh });
       if ((await refresh.count()) > 0) {
         await refresh.first().click();
         await page
@@ -305,13 +317,13 @@ async function shots(page: Page): Promise<void> {
     }
     if (mode === "light")
       for (const [label, name] of [
-        ["项目", "projects"],
-        ["知识库", "knowledge"],
-        ["活动任务", "my"],
-        ["临时任务", "quick"],
-        ["阻塞与等待", "blockers"],
-        ["Agent", "agents"],
-        ["全局时间线", "timeline"],
+        [ui.shell.nav.projects, "projects"],
+        [ui.shell.nav.knowledge, "knowledge"],
+        [ui.shell.nav.my, "my"],
+        [ui.shell.nav.quick, "quick"],
+        [ui.shell.nav.blockers, "blockers"],
+        [ui.shell.nav.agents, "agents"],
+        [ui.shell.nav.timeline, "timeline"],
       ] as const)
         if (await nav(label)) {
           // 知识库要看条目详情：点开那一条。
@@ -320,8 +332,8 @@ async function shots(page: Page): Promise<void> {
           await shot(page, `${name}-${mode}`);
         }
     if (
-      await click(page, "设置", () =>
-        sidebar(page).getByRole("button", { name: "设置", exact: true }),
+      await click(page, ui.shell.nav.settings, () =>
+        sidebar(page).getByRole("button", { name: ui.shell.nav.settings, exact: true }),
       )
     ) {
       await shot(page, `settings-${mode}`);
@@ -398,11 +410,11 @@ async function runV2(): Promise<void> {
       uiPost: async (path, body) => ok(path, await json(`${api}${path}`, token, "POST", body)),
       agentPost: async (path, body) => ok(path, await json(`${api}${path}`, token, "POST", body)),
     };
-    await seed(io);
-    await extraSeed(io);
+    await seed(language === "en" ? englishSeedIo(io) : io);
+    await extraSeed(language === "en" ? englishSeedIo(io) : io);
     browser = await chromium.launch();
     const page = await (await browser.newContext({ viewport: VIEWPORT })).newPage();
-    await page.goto(`http://127.0.0.1:${uiPort}/#overview`);
+    await page.goto(`http://127.0.0.1:${uiPort}/${language === "en" ? "?lang=en" : ""}#overview`);
     await shots(page);
   } finally {
     await browser?.close().catch(() => undefined);
@@ -451,13 +463,16 @@ async function runV3(): Promise<void> {
         !["ATM_DATA_DIR", "AYANAMI_TASK_DATA_DIR", "ATM3_DATA_DIR"].includes(entry[0]),
     ),
   );
-  const env = {
-    ...inherited,
-    LOCALAPPDATA: join(home, "Local"),
-    APPDATA: join(home, "Roaming"),
-    ATM_SMOKE_CORE_USERPROFILE: home,
-    ATM_DEV_REPOSITORY_ROOT: repoRoot,
-  };
+  const env = withLanguage(
+    {
+      ...inherited,
+      LOCALAPPDATA: join(home, "Local"),
+      APPDATA: join(home, "Roaming"),
+      ATM_SMOKE_CORE_USERPROFILE: home,
+      ATM_DEV_REPOSITORY_ROOT: repoRoot,
+    },
+    languageArg(),
+  );
   const loginItems = snapshotLoginItems([executable]);
   const host: SmokeHost = startSmokeHost({ executable, v3Dir: n, env });
   try {
@@ -485,8 +500,8 @@ async function runV3(): Promise<void> {
           agentPost: async (path, body) =>
             ok(path, await json(`${api}${path}`, agent.token, "POST", body)),
         };
-        await seed(io);
-        await extraSeed(io);
+        await seed(language === "en" ? englishSeedIo(io) : io);
+        await extraSeed(language === "en" ? englishSeedIo(io) : io);
         // 灌完数据关窗再开：界面从头加载，侧栏与各页拿到的就是灌好的数据（不等 30 秒一轮的刷新）。
         const closed = new Promise<void>((done) => {
           renderer?.browser.on("disconnected", () => done());

@@ -3,27 +3,32 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CaretDownIcon as CaretDown } from "@phosphor-icons/react/dist/icons/CaretDown";
 import type { AyanamiClient } from "@ayanami-task/client";
 import { MutationErrorAlert, SectionLoadError } from "./components/async-state.js";
+import { useI18n, type I18n } from "./i18n/index.js";
 
 /**
  * 读不出项目指标时说什么（W8g，W2 peer r3 P2-02）。读（`metrics.read`）从不当场扫：
  * - `NO_SOURCE_PATH`：项目没有源码目录，刷新也没用；
  * - `NO_DATA`，或只有任务指标、还没有项目指标（`available` 为真而 `project` 为空）：还没统计过，去点「刷新统计」；
- * - 刷新时 git 失败（`METRICS_FAILED`）等：服务端给的说明。
+ * - 刷新时 git 失败（`METRICS_FAILED`）等：中文界面显示服务端给的说明；英文界面按状态取文字，
+ *   服务端的原话作为诊断原样附在下面（ADR-018 第 4 节）。
  */
-export function engineeringUnavailable(data: {
-  available?: boolean;
-  reason?: string | null;
-  message?: string | null;
-  project?: unknown;
-}): { title: string; detail: string } {
+export function engineeringUnavailable(
+  data: {
+    available?: boolean;
+    reason?: string | null;
+    message?: string | null;
+    project?: unknown;
+  },
+  i18n: I18n,
+): { title: string; detail: string; diagnostic: string | null } {
+  const say = i18n.t.project.metrics.unavailable;
   if (data.reason === "NO_SOURCE_PATH")
-    return { title: "此项目暂不可统计", detail: "项目没有源码目录" };
+    return { title: say.title, detail: say.noSource, diagnostic: null };
   if (data.reason === "NO_DATA" || (data.available && !data.project))
-    return { title: "还没有统计", detail: "点「刷新统计」，按本地 Git 与文件算一次" };
-  return {
-    title: "此项目暂不可统计",
-    detail: data.message ?? "源码目录不是可读取的 Git 仓库",
-  };
+    return { title: say.noDataTitle, detail: say.noData, diagnostic: null };
+  if (i18n.lang === "zh-CN")
+    return { title: say.title, detail: data.message ?? say.notGit, diagnostic: null };
+  return { title: say.title, detail: say.notGit, diagnostic: data.message ?? null };
 }
 
 export function EngineeringMetricsPanel({
@@ -36,6 +41,9 @@ export function EngineeringMetricsPanel({
   formatCapturedAt: (value?: string | null) => string;
 }) {
   const queryClient = useQueryClient();
+  const i18n = useI18n();
+  const m = i18n.t.project.metrics;
+  const count = (value: unknown) => i18n.format.number(Number(value));
   const [collapsed, setCollapsed] = useState(true);
   const engineering = useQuery({
     queryKey: ["engineering-metrics", projectCode],
@@ -50,21 +58,21 @@ export function EngineeringMetricsPanel({
   return (
     <section
       className={`atm-panel atm-engineering${collapsed ? " is-collapsed" : ""}`}
-      aria-label="工程统计"
+      aria-label={m.aria}
     >
       <div className="atm-panel-head">
         <button
           type="button"
           className="atm-engineering-toggle"
-          aria-label={collapsed ? "展开工程统计" : "折叠工程统计"}
+          aria-label={m.toggle(collapsed)}
           aria-expanded={!collapsed}
           aria-controls="engineering-metrics-content"
           onClick={() => setCollapsed((value) => !value)}
         >
           <CaretDown size={17} aria-hidden="true" />
           <span>
-            <strong>工程统计</strong>
-            <small>由本地 Git 与文件事实计算，不生成质量评分</small>
+            <strong>{m.title}</strong>
+            <small>{m.subtitle}</small>
           </span>
         </button>
         {!collapsed ? (
@@ -73,7 +81,7 @@ export function EngineeringMetricsPanel({
             disabled={refresh.isPending}
             onClick={() => refresh.mutate()}
           >
-            {refresh.isPending ? "正在统计" : "刷新统计"}
+            {refresh.isPending ? m.refreshing : m.refresh}
           </button>
         ) : null}
       </div>
@@ -87,56 +95,51 @@ export function EngineeringMetricsPanel({
           </div>
         ) : engineering.isError ? (
           <div className="atm-panel-body">
-            <SectionLoadError
-              message="工程统计没能读出来。"
-              onRetry={() => void engineering.refetch()}
-            />
+            <SectionLoadError message={m.loadFailed} onRetry={() => void engineering.refetch()} />
           </div>
         ) : engineering.data?.available && engineering.data.project ? (
           <div className="atm-engineering-body">
             <div className="atm-engineering-kpis">
               <div>
-                <span>Source LOC</span>
-                <strong>{Number(engineering.data.project.sourceLoc).toLocaleString()}</strong>
+                <span>{m.sourceLoc}</span>
+                <strong>{count(engineering.data.project.sourceLoc)}</strong>
               </div>
               <div>
-                <span>Test LOC</span>
-                <strong>{Number(engineering.data.project.testLoc).toLocaleString()}</strong>
+                <span>{m.testLoc}</span>
+                <strong>{count(engineering.data.project.testLoc)}</strong>
               </div>
               <div>
-                <span>文件</span>
-                <strong>{Number(engineering.data.project.fileCount).toLocaleString()}</strong>
+                <span>{m.files}</span>
+                <strong>{count(engineering.data.project.fileCount)}</strong>
               </div>
               <div>
-                <span>依赖</span>
-                <strong>{Number(engineering.data.project.dependencyCount).toLocaleString()}</strong>
+                <span>{m.dependencies}</span>
+                <strong>{count(engineering.data.project.dependencyCount)}</strong>
               </div>
               <div>
-                <span>7 日净 LOC</span>
-                <strong>{Number(engineering.data.project.netLoc7d).toLocaleString()}</strong>
+                <span>{m.netLoc7d}</span>
+                <strong>{count(engineering.data.project.netLoc7d)}</strong>
               </div>
               <div>
-                <span>30 日净 LOC</span>
-                <strong>{Number(engineering.data.project.netLoc30d).toLocaleString()}</strong>
+                <span>{m.netLoc30d}</span>
+                <strong>{count(engineering.data.project.netLoc30d)}</strong>
               </div>
             </div>
             {Math.abs(Number(engineering.data.project.netLoc7d)) > 5_000 ? (
-              <div className="atm-inline-warning">
-                最近 7 日实现规模偏大，请确认工作项是否需要继续拆分。
-              </div>
+              <div className="atm-inline-warning">{m.largeChange}</div>
             ) : null}
             <div className="atm-form-grid">
               <div>
-                <h3>最大文件</h3>
+                <h3>{m.largestFiles}</h3>
                 {(engineering.data.project.largestFiles as any[]).map((item) => (
                   <div className="atm-metric-file" key={item.path}>
                     <span>{item.path}</span>
-                    <strong>{item.loc} LOC</strong>
+                    <strong>{m.loc(String(item.loc))}</strong>
                   </div>
                 ))}
               </div>
               <div>
-                <h3>高 churn（30 日）</h3>
+                <h3>{m.highChurn}</h3>
                 {(engineering.data.project.highChurnFiles as any[]).map((item) => (
                   <div className="atm-metric-file" key={item.path}>
                     <span>{item.path}</span>
@@ -146,17 +149,30 @@ export function EngineeringMetricsPanel({
               </div>
             </div>
             <div className="atm-row-sub">
-              HEAD {String(engineering.data.project.head).slice(0, 10)} ·{" "}
-              {formatCapturedAt(engineering.data.project.capturedAt)}
+              {m.head(
+                String(engineering.data.project.head).slice(0, 10),
+                formatCapturedAt(engineering.data.project.capturedAt),
+              )}
             </div>
           </div>
         ) : engineering.data ? (
-          <div className="atm-panel-body">
-            <div className="atm-row-title">{engineeringUnavailable(engineering.data).title}</div>
-            <div className="atm-row-sub">{engineeringUnavailable(engineering.data).detail}</div>
-          </div>
+          <UnavailableNote note={engineeringUnavailable(engineering.data, i18n)} />
         ) : null}
       </div>
     </section>
+  );
+}
+
+function UnavailableNote({ note }: { note: ReturnType<typeof engineeringUnavailable> }) {
+  return (
+    <div className="atm-panel-body">
+      <div className="atm-row-title">{note.title}</div>
+      <div className="atm-row-sub">{note.detail}</div>
+      {note.diagnostic ? (
+        <code className="atm-row-sub" data-diagnostic="">
+          {note.diagnostic}
+        </code>
+      ) : null}
+    </div>
   );
 }

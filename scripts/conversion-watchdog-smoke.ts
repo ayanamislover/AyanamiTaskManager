@@ -29,6 +29,7 @@ import {
   startSmokeHost,
   stopSmokeHost,
 } from "./smoke-host.js";
+import { languageArg, withLanguage } from "./language-env.js";
 
 const QUICK_TASKS = 400_000;
 const WATCHDOG_MS = 500;
@@ -103,14 +104,17 @@ async function main(executable: string): Promise<void> {
         !["ATM_DATA_DIR", "AYANAMI_TASK_DATA_DIR", "ATM3_DATA_DIR"].includes(entry[0]),
     ),
   );
-  const env = {
-    ...inherited,
-    LOCALAPPDATA: join(home, "Local"),
-    APPDATA: join(home, "Roaming"),
-    ATM_SMOKE_CORE_USERPROFILE: home,
-    ATM_DEV_REPOSITORY_ROOT: repoRoot,
-    ATM_SMOKE_WATCHDOG_MS: String(WATCHDOG_MS),
-  };
+  const env = withLanguage(
+    {
+      ...inherited,
+      LOCALAPPDATA: join(home, "Local"),
+      APPDATA: join(home, "Roaming"),
+      ATM_SMOKE_CORE_USERPROFILE: home,
+      ATM_DEV_REPOSITORY_ROOT: repoRoot,
+      ATM_SMOKE_WATCHDOG_MS: String(WATCHDOG_MS),
+    },
+    languageArg(),
+  );
   const begun = Date.now();
   const host = startSmokeHost({ executable, v3Dir: n, env });
   try {

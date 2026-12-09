@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { AyanamiClient, SyncRelayTestResult, SyncStatus } from "@ayanami-task/client";
 import { MutationErrorAlert } from "../components/async-state.js";
 import type { Notify } from "../contracts.js";
+import { useI18n } from "../i18n/index.js";
 import {
   describeRelayTest,
   SYNC_STATUS_QUERY_KEY,
@@ -10,6 +11,9 @@ import {
   syncDraftProblem,
   type SyncDraft,
 } from "./mobile-sync-support.js";
+
+/** 中继地址的示例：网址本身，不翻译。 */
+const RELAY_URL_EXAMPLE = "https://relay.example.com";
 
 /**
  * 中继连接表单。首次配置时是「测试连接 / 保存并启用」；已启用后展开「连接设置」时是「取消 / 保存」。
@@ -29,6 +33,8 @@ export function SyncConfigForm({
   onDone?: () => void;
 }) {
   const queryClient = useQueryClient();
+  const i18n = useI18n();
+  const t = i18n.t.mobileSync;
   const tokenSaved = status.configured;
   const [draft, setDraft] = useState<SyncDraft>({
     relayUrl: status.relayUrl ?? "",
@@ -36,13 +42,17 @@ export function SyncConfigForm({
     token: "",
     deviceName: status.deviceName ?? "",
   });
-  const [problem, setProblem] = useState<string | null>(null);
+  // 存「哪一次校验没过」，文字在渲染时出：切换语言后提示跟着变（ADR-018 第 1 节）。
+  const [failedCheck, setFailedCheck] = useState<"test" | "save" | null>(null);
+  const problem = failedCheck
+    ? syncDraftProblem(draft, tokenSaved, i18n.t, failedCheck === "test")
+    : null;
   const [testResult, setTestResult] = useState<SyncRelayTestResult | null>(null);
   const field =
     (key: keyof SyncDraft) =>
     (event: { target: { value: string } }): void => {
       setDraft((current) => ({ ...current, [key]: event.target.value }));
-      setProblem(null);
+      setFailedCheck(null);
       setTestResult(null);
     };
 
@@ -61,17 +71,17 @@ export function SyncConfigForm({
     onSuccess: async () => {
       setDraft((current) => ({ ...current, token: "" }));
       await queryClient.invalidateQueries({ queryKey: SYNC_STATUS_QUERY_KEY });
-      notify(mode === "enable" ? "手机同步已启用" : "连接设置已保存");
+      notify(mode === "enable" ? t.notify.enabled : t.notify.saved);
       onDone?.();
     },
   });
   const submit = (action: "test" | "save") => {
-    const found = syncDraftProblem(draft, tokenSaved, action === "test");
+    const found = syncDraftProblem(draft, tokenSaved, i18n.t, action === "test");
     if (found) {
-      setProblem(found);
+      setFailedCheck(action);
       return;
     }
-    setProblem(null);
+    setFailedCheck(null);
     if (action === "test") test.mutate();
     else save.mutate();
   };
@@ -88,20 +98,20 @@ export function SyncConfigForm({
     >
       <div className="atm-sync-fields">
         <div className="atm-field atm-sync-field-relay">
-          <label htmlFor="sync-relay-url">中继地址</label>
+          <label htmlFor="sync-relay-url">{t.form.relayUrl}</label>
           <input
             id="sync-relay-url"
             type="url"
             inputMode="url"
             autoComplete="off"
             spellCheck={false}
-            placeholder="https://relay.example.com"
+            placeholder={RELAY_URL_EXAMPLE}
             value={draft.relayUrl}
             onChange={field("relayUrl")}
           />
         </div>
         <div className="atm-field">
-          <label htmlFor="sync-app-id">应用 ID</label>
+          <label htmlFor="sync-app-id">{t.form.appId}</label>
           <input
             id="sync-app-id"
             autoComplete="off"
@@ -111,24 +121,24 @@ export function SyncConfigForm({
           />
         </div>
         <div className="atm-field">
-          <label htmlFor="sync-token">中继 token</label>
+          <label htmlFor="sync-token">{t.form.token}</label>
           <input
             id="sync-token"
             type="password"
             autoComplete="new-password"
             spellCheck={false}
-            placeholder={tokenSaved ? "已保存 · 重新填写可替换" : "中继签发的 token"}
+            placeholder={tokenSaved ? t.form.tokenSaved : t.form.tokenPlaceholder}
             value={draft.token}
             onChange={field("token")}
           />
         </div>
         <div className="atm-field">
-          <label htmlFor="sync-device-name">本机名称</label>
+          <label htmlFor="sync-device-name">{t.form.deviceName}</label>
           <input
             id="sync-device-name"
             autoComplete="off"
             maxLength={64}
-            placeholder="例如：书房电脑"
+            placeholder={t.form.deviceNamePlaceholder}
             value={draft.deviceName}
             onChange={field("deviceName")}
           />
@@ -145,14 +155,14 @@ export function SyncConfigForm({
           data-tone={testResult.ok ? "success" : "danger"}
           role="status"
         >
-          {describeRelayTest(testResult)}
+          {describeRelayTest(testResult, i18n)}
         </div>
       ) : null}
       <MutationErrorAlert errors={[test.error, save.error]} />
       <div className="atm-sync-form-actions">
         {mode === "edit" ? (
           <button className="atm-button" type="button" disabled={pending} onClick={onDone}>
-            取消
+            {i18n.t.common.cancel}
           </button>
         ) : null}
         <button
@@ -161,10 +171,10 @@ export function SyncConfigForm({
           disabled={pending}
           onClick={() => submit("test")}
         >
-          {test.isPending ? "正在测试" : "测试连接"}
+          {test.isPending ? t.actions.testing : t.actions.test}
         </button>
         <button className="atm-button primary" type="submit" disabled={pending}>
-          {mode === "enable" ? "保存并启用" : "保存"}
+          {mode === "enable" ? t.actions.enable : t.actions.save}
         </button>
       </div>
     </form>

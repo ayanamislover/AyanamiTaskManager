@@ -2416,7 +2416,7 @@ test("项目视图、全局搜索和保存视图走真实 API", async ({ page },
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto("/#project:E2E");
   await page.getByRole("tab", { name: "看板" }).click();
-  await expect(page.getByText("待开始", { exact: true })).toBeVisible();
+  await expect(page.getByText("未开始", { exact: true })).toBeVisible();
   await page.getByRole("tab", { name: "时间线", exact: true }).click();
   await expect(page.getByText(/创建任务/u).first()).toBeVisible();
   await page.getByRole("tab", { name: "记录", exact: true }).click();
