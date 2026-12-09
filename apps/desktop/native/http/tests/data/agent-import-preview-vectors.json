@@ -1,0 +1,20 @@
+[
+  {
+    "name": "tasks-before-first-heading",
+    "status": 200,
+    "contentType": "application/json",
+    "body": "{\"sha256\":\"803e13ad1b99509ba0adec7f95c9bfd8a5774d64d21c3a8acec5a8885121eafc\",\"sourceName\":\"agenttask.md\",\"objectives\":[{\"ref\":\"objective-imported\",\"title\":\"导入任务\",\"line\":1},{\"ref\":\"objective-3\",\"title\":\"目标\",\"line\":3}],\"milestones\":[],\"tasks\":[{\"ref\":\"task-1\",\"objectiveRef\":\"objective-imported\",\"milestoneRef\":null,\"title\":\"先做这个\",\"completed\":false,\"line\":1},{\"ref\":\"task-5\",\"objectiveRef\":\"objective-3\",\"milestoneRef\":null,\"title\":\"第二步\",\"completed\":false,\"line\":5}],\"records\":[],\"warnings\":[\"源文件在首个一级标题前包含任务，已归入“导入任务”目标。\"],\"objectiveCount\":2,\"milestoneCount\":0,\"taskCount\":2,\"recordCount\":0,\"project\":{\"code\":\"AYT-0001\",\"name\":\"演示\"},\"alreadyImported\":false}"
+  },
+  {
+    "name": "no-structure",
+    "status": 200,
+    "contentType": "application/json",
+    "body": "{\"sha256\":\"41395e3a6ca196e05a78135fcccc2a41a6ed14f7ebeaf16f8faefa8c263e10c3\",\"sourceName\":\"agenttask.md\",\"objectives\":[],\"milestones\":[],\"tasks\":[],\"records\":[{\"title\":\"随便写的一段说明\",\"detail\":\"第 1 行\\n随便写的一段说明\",\"line\":1},{\"title\":\"另一行\",\"detail\":\"第 2 行\\n另一行\",\"line\":2}],\"warnings\":[\"未识别到标题或 checkbox，全部内容将保留为参考记录。\"],\"objectiveCount\":0,\"milestoneCount\":0,\"taskCount\":0,\"recordCount\":2,\"project\":{\"code\":\"AYT-0001\",\"name\":\"演示\"},\"alreadyImported\":false}"
+  },
+  {
+    "name": "no-warnings",
+    "status": 200,
+    "contentType": "application/json",
+    "body": "{\"sha256\":\"8144eb12e93343cabf2b68f2b1dc31f6f321156557e2b8cf4b052c50a88281c1\",\"sourceName\":\"agenttask.md\",\"objectives\":[{\"ref\":\"objective-1\",\"title\":\"计划\",\"line\":1}],\"milestones\":[{\"ref\":\"milestone-3\",\"objectiveRef\":\"objective-1\",\"title\":\"第一阶段\",\"line\":3}],\"tasks\":[{\"ref\":\"task-5\",\"objectiveRef\":\"objective-1\",\"milestoneRef\":\"milestone-3\",\"title\":\"第一步\",\"completed\":false,\"line\":5},{\"ref\":\"task-6\",\"objectiveRef\":\"objective-1\",\"milestoneRef\":\"milestone-3\",\"title\":\"已完成\",\"completed\":true,\"line\":6}],\"records\":[{\"title\":\"标题：备注\",\"detail\":\"第 8 行\\n### 备注\",\"line\":8},{\"title\":\"普通文字\",\"detail\":\"第 9 行\\n普通文字\",\"line\":9}],\"warnings\":[],\"objectiveCount\":1,\"milestoneCount\":1,\"taskCount\":2,\"recordCount\":2,\"project\":{\"code\":\"AYT-0001\",\"name\":\"演示\"},\"alreadyImported\":false}"
+  }
+]
