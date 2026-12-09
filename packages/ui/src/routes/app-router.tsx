@@ -15,6 +15,7 @@ import { QuickPage } from "../features/quick.js";
 import { SettingsPage } from "../features/settings.js";
 import { GlobalTimelinePage, TimelineEventRow } from "../features/timeline.js";
 import { KnowledgePage, type KnowledgeDraftSeed } from "../features/knowledge.js";
+import { useI18n, type I18n } from "../i18n/index.js";
 import { RouteStage, type RouteStageSlot } from "./route-stage.js";
 
 type AppRouterProps = {
@@ -46,6 +47,7 @@ const AWAITING_PROJECTS = "\u0000awaiting-projects";
  * 就先画一帧「没有进行中任务」之类的空态，再换骨架，再逐块长出来。
  */
 export function AppRouter(props: AppRouterProps): ReactNode {
+  const i18n = useI18n();
   const isProject = props.route.startsWith("project:");
   const stageKey =
     isProject && props.projectsPending ? props.route + AWAITING_PROJECTS : props.route;
@@ -58,7 +60,7 @@ export function AppRouter(props: AppRouterProps): ReactNode {
         const route = (awaiting ? key.slice(0, -AWAITING_PROJECTS.length) : key) as Route;
         // 项目页的占位只看自己的 key：换上前它还留在前面当预览，不能跟着 props 变成真页面。
         const projectsPending = route.startsWith("project:") ? awaiting : props.projectsPending;
-        return routePage({ ...props, route, projectsPending }, stage);
+        return routePage({ ...props, route, projectsPending }, stage, i18n);
       }}
     />
   );
@@ -81,6 +83,7 @@ function routePage(
     onKnowledgeDraftConsumed,
   }: AppRouterProps,
   stage: RouteStageSlot,
+  { t, errorText }: I18n,
 ): ReactNode {
   // 项目列表还在读（或这一层是等列表时的占位）：找不到不等于项目没了，找到了也先不渲染。
   const selectedProject =
@@ -115,7 +118,7 @@ function routePage(
   if (route === "my")
     return (
       <>
-        <PageHead title="活动任务" description="所有正式项目中已领取、进行中和待验收的任务。" />
+        <PageHead title={t.shell.nav.my} description={t.overview.across.activeDescription} />
         {projectsPending ? (
           awaitingProjects
         ) : (
@@ -127,10 +130,7 @@ function routePage(
   if (route === "blockers")
     return (
       <>
-        <PageHead
-          title="阻塞与等待"
-          description="集中处理被阻塞、等待用户或等待其他 Agent 的工作。"
-        />
+        <PageHead title={t.shell.nav.blockers} description={t.overview.across.blockedDescription} />
         {projectsPending ? (
           awaitingProjects
         ) : (
@@ -182,14 +182,12 @@ function routePage(
             });
             onRoute("knowledge");
           } catch (error) {
-            notify(
-              `无法载入 Record 来源：${error instanceof Error ? error.message : String(error)}`,
-            );
+            notify(t.shell.recordSourceFailed(errorText(error)));
           }
         }}
         {...(desktop ? { desktop } : {})}
       />
     );
   if (projectsPending) return awaitingProjects;
-  return <ErrorState error="找不到这个项目，可能已被移除或路径发生变化。" />;
+  return <ErrorState message={t.shell.projectNotFound} />;
 }

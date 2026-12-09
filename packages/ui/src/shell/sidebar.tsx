@@ -12,6 +12,7 @@ import { WarningCircleIcon as WarningCircle } from "@phosphor-icons/react/dist/i
 import type { Route, SidebarProject } from "../contracts.js";
 import { sidebarProjectHint } from "../presentation.js";
 import { useProjectReorder, type ProjectOrder } from "../hooks/use-project-reorder.js";
+import { useI18n } from "../i18n/index.js";
 import { Wordmark } from "./wordmark.js";
 
 /** 没接排序时的空实现：Sidebar 在用例里会被单独渲染。 */
@@ -38,22 +39,24 @@ export function Sidebar({
   /** 设置一行右侧的本机服务状态灯。 */
   footerStatus?: ReactNode;
 }) {
+  const i18n = useI18n();
+  const nav = i18n.t.shell.nav;
   const activeProjects = projects.filter((project) => project.lifecycle === "ACTIVE");
   const reorder = useProjectReorder(
     activeProjects.map((project) => project.id),
     projectOrder ?? NO_REORDER,
   );
   const primary = [
-    ["overview", "总览", House],
-    ["projects", "项目", FolderOpen],
+    ["overview", nav.overview, House],
+    ["projects", nav.projects, FolderOpen],
   ] as const;
   const workspace = [
-    ["knowledge", "知识库", Notebook],
-    ["my", "活动任务", CheckSquare],
-    ["quick", "临时任务", Lightning],
-    ["blockers", "阻塞与等待", WarningCircle],
-    ["agents", "Agent", UsersThree],
-    ["timeline", "全局时间线", ClockCounterClockwise],
+    ["knowledge", nav.knowledge, Notebook],
+    ["my", nav.my, CheckSquare],
+    ["quick", nav.quick, Lightning],
+    ["blockers", nav.blockers, WarningCircle],
+    ["agents", nav.agents, UsersThree],
+    ["timeline", nav.timeline, ClockCounterClockwise],
   ] as const;
   const routeUsesWorkspace = workspace.some(([key]) => route === key);
   const [workspaceExpanded, setWorkspaceExpanded] = useState(() => {
@@ -80,7 +83,7 @@ export function Sidebar({
           <Wordmark />
         </div>
         <div className="atm-nav-group atm-primary-navigation">
-          <nav className="atm-nav" aria-label="主导航">
+          <nav className="atm-nav" aria-label={nav.primaryAria}>
             {primary.map(([key, label, Icon]) => (
               <button
                 key={key}
@@ -102,12 +105,12 @@ export function Sidebar({
             onClick={() => setWorkspaceExpanded((expanded) => !expanded)}
           >
             <CaretRight size={16} aria-hidden="true" />
-            <span>工作区</span>
+            <span>{nav.workspace}</span>
           </button>
           <nav
             className="atm-nav atm-nav-secondary atm-disclosure-body"
             id="atm-workspace-navigation"
-            aria-label="工作区"
+            aria-label={nav.workspace}
             hidden={!workspaceExpanded}
           >
             {workspace.map(([key, label, Icon]) => (
@@ -124,15 +127,15 @@ export function Sidebar({
         </div>
         {projects.length ? (
           <div className="atm-nav-group atm-sidebar-projects">
-            <div className="atm-nav-title">活动项目</div>
-            <nav className="atm-nav atm-sidebar-project-list" aria-label="活动项目">
+            <div className="atm-nav-title">{nav.activeProjects}</div>
+            <nav className="atm-nav atm-sidebar-project-list" aria-label={nav.activeProjects}>
               {activeProjects.map((project) => (
                 <button
                   key={project.id}
                   className="atm-nav-project"
                   aria-current={route === `project:${project.code}` ? "page" : undefined}
                   aria-label={project.name}
-                  title={sidebarProjectHint(project.name)}
+                  title={sidebarProjectHint(project.name, i18n)}
                   onClick={() => setRoute(`project:${project.code}`)}
                   {...(projectOrder ? reorder(project.id) : {})}
                 >
@@ -146,12 +149,12 @@ export function Sidebar({
           <button
             type="button"
             className="atm-sidebar-settings"
-            aria-label="设置"
+            aria-label={nav.settings}
             aria-current={route === "settings" ? "page" : undefined}
             onClick={() => setRoute("settings")}
           >
             <GearSix size={18} />
-            <span>设置</span>
+            <span>{nav.settings}</span>
           </button>
           {footerStatus}
         </div>

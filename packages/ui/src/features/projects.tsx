@@ -22,7 +22,8 @@ import {
 import { Presence, type PresenceRootProps } from "../components/presence.js";
 import type { DesktopBridge, McpClient, Notify } from "../contracts.js";
 import { useDialogAccessibility } from "../hooks/use-dialog-accessibility.js";
-import { Status, formatTime, statusLabels } from "../presentation.js";
+import { AGENT_CLIENT_NAMES, useI18n } from "../i18n/index.js";
+import { Status, formatTime, statusLabel } from "../presentation.js";
 import { useProjectOrder, useProjectReorder } from "../project-order.js";
 import { DeletedBackupRecovery } from "./deleted-backup-recovery.js";
 
@@ -40,10 +41,12 @@ export function ProjectWizard({
   onCreated: (code: string) => void;
   desktop?: DesktopBridge;
 } & PresenceRootProps) {
+  const i18n = useI18n();
+  const t = i18n.t.projects.wizard;
   const queryClient = useQueryClient();
   const dialogRef = useDialogAccessibility(close, presenceRootProps["data-presence"] !== "closing");
   const [step, setStep] = useState(0);
-  const [connection, setConnection] = useState<"" | "正在测试" | "连接正常">("");
+  const [connection, setConnection] = useState<"" | "testing" | "ok">("");
   const [form, setForm] = useState({
     name: "",
     code: "",
@@ -60,9 +63,8 @@ export function ProjectWizard({
   });
   const install = useMutation({
     mutationFn: (target: McpClient) => desktop!.installMcp!(target),
-    onSuccess: (result) => notify(`Agent 配置已安装：${result.path}`),
-    onError: (error) =>
-      notify(`Agent 配置安装失败：${error instanceof Error ? error.message : String(error)}`),
+    onSuccess: (result) => notify(t.installed(result.path)),
+    onError: (error) => notify(t.installFailed(i18n.errorText(error))),
   });
   const mutation = useMutation({
     mutationFn: async () => {
@@ -92,7 +94,7 @@ export function ProjectWizard({
     },
     onSuccess: async (project) => {
       await queryClient.invalidateQueries();
-      notify(`已创建项目 ${project.code}`);
+      notify(t.created(project.code));
       close();
       onCreated(project.code);
     },
@@ -110,22 +112,28 @@ export function ProjectWizard({
         tabIndex={-1}
       >
         <header className="atm-modal-head">
-          <h2 id="project-wizard-title">新建项目</h2>
-          <button className="atm-button atm-icon-button" aria-label="关闭" onClick={close}>
+          <h2 id="project-wizard-title">{t.title}</h2>
+          <button
+            className="atm-button atm-icon-button"
+            aria-label={i18n.t.common.close}
+            onClick={close}
+          >
             <X size={17} />
           </button>
         </header>
         <div className="atm-modal-body">
           <div className="atm-actions" style={{ marginBottom: 20 }}>
-            <span className={`atm-badge ${step === 0 ? "primary" : ""}`}>选择与配置</span>
-            <span className={`atm-badge ${step === 1 ? "primary" : ""}`}>目标与里程碑</span>
-            <span className={`atm-badge ${step === 2 ? "primary" : ""}`}>接入 Agent</span>
+            {[t.steps.basics, t.steps.goals, t.steps.agents].map((label, index) => (
+              <span key={label} className={`atm-badge ${step === index ? "primary" : ""}`}>
+                {label}
+              </span>
+            ))}
           </div>
           {step === 0 ? (
             <div className="atm-form">
               <div className="atm-form-grid">
                 <div className="atm-field">
-                  <label htmlFor="project-name">项目名称</label>
+                  <label htmlFor="project-name">{t.name}</label>
                   <input
                     id="project-name"
                     value={form.name}
@@ -134,27 +142,27 @@ export function ProjectWizard({
                   />
                 </div>
                 <div className="atm-field">
-                  <label htmlFor="project-code">短代码</label>
+                  <label htmlFor="project-code">{t.code}</label>
                   <input
                     id="project-code"
                     value={form.code}
                     onChange={(e) => field("code", e.target.value.toUpperCase())}
-                    placeholder="留空自动生成"
+                    placeholder={t.codePlaceholder}
                   />
                 </div>
               </div>
               <div className="atm-field">
-                <label htmlFor="project-path">源码目录</label>
+                <label htmlFor="project-path">{t.path}</label>
                 <input
                   id="project-path"
                   value={form.path}
                   onChange={(e) => field("path", e.target.value)}
-                  placeholder="可留空，适合研究或纯文档项目"
+                  placeholder={t.pathPlaceholder}
                 />
-                <small>正式项目数据会分配到受管目录，不会写入源码目录。</small>
+                <small>{t.pathHint}</small>
               </div>
               <div className="atm-field">
-                <label htmlFor="project-description">简短目标</label>
+                <label htmlFor="project-description">{t.description}</label>
                 <textarea
                   id="project-description"
                   value={form.description}
@@ -162,16 +170,15 @@ export function ProjectWizard({
                 />
               </div>
               <div className="atm-field">
-                <label htmlFor="project-mode">协作模式</label>
+                <label htmlFor="project-mode">{t.mode}</label>
                 <AtmSelect
                   id="project-mode"
-                  ariaLabel="协作模式"
+                  ariaLabel={t.mode}
                   value={form.mode}
-                  options={[
-                    { value: "SOLO", label: "单 Agent" },
-                    { value: "AUTO", label: "自动判断" },
-                    { value: "MULTI", label: "多 Agent" },
-                  ]}
+                  options={(["SOLO", "AUTO", "MULTI"] as const).map((value) => ({
+                    value,
+                    label: i18n.t.status.other[value],
+                  }))}
                   onChange={(mode) => field("mode", mode)}
                 />
               </div>
@@ -179,17 +186,17 @@ export function ProjectWizard({
           ) : step === 1 ? (
             <div className="atm-form">
               <div className="atm-field">
-                <label htmlFor="project-objective">当前目标</label>
+                <label htmlFor="project-objective">{t.objective}</label>
                 <input
                   id="project-objective"
                   value={form.objective}
                   onChange={(e) => field("objective", e.target.value)}
                   data-dialog-autofocus
                 />
-                <small>可以暂时留空，但创建正式任务前必须有活动目标。</small>
+                <small>{t.objectiveHint}</small>
               </div>
               <div className="atm-field">
-                <label htmlFor="project-milestone">首个里程碑</label>
+                <label htmlFor="project-milestone">{t.milestone}</label>
                 <input
                   id="project-milestone"
                   value={form.milestone}
@@ -203,72 +210,54 @@ export function ProjectWizard({
                 <div>
                   <div className="atm-row-title">{form.name}</div>
                   <div className="atm-row-sub">
-                    {form.code || "自动短代码"} · {statusLabels[form.mode] ?? form.mode} ·{" "}
-                    {form.path || "无目录项目"}
+                    {form.code || t.autoCode} · {statusLabel(form.mode, i18n)} ·{" "}
+                    {form.path || t.noPath}
                   </div>
                 </div>
-                <Status value={connection === "连接正常" ? "ACTIVE" : "UNKNOWN"} />
+                <Status value={connection === "ok" ? "ACTIVE" : "UNKNOWN"} />
               </div>
               {desktop?.getMcpConfigs ? (
                 <>
-                  <div className="atm-row-sub">
-                    MCP 服务将在项目创建后通过同一本地服务识别该项目。
-                  </div>
+                  <div className="atm-row-sub">{t.mcpHint}</div>
                   <div className="atm-actions">
-                    <button
-                      className="atm-button"
-                      disabled={install.isPending || !desktop.installMcp}
-                      onClick={() => install.mutate("CODEX")}
-                    >
-                      安装到 Codex
-                    </button>
-                    <button
-                      className="atm-button"
-                      disabled={install.isPending || !desktop.installMcp}
-                      onClick={() => install.mutate("CLAUDE")}
-                    >
-                      安装到 Claude Desktop
-                    </button>
-                    <button
-                      className="atm-button"
-                      disabled={install.isPending || !desktop.installMcp}
-                      onClick={() => install.mutate("CLAUDE_CODE")}
-                    >
-                      安装到 Claude Code
-                    </button>
-                    <button
-                      className="atm-button"
-                      disabled={install.isPending || !desktop.installMcp}
-                      onClick={() => install.mutate("KIMI_CODE")}
-                    >
-                      安装到 Kimi Code
-                    </button>
+                    {(["CODEX", "CLAUDE", "CLAUDE_CODE", "KIMI_CODE"] as const).map((target) => (
+                      <button
+                        key={target}
+                        className="atm-button"
+                        disabled={install.isPending || !desktop.installMcp}
+                        onClick={() => install.mutate(target)}
+                      >
+                        {t.installTo(AGENT_CLIENT_NAMES[target])}
+                      </button>
+                    ))}
                     <button
                       className="atm-button"
                       disabled={!configs.data || !desktop.copyText}
                       onClick={() => void desktop.copyText!(configs.data!.stdio)}
                     >
-                      复制通用配置
+                      {t.copyConfig}
                     </button>
                     <button
                       className="atm-button"
                       onClick={async () => {
-                        setConnection("正在测试");
+                        setConnection("testing");
                         await client.status();
-                        setConnection("连接正常");
+                        setConnection("ok");
                       }}
                     >
-                      运行连接测试
+                      {t.testConnection}
                     </button>
                   </div>
                   <div className="atm-row-sub">
-                    {connection || (configs.isLoading ? "正在读取 MCP 配置" : "等待连接测试")}
+                    {connection
+                      ? t.connection[connection]
+                      : configs.isLoading
+                        ? t.connection.loadingConfigs
+                        : t.connection.idle}
                   </div>
                 </>
               ) : (
-                <div className="atm-row-sub">
-                  浏览器预览模式可创建项目；Agent 自动安装请在桌面应用设置中完成。
-                </div>
+                <div className="atm-row-sub">{t.browserHint}</div>
               )}
             </div>
           )}
@@ -277,7 +266,7 @@ export function ProjectWizard({
         <footer className="atm-modal-foot">
           {step > 0 ? (
             <button className="atm-button" onClick={() => setStep(step - 1)}>
-              上一步
+              {t.back}
             </button>
           ) : null}
           {step < 2 ? (
@@ -286,7 +275,7 @@ export function ProjectWizard({
               disabled={step === 0 && !form.name.trim()}
               onClick={() => setStep(step + 1)}
             >
-              下一步 <ArrowRight size={16} />
+              {t.next} <ArrowRight size={16} />
             </button>
           ) : (
             <button
@@ -294,7 +283,7 @@ export function ProjectWizard({
               disabled={!form.name.trim() || mutation.isPending}
               onClick={() => mutation.mutate()}
             >
-              {mutation.isPending ? "正在创建" : "创建并打开项目"}
+              {mutation.isPending ? t.creating : t.submit}
             </button>
           )}
         </footer>
@@ -314,6 +303,7 @@ export function ProjectsPage({
   notify: Notify;
   desktop?: DesktopBridge;
 }) {
+  const t = useI18n().t.projects;
   const [wizard, setWizard] = useState(false);
   const query = useQuery({ queryKey: ["projects"], queryFn: () => client.projects.list() });
   // 卡片和侧栏读同一份手动顺序，两处永远一致。
@@ -327,12 +317,12 @@ export function ProjectsPage({
   return (
     <>
       <PageHead
-        title="项目"
-        description="正式项目各有自己的任务、记录和可移动的路径别名，全部存在同一个本地数据库里。"
+        title={t.title}
+        description={t.description}
         actions={
           <button className="atm-button primary" onClick={() => setWizard(true)}>
             <Plus size={16} />
-            新建项目
+            {t.create}
           </button>
         }
       />
@@ -343,11 +333,11 @@ export function ProjectsPage({
       ) : projects.length === 0 ? (
         <section className="atm-panel">
           <Empty
-            title="还没有项目"
-            text="创建项目后，可以组织目标、里程碑和任务。"
+            title={t.emptyTitle}
+            text={t.emptyText}
             action={
               <button className="atm-button primary" onClick={() => setWizard(true)}>
-                创建第一个项目
+                {t.createFirst}
               </button>
             }
           />
@@ -362,9 +352,9 @@ export function ProjectsPage({
                   <Status value={project.lifecycle} />
                 </div>
                 <h2>{project.name}</h2>
-                <p>{project.description || "尚未填写项目说明"}</p>
+                <p>{project.description || t.noDescription}</p>
                 <div className="atm-project-footer">
-                  <span className="atm-row-sub">{project.sourcePaths[0] ?? "无源码目录"}</span>
+                  <span className="atm-row-sub">{project.sourcePaths[0] ?? t.noSourcePath}</span>
                   <ArrowRight size={18} />
                 </div>
               </button>
@@ -397,6 +387,8 @@ export function ProjectsPage({
  * 默认折叠，没有被删的项目时整块不出现。
  */
 export function ProjectTrash({ client, notify }: { client: AyanamiClient; notify: Notify }) {
+  const i18n = useI18n();
+  const t = i18n.t.projects.trash;
   const queryClient = useQueryClient();
   const dialogs = useDialogs();
   // null = 用户还没动过：有 Agent 等着授权时默认展开，否则默认折叠（ATM-T-0494）。
@@ -409,7 +401,7 @@ export function ProjectTrash({ client, notify }: { client: AyanamiClient; notify
     mutationFn: (code: string) => client.projects.restore(code),
     onSuccess: async (project) => {
       await queryClient.invalidateQueries();
-      notify(`已从垃圾箱恢复 ${project.code}`);
+      notify(t.restored(project.code));
     },
   });
   const purge = useMutation({
@@ -418,23 +410,23 @@ export function ProjectTrash({ client, notify }: { client: AyanamiClient; notify
       client.projects.purge(code, version, typed),
     onSuccess: async ({ code }) => {
       await queryClient.invalidateQueries();
-      notify(`已永久删除 ${code}`);
+      notify(t.purged(code));
     },
     // 删除已经生效、只是有文件留到下次启动再清：刷新列表，并用通知说明清理待重试。
     // 不放进垃圾箱面板的错误条：删的是最后一个项目时，面板会随列表清空一起消失。
     onError: async (error) => {
       if (!isCommittedError(error)) return;
       await queryClient.invalidateQueries();
-      notify(error.message);
+      notify(i18n.errorText(error));
     },
   });
   const confirmPurge = async (project: { code: string; name: string; version: number }) => {
     const typed = await dialogs.prompt({
-      title: `永久删除 ${project.name}`,
-      label: `输入项目代码 ${project.code} 确认。任务、记录和目录关联会被永久删除，旧整库备份保留。`,
+      title: t.purgeTitle(project.name),
+      label: t.purgeLabel(project.code),
       placeholder: project.code,
       maxLength: 40,
-      confirmLabel: "永久删除",
+      confirmLabel: t.purge,
       tone: "danger",
       verbatim: true,
     });
@@ -452,8 +444,8 @@ export function ProjectTrash({ client, notify }: { client: AyanamiClient; notify
       await queryClient.invalidateQueries();
       notify(
         request.status === "APPROVED"
-          ? `已授权恢复 ${project.code}，${request.requestedBy} 可以重新开工`
-          : `已拒绝 ${request.requestedBy} 恢复 ${project.code} 的请求`,
+          ? t.approved(project.code, request.requestedBy)
+          : t.rejected(project.code, request.requestedBy),
       );
     },
   });
@@ -467,35 +459,31 @@ export function ProjectTrash({ client, notify }: { client: AyanamiClient; notify
   return (
     <section
       className={`atm-panel atm-engineering atm-project-trash${collapsed ? " is-collapsed" : ""}`}
-      aria-label="垃圾箱"
+      aria-label={t.aria}
     >
       <div className="atm-panel-head">
         <button
           type="button"
           className="atm-engineering-toggle"
-          aria-label={collapsed ? "展开垃圾箱" : "折叠垃圾箱"}
+          aria-label={collapsed ? t.expandAria : t.collapseAria}
           aria-expanded={!collapsed}
           aria-controls="project-trash-content"
           onClick={() => setCollapsed(!collapsed)}
         >
           <CaretDown size={17} aria-hidden="true" />
           <span>
-            <strong>垃圾箱（{unreadable ? "—" : projects.length}）</strong>
+            <strong>{t.heading(unreadable ? null : projects.length)}</strong>
             <small>
-              {unreadable
-                ? "垃圾箱没能读出来"
-                : pending
-                  ? `${pending} 个 Agent 恢复请求等待你授权`
-                  : "移入垃圾箱前已自动备份；恢复后回到项目列表"}
+              {unreadable ? t.unreadable : pending ? t.pendingRequests(pending) : t.hint}
             </small>
           </span>
         </button>
-        {pending ? <span className="atm-badge warning">{pending} 待授权</span> : null}
+        {pending ? <span className="atm-badge warning">{t.pendingBadge(pending)}</span> : null}
       </div>
       <div id="project-trash-content" hidden={collapsed}>
         {trashed.error ? (
           <SectionLoadError
-            message={unreadable ? "垃圾箱没能读出来。" : "垃圾箱刷新失败，下面是上次读到的内容。"}
+            message={unreadable ? t.loadFailed : t.refreshFailed}
             onRetry={() => void trashed.refetch()}
           />
         ) : null}
@@ -511,54 +499,56 @@ export function ProjectTrash({ client, notify }: { client: AyanamiClient; notify
                     <Status value={project.lifecycle} />
                   </div>
                   <h2>{project.name}</h2>
-                  <p>{project.description || "尚未填写项目说明"}</p>
+                  <p>{project.description || i18n.t.projects.noDescription}</p>
                   <div className="atm-project-footer">
-                    <span className="atm-row-sub">{project.sourcePaths[0] ?? "无源码目录"}</span>
+                    <span className="atm-row-sub">
+                      {project.sourcePaths[0] ?? i18n.t.projects.noSourcePath}
+                    </span>
                   </div>
                 </div>
                 {project.restoreRequest ? (
                   <>
                     <div className="atm-inline-warning atm-restore-request" role="status">
-                      <strong>{project.restoreRequest.requestedBy} 请求恢复这个项目</strong>
+                      <strong>{t.requestTitle(project.restoreRequest.requestedBy)}</strong>
                       <span>
-                        {project.restoreRequest.sourceCwd ?? "未提供目录"} ·{" "}
-                        {formatTime(project.restoreRequest.updatedAt)}
+                        {project.restoreRequest.sourceCwd ?? t.noSourceCwd} ·{" "}
+                        {formatTime(project.restoreRequest.updatedAt, i18n)}
                         {project.restoreRequest.requestCount > 1
-                          ? ` · 共 ${project.restoreRequest.requestCount} 次`
+                          ? ` · ${t.requestCount(project.restoreRequest.requestCount)}`
                           : ""}
                       </span>
                     </div>
                     <div className="atm-actions atm-trash-card-actions">
                       <button
                         className="atm-button primary"
-                        aria-label={`授权恢复 ${project.name}`}
+                        aria-label={t.approveAria(project.name)}
                         disabled={busy}
                         onClick={() =>
                           decide.mutate({ id: project.restoreRequest!.id, approve: true })
                         }
                       >
                         <ArrowCounterClockwise size={16} />
-                        授权恢复
+                        {t.approve}
                       </button>
                       <button
                         className="atm-button"
-                        aria-label={`拒绝恢复 ${project.name}`}
+                        aria-label={t.rejectAria(project.name)}
                         disabled={busy}
                         onClick={() =>
                           decide.mutate({ id: project.restoreRequest!.id, approve: false })
                         }
                       >
                         <X size={16} />
-                        拒绝
+                        {t.reject}
                       </button>
                       <button
                         className="atm-button danger"
-                        aria-label={`永久删除项目 ${project.name}`}
+                        aria-label={t.purgeAria(project.name)}
                         disabled={busy}
                         onClick={() => void confirmPurge(project)}
                       >
                         <Trash size={16} />
-                        永久删除
+                        {t.purge}
                       </button>
                     </div>
                   </>
@@ -566,21 +556,21 @@ export function ProjectTrash({ client, notify }: { client: AyanamiClient; notify
                   <div className="atm-actions atm-trash-card-actions">
                     <button
                       className="atm-button"
-                      aria-label={`恢复项目 ${project.name}`}
+                      aria-label={t.restoreAria(project.name)}
                       disabled={busy}
                       onClick={() => restore.mutate(project.code)}
                     >
                       <ArrowCounterClockwise size={16} />
-                      恢复项目
+                      {t.restore}
                     </button>
                     <button
                       className="atm-button danger"
-                      aria-label={`永久删除项目 ${project.name}`}
+                      aria-label={t.purgeAria(project.name)}
                       disabled={busy}
                       onClick={() => void confirmPurge(project)}
                     >
                       <Trash size={16} />
-                      永久删除
+                      {t.purge}
                     </button>
                   </div>
                 )}

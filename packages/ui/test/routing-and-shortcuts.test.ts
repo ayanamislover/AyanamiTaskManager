@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { catalogs } from "../src/i18n/index.js";
 import { appRouteTitle } from "../src/routes/use-app-route.js";
 import { hasActiveDialog, isEditableTarget } from "../src/hooks/use-app-shortcuts.js";
 
@@ -40,11 +41,14 @@ describe("app routing and shortcuts", () => {
   });
 
   it("保持 route title 与项目名称优先级", () => {
-    expect(appRouteTitle("overview")).toBe("总览");
-    expect(appRouteTitle("timeline")).toBe("全局时间线");
-    expect(appRouteTitle("project:ATM", "AyanamiTaskManager")).toBe("AyanamiTaskManager");
-    expect(appRouteTitle("project:MISSING")).toBe("工作区");
-    expect(appRouteTitle("project:EMPTY", "")).toBe("");
+    const zh = catalogs["zh-CN"];
+    expect(appRouteTitle("overview", undefined, zh)).toBe("总览");
+    expect(appRouteTitle("timeline", undefined, zh)).toBe("全局时间线");
+    expect(appRouteTitle("project:ATM", "AyanamiTaskManager", zh)).toBe("AyanamiTaskManager");
+    expect(appRouteTitle("project:MISSING", undefined, zh)).toBe("工作区");
+    expect(appRouteTitle("project:EMPTY", "", zh)).toBe("");
+    expect(appRouteTitle("timeline", undefined, catalogs.en)).toBe("Global timeline");
+    expect(appRouteTitle("project:MISSING", null, catalogs.en)).toBe("Workspace");
   });
 
   it("保持 editable target 的输入控件与 contenteditable 判定", () => {

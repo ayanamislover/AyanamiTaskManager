@@ -1,5 +1,6 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import type { DesktopBridge, Route } from "../contracts.js";
+import type { Catalog } from "../i18n/index.js";
 
 export function useAppRouteState() {
   return useState<Route>(() => (location.hash.slice(1) as Route) || "overview");
@@ -18,22 +19,21 @@ export function useDesktopRouteNavigation(
   useEffect(() => desktop?.onNavigate?.((next) => setRoute(next as Route)), [desktop]);
 }
 
-export function appRouteTitle(route: Route, projectName?: string | null): string {
-  return (
-    projectName ??
-    (
-      {
-        overview: "总览",
-        projects: "项目",
-        my: "活动任务",
-        quick: "临时任务",
-        blockers: "阻塞与等待",
-        agents: "Agent",
-        timeline: "全局时间线",
-        knowledge: "知识库",
-        settings: "设置",
-      } as Record<string, string>
-    )[route] ??
-    "工作区"
-  );
+export function appRouteTitle(
+  route: Route,
+  projectName: string | null | undefined,
+  t: Catalog,
+): string {
+  const titles: Record<string, string> = {
+    overview: t.shell.nav.overview,
+    projects: t.shell.nav.projects,
+    my: t.shell.nav.my,
+    quick: t.shell.nav.quick,
+    blockers: t.shell.nav.blockers,
+    agents: t.shell.nav.agents,
+    timeline: t.shell.nav.timeline,
+    knowledge: t.shell.nav.knowledge,
+    settings: t.shell.nav.settings,
+  };
+  return projectName ?? titles[route] ?? t.shell.nav.workspace;
 }

@@ -17,8 +17,9 @@ import { taskRowInteractionProps } from "../components/keyboard-interactions.js"
 import type { Notify } from "../contracts.js";
 import { useCursorCollections } from "../cursor-collection.js";
 import { useFirstScreen } from "../hooks/use-first-screen.js";
+import { useI18n } from "../i18n/index.js";
 import { useProjectOrder } from "../project-order.js";
-import { Status, formatTime, progressSourceLabels, sidebarProjectHint } from "../presentation.js";
+import { Status, formatTime, sidebarProjectHint } from "../presentation.js";
 import { isSystemTimelineEvent, presentTimelineEvent } from "../timeline-events.js";
 import { NeedsYouPanel, needsYouHeadline, useNeedsYou } from "./overview-inbox.js";
 
@@ -38,6 +39,8 @@ export function OverviewPage({
   /** 打开某个项目里的任务；不传时点了不跳转（用例里单独渲染总览时）。 */
   onTask?: (project: string, key: string) => void;
 }) {
+  const i18n = useI18n();
+  const t = i18n.t.overview;
   const queryClient = useQueryClient();
   // 总览卡片和侧栏、项目页用同一份手动顺序（ATM-T-0421）：client.overview 按 updated_at 排，
   // 不接这一层的话，首屏的项目位置随每次改动乱跳，手动排序在这里等于没做。
@@ -69,7 +72,7 @@ export function OverviewPage({
         queryClient.invalidateQueries({ queryKey: ["quick"] }),
         queryClient.invalidateQueries({ queryKey: ["overview"] }),
       ]);
-      notify("临时任务已完成");
+      notify(t.quick.completed);
     },
   });
   // 首屏等总览、「等你处理」、临时任务和垃圾箱都有了结果（成功或失败）再一次换上。
@@ -82,7 +85,7 @@ export function OverviewPage({
   if (query.isLoading || (!query.error && !firstScreen))
     return (
       <>
-        <PageHead title="总览" description="项目状态、阻塞和最近变化集中在这里。" />
+        <PageHead title={t.title} description={t.loadingDescription} />
         <LoadingRows count={6} />
       </>
     );
@@ -112,52 +115,51 @@ export function OverviewPage({
   );
   // 等你回复、受阻的任务已经逐条列在「等你处理」里，这里不再按项目重复计数一遍；
   // 只放那张表里没有的项目级、系统级提醒。
+  const progressSources = i18n.t.status.progressSource as Record<string, string>;
   const attention = projects.flatMap((project) => {
     const items: string[] = [];
-    if (Number(project.overdue_count ?? 0))
-      items.push(`${project.code} 有 ${project.overdue_count} 项超期`);
-    if (Number(project.stale_claim_count ?? 0))
-      items.push(`${project.code} 有 ${project.stale_claim_count} 个过期 Agent 领取`);
-    if (Number(project.unowned_count ?? 0))
-      items.push(`${project.code} 有 ${project.unowned_count} 个进行中的任务没人在做`);
-    if (!project.last_project_update_at) items.push(`${project.code} 尚未发布项目更新`);
-    if (project.lifecycle === "MIGRATION_FAILED") items.push(`${project.code} 数据库迁移失败`);
+    const overdue = Number(project.overdue_count ?? 0);
+    const staleClaims = Number(project.stale_claim_count ?? 0);
+    const unowned = Number(project.unowned_count ?? 0);
+    if (overdue) items.push(t.attention.overdue(project.code, overdue));
+    if (staleClaims) items.push(t.attention.staleClaims(project.code, staleClaims));
+    if (unowned) items.push(t.attention.unowned(project.code, unowned));
+    if (!project.last_project_update_at) items.push(t.attention.noUpdate(project.code));
+    if (project.lifecycle === "MIGRATION_FAILED")
+      items.push(t.attention.migrationFailed(project.code));
     return items;
   });
   for (const project of trashQuery.data ?? []) {
     if (project.restoreRequest)
-      attention.push(
-        `${project.restoreRequest.requestedBy} 请求恢复垃圾箱里的 ${project.code}，请在项目 → 垃圾箱授权或拒绝`,
-      );
+      attention.push(t.attention.restoreRequest(project.restoreRequest.requestedBy, project.code));
   }
   // 看最近一次备份的结果（服务端单独给出，不从截断的事件窗口里找）：失败之后又成功过就不再提醒。
-  if (data.lastBackup?.type === "backup.failed")
-    attention.push("最近一次自动备份失败，请在设置与数据工具中检查");
+  if (data.lastBackup?.type === "backup.failed") attention.push(t.attention.backupFailed);
   return (
     <>
-      <PageHead title="总览" description={needsYouHeadline(needsYou, active)} />
-      <section className="atm-stat-band" aria-label="概况">
+      <PageHead title={t.title} description={needsYouHeadline(needsYou, active, i18n.t)} />
+      <section className="atm-stat-band" aria-label={t.stats.aria}>
         <span>
           <b>{projects.filter((project) => project.lifecycle === "ACTIVE").length}</b>
-          进行中项目
+          {t.stats.activeProjects}
         </span>
         <span>
           <b>{active}</b>
-          进行中任务
+          {t.stats.activeTasks}
         </span>
         <span data-tone={blocked ? "blocked" : undefined}>
           <b>{blocked}</b>
-          受阻
+          {t.stats.blocked}
         </span>
         <span data-tone={waiting ? "user" : undefined}>
           <b>{waiting}</b>
-          等待
+          {t.stats.waiting}
         </span>
         <span>
           <b>{agents}</b>
-          在线 Agent
+          {t.stats.agents}
         </span>
-        <span className="atm-stat-band-seq">seq {data.sequence}</span>
+        <span className="atm-stat-band-seq">{t.stats.sequence(data.sequence)}</span>
       </section>
       <div className="atm-overview-layout">
         <div className="atm-overview-main">
@@ -167,7 +169,7 @@ export function OverviewPage({
           {attention.length ? (
             <section className="atm-panel">
               <div className="atm-panel-head">
-                <h2>项目提醒</h2>
+                <h2>{t.attention.title}</h2>
                 <span className="atm-badge warning">{attention.length}</span>
               </div>
               <div className="atm-panel-body atm-attention-grid">
@@ -181,11 +183,11 @@ export function OverviewPage({
           ) : null}
           <section className="atm-panel">
             <div className="atm-panel-head">
-              <h2>最近变化</h2>
+              <h2>{t.recent.title}</h2>
             </div>
             {/* 总览只看业务变化；自动备份等系统事件在全局时间线里勾选后查看。 */}
             {recentBusinessEvents.length === 0 ? (
-              <Empty title="暂无事件" text="创建或更新任务后，变化会出现在这里。" />
+              <Empty title={t.recent.emptyTitle} text={t.recent.emptyText} />
             ) : (
               <div className="atm-timeline atm-scroll-list">
                 {recentBusinessEvents.map((event) => {
@@ -197,27 +199,23 @@ export function OverviewPage({
           </section>
           <section className="atm-panel">
             <div className="atm-panel-head">
-              <h2>临时任务</h2>
+              <h2>{t.quick.title}</h2>
               <button className="atm-button" onClick={onQuick}>
                 <Plus size={16} />
-                添加或晋升
+                {t.quick.addOrPromote}
               </button>
             </div>
             {/* 读失败不是「没有」：首读失败给错误和重试；已读到过就留着上次的，并说明刷新失败。 */}
             {quickQuery.error ? (
               <SectionLoadError
-                message={
-                  quickQuery.data
-                    ? "临时任务刷新失败，下面是上次读到的内容。"
-                    : "临时任务没能读出来。"
-                }
+                message={quickQuery.data ? t.quick.refreshFailed : t.quick.loadFailed}
                 onRetry={() => void quickQuery.refetch()}
               />
             ) : null}
             {quickQuery.isLoading ? (
               <LoadingRows count={3} />
             ) : quickQuery.data === undefined ? null : quickTasks.length === 0 ? (
-              <Empty title="没有待处理临时任务" text="适合几分钟内完成、无需拆分的工作。" />
+              <Empty title={t.quick.emptyTitle} text={t.quick.emptyText} />
             ) : (
               <div className="atm-list atm-scroll-list">
                 {quickTasks.map((task) => (
@@ -225,14 +223,14 @@ export function OverviewPage({
                     <label className="atm-check">
                       <input
                         type="checkbox"
-                        aria-label={`完成 ${task.title}`}
+                        aria-label={t.quick.completeAria(task.title)}
                         disabled={completeQuick.isPending}
                         onChange={() => completeQuick.mutate(task)}
                       />
                       <span>
                         <span className="atm-row-title">{task.title}</span>
                         <span className="atm-row-sub">
-                          {task.key} · {formatTime(task.updated_at ?? task.updatedAt)}
+                          {task.key} · {formatTime(task.updated_at ?? task.updatedAt, i18n)}
                         </span>
                       </span>
                     </label>
@@ -247,17 +245,17 @@ export function OverviewPage({
       {/* 项目卡片占满整行：每张够宽，底部四格统计不挤成两行。 */}
       <section className="atm-panel atm-overview-projects-panel">
         <div className="atm-panel-head">
-          <h2>项目状态</h2>
+          <h2>{t.projects.title}</h2>
         </div>
         {projects.length === 0 ? (
-          <Empty title="还没有正式项目" text="从项目页创建第一个项目。" />
+          <Empty title={t.projects.emptyTitle} text={t.projects.emptyText} />
         ) : (
           <div className="atm-overview-projects">
             {projects.map((project) => (
               <button
                 className="atm-project atm-overview-project"
                 key={project.id}
-                title={sidebarProjectHint(project.name)}
+                title={sidebarProjectHint(project.name, i18n)}
                 onClick={() => onProject(project.code)}
               >
                 <div className="atm-actions" style={{ justifyContent: "space-between" }}>
@@ -266,27 +264,31 @@ export function OverviewPage({
                 </div>
                 <h2 className="atm-overview-project-name">{project.name}</h2>
                 <div className="atm-row-sub">
-                  {project.current_milestone ?? "尚未设置里程碑"} ·{" "}
-                  {project.next_target_date ?? "无目标日期"}
+                  {project.current_milestone ?? t.projects.noMilestone} ·{" "}
+                  {project.next_target_date ?? t.projects.noTargetDate}
                 </div>
                 <div className="atm-progress">
                   <span style={{ width: `${Number(project.progress ?? 0)}%` }} />
                 </div>
                 <div className="atm-row-sub">
                   {Math.round(Number(project.progress ?? 0))}% ·{" "}
-                  {progressSourceLabels[String(project.progress_source ?? "NONE")] ?? "尚无进度"}
+                  {progressSources[String(project.progress_source ?? "NONE")] ??
+                    progressSources.NONE}
                 </div>
                 <div className="atm-project-stats">
-                  <span>活动 {Number(project.active_count ?? 0)}</span>
-                  <span>阻塞 {Number(project.blocked_count ?? 0)}</span>
+                  <span>{t.projects.active(Number(project.active_count ?? 0))}</span>
+                  <span>{t.projects.blocked(Number(project.blocked_count ?? 0))}</span>
                   <span>
-                    等待{" "}
-                    {Number(project.waiting_user_count ?? 0) +
-                      Number(project.waiting_agent_count ?? 0)}
+                    {t.projects.waiting(
+                      Number(project.waiting_user_count ?? 0) +
+                        Number(project.waiting_agent_count ?? 0),
+                    )}
                   </span>
-                  <span>Agent {Number(project.active_agent_count ?? 0)}</span>
+                  <span>{t.projects.agents(Number(project.active_agent_count ?? 0))}</span>
                 </div>
-                <div className="atm-row-sub">最近活动 {formatTime(project.last_activity_at)}</div>
+                <div className="atm-row-sub">
+                  {t.projects.lastActivity(formatTime(project.last_activity_at, i18n))}
+                </div>
               </button>
             ))}
           </div>
@@ -362,6 +364,8 @@ export function TasksAcrossProjectsView({
   onTask: (project: string, key: string) => void;
   onRetry: (key: string) => void;
 }) {
+  const i18n = useI18n();
+  const t = i18n.t.overview.across;
   const isLoading = entries.some((entry) => entry.isLoading);
   const errorEntry = entries.find((entry) => entry.error);
   const error = errorEntry?.error;
@@ -417,16 +421,12 @@ export function TasksAcrossProjectsView({
             <IncompleteEmpty
               loading={reading}
               error={Boolean(error)}
-              found={mode === "active" ? "没有活动任务" : "没有阻塞或等待"}
+              found={mode === "active" ? t.foundActive : t.foundBlocked}
             />
           ) : (
             <Empty
-              title={mode === "active" ? "没有活动任务" : "没有阻塞或等待"}
-              text={
-                mode === "active"
-                  ? "任务被领取或开始后会出现在这里。"
-                  : "当前没有需要外部处理的任务。"
-              }
+              title={mode === "active" ? t.emptyActiveTitle : t.emptyBlockedTitle}
+              text={mode === "active" ? t.emptyActiveText : t.emptyBlockedText}
             />
           )}
         </section>
@@ -457,18 +457,18 @@ export function TasksAcrossProjectsView({
           </colgroup>
           <thead>
             <tr>
-              <th>任务</th>
-              <th>项目</th>
-              <th>状态</th>
-              <th>负责人</th>
-              <th>进度</th>
+              <th>{t.columns.task}</th>
+              <th>{t.columns.project}</th>
+              <th>{t.columns.status}</th>
+              <th>{t.columns.assignee}</th>
+              <th>{t.columns.progress}</th>
             </tr>
           </thead>
           <tbody>
             {tasks.map((task: any) => (
               <tr
                 key={task.key}
-                {...taskRowInteractionProps(`打开任务 ${task.key}：${task.title}`, () =>
+                {...taskRowInteractionProps(t.openTaskAria(task.key, task.title), () =>
                   onTask(task.project, task.key),
                 )}
               >
@@ -480,7 +480,7 @@ export function TasksAcrossProjectsView({
                 <td>
                   <Status value={task.status} />
                 </td>
-                <td>{task.assigneeAgentId ?? "未分配"}</td>
+                <td>{task.assigneeAgentId ?? t.unassigned}</td>
                 <td className="atm-key">{Math.round(task.progress ?? 0)}%</td>
               </tr>
             ))}

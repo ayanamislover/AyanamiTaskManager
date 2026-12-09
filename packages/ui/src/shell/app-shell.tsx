@@ -6,6 +6,7 @@ import { SunIcon as Sun } from "@phosphor-icons/react/dist/icons/Sun";
 import { Presence } from "../components/presence.js";
 import type { Route, Theme } from "../contracts.js";
 import type { ProjectOrder } from "../hooks/use-project-reorder.js";
+import { useT } from "../i18n/index.js";
 import { Sidebar } from "./sidebar.js";
 
 export function AppShell({
@@ -44,6 +45,8 @@ export function AppShell({
   onToggleTheme: () => void;
   onCreate: () => void;
 }) {
+  const t = useT();
+  const themeLabel = theme === "light" ? t.shell.theme.toDark : t.shell.theme.toLight;
   return (
     <div className="atm-shell">
       <Sidebar
@@ -60,21 +63,22 @@ export function AppShell({
           <div className="atm-titlebar-drag" aria-hidden="true" />
           <button className="atm-search-button" onClick={onSearch}>
             <MagnifyingGlass size={17} />
-            搜索任务、记录和项目<kbd>Ctrl K</kbd>
+            {t.shell.search}
+            <kbd>{t.shell.shortcuts.search}</kbd>
           </button>
           <div className="atm-top-actions" data-testid="window-drag-actions">
             <button
               className="atm-button atm-icon-button atm-theme-toggle"
-              aria-label={theme === "light" ? "切换至暗黑模式" : "切换至亮色模式"}
-              title={theme === "light" ? "切换至暗黑模式" : "切换至亮色模式"}
+              aria-label={themeLabel}
+              title={themeLabel}
               onClick={onToggleTheme}
             >
               {theme === "light" ? <Moon size={17} /> : <Sun size={17} />}
             </button>
             <button className="atm-button" onClick={onCreate}>
               <Plus size={16} />
-              {route.startsWith("project:") ? "新建任务" : "临时任务"}
-              <kbd>Ctrl N</kbd>
+              {route.startsWith("project:") ? t.shell.create.task : t.shell.create.quick}
+              <kbd>{t.shell.shortcuts.create}</kbd>
             </button>
           </div>
         </header>
