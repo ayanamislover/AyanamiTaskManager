@@ -24,7 +24,8 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { chromium, type Browser, type Page } from "@playwright/test";
 import { assertSmokeHost } from "./package-native.js";
-import { PROJECT_NAME, seed, type SeedIo } from "./readme-seed.js";
+import { PROJECT_NAME as SEED_PROJECT_NAME, seed, type SeedIo } from "./readme-seed.js";
+import { english, englishSeedIo } from "./readme-seed-en.js";
 import {
   assertSandboxDataDir,
   connectRenderer,
@@ -57,10 +58,13 @@ const shotsDir = assertSandboxDataDir(join(outputRoot, "native-screens", run));
 const sandboxRoot = assertSandboxDataDir(join(outputRoot, "native-screens-sandbox", run));
 const repoDir = join(sandboxRoot, "repo");
 const VIEWPORT = { width: 1600, height: 1000 };
-const STAT_NAME = "工程统计示例";
-const DRAWER_TASK = "重写等轴相机的拖拽与选中判定";
-const KNOWLEDGE_TITLE = "WAL 文件只涨不缩时先查长读事务";
-const QUICK_TITLE = "整理发布说明里的截图清单";
+/** 英文界面配英文示例数据（readme-seed-en.ts）：灌数据时整份换成英文，点名的几条也按英文找。 */
+const shown = (text: string) => (language === "en" ? english(text) : text);
+const PROJECT_NAME = shown(SEED_PROJECT_NAME);
+const STAT_NAME = shown("工程统计示例");
+const DRAWER_TASK = shown("重写等轴相机的拖拽与选中判定");
+const KNOWLEDGE_TITLE = shown("WAL 文件只涨不缩时先查长读事务");
+const QUICK_TITLE = shown("整理发布说明里的截图清单");
 const report: { backend: Backend; shots: string[]; problems: string[] } = {
   backend,
   shots: [],
@@ -405,8 +409,8 @@ async function runV2(): Promise<void> {
       uiPost: async (path, body) => ok(path, await json(`${api}${path}`, token, "POST", body)),
       agentPost: async (path, body) => ok(path, await json(`${api}${path}`, token, "POST", body)),
     };
-    await seed(io);
-    await extraSeed(io);
+    await seed(language === "en" ? englishSeedIo(io) : io);
+    await extraSeed(language === "en" ? englishSeedIo(io) : io);
     browser = await chromium.launch();
     const page = await (await browser.newContext({ viewport: VIEWPORT })).newPage();
     await page.goto(`http://127.0.0.1:${uiPort}/${language === "en" ? "?lang=en" : ""}#overview`);
@@ -495,8 +499,8 @@ async function runV3(): Promise<void> {
           agentPost: async (path, body) =>
             ok(path, await json(`${api}${path}`, agent.token, "POST", body)),
         };
-        await seed(io);
-        await extraSeed(io);
+        await seed(language === "en" ? englishSeedIo(io) : io);
+        await extraSeed(language === "en" ? englishSeedIo(io) : io);
         // 灌完数据关窗再开：界面从头加载，侧栏与各页拿到的就是灌好的数据（不等 30 秒一轮的刷新）。
         const closed = new Promise<void>((done) => {
           renderer?.browser.on("disconnected", () => done());
