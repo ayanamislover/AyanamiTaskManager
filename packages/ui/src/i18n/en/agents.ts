@@ -75,16 +75,16 @@ export const agents: Messages<typeof zh> = {
     title: "MCP bridge connections",
     subtitle:
       "Read-only, on-demand view of who owns each stdio connection and its real private memory",
-    observing: "Sampling",
+    observing: "Live view",
     refresh: "Refresh",
     loadFailed: (message) => `Couldn't read bridge connections: ${message}`,
     loading: "Reading current bridge connections…",
-    idle: "Sampling starts when expanded.",
+    idle: "Live view starts when expanded.",
     connections: "Connections",
-    connectionCount: (count) => plural(count, { one: "# connection", other: "# connections" }),
+    // 卡片标题已经说了是什么，英文的「2 connections」在三等分的小卡片里放不下，只写数字。
+    connectionCount: (count) => String(count),
     clientProcesses: "Client processes",
-    clientProcessCount: (count) =>
-      plural(count, { one: "# client process", other: "# client processes" }),
+    clientProcessCount: (count) => String(count),
     totalPrivateBytes: "Total Private Bytes",
     note: "Memory is summed as Private Bytes, the same measure the diagnostic script uses, so shared image pages aren't counted twice.",
     empty: "No stdio bridge connections right now.",

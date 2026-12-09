@@ -131,6 +131,14 @@
   margin: 0;
   font-size: 15px;
 }
+/* 标题 + 按钮 + 说明：标题和按钮同一行，说明另起一行占满宽度。 */
+.atm-panel-head-hinted {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.atm-panel-head-hinted > .atm-panel-hint {
+  flex: 1 0 100%;
+}
 .atm-panel-body {
   padding: 12px 20px 18px;
 }

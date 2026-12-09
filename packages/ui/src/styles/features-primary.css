@@ -531,13 +531,13 @@
 .atm-engineering-toggle strong {
   font-size: 14px;
 }
+/* 说明放不下时折行而不是截成省略号：英文说明更长，截掉的往往是后半句的要点。 */
 .atm-engineering-toggle small {
-  overflow: hidden;
   color: var(--atm-text-muted);
   font-size: 12px;
   font-weight: 400;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 .atm-engineering-body {
   display: grid;

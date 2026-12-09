@@ -360,8 +360,9 @@ describe("知识库与 Agent 的英文渲染", () => {
       ],
     };
     const view = render(createElement(McpBridgeObservationView, { observation }));
-    expect(view).toContain("2 connections");
-    expect(view).toContain("2 client processes");
+    // 卡片标题说明是什么，值只写数字（英文带单位在三等分的卡片里放不下）。
+    expect(view).toContain("<span>Connections</span><strong>2</strong>");
+    expect(view).toContain("<span>Client processes</span><strong>2</strong>");
     expect(view).toContain("Parent process unreadable");
     expect(view).toContain("Sampled Aug 27, 2026");
     expectNoChinese(view);

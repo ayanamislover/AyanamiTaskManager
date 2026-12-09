@@ -75,11 +75,9 @@ export function KnowledgeBackupPanel({
   return (
     <section className="atm-panel" data-testid="knowledge-backup-panel">
       <MutationErrorAlert errors={[create.error, restore.error, importLegacy.error]} />
-      <div className="atm-panel-head">
-        <div>
-          <h2>{t.title}</h2>
-          <div className="atm-row-sub">{t.hint}</div>
-        </div>
+      {/* 说明放在标题与按钮那一行下面、占满卡片宽度，不和按钮抢宽度（英文说明更长，挤在按钮左边会折成五行小字）。 */}
+      <div className="atm-panel-head atm-panel-head-hinted">
+        <h2>{t.title}</h2>
         <button
           className="atm-button primary"
           type="button"
@@ -88,6 +86,7 @@ export function KnowledgeBackupPanel({
         >
           {create.isPending ? t.creating : shared.create}
         </button>
+        <div className="atm-row-sub atm-panel-hint">{t.hint}</div>
       </div>
       {backups.isLoading ? (
         <LoadingRows count={2} />
