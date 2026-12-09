@@ -42,6 +42,9 @@ Agent 写代码不难，难的是**换一次 Session 就忘了项目做到哪了
 
 ATM 把计划、任务、进度、阻塞、长期记录、证据和交接放进本机的一个数据库。Agent 开工时读一份 brief，就能接着上一个 Session 做下去。它不存整段对话，只留下会影响项目推进的事实。桌面界面、MCP、CLI 和本地 HTTP 读写的是同一个库：你在界面上看到的，就是 Agent 读到的。
 
+> [!NOTE]
+> 桌面界面支持简体中文和英文，默认跟随 Windows 显示语言，随时可以在「设置 → 维护与 Windows → 界面语言」里切换。给 Agent 看的内容（工具说明、brief、错误提示）保持中文，Agent 用什么语言都能读；`docs/` 下的文档也是中文。
+
 ## 三步用起来
 
 1. 从 [Latest Release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest) 下载 `atm-setup.exe` 并运行。支持 Windows 10/11 x64；界面用系统自带的 WebView2 渲染，一般已经预装。不想安装就用 `AyanamiTaskManager-*-win-x64-portable.zip`。
