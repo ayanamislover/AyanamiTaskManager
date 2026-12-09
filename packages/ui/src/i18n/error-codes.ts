@@ -4,7 +4,7 @@
  *
  * - `DOMAIN_ERROR_CODES`：Rust `ErrorCode::ALL`（`apps/desktop/native/domain/src/error.rs`）。
  *   `domain/tests/errors.rs` 解析这个文件，断言 Rust 目录里的每个码都在这里。
- * - `UI_ONLY_ERROR_CODES`：宿主桥、ui-bridge、Agent 接入自己的码。
+ * - `UI_ONLY_ERROR_CODES`：宿主桥、ui-bridge、Agent 接入、派单自己的码。
  * - `UPDATE_STATUS_CODES`：更新状态码，即 `jobs/src/update.rs` 里 `action_for` 现有的键（T-1233 冻结）。
  */
 export const DOMAIN_ERROR_CODES = [
@@ -143,11 +143,32 @@ export const UI_ONLY_ERROR_CODES = [
   "SOURCE_NOT_IN_CONFLICT",
   "DISPATCH_UNAVAILABLE",
   "SYNC_UNAVAILABLE",
+  "DISPATCH_STARTING",
+  "SYNC_STARTING",
   "ATM_BRIDGE_FAILED",
+  // 客户端连不上服务（fetch 本身失败，没有任何应答）：`packages/client` 的 `requestJson` 给出。
+  "NETWORK_ERROR",
   "KIMI_CODE_CONFIG_INVALID_JSON",
   "CLAUDE_CONFIG_INVALID_JSON",
   "CLAUDE_CODE_CLI_NOT_FOUND",
   "LANGUAGE_SAVE_FAILED",
+  // 派单自己的码（`dispatch/src/errors.rs` 的 `Code::ALL`，不进全局目录）：ui-bridge 原样回给界面。
+  "DISPATCH_DISABLED",
+  "DISPATCH_INVALID_ARGUMENT",
+  "DISPATCH_PROJECT_NOT_FOUND",
+  "DISPATCH_PROJECT_PATH_MISSING",
+  "DISPATCH_TASK_NOT_FOUND",
+  "DISPATCH_TASK_NOT_READY",
+  "DISPATCH_ALREADY_ACTIVE",
+  "DISPATCH_CLAUDE_NOT_FOUND",
+  "DISPATCH_CLAUDE_NOT_LOGGED_IN",
+  "DISPATCH_RUN_NOT_FOUND",
+  "DISPATCH_RUN_NOT_ACTIVE",
+  "DISPATCH_CANCEL_FAILED",
+  "DISPATCH_TOO_MANY_REQUESTS",
+  "DISPATCH_LEDGER_UNAVAILABLE",
+  "DISPATCH_REQUEST_STATE_LOST",
+  "DISPATCH_CLOSED",
 ] as const;
 
 export const UPDATE_STATUS_CODES = [

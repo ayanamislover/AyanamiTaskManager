@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { zhCN } from "../src/i18n/catalog.js";
 
 describe("memory Profile 设置说明", () => {
   it("默认完整工具面，并明确低内存降级损失与客户端重载要求", () => {
@@ -25,7 +26,9 @@ describe("memory Profile 设置说明", () => {
     expect(source).not.toContain("atm_task_patch、");
     expect(source).toMatch(/重载或重启.*Agent 客户端/u);
     expect(source).toContain("memoryProfileError");
-    expect(source).toContain("自动修复失败：");
+    // 接入卡片的文字来自目录（ADR-018），中文叫法照旧。
+    expect(source).toContain("t.repairFailed(");
+    expect(zhCN.agents.integration.repairFailed("x")).toBe("自动修复失败：x");
 
     // 修复失败的原因在用户再操作成功后清掉（atm-agents integrations.rs 的 clear_failure）。
     const integrationHostSource = readFileSync(

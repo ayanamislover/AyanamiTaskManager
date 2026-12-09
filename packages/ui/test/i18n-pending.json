@@ -1,20 +1,12 @@
 [
-  "packages/ui/src/features/agent-integration-card.tsx",
-  "packages/ui/src/features/agents.tsx",
   "packages/ui/src/features/damaged-database.tsx",
   "packages/ui/src/features/data-source-choice.tsx",
   "packages/ui/src/features/deleted-backup-recovery.tsx",
   "packages/ui/src/features/dispatch-panel.tsx",
-  "packages/ui/src/features/knowledge-actions.tsx",
-  "packages/ui/src/features/knowledge-detail.tsx",
-  "packages/ui/src/features/knowledge-editor.tsx",
-  "packages/ui/src/features/knowledge-support.ts",
-  "packages/ui/src/features/knowledge.tsx",
   "packages/ui/src/features/mobile-sync-form.tsx",
   "packages/ui/src/features/mobile-sync-pairing.tsx",
   "packages/ui/src/features/mobile-sync-panel.tsx",
   "packages/ui/src/features/mobile-sync-support.ts",
   "packages/ui/src/features/project-data-modal.tsx",
-  "packages/ui/src/features/task-dispatch.tsx",
-  "packages/ui/src/mcp-bridge-panel.tsx"
+  "packages/ui/src/features/task-dispatch.tsx"
 ]

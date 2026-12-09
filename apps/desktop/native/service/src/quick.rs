@@ -182,24 +182,27 @@ fn check_date(field: &str, value: &str) -> Result<(), DomainError> {
     if ok {
         Ok(())
     } else {
-        Err(invalid(field, format!("{field} 必须是 YYYY-MM-DD 格式的日期")).detail("got", value))
+        Err(
+            invalid(field, format!("{field} 必须是 YYYY-MM-DD 格式的日期"))
+                .detail("got", value)
+                .reason("DATE_FORMAT"),
+        )
     }
 }
 
 fn check_title(title: &str) -> Result<String, DomainError> {
     let t = js_trim(title);
     if t.is_empty() || utf16_len(t) > 400 {
-        return Err(invalid(
-            "title",
-            "title 去掉首尾空白后必须是 1 至 400 个字符",
-        ));
+        return Err(
+            invalid("title", "title 去掉首尾空白后必须是 1 至 400 个字符").reason("TITLE_LENGTH"),
+        );
     }
     Ok(t.to_owned())
 }
 
 fn check_note(note: &str) -> Result<(), DomainError> {
     if utf16_len(note) > 5000 {
-        return Err(invalid("note", "note 最多 5000 个字符"));
+        return Err(invalid("note", "note 最多 5000 个字符").reason("FIELD_TOO_LONG"));
     }
     Ok(())
 }
@@ -434,11 +437,13 @@ impl Service {
         if let Some(Some(p)) = r.percent
             && !(0..=100).contains(&p)
         {
-            return Err(invalid("percent", "percent 必须在 0～100 之间").detail("got", p));
+            return Err(invalid("percent", "percent 必须在 0～100 之间")
+                .detail("got", p)
+                .reason("PERCENT_RANGE"));
         }
         let summary = r.summary.as_deref().map(js_trim).map(str::to_owned);
         if summary.as_deref().is_some_and(|s| utf16_len(s) > 500) {
-            return Err(invalid("summary", "summary 最多 500 个字符"));
+            return Err(invalid("summary", "summary 最多 500 个字符").reason("FIELD_TOO_LONG"));
         }
         let reference = js_trim(quick).to_owned();
         let fp_value = json!({

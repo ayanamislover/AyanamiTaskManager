@@ -19,7 +19,7 @@ fn plan_json(p: &ImportPlan) -> Value {
         "milestones": p.milestones.iter().map(|m| json!({ "ref": m.r#ref, "objectiveRef": m.objective_ref, "title": m.title, "line": m.line })).collect::<Vec<_>>(),
         "tasks": p.tasks.iter().map(|t| json!({ "ref": t.r#ref, "objectiveRef": t.objective_ref, "milestoneRef": t.milestone_ref, "title": t.title, "completed": t.completed, "line": t.line })).collect::<Vec<_>>(),
         "records": p.records.iter().map(|r| json!({ "title": r.title, "detail": r.detail, "line": r.line })).collect::<Vec<_>>(),
-        "warnings": p.warnings,
+        "warnings": p.warnings.iter().map(|w| w.text()).collect::<Vec<_>>(),
     })
 }
 

@@ -67,3 +67,49 @@ describe("客户端保留服务端原样的错误码", () => {
     expect(without.reason).toBeNull();
   });
 });
+
+// ADR-018 第 3 节：连不上服务时给界面一个码，英文界面不再只剩「Something went wrong (UNKNOWN).」。
+describe("连不上服务", () => {
+  async function thrown(fetchImpl: typeof fetch) {
+    try {
+      await requestJson({
+        endpoint: "http://atm.test",
+        token: "t",
+        fetchImpl,
+        method: "GET",
+        path: "/x",
+      });
+    } catch (caught) {
+      return caught;
+    }
+    throw new Error("expected a failure");
+  }
+
+  it("fetch 本身失败：rawCode 是 NETWORK_ERROR，可以重试", async () => {
+    const error = (await thrown((async () => {
+      throw new TypeError("Failed to fetch");
+    }) as unknown as typeof fetch)) as AyanamiClientError;
+    expect(error).toBeInstanceOf(AyanamiClientError);
+    expect([error.code, error.rawCode, error.status, error.retryable]).toEqual([
+      "INVALID_RESPONSE",
+      "NETWORK_ERROR",
+      0,
+      true,
+    ]);
+  });
+
+  it("宿主桥拒绝时自带的码原样交出", async () => {
+    const bridge = Object.assign(new Error("服务尚未就绪"), { code: "SERVICE_BUSY" });
+    const error = await thrown((async () => {
+      throw bridge;
+    }) as unknown as typeof fetch);
+    expect(error).toBe(bridge);
+  });
+
+  it("非 JSON 应答带子码", async () => {
+    const error = (await thrown(
+      (async () => new Response("<html>", { status: 502 })) as unknown as typeof fetch,
+    )) as AyanamiClientError;
+    expect([error.code, error.reason]).toEqual(["INVALID_RESPONSE", "NON_JSON_RESPONSE"]);
+  });
+});

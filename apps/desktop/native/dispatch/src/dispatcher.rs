@@ -29,6 +29,7 @@ use crate::config::DispatchConfig;
 use crate::errors::{
     CLAUDE_LOGIN_REQUIRED_MESSAGE, Code, DispatchError, Error, closed, disabled, invalid,
 };
+use crate::failure;
 use crate::launch::{
     child_env, claude_arguments, launch_command, new_run_id, new_session_id, task_key_ok,
 };
@@ -313,9 +314,9 @@ impl Dispatcher {
         }
         i.with_state(|s| {
             let reason = if s.config.enabled {
-                "ATM 重启前这次派单还在排队，没有启动：需要的话请重新交给 Claude"
+                failure::QUEUED_BEFORE_RESTART
             } else {
-                "派单已关闭"
+                failure::DISPATCH_TURNED_OFF
             };
             i.cancel_queued(s, reason);
             let p = i.tracker.clone();
@@ -441,6 +442,11 @@ impl Dispatcher {
             .iter()
             .map(|r| {
                 let mut v = r.view();
+                // 界面按码取结束原因的文字（ADR-018 第 4 节）；只在这条只给用户的状态里带，
+                // `view()` 本身（账本快照、手机端）不变。
+                if let Some(code) = r.error.as_deref().and_then(failure::code_of) {
+                    v.insert("errorCode".into(), json!(code));
+                }
                 if r.task_id.is_some() {
                     v.insert("targetUndone".into(), json!(!alive.next().unwrap_or(true)));
                 }
@@ -491,7 +497,7 @@ impl Dispatcher {
                 .map_err(domain)?;
             s.config = next.clone();
             if !next.enabled {
-                i.cancel_queued(s, "派单已关闭");
+                i.cancel_queued(s, failure::DISPATCH_TURNED_OFF);
             }
             i.persist(s, principal);
             s.events.push(None);
@@ -586,7 +592,7 @@ impl Dispatcher {
                         principal,
                         State::Cancelled,
                         None,
-                        Some("用户取消".into()),
+                        Some(failure::CANCELLED_BY_USER.into()),
                         None,
                     );
                     Ok(Next::Done(
@@ -638,7 +644,7 @@ impl Dispatcher {
                                         principal,
                                         State::Cancelled,
                                         None,
-                                        Some("用户取消".into()),
+                                        Some(failure::CANCELLED_BY_USER.into()),
                                         None,
                                     );
                                 }
@@ -912,7 +918,7 @@ impl Inner {
                 r.summary = o.summary;
             }
             if let Some(e) = o.error {
-                r.error = Some(format!("宿主重启时会话已结束；{e}"));
+                r.error = Some(format!("{}{e}", failure::ENDED_DURING_RESTART_PREFIX));
             }
             r.ended_at = Some(now);
         }
@@ -1245,12 +1251,12 @@ impl Inner {
             })
         };
         let Some(claude) = (self.resolve_claude)() else {
-            return fail("找不到 Claude Code 命令行（claude）".into());
+            return fail(failure::CLAUDE_NOT_FOUND.into());
         };
         // 排队期间任务可能已被别人领取或改了状态，起一个注定要退出的会话没有意义。
         let target = match self.service.dispatch_target(&principal, &project, &key) {
             Ok(t) => t,
-            Err(e) => return fail(format!("启动失败：{}", e.message)),
+            Err(e) => return fail(format!("{}{}", failure::LAUNCH_FAILED_PREFIX, e.message)),
         };
         let spawned = self.with_state(|s| -> Option<Arc<dyn Child>> {
             if self.is_closed() {
@@ -1273,7 +1279,7 @@ impl Inner {
                     &principal,
                     State::Cancelled,
                     None,
-                    Some(format!("排队期间任务状态已变化：{b}")),
+                    Some(format!("{}{b}", failure::TASK_CHANGED_PREFIX)),
                     None,
                 );
                 return None;
@@ -1297,7 +1303,7 @@ impl Inner {
                         &principal,
                         State::Failed,
                         None,
-                        Some(format!("启动失败：{}", e.message)),
+                        Some(format!("{}{}", failure::LAUNCH_FAILED_PREFIX, e.message)),
                         None,
                     );
                     return None;
@@ -1332,7 +1338,7 @@ impl Inner {
                         &principal,
                         State::Failed,
                         None,
-                        Some(format!("启动失败：{e}")),
+                        Some(format!("{}{e}", failure::LAUNCH_FAILED_PREFIX)),
                         None,
                     );
                     return None;

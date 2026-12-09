@@ -1,2 +1,138 @@
-/** knowledge：由 T-1234 对应批次填写（ADR-018 第 7 节）。 */
-export const knowledge = {};
+/** knowledge：知识库页面——目录、详情、编辑器与导入导出（ADR-018 第 7 节第 4 批）。 */
+export const knowledge = {
+  title: "知识库",
+  description: "跨项目共享的本地 Markdown 知识。正文按需读取，归档条目不会出现在默认搜索中。",
+  /** 修订号的写法，两种语言相同。 */
+  revision: (revision: number) => `v${revision}`,
+  /** 标签、别名、适用范围的显示分隔符（输入时逗号、顿号、换行都认）。 */
+  listSeparator: "、",
+  actions: {
+    create: "新建",
+    import: "导入 Markdown",
+    importTitle: "从本地 Markdown 文件创建可编辑草稿",
+    export: "导出 Markdown",
+  },
+  catalog: {
+    aria: "知识目录",
+    title: "条目目录",
+    hint: "按标题、标签、场景和正文关键词检索",
+    search: "搜索",
+    searchPlaceholder: "标题、标签或使用场景",
+    tagFilter: "标签筛选",
+    tagPlaceholder: "例如 sqlite",
+    includeArchived: "包括已归档",
+    retrySearch: "重新搜索",
+    noTags: "无标签",
+    archived: "已归档",
+    nextPageFailed: "后续页加载失败，已保留当前结果：",
+    restartSearch: "从首页重新搜索",
+    loadingMore: "加载更多中…",
+    loadMore: "加载更多知识",
+    emptyTitle: "还没有匹配知识",
+    emptyText: "创建条目或从 Markdown 导入一个可编辑草稿。",
+    createEntry: "新建知识",
+  },
+  detailAria: "知识详情",
+  selectTitle: "选择一个知识条目",
+  selectText: "左侧目录显示当前数据根中的共享知识。",
+  notify: {
+    saved: "知识修订已保存",
+    created: "知识条目已创建",
+    archived: "知识条目已归档",
+    restored: "知识条目已恢复",
+    copied: "已复制固定知识引用",
+    copyFailed: (message: string) => `复制引用失败：${message}`,
+    revisionFailed: (message: string) => `无法载入修订：${message}`,
+  },
+  /** 编辑器与详情顶部的提示条。 */
+  notice: {
+    fromRecord: "来源已固定为 Record 版本；请编辑并确认后再保存。",
+    newDraft: "新条目尚未保存；关闭或切换前请先保存草稿。",
+    /** 有未保存的草稿时又要切换：按要做的事说明。 */
+    unsaved: {
+      select: "当前草稿尚未保存；请选择继续编辑或放弃草稿后切换。",
+      create: "当前草稿尚未保存；请选择继续编辑或放弃草稿后新建。",
+      import: "当前草稿尚未保存；请选择继续编辑或放弃草稿后导入。",
+      revision: "当前草稿尚未保存；请选择继续编辑或放弃草稿后载入历史。",
+    },
+    imported: {
+      added: "Markdown 已载入草稿；请补充元数据并确认保存。",
+      duplicate: "Markdown 已载入草稿；文件来源已存在，重复导入不会增加来源。",
+      overLimit: (count: number, limit: number) =>
+        `Markdown 已载入草稿；当前有 ${count} 条来源，超过 ${limit} 条上限，请先删除超额来源。本次导入文件仅作提示，未加入来源。`,
+      kept: (count: number) =>
+        `Markdown 已载入草稿；原有 ${count} 条来源已完整保留，可直接保存。本次导入文件仅作提示，未加入来源。`,
+    },
+    revisionLoaded: (revision: number) =>
+      `已载入修订 v${revision} 的草稿；保存会创建新的当前修订，不会覆盖历史。`,
+    fileSourceAdded: "导入文件来源已加入；请确认保存草稿。",
+    fileSourceDuplicate: "导入文件来源已存在，未重复添加。",
+    kept: "已保留当前草稿。",
+  },
+  /** 界面自己发现的问题（不是服务端错误）。 */
+  problems: {
+    missingRevision: "当前知识缺少不可变修订标识，请重新读取",
+    noClipboard: "当前环境不支持剪贴板",
+    cursorRepeated: "知识正文分页游标重复，已停止读取",
+    inconsistentPage: "知识正文分页返回了不一致的条目或修订，已停止读取",
+  },
+  /** 编辑器与详情共用的字段名。 */
+  fields: {
+    title: "标题",
+    slug: "Slug",
+    summary: "摘要",
+    useWhen: "使用场景",
+    tags: "标签",
+    appliesTo: "适用范围",
+    aliases: "别名",
+    body: "Markdown 正文",
+    sources: "来源引用",
+  },
+  /** 来源是项目记录、但没有项目标识时的占位。 */
+  sourceProject: "项目",
+  editor: {
+    editTitle: "编辑知识",
+    draftTitle: "新建知识草稿",
+    editHint: (version: number) => `当前版本 v${version}；保存会产生不可变新修订。`,
+    draftHint: "导入和 Record 提炼只创建草稿，不会自动发布。",
+    discardTitle: "当前草稿尚未保存",
+    discardText: "切换操作不会自动丢弃内容，请选择下一步。",
+    keepEditing: "继续编辑",
+    discard: "放弃草稿并继续",
+    tagsPlaceholder: "用逗号、顿号或换行分隔",
+    appliesToPlaceholder: "例如 Windows、SQLite",
+    aliasesPlaceholder: "可选，用逗号、顿号或换行分隔",
+    bodyHint: "正文按 Markdown 原文保存，不渲染不可信 HTML。",
+    sourcesCount: (count: number, limit: number) => `来源引用（${count}/${limit}）`,
+    removeSourceAria: (label: string) => `删除来源 ${label}`,
+    removeSource: "删除",
+    noSources: "暂无来源引用。",
+    overLimit: (limit: number) => `来源引用超过 ${limit} 条上限，请删除多余来源后再保存。`,
+    pendingOverLimit: (count: number, limit: number, file: string) =>
+      `当前有 ${count} 条来源，超过 ${limit} 条上限；请先删除超额来源，再决定是否加入本次导入文件“${file}”。`,
+    pendingKept: (file: string) =>
+      `原有来源已完整保留，可直接保存；本次导入文件“${file}”仅作提示，尚未加入来源。`,
+    addFileSource: "添加导入文件来源",
+    cancel: "取消编辑",
+    saving: "保存中…",
+    save: "确认保存修订",
+  },
+  detail: {
+    archived: "已归档",
+    published: "已发布",
+    meta: (revision: number, time: string) => `修订 v${revision} · 更新于 ${time}`,
+    edit: "编辑",
+    copyReference: "复制引用",
+    history: "修订历史",
+    hideHistory: "收起历史",
+    restore: "恢复条目",
+    archive: "归档条目",
+    notFilled: "未填写",
+    none: "无",
+    toc: (count: number) => `章节目录（${count}）`,
+    noEarlier: "暂无更早修订。",
+    loadRevision: "载入为新修订",
+    loadingEarlier: "加载更早修订中…",
+    loadEarlier: "加载更早修订",
+  },
+};

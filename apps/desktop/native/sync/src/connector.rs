@@ -256,7 +256,9 @@ fn loop_principal() -> Principal {
 }
 
 fn secret_failure(e: SecretError) -> DomainError {
-    DomainError::new(ErrorCode::VALIDATION_ERROR, e.to_string()).detail("reason", e.reason())
+    DomainError::new(ErrorCode::VALIDATION_ERROR, e.to_string())
+        .detail("reason", e.reason())
+        .reason(e.reason())
 }
 
 /// 日志外面包一层：消息与 meta 里的字符串（任意层）都先抹掉密钥字面量（2.x `redactingLogger`）。
@@ -1210,7 +1212,8 @@ impl<C: Cipher + Send + Sync + 'static> Connector<C> {
             return Err(DomainError::new(
                 ErrorCode::VALIDATION_ERROR,
                 "请先填写中继地址和 token 并保存，再生成配对码",
-            ));
+            )
+            .reason("PAIRING_NEEDS_RELAY"));
         };
         i.ensure_space(principal).map_err(to_domain)?;
         let s = i.lock();

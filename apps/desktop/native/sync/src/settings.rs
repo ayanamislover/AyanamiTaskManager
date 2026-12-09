@@ -92,6 +92,7 @@ pub fn plan_config_change(
                     "中继地址必须是 https；只有本机调试地址（127.0.0.1 / localhost）允许 http",
                     "relayUrl",
                 )
+                .reason("RELAY_URL_INSECURE")
             })?)
         };
         relay_moved |= url != next.relay_url;
@@ -100,10 +101,10 @@ pub fn plan_config_change(
     if let Some(app) = &input.app_id {
         let app = js_trim(app);
         if !is_app_id(app) {
-            return Err(invalid(
-                "应用 ID 只能是小写字母、数字、- 和 _（2–32 位）",
-                "appId",
-            ));
+            return Err(
+                invalid("应用 ID 只能是小写字母、数字、- 和 _（2–32 位）", "appId")
+                    .reason("APP_ID_FORMAT"),
+            );
         }
         relay_moved |= app != next.app_id;
         next.app_id = app.to_owned();
@@ -115,7 +116,8 @@ pub fn plan_config_change(
             return Err(invalid(
                 format!("设备名不能为空，且不超过 {DEVICE_NAME_MAX} 个字符"),
                 "deviceName",
-            ));
+            )
+            .reason("DEVICE_NAME_LENGTH"));
         }
         name_changed = name != next.device_name;
         next.device_name = name.to_owned();
@@ -125,7 +127,7 @@ pub fn plan_config_change(
         && !t.is_empty()
         && (js_len(t) < 8 || t.chars().any(js_is_whitespace))
     {
-        return Err(invalid("token 至少 8 个字符，且不能包含空白", "token"));
+        return Err(invalid("token 至少 8 个字符，且不能包含空白", "token").reason("TOKEN_FORMAT"));
     }
     let token = match trimmed {
         None => None,

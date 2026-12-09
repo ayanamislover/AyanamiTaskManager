@@ -7,6 +7,7 @@ import type { AyanamiClient } from "@ayanami-task/client";
 import { describe, expect, it, vi } from "vitest";
 import { KnowledgePage } from "../src/features/knowledge.js";
 import { KnowledgeBackupPanel } from "../src/features/knowledge-backup-panel.js";
+import { catalogs } from "../src/i18n/index.js";
 import {
   displayList,
   listValue,
@@ -86,7 +87,12 @@ describe("Knowledge feature", () => {
       "desktop",
       "server",
     ]);
-    expect(listValue(displayList(["sqlite", "windows"]))).toEqual(["sqlite", "windows"]);
+    // 显示用的分隔符随语言变（中文顿号、英文逗号），输入时两种都认。
+    for (const t of [catalogs["zh-CN"], catalogs.en]) {
+      expect(listValue(displayList(["sqlite", "windows"], t))).toEqual(["sqlite", "windows"]);
+    }
+    expect(displayList(["sqlite", "windows"], catalogs["zh-CN"])).toBe("sqlite、windows");
+    expect(displayList(["sqlite", "windows"], catalogs.en)).toBe("sqlite, windows");
     expect(listValue("sqlite,")).toEqual(["sqlite"]);
   });
 
@@ -122,7 +128,8 @@ describe("Knowledge feature", () => {
     expect(pageSource).toContain("operation !== navigationEpoch.current");
     expect(pageSource).toContain("nextRevision");
     expect(pageSource).toContain("fetchNextPage()");
-    expect(detailSource).toContain("加载更早修订");
+    expect(detailSource).toContain("t.loadEarlier");
+    expect(catalogs["zh-CN"].knowledge.detail.loadEarlier).toBe("加载更早修订");
   });
 
   it("renders a global catalog with Markdown actions and no native select or HTML injection", () => {
@@ -145,16 +152,24 @@ describe("Knowledge feature", () => {
       "client.knowledge.search",
       "readFullEntry",
       "sourceVersion",
-      "确认保存修订",
-      "修订历史",
-      "载入为新修订",
-      "复制引用",
+      "t.save",
+      "t.history",
+      "t.loadRevision",
+      "t.copyReference",
       "JSON.stringify(metadata, null, 2)",
       "results.fetchNextPage()",
       "saveOperation",
     ]) {
       expect(source).toContain(contract);
     }
+    // 按钮文字来自目录（ADR-018），中文叫法照旧。
+    const { editor, detail } = catalogs["zh-CN"].knowledge;
+    expect([editor.save, detail.history, detail.loadRevision, detail.copyReference]).toEqual([
+      "确认保存修订",
+      "修订历史",
+      "载入为新修订",
+      "复制引用",
+    ]);
     expect(styles).toContain(".atm-knowledge-layout");
     expect(styles).toContain(".atm-knowledge-markdown");
     expect(styles).toContain(".atm-knowledge-body-editor");
