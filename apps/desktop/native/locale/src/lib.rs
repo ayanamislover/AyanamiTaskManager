@@ -4,9 +4,13 @@
 //! - 顺序：`ATM_LANG` → 偏好文件里的显式选择 → 系统显示语言（主语言是 `zh` 的用中文，含繁体；其余英文）。
 //! - 文字用 [`Text`]：两种语言缺一个就编译不过，英文里混进中文、两个参数写反也编译不过。
 
+mod notice;
 mod prefs;
 mod system;
 
+pub use notice::{
+    FirstRun, acknowledge_notice, current_notice, eligible, first_run, settle_notice,
+};
 pub use prefs::{
     LanguageNotice, PREFERENCES_FILE, Prefs, PrefsRead, read_prefs, update_prefs, write_prefs,
 };

@@ -588,6 +588,27 @@ fn publication_exists(layout: &Layout) -> bool {
     std::fs::read_dir(layout.data()).is_ok_and(|mut d| d.next().is_some())
 }
 
+/// 这台机器的 `N` 在动任何数据之前有没有过数据（ADR-018 第 2 节「升级的老用户」第一步）。
+///
+/// 满足任一即为真：清单 `Present`（任何阶段）或 `Corrupt`；发布物存在（`N\data` 非空，与
+/// [`publication_exists`] 同一口径）；封存意图存在；以上任何一项读不出（`NotFound` 以外的错误）。
+/// 未知一律按「有过数据」处理。三者都确定为空时才为假。只读，不建任何目录。
+pub fn had_data(layout: &Layout) -> bool {
+    let manifest = match std::fs::symlink_metadata(layout.manifest()) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
+    let published = match std::fs::read_dir(layout.data()) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
+    let sealing = match std::fs::symlink_metadata(layout.seal_intent()) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
+    manifest || published || sealing
+}
+
 /// 库内的 `app_meta.generation`。只在 `M` 可信时调用。
 fn published_generation(layout: &Layout, scratch: &Path) -> Option<String> {
     read_published_generation(layout, scratch).ok()
@@ -2466,5 +2487,51 @@ mod tests {
         let why = publishable(&Report::default()).unwrap_err();
         assert!(why.starts_with("pending families: "), "{why}");
         assert!(why.contains("needs the data root"), "{why}");
+    }
+
+    /// ADR-018 r4 P2-01：「有没有过数据」三态口径。只有清单、发布物、封存意图三者都确定为空时才为假；
+    /// 清单缺失但发布物仍在（启动会走隔离）也算有过数据；读不出（这里用「本该是目录的位置是文件」制造）按有过数据。
+    #[test]
+    fn had_data_counts_every_trace_and_treats_unknown_as_data() {
+        let base = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .join("target")
+            })
+            .join("store-unit")
+            .join("had-data");
+        let _ = std::fs::remove_dir_all(&base);
+        let case = |name: &str, setup: &dyn Fn(&Layout)| -> bool {
+            let layout = Layout::new(base.join(name));
+            std::fs::create_dir_all(&layout.root).unwrap();
+            setup(&layout);
+            had_data(&layout)
+        };
+        assert!(!case("absent-root", &|l| std::fs::remove_dir(&l.root).unwrap()));
+        assert!(!case("empty", &|_| {}));
+        assert!(!case("empty-data", &|l| std::fs::create_dir(l.data()).unwrap()));
+        assert!(case("manifest", &|l| std::fs::write(l.manifest(), "{}").unwrap()));
+        assert!(case("corrupt-manifest", &|l| {
+            std::fs::write(l.manifest(), "not json").unwrap()
+        }));
+        assert!(case("publication-only", &|l| {
+            std::fs::create_dir(l.data()).unwrap();
+            std::fs::write(l.database(), b"").unwrap();
+        }));
+        assert!(case("seal-intent", &|l| {
+            std::fs::create_dir(l.runtime()).unwrap();
+            std::fs::write(l.seal_intent(), "{}").unwrap();
+        }));
+        // 读不出：`data` 是个文件，read_dir 报的不是 NotFound。
+        assert!(case("unreadable-data", &|l| std::fs::write(l.data(), b"")
+            .unwrap()));
+        // 运行时目录本身（锁、日志）不算数据。
+        assert!(!case("runtime-only", &|l| {
+            std::fs::create_dir_all(l.runtime().join("logs")).unwrap()
+        }));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
