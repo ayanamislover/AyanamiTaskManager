@@ -50,7 +50,7 @@ fn only_the_tray_quit_leaves_the_user_quit_marker() {
         assert_eq!(APP.matches(from).count(), 1, "{from}");
         assert!(
             !only_the_tray_quit_marks(&APP.replace(from, to)),
-            "对照：{to}"
+            "control: {to}"
         );
     }
     // 对照：把写标记挪进 quit()。
@@ -75,7 +75,7 @@ fn only_the_users_own_start_resets_the_breaker() {
         assert_eq!(MAIN.matches(from).count(), 1, "{from}");
         assert!(
             !only_a_user_start_resets(&MAIN.replace(from, to)),
-            "对照：去掉 {from}"
+            "control: without {from}"
         );
     }
 }

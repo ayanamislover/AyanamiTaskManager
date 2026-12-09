@@ -206,7 +206,7 @@ pub fn call(
             let Some((url, token)) = endpoint else {
                 return Err((
                     "RUNTIME_NOT_READY".into(),
-                    "RUNTIME_NOT_READY: 服务入口还没开".into(),
+                    crate::i18n::BRIDGE_RUNTIME_NOT_READY.get().into(),
                     None,
                 ));
             };
@@ -223,7 +223,7 @@ pub fn call(
         "manageAgentIntegration" => agents.manage(principal, s(0), s(1)),
         other => Err(AgentError::new(
             "AGENTS_METHOD_UNKNOWN",
-            format!("没有这个方法：{other}"),
+            crate::i18n::bridge_unknown_method(other),
         )),
     }
     .map_err(failure)

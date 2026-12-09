@@ -49,6 +49,13 @@ fn resolve(n: &Path) -> Resolved {
     atm_locale::resolve_with(&atm_locale::read_prefs(n), env.as_deref(), system_language)
 }
 
+/// Before admission (every instance, the headless entries too): resolve read-only and set the
+/// process-wide language, so a refusal dialog is already in it. Writes nothing; the primary
+/// instance's [`start`] resolves again after the first-run file.
+pub fn preview(n: &Path) {
+    atm_locale::set_current(resolve(n).lang);
+}
+
 /// Step one, before the runtime boots: write the preference file if there is none (with
 /// `hadData` read from `N` without side effects), then resolve once and set the process-wide
 /// language. Only the primary instance calls this.

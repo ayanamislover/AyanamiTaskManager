@@ -4,9 +4,3 @@ cli/src/main.rs
 cli/src/migrate.rs
 cli/src/offline.rs
 cli/src/recover.rs
-host/src/agents.rs
-host/src/app.rs
-host/src/keepalive_guard.rs
-host/src/main.rs
-jobs/src/notify.rs
-jobs/src/update.rs

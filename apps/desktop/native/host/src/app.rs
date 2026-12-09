@@ -25,6 +25,7 @@ use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder, WebViewBuilderExtW
 use crate::args::Args;
 use crate::assets;
 use crate::bridge::{self, Call, Local, Method};
+use crate::i18n;
 use crate::lifecycle::{self as life, Event as Life};
 use crate::paths::Layout;
 use crate::service::{BootSlot, Booted};
@@ -328,10 +329,13 @@ fn unavailable_in(phase: Phase) -> Option<(&'static str, &'static str)> {
     match phase {
         Phase::Starting | Phase::Serving { open: true } => None,
         Phase::Conflict | Phase::Serving { open: false } => {
-            Some(("SOURCE_CONFLICT", "数据源冲突，需要先选择数据源"))
+            Some(("SOURCE_CONFLICT", i18n::BRIDGE_SOURCE_CONFLICT.get()))
         }
-        Phase::Unavailable => Some(("SERVICE_UNAVAILABLE", "服务暂时不可用")),
-        Phase::Damaged => Some(("DATABASE_DAMAGED", "数据库读不出，需要先从备份恢复")),
+        Phase::Unavailable => Some((
+            "SERVICE_UNAVAILABLE",
+            i18n::BRIDGE_SERVICE_UNAVAILABLE.get(),
+        )),
+        Phase::Damaged => Some(("DATABASE_DAMAGED", i18n::BRIDGE_DATABASE_DAMAGED.get())),
     }
 }
 
@@ -1087,8 +1091,8 @@ impl App {
         if let (true, Some(version)) = (announce, version) {
             crate::notify::show(
                 &self.layout.v3_root,
-                "AyanamiTaskManager 有新版本",
-                &format!("{version} 已就绪，在托盘或设置里点「立即更新」。"),
+                i18n::UPDATE_TOAST_TITLE.get(),
+                &i18n::update_toast_body(&version),
             );
         }
     }
@@ -1099,7 +1103,7 @@ impl App {
             self.deliver(&bridge::error(
                 id,
                 "UPDATE_UNAVAILABLE",
-                "更新协调还没有启动",
+                i18n::BRIDGE_UPDATES_NOT_STARTED.get(),
             ));
             return;
         };
@@ -1144,7 +1148,7 @@ impl App {
                 self.deliver(&bridge::error(
                     id,
                     "UPDATE_UNAVAILABLE",
-                    "更新协调还没有启动",
+                    i18n::BRIDGE_UPDATES_NOT_STARTED.get(),
                 ));
             }
             return;
@@ -1325,7 +1329,11 @@ impl App {
                     args,
                 });
             } else {
-                self.deliver(&bridge::error(id, "SERVICE_BUSY", "服务尚未就绪"));
+                self.deliver(&bridge::error(
+                    id,
+                    "SERVICE_BUSY",
+                    i18n::BRIDGE_SERVICE_NOT_READY.get(),
+                ));
             }
             return;
         }
@@ -1343,7 +1351,11 @@ impl App {
         };
         let endpoint = serving.agent_endpoint();
         let Some(agents) = self.agents.clone() else {
-            self.deliver(&bridge::error(id, "SERVICE_UNAVAILABLE", "服务暂时不可用"));
+            self.deliver(&bridge::error(
+                id,
+                "SERVICE_UNAVAILABLE",
+                i18n::BRIDGE_SERVICE_UNAVAILABLE.get(),
+            ));
             return;
         };
         if !self.take_ui_slot(id) {
@@ -1365,7 +1377,11 @@ impl App {
             });
         if spawned.is_err() {
             self.ui_in_flight = self.ui_in_flight.saturating_sub(1);
-            self.deliver(&bridge::error(id, "SERVICE_BUSY", "服务尚未就绪"));
+            self.deliver(&bridge::error(
+                id,
+                "SERVICE_BUSY",
+                i18n::BRIDGE_SERVICE_NOT_READY.get(),
+            ));
         }
     }
 
@@ -1374,7 +1390,11 @@ impl App {
     /// （`UiReply` / `HostReply`），旧页面的应答也释放。
     fn take_ui_slot(&mut self, id: u64) -> bool {
         if self.ui_in_flight >= MAX_UI_IN_FLIGHT {
-            self.deliver(&bridge::error(id, "SERVICE_BUSY", "界面请求太多，稍后再试"));
+            self.deliver(&bridge::error(
+                id,
+                "SERVICE_BUSY",
+                i18n::BRIDGE_TOO_MANY_REQUESTS.get(),
+            ));
             return false;
         }
         self.ui_in_flight += 1;
@@ -1391,7 +1411,7 @@ impl App {
             self.deliver(&bridge::error(
                 id,
                 "SOURCE_CONFLICT",
-                "数据源冲突，需要先选择数据源",
+                i18n::BRIDGE_SOURCE_CONFLICT.get(),
             ));
             return;
         };
@@ -1400,7 +1420,7 @@ impl App {
         let call = match crate::ui_api::parse(input) {
             Ok(call) => call,
             Err(code) => {
-                self.deliver(&bridge::error(id, code, "界面请求不合格"));
+                self.deliver(&bridge::error(id, code, i18n::BRIDGE_BAD_REQUEST.get()));
                 return;
             }
         };
@@ -1464,7 +1484,7 @@ impl App {
             None => self.deliver(&bridge::error(
                 js_id,
                 "SERVICE_UNAVAILABLE",
-                "服务暂时不可用",
+                i18n::BRIDGE_SERVICE_UNAVAILABLE.get(),
             )),
         }
     }
@@ -1657,10 +1677,10 @@ impl App {
     /// that boot finds the conflict on disk and records the choice the same way.
     fn choose_source(&mut self, choice: SourceChoice) -> Result<(), (&'static str, &'static str)> {
         if self.choosing {
-            return Err(("SOURCE_CHOICE_RUNNING", "正在按上一次的选择启动"));
+            return Err(("SOURCE_CHOICE_RUNNING", i18n::BRIDGE_CHOICE_RUNNING.get()));
         }
         if self.conflict.is_none() || self.quitting {
-            return Err(("SOURCE_NOT_IN_CONFLICT", "现在没有需要选择的数据来源"));
+            return Err(("SOURCE_NOT_IN_CONFLICT", i18n::BRIDGE_NOT_IN_CONFLICT.get()));
         }
         let held = match std::mem::replace(&mut self.service, Service::Booting) {
             Service::Conflict { held } => Some(held),
@@ -1671,7 +1691,7 @@ impl App {
             }
             other => {
                 self.service = other;
-                return Err(("SOURCE_NOT_IN_CONFLICT", "现在没有需要选择的数据来源"));
+                return Err(("SOURCE_NOT_IN_CONFLICT", i18n::BRIDGE_NOT_IN_CONFLICT.get()));
             }
         };
         crate::log(

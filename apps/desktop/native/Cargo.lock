@@ -203,6 +203,7 @@ dependencies = [
  "atm-agents",
  "atm-domain",
  "atm-install-state",
+ "atm-locale",
  "atm-metrics",
  "atm-service",
  "atm-store",

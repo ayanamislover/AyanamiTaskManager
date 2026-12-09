@@ -15,6 +15,8 @@ publish.workspace = true
 atm-agents = { path = "../agents" }
 atm-domain = { path = "../domain" }
 atm-install-state = { path = "../install-state" }
+# 通知标题与更新提示按宿主的当前语言（ADR-018，src/i18n.rs）。
+atm-locale = { path = "../locale" }
 atm-service = { path = "../service" }
 # W5g 更新协调：清单、事务日志与诊断状态是 JSON。
 serde = { workspace = true }
