@@ -44,6 +44,7 @@ import {
   isV3,
   VERSIONED_FILES,
 } from "./version-sites.js";
+import { withLanguage } from "./language-env.js";
 
 const root = resolve(process.cwd());
 const args = process.argv.slice(2);
@@ -60,6 +61,8 @@ function step(title: string): void {
 function run(command: string, commandArgs: string[], options: { cwd?: string } = {}): number {
   const result = spawnSync(command, commandArgs, {
     cwd: options.cwd ?? root,
+    // 装的是用户自己的真实安装：不继承本 shell 的 ATM_LANG，也不钉语言，跟随用户在设置里的选择（ADR-018 第 6 节）。
+    env: withLanguage(process.env, "user"),
     stdio: "inherit",
     windowsHide: true,
     shell: false,

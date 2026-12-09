@@ -63,6 +63,7 @@ import {
   writeShortcut,
   type ShortcutFields,
 } from "./windows-text.js";
+import { languageArg, withLanguage } from "./language-env.js";
 
 const root = resolve(process.cwd());
 const drillRoot = resolve(root, "output", "drill");
@@ -142,16 +143,19 @@ class Sandbox {
     this.registry = registryBase(this.dir);
   }
   env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      ATM_SETUP_SANDBOX: this.dir,
-      ATM_DATA_DIR: this.data,
-      ATM3_DATA_DIR: this.v3,
-      // 合成的 LOCALAPPDATA / APPDATA：宿主、WebView2 与任何按已知文件夹找东西的代码都落在沙箱里。
-      LOCALAPPDATA: join(this.dir, "localappdata"),
-      APPDATA: join(this.dir, "appdata"),
-      ...extra,
-    };
+    const env: NodeJS.ProcessEnv = withLanguage(
+      {
+        ...process.env,
+        ATM_SETUP_SANDBOX: this.dir,
+        ATM_DATA_DIR: this.data,
+        ATM3_DATA_DIR: this.v3,
+        // 合成的 LOCALAPPDATA / APPDATA：宿主、WebView2 与任何按已知文件夹找东西的代码都落在沙箱里。
+        LOCALAPPDATA: join(this.dir, "localappdata"),
+        APPDATA: join(this.dir, "appdata"),
+        ...extra,
+      },
+      languageArg(),
+    );
     for (const key of [
       "ATM_SETUP_DIE_AFTER",
       "ATM_SETUP_FAIL_AT",

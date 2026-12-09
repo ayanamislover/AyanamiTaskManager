@@ -36,6 +36,7 @@ import {
   type SmokeHost,
   type SmokeRenderer,
 } from "./smoke-host.js";
+import { languageArg, withLanguage } from "./language-env.js";
 
 const native = join(repoRoot, "apps", "desktop", "native");
 const fixture = join(outputRoot, "source-choice-fixture", "L");
@@ -98,14 +99,17 @@ function environment(dataDir?: string): NodeJS.ProcessEnv {
         !["ATM_DATA_DIR", "AYANAMI_TASK_DATA_DIR", "ATM3_DATA_DIR"].includes(entry[0]),
     ),
   );
-  return {
-    ...inherited,
-    LOCALAPPDATA: join(home, "Local"),
-    APPDATA: join(home, "Roaming"),
-    ATM_SMOKE_CORE_USERPROFILE: home,
-    ATM_DEV_REPOSITORY_ROOT: repoRoot,
-    ...(dataDir ? { ATM_DATA_DIR: dataDir } : {}),
-  };
+  return withLanguage(
+    {
+      ...inherited,
+      LOCALAPPDATA: join(home, "Local"),
+      APPDATA: join(home, "Roaming"),
+      ATM_SMOKE_CORE_USERPROFILE: home,
+      ATM_DEV_REPOSITORY_ROOT: repoRoot,
+      ...(dataDir ? { ATM_DATA_DIR: dataDir } : {}),
+    },
+    languageArg(),
+  );
 }
 
 const readJson = (path: string): Record<string, unknown> | null =>

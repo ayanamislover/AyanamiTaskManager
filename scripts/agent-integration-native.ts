@@ -35,6 +35,7 @@ import {
   type SmokeHost,
   type SmokeRenderer,
 } from "./smoke-host.js";
+import { languageArg, withLanguage } from "./language-env.js";
 
 const native = join(repoRoot, "apps", "desktop", "native");
 const shotsDir = assertSandboxDataDir(join(outputRoot, "agent-integration-native"));
@@ -125,13 +126,16 @@ async function run(): Promise<void> {
         !["ATM_DATA_DIR", "AYANAMI_TASK_DATA_DIR", "ATM3_DATA_DIR"].includes(entry[0]),
     ),
   );
-  const env = {
-    ...inherited,
-    LOCALAPPDATA: join(home, "Local"),
-    APPDATA: join(home, "Roaming"),
-    ATM_SMOKE_CORE_USERPROFILE: home,
-    ATM_DEV_REPOSITORY_ROOT: repoRoot,
-  };
+  const env = withLanguage(
+    {
+      ...inherited,
+      LOCALAPPDATA: join(home, "Local"),
+      APPDATA: join(home, "Roaming"),
+      ATM_SMOKE_CORE_USERPROFILE: home,
+      ATM_DEV_REPOSITORY_ROOT: repoRoot,
+    },
+    languageArg(),
+  );
   // Skills 的来源 `<L>\skills`：开发布局没有安装包，服务起来之后放一份仓库里的（启动前就建 `L` 会被当成
   // 一个要转换的 2.x 根）。
   const l = join(home, "Local", "AyanamiTaskManager");

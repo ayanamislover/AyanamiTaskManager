@@ -21,6 +21,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { chromium, type Browser, type Page } from "@playwright/test";
 import { applyRunRestore, loginItemRestorePlan, readRunSnapshot } from "./login-item-guard.js";
 import { assertSmokeHost } from "./package-native.js";
+import { withLanguage, type ScriptLanguage } from "./language-env.js";
 
 export type SmokeRuntime = {
   endpoint: string;
@@ -173,7 +174,11 @@ export function assertSandboxDataDir(
  * ATM_SMOKE_CORE_USERPROFILE 拿合成 home，APPDATA / LOCALAPPDATA 也指进沙箱——于是界面上读 Agent
  * 集成状态时，读到的是沙箱里的空配置，不是这台机器上真实的 Agent 配置。
  */
-export function smokeHostEnvironment(dataDir: string, home: string): NodeJS.ProcessEnv {
+export function smokeHostEnvironment(
+  dataDir: string,
+  home: string,
+  language: ScriptLanguage = "zh-CN",
+): NodeJS.ProcessEnv {
   const own = {
     ATM_DATA_DIR: dataDir,
     ATM3_DATA_DIR: v3Root(home),
@@ -192,7 +197,7 @@ export function smokeHostEnvironment(dataDir: string, home: string): NodeJS.Proc
         entry[1] !== undefined && !replaced.has(entry[0].toUpperCase()),
     ),
   );
-  return { ...inherited, ...own };
+  return withLanguage({ ...inherited, ...own }, language);
 }
 
 /**

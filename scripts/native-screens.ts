@@ -36,6 +36,7 @@ import {
   type SmokeHost,
   type SmokeRenderer,
 } from "./smoke-host.js";
+import { languageArg, withLanguage } from "./language-env.js";
 
 type Backend = "v2" | "v3";
 const backend = ((): Backend => {
@@ -451,13 +452,16 @@ async function runV3(): Promise<void> {
         !["ATM_DATA_DIR", "AYANAMI_TASK_DATA_DIR", "ATM3_DATA_DIR"].includes(entry[0]),
     ),
   );
-  const env = {
-    ...inherited,
-    LOCALAPPDATA: join(home, "Local"),
-    APPDATA: join(home, "Roaming"),
-    ATM_SMOKE_CORE_USERPROFILE: home,
-    ATM_DEV_REPOSITORY_ROOT: repoRoot,
-  };
+  const env = withLanguage(
+    {
+      ...inherited,
+      LOCALAPPDATA: join(home, "Local"),
+      APPDATA: join(home, "Roaming"),
+      ATM_SMOKE_CORE_USERPROFILE: home,
+      ATM_DEV_REPOSITORY_ROOT: repoRoot,
+    },
+    languageArg(),
+  );
   const loginItems = snapshotLoginItems([executable]);
   const host: SmokeHost = startSmokeHost({ executable, v3Dir: n, env });
   try {
