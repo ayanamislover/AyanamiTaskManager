@@ -313,7 +313,7 @@ describe("data tools in English", () => {
       "<strong>Keep 3.0</strong>",
       "nothing to convert",
       "Your last choice didn",
-      "Reason (verbatim)",
+      "Reason (as reported)",
       "Keep 3.0 and continue",
     ]) {
       expect(markup).toContain(text);
@@ -390,7 +390,7 @@ describe("data tools in English", () => {
     );
     expectEnglish(markup);
     expect(markup).toContain("Restore deleted projects from past backups");
-    expect(markup).toContain('aria-label="Restore from past backups"');
+    expect(markup).toContain('aria-label="Restore deleted projects from past backups"');
   });
 });
 

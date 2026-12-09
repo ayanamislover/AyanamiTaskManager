@@ -5,6 +5,24 @@ import type { errors as zh } from "../zh-CN/errors.js";
 const invalidField = (field: string) => `Invalid value: ${field}`;
 
 /**
+ * 带 `FIELD_*` 子码的字段（服务端的 API 字段名）→ 界面上的叫法，与知识库编辑器、临时任务、记录的字段名一致。
+ * 不在表里的照原样显示字段名。
+ */
+const fieldLabels: Record<string, string> = {
+  title: "Title",
+  slug: "Slug",
+  summary: "Summary",
+  use_when: "Use when",
+  tags: "Tags",
+  applies_to: "Applies to",
+  aliases: "Aliases",
+  body_markdown: "Markdown body",
+  source_refs: "Sources",
+  note: "Note",
+};
+const fieldLabel = (field: string) => fieldLabels[field] ?? field;
+
+/**
  * 通用码的子码（`error.reason`，ADR-018 第 3 节第 5 条）→ 英文。子码在 Rust 的构造点写下，只经 `ui-bridge`
  * 到界面；`ui-bridge/tests/i18n.rs` 核对每个子码都在这里。带字段的几条用逐项问题里的字段名。
  */
@@ -31,9 +49,9 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   LEGACY_EXPORTS_MISSING: "This computer has no 2.x export folder.",
   LEGACY_EXPORT_FILE_MISSING: "That file is no longer in the export folder.",
   KNOWLEDGE_ARCHIVED: "Archived entries can't be edited. Restore the entry first.",
-  FIELD_REQUIRED: (field) => `Missing value: ${field}`,
-  FIELD_TOO_LONG: (field) => `Too long: ${field}`,
-  FIELD_TOO_MANY: (field) => `Too many items: ${field}`,
+  FIELD_REQUIRED: (field) => `Missing value: ${fieldLabel(field)}`,
+  FIELD_TOO_LONG: (field) => `Too long: ${fieldLabel(field)}`,
+  FIELD_TOO_MANY: (field) => `Too many items: ${fieldLabel(field)}`,
   DATE_FORMAT: "Dates must use the YYYY-MM-DD format.",
   TITLE_LENGTH: "Title must be 1–400 characters.",
   PERCENT_RANGE: "Progress must be between 0 and 100.",
@@ -118,12 +136,14 @@ const lifecycleTexts: Record<string, string> = {
  * `INVALID_RESPONSE` 的 `details.reason`：客户端或界面自己判出来的坏应答（`packages/client` 的
  * `cursor-drain.ts`、界面 `cursor-collection.ts` 的分页校验；后者的中文 message 取 `shell.pagination`）。
  */
+const pagingFailed = "The list couldn't be loaded completely. Try again.";
+/** 分页子码对用户都是同一件事；子码与计数由 `ErrorState` 放进诊断区。 */
 const invalidResponse: Record<string, string> = {
-  DRAIN_LIMIT_REACHED: "Reached the safe limit for loading pages. Continue from where it stopped.",
-  INVALID_PAGE: "A page of results came back malformed.",
-  MISSING_NEXT_CURSOR: "A page said there was more but didn't say where to continue.",
-  REPEATED_CURSOR: "Paging returned a position it had already returned.",
-  INVALID_DRAIN_LIMIT: "The page limit for loading a list isn't valid.",
+  DRAIN_LIMIT_REACHED: pagingFailed,
+  INVALID_PAGE: pagingFailed,
+  MISSING_NEXT_CURSOR: pagingFailed,
+  REPEATED_CURSOR: pagingFailed,
+  INVALID_DRAIN_LIMIT: pagingFailed,
 };
 
 const migration = say(

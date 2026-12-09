@@ -42,9 +42,9 @@ export const shell: Messages<typeof zh> = {
     emptyText: "Try a shorter or more specific keyword.",
   },
   pagination: {
-    drainLimit: "Paged read hit the safety limit; continue with the resume cursor",
-    invalidPage: "A page came back in an invalid shape",
-    missingNextCursor: "A page said hasMore=true but returned no nextCursor",
-    repeatedCursor: "A page returned a cursor that was already seen",
+    drainLimit: "The list couldn't be loaded completely. Try again.",
+    invalidPage: "The list couldn't be loaded completely. Try again.",
+    missingNextCursor: "The list couldn't be loaded completely. Try again.",
+    repeatedCursor: "The list couldn't be loaded completely. Try again.",
   },
 };

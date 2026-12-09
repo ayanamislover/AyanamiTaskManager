@@ -6,7 +6,7 @@ export const project: Messages<typeof zh> = {
     description: (code) => `Workspace for project ${code}.`,
     publishUpdate: "Publish update",
     dataTools: "Data tools",
-    startAgent: "Start agent session",
+    startAgent: "Start session",
     agentRuleWithCode: (rule, code) => `${rule}\nProject code: ${code}`,
     notifyAgentRuleCopied: "Copied the agent start rule and project code",
     notifyAgentBeginHint: "Ask your agent to call atm_begin with this project's code",

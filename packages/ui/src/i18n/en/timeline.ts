@@ -48,7 +48,7 @@ export const timeline: Messages<typeof zh> = {
       cancelled: (label) => seq("Cancelled task ", label),
       reopened: (label) => seq("Reopened ", label),
       moved: (label) => seq("Moved task ", label),
-      readied: (label) => seq(label, " moved from backlog to ready"),
+      readied: (label) => seq(label, " moved from Backlog to Ready"),
       relations: (label, changes) =>
         seq(
           "Changed relations of ",

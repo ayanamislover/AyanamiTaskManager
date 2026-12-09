@@ -191,7 +191,7 @@ export const data: Messages<typeof zh> = {
     unusable: "Unusable",
   },
   deletedRecovery: {
-    aria: "Restore from past backups",
+    aria: "Restore deleted projects from past backups",
     title: "Restore deleted projects from past backups",
     hint: "Imported as new projects without overwriting existing ones",
     noBackups: "No full backups",

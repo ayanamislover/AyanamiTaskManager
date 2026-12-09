@@ -40,7 +40,7 @@ pub fn install_unfinished(entry: &str) -> String {
 
 pub const KEEPALIVE_RESET_TITLE: Text = Text::new(
     "AyanamiTaskManager 曾停止自动恢复",
-    "AyanamiTaskManager had stopped restarting itself",
+    "Automatic restart was paused",
 );
 
 pub fn keepalive_reset_body(exits: usize) -> String {

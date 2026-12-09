@@ -195,7 +195,7 @@ describe("项目页英文渲染不漏中文（第 3 批）", () => {
       "Workspace for project ATM.",
       "Publish update",
       "Data tools",
-      "Start agent session",
+      "Start session",
       "Restore project",
       "Move to Trash",
       "New task",
@@ -289,7 +289,7 @@ describe("项目页英文渲染不漏中文（第 3 批）", () => {
       'aria-label="Actions for ATM-T-7"',
       "Submit for review",
       "Back to Ready",
-      "No one on it",
+      "Unattended",
       "Ready to close",
       "Possibly done",
     ])

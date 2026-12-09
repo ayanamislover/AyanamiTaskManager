@@ -17,7 +17,7 @@ export const reconcile: Messages<typeof zh> = {
     LEASE_EXPIRED_ONLINE: "Online, claim expired",
     STALLED: "Stalled",
     CLOSABLE_PARENT: "Ready to close",
-    UNOWNED: "No one on it",
+    UNOWNED: "Unattended",
     POSSIBLY_COMPLETE: "Possibly done",
   },
   suggested: {

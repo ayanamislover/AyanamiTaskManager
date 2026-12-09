@@ -51,7 +51,7 @@ describe("canonical WorkItem UI actions", () => {
     expect(operations("IN_PROGRESS", false, "en")).toEqual([
       ["block", "Block"],
       ["wait_agent", "Wait on agent"],
-      ["wait_user", "Wait on user"],
+      ["wait_user", "Wait on you"],
       ["verify", "Submit for review"],
       ["cancel", "Cancel"],
     ]);

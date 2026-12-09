@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AyanamiClientError } from "@ayanami-task/client";
-import { catalogs, i18nFor } from "../src/i18n/index.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ErrorState, pagingDiagnostic } from "../src/components/async-state.js";
+import { catalogs, i18nFor, LanguageProvider } from "../src/i18n/index.js";
 import { reasonTexts } from "../src/i18n/en/errors.js";
 import type { ErrorInfo } from "../src/i18n/error-info.js";
 import { codesWithoutEnglish, renderProblems, type ErrorCatalog } from "./error-catalog-check.js";
@@ -52,16 +55,67 @@ describe("错误目录", () => {
     ).not.toBe(plain);
   });
 
-  it("界面自己判出的坏应答（INVALID_RESPONSE + details.reason）各有说法", () => {
+  it("分页坏应答（INVALID_RESPONSE + 分页子码）英文只说一句白话，子码与计数进诊断区", () => {
     const fallback = en.code.INVALID_RESPONSE!(info("INVALID_RESPONSE"));
-    const texts = [
+    const reasons = [
       "DRAIN_LIMIT_REACHED",
       "INVALID_PAGE",
       "MISSING_NEXT_CURSOR",
       "REPEATED_CURSOR",
       "INVALID_DRAIN_LIMIT",
-    ].map((reason) => en.code.INVALID_RESPONSE!(info("INVALID_RESPONSE", { details: { reason } })));
-    expect(new Set([...texts, fallback]).size).toBe(texts.length + 1);
+    ];
+    const texts = reasons.map((reason) =>
+      en.code.INVALID_RESPONSE!(info("INVALID_RESPONSE", { details: { reason } })),
+    );
+    expect(new Set(texts)).toEqual(new Set(["The list couldn't be loaded completely. Try again."]));
+    expect(texts[0]).not.toBe(fallback);
+    const drained = new AyanamiClientError({
+      code: "INVALID_RESPONSE",
+      message: "分页读取达到安全上限，请使用 resume cursor 继续",
+      status: 502,
+      details: { reason: "DRAIN_LIMIT_REACHED", pageCount: 200, resumeCursor: "c-9", extra: null },
+    });
+    expect(pagingDiagnostic(drained)).toBe(
+      "DRAIN_LIMIT_REACHED · pageCount=200 · resumeCursor=c-9",
+    );
+    expect(pagingDiagnostic(new Error("x"))).toBeNull();
+    expect(
+      pagingDiagnostic(
+        new AyanamiClientError({
+          code: "INVALID_RESPONSE",
+          message: "坏",
+          status: 502,
+          details: { reason: "NON_JSON_RESPONSE" },
+        }),
+      ),
+    ).toBeNull();
+    const render = (lang: "zh-CN" | "en") =>
+      renderToStaticMarkup(
+        createElement(
+          LanguageProvider,
+          { bridge: { language: { preference: lang, resolved: lang, source: "preference" } } },
+          createElement(ErrorState, { error: drained }),
+        ),
+      );
+    expect(render("en")).toContain("The list couldn&#x27;t be loaded completely. Try again.");
+    expect(render("en")).toContain('data-diagnostic=""');
+    expect(render("en")).toContain("DRAIN_LIMIT_REACHED · pageCount=200");
+    // 中文的原话本身就是技术说明，不再另起诊断区。
+    expect(render("zh-CN")).toContain("分页读取达到安全上限");
+    expect(render("zh-CN")).not.toContain("data-diagnostic");
+  });
+
+  it("FIELD_* 子码按界面上的字段叫法说出是哪一项，表里没有的照原样", () => {
+    const text = (reason: string, path: string) =>
+      en.code.INVALID_ARGUMENT!(
+        info("INVALID_ARGUMENT", { reason, details: { issues: [{ path, problem: "missing" }] } }),
+      );
+    expect(text("FIELD_REQUIRED", "summary")).toBe("Missing value: Summary");
+    expect(text("FIELD_TOO_LONG", "body_markdown")).toBe("Too long: Markdown body");
+    expect(text("FIELD_TOO_MANY", "source_refs")).toBe("Too many items: Sources");
+    expect(text("FIELD_REQUIRED", "expected_revision_id")).toBe(
+      "Missing value: expected_revision_id",
+    );
   });
 
   it("功能不可用按子码区分", () => {

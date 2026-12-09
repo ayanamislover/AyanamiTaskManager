@@ -38,7 +38,7 @@ export const dispatch: Messages<typeof zh> = {
   },
   fields: {
     permissionMode: "Permission mode",
-    concurrency: "Run at once",
+    concurrency: "Sessions at once",
     concurrencyAria: "Maximum sessions running at once",
     model: "Model",
     modelPlaceholder: "Claude Code default",

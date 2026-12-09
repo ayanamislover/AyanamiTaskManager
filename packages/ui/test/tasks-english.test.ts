@@ -289,7 +289,7 @@ describe("task area renders in English", () => {
     expectNoChinese(board);
 
     const tree = renderView("tree");
-    expect(tree).toContain("From ATM-T-1");
+    expect(tree).toContain("Found while working on ATM-T-1");
     expect(tree).toContain("Found 2");
     expectNoChinese(tree);
 

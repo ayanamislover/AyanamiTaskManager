@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
+import { errorInfo } from "../i18n/error-info.js";
 import { useI18n, useT } from "../i18n/index.js";
 
 export function LoadingRows({ count = 4 }: { count?: number }) {
@@ -84,14 +85,42 @@ export function ErrorState({
   title?: ReactNode;
 }) {
   const i18n = useI18n();
+  // 中文的原话本身就是技术说明；英文只给一句白话，技术细节进诊断区（不翻译、不参与漏翻检查）。
+  const diagnostic =
+    message === undefined && i18n.lang !== "zh-CN" ? pagingDiagnostic(error) : null;
   return (
     <div className="atm-error">
       <div>
         <strong>{title ?? i18n.t.common.loadFailed}</strong>
         <div>{message ?? i18n.errorText(error)}</div>
+        {diagnostic ? (
+          <code className="atm-row-sub" data-diagnostic="">
+            {diagnostic}
+          </code>
+        ) : null}
       </div>
     </div>
   );
+}
+
+/** 界面与客户端自己判出的分页错误（`INVALID_RESPONSE` 的分页子码）：子码加上 details 里的计数与续读位置。 */
+const PAGING_REASONS = new Set([
+  "DRAIN_LIMIT_REACHED",
+  "INVALID_PAGE",
+  "MISSING_NEXT_CURSOR",
+  "REPEATED_CURSOR",
+  "INVALID_DRAIN_LIMIT",
+]);
+
+export function pagingDiagnostic(error: unknown): string | null {
+  const info = errorInfo(error);
+  const reason = info.details?.reason;
+  if (info.code !== "INVALID_RESPONSE" || typeof reason !== "string" || !PAGING_REASONS.has(reason))
+    return null;
+  const facts = Object.entries(info.details ?? {})
+    .filter(([key, value]) => key !== "reason" && ["string", "number"].includes(typeof value))
+    .map(([key, value]) => `${key}=${String(value)}`);
+  return [reason, ...facts].join(" · ");
 }
 
 /**
