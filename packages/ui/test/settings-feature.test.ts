@@ -10,6 +10,8 @@ import { SettingsPage } from "../src/features/settings.js";
 
 const featurePath = join(process.cwd(), "packages", "ui", "src", "features", "settings.tsx");
 const panelsPath = join(process.cwd(), "packages", "ui", "src", "features", "settings-panels.tsx");
+/** 文字已迁进目录（ADR-018）：读源码的契约连同中文目录一起看。 */
+const catalogPath = join(process.cwd(), "packages", "ui", "src", "i18n", "zh-CN", "settings.ts");
 
 function client(): AyanamiClient {
   return {
@@ -91,7 +93,9 @@ function renderSettings(
 }
 
 function settingsSource() {
-  return `${readFileSync(featurePath, "utf8")}\n${readFileSync(panelsPath, "utf8")}`;
+  return [featurePath, panelsPath, catalogPath]
+    .map((path) => readFileSync(path, "utf8"))
+    .join("\n");
 }
 
 function missingSettingsContracts(source: string): string[] {
@@ -199,7 +203,7 @@ describe("Settings feature", () => {
     expect(markup.indexOf("维护与 Windows")).toBeLessThan(markup.indexOf("MCP 连接配置"));
     expect(markup.indexOf("MCP 连接配置")).toBeLessThan(markup.indexOf("复制本次运行 HTTP"));
     const source = readFileSync(featurePath, "utf8");
-    expect(source.indexOf("MCP 连接配置")).toBeLessThan(source.indexOf("<McpBridgePanel"));
+    expect(source.indexOf("{t.mcp.title}")).toBeLessThan(source.indexOf("<McpBridgePanel"));
   });
 
   it("关键 Settings 契约有阳性变异红灯", () => {

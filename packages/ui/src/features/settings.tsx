@@ -16,14 +16,15 @@ import type {
   McpClient,
   NotificationMode,
 } from "../contracts.js";
+import { useI18n } from "../i18n/index.js";
 import { McpBridgePanel } from "../mcp-bridge-panel.js";
-import { agentClientLabel, agentIntegrationErrorMessage, formatTime } from "../presentation.js";
+import { agentClientLabel, formatTime } from "../presentation.js";
 import { ServiceStatus } from "../shell/service-status.js";
 import { AgentIntegrationCard } from "./agent-integration-card.js";
 import { DispatchPanel } from "./dispatch-panel.js";
 import { KnowledgeBackupPanel } from "./knowledge-backup-panel.js";
 import { MobileSyncPanel } from "./mobile-sync-panel.js";
-import { NotificationPolicy } from "./settings-panels.js";
+import { NotificationPolicy, updateStatusText } from "./settings-panels.js";
 import { LanguageSetting } from "./language-setting.js";
 
 export function SettingsPage({
@@ -37,6 +38,8 @@ export function SettingsPage({
   notify: Notify;
 }) {
   const queryClient = useQueryClient();
+  const i18n = useI18n();
+  const t = i18n.t.settings;
   const query = useQuery({ queryKey: ["status"], queryFn: () => client.status() });
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => client.settings.list() });
   const configs = useQuery({
@@ -58,8 +61,9 @@ export function SettingsPage({
   const [autoLaunch, setAutoLaunch] = useState<boolean | null>(null);
   const [memoryProfile, setMemoryProfile] = useState<boolean | null>(null);
   const [memoryProfilePending, setMemoryProfilePending] = useState(false);
-  const [memoryProfileError, setMemoryProfileError] = useState("");
-  const [memoryProfileNotice, setMemoryProfileNotice] = useState("");
+  // 存原始错误与条数，渲染时再出文字：切换语言后已显示的提示跟着变（ADR-018 第 1 节）。
+  const [memoryProfileError, setMemoryProfileError] = useState<unknown>(null);
+  const [memoryProfileSynced, setMemoryProfileSynced] = useState<number | null>(null);
   const [dailyEnabled, setDailyEnabled] = useState(true);
   const [dailyKeep, setDailyKeep] = useState(2);
   const [weeklyKeep, setWeeklyKeep] = useState(2);
@@ -78,7 +82,7 @@ export function SettingsPage({
       ?.getMemoryProfile?.()
       .then(setMemoryProfile)
       .catch((error: unknown) => {
-        setMemoryProfileError(error instanceof Error ? error.message : String(error));
+        setMemoryProfileError(error ?? new Error(String(error)));
       });
   }, [desktop]);
   useEffect(() => {
@@ -113,7 +117,7 @@ export function SettingsPage({
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
-      notify("设置已保存");
+      notify(t.saved);
     },
   });
   const manageIntegration = useMutation({
@@ -122,15 +126,16 @@ export function SettingsPage({
     onSuccess: async (result, variables) => {
       if (result.preview) {
         setIntegrationPreview({ client: variables.client, ...result.preview });
-        notify(`${agentClientLabel(variables.client)} 修改预览已生成`);
+        notify(t.integrations.previewReady(agentClientLabel(variables.client)));
         return;
       }
       setIntegrationPreview(null);
       await queryClient.invalidateQueries({ queryKey: ["agent-integrations"] });
       notify(
-        `${agentClientLabel(variables.client)} Agent 接入已${
-          variables.action === "UNINSTALL" ? "卸载" : "更新"
-        }`,
+        t.integrations.changed(
+          agentClientLabel(variables.client),
+          variables.action === "UNINSTALL",
+        ),
       );
     },
   });
@@ -138,33 +143,31 @@ export function SettingsPage({
     mutationFn: () => desktop!.checkForUpdates!(),
     onSuccess: (status) => {
       queryClient.setQueryData(["desktop-update-status"], status);
-      notify(status?.message ?? "更新检查已启动");
+      notify(status ? updateStatusText(status, i18n).message : t.update.checkStarted);
     },
   });
   const applyUpdate = useMutation({
     mutationFn: () => desktop!.applyUpdate!(),
     onSuccess: (status) => {
       queryClient.setQueryData(["desktop-update-status"], status);
-      notify(status?.message ?? "正在安装更新");
+      notify(status ? updateStatusText(status, i18n).message : t.update.installStarted);
     },
   });
   const updateReady = updateStatus.data?.code === "UPDATE_READY";
   const updateInstalling = updateStatus.data?.code === "INSTALLING";
+  const updateText = updateStatus.data ? updateStatusText(updateStatus.data, i18n) : null;
   const copy = async (text: string, label: string) => {
     if (desktop?.copyText) await desktop.copyText(text);
     else await navigator.clipboard.writeText(text);
-    notify(`${label}已复制`);
+    notify(t.mcp.copied(label));
   };
   return (
     <>
-      <PageHead
-        title="设置"
-        description="本地服务、Agent 接入、手机同步、自动备份和 Windows 启动行为。"
-      />
+      <PageHead title={t.title} description={t.description} />
       <div className="atm-settings-grid">
         <section className="atm-panel">
           <div className="atm-panel-head">
-            <h2>服务与数据库</h2>
+            <h2>{t.service.title}</h2>
           </div>
           {query.isLoading ? (
             <LoadingRows />
@@ -174,8 +177,8 @@ export function SettingsPage({
             <div className="atm-panel-body atm-form">
               <div className="atm-row">
                 <div>
-                  <div className="atm-row-title">本地服务</div>
-                  <div className="atm-row-sub">仅绑定 127.0.0.1，并要求本地令牌</div>
+                  <div className="atm-row-title">{t.service.local}</div>
+                  <div className="atm-row-sub">{t.service.localHint}</div>
                 </div>
                 {/* 和侧栏那盏灯同一套说法：正常 / 异常，不借任务状态的「活动」「迁移失败」。 */}
                 <ServiceStatus
@@ -184,19 +187,25 @@ export function SettingsPage({
                   error={
                     query.data!.ok
                       ? null
-                      : new Error(
-                          `${(query.data!.projectFailures as unknown[] | undefined)?.length ?? 0} 个项目库未通过检查`,
-                        )
+                      : // 灯按码出文字：带上码，英文界面也说得出是库检查没过；中文显示这句。
+                        {
+                          code: "PROJECT_DB_QUICK_CHECK_FAILED",
+                          message: t.service.failedProjects(
+                            (query.data!.projectFailures as unknown[] | undefined)?.length ?? 0,
+                          ),
+                        }
                   }
                 />
               </div>
               <div className="atm-row">
                 <div>
-                  <div className="atm-row-title">SQLite</div>
+                  <div className="atm-row-title">{t.service.sqlite}</div>
                   <div className="atm-row-sub">
-                    FTS5 {String((query.data!.sqlite as any)?.fts5)} · trigram{" "}
-                    {String((query.data!.sqlite as any)?.trigram)} · WAL{" "}
-                    {String((query.data!.sqlite as any)?.wal)}
+                    {t.service.sqliteFeatures(
+                      String((query.data!.sqlite as any)?.fts5),
+                      String((query.data!.sqlite as any)?.trigram),
+                      String((query.data!.sqlite as any)?.wal),
+                    )}
                   </div>
                 </div>
                 <span className="atm-key">
@@ -205,10 +214,8 @@ export function SettingsPage({
               </div>
               <div className="atm-row">
                 <div>
-                  <div className="atm-row-title">项目</div>
-                  <div className="atm-row-sub">
-                    全部项目在同一个数据库里，启动时通过 quick_check
-                  </div>
+                  <div className="atm-row-title">{t.service.projects}</div>
+                  <div className="atm-row-sub">{t.service.projectsHint}</div>
                 </div>
                 <span className="atm-key">{String(query.data!.projectCount)}</span>
               </div>
@@ -218,7 +225,7 @@ export function SettingsPage({
         <KnowledgeBackupPanel client={client} notify={notify} />
         <section className="atm-panel atm-settings-integrations">
           <div className="atm-panel-head">
-            <h2>Agent 接入</h2>
+            <h2>{t.integrations.title}</h2>
           </div>
           <div className="atm-panel-body atm-form">
             {desktop?.getMcpConfigs ? (
@@ -229,26 +236,19 @@ export function SettingsPage({
                   <ErrorState error={configs.error} />
                 ) : (
                   <>
-                    <div className="atm-row-sub">
-                      只管理 ATM 的 MCP、全局规则 block 与三个 Skill；写入前备份，不覆盖其他内容。
-                    </div>
+                    <div className="atm-row-sub">{t.integrations.scope}</div>
                     {desktop?.setMemoryProfile ? (
                       <div className="atm-row" data-testid="memory-profile-toggle">
                         <div>
-                          <div className="atm-row-title">完整工具面（core + memory）</div>
-                          <div className="atm-row-sub">
-                            默认开启完整工具面。关闭会移除 memory 这个静态 Profile，只保留
-                            core（任务、进度与记录都在 core 里），但关闭后将失去
-                            atm_search、atm_knowledge_search、atm_knowledge_get、atm_knowledge_save
-                            四个工具。切换后请重载或重启 Agent 客户端。
-                          </div>
+                          <div className="atm-row-title">{t.integrations.memoryTitle}</div>
+                          <div className="atm-row-sub">{t.integrations.memoryHint}</div>
                           {memoryProfileError ? (
                             <div className="atm-inline-error" role="alert">
-                              切换失败，偏好未保存：{memoryProfileError}
+                              {t.integrations.memoryFailed(i18n.errorText(memoryProfileError))}
                             </div>
-                          ) : memoryProfileNotice ? (
+                          ) : memoryProfileSynced !== null ? (
                             <div className="atm-row-sub" role="status">
-                              {memoryProfileNotice}
+                              {t.integrations.memorySynced(memoryProfileSynced)}
                             </div>
                           ) : null}
                         </div>
@@ -257,17 +257,15 @@ export function SettingsPage({
                           disabled={memoryProfile === null || memoryProfilePending}
                           onClick={async () => {
                             setMemoryProfilePending(true);
-                            setMemoryProfileError("");
-                            setMemoryProfileNotice("");
+                            setMemoryProfileError(null);
+                            setMemoryProfileSynced(null);
                             try {
                               const result = await desktop.setMemoryProfile!(!memoryProfile);
                               setMemoryProfile(result.enabled);
                               const updated = result.clients.filter(
                                 (entry) => entry.status === "UPDATED",
                               ).length;
-                              setMemoryProfileNotice(
-                                `已同步 ${updated} 个 Agent 配置；请重载或重启客户端生效。`,
-                              );
+                              setMemoryProfileSynced(updated);
                               // 开关改的是「该装哪些 server」，已安装状态与可复制的配置文本
                               // 都跟着变，两个都要重新取，否则界面停在改之前的样子。
                               await queryClient.invalidateQueries({
@@ -275,15 +273,17 @@ export function SettingsPage({
                               });
                               await queryClient.invalidateQueries({ queryKey: ["mcp-configs"] });
                             } catch (error) {
-                              setMemoryProfileError(
-                                error instanceof Error ? error.message : String(error),
-                              );
+                              setMemoryProfileError(error ?? new Error(String(error)));
                             } finally {
                               setMemoryProfilePending(false);
                             }
                           }}
                         >
-                          {memoryProfilePending ? "正在同步" : memoryProfile ? "已开启" : "已关闭"}
+                          {memoryProfilePending
+                            ? t.integrations.memorySyncing
+                            : memoryProfile
+                              ? t.toggle.on
+                              : t.toggle.off}
                         </button>
                       </div>
                     ) : null}
@@ -306,7 +306,7 @@ export function SettingsPage({
                     {integrationPreview ? (
                       <details className="atm-integration-preview" open>
                         <summary>
-                          {agentClientLabel(integrationPreview.client)} 规则修改预览
+                          {t.integrations.previewTitle(agentClientLabel(integrationPreview.client))}
                         </summary>
                         <pre>{integrationPreview.proposed}</pre>
                       </details>
@@ -315,16 +315,16 @@ export function SettingsPage({
                 )}
               </>
             ) : (
-              <Empty title="浏览器预览模式" text="Agent 自动安装仅在桌面应用内可用。" />
+              <Empty title={t.integrations.browserTitle} text={t.integrations.browserText} />
             )}
-            <MutationErrorAlert error={agentIntegrationErrorMessage(manageIntegration.error)} />
+            <MutationErrorAlert error={manageIntegration.error} />
           </div>
         </section>
         <MobileSyncPanel client={client} notify={notify} {...(desktop ? { desktop } : {})} />
         <DispatchPanel client={client} notify={notify} {...(desktop ? { desktop } : {})} />
         <section className="atm-panel atm-settings-maintenance">
           <div className="atm-panel-head">
-            <h2>维护与 Windows</h2>
+            <h2>{t.maintenance.title}</h2>
           </div>
           <div className="atm-panel-body atm-settings-maintenance-grid">
             {/* 备份与通知策略只在读到之后才显示：表单的初始值只是占位，读失败时显示它们
@@ -338,14 +338,12 @@ export function SettingsPage({
                       checked={dailyEnabled}
                       onChange={(event) => setDailyEnabled(event.target.checked)}
                     />
-                    <span>每日首次空闲时自动备份活动项目</span>
+                    <span>{t.maintenance.dailyBackup}</span>
                   </label>
-                  <div className="atm-row-sub">
-                    内容与上一份完全一致时沿用旧备份，不会多占空间；超出保留份数的旧备份在维护时删除。
-                  </div>
+                  <div className="atm-row-sub">{t.maintenance.dailyBackupHint}</div>
                   <div className="atm-form-grid">
                     <div className="atm-field">
-                      <label htmlFor="daily-keep">每日备份保留数</label>
+                      <label htmlFor="daily-keep">{t.maintenance.dailyKeep}</label>
                       <input
                         id="daily-keep"
                         type="number"
@@ -356,7 +354,7 @@ export function SettingsPage({
                       />
                     </div>
                     <div className="atm-field">
-                      <label htmlFor="weekly-keep">每周备份保留数</label>
+                      <label htmlFor="weekly-keep">{t.maintenance.weeklyKeep}</label>
                       <input
                         id="weekly-keep"
                         type="number"
@@ -367,7 +365,7 @@ export function SettingsPage({
                       />
                     </div>
                     <div className="atm-field">
-                      <label htmlFor="other-keep">手动与操作前备份保留数</label>
+                      <label htmlFor="other-keep">{t.maintenance.otherKeep}</label>
                       <input
                         id="other-keep"
                         type="number"
@@ -383,7 +381,7 @@ export function SettingsPage({
               </>
             ) : settings.error && !settings.isFetching ? (
               <SectionLoadError
-                message="备份与通知设置没能读出来，暂时无法显示或修改。"
+                message={t.maintenance.loadFailed}
                 onRetry={() => void settings.refetch()}
               />
             ) : (
@@ -394,15 +392,15 @@ export function SettingsPage({
               {desktop?.setAutoLaunch ? (
                 <div className="atm-row">
                   <div>
-                    <div className="atm-row-title">登录时启动</div>
-                    <div className="atm-row-sub">登录后随机延迟 8–45 秒启动，并常驻托盘</div>
+                    <div className="atm-row-title">{t.maintenance.autoLaunch}</div>
+                    <div className="atm-row-sub">{t.maintenance.autoLaunchHint}</div>
                   </div>
                   <button
                     className="atm-button"
                     disabled={autoLaunch === null}
                     onClick={async () => setAutoLaunch(await desktop.setAutoLaunch!(!autoLaunch))}
                   >
-                    {autoLaunch ? "已开启" : "已关闭"}
+                    {autoLaunch ? t.toggle.on : t.toggle.off}
                   </button>
                 </div>
               ) : null}
@@ -412,17 +410,17 @@ export function SettingsPage({
                   data-testid="update-diagnostics"
                 >
                   <div>
-                    <div className="atm-row-title">自动更新</div>
+                    <div className="atm-row-title">{t.update.title}</div>
                     <div className="atm-row-sub">
                       {updateStatus.isLoading
-                        ? "正在读取最近结果…"
-                        : updateStatus.data
-                          ? `${updateStatus.data.message} · ${formatTime(updateStatus.data.at)}${
-                              updateStatus.data.outcome === "ERROR"
-                                ? `；${updateStatus.data.action}`
-                                : ""
-                            }`
-                          : "尚无更新检查记录"}
+                        ? t.update.loading
+                        : updateStatus.data && updateText
+                          ? t.update.line(
+                              updateText.message,
+                              formatTime(updateStatus.data.at, i18n),
+                              updateStatus.data.outcome === "ERROR" ? updateText.action : null,
+                            )
+                          : t.update.never}
                     </div>
                   </div>
                   <div className="atm-actions">
@@ -439,16 +437,16 @@ export function SettingsPage({
                         }`}
                       >
                         {updateStatus.data.outcome === "ERROR"
-                          ? "失败"
+                          ? t.update.badge.failed
                           : updateReady
-                            ? "可更新"
+                            ? t.update.badge.ready
                             : updateInstalling
-                              ? "安装中"
+                              ? t.update.badge.installing
                               : updateStatus.data.outcome === "SUCCESS"
-                                ? "已完成"
+                                ? t.update.badge.done
                                 : updateStatus.data.outcome === "IN_PROGRESS"
-                                  ? "检查中"
-                                  : "无更新"}
+                                  ? t.update.badge.checking
+                                  : t.update.badge.none}
                       </span>
                     ) : null}
                     {desktop.applyUpdate && updateReady ? (
@@ -457,7 +455,7 @@ export function SettingsPage({
                         disabled={applyUpdate.isPending}
                         onClick={() => applyUpdate.mutate()}
                       >
-                        立即更新
+                        {t.update.apply}
                       </button>
                     ) : null}
                     {desktop.checkForUpdates ? (
@@ -466,7 +464,7 @@ export function SettingsPage({
                         disabled={checkUpdate.isPending || updateInstalling}
                         onClick={() => checkUpdate.mutate()}
                       >
-                        立即检查
+                        {t.update.check}
                       </button>
                     ) : null}
                   </div>
@@ -481,7 +479,7 @@ export function SettingsPage({
                 disabled={savePolicy.isPending || settings.data === undefined}
                 onClick={() => savePolicy.mutate()}
               >
-                保存设置
+                {t.save}
               </button>
               <MutationErrorAlert error={savePolicy.error} />
             </div>
@@ -489,7 +487,7 @@ export function SettingsPage({
         </section>
         <section className="atm-panel atm-settings-mcp">
           <div className="atm-panel-head">
-            <h2>MCP 连接配置</h2>
+            <h2>{t.mcp.title}</h2>
           </div>
           <div className="atm-panel-body atm-form">
             {configs.isLoading && desktop?.getMcpConfigs ? (
@@ -498,39 +496,30 @@ export function SettingsPage({
               <ErrorState error={configs.error} />
             ) : configs.data ? (
               <>
-                <p className="atm-muted">
-                  Streamable HTTP 含本次运行的临时 endpoint/token；长期接入请使用 stdio 或通用配置。
-                </p>
+                <p className="atm-muted">{t.mcp.hint}</p>
                 <div className="atm-actions">
-                  {(
-                    [
-                      ["streamableHttp", "Streamable HTTP 配置", "复制本次运行 HTTP"],
-                      ["stdio", "stdio 配置", "复制 stdio"],
-                      ["generic", "通用 MCP 配置", "生成通用配置"],
-                      ["agentRule", "Agent 最短规则", "复制 Agent 最短规则"],
-                    ] as const
-                  ).map(([key, label, text]) => (
+                  {(["streamableHttp", "stdio", "generic", "agentRule"] as const).map((key) => (
                     <button
                       className="atm-button"
                       key={key}
-                      onClick={() => void copy(configs.data![key], label)}
+                      onClick={() => void copy(configs.data![key], t.mcp.configs[key].label)}
                     >
-                      {text}
+                      {t.mcp.configs[key].copy}
                     </button>
                   ))}
                   <button
                     className="atm-button"
                     onClick={async () => {
                       await client.status();
-                      notify("连接测试通过");
+                      notify(t.mcp.testPassed);
                     }}
                   >
-                    运行连接测试
+                    {t.mcp.test}
                   </button>
                 </div>
               </>
             ) : (
-              <Empty title="浏览器预览模式" text="MCP 配置仅在桌面应用内可用。" />
+              <Empty title={t.integrations.browserTitle} text={t.mcp.browserText} />
             )}
           </div>
         </section>
