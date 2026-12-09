@@ -86,10 +86,10 @@ pub struct AgentSave {
 fn text(field: &str, value: &str, max: usize) -> Result<String, DomainError> {
     let t = js_trim(value);
     if t.is_empty() {
-        return Err(invalid(field, format!("{field} 不能为空")));
+        return Err(invalid(field, format!("{field} 不能为空")).reason("FIELD_REQUIRED"));
     }
     if utf16_len(t) > max {
-        return Err(invalid(field, format!("{field} 最多 {max} 个字符")));
+        return Err(invalid(field, format!("{field} 最多 {max} 个字符")).reason("FIELD_TOO_LONG"));
     }
     Ok(t.to_owned())
 }
@@ -101,7 +101,7 @@ fn list(
     max: usize,
 ) -> Result<Vec<String>, DomainError> {
     if items.len() > max_items {
-        return Err(invalid(field, format!("{field} 最多 {max_items} 项")));
+        return Err(invalid(field, format!("{field} 最多 {max_items} 项")).reason("FIELD_TOO_MANY"));
     }
     items
         .iter()
@@ -118,10 +118,12 @@ fn opt_text(field: &str, value: Option<&str>, max: usize) -> Result<Option<Strin
 pub(crate) fn normalize(c: &Content) -> Result<Content, DomainError> {
     let use_when = c.use_when.clone().unwrap_or_default();
     if utf16_len(&use_when) > 2000 {
-        return Err(invalid("use_when", "use_when 最多 2000 个字符"));
+        return Err(invalid("use_when", "use_when 最多 2000 个字符").reason("FIELD_TOO_LONG"));
     }
     if utf16_len(&c.body_markdown) > 500_000 {
-        return Err(invalid("body_markdown", "body_markdown 最多 500000 个字符"));
+        return Err(
+            invalid("body_markdown", "body_markdown 最多 500000 个字符").reason("FIELD_TOO_LONG")
+        );
     }
     // 短查询走 LIKE，SQLite 把 NUL 当字符串终点：存进去却查不出来，入口就拒掉（2.x 同）。
     if c.body_markdown.contains('\0') {
@@ -131,7 +133,7 @@ pub(crate) fn normalize(c: &Content) -> Result<Content, DomainError> {
         ));
     }
     if c.source_refs.len() > 30 {
-        return Err(invalid("source_refs", "source_refs 最多 30 项"));
+        return Err(invalid("source_refs", "source_refs 最多 30 项").reason("FIELD_TOO_MANY"));
     }
     let source_refs = c
         .source_refs
@@ -828,7 +830,8 @@ let (content, id, expected_revision_id, project_id) = (content.clone(), id.clone
                         ErrorCode::INVALID_ARGUMENT,
                         "归档知识不能直接更新；请先由管理界面恢复",
                     )
-                    .detail("id", id.clone()));
+                    .detail("id", id.clone())
+                    .reason("KNOWLEDGE_ARCHIVED"));
                 }
                 let author = json!({
                     "type": "AGENT",

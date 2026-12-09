@@ -113,20 +113,24 @@ fn check_value(key: &str, value: &Value) -> Result<(), DomainError> {
                 .filter(|o| o.len() == 1)
                 .and_then(|o| o.get("ids"))
                 .and_then(Value::as_array)
-                .ok_or_else(|| invalid("value", "projects.order 的值是 {\"ids\": [项目 id…]}"))?;
+                .ok_or_else(|| {
+                    invalid("value", "projects.order 的值是 {\"ids\": [项目 id…]}")
+                        .reason("PROJECT_ORDER_INVALID")
+                })?;
             if ids.len() > MAX_ORDER_IDS {
                 return Err(invalid(
                     "value",
                     format!("projects.order 最多 {MAX_ORDER_IDS} 个项目"),
-                ));
+                )
+                .reason("PROJECT_ORDER_INVALID"));
             }
             if let Some(i) = ids.iter().position(|id| {
                 id.as_str()
                     .is_none_or(|s| s.is_empty() || utf16_len(s) > 128)
             }) {
-                return Err(
-                    invalid("value", "projects.order 的 ids 必须是非空字符串").detail("index", i)
-                );
+                return Err(invalid("value", "projects.order 的 ids 必须是非空字符串")
+                    .detail("index", i)
+                    .reason("PROJECT_ORDER_INVALID"));
             }
             Ok(())
         }
@@ -136,7 +140,8 @@ fn check_value(key: &str, value: &Value) -> Result<(), DomainError> {
                 "value",
                 "recovery.sessionTimeoutMinutes 必须是 1～1440 的整数",
             )
-            .detail("got", value.clone())),
+            .detail("got", value.clone())
+            .reason("SESSION_TIMEOUT_RANGE")),
         },
         _ => Err(key_invalid(key, "设置项 key 无效")),
     }

@@ -253,11 +253,11 @@ pub fn judge(stdout_log: &Path, stderr_log: &Path, exit_code: Option<i64>) -> Ou
         };
     }
     let exit = match exit_code {
-        None => "进程已结束".to_owned(),
-        Some(code) => format!("进程退出（exit code {code}）"),
+        None => PROCESS_ENDED.to_owned(),
+        Some(code) => format!("{PROCESS_EXITED_PREFIX}{code}）"),
     };
     let error = if stderr.is_empty() {
-        format!("{exit}，日志里没有 result 行")
+        format!("{exit}{NO_RESULT_SUFFIX}")
     } else {
         format!("{exit}：{stderr}")
     };
@@ -269,11 +269,20 @@ pub fn judge(stdout_log: &Path, stderr_log: &Path, exit_code: Option<i64>) -> Ou
     }
 }
 
+/// 没有 result 行、进程已结束（没有退出码）时的开头。结束原因的码按这些片段认（[`crate::failure`]）。
+pub const PROCESS_ENDED: &str = "进程已结束";
+/// 没有 result 行、带退出码时的开头（后接 `N）`）。
+pub const PROCESS_EXITED_PREFIX: &str = "进程退出（exit code ";
+/// 日志里连 stderr 都没有时的结尾。
+pub const NO_RESULT_SUFFIX: &str = "，日志里没有 result 行";
+/// [`identity_lost_message`] 里不变的那一段。
+pub const IDENTITY_LOST_MARK: &str = "无法确认 Claude 进程身份";
+
 /// 确认不了 PID 归属时停止跟踪的说明：不接管、不结束，告诉用户怎么自己处理。
 pub fn identity_lost_message(pid: Option<u32>, when: &str) -> String {
     let which = pid.map(|p| format!("（PID {p}）")).unwrap_or_default();
     format!(
-        "{when}无法确认 Claude 进程身份{which}，已停止跟踪，没有结束该进程；如仍在运行可在任务管理器里手动结束"
+        "{when}{IDENTITY_LOST_MARK}{which}，已停止跟踪，没有结束该进程；如仍在运行可在任务管理器里手动结束"
     )
 }
 

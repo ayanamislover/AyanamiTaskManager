@@ -77,6 +77,12 @@ const ADDED: &[(&str, &str, &str, &str)] = &[
         "unowned_count",
         "ATM-T-1192：总览的「没人在做」提醒",
     ),
+    (
+        "imports.preview",
+        "$",
+        "warningCodes",
+        "ADR-018 第 4 节：导入警告的码，与 warnings 一一对应，界面按码取文字",
+    ),
 ];
 
 fn added(step: &str, path: &str, key: &str) -> bool {

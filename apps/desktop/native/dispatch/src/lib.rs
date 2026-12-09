@@ -12,6 +12,7 @@
 pub mod config;
 pub mod dispatcher;
 pub mod errors;
+pub mod failure;
 pub mod launch;
 pub mod ledger;
 pub mod mobile;

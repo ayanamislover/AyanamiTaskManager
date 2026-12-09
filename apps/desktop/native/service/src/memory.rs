@@ -56,7 +56,9 @@ fn request(
 fn bounded(field: &str, v: &str, max: usize) -> Result<(), DomainError> {
     if utf16_len(v) > max {
         return Err(
-            invalid_argument(field, format!("{field} 最多 {max} 个字符")).detail("max", max),
+            invalid_argument(field, format!("{field} 最多 {max} 个字符"))
+                .detail("max", max)
+                .reason("FIELD_TOO_LONG"),
         );
     }
     Ok(())
@@ -127,7 +129,7 @@ const HEALTH: [&str; 4] = ["ON_TRACK", "AT_RISK", "OFF_TRACK", "UNKNOWN"];
 fn validate_progress(r: &ProgressRequest) -> Result<(), DomainError> {
     let summary = js_trim(&r.summary);
     if summary.is_empty() {
-        return Err(invalid_argument("summary", "summary 不能为空"));
+        return Err(invalid_argument("summary", "summary 不能为空").reason("FIELD_REQUIRED"));
     }
     bounded("summary", summary, 500)?;
     if r.completed.len() > 20 {
@@ -611,12 +613,12 @@ fn normalize_record(r: &RecordRequest, kinds: &[&str]) -> Result<Record, DomainE
     }
     let title = js_trim(&r.title).to_owned();
     if title.is_empty() {
-        return Err(invalid_argument("title", "title 不能为空"));
+        return Err(invalid_argument("title", "title 不能为空").reason("FIELD_REQUIRED"));
     }
     bounded("title", &title, 400)?;
     let full = js_trim(&r.summary).to_owned();
     if full.is_empty() {
-        return Err(invalid_argument("summary", "summary 不能为空"));
+        return Err(invalid_argument("summary", "summary 不能为空").reason("FIELD_REQUIRED"));
     }
     bounded("detail", &r.detail, 100_000)?;
     let truncated = full.chars().count() > SUMMARY_MAX;
@@ -982,7 +984,7 @@ impl Service {
         req: FeedbackRequest,
     ) -> Result<Written, DomainError> {
         if js_trim(&req.summary).is_empty() {
-            return Err(invalid_argument("summary", "summary 不能为空"));
+            return Err(invalid_argument("summary", "summary 不能为空").reason("FIELD_REQUIRED"));
         }
         let r = normalize_record(&feedback_record(&req), &KINDS)?;
         self.record_write(principal, target, Capability::RecordFeedback, r)
