@@ -7,6 +7,7 @@ import { MutationErrorAlert } from "../components/async-state.js";
 import type { PresenceRootProps } from "../components/presence.js";
 import type { Notify } from "../contracts.js";
 import { useDialogAccessibility } from "../hooks/use-dialog-accessibility.js";
+import { useT } from "../i18n/index.js";
 import { recordDraftToUserInput } from "../record-input.js";
 
 export function CreateRecordModal({
@@ -23,6 +24,8 @@ export function CreateRecordModal({
 } & PresenceRootProps) {
   const queryClient = useQueryClient();
   const dialogRef = useDialogAccessibility(close, presenceRootProps["data-presence"] !== "closing");
+  const t = useT();
+  const c = t.records.create;
   const [kind, setKind] = useState<UserRecordCreateInput["kind"]>("DECISION");
   const [importance, setImportance] =
     useState<NonNullable<UserRecordCreateInput["importance"]>>("NORMAL");
@@ -51,7 +54,7 @@ export function CreateRecordModal({
         queryClient.invalidateQueries({ queryKey: ["records", project] }),
         queryClient.invalidateQueries({ queryKey: ["overview"] }),
       ]);
-      notify("项目记录已保存");
+      notify(c.saved);
       close();
     },
   });
@@ -66,44 +69,40 @@ export function CreateRecordModal({
         tabIndex={-1}
       >
         <header className="atm-modal-head">
-          <h2 id="record-modal-title">新建项目记录</h2>
-          <button className="atm-button atm-icon-button" onClick={close} aria-label="关闭">
+          <h2 id="record-modal-title">{c.title}</h2>
+          <button
+            className="atm-button atm-icon-button"
+            onClick={close}
+            aria-label={t.common.close}
+          >
             <X size={17} />
           </button>
         </header>
         <div className="atm-modal-body atm-form">
           <div className="atm-form-grid">
             <div className="atm-field">
-              <label htmlFor="record-kind">类型</label>
+              <label htmlFor="record-kind">{c.kind}</label>
               <AtmSelect
                 id="record-kind"
-                ariaLabel="记录类型"
+                ariaLabel={c.kindAria}
                 value={kind}
-                options={[
-                  { value: "DECISION", label: "决策" },
-                  { value: "CONSTRAINT", label: "约束" },
-                  { value: "FACT", label: "事实" },
-                  { value: "RISK", label: "风险" },
-                  { value: "REFERENCE", label: "参考" },
-                  { value: "LESSON", label: "经验" },
-                  { value: "VERIFICATION", label: "验证" },
-                  { value: "WAIVER", label: "豁免" },
-                ]}
+                options={Object.entries(t.records.kind).map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
                 onChange={(value) => setKind(value as UserRecordCreateInput["kind"])}
               />
             </div>
             <div className="atm-field">
-              <label htmlFor="record-importance">重要性</label>
+              <label htmlFor="record-importance">{c.importance}</label>
               <AtmSelect
                 id="record-importance"
-                ariaLabel="记录重要性"
+                ariaLabel={c.importanceAria}
                 value={importance}
-                options={[
-                  { value: "LOW", label: "低" },
-                  { value: "NORMAL", label: "普通" },
-                  { value: "HIGH", label: "高" },
-                  { value: "CRITICAL", label: "紧急" },
-                ]}
+                options={Object.entries(t.status.priority).map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
                 onChange={(value) =>
                   setImportance(value as NonNullable<UserRecordCreateInput["importance"]>)
                 }
@@ -111,27 +110,27 @@ export function CreateRecordModal({
             </div>
           </div>
           <div className="atm-field">
-            <label htmlFor="record-topic">主题（可选，用于发现相关记录）</label>
+            <label htmlFor="record-topic">{c.topic}</label>
             <input
               id="record-topic"
               value={topic}
               maxLength={200}
-              placeholder="例如：release/1.0.16 或 review/candidate-a"
+              placeholder={c.topicPlaceholder}
               onChange={(event) => setTopic(event.target.value)}
             />
           </div>
           <div className="atm-field">
-            <label htmlFor="record-subject-key">主题标识（可选）</label>
+            <label htmlFor="record-subject-key">{c.subjectKey}</label>
             <input
               id="record-subject-key"
               value={subjectKey}
               maxLength={200}
-              placeholder="例如：candidate:release-v1"
+              placeholder={c.subjectKeyPlaceholder}
               onChange={(event) => setSubjectKey(event.target.value)}
             />
           </div>
           <div className="atm-field">
-            <label htmlFor="record-title">标题</label>
+            <label htmlFor="record-title">{c.fieldTitle}</label>
             <input
               id="record-title"
               data-dialog-autofocus
@@ -140,7 +139,7 @@ export function CreateRecordModal({
             />
           </div>
           <div className="atm-field">
-            <label htmlFor="record-summary">摘要</label>
+            <label htmlFor="record-summary">{c.summary}</label>
             <textarea
               id="record-summary"
               maxLength={300}
@@ -149,7 +148,7 @@ export function CreateRecordModal({
             />
           </div>
           <div className="atm-field">
-            <label htmlFor="record-detail">详细内容</label>
+            <label htmlFor="record-detail">{c.detail}</label>
             <textarea
               id="record-detail"
               value={detail}
@@ -160,14 +159,14 @@ export function CreateRecordModal({
         </div>
         <footer className="atm-modal-foot">
           <button className="atm-button" onClick={close}>
-            取消
+            {t.common.cancel}
           </button>
           <button
             className="atm-button primary"
             disabled={!title.trim() || !summary.trim() || mutation.isPending}
             onClick={() => mutation.mutate()}
           >
-            保存记录
+            {c.submit}
           </button>
         </footer>
       </section>
