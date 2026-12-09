@@ -67,7 +67,11 @@ export async function waitUntil<T>(
   return null;
 }
 
-export function run(command: string, args: string[], env: NodeJS.ProcessEnv = process.env): number {
+export function run(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv = withLanguage(process.env),
+): number {
   const result = spawnSync(command, args, {
     cwd: root,
     env,
