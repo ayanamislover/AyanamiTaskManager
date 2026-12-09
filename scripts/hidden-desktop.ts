@@ -187,7 +187,10 @@ export async function holdHiddenDesktop(cwd: string): Promise<{ release(): void 
     let out = "";
     child.stdout?.on("data", (chunk: string) => {
       out += chunk;
-      if (out.includes("held")) resolve();
+      if (!out.includes("held")) return;
+      // Add-Type 编译完了：临时根现在就删，别等这个 PowerShell 退出（驱动进程往往先退出）。
+      scratch.dispose();
+      resolve();
     });
     child.once("exit", (code) =>
       reject(new Error(`隐藏桌面没建起来（${String(code)}）：${stderr.trim()}`)),
@@ -271,6 +274,8 @@ export async function spawnOnHiddenDesktop(
       const line = /^\s*(\d+)\s*$/mu.exec(out);
       if (!line) return;
       clearTimeout(timer);
+      // 宿主已经拉起、编译早就完了：临时根现在就删（宿主拿的是原来的 TEMP）。
+      scratch.dispose();
       resolve(Number(line[1]));
     });
     child.once("exit", (code) => {
