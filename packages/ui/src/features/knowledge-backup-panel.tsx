@@ -18,6 +18,7 @@ export function KnowledgeBackupPanel({
   const dialogs = useDialogs();
   const i18n = useI18n();
   const t = i18n.t.data.knowledgeBackup;
+  const shared = i18n.t.data.backup;
   const [visibleLimit, setVisibleLimit] = useState(8);
   const backups = useQuery({
     queryKey: ["backups", "knowledge"],
@@ -85,7 +86,7 @@ export function KnowledgeBackupPanel({
           disabled={create.isPending}
           onClick={() => create.mutate()}
         >
-          {create.isPending ? t.creating : t.create}
+          {create.isPending ? t.creating : shared.create}
         </button>
       </div>
       {backups.isLoading ? (
@@ -101,7 +102,7 @@ export function KnowledgeBackupPanel({
               <div className="atm-row" key={String(backup.id)}>
                 <div>
                   <div className="atm-row-title">
-                    {t.rowTitle(
+                    {shared.rowTitle(
                       backup.scope === "STORE",
                       String(backup.reason ?? t.manual),
                       (Number(backup.sizeBytes ?? 0) / 1024).toFixed(1),
@@ -109,7 +110,7 @@ export function KnowledgeBackupPanel({
                   </div>
                   <div className="atm-row-sub">
                     {formatTime(String(backup.createdAt ?? ""), i18n)} ·{" "}
-                    {backup.verifiedAt ? t.verified : t.unverified}
+                    {backup.verifiedAt ? shared.verified : shared.unverified}
                   </div>
                 </div>
                 <button
@@ -121,14 +122,14 @@ export function KnowledgeBackupPanel({
                       await dialogs.confirm({
                         title: t.confirmRestore.title,
                         message: t.confirmRestore.message,
-                        confirmLabel: t.confirmRestore.confirm,
+                        confirmLabel: shared.restore,
                         tone: "danger",
                       })
                     )
                       restore.mutate(String(backup.id));
                   }}
                 >
-                  {t.restore}
+                  {shared.restore}
                 </button>
               </div>
             ))}
@@ -148,7 +149,7 @@ export function KnowledgeBackupPanel({
           ) : null}
         </>
       ) : (
-        <Empty title={t.emptyTitle} text={t.emptyText} />
+        <Empty title={t.emptyTitle} text={shared.emptyText} />
       )}
       {legacyKnowledge.length ? (
         <>

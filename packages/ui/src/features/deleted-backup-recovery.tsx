@@ -5,6 +5,7 @@ import type { AyanamiClient } from "@ayanami-task/client";
 import { useDialogs } from "../components/atm-dialogs.js";
 import { ErrorState, LoadingRows, MutationErrorAlert } from "../components/async-state.js";
 import type { Notify } from "../contracts.js";
+import { useI18n } from "../i18n/index.js";
 import { backupKindLabel, formatTime } from "../presentation.js";
 
 /** Historical whole-store snapshots are User-only. A recovered project is imported with a fresh
@@ -21,6 +22,8 @@ export function DeletedBackupRecovery({
   const [expanded, setExpanded] = useState(false);
   const [selectedBackup, setSelectedBackup] = useState<string | null>(null);
   const dialogs = useDialogs();
+  const i18n = useI18n();
+  const t = i18n.t.data.deletedRecovery;
   const queryClient = useQueryClient();
   const backups = useQuery({
     queryKey: ["backups", "deleted-project-recovery"],
@@ -45,7 +48,7 @@ export function DeletedBackupRecovery({
     onSuccess: async (result) => {
       await queryClient.invalidateQueries();
       const code = String(result.code);
-      notify(`已从历史备份导入为新项目 ${code}`);
+      notify(t.imported(code));
       onProject(code);
     },
   });
@@ -61,26 +64,26 @@ export function DeletedBackupRecovery({
     let code = item.code;
     if (item.codeTaken) {
       const entered = await dialogs.prompt({
-        title: `导回 ${item.name}`,
-        label: `原代码 ${item.code} 已被占用，请输入新代码`,
+        title: t.prompt.title(item.name),
+        label: t.prompt.label(item.code),
         placeholder: item.suggestedCode ?? "",
         maxLength: 12,
-        confirmLabel: "继续",
+        confirmLabel: t.prompt.confirm,
       });
       if (!entered) return;
       code = entered;
     }
     const confirmed = await dialogs.confirm({
-      title: "从旧备份导入项目",
-      message: `将 ${item.name} 导入为新项目 ${code}，不覆盖现有项目。`,
-      confirmLabel: "导入新项目",
+      title: t.confirm.title,
+      message: t.confirm.message(item.name, code),
+      confirmLabel: t.confirm.confirm,
     });
     if (confirmed) restore.mutate({ backupId: selectedBackup, projectId: item.id, code });
   };
   return (
     <section
       className={`atm-panel atm-engineering atm-deleted-backup-recovery${expanded ? "" : " is-collapsed"}`}
-      aria-label="历史备份恢复"
+      aria-label={t.aria}
     >
       <div className="atm-panel-head">
         <button
@@ -92,15 +95,15 @@ export function DeletedBackupRecovery({
         >
           <CaretDown size={17} aria-hidden="true" />
           <span>
-            <strong>从历史备份恢复已删除项目</strong>
-            <small>导入为新项目，不覆盖现有项目</small>
+            <strong>{t.title}</strong>
+            <small>{t.hint}</small>
           </span>
         </button>
       </div>
       <div id="deleted-backup-recovery-content" hidden={!expanded} className="atm-panel-body">
         {backups.isLoading ? <LoadingRows count={2} /> : null}
         {backups.error ? <ErrorState error={backups.error} /> : null}
-        {backups.data?.length === 0 ? <p className="atm-row-sub">没有整库备份</p> : null}
+        {backups.data?.length === 0 ? <p className="atm-row-sub">{t.noBackups}</p> : null}
         <div className="atm-deleted-backup-list">
           {backups.data?.map((backup) => (
             <button
@@ -110,14 +113,15 @@ export function DeletedBackupRecovery({
               key={String(backup.id)}
               onClick={() => setSelectedBackup(String(backup.id))}
             >
-              {backupKindLabel(String(backup.reason))} · {formatTime(String(backup.createdAt))}
+              {backupKindLabel(String(backup.reason), i18n)} ·{" "}
+              {formatTime(String(backup.createdAt), i18n)}
             </button>
           ))}
         </div>
         {catalog.isLoading ? <LoadingRows count={2} /> : null}
         {catalog.error ? <ErrorState error={catalog.error} /> : null}
         {catalog.data && catalog.data.projects.length === 0 ? (
-          <p className="atm-row-sub">这份备份里没有已删除的项目</p>
+          <p className="atm-row-sub">{t.noProjects}</p>
         ) : null}
         {catalog.data?.projects.map((item) => (
           <div className="atm-row atm-deleted-backup-project" key={item.id}>
@@ -126,9 +130,9 @@ export function DeletedBackupRecovery({
               <div className="atm-row-sub">
                 {item.code}
                 {item.importedAs
-                  ? ` · 已导入为 ${item.importedAs}`
+                  ? t.importedAs(item.importedAs)
                   : item.codeTaken
-                    ? " · 代码已占用"
+                    ? t.codeTaken
                     : ""}
               </div>
             </div>
@@ -138,7 +142,7 @@ export function DeletedBackupRecovery({
               disabled={restore.isPending}
               onClick={() => void recover(item)}
             >
-              导入为新项目
+              {t.apply}
             </button>
           </div>
         ))}
