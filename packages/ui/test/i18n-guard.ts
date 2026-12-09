@@ -19,8 +19,12 @@ export const repositoryRoot = process.cwd();
 /** 汉字与全角标点（CJK 符号与标点、全角 ASCII）。必须带 u 标志。 */
 export const CJK = new RegExp("[\\p{Script=Han}\\u3000-\\u303F\\uFF01-\\uFF5E]", "u");
 const LETTER = /\p{L}/u;
-/** 机器标识（错误码之类）不是给人看的文字：`ROOT_ELEMENT_MISSING`。 */
-const MACHINE_ID = /^[A-Z][A-Z0-9_]+$/u;
+/**
+ * 内部不变量的错误码（`new Error("ATM_DIALOG_PROVIDER_MISSING")`）。只在 `new Error(...)` 的参数位置放行，
+ * 且必须带下划线、全大写：评审 r1 P2-02——全大写本身证明不了是机器标识，`<button>DELETE</button>`、
+ * `aria-label="CLOSE"`、`{ label: "RESTORE" }` 照样报。确需原样显示的专名进 `fixed.ts`。
+ */
+const ERROR_CODE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/u;
 
 export const VISIBLE_NAMES = new Set([
   "aria-label",
@@ -93,7 +97,7 @@ function visibleLiterals(node: ts.Node | undefined): ts.Node[] {
 
 function isBare(text: string): boolean {
   const trimmed = text.trim();
-  return LETTER.test(trimmed) && !MACHINE_ID.test(trimmed);
+  return LETTER.test(trimmed);
 }
 
 function propertyName(name: ts.PropertyName | ts.JsxAttributeName): string | null {
@@ -131,9 +135,12 @@ export function scanSource(file: string, text: string): Finding[] {
   const checkBare = !bareExempt(file);
   const report = (node: ts.Node, kind: Finding["kind"], value: string) =>
     findings.push({ file, line: lineOf(source, node), kind, text: value.trim().slice(0, 60) });
-  const bare = (nodes: ts.Node[]) => {
+  const bare = (nodes: ts.Node[], allowErrorCode = false) => {
     for (const node of nodes) {
-      for (const value of literalTexts(node)) if (isBare(value)) report(node, "bare", value);
+      for (const value of literalTexts(node)) {
+        if (allowErrorCode && ERROR_CODE.test(value.trim())) continue;
+        if (isBare(value)) report(node, "bare", value);
+      }
     }
   };
 
@@ -173,7 +180,10 @@ export function scanSource(file: string, text: string): Finding[] {
         node.expression.text === "Error" &&
         file.startsWith("packages/ui/src/")
       ) {
-        bare((node.arguments ?? []).flatMap((argument) => visibleLiterals(argument)));
+        bare(
+          (node.arguments ?? []).flatMap((argument) => visibleLiterals(argument)),
+          true,
+        );
       }
     }
     ts.forEachChild(node, visit);

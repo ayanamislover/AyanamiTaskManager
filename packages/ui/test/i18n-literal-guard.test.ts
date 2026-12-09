@@ -129,6 +129,31 @@ describe("界面文字守卫：阳性对照", () => {
     expect(scanSource("packages/ui/src/i18n/fixed.ts", chinese)).toEqual([]);
   });
 
+  it("评审 r1 P2-02：全大写不是豁免——按钮文字、aria-label、对象 label、notify 里的大写英文都报", () => {
+    const cases = [
+      "export const A = () => <button>DELETE</button>;",
+      'export const A = () => <button aria-label="CLOSE" />;',
+      'export const item = { label: "RESTORE" };',
+      'notify("SAVED");',
+      'export const A = () => <span title="ATM_DIALOG_PROVIDER_MISSING" />;',
+      'throw new Error("DELETE");',
+      'throw new Error("Provider missing");',
+    ];
+    for (const source of cases) {
+      expect(
+        scanSource("packages/ui/src/features/x.tsx", source).map((f) => f.kind),
+        source,
+      ).toEqual(["bare"]);
+    }
+    // 只有 new Error 的参数位置、带下划线的错误码放行。
+    expect(
+      scanSource(
+        "packages/ui/src/features/x.tsx",
+        'throw new Error("ATM_DIALOG_PROVIDER_MISSING");',
+      ),
+    ).toEqual([]);
+  });
+
   it("notify / dialogs.confirm / new Error 的参数是可见位置", () => {
     const source = [
       'notify("Saved");',
