@@ -1,6 +1,12 @@
+import { Fragment, createElement, type ReactNode } from "react";
 import { plural } from "../plural.js";
 import type { Messages } from "../types.js";
 import type { timeline as zh } from "../zh-CN/timeline.js";
+
+const seq = (...parts: ReactNode[]): ReactNode => createElement(Fragment, null, ...parts);
+const join = (items: readonly ReactNode[], separator: string): ReactNode[] =>
+  items.flatMap((item, i) => (i ? [separator, item] : [item]));
+const percent = (n: number | null) => (n === null ? "—" : `${n}%`);
 
 export const timeline: Messages<typeof zh> = {
   showSystem: "Show system events",
@@ -21,6 +27,89 @@ export const timeline: Messages<typeof zh> = {
     USER: "Desktop user",
   },
   fallback: "Project changed",
+  sentence: {
+    label: (key, title) =>
+      title ? (key ? seq(key, " “", title, "”") : seq("“", title, "”")) : seq(key),
+    undone: (sentence) => seq(sentence, " (undone by a restore)"),
+    work: {
+      created: (label, status) => seq("Created task ", label, status ? seq(" as ", status) : null),
+      progressed: (label, from, to, summary) =>
+        seq(
+          "Updated progress on ",
+          label,
+          from !== null || to !== null ? ` (${percent(from)} → ${percent(to)})` : null,
+          summary ? seq(": ", summary) : null,
+        ),
+      completed: (label) => seq("Completed task ", label),
+      started: (label) => seq("Started ", label),
+      claimed: (label) => seq("Claimed task ", label),
+      released: (label) => seq("Released task ", label),
+      verificationRequested: (label) => seq("Submitted ", label, " for review"),
+      waiting: (label, summary) => seq(label, " is waiting", summary ? seq(": ", summary) : null),
+      cancelled: (label) => seq("Cancelled task ", label),
+      reopened: (label) => seq("Reopened ", label),
+      moved: (label) => seq("Moved task ", label),
+      readied: (label) => seq(label, " moved from backlog to ready"),
+      relations: (label, changes) =>
+        seq(
+          "Changed relations of ",
+          label,
+          changes.length ? seq(": ", ...join(changes, "; ")) : null,
+        ),
+      dependsOn: (keys) =>
+        keys.length ? seq("depends on ", ...join(keys, ", ")) : "dependencies cleared",
+      discoveredFrom: (source) => (source ? seq("discovered from ", source) : "source cleared"),
+      other: (label, operation, status, summary) =>
+        seq(
+          label,
+          operation ? seq(" (", operation, ")") : null,
+          status ? seq(", status ", status) : null,
+          summary ? seq(": ", summary) : null,
+        ),
+    },
+    record: (decision, key, title, summary) =>
+      seq(
+        decision ? "Recorded decision" : "Added record",
+        key ? seq(" ", key) : null,
+        title ? seq(" “", title, "”") : null,
+        summary ? seq(": ", summary) : null,
+      ),
+    projectUpdate: (summary) =>
+      summary ? seq("Project summary: ", summary) : "Project summary updated",
+    checklist: (taskKey, status) =>
+      seq(
+        status ? "Checklist item" : "Checklist",
+        taskKey ? seq(" on ", taskKey) : null,
+        status ? seq(" marked ", status) : " updated",
+      ),
+    checklistBatch: (taskKey, count) =>
+      seq(
+        "Updated checklist",
+        taskKey ? seq(" on ", taskKey) : null,
+        count === null ? null : `: ${plural(count, { one: "# item", other: "# items" })}`,
+      ),
+    checklistStatus: { TODO: "to do", DOING: "in progress", DONE: "done", SKIPPED: "skipped" },
+    agentJoined: (agent, role) => seq(agent, " joined", role ? seq(" as ", role) : null),
+    agentLeft: (agent, summary) =>
+      seq(agent, " ended the session", summary ? seq(": ", summary) : null),
+    gitContext: (agent, branch, head, dirty) =>
+      seq(
+        "Git context for ",
+        agent,
+        branch ? seq(": branch ", branch) : null,
+        head ? seq(", HEAD ", head) : null,
+        dirty === null ? null : dirty ? ", uncommitted changes" : ", clean working tree",
+      ),
+    backup: (scope, reason, code) =>
+      seq(
+        scope ? seq(scope, " backup") : "Backup",
+        reason ? seq(" (", reason, ")") : null,
+        code ? seq(": ", code) : null,
+      ),
+    objective: (title) => (title ? seq("Created objective “", title, "”") : "Created objective"),
+    milestone: (title) => (title ? seq("Created milestone “", title, "”") : "Created milestone"),
+    other: (label, key) => seq(label, key ? seq(" (", key, ")") : null),
+  },
   events: {
     "quick.created": "Quick task created",
     "quick.updated": "Quick task updated",

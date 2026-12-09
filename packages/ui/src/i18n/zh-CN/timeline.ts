@@ -1,3 +1,11 @@
+import { Fragment, createElement, type ReactNode } from "react";
+
+/** 把几段文字与节点连成一句。用户数据由调用处包成带 `data-user-content` 的节点传进来。 */
+const seq = (...parts: ReactNode[]): ReactNode => createElement(Fragment, null, ...parts);
+const join = (items: readonly ReactNode[], separator: string): ReactNode[] =>
+  items.flatMap((item, i) => (i ? [separator, item] : [item]));
+const percent = (n: number | null) => (n === null ? "—" : `${n}%`);
+
 /** timeline：全局时间线与事件行（项目页的时间线视图共用事件行与系统事件开关）。ADR-018 第 7 节第 3 批。 */
 export const timeline = {
   showSystem: "显示系统事件",
@@ -15,8 +23,125 @@ export const timeline = {
   /** 认不得的事件类型。 */
   fallback: "项目发生变化",
   /**
-   * 事件类型的叫法，按 `type` 取。中文界面的正文照旧用服务端给的说明（含任务键、标题与 Agent 写的进度）；
-   * 英文界面不显示服务端的中文说明，用这里的叫法作正文（ADR-018 第 4 节：界面按结构化标识取文字）。
+   * 事件正文（ATM-T-1240）：按事件类型与服务端给的结构化字段 `facts` 拼句子，与 `service/src/read/present.rs`
+   * 的句式一一对应。中文界面照旧显示服务端拼好的 `detail`（与 Agent 看到的同一句），这里的中文只是基准；
+   * 英文界面用 `en` 的同名条目。参数里的 `ReactNode` 是用户数据（任务标题、Agent 写的说明、业务键……），
+   * 原样显示、不翻译。
+   */
+  sentence: {
+    label: (key: ReactNode | null, title: ReactNode | null): ReactNode =>
+      title ? seq(key, "「", title, "」") : seq(key),
+    undone: (sentence: ReactNode): ReactNode => seq(sentence, "（已被恢复撤销）"),
+    work: {
+      created: (label: ReactNode, status: ReactNode | null): ReactNode =>
+        seq("创建任务 ", label, status ? seq("，初始状态 ", status) : null),
+      progressed: (
+        label: ReactNode,
+        from: number | null,
+        to: number | null,
+        summary: ReactNode | null,
+      ): ReactNode =>
+        seq(
+          label,
+          " 更新进度",
+          from !== null || to !== null ? `（${percent(from)} → ${percent(to)}）` : null,
+          summary ? seq("：", summary) : null,
+        ),
+      completed: (label: ReactNode): ReactNode => seq("完成任务 ", label),
+      started: (label: ReactNode): ReactNode => seq("开始执行 ", label),
+      claimed: (label: ReactNode): ReactNode => seq("领取任务 ", label),
+      released: (label: ReactNode): ReactNode => seq("释放任务 ", label),
+      verificationRequested: (label: ReactNode): ReactNode => seq("请求验收 ", label),
+      waiting: (label: ReactNode, summary: ReactNode | null): ReactNode =>
+        seq(label, " 进入等待", summary ? seq("：", summary) : null),
+      cancelled: (label: ReactNode): ReactNode => seq("取消任务 ", label),
+      reopened: (label: ReactNode): ReactNode => seq("重新打开 ", label),
+      moved: (label: ReactNode): ReactNode => seq("移动任务 ", label),
+      readied: (label: ReactNode): ReactNode => seq(label, " 从待办转为就绪"),
+      relations: (label: ReactNode, changes: readonly ReactNode[]): ReactNode =>
+        seq("调整 ", label, " 的关系", changes.length ? seq("：", ...join(changes, "；")) : null),
+      dependsOn: (keys: readonly ReactNode[]): ReactNode =>
+        keys.length ? seq("前置依赖 ", ...join(keys, "、")) : "前置依赖 清空",
+      discoveredFrom: (source: ReactNode | null): ReactNode => seq("来源 ", source ?? "解除"),
+      other: (
+        label: ReactNode,
+        operation: ReactNode | null,
+        status: ReactNode | null,
+        summary: ReactNode | null,
+      ): ReactNode =>
+        seq(
+          label,
+          operation ? seq("（", operation, "）") : null,
+          status ? seq("，状态 ", status) : null,
+          summary ? seq("：", summary) : null,
+        ),
+    },
+    record: (
+      decision: boolean,
+      key: ReactNode | null,
+      title: ReactNode | null,
+      summary: ReactNode | null,
+    ): ReactNode =>
+      seq(
+        decision ? "记录决策" : "新增记录",
+        " ",
+        key,
+        title ? seq("「", title, "」") : null,
+        summary ? seq("：", summary) : null,
+      ),
+    projectUpdate: (summary: ReactNode | null): ReactNode =>
+      summary ? seq("项目摘要：", summary) : "项目摘要已更新",
+    checklist: (taskKey: ReactNode | null, status: ReactNode | null): ReactNode =>
+      seq(
+        "验收清单",
+        taskKey ? seq("（", taskKey, "）") : null,
+        status ? seq("状态变为 ", status) : "已更新",
+      ),
+    checklistBatch: (taskKey: ReactNode | null, count: number | null): ReactNode =>
+      seq(
+        "批量更新验收清单",
+        taskKey ? seq("（", taskKey, "）") : null,
+        count === null ? null : `：${count} 项`,
+      ),
+    checklistStatus: { TODO: "待办", DOING: "进行中", DONE: "完成", SKIPPED: "跳过" },
+    agentJoined: (agent: ReactNode, role: ReactNode | null): ReactNode =>
+      seq(agent, " 加入", role ? seq("（", role, "）") : null),
+    agentLeft: (agent: ReactNode, summary: ReactNode | null): ReactNode =>
+      seq(agent, " 结束会话", summary ? seq("：", summary) : null),
+    gitContext: (
+      agent: ReactNode,
+      branch: ReactNode | null,
+      head: ReactNode | null,
+      dirty: boolean | null,
+    ): ReactNode =>
+      seq(
+        agent,
+        " 的 Git 上下文",
+        branch ? seq("：分支 ", branch) : null,
+        head ? seq("，HEAD ", head) : null,
+        dirty === null ? null : dirty ? "，工作区有改动" : "，工作区干净",
+      ),
+    backup: (
+      scope: ReactNode | null,
+      reason: ReactNode | null,
+      code: ReactNode | null,
+    ): ReactNode =>
+      seq(
+        scope ? seq(scope, " ") : null,
+        "备份",
+        reason ? seq("（", reason, "）") : null,
+        code ? seq("：", code) : null,
+      ),
+    objective: (title: ReactNode | null): ReactNode =>
+      seq("创建目标", title ? seq("「", title, "」") : null),
+    milestone: (title: ReactNode | null): ReactNode =>
+      seq("创建里程碑", title ? seq("「", title, "」") : null),
+    /** 没有专门句式、也没有说明的事件：事件叫法加业务键。 */
+    other: (label: string, key: ReactNode | null): ReactNode =>
+      seq(label, key ? seq("（", key, "）") : null),
+  },
+  /**
+   * 事件类型的叫法，按 `type` 取：英文界面在事件没有结构化字段时用它作正文，也用于没有专门句式的事件。
    */
   events: {
     "quick.created": "创建临时任务",
