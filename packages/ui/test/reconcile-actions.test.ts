@@ -11,6 +11,10 @@ import {
   reconcilePatchItem,
   type ReconcileItem,
 } from "../src/reconcile-actions.js";
+import { i18nFor } from "../src/i18n/index.js";
+
+const { t } = i18nFor("zh-CN");
+const completionGateLinesZh = (error: unknown) => completionGateLines(error, t);
 
 function item(overrides: Partial<ReconcileItem> = {}): ReconcileItem {
   return {
@@ -31,7 +35,7 @@ function item(overrides: Partial<ReconcileItem> = {}): ReconcileItem {
   };
 }
 
-const ops = (i: ReconcileItem) => reconcileDispositions(i).map((a) => a.operation);
+const ops = (i: ReconcileItem) => reconcileDispositions(i, t).map((a) => a.operation);
 
 describe("对账处置（ATM-T-1193）", () => {
   it("没人在做的任务：能转验证的给转验证，都能退回待办和取消", () => {
@@ -68,13 +72,15 @@ describe("对账处置（ATM-T-1193）", () => {
       operation: "cancel",
       cancelReason: "需求已撤销",
     });
-    expect(() => reconcilePatchItem(item(), "cancel", "   ")).toThrow("原因");
-    expect(() => reconcilePatchItem(item(), "cancel")).toThrow("原因");
+    expect(() => reconcilePatchItem(item(), "cancel", "   ")).toThrow(
+      "RECONCILE_CANCEL_REASON_REQUIRED",
+    );
+    expect(() => reconcilePatchItem(item(), "cancel")).toThrow("RECONCILE_CANCEL_REASON_REQUIRED");
   });
 
   it("线索只显示有的：进度、证据", () => {
-    expect(reconcileClues(item())).toEqual(["进度 90%", "有证据"]);
-    expect(reconcileClues(item({ reportedProgress: null, hasEvidence: false }))).toEqual([]);
+    expect(reconcileClues(item(), t)).toEqual(["进度 90%", "有证据"]);
+    expect(reconcileClues(item({ reportedProgress: null, hasEvidence: false }), t)).toEqual([]);
   });
 
   it("列表行：点开任务与处置按钮分开，不在按钮里嵌按钮；最后进度与线索可见", () => {
@@ -132,21 +138,21 @@ describe("对账处置（ATM-T-1193）", () => {
         ],
       },
     };
-    expect(completionGateLines(gate)).toEqual([
+    expect(completionGateLinesZh(gate)).toEqual([
       "还有 2 条检查项没完成",
       "1 条必证检查项缺证据",
       "子任务 ATM-T-0002 还没结束",
       "前置 ATM-T-0003 已取消",
       "这个任务要求先验证",
     ]);
-    expect(completionGateLines({ code: "COMPLETION_GATE_FAILED", details: null })).toEqual([
+    expect(completionGateLinesZh({ code: "COMPLETION_GATE_FAILED", details: null })).toEqual([
       "还有完成条件没满足",
     ]);
     // peer r2 R2-1：每类只列 50 条，超出的在 truncation 里；计数用总数，带 key 的说还有几个没列。
     const many = (code: string, n: number, extra: object = {}) =>
       Array.from({ length: n }, (_, i) => ({ code, task_key: `ATM-T-${i}`, ...extra }));
     expect(
-      completionGateLines({
+      completionGateLinesZh({
         code: "COMPLETION_GATE_FAILED",
         details: {
           reasons: [
@@ -170,7 +176,7 @@ describe("对账处置（ATM-T-1193）", () => {
       "子任务 ATM-T-1 还没结束",
       "另有 50 个子任务还没结束，没列出",
     ]);
-    expect(completionGateLines({ code: "VERSION_CONFLICT", details: {} })).toBeNull();
-    expect(completionGateLines(new Error("网络断了"))).toBeNull();
+    expect(completionGateLinesZh({ code: "VERSION_CONFLICT", details: {} })).toBeNull();
+    expect(completionGateLinesZh(new Error("网络断了"))).toBeNull();
   });
 });

@@ -1,43 +1,4 @@
-const eventLabels: Record<string, string> = {
-  "quick.created": "创建临时任务",
-  "quick.updated": "更新临时任务",
-  "quick.promoted": "临时任务已晋升",
-  "project.creating": "开始创建项目",
-  "project.created": "项目已创建",
-  "project.archived": "项目已归档",
-  "project.restored": "项目已恢复",
-  "project.restore_requested": "Agent 请求恢复项目",
-  "project.restore_approved": "已授权恢复项目",
-  "project.restore_rejected": "已拒绝恢复项目",
-  "project.summary.updated": "项目摘要已更新",
-  "project.trashed": "项目已移入垃圾箱",
-  "project.update.drafted": "项目更新草稿已生成",
-  "project.update.published": "项目更新已发布",
-  "objective.created": "目标已创建",
-  "milestone.created": "里程碑已创建",
-  "work.created": "任务已创建",
-  "work.started": "任务已开始",
-  "work.claimed": "任务已领取",
-  "work.blocked": "任务进入阻塞",
-  "work.waiting": "任务进入等待",
-  "work.completed": "任务已完成",
-  "work.cancelled": "任务已取消",
-  "work.reopened": "任务已重新打开",
-  "work.verification_requested": "任务已提交验收",
-  "work.progressed": "任务进度已更新",
-  "progress.added": "任务进度已更新",
-  "project.progress.added": "项目进度已更新",
-  "checklist.updated": "检查项已更新",
-  "record.created": "项目记录已创建",
-  "agent.joined": "Agent 已加入",
-  "agent.resumed": "Agent 已接回会话",
-  "agent.left": "Agent 已离开",
-  "agent.git_context.updated": "Agent Git 上下文已刷新",
-  "backup.created": "备份已创建",
-  "backup.restored": "备份已恢复",
-  "database.recovered": "项目数据库已恢复",
-  "import.agenttask.applied": "旧任务账本已导入",
-};
+import { defaultI18n, type Catalog, type I18n } from "./i18n/index.js";
 
 export interface TimelineEventPresentation {
   id: string;
@@ -62,15 +23,23 @@ function numeric(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-export function eventLabel(code: string): string {
-  return eventLabels[code] ?? "项目发生变化";
+export function eventLabel(code: string, t: Catalog): string {
+  return (t.timeline.events as Record<string, string>)[code] ?? t.timeline.fallback;
 }
 
-export function presentTimelineEvent(event: Record<string, unknown>): TimelineEventPresentation {
+/**
+ * 服务端给的标题与正文（`present.rs`）是中文说明，不是数据：中文界面照旧显示；英文界面只用按 `type`
+ * 取的叫法作正文，业务键另列在下一行（ADR-018 第 4 节）。`i18n` 缺省是中文，只给只取 `id` 的调用点用。
+ */
+export function presentTimelineEvent(
+  event: Record<string, unknown>,
+  i18n: I18n = defaultI18n,
+): TimelineEventPresentation {
   const type = text(event.type) ?? "unknown";
   const sequence = numeric(event.sequence ?? event.seq);
-  const category = eventLabel(type);
-  const title = text(event.title) ?? text(event.summary) ?? category;
+  const category = eventLabel(type, i18n.t);
+  const serverText = i18n.lang === "zh-CN";
+  const title = (serverText ? (text(event.title) ?? text(event.summary)) : null) ?? category;
   const projectCode = text(event.projectCode ?? event.project_code);
   const projectName = text(event.projectName ?? event.project_name);
   const subjectKey = text(event.key ?? event.subjectKey ?? event.workItemKey ?? event.taskKey);
@@ -83,7 +52,7 @@ export function presentTimelineEvent(event: Record<string, unknown>): TimelineEv
     type,
     category,
     title,
-    detail: text(event.detail),
+    detail: serverText ? text(event.detail) : null,
     projectCode,
     projectName,
     subjectKey,
@@ -120,9 +89,8 @@ export function visibleSubjectKey(item: TimelineEventPresentation): string | nul
   return item.subjectKey;
 }
 
-export function timelineActorLabel(actor: string | null): string | null {
+export function timelineActorLabel(actor: string | null, t: Catalog): string | null {
   if (!actor) return null;
-  if (actor === "SYSTEM") return "系统";
-  if (actor === "USER") return "桌面用户";
+  if (actor === "SYSTEM" || actor === "USER") return t.timeline.actor[actor];
   return actor;
 }

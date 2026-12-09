@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { AyanamiClient } from "@ayanami-task/client";
 import { Empty, ErrorState, LoadingRows, PageHead } from "../components/async-state.js";
-import { formatTime } from "../presentation.js";
+import { useI18n, useT } from "../i18n/index.js";
 import {
   isSystemTimelineEvent,
   presentTimelineEvent,
@@ -17,10 +17,11 @@ import {
  * 还带着对人没有意义的「序列 N」和 ULID。
  */
 export function TimelineEventRow({ event }: { event: Record<string, unknown> }) {
-  const item = presentTimelineEvent(event);
+  const i18n = useI18n();
+  const item = presentTimelineEvent(event, i18n);
   const project = item.projectName ?? item.projectCode;
   const subjectKey = visibleSubjectKey(item);
-  const actor = timelineActorLabel(item.actor);
+  const actor = timelineActorLabel(item.actor, i18n.t);
   return (
     <article
       className="atm-event"
@@ -33,7 +34,7 @@ export function TimelineEventRow({ event }: { event: Record<string, unknown> }) 
         {subjectKey ? <strong>{subjectKey}</strong> : null}
         {actor ? <span>{actor}</span> : null}
         {item.occurredAt ? (
-          <time dateTime={item.occurredAt}>{formatTime(item.occurredAt)}</time>
+          <time dateTime={item.occurredAt}>{i18n.format.time(item.occurredAt)}</time>
         ) : null}
       </div>
     </article>
@@ -47,6 +48,7 @@ export function SystemEventsToggle({
   checked: boolean;
   onChange: (checked: boolean) => void;
 }) {
+  const t = useT();
   return (
     <label className="atm-filter atm-filter-check">
       <input
@@ -54,7 +56,7 @@ export function SystemEventsToggle({
         checked={checked}
         onChange={(event) => onChange(event.target.checked)}
       />
-      显示系统事件
+      {t.timeline.showSystem}
     </label>
   );
 }
@@ -67,13 +69,15 @@ export function useTimelineEvents(events: Record<string, unknown>[]) {
 }
 
 export function GlobalTimelinePage({ client }: { client: AyanamiClient }) {
+  const i18n = useI18n();
+  const g = i18n.t.timeline.global;
   const query = useQuery({ queryKey: ["overview"], queryFn: () => client.overview() });
   const timeline = useTimelineEvents((query.data?.recentEvents ?? []) as Record<string, unknown>[]);
   return (
     <>
       <PageHead
-        title="全局时间线"
-        description="跨项目的最近状态变化。自动备份等系统事件默认隐藏。"
+        title={g.title}
+        description={g.description}
         actions={
           <SystemEventsToggle checked={timeline.showSystem} onChange={timeline.setShowSystem} />
         }
@@ -85,17 +89,13 @@ export function GlobalTimelinePage({ client }: { client: AyanamiClient }) {
           <ErrorState error={query.error} />
         ) : !timeline.visible.length ? (
           <Empty
-            title="没有全局事件"
-            text={
-              timeline.hiddenCount
-                ? `最近只有 ${timeline.hiddenCount} 条系统事件，勾选「显示系统事件」查看。`
-                : "项目或临时任务产生变化后会显示在这里。"
-            }
+            title={g.emptyTitle}
+            text={timeline.hiddenCount ? g.onlySystem(timeline.hiddenCount) : g.emptyText}
           />
         ) : (
           <div className="atm-timeline">
             {timeline.visible.map((event) => {
-              const item = presentTimelineEvent(event);
+              const item = presentTimelineEvent(event, i18n);
               return <TimelineEventRow event={event} key={item.id} />;
             })}
           </div>

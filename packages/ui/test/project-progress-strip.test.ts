@@ -5,12 +5,15 @@ import {
   ProgressStripView,
   progressStripSegments,
 } from "../src/features/project-progress-strip.js";
+import { i18nFor } from "../src/i18n/index.js";
+
+const { t } = i18nFor("zh-CN");
 
 const counts = { since: "2026-09-29T00:00:00.000Z", done: 5, active: 5, waiting: 2, ready: 2 };
 
 describe("项目进度条", () => {
   it("只有四段，按数量占比分宽，百分比取已完成占比", () => {
-    const segments = progressStripSegments(counts);
+    const segments = progressStripSegments(counts, t);
     expect(segments.map((segment) => segment.label)).toEqual([
       "已完成",
       "进行中",
@@ -33,7 +36,7 @@ describe("项目进度条", () => {
     expect(markup).not.toContain('<i data-segment="done"');
     for (const label of ["已完成", "进行中", "等你", "可开始"]) expect(markup).toContain(label);
 
-    const empty = progressStripSegments({ ...counts, done: 0, active: 0, waiting: 0, ready: 0 });
+    const empty = progressStripSegments({ ...counts, done: 0, active: 0, waiting: 0, ready: 0 }, t);
     expect(empty.every((segment) => segment.percent === 0)).toBe(true);
   });
 

@@ -16,19 +16,8 @@
   "packages/ui/src/features/mobile-sync-panel.tsx",
   "packages/ui/src/features/mobile-sync-support.ts",
   "packages/ui/src/features/project-data-modal.tsx",
-  "packages/ui/src/features/project-diagnostics.tsx",
-  "packages/ui/src/features/project-progress-strip.tsx",
-  "packages/ui/src/features/project-reconcile.tsx",
-  "packages/ui/src/features/project-summary.tsx",
-  "packages/ui/src/features/project-update-modal.tsx",
-  "packages/ui/src/features/project.tsx",
   "packages/ui/src/features/settings-panels.tsx",
   "packages/ui/src/features/settings.tsx",
   "packages/ui/src/features/task-dispatch.tsx",
-  "packages/ui/src/features/timeline.tsx",
-  "packages/ui/src/mcp-bridge-panel.tsx",
-  "packages/ui/src/project-statistics-panel.tsx",
-  "packages/ui/src/reconcile-actions.ts",
-  "packages/ui/src/reconciliation.ts",
-  "packages/ui/src/timeline-events.ts"
+  "packages/ui/src/mcp-bridge-panel.tsx"
 ]

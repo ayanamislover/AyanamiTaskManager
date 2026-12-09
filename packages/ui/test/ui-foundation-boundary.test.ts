@@ -294,7 +294,7 @@ describe("UI foundation boundaries", () => {
       "reconciliationCollapsed",
       "<ProjectProjectionPanel",
       "<EngineeringMetricsPanel",
-      'aria-label="项目管理摘要"',
+      "aria-label={s.managementAria}",
     ]) {
       expect(project).not.toContain(duplicate);
     }
