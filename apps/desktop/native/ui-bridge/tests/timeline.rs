@@ -338,9 +338,7 @@ fn the_ui_timeline_vectors_feed_the_english_renderer() {
             })
         })
         .collect();
-    let text = serde_json::to_string_pretty(&picked).unwrap()
-        + "
-";
+    let text = serde_json::to_string_pretty(&picked).unwrap() + "\n";
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(VECTORS);
     if std::env::var_os("ATM_UI_TIMELINE_VECTORS_BLESS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -348,11 +346,7 @@ fn the_ui_timeline_vectors_feed_the_english_renderer() {
     }
     let stored = std::fs::read_to_string(&path).unwrap_or_default();
     assert_eq!(
-        stored.replace(
-            "
-", "
-"
-        ),
+        stored.replace("\r\n", "\n"),
         text,
         "{VECTORS} is stale; rerun with ATM_UI_TIMELINE_VECTORS_BLESS=1"
     );
