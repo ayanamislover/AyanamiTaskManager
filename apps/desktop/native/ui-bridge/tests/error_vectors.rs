@@ -46,10 +46,33 @@ fn ui_error_envelopes_match_the_vectors() {
             "domain-not-found",
             w.call("GET", "/api/v1/projects/NOPE/ui/work-items", None),
         ),
-        // ui-bridge 自己的界面专有码：这个宿主没有启用派单。
+        // ui-bridge 自己的界面专有码：这个宿主没有启用派单（子码 NOT_ENABLED）。
         sample(
             "ui-only-code",
             w.call("GET", "/api/v1/dispatch/status", None),
+        ),
+        // 服务错误的路径：找不到知识条目（NOT_FOUND + details.entity，界面按对象类别说）。
+        sample(
+            "domain-entity-not-found",
+            w.call("GET", "/api/v1/knowledge/NOPE", None),
+        ),
+        // 服务错误的路径：通用码带子码（只有垃圾箱里的项目能永久删除）。
+        sample(
+            "domain-lifecycle-reason",
+            w.call(
+                "POST",
+                &format!("/api/v1/projects/{code}/purge"),
+                Some(json!({ "confirmCode": code, "expectedVersion": 0 })),
+            ),
+        ),
+        // 服务错误的路径：版本冲突（一码一义的领域码，英文只按码取）。
+        sample(
+            "domain-version-conflict",
+            w.call(
+                "PUT",
+                "/api/v1/settings/recovery.sessionTimeoutMinutes",
+                Some(json!({ "value": 30, "expectedVersion": 99 })),
+            ),
         ),
     ];
     let text = serde_json::to_string_pretty(&Value::Array(samples)).unwrap() + "\n";

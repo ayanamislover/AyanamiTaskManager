@@ -78,6 +78,9 @@ pub struct Unavailable {
     pub status: u16,
     pub retryable: bool,
     pub message: &'static str,
+    /// 只给界面的子码（ADR-018 第 3 节第 5 条）：同一个码下区分正在启动、没能启动、正在退出。
+    /// `ui-bridge` 写成界面信封的 `error.reason`；手机命令与 Agent 都拿不到这些错误。
+    pub reason: &'static str,
 }
 
 impl Feature {
@@ -88,12 +91,14 @@ impl Feature {
                 status: 503,
                 retryable: true,
                 message: "手机同步正在启动，请稍后再试",
+                reason: "STARTING",
             },
             Feature::Dispatch => Unavailable {
                 code: "DISPATCH_STARTING",
                 status: 503,
                 retryable: true,
                 message: "Claude 派单正在启动，请稍后再试",
+                reason: "STARTING",
             },
         }
     }
@@ -104,12 +109,14 @@ impl Feature {
                 status: 404,
                 retryable: false,
                 message: "ATM 正在退出，手机同步已停止",
+                reason: "CLOSING",
             },
             Feature::Dispatch => Unavailable {
                 code: "DISPATCH_UNAVAILABLE",
                 status: 404,
                 retryable: false,
                 message: "ATM 正在退出，Claude 派单已停止",
+                reason: "CLOSING",
             },
         }
     }
@@ -120,12 +127,14 @@ impl Feature {
                 status: 404,
                 retryable: false,
                 message: "手机同步没能启动（原因见日志），重启 ATM 后再试",
+                reason: "START_FAILED",
             },
             Feature::Dispatch => Unavailable {
                 code: "DISPATCH_UNAVAILABLE",
                 status: 404,
                 retryable: false,
                 message: "Claude 派单没能启动（原因见日志），重启 ATM 后再试",
+                reason: "START_FAILED",
             },
         }
     }

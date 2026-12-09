@@ -7,7 +7,7 @@
 
 use crate::input::Input;
 use crate::routes::UiRoute;
-use crate::{Reply, Ui, domain_reply, envelope_reply, error_reply};
+use crate::{Reply, Ui, domain_reply, envelope_reply, error_reply, with_reason};
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::evidence::{Evidence, EvidenceKind};
 use atm_domain::gate::ChecklistStatus;
@@ -55,19 +55,22 @@ fn invalid(message: &str) -> Reply {
 }
 
 /// 宿主没有启用这个功能（2.0 独立 daemon 的应答）：404，界面按「功能不可用」安静处理。
-fn not_enabled(code: &str, what: &str) -> Reply {
-    error_reply(
-        404,
+fn not_enabled(code: &'static str, message: &'static str) -> Reply {
+    unavailable(atm_dispatch::mobile::Unavailable {
         code,
-        &format!("当前 ATM 宿主没有启用{what}"),
-        false,
-        None,
-    )
+        status: 404,
+        retryable: false,
+        message,
+        reason: "NOT_ENABLED",
+    })
 }
 
 /// 还在启动（503，界面自动重试）、起不来、正在退出（404）。
 fn unavailable(u: atm_dispatch::mobile::Unavailable) -> Reply {
-    error_reply(u.status, u.code, u.message, u.retryable, None)
+    with_reason(
+        error_reply(u.status, u.code, u.message, u.retryable, None),
+        Some(u.reason),
+    )
 }
 
 /// 派单器的错误：`DISPATCH_*` 原样回（状态码、可否重试、details，与 2.0 一致），其余按服务错误回。
@@ -89,7 +92,10 @@ fn dispatcher(
     act: impl FnOnce(&atm_dispatch::Dispatcher) -> Result<Value, atm_dispatch::errors::Error>,
 ) -> Result<Value, Reply> {
     let Some(m) = &ui.mobile else {
-        return Err(not_enabled("DISPATCH_UNAVAILABLE", " Claude 派单"));
+        return Err(not_enabled(
+            "DISPATCH_UNAVAILABLE",
+            "当前 ATM 宿主没有启用 Claude 派单",
+        ));
     };
     let d = m.dispatch().map_err(unavailable)?;
     act(&d).map_err(dispatch_error)
@@ -101,7 +107,10 @@ fn sync(
     act: impl FnOnce(&dyn atm_dispatch::mobile::SyncSettings) -> Result<Value, DomainError>,
 ) -> Out {
     let Some(m) = &ui.mobile else {
-        return Err(not_enabled("SYNC_UNAVAILABLE", "手机同步"));
+        return Err(not_enabled(
+            "SYNC_UNAVAILABLE",
+            "当前 ATM 宿主没有启用手机同步",
+        ));
     };
     let c = m.sync().map_err(unavailable)?;
     act(&*c).map(Reply::ok).map_err(svc)
@@ -425,14 +434,16 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
         },
         25 => {
             let project = i.need_str("project")?;
-            let mut v = s
-                .preview_import(
+            let (mut v, warnings) = s
+                .preview_import_detailed(
                     p,
                     &project,
                     &i.need_str("content")?,
                     i.str("sourceName").as_deref(),
                 )
                 .map_err(svc)?;
+            // 界面按码取文字（ADR-018 第 4 节）：与 `warnings` 一一对应，只在界面应答里有。
+            v["warningCodes"] = json!(warnings.iter().map(|w| w.code()).collect::<Vec<_>>());
             // 2.0 的预览里项目是 `{id, code, name}`。
             if v["project"].is_object() {
                 v["project"]["id"] = s.ui_project(p, &project).map_err(svc)?["id"].clone();

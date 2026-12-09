@@ -100,7 +100,8 @@ pub(crate) fn package_error(e: PackageError) -> DomainError {
         PackageError::NotFound(m) => DomainError::new(
             ErrorCode::NOT_FOUND,
             format!("找不到要导入或导出的内容：{m}"),
-        ),
+        )
+        .reason("EXCHANGE_SOURCE_NOT_FOUND"),
         PackageError::Invalid(m) => DomainError::new(
             ErrorCode::BACKUP_INTEGRITY_FAILED,
             format!("项目包校验失败，没有导入任何内容：{m}"),
@@ -115,7 +116,8 @@ pub(crate) fn package_error(e: PackageError) -> DomainError {
             "包里的项目代码不合格（须以大写字母开头，2–12 位大写字母、数字或连字符）：导入时另给一个代码",
         )
         .detail("field", "code")
-        .detail("packageCode", code.as_str()),
+        .detail("packageCode", code.as_str())
+        .reason("PACKAGE_CODE_INVALID"),
         PackageError::CodeTaken { code, suggested } => DomainError::new(
             ErrorCode::PROJECT_CODE_CONFLICT,
             format!("项目代码 {code} 已被占用：换一个代码再导入（例如 {suggested}）"),
@@ -172,7 +174,8 @@ impl Service {
             return Err(DomainError::new(
                 ErrorCode::INVALID_ARGUMENT,
                 "这份备份有超过 200 个项目，请使用数据修复工具处理",
-            ));
+            )
+            .reason("BACKUP_TOO_MANY_PROJECTS"));
         }
         let mut items = Vec::new();
         for (id, code, name) in rows {
@@ -255,7 +258,8 @@ impl Service {
             return Err(DomainError::new(
                 ErrorCode::INVALID_ARGUMENT,
                 "新项目代码须以大写字母开头，2–12 位大写字母、数字或连字符",
-            ));
+            )
+            .reason("PROJECT_CODE_FORMAT"));
         }
         let exchange = self.exchange()?;
         let at = now().to_string();
@@ -420,13 +424,15 @@ impl Service {
                 }
                 let dir = dir.ok_or_else(|| {
                     DomainError::new(ErrorCode::NOT_FOUND, "这台电脑上没有 2.x 的导出目录")
+                        .reason("LEGACY_EXPORTS_MISSING")
                 })?;
                 let path = dir.join(name);
                 if !path.is_file() {
                     return Err(DomainError::new(
                         ErrorCode::NOT_FOUND,
                         format!("导出目录里没有 {name}"),
-                    ));
+                    )
+                    .reason("LEGACY_EXPORT_FILE_MISSING"));
                 }
                 Ok(Resolved::Package(path))
             }
@@ -559,7 +565,8 @@ impl Service {
                         ErrorCode::INVALID_ARGUMENT,
                         "项目代码须以大写字母开头，2–12 位大写字母、数字或连字符",
                     )
-                    .detail("field", "code"));
+                    .detail("field", "code")
+                    .reason("PROJECT_CODE_FORMAT"));
                 }
                 Some(c)
             }

@@ -117,7 +117,7 @@ pub(crate) fn domain_reply(e: DomainError) -> Reply {
 }
 
 /// 通用码的子码只进界面信封（ADR-018 第 3 节第 5 条）：`error.reason`，与 `code` 同级。
-fn with_reason(mut reply: Reply, reason: Option<&'static str>) -> Reply {
+pub(crate) fn with_reason(mut reply: Reply, reason: Option<&'static str>) -> Reply {
     if let (Some(reason), Some(error)) = (reason, reply.body.get_mut("error")) {
         error["reason"] = json!(reason);
     }
