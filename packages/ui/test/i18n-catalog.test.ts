@@ -25,7 +25,8 @@ describe("中英目录一致", () => {
     const good = { a: "A", b: "B", f: (n: number) => `${n} items`, g: (n: number) => `${n} pcs` };
     expect(check(good)).toBe("");
     expect(check({ ...good, b: undefined })).toContain("b: empty English");
-    const { b: _b, ...withoutB } = good;
+    const withoutB: Record<string, unknown> = { ...good };
+    delete withoutB.b;
     expect(check(withoutB)).toContain("b: missing in English");
     expect(check({ ...good, extra: "x" })).toContain("extra: only in English");
     expect(check({ ...good, a: () => "A" })).toContain("a: text in Chinese, function in English");

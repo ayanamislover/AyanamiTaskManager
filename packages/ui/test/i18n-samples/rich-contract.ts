@@ -5,13 +5,13 @@ import type { Messages } from "../../src/i18n/types.js";
  * 富文本目录契约的类型对照（ADR-018 第 1 节，评审 r1 P2-03），经根 tsconfig 做类型检查：
  * 中文声明 ReactNode 的条目两边都可以返回字符串或节点；中文声明 string 的条目英文不能返回节点；参数仍受约束。
  */
-const zh = {
+export const zh = {
   plain: (n: number) => `${n} 项`,
   rich: (cmd: string): ReactNode => ["运行 ", createElement("code", { key: "c" }, cmd)],
 };
 
 /** 中文直接返回元素（推断成 ReactElement，没写 ReactNode）：英文照样可以只给字符串。 */
-const zhInferred = { rich: (cmd: string) => createElement("code", null, cmd) };
+export const zhInferred = { rich: (cmd: string) => createElement("code", null, cmd) };
 export const richInferred: Messages<typeof zhInferred> = { rich: (cmd) => `Run ${cmd}` };
 
 export const richString: Messages<typeof zh> = {
