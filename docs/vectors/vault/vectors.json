@@ -103,6 +103,8 @@
       "736B2D74E282AC73742F2B3FC3A9",
       "sk-t%E2%82%ACst%2F%2B%3F%C3%A9"
     ],
-    "lp_empty_zero": "000000000000000130"
+    "lp_empty_zero": "000000000000000130",
+    "fp_vk0": "538cadaf9f3672039115cc0ef9614717",
+    "fp_k_rauth": "32a8b8973380cf4b6956ac5c115d8463"
   }
 }

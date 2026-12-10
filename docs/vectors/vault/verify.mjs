@@ -180,7 +180,10 @@ add(
 );
 E.enc = enc;
 E.lp_empty_zero = H(lp("", "0"));
-// Negative checks (spec §9.7): swapped AAD/key must fail; vdid swap and foreign K_rauth must not verify.
+// Key fingerprints (spec §3.2): first 32 hex of SHA-256(lp("atm-vault-fp/v1", key)).
+E.fp_vk0 = H(sha(lp("atm-vault-fp/v1", b(I.vk0)))).slice(0, 32);
+E.fp_k_rauth = H(sha(lp("atm-vault-fp/v1", krauth))).slice(0, 32);
+// Additional checks (not expected values): three rejection/mismatch checks from spec §9.7 and one vrev ordering check from §9.10.
 const open = (key, nonce, aad, sealed) => {
   const d = crypto.createDecipheriv("aes-256-gcm", key, nonce);
   d.setAAD(aad);
@@ -225,6 +228,11 @@ for (const [k, ok] of Object.entries(neg))
     bad++;
     console.error("NEGATIVE FAILED " + k);
   }
-const total = flat(doc.expected).length + Object.keys(neg).length;
-console.log(bad ? `${bad} of ${total} checks failed` : `all ${total} checks passed`);
+const nExpected = flat(doc.expected).length;
+const nExtra = Object.keys(neg).length;
+console.log(
+  bad
+    ? `${bad} failed (${nExpected} expected values + ${nExtra} additional checks)`
+    : `all passed: ${nExpected} expected values + ${nExtra} additional checks`,
+);
 process.exit(bad ? 1 : 0);
