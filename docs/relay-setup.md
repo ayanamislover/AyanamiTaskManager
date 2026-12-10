@@ -260,7 +260,14 @@ echo "数据已替换。下一步：docker compose up -d --force-recreate relay�
 # 恢复后重新吊销 revoked-tokens.txt 里的 token，逐个复核；全部确认后才开放 HTTPS。
 set -eu
 cd /opt/atm-relay
-ids=$(grep -v '^[[:space:]]*$' revoked-tokens.txt | tr '\n' ' ' || true)
+# 入口检查：Caddy 必须是停着的，失败路径不会开放服务
+if docker compose ps --status running --services | grep -qx caddy; then
+  echo "Caddy 正在运行：先完成恢复流程再执行本脚本" >&2; exit 1
+fi
+# 读清单与过滤空行分开：文件缺失或读不出来直接失败；只有成功读到的空文件才表示没有吊销记录
+[ -f revoked-tokens.txt ] && [ -r revoked-tokens.txt ] || { echo "读不到 revoked-tokens.txt" >&2; exit 1; }
+raw=$(cat revoked-tokens.txt) || { echo "读取 revoked-tokens.txt 失败" >&2; exit 1; }
+ids=$(printf '%s\n' "$raw" | sed '/^[[:space:]]*$/d' | tr '\n' ' ')
 docker compose exec -T -e IDS="$ids" relay node -e "
 const { execFileSync } = require('node:child_process');
 const list = () => JSON.parse(execFileSync('atm-relay', ['token', 'list', '--json'], { encoding: 'utf8' }));
@@ -289,7 +296,7 @@ docker compose up -d --force-recreate relay
 curl -fsS https://relay.example.com/health/live
 ```
 
-- `restore.sh` 在替换之前失败（找不到文件、校验不过），原库没有被动过，Caddy 与中继停着：换一份备份重来，或 `docker compose start relay caddy` 恢复原状。替换之后若要退回，把 `/data/pre-restore-<时间>/` 里的文件按同样方式换回。
+- `restore.sh` 在替换之前失败，原库都没有被动过：找不到备份文件时脚本在停服务之前就退出，原服务状态不变；校验不过时 Caddy 与中继已经停下，换一份备份重来，或 `docker compose start relay caddy` 恢复原状。替换之后若要退回，把 `/data/pre-restore-<时间>/` 里的文件按同样方式换回。
 - `reconcile-tokens.sh` 失败时**Caddy 保持关闭**：看报错（容器没起来、库被锁、某个 token 吊销失败），处理后重跑，直到输出「吊销已全部复核」。
 - **备份之后才签发的 token 已不存在**，用它们的电脑和手机会收到 401，需要重新签发并在 ATM 里换上。
 - 恢复确认无误、运行几天后，删掉 `/data/pre-restore-<时间>/` 释放空间。
@@ -325,7 +332,7 @@ docker compose exec relay atm-relay app list             # 每个 app 的文档�
 docker compose up -d --force-recreate relay
 ```
 
-多台电脑同步接近配额时，ATM **自动从最旧的开始清理**云端历史（时间线、被覆盖的旧版本、已合并的日志），上传不停，各台电脑会看到一条「已自动清理某日期之前的历史」的提示；各电脑本地的历史不受影响（ADR-019 §7.5）。只有**当前数据本身**超过配额时才需要人处理：调高 `ATM_RELAY_MAX_APP_BYTES`（磁盘允许的话），或在 ATM 里取消同步某些项目、关掉「会话与时间线」。
+多台电脑同步接近配额时，ATM **自动从最旧的开始清理**云端历史（时间线、被覆盖的旧版本、已合并的日志），上传不停，各台电脑会看到一条「已自动清理某日期之前的历史」的提示；各电脑本地的历史不受影响（ADR-019 §7.5）。两种情况需要人处理，ATM 会分别提示：**当前数据本身**超过配额（调高 `ATM_RELAY_MAX_APP_BYTES`，或在 ATM 里取消同步某些项目、从云端删除不用的项目）；**云端维护空间不足**（剩余空间放不下清理时要重写的一个分区，约 6 MiB 与 50 个文档，同样靠调高配额解决）。中继的 507 本身分不出这两种原因，以 ATM 设置页的提示为准。
 
 **吊销某台电脑或某部手机的 token**：
 
@@ -339,18 +346,18 @@ echo tok_xxxxxxxxxxxxxxxx >> /opt/atm-relay/revoked-tokens.txt   # 恢复备份�
 
 ## 9. 排障
 
-| 现象                                           | 原因与处理                                                                              |
-| ---------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `curl` 证书错误或连不上                        | 域名没解析到本机、80/443 没开放、Caddy 还在申请证书。`docker compose logs caddy` 看原因 |
-| `401 UNAUTHORIZED`                             | token 写错、已吊销，或中继从备份恢复后不存在了。重新签一枚                              |
-| `403 FORBIDDEN`                                | token 属于别的 app（例如拿手机的 token 去访问 `atm-desk`）                              |
-| `413 PAYLOAD_TOO_LARGE`                        | 单个请求超过 300 KiB。ATM 自己会分片，出现说明客户端版本不对，升级 ATM                  |
-| `429 RATE_LIMITED` / `TOO_MANY_WAITERS`        | 同一枚 token 被多台设备共用或请求过快。每台电脑用自己的 token                           |
-| `507 INSUFFICIENT_STORAGE`                     | 到配额了。ATM 会自动清理旧历史后重试；持续出现说明当前数据超过配额，见第 8 节           |
-| `410 CURSOR_EXPIRED`                           | 正常：设备离线太久或中继从备份恢复，客户端会自动重新同步                                |
-| 中继起不来，说环境变量必须是正整数             | `relay.env` 里的值写错（例如 `500MB`），改成字节数                                      |
-| 中继起不来，说库由更新版本创建                 | 用旧镜像打开了升级过的库。换回新镜像，或按第 7 节恢复升级前的备份                       |
-| `restore.sh` 报「不是完整的 atm-relay 库」     | 选错文件或备份损坏，原库没有被动过；换一份备份                                          |
-| `reconcile-tokens.sh` 报「仍然有效」或吊销失败 | Caddy 保持关闭；处理报错后重跑，直到输出「吊销已全部复核」                              |
+| 现象                                           | 原因与处理                                                                                                         |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `curl` 证书错误或连不上                        | 域名没解析到本机、80/443 没开放、Caddy 还在申请证书。`docker compose logs caddy` 看原因                            |
+| `401 UNAUTHORIZED`                             | token 写错、已吊销，或中继从备份恢复后不存在了。重新签一枚                                                         |
+| `403 FORBIDDEN`                                | token 属于别的 app（例如拿手机的 token 去访问 `atm-desk`）                                                         |
+| `413 PAYLOAD_TOO_LARGE`                        | 单个请求超过 300 KiB。ATM 自己会分片，出现说明客户端版本不对，升级 ATM                                             |
+| `429 RATE_LIMITED` / `TOO_MANY_WAITERS`        | 同一枚 token 被多台设备共用或请求过快。每台电脑用自己的 token                                                      |
+| `507 INSUFFICIENT_STORAGE`                     | 到配额了。ATM 会自动清理旧历史后重试；持续出现时看 ATM 设置页是「当前数据超过配额」还是「维护空间不足」，见第 8 节 |
+| `410 CURSOR_EXPIRED`                           | 正常：设备离线太久或中继从备份恢复，客户端会自动重新同步                                                           |
+| 中继起不来，说环境变量必须是正整数             | `relay.env` 里的值写错（例如 `500MB`），改成字节数                                                                 |
+| 中继起不来，说库由更新版本创建                 | 用旧镜像打开了升级过的库。换回新镜像，或按第 7 节恢复升级前的备份                                                  |
+| `restore.sh` 报「不是完整的 atm-relay 库」     | 选错文件或备份损坏，原库没有被动过；换一份备份                                                                     |
+| `reconcile-tokens.sh` 报「仍然有效」或吊销失败 | Caddy 保持关闭；处理报错后重跑，直到输出「吊销已全部复核」                                                         |
 
 完成后向用户汇报：中继地址、建了哪些 app、给哪些电脑签了 token（只报标签和 `tok_` ID，不报明文）、配额、备份位置与计划任务、恢复脚本位置。
