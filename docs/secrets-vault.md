@@ -831,3 +831,285 @@ cwd_rel：相对路径；按 \ 与 / 切段；不得有空段、"."（整个值�
 **动作**：`ITEM_CREATE`、`ITEM_UPDATE`、`ITEM_DELETE`、`ITEM_SYNC_ON`、`ITEM_DETACH`、`ITEM_RESYNC`、`ITEM_IMPORT`、`ITEM_EXPORT`、`ITEM_SAVE_FILE`、`ITEM_REVEAL`、`ITEM_COPY`、`GRANT_SAVE`、`GRANT_REVOKE`、`REQUEST_CREATE`、`REQUEST_APPROVE`、`REQUEST_REJECT`、`RUN_CONFIRM_ASKED`、`RUN_CONFIRMED`、`RUN_DENIED`、`RUN_START`、`RUN_END`、`DEVICE_APPROVE`、`DEVICE_JOIN`、`RECOVERY_CREATE`、`RECOVERY_CHANGE`、`RECOVERY_INPUT`、`RECOVERY_JOIN`、`BACKUP_OPEN`、`LK_ROTATE`、`REKEY`、`SYNC_OFF`。`result` = `OK`、`REFUSED:<错误码>` 或 `FAILED:<fail_reason>`。
 
 **允许字段**：密钥库服务产生的错误 `details`、幂等回执、日志行、使用记录，只能含这些类型的值：ID（ULID、`vdid`、`jid`）、条目名、授权名、状态与原因的枚举值、计数与字节数、错误码、时间。实现上全部经过一个只接受这些类型的结构（WI-02），不接受任意字符串；守卫⑤：每个错误分支、每种回执，用含哨兵字符串的输入（值、参数、理由、普通环境变量值）触发，断言输出里没有哨兵。
+
+## 7. 错误码目录
+
+### 7.1 Agent 可见（`domain/src/error.rs`，写法同现有表 `代码 => HTTP, 可重试, fix 种类`）
+
+| 代码 | 定义 | 何时 | `details`（只用 §6.14 的允许字段） |
+| --- | --- | --- | --- |
+| `SECRET_COMMAND_NOT_GRANTED`（新） | `409, false, Call` | 授权不存在或 §5.2 第 1～4 条不满足 | `reason`：`NONE` / `REVOKED` / `NEEDS_APPROVAL` / `EXPIRED` / `SESSION` / `PENDING`（已有同名申请待批准）；`command`。`NONE` 时 `fix` 是一次可直接执行的 `atm_secret(op:"request", …)`；其余 `fix` 为 `AskUser` |
+| `SECRET_COMMAND_INVALID`（新） | `409, false, AskUser` | 程序或解释器不在、扩展名不支持、工作目录不合法、批处理参数不合格 | `reason`：`INVALID_PROGRAM` / `UNSUPPORTED_EXTENSION` / `CWD` / `BATCH_ARG` |
+| `SECRET_ITEM_MISSING`（新） | `409, true, Wait` | 绑定的条目不在或已删除（§5.2 第 5 条） | `reason`：`SYNCING`（`fix` 为 `Wait`）/ `DELETED`（`fix` 改为 `AskUser`）；`items`：条目名 |
+| `SECRET_RUN_LIMIT`（新） | `429, true, Wait` | 并发达到 `RUN_CONCURRENCY` | `limit` |
+| `SECRET_RUN_NOT_FOUND`（新） | `404, false, Reread` | `run_id` 不存在，或不是本会话发起的 | — |
+| `SECRET_REQUEST_LIMIT`（新） | `429, false, AskUser` | 本项目待批准申请达到 `REQUEST_PENDING_MAX` | `limit` |
+| `SECRET_VALUE_IN_TEXT`（新） | `422, false, Call` | 写入的文字含已知密钥值（§6.9） | `field`、`item`（条目名）；`fix`：把值换成 `vault:<条目名>` |
+| `VAULT_UNAVAILABLE`（新） | `503, false, AskUser` | DPAPI 自检失败或 keyring 解不开 | — |
+| `PROJECT_PATH_UNBOUND`（新） | `409, false, AskUser` | 运行时项目没有任何绑定路径 | — |
+| `INVALID_ARGUMENT` | 现有 | 授权不允许追加参数却给了 `args`；参数超限 | `reason`：`EXTRA_ARGS_NOT_ALLOWED` / `LIMIT` |
+| `USER_AUTHORIZATION_REQUIRED` | 现有 | Agent 凭证调 §8.3 的用户路由 | — |
+
+### 7.2 只在界面出现（同一个错误码表，只由 User 路由返回）
+
+| 代码 | 定义 | 何时 |
+| --- | --- | --- |
+| `VAULT_NAME_TAKEN` | `409, false, AskUser` | 本机已有同名的未删除条目 |
+| `VAULT_ITEMS_FULL` | `409, false, AskUser` | 达到 `ITEMS_LOCAL_MAX` |
+| `VAULT_ITEM_TOO_LARGE` | `422, false, AskUser` | 超过 `ENV_MAX` / `FILE_MAX` / `NOTE_MAX`，或 `env` 值含 NUL、不是 UTF-8 |
+| `VAULT_SYNC_QUOTA` | `409, false, AskUser` | 设为同步会超过 `SYNC_ITEMS_MAX` 或 `SYNC_BYTES_MAX`（`reason`：`ITEMS` / `BYTES`） |
+| `VAULT_AUDIT_UNAVAILABLE` | `503, true, Wait` | 使用记录写不进去，拒绝显示、复制、导出、运行 |
+| `VAULT_CLIPBOARD_UNAVAILABLE` | `503, true, Wait` | 剪贴板格式设置失败（§6.12） |
+| `VAULT_EXPORT_PATH_REFUSED` | `422, false, AskUser` | 导出目标在项目路径之内或已存在 |
+| `VAULT_RECOVERY_CODE_INVALID` | `422, false, AskUser` | 恢复码格式或校验位不对 |
+| `VAULT_RECOVERY_CODE_MISMATCH` | `422, false, AskUser` | 补输入的恢复码与清单里的恢复公钥不符 |
+| `VAULT_RECOVERY_NOT_FOUND` | `404, false, AskUser` | 当前空间里没有这个恢复码能验过的封装 |
+| `VAULT_JOIN_EXPIRED` | `409, false, AskUser` | 加入申请超过 `JOIN_TTL` |
+| `VAULT_JOIN_CHANGED` | `409, false, AskUser` | 批准时重读的申请与显示时不同（§6.4） |
+
+### 7.3 状态（设置页与托盘；`GET /api/v1/vault/status`，User）
+
+| 状态 | 含义 |
+| --- | --- |
+| `VAULT_OK` | 正常 |
+| `VAULT_OFF` | 未打开密钥库同步（本机部分照常） |
+| `VAULT_UNAVAILABLE` | DPAPI 不可用或 keyring 解不开；界面提供「用恢复码打开」 |
+| `VAULT_JOIN_PENDING` | 正在等别的电脑批准 |
+| `VAULT_REKEYING` | 撤销换空间中（等待新空间的密钥库建好或本机重建） |
+| `VAULT_RECOVERY_INPUT_NEEDED` | `rauth_pending = 1`，列出此期间轮换过 LK 或新加入的电脑 |
+| `VAULT_GUARD_PARTIAL` | 写入防线只覆盖了部分条目（N / M） |
+| `VAULT_GUARD_OFF` | 密钥库不可用，写入防线未生效 |
+| `VAULT_HISTORY_PINNED_OVER` | 换钥期间被引用的历史超过 `HISTORY_BYTES_MAX` |
+| `VAULT_TOMBS_OVER` | 墓碑超过软上限且没有可清的 |
+| `VAULT_RUN_DIRS_LEFT` | 有删不掉的运行临时目录（列出路径） |
+| `VAULT_STALE_RECOVERY_CODE` | 有电脑在用已更换的恢复码（在旧纪元写入，被丢弃） |
+| `VAULT_INTEGRITY` | 收到同 `vrev` 不同正文等完整性异常（诊断） |
+
+## 8. 接口
+
+### 8.1 MCP `atm_secret`（profile `secrets`）
+
+| 参数 | 类型与上限 |
+| --- | --- |
+| `op` | `list` / `run` / `status` / `cancel` / `request`；省略时：只有 `command` → `run`，只有 `run_id` → `status`，都没有 → `list` |
+| `project` | ≤ 20（同 core） |
+| `session` | ≤ 128（同 core） |
+| `command` | `GRANT_NAME` |
+| `args` | 字符串数组，≤ `EXTRA_ARGS_MAX` 项，每项 ≤ 4,096 字节 |
+| `run_id` | ULID |
+| `since` | 非负整数（§6.7 输出偏移） |
+| `wait_seconds` | 0～`WAIT_MAX`，默认 `WAIT_MAX` |
+| `name`、`argv`、`cwd`、`secrets`、`reason` | `request` 用；上限同 §1 与 `vault_requests` |
+
+返回（`structuredContent` 与文本同一份 JSON）：
+
+- `list`：`{commands: [{name, status, items: [条目名]}]}`，`status` 取 §5.2 表的值或 `AVAILABLE`、`CONFIRM_EACH`。
+- `run` / `status`：`{state, runId, exitCode?, output, from, next, dropped, truncated}`；`state` 是 §5.4 的状态小写。
+- `request`：`{state: "pending_user", requestId}`。
+- 输出 schema 在 `OUTPUT_BUDGET`（`native/http/src/output.rs:16`，3,072 字节）之内，入参 schema 在 `PROFILE_BUDGET`（`native/http/src/tools.rs:1013`）之内，WI-05 实测并写进生成文档。
+
+### 8.2 begin 回执提示
+
+`atm_begin` 回执顶层身份字段 `secret_commands`：`{"names": [...], "more": bool, "via": "atm_secret" | "atm secret run <名字>"}`。条件、裁剪与游标合同见 ADR-020 §7.2；`names` 是 `list` 里 `AVAILABLE` 与 `CONFIRM_EACH` 的命令名，按名字排序，取前 `HINT_NAMES_MAX` 个。
+
+### 8.3 REST
+
+| 路由 | 能力 | 主体 |
+| --- | --- | --- |
+| `GET /api/v1/projects/:code/secret-commands` | `vault.commands_read` | Agent、User |
+| `POST /api/v1/projects/:code/secret-runs` | `vault.run` | Agent、User |
+| `GET /api/v1/projects/:code/secret-runs/:id?since&wait` | `vault.run` | Agent、User（Agent 只能看自己会话发起的） |
+| `POST /api/v1/projects/:code/secret-runs/:id/cancel` | `vault.run` | 同上 |
+| `POST /api/v1/projects/:code/secret-requests` | `vault.request` | Agent |
+| `/api/v1/vault/*`（条目、授权、申请、使用记录、显示、复制、导入导出、同步、恢复码、状态） | `vault.read` / `vault.reveal` / `vault.write` / `vault.grant` / `vault.sync_configure` | 只经 ui-bridge 的 User；Agent HTTP 上是不读 body 的拒绝桩（`native/http/src/rest.rs:1127` 的写法） |
+
+能力目录的新条目与「用户专属读能力」的枚举修正见 ADR-020 §7.4、WI-02。
+
+### 8.4 CLI（`atm.exe`）
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | 子进程退出码 0（`run`），或命令成功 |
+| 1～4 | 照现有（`native/cli/src/main.rs:12-13`） |
+| 6 | 子进程非零退出；实际退出码在 stderr 最后一行 `child exit code: <n>` 与 `--json` 的 `childExitCode` |
+| 7 | 运行超时 |
+| 8 | 运行被取消 |
+
+`atm secret run` 没给 `--session` 时开一个新会话、运行结束时关闭；流式输出按 `since` 增量读，`dropped > 0` 时打印 `[已丢弃 N 字节输出]`；Ctrl+C 发取消并等结果，取消结果未知时打印运行 ID 与「取消结果未知，请用 `atm secret status <ID>` 查看」，退出码 1；连接断开不取消运行。
+
+## 9. 向量
+
+### 9.0 验证方式
+
+下面的值由 **Node 24.14.1** 的 `crypto`（HKDF、HMAC、SHA-256、AES-256-GCM、X25519）算出，再由 **Python 3 + `cryptography` 46.0.7** 独立重算逐项比对：33 项全部一致；§9.9 的编码片段另用 Python `base64`、`urllib.parse` 重算一致。两套都与 Rust 实现无关。脚本在会话临时目录里跑过，用完已删除；WI-00 交付时把输入与期望值写成 §9.11 的 JSON 文件。
+
+与同步规格的交叉核对：用同步规格 §10.3 的测试空间密钥算出的 `names` 是 `17c5d7bf…f82f57df`，与同步规格 §10.3 的值相同。
+
+### 9.1 输入
+
+| 名 | 值 |
+| --- | --- |
+| 空间密钥 | `00 01 … 1f`（同步规格 §10.3） |
+| `spaceId` | `0123456789abcdef01234567`（同步规格 §10.4） |
+| VK_0 | `20 21 … 3f` |
+| LK（`lk_ver = 1`） | `40 41 … 5f` |
+| 电脑 A 身份私钥 / 电脑 B 身份私钥 | `60 61 … 7f` / `80 81 … 9f` |
+| 临时私钥 | `a0 a1 … bf` |
+| R | `c0 c1 … df` |
+| nonce（只用于向量） | `000102030405060708090a0b` |
+| 条目 ID | `01JFZ8M2Q4G7R5T6Y8V9W0X1V1` |
+| `vrev` | `0194a3b2c1d00001.00000001.000102030405060708090a0b0c0d0e0f` |
+| `jid` | `00112233445566778899aabbccddeeff` |
+| 值 | `tok_test_0123456789`（UTF-8） |
+
+### 9.2 派生钥与名字
+
+| 项 | 值 |
+| --- | --- |
+| `names` | `17c5d7bf8a3518b41e04aa3b79e4f05ec097fd0e61065296305ae25ef82f57df` |
+| `V`（条目 ID 上） | `e8dcb59974ff21696a13` |
+| 同步子钥 salt `lp("atm-vault-sync/v1", spaceId, 0)`（54 字节） | `0000001161746d2d7661756c742d73796e632f7631000000183031323334353637383961626364656630313233343536370000000130` |
+| `K_item` | `820c3b1f9aadb0985656e98b93f6ef38495e073fc2da579936e53967c51a8d0c` |
+| `K_ptr` | `f0261e047662de1a24afc0d3131c3b29ca687653322798ad8b99af427d0b4f22` |
+| `K_meta` | `73e1434745460651bce20d37fef073a6c5631f49c83118b5c36b0809fab39210` |
+| `K_local` | `a04c225739c07da0bdd75c1a680702aeb41a9333e24b64b0053a6a8b023d112a` |
+
+### 9.3 AAD（`lp` 编码，hex）
+
+| 用途 | 字节数 | hex |
+| --- | --- | --- |
+| 指针 | 76 | `0000000b7661756c742d7074722f3100000018303132333435363738396162636465663031323334353637000000013000000018762f692f6538646362353939373466663231363936613133` |
+| 清单 | 56 | `0000000c7661756c742d6d6574612f3100000018303132333435363738396162636465663031323334353637000000013000000003762f6d` |
+| 正文 | 141 | `0000000c7661756c742d6974656d2f310000001830313233343536373839616263646566303132333435363700000001300000001a30314a465a384d325134473752355436593856395730583156310000003a303139346133623263316430303030312e30303030303030312e3030303130323033303430353036303730383039306130623063306430653066` |
+| 本机条目（`lk_ver = 1`，`env`） | 64 | `000000127661756c742d6c6f63616c2d6974656d2f310000001a30314a465a384d32513447375235543659385639573058315631000000013100000003656e76` |
+
+### 9.4 本机条目密文
+
+- 明文：`{"note":"","v":1,"value":"dG9rX3Rlc3RfMDEyMzQ1Njc4OQ"}`
+- `cipher`（`ciphertext ‖ tag`）：`5ed0955399e67c559b7be7512611aa7c3aed0c0e7f953ad82ce74ea385d11f6223e12fecd37c498d5ca7358c11d7e7801ee17b7289c453a06acdf67aba00a7e4b8fb1c0f9e2f`
+
+### 9.5 正文、指针、墓碑
+
+| 项 | 值 |
+| --- | --- |
+| 正文明文 | `{"id":"01JFZ8M2Q4G7R5T6Y8V9W0X1V1","kind":"env","name":"DEPLOY_TOKEN","note":"","v":1,"value":"dG9rX3Rlc3RfMDEyMzQ1Njc4OQ"}` |
+| 正文 `ciphertext ‖ tag` | `e14a5d993d9084d4fb68167f2aeefcae8eff8ad336500d3ed104752be2f24fa9a51b5fea11462f8515169b7e36833cbe864ce9c73741143c29bcd4c40bea0c5452d7f865a6a6b24547822e0655d8e1a2aba449c4470a6bfa1bce2940144f17055912f4aadcabefe3c38f80359640880db658da962d0a0ddd0f3364a4602a1e343cb1e260ccd2f661766480` |
+| 正文地址 SHA-256(nonce ‖ 上一行) | `d07cdcfd4d681b430980b67affec5127257e7d173ec57d111048ef2dd993c8ed` |
+| 指针明文 | `{"b":"d07cdcfd4d681b430980b67affec5127257e7d173ec57d111048ef2dd993c8ed","id":"01JFZ8M2Q4G7R5T6Y8V9W0X1V1","r":"0194a3b2c1d00001.00000001.000102030405060708090a0b0c0d0e0f","s":"active","v":1}` |
+| 指针 `ciphertext ‖ tag` | `4770df0c92ed420c83c8e719e54fee82ccd18621a3305b1fcf9c2dd6ed85a2678c50d457e5bd7feb37807b6b453546f243ca4dab0f0394b1da890c91b8332c7924cfb45a8e75be9cbd4ae2f03b2619e90216abeb81458b94b8e7afe052035e2c7aab9f9bd0a4fc8e39d81e3a7e08cd7d5ecd3cd94740afeea7df6a90ba1153db789080dce895da5f13df690d1a440990a5cc08851bdafd567376296300de74505d306d3a36973fc6e5e9aa36dc36fb5d414294e369ce6c18bea317f5811b0d979fe96a5fc6bf5fd912cd5baffa6c` |
+| 墓碑明文（`hlc` +1） | `{"b":null,"id":"01JFZ8M2Q4G7R5T6Y8V9W0X1V1","r":"0194a3b2c1d00002.00000001.000102030405060708090a0b0c0d0e0f","s":"deleted","v":1}` |
+| 墓碑 `ciphertext ‖ tag` | `4770df0c92a15350d887a113e709e0c4cad8fd05cd3b2614a69808d788d19037b00bb75f80ba15ef56d46e23567057ad02cf4bf60a5396e3dcd25893ba6778702fd2e752db21ac80af12a8e2313418e87a60c2e3f847ef90c9e0cae53e053e244da2aa9beba5ce8f7ec45a6a70109c6f55d66cdd1847e9e8f2997682fc0358c435d06759dfc77d79128adb9b7616aa2da2` |
+
+### 9.6 身份、核对码、成员封装
+
+| 项 | 值 |
+| --- | --- |
+| A 公钥 | `675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52f` |
+| B 公钥 | `493e82fc74464a59268817623d2053c5eb8e2cc4a988b4fee179ec6b010d531d` |
+| A 的 `vdid` / B 的 `vdid` | `vd16786d4e5ef744112f1a` / `vd51600d1bad28ef936e05` |
+| 核对码（B 申请、A 批准，`level = 1`） | `3ZY6Q-GEKJM-10XED-3H62E-FGDA6R` |
+| X25519(A, B) | `fbfb11adeb1d6f71c0571bc1b5dd87519f9a6620b10a5ebc314cbd420c43ba43` |
+| 成员封装 AAD（A → B，128 字节） | `000000137661756c742d777261702d6d656d6265722f3100000018303132333435363738396162636465663031323334353637000000013000000020675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52f00000020493e82fc74464a59268817623d2053c5eb8e2cc4a988b4fee179ec6b010d531d` |
+| `K_wrap` | `03b4bc59da8223e86bfb0598bad9c041e557bf551856c6a24a912e440cfab722` |
+| 封装 VK_0 的 `ciphertext ‖ tag` | `20b9a62793bb3dcbb22d5631b0ef656932cc0af52e5b41e29a5eae1dbcaebd08b8f614a675511f871f6d7eb1a9ae1062` |
+
+### 9.7 恢复
+
+| 项 | 值 |
+| --- | --- |
+| 恢复码 | `atmv1:R30W5-GY4RQ-3CFJ6-9SB5W-SKEES-Z8D3M-PKTKA-XDNYR-V7DDQ-Q6XVV-FKY60` |
+| `rsk` | `8916831ca6151615a66df55d4ce1c7c23cf425ed3e47506915fe92bc4b9ce325` |
+| `rpk` | `f75df43df7a505823399e13b0865d28b2e99f0c082dab9db9fe0cbe8f2c8cc5b` |
+| `K_rauth(0123456789abcdef01234567)` | `3c68ac8c7966befb4adc32855c67867ba00556c582958263e66f0d85651ef23e` |
+| `K_rauth(fedcba9876543210fedcba98)`（另一个空间，互不相同） | `b239fed68a12301998d1403f9cdc4cd88129c5bb77ded526c0626cb32a6c9a3c` |
+| 临时公钥 | `605a725d2a4adfeeb1a29e17edd621c1b7593ee8cdbc44ac6c4ab6e2f805d23c` |
+| X25519(临时, rpk) = X25519(rsk, 临时公钥) | `69724705e22214206d0ca5d90bf93cdfb3174a369af6af1dc164a83be271894d` |
+| VK 恢复封装 AAD（`e = 0`、`rv = 1`，138 字节） | `000000187661756c742d777261702d7265636f766572792d766b2f31000000183031323334353637383961626364656630313233343536370000000130000000013100000020605a725d2a4adfeeb1a29e17edd621c1b7593ee8cdbc44ac6c4ab6e2f805d23c00000020f75df43df7a505823399e13b0865d28b2e99f0c082dab9db9fe0cbe8f2c8cc5b` |
+| VK 恢复封装 `ciphertext ‖ tag` | `39908c67854e2baaa6986f9fa0e10415b3416203ace3b29599106aac330759c707456cf58e0f7a0be416622ba44c6cb0` |
+| VK 恢复封装 `mac` | `a81521b1fe5438712fdf0d8c88fd08ac0969011d526e5ce55f831e673284d767` |
+| LK 恢复封装 AAD（A、`lk_ver = 1`、`rv = 1`，164 字节） | `000000187661756c742d777261702d7265636f766572792d6c6b2f310000001830313233343536373839616263646566303132333435363700000016766431363738366434653565663734343131326631610000000131000000013100000020605a725d2a4adfeeb1a29e17edd621c1b7593ee8cdbc44ac6c4ab6e2f805d23c00000020f75df43df7a505823399e13b0865d28b2e99f0c082dab9db9fe0cbe8f2c8cc5b` |
+| LK 恢复封装 `ciphertext ‖ tag` | `ade2b25b337d4f480ac3305eb25905d4451e17bd527eda890279396d38d70f35c75257204373b942b67c45d36afa2a61` |
+| LK 恢复封装 `mac` | `124d018aad046f43e61bd5d1fcb03b5202c98300ebb8e9535da35ae4924a1afa` |
+| 互换：把 VK 恢复封装的密文按 LK 恢复封装的 AAD 与钥匙解 | 认证失败（拒绝） |
+
+WI-11 另加两条拒绝向量（由实现按上面的输入生成、断言失败）：LK 恢复封装换成另一台电脑的 `vdid`；`mac` 用 `K_rauth(fedcba…)` 验。
+
+### 9.8 授权摘要
+
+- `D` 的 JCS：`{"allow_extra_args":0,"argv":["deploy","--prod"],"bindings":[{"as":"env","env":"DEPLOY_TOKEN","item":"01JFZ8M2Q4G7R5T6Y8V9W0X1V1"}],"confirm":0,"cwd":".","env":{"NODE_ENV":"production"},"expires_at":null,"interpreter":"C:\\Windows\\System32\\cmd.exe","program":"C:\\Tools\\deploy.cmd","project":"01JFZ8M2Q4G7R5T6Y8V9W0X1Z0","session":null,"timeout_s":600,"v":1}`（JSON 文本，`\\` 是转义后的一个反斜杠）
+- `def_digest`：`3ebb51d5cb04e20a9bdc7ecb0daafef2e12ce65a3e7d2a9115c79c4449b32eb9`
+
+### 9.9 编码片段
+
+值 `sk-t€st/+?é`（UTF-8 14 字节）的 `enc(v)` 加原文，按生成顺序：
+
+| 片段 | 来源 |
+| --- | --- |
+| `sk-t€st/+?é` | 原文 |
+| `c2stdOKCrHN0Lys/w6` | a = 0，标准 |
+| `c2stdOKCrHN0Lys_w6` | a = 0，URL 安全 |
+| `NrLXTigqxzdC8rP8Op` | a = 1（标准与 URL 安全相同，去重） |
+| `zay104oKsc3QvKz/Dq` | a = 2，标准 |
+| `zay104oKsc3QvKz_Dq` | a = 2，URL 安全 |
+| `736b2d74e282ac73742f2b3fc3a9` | hex 小写 |
+| `736B2D74E282AC73742F2B3FC3A9` | hex 大写 |
+| `sk-t%E2%82%ACst%2F%2B%3F%C3%A9` | 百分号编码 |
+
+### 9.10 手算
+
+| 项 | 输入 | 期望 |
+| --- | --- | --- |
+| `vrev` 排序 | `…0001.0000000a.<wid>` 与 `…0001.00000002.<wid>`（hlc 相同） | 前者较大（site 10 > 2） |
+| `vrev` 排序 | hlc 与 site 相同，`wid` `00…01` 与 `00…02` | 后者较大 |
+| `lp` | `lp("", "0")` | `00000000` `0000000130` |
+| 核对码分组 | 26 个字符 | `5-5-5-5-6` |
+| 恢复码长度 | 34 字节 | 55 个字符，11 组 |
+| 指针合法性 | `s = active, b = null` | 丢弃 |
+| 指针合法性 | `s = deleted, b ≠ null` | 丢弃 |
+| 接收 | 本机 `vrev = r`，收到相同 `r`、更新的 `e`、正文相同 | 只记新地址 |
+| 接收 | 本机 `vrev = r`，收到相同 `r`、正文不同 | 保留本机，`VAULT_INTEGRITY` |
+| 重建 | base `active v10`，own `deleted v20`（本机已接受过这条墓碑） | 新空间 `deleted v20`（R4-P2-01） |
+| 重建 | base `v10`，own `v20`（已被他人 `v30` 覆盖，历史可得），本机当前 `v30` | 新空间 `v20`，本机 `v30` 进历史 `REKEY` |
+| 重建 | base 没有，本机有他人写的 `v15`，own 没有 | 本机这一行进历史 `REKEY` 并删除 |
+
+### 9.11 交付
+
+| 文件（`native/vault/tests/vectors/`） | 内容 | 由哪个 WI 交付并在验收里跑 |
+| --- | --- | --- |
+| `kdf.json`、`aad.json` | §9.2、§9.3 | WI-01（本机部分）、WI-08（同步部分） |
+| `local_item.json` | §9.4 | WI-01 |
+| `docs.json` | §9.5 | WI-09 |
+| `identity_sas_wrap.json` | §9.6 | WI-08 |
+| `recovery.json` | §9.7 与两条拒绝向量 | WI-11 |
+| `def_digest.json` | §9.8 | WI-03 |
+| `enc.json` | §9.9 | WI-03（遮罩）、WI-04（防线） |
+| `cases.json` | §9.10 | 各自的 WI |
+
+## 10. 实现落点
+
+| 内容 | 位置 | WI |
+| --- | --- | --- |
+| 常量、`lp`、`b32c`、派生、AEAD 包装、文档编解码、`enc(v)`、Aho–Corasick | 新 crate `native/vault`（`atm-vault`） | WI-00 的向量；WI-01、WI-03、WI-04、WI-08 各取所需 |
+| DPAPI 显式 entropy | `native/sync/src/dpapi.rs` | WI-01 |
+| 迁移 `0003_secrets_vault.sql`、purge、导出与恢复的守卫 | `native/store` | WI-01 |
+| 服务（条目、授权、申请、使用记录、清理） | `native/service/src/vault/` | WI-01、WI-02 |
+| 运行器 | `native/vault/src/runner.rs`（Windows 部分 `cfg(windows)`） | WI-03 |
+| 写入防线接入 | `native/service` 各写入口 | WI-04 |
+| MCP、begin 提示、CLI | `native/http`、`native/service/src/read/brief.rs`、`native/cli` | WI-05 |
+| 同步：加入、上传、接收、换钥、恢复 | `native/sync` 的连接器旁新模块 `vault.rs` | WI-08～WI-11 |
+
+## 11. ADR 中被本文澄清的地方
+
+| ADR-020 位置 | 原文 | 本文的规则 |
+| --- | --- | --- |
+| §5.7 重建 | 「新空间 = BV + 保留电脑的自有写入」 | §6.5：保留方以**新空间里已认证的状态**为基准（BV 加上发起方冻结后、其他保留方已补传的写入），再叠自有写入；这些都只能由持新空间钥匙的成员写出。BV 只决定发起方最初写什么 |
+| §2.2 表清单 | 9 张表，`vault_items` 有 `sync` 列，`vault_runs` 有 `cleanup_pending` 状态 | §3.1：`sync` 由 `sstate` 表达；另加 `vault_outbox`、`vault_rekey`、`vault_rekey_items`；目录清理是独立的 `dir_state` 列 |
+| §5.4 | 没有定义 `vdid`、申请 ID 的格式 | §2.4 |
+| §3.2 批处理 | 「程序路径同样不得含这些字符」（含空格） | §6.11：**允许空格与括号**（放在引号里）。`C:\Program Files\nodejs\pnpm.cmd` 是最常见的情形；ADR 担心的参数边界问题来自经 `%*` 转发的参数，程序路径不经转发；`"` `%` `!` `^` `&` `\|` `<` `>` `,` `;` `=` 仍然拒绝 |
+| §5.8 恢复码 | 「`atmv1:` + base32 + 校验位」 | §4.8：Crockford base32、2 字节校验、5 个一组；生成时输入最后一组确认已抄下 |
+| §5.5 接收 | 只写了 `vrev` 较大才接受 | §6.2 第 5 步：相同 `vrev`、更新纪元的重新加密只记新地址；相同 `vrev`、正文不同按完整性错误 |
+| §5.1 范围开关 | 没说关闭密钥库同步时条目怎么办 | §5.5：`SYNCED` 改 `DETACHED`，不写云端，钥匙留在 keyring |
+| §5.8 用恢复码打开备份 | 没说打开后同步状态 | §6.6：`sstate = OFF`，`SYNCED` 改 `DETACHED`，要重新加入 |
+| §3.7 旧值 24 小时 | 没说存在哪 | §6.9：只在内存，宿主重启后不再有 |
+| §5.9 墓碑清理 | 没说云端指针怎么办 | §6.13：清墓碑的电脑提交后删云端指针（尽力） |
+| 云端文档的多余字段 | 未定义 | §0、§4.5：拒绝（同步规格是保留在 `x`） |
