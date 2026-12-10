@@ -512,3 +512,322 @@ WAITING_USER ── 用户点「运行」──┐
 | `ACTIVE` | 用户关闭密钥库同步 | `OFF`（全部 `SYNCED` 条目改 `DETACHED`，不写云端；钥匙保留在 keyring） |
 
 `rauth_pending` 是独立标志（§6.6）。`JOINING` 与 `OFF` 时不读写任何 `v/` 文档，只有 `JOINING` 读 `v/w/<e>/<自己的 vdid>` 与 `v/m`。
+
+## 6. 算法
+
+### 6.1 本机写入
+
+条目的每次本机修改（新建、改、删、勾选同步、停止同步、重新同步）是**一个**写事务（`store.run_write`），顺序固定：
+
+```text
+1  写入防线检查名字与备注（§6.9）；上限检查（§1）
+2  若这次写入涉及同步（结果状态是 SYNCED、DELETED 且 tomb_local = 0、DETACHED 且来自 SYNCED）：
+     hlc ← 同步规格 §2.3 分配（写回 sync_space.hlc）；wid ← 16 随机字节；vrev ← (hlc, site, wid)
+3  旧值（若有）进 vault_item_history（§5.1 表的 reason）
+4  写 vault_items（新值用当前 LK 加密，§4.4）
+5  若第 2 步分配了 vrev：
+     vault_own_writes ← upsert (item_id, vrev, state, history_id = NULL, uploaded = 0)
+     若 vault_meta.sstate = ACTIVE：按 §4.5 生成文档（active 时先正文、后指针），外层明文写进 vault_outbox（PENDING）
+     若 sstate = REKEYING：不生成文档，切换时补（§6.5）
+6  使用记录（§6.14）
+提交；提交后通知匹配器重建（§6.9）与上传器（§6.3）
+```
+
+收到远端版本把本机自有的 `active` 版本覆盖掉时（§6.2 第 5 步），若 `vault_own_writes` 里该条目的 `vrev` 等于被覆盖的本机版本，同一事务把它的 `history_id` 设成刚写的历史行。
+
+### 6.2 接收
+
+连接器按同步规格 §6.10 的方式（变更流 + 每日按前缀核对）发现 `v/` 下的变化；密钥库只处理 `v/m`、`v/w/<e>/<自己>`、`v/r/…`（仅恢复时）、`v/i/…`、`v/c/…`。
+
+**指针**（ADR-020 §5.5 的接收顺序，逐条对应）：
+
+```text
+1  读外层（同步规格 §5.1 解封）；外层明文按 §4.5 校验字段，多余或缺少 → 丢弃
+2  按外层 e 找本机 keyring 的 VK_e；没有 → 丢弃（若 e 大于本机纪元，触发读 v/w/<e>/<自己> 与 v/m）
+3  K_ptr(e)、AAD = §4.3「指针」，AEAD 解开；失败 → 丢弃
+4  内层校验：id 的 V 与文档键一致；s 与 b 的组合合法（§4.5）
+5  比较 r 与本机该条目的 vrev（没有这一行视为 −∞）：
+     r < vrev → 丢弃（回放、旧版本）
+     r = vrev → 同一版本：若 e 更新（换纪元后的重新加密），核对正文明文与本机一致后只记下新地址；
+               若正文明文不一致 → 完整性错误，保留本机，记诊断 VAULT_INTEGRITY
+     r > vrev → 继续
+6  s = active：取 v/c/<b>；外层校验；SHA-256(nonce ‖ c) = b；K_item(e)、AAD = §4.3「正文」（用指针的 id 与 r）解开；
+   正文 id 等于指针 id；kind、name、value 合法（§1 的上限）；任一项不符 → 丢弃（正文暂时读不到 → 稍后重试，不改状态）
+7  一个写事务：吸收 HLC（同步规格 §2.3）；按 §5.1 表改行；旧值进历史；§6.1 末段的 own_writes 处理；提交；通知匹配器
+```
+
+**清单**：解开（`K_meta(e)`，AAD §4.3「清单」）后，`ver ≤ vault_meta.manifest_ver` → 忽略；否则校验（成员 `id` 与 `pk` 相符、`MEMBERS_MAX`、本机在 `members` 里），一个写事务里：更新 `vault_devices`（新成员 `MANIFEST`；已有的 `DIRECT` 不降级）、`manifest_ver`、`rpk`/`rv`，`rauth` 非空时写进 keyring（先写 keyring，§3.2）；然后按 §6.6 的触发条件检查 LK 封装。
+
+### 6.3 上传
+
+按 `vault_outbox.seq` 顺序：
+
+- **不可变**（`v/c/…`、`v/w/…`、`v/r/…`、`v/j/…`）：CAS 0。409 → 读出、解封外层、与本地 `plaintext` 逐字节比较：相同算成功；不同 → `v/c/` 的地址由密文决定，不可能不同，记完整性错误；其余（`v/w`、`v/r`）说明别人已写过同一键，读出验证后视同成功。
+- **指针**：读当前文档（含修订号）。不存在 → 以修订号 0 CAS 创建。存在 → 按 §6.2 第 1～4 步认证；认证失败（伪造或损坏）→ 用自己的覆盖（CAS 当前修订号）；认证通过且其 `r ≥` 自己的 `vrev` → **不覆盖**，本条标 `DONE`（对方较新，接收流程会处理）；否则 CAS 覆盖。409 → 从头再来。成功后：`vault_own_writes.uploaded = 1`；被换掉的旧正文地址（若是本机写的）记进回收队列，`BODY_GC` 之后删除。
+- **清单**：CAS 循环：读、认证、合并（成员按 `id` 并集；`revoked` 并集；`ver = max(两边) + 1`；`rpk`/`rv`/`rauth` 取 `rv` 较大的一方），写。
+- 一份文档的 `plaintext` 一次生成，重传原样发送（同步规格 §5.1 的 CAS 0 比较靠它）；换纪元（§6.6）时，尚未上传的旧纪元文档作废，按新纪元重新生成。
+
+### 6.4 打开同步与加入
+
+**锚**（空间里第一台）：生成身份（若没有）、VK_0；写 keyring；`v/m` 以修订号 0 CAS 创建，内层 `{ver: 1, members: [自己, via anchor], revoked: [], rpk: null, rv: 0, rauth: null}`；409 → 已有锚，转「加入」。成功后 `sstate = ACTIVE`、`epoch = 0`，`vault_devices` 写自己（`SELF`）。
+
+**加入**（申请方）：
+
+```text
+1  生成身份（若没有）；jid ← 16 随机字节；CAS 0 写 v/j/<jid>：{at, jid, name, pk, vdid}
+   vault_meta: sstate = JOINING, jid, join_expires_at = now + JOIN_TTL
+2  轮询 v/w/<e>/<自己的 vdid>（e 取 v/m 外层的 e）
+3  收到封装：fpk 对应的 vdid = from；算 sas(level, spaceId, jid, 自己的 pk, fpk) 显示，用户在本机确认「一致」
+   不一致或用户取消 → sstate = OFF；删除 v/j/<jid>（尽力）
+4  K_wrap（§4.1，AAD §4.3「成员封装」，发送方 = fpk，接收方 = 自己）解出 VK_e；写 keyring
+5  读 v/m，按 §6.2 认证；要求 members 含自己与 from；一个写事务：vault_devices（from 为 DIRECT，其余 MANIFEST，自己 SELF）、
+   sstate = ACTIVE、epoch、manifest_ver
+6  拉取全部 v/i/（§6.2）
+```
+
+**批准**（任一成员，USER）：列出 `JOIN_TTL` 之内、`vdid` 与 `pk` 相符的 `v/j/*`；用户打开一条时显示 `sas(level, spaceId, jid, 申请方 pk, 自己的 pk)`；用户点「一致，批准」时**重新读一次**这条申请，`jid`、`pk` 与显示时相同才继续；写 `v/w/<e>/<申请方 vdid>`（发送方 = 自己的身份私钥）；CAS 合并清单加入申请方（`by` = 自己，`via = sas`）；`vault_devices` 写申请方（`DIRECT`）；使用记录 `DEVICE_APPROVE`。
+
+### 6.5 撤销与撤销边界 BV
+
+接在同步规格 §6.15 上，密钥库的部分在各步「同时」做；任何一步失败记进 `vault_rekey.step` 稍后重试，**不阻止**同步规格的撤销完成。
+
+**发起方**：
+
+```text
+冻结（与同步规格 §6.15.1 第 1 步同一个写事务）:
+  BV = [{id, r: vrev, s}]，取本机全部 sstate ∈ {SYNCED, DELETED(tomb_local=0), DETACHED} 且 vrev 非空的行，按 id 排序
+  vault_rekey ← (INITIATOR, step = FROZEN, old_space, bv_json = BV)；vault_rekey_items ← 这些行的拷贝
+  vault_item_history 中被 vault_own_writes.history_id 引用的行 pinned = 1
+  vault_meta.sstate = REKEYING；此后不读写旧空间任何 v/ 文档
+建新空间（同步规格 §6.15.1 第 3 步之后，新空间密钥已有）:
+  VK'_0 ← 随机；写 keyring
+  若用户在确认框里输入了恢复码：K_rauth(S') ← 派生（§4.1），写 keyring，并给 VK'_0 写恢复封装（§4.6）
+  对 vault_rekey_items 每一行：用 LK 解开，按原 vrev 用新子钥生成正文与指针（vrev 不变，不分配新 hlc）
+  v/m：ver 1，members = 旧成员 − 被撤销，revoked = 旧 revoked ∪ {被撤销}，rauth = K_rauth(S') 或 null，rpk/rv 照旧
+  给每个保留成员写 v/w/0/<vdid>
+切换（一个写事务）:
+  vault_meta ← (space_id = S', epoch = 0, manifest_ver = 1, sstate = ACTIVE, rauth_pending = 恢复码未输入 ? 1 : 0)
+  冻结之后本机的自有写入（vault_own_writes 中 uploaded = 0 的）按新纪元生成文档进 vault_outbox
+  pinned 归零；删除 vault_rekey、vault_rekey_items
+提交后：删除 keyring 里旧空间的 vk 与 rauth
+```
+
+**保留方**（在用户粘贴新配对码、同步规格 §6.15.2 切面之后开始；与同步的重建分开做，各自一个写事务）：
+
+```text
+切面（与同步规格 §6.15.2 切面同一个写事务）:
+  vault_meta.sstate = REKEYING；vault_rekey ← (RETAINER, step = CUT, old_space, bv_json = 本机当前同步状态)
+  pinned 规则同发起方；此后不读写旧空间 v/ 文档
+准备（事务外，可以很久）:
+  等 v/w/0/<自己>：from 必须是本机 vault_devices 里未撤销的成员；解出 VK'_0；读 v/m 认证；
+  读新空间全部 v/i 与正文，按 §6.2 认证，得到 base[id] = (r, s, 正文)
+  发起方的新空间密钥库还没建好 → 一直等（本机照常使用密钥，运行不受影响）
+重建（一个写事务）:
+  对 ids = base 的键 ∪ 本机 vrev 非空的行:
+    own = vault_own_writes[id]，且 own.vrev > base[id].r（base 没有这个 id 时视为 −∞），
+          且（own.state ≠ active，或正文可得：history_id 指向的历史行，或本机当前行的 vrev = own.vrev）
+    result = own 存在 ? own : base[id]
+    result 不存在（本机有、新空间没有、也不是自有写入）→ 本机这一版进历史 REKEY，删除这一行
+    否则：本机行与 result 不同 → 本机这一版进历史 REKEY；本机行 ← result
+          result 是 own → 按新纪元生成文档进 vault_outbox，own.uploaded = 0
+  vault_meta ← (space_id = S', epoch = 0, manifest_ver, sstate = ACTIVE, rauth_pending = v/m.rauth 为 null ? 1 : 0)
+  vault_devices 按新清单重建（被撤销的标 revoked_at）；pinned 归零；删除 vault_rekey
+提交后：删除 keyring 里旧空间的 vk 与 rauth
+```
+
+- **基准是新空间里已认证的状态**，而不只是 BV：新空间里除了 BV，还可能有发起方冻结后的自有写入、别的保留方已补传的自有写入；它们都只能由持新空间钥匙的成员写出，所以都可信。BV 只决定发起方最初写什么（ADR-020 §5.7 第 3 步）。
+- 只记最近一次自有写入就够：同一台电脑的 `vrev` 单调递增（ADR-020 §5.7）。
+- 「本机有、新空间没有」的行，是别的电脑写的、发起方没收到的版本；按 ADR-020 §5.7 只进历史（`REKEY`），用户可「恢复这一版」（一次新的本机写入）。
+- `LOCAL` 行（从未同步）不参与。
+
+### 6.6 恢复码
+
+| 动作 | 步骤 |
+| --- | --- |
+| **生成**（USER，同步 `ACTIVE`） | R ← 随机；显示恢复码（§4.8），用户输入最后一组 5 个字符确认已抄下；`rsk`、`rpk`、`K_rauth(S)` 派生；先写 keyring（`rauth`）；CAS 合并清单：`rpk`、`rv + 1`、`rauth`；写 `v/r/<e>.<rv>`；本机 LK 封装（§4.6）写 `vault_meta.lk_wrap_json`；内存里的 R、`rsk` 清零 |
+| **更换**（USER） | 同「生成」，另加同空间换纪元：VK_{e+1} ← 随机；全部 `SYNCED`/`DELETED`/`DETACHED` 的指针与正文按新纪元重写（`vrev` 不变）；给全部未撤销成员写 `v/w/<e+1>/…`；清单 `e+1`；各电脑看到新纪元与新 `rv` 后：轮换 LK（§4.4）并重做 LK 封装；成员拿到 VK_{e+1} 后丢弃 VK_e |
+| **撤销时输入** | §6.5 发起方「建新空间」；跳过则 `rauth_pending = 1` |
+| **补输入**（USER，`rauth_pending = 1`） | 解析恢复码；要求 `rpk(R)` 等于清单的 `rpk`（不等 → `VAULT_RECOVERY_CODE_MISMATCH`）；派生 `K_rauth(S)`；写 keyring；CAS 清单写 `rauth`；写 `v/r/<e>.<rv>`；`rauth_pending = 0`；各电脑经清单拿到 `rauth` 后重做 LK 封装 |
+| **用恢复码加入**（新电脑，已加入同步空间 S） | 解析恢复码 → R；派生 `rsk`、`K_rauth(S)`；读 `v/m` 外层得 `e`；列出 `v/r/<e>.*`，逐个**先验 `mac` 再解**；都不通过 → `VAULT_RECOVERY_NOT_FOUND`；解出 VK_e 后认证清单，要求 `rpk = rpk(R)` 且 `rv` 与封装一致；界面列出成员与纪元请用户确认；生成身份，CAS 合并清单加入自己（`by = null`，`via = recovery`）；成员全部 `MANIFEST`；`sstate = ACTIVE` |
+| **用恢复码打开备份**（换了电脑或用户、keyring 解不开） | 解析恢复码；读恢复出来的库里的 `vault_meta.lk_wrap_json`；`rpk` 与 `rpk(R)` 相符；用其中 `space` 派生 `K_rauth`，先验 `mac` 再解出 LK（`lk_ver`）；新建 keyring（只有这一版 LK）；库里同步状态：`vault_meta.sstate = OFF`，`SYNCED` 行改 `DETACHED`（这台电脑没有原身份，要重新加入） |
+
+**LK 封装的重做条件**（任一发生就重做，ADR-020 §5.8）：空间变化、拿到当前空间的 `K_rauth`、`lk_ver` 变化、`rv` 变化。`rauth_pending = 1` 期间不能重做：轮换 LK 或批准新电脑时界面提示「先输入恢复码，否则之后的备份暂不能用恢复码打开」；`lk_wrap_json` 保留旧的（只对 `lk_ver` 未变的备份有效）。
+
+### 6.7 运行器
+
+**启动顺序**（宿主进程内；`fail_reason` 见 §5.4）：
+
+```text
+0  入口：Agent 或 User 调 run(grant, session, extra_args)
+1  校验（无副作用）：§5.2 七条；extra_args（§6.11）；并发 < RUN_CONCURRENCY；写入防线检查 extra_args
+   confirm_each = 1 → 写事务插 vault_runs(WAITING_USER) + 使用记录 RUN_CONFIRM_ASKED；返回 waiting_user；
+       用户点「运行」后从 1 重新校验（授权版本变了 → DENIED/GRANT_CHANGED）
+2  写事务：vault_runs(STARTING, grant_digest, dir_path, dir_state = PLANNED 或 NONE)（每次确认的运行更新第 1 步那一行）+ 使用记录 RUN_START；提交失败 → 拒绝
+   ── 此前没有任何明文离开密钥库 ──
+3  解密绑定的条目（只这些）。file 类：CreateDirectoryW(dir_path) 带受保护 ACL（同 §3.2）；
+   逐个 CreateFileW(CREATE_NEW) 写入、FlushFileBuffers、关闭；失败 → 删目录里已写的文件与目录 → 写事务 FAILED(DIR_*) → 返回
+   写事务 dir_state = PRESENT
+4  环境（§6.11）；工作目录钉住（§6.11）
+5  CreateJobObjectW + JOBOBJECT_EXTENDED_LIMIT_INFORMATION{ KILL_ON_JOB_CLOSE }（不设 BREAKAWAY_OK）
+   InitializeProcThreadAttributeList(2 个属性)：PROC_THREAD_ATTRIBUTE_JOB_LIST = [job]、
+   PROC_THREAD_ATTRIBUTE_HANDLE_LIST = [stdin 读端(NUL), stdout 写端, stderr 写端]
+   CreateProcessW(lpApplicationName = interpreter 或 program, 命令行 §6.11, CREATE_SUSPENDED | CREATE_NO_WINDOW |
+                  EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, 环境块, 钉住的工作目录)
+   任一步失败 → 关 job；删私有目录；写事务 FAILED(JOB/CREATE_PROCESS) → 返回。不得退回「先建进程再 AssignProcessToJobObject」
+6  取出生标识（写法同派单 process.rs）；写事务 RUNNING(pid, birth, started_at)；
+   失败 → TerminateJobObject；删目录；写事务（再试一次）FAILED(BIRTH_RECORD)
+7  ResumeThread
+8  读管道 → 遮罩器（§6.8）→ 输出环形缓冲；主进程退出后再等至多 PIPE_GRACE 让后代释放管道，然后 TerminateJobObject
+   超时（timeout_s）→ TerminateJobObject → TIMEOUT；取消 → TerminateJobObject → CANCELLED
+9  关 job；删私有目录（失败 → dir_state = REMOVE_FAILED）；写事务：终态、exit_code、out_bytes、ended_at、dir_state + 使用记录 RUN_END
+```
+
+**宿主启动时的回收**（单实例，`native/host/src/single_instance.rs`；上一个宿主的 Job 句柄已随进程关闭，`KILL_ON_JOB_CLOSE` 已结束其中全部进程）：
+
+| 崩溃发生在 | 库里看到的 | 处置 |
+| --- | --- | --- |
+| 第 2 步提交前 | 没有这条运行 | 无事可做（没有明文离开过） |
+| 第 2～3 步 | `STARTING`，`dir_state = PLANNED` | 删 `dir_path`（可能有部分文件）；`INTERRUPTED`；`dir_state = REMOVED` 或 `REMOVE_FAILED` |
+| 第 3～6 步 | `STARTING`，`PRESENT` | 进程若已创建，已随 Job 关闭被结束（挂起中也一样，因为创建时就在 Job 里）；删目录；`INTERRUPTED` |
+| 第 6 步之后 | `RUNNING` | 同上 |
+| `WAITING_USER` | — | `INTERRUPTED`（没有明文离开过） |
+| 任何时候 | `REMOVE_FAILED` | 每次启动与每小时重试删除；界面显示路径 |
+
+`RUN_DIR` 下有、但 `vault_runs` 里没有 `PLANNED`/`PRESENT`/`REMOVE_FAILED` 记录的目录：不动，只在诊断里列出（第 2 步之前不会创建目录）。
+
+**输出缓冲**：每个运行一个 `OUTPUT_RING` 字节的环；每次写入记全局字节偏移。读取 `since = s`：返回 `[max(s, 环起点), 当前末尾)` 的字节、`from`、`next`、`dropped = max(0, 环起点 − s)`；MCP 每次最多 `OUTPUT_CHUNK` 字节（从 `from` 起），CLI 不限。运行结束 10 分钟后释放缓冲。
+
+### 6.8 遮罩
+
+- 输入：运行注入的全部值（`env` 与 `file` 的字节）。模式集合 `M`：每个值的原文（任意长度 ≥ 1）；长度 ≥ `MASK_MIN` 的值的编码片段（§6.9 的「编码片段」）中长度 ≥ `MASK_MIN` 的；多行值按 CR、LF 切开后长度 ≥ `MASK_MIN` 的行。全部按字节，构造成一个 Aho–Corasick 自动机（最左最长匹配）。
+- 处理：输出按字节流读入行缓冲，遇到 `\n` 或 `\r` 时把这一行（不含行界）做替换，每个匹配换成 `[REDACTED]`，再连同行界字节放出；行缓冲超过 `LINE_MAX` 时丢弃这一行的内容，放出 `[输出行超限，已隐藏]` 加行界，直到下一个行界；EOF 时把剩余部分同样处理后放出（不加行界）。
+- 放出的字节按 UTF-8 解码进输出环，非法序列换 U+FFFD。
+- 遮罩在进入输出环**之前**完成，输出环、CLI、MCP 看到的都只是遮罩后的字节。
+
+### 6.9 写入防线
+
+**编码片段** `enc(v)`（遮罩与防线共用；`v` 是值的字节）：
+
+```text
+对 a ∈ {0, 1, 2}:
+  s = base64( a 个 0x00 ‖ v )，去掉末尾的 "="
+  去掉开头 [0, 2, 3][a] 个字符（这些字符混入了前面未知的字节）
+  若 (a + len(v)) mod 3 ≠ 0：再去掉最后 1 个字符（混入了后面未知的字节）
+  得到标准片段 s 与 URL 安全片段 s.replace('+','-').replace('/','_')
+另加：hex 小写、hex 大写、百分号编码（RFC 3986 未保留字符 A-Z a-z 0-9 - _ . ~ 原样，其余每字节 %XX 大写）
+去重；与原文相同的去掉
+```
+
+**模式集合**（防线）：对每个装载的条目：
+
+- 值是 UTF-8 文本（`env`，或 `binary = 0` 的 `file`）且长度 ≥ `GUARD_FULL_MIN`：原文，加 `enc(v)` 里长度 ≥ `GUARD_FULL_MIN` 的片段。
+- 多行值：按 CR、LF 切开，长度 ≥ `GUARD_LINE_MIN` 且不匹配 `^-----(BEGIN|END) [A-Z0-9 ]+-----$` 的行（只要原文，不做编码）。
+- `binary = 1` 的条目不装载。
+
+**装载与容量**：条目按 `(last_used_at DESC NULLS LAST, updated_at DESC, id)` 排序，逐个整体装入（一个条目的全部模式要么都装、要么都不装），累计模式字节 ≤ `GUARD_BYTES_MAX` 且模式数 ≤ `GUARD_PATTERNS_MAX`，装不下的跳过、继续试下一个；然后按同样规则装旧值（`GUARD_OLD_KEEP` 之内被改掉或删掉的值，只在内存）。设置页显示「已覆盖 N / M 条」。
+
+**构建与替换**：后台线程按上面的集合构建 Aho–Corasick 自动机，建好后用一次原子指针替换；构建期间旧自动机继续服务。条目提交（§6.1、§6.2）后发重建信号，连续信号合并。WI-04 量测新旧并存时的峰值内存，并覆盖「新值已提交、重建未完成」的窗口（此时新值尚不受防线保护；这是已知窗口，不超过一次重建时长）。
+
+**检查点**：服务层每个会写入文字的入口，在进入 `run_write` 之前调用 `guard::check(&[(字段名, 文本)])`；命中 → 返回 `SECRET_VALUE_IN_TEXT`，不开事务、不写回执、不推进版本、不产生事件。入口清单由 WI-04 登记成一张表，守卫扫描服务层所有带文字参数的写入口，没登记即红。至少包括：任务标题、描述、验收项、阻塞原因、等待说明、取消原因；进度；记录；评审请求与提交的意见；交接；项目更新；知识条目（标题、正文、摘要、适用范围、标签）；`atm_end` 摘要；密钥库自己的申请理由、`argv` 与追加参数。
+
+**密钥库不可用**：自动机为空，检查一律通过，设置页显示防线未生效（ADR-020 §3.7）。
+
+### 6.10 授权摘要 `def_digest`
+
+`def_digest = hex(SHA-256(JCS(D)))`，`D` 是：
+
+```json
+{
+  "v": 1,
+  "project": "<项目 ID>",
+  "program": "<绝对路径>",
+  "interpreter": "<绝对路径> | null",
+  "argv": ["…"],
+  "cwd": "<cwd_rel>",
+  "env": { "<名>": "<值>" },
+  "bindings": [{ "item": "<条目 ID>", "env": "<变量名>", "as": "env | file" }],
+  "allow_extra_args": 0,
+  "confirm": 0,
+  "session": "<会话 ID> | null",
+  "expires_at": "<RFC 3339> | null",
+  "timeout_s": 600
+}
+```
+
+- 布尔一律 0/1 整数；`argv` 保持顺序；`bindings` 按 `env` 的大写形式排序；路径就是存储的字符串，不再规范化。
+- 不含授权名、`status`、条目的名字与值（条目改值不影响授权，ADR-020 §3.2）。
+
+### 6.11 程序、参数、环境与工作目录
+
+**程序解析**（保存授权时，USER；运行时不再解析）：
+
+```text
+输入含 \ 或 / → GetFullPathNameW 得绝对路径，文件必须存在
+否则 → 宿主当时的 PATH 依次找；输入没有扩展名时依次试 PATHEXT 的每一项；取第一个存在的文件
+扩展名（不分大小写）:
+  .exe .com → 直接启动；interpreter = NULL
+  .cmd .bat → interpreter = GetSystemDirectoryW() + "\cmd.exe"（文件必须存在）
+  其他 → SECRET_COMMAND_INVALID（reason = UNSUPPORTED_EXTENSION；fix：把解释器设为程序，脚本放进参数）
+```
+
+**命令行**：
+
+- 直接启动：`crt_quote(program)` 后接每个参数的 `crt_quote`（`native/dispatch/src/launch.rs:180` 的规则），空格分隔。
+- 批处理：`cmd.exe /d /s /c ""<program>" <参数…>"`，`lpApplicationName` = `interpreter`。批处理的约束（ADR-020 §3.2，r3）：
+  - 不允许追加参数（`allow_extra_args` 对批处理只能是 0，保存时校验）。
+  - 每个固定参数非空，且只含 `A-Z a-z 0-9 _ - . : / \ @ +`。
+  - 程序路径不含 `"` `%` `!` `^` `&` `|` `<` `>` `,` `;` `=`、换行与 NUL；**允许空格与括号**（放在引号里，见 §11 第 4 条）。
+  - 校验器新写，不复用 `cmd_quote`（`launch.rs:168-176` 的裸字符集含 `=`、不含 `@` `+`，且不合格时会加引号而不是拒绝）。
+- 追加参数（只对直接启动）：每项 ≤ 4,096 字节、不含 NUL，过写入防线；按 `crt_quote` 拼接。
+
+**环境**：
+
+```text
+env = 宿主进程环境
+删除：名字在派单的清理清单里的（ATM 自己的变量与会把会话串到宿主的 Claude 变量，与派单共用一份）
+加上 vault_grants.env_json
+加上绑定：as = env → 名 = 值（UTF-8）；as = file → 名 = 私有文件的绝对路径
+```
+
+- 名字按 `ENV_NAME` 校验；普通变量与绑定的名字合起来不分大小写不得重复（保存时校验）。
+- 保留名不得出现在普通变量与绑定里：`PATH`、`PATHEXT`、`COMSPEC`、`SYSTEMROOT`、`WINDIR`、`TEMP`、`TMP`、`USERPROFILE`、`APPDATA`、`LOCALAPPDATA`、`HOMEDRIVE`、`HOMEPATH`，以及派单清理清单里的全部名字与前缀（不分大小写）。
+- 环境块按名字不分大小写排序后传给 `CreateProcessW`（Windows 的要求）。
+
+**工作目录**：
+
+```text
+root = 发起会话 atm_begin(cwd) 所在、且属于该项目的 project_paths 行；没有 → 项目的主路径（is_primary = 1）；
+       都没有 → PROJECT_PATH_UNBOUND
+cwd_rel：相对路径；按 \ 与 / 切段；不得有空段、"."（整个值为 "." 除外）、".."、含 ":" 的段（ADS、盘符）
+钉住：从 root 起逐段 CreateFileW(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)，
+      任何一段是重解析点（链接、junction）→ SECRET_COMMAND_INVALID（reason = CWD）；
+      持有全部句柄直到 CreateProcessW 返回（与 store 的路径钉住规则同一写法）
+```
+
+### 6.12 显示、复制、保存、导入导出
+
+- **先记录后使用**：显示、复制、保存为文件、导出都先在一个写事务里插使用记录并提交；提交失败 → `VAULT_AUDIT_UNAVAILABLE`，不解密。
+- **显示**：返回给界面后，界面 `REVEAL_SECONDS` 后遮回；值不进 React 状态之外的任何存储（不进 query 缓存的持久层）。
+- **复制**（只限 `env` 与 UTF-8 文本 `file`）：宿主（不经 WebView）`OpenClipboard` → `EmptyClipboard` → `SetClipboardData(CF_UNICODETEXT)` → 注册并写入三种格式：`ExcludeClipboardContentFromMonitorProcessing`（任意 1 字节）、`CanIncludeInClipboardHistory`（DWORD 0）、`CanUploadToCloudClipboard`（DWORD 0）→ `CloseClipboard`。任何一步失败 → `EmptyClipboard`，返回 `VAULT_CLIPBOARD_UNAVAILABLE`。成功后记下 `GetClipboardSequenceNumber()`；`CLIPBOARD_CLEAR` 后或宿主正常退出时，序列号仍相同才 `EmptyClipboard`。
+- **保存为文件**（`file` 类）与**导出为 .env**（`env` 类）：用户在系统对话框里选目标；目标路径（`GetFinalPathNameByHandleW` 之后）落在任何 `project_paths` 之内（按 `path_key` 前缀，`store` 的同一位置判断）→ `VAULT_EXPORT_PATH_REFUSED`；排他新建，已存在则拒绝。`.env` 写法：每行 `名=值`；值含空白、`#`、`"`、`'`、`\`、换行时写成双引号，内部 `\` → `\\`、`"` → `\"`、换行 → `\n`；`file` 类不进 `.env`，在结果里列出跳过的条目。
+- **从 .env 导入**：逐行解析；空行与 `#` 开头的行跳过；允许 `export ` 前缀；`名=值`，名按 `NAME_MAX` 的字符集，不合格的跳过；值：双引号内识别 `\\` `\"` `\n` `\r` `\t`，单引号内原样，无引号时去掉首尾空白与行内 ` #` 之后的注释；同名后者胜出；超过 `ENV_MAX` 的跳过。先给预览（名字、长度、与已有条目同名的标出），用户确认后一个写事务写入；源文件不动。
+
+### 6.13 清理与保留
+
+系统任务 `vault.cleanup`（能力 System），宿主启动时与每小时各跑一次，每次一个写事务：
+
+| 对象 | 规则 |
+| --- | --- |
+| `vault_item_history` | 删 `pinned = 0` 且早于 `HISTORY_KEEP` 的；然后 `pinned = 0` 的 `bytes` 之和仍超过 `HISTORY_BYTES_MAX` 时按 `created_at` 从旧到新删到不超过。删掉的行若被 `vault_own_writes.history_id` 引用，同一事务删那条自有写入记录（ADR-020 §5.7、不承诺 10）。`pinned = 1` 的不删，总量超限时设置页提示 |
+| `DELETED` 行（墓碑） | 数量超过 `TOMB_SOFT_MAX` 时，删 `updated_at` 早于 `TOMB_PURGE_AGE` 的，从最旧起，删到不超过或没有可删的为止；没有可删的就全部保留、设置页提示。删除时同一事务删该条目的 `deleted`/`detached` 自有写入记录（r4 评审 R4-P2-01：不因「墓碑已接受」而删）；云端对应的 `v/i/<V>` 由删的这台电脑在提交后删除（尽力） |
+| `vault_requests` | `PENDING` 满 `REQUEST_TTL` → `EXPIRED`；终态满 30 天删除 |
+| `vault_runs` | 终态且 `dir_state ∈ {NONE, REMOVED}` 满 30 天删除；`REMOVE_FAILED` 重试删除目录 |
+| `vault_audit` | 早于 `AUDIT_KEEP` 或超过 20,000 条的最旧部分删除 |
+| 云端旧正文 | §6.3 的回收队列，满 `BODY_GC` 删除 |
+| 匹配器旧值 | 内存里满 `GUARD_OLD_KEEP` 移除，触发重建 |
+
+### 6.14 使用记录与允许字段
+
+**动作**：`ITEM_CREATE`、`ITEM_UPDATE`、`ITEM_DELETE`、`ITEM_SYNC_ON`、`ITEM_DETACH`、`ITEM_RESYNC`、`ITEM_IMPORT`、`ITEM_EXPORT`、`ITEM_SAVE_FILE`、`ITEM_REVEAL`、`ITEM_COPY`、`GRANT_SAVE`、`GRANT_REVOKE`、`REQUEST_CREATE`、`REQUEST_APPROVE`、`REQUEST_REJECT`、`RUN_CONFIRM_ASKED`、`RUN_CONFIRMED`、`RUN_DENIED`、`RUN_START`、`RUN_END`、`DEVICE_APPROVE`、`DEVICE_JOIN`、`RECOVERY_CREATE`、`RECOVERY_CHANGE`、`RECOVERY_INPUT`、`RECOVERY_JOIN`、`BACKUP_OPEN`、`LK_ROTATE`、`REKEY`、`SYNC_OFF`。`result` = `OK`、`REFUSED:<错误码>` 或 `FAILED:<fail_reason>`。
+
+**允许字段**：密钥库服务产生的错误 `details`、幂等回执、日志行、使用记录，只能含这些类型的值：ID（ULID、`vdid`、`jid`）、条目名、授权名、状态与原因的枚举值、计数与字节数、错误码、时间。实现上全部经过一个只接受这些类型的结构（WI-02），不接受任意字符串；守卫⑤：每个错误分支、每种回执，用含哨兵字符串的输入（值、参数、理由、普通环境变量值）触发，断言输出里没有哨兵。
