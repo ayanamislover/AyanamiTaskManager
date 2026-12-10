@@ -1,6 +1,6 @@
 # 多台电脑同步协议规格（机器空间 v1）
 
-状态：WI-00（ATM-T-1247）r2 修订，待评审（r1 评审 `output/peer-ATM-T-1247-r1.md`，回应 `-r1-response.md`）。设计依据是 [ADR-019](./adr/ADR-019-cross-device-sync.md) r6（已通过评审）；后续各 WI 照本文写代码、写测试。本文把 ADR 精确到可以实现，**不改变 ADR「已拍板」里的任何决定**；与 ADR 文字不一致的地方，以本文为准，ADR 对应位置有一句指过来（见 §11）。
+状态：WI-00（ATM-T-1247）r3 修订，待评审（评审与回应：`output/peer-ATM-T-1247-r1.md` / `-r1-response.md`，`-r2.md` / `-r2-response.md`）。设计依据是 [ADR-019](./adr/ADR-019-cross-device-sync.md) r6（已通过评审）；后续各 WI 照本文写代码、写测试。本文把 ADR 精确到可以实现，**不改变 ADR「已拍板」里的任何决定**；与 ADR 文字不一致的地方，以本文为准，ADR 对应位置有一句指过来（见 §11）。
 
 `native/` 指 `apps/desktop/native/`。行号对应基线 `db17cfb2`。§3.3、§3.4 的 SQLite 行为与 §10 的向量都实际跑过（SQLite 3.50.4；Node 24 的 `Number`、`crypto`），见 §10.0。
 
@@ -16,60 +16,65 @@
 
 实现必须把下表定义成一个模块里的常量（Rust：`sync-protocol/src/desk/limits.rs`），测试引用常量而不是写死数字。所有「大小」都按**明文字节**定义，写入方不需要先加密再判断；§5.1 证明了明文上限蕴含封装后的片数上限。
 
-| 名称                         | 值                                       | 用在哪                                   |
-| ---------------------------- | ---------------------------------------- | ---------------------------------------- |
-| `PROTOCOL_LEVEL`             | 1                                        | §5.3、§6.17                              |
-| `KEY_PREFIX`                 | `atm2`                                   | §2.8                                     |
-| `HKDF_SALT`                  | `atm-desk/v1`                            | §5.1                                     |
-| `PAIRING_PREFIX`             | `atmd1:`                                 | §5.2                                     |
-| `PAIRING_TTL`                | 24 小时                                  | §5.2                                     |
-| `MAX_SITE`                   | 9,999                                    | §2.1                                     |
-| `ROSTER_MAX_ENTRIES`         | 256                                      | §5.3                                     |
-| `NO_SEGMENT`                 | 1,000,000                                | §2.10                                    |
-| `NO_MAX_IN_SEGMENT`          | 999,999                                  | §2.10                                    |
-| `SUFFIX_MIN` / `SUFFIX_MAX`  | 6 / 11 个字符                            | §2.11 消歧写法                           |
-| `MAX_Q`                      | 2⁵³ − 1                                  | §2.2                                     |
-| `PART_CHARS`                 | 160,000                                  | §5.1                                     |
-| `OBJECT_MAX_PLAINTEXT`       | 4 MiB（4,194,304 字节）                  | 事务记录、批、段、分区、B 对象、大镜像块 |
-| `MUTABLE_MAX_PLAINTEXT`      | 112 KiB（114,688 字节）                  | 名册、设备文档、清单、领取文档、项目清单 |
-| `MUTABLE_SOFT_PLAINTEXT`     | 84 KiB（86,016 字节）                    | 清单到这里就先做流退休（§6.9）           |
-| `LARGE_MIRROR_BYTES`         | 160 KiB                                  | 镜像超过就外置成大镜像（§5.11）          |
-| `SEGMENT_TARGET_BYTES`       | 128 KiB                                  | §6.9                                     |
-| `SEGMENT_EVERY`              | 1 小时，或自己的批超过 64 个             | §6.9                                     |
-| `PARTITION_TARGET_BYTES`     | 1 MiB                                    | §5.10 分区拆分                           |
-| `PARTITION_MAX_PREFIX`       | 8 位 hex                                 | §5.10                                    |
-| `CHECKPOINT_LOG_BYTES`       | 4 MiB（某条流未覆盖日志的明文）          | §6.8                                     |
-| `CHECKPOINT_EVERY`           | 7 天                                     | §6.8                                     |
-| `GC_GRACE`                   | 7 天（满额清理时 1 小时）                | §6.9、§6.11                              |
-| `OUTBOX_KEEP`                | 被一份已生效 30 天的清单覆盖             | §6.9                                     |
-| `CONFLICT_KEEP`              | 180 天                                   | §6.4                                     |
-| `VERSION_META_KEEP`          | 180 天                                   | §6.4                                     |
-| `BRIEF_CONFLICT_DAYS`        | 7 天，最多 3 行                          | §6.4                                     |
-| `BASELINE_WAIT`              | 1 小时                                   | §6.2                                     |
-| `STAGE_NOTICE`               | 1 小时（列出并重拉）、7 天（设置页提示） | §6.2                                     |
-| `CLAIM_LEASE`                | 10 分钟                                  | §6.12                                    |
-| `CLAIM_TIMEOUT`              | 3 秒                                     | §6.12                                    |
-| `CLAIM_RETRIES`              | 2                                        | §6.12                                    |
-| `ONLINE_WINDOW`              | 60 秒                                    | §6.12                                    |
-| `UPLOAD_DEBOUNCE`            | 1.5 秒                                   | §6.10                                    |
-| `POLL_LONG` / `POLL`         | 25 秒长轮询 / 4 秒定时轮询               | §6.10                                    |
-| `DEVICE_DOC_EVERY`           | 5 分钟；7 分钟内算在线                   | §5.4                                     |
-| `CLOCK_SAMPLES`              | 5                                        | §2.4                                     |
-| `CLOCK_SAMPLE_MAX_SKEW`      | 1 年                                     | §2.4                                     |
-| `CLOCK_SWITCH`               | 2 分钟                                   | §2.4                                     |
-| `CLOCK_SAMPLE_TTL`           | 24 小时                                  | §2.4                                     |
-| `CLOCK_ANOMALY`              | 1 小时                                   | §6.2                                     |
-| `QUOTA_DEFAULT`              | 500 MB（524,288,000 字节）               | §6.11                                    |
-| `CLEAN_START` / `CLEAN_STOP` | 70% / 60%                                | §6.11                                    |
-| `MAINT_RESERVE`              | 6 MiB 与 50 个文档                       | §6.11                                    |
-| `T_STEP`                     | 30 天                                    | §6.11                                    |
-| `QUOTA_RETRY`                | 10 分钟                                  | §6.11                                    |
-| `INSTALL_BUDGET`             | 60 秒（`submit_with` 专用预算）          | §6.8 安装检查点                          |
-| `REKEY_CATCHUP`              | 2 分钟                                   | §6.15                                    |
-| `REBUILD_BUDGET`             | 60 秒（`submit_with` 专用预算）          | §6.15（R6-P2-02）                        |
-| `REKEY_OLD_KEEP`             | 30 天                                    | §6.15                                    |
-| `B_MAX_REFS`                 | 256                                      | §5.12（R6-P2-03）                        |
-| `MASK_AFTER`                 | 10 分钟                                  | 配对码显示后自动遮住                     |
+| 名称                         | 值                                                  | 用在哪                                                       |
+| ---------------------------- | --------------------------------------------------- | ------------------------------------------------------------ |
+| `PROTOCOL_LEVEL`             | 1                                                   | §5.3、§6.17                                                  |
+| `KEY_PREFIX`                 | `atm2`                                              | §2.8                                                         |
+| `HKDF_SALT`                  | `atm-desk/v1`                                       | §5.1                                                         |
+| `PAIRING_PREFIX`             | `atmd1:`                                            | §5.2                                                         |
+| `PAIRING_TTL`                | 24 小时                                             | §5.2                                                         |
+| `MAX_SITE`                   | 9,999                                               | §2.1                                                         |
+| `ROSTER_MAX_ENTRIES`         | 256                                                 | §5.3                                                         |
+| `NO_SEGMENT`                 | 1,000,000                                           | §2.10                                                        |
+| `NO_MAX_IN_SEGMENT`          | 999,999                                             | §2.10                                                        |
+| `SUFFIX_MIN` / `SUFFIX_MAX`  | 6 / 11 个字符                                       | §2.11 消歧写法                                               |
+| `MAX_Q`                      | 2⁵³ − 1                                             | §2.2                                                         |
+| `PART_CHARS`                 | 160,000                                             | §5.1                                                         |
+| `OBJECT_MAX_PLAINTEXT`       | 4 MiB（4,194,304 字节），**最终序列化后的完整明文** | 批、段、分区、B 对象、大镜像块（每个对象整体）               |
+| `RECORD_MAX`                 | `OBJECT_MAX_PLAINTEXT` − 1 KiB（4,193,280 字节）    | 一条事务记录序列化后的上限（给批的外壳留余量，§5.8）         |
+| `CHUNK_RAW_MAX`              | 3,145,536 字节                                      | 大镜像每块的原始字节数（base64url 后 4,194,048 字符，§5.11） |
+| `EVENT_MAX`                  | 64 KiB                                              | 单个事件序列化后的上限（§5.8）                               |
+| `MUTABLE_MAX_PLAINTEXT`      | 112 KiB（114,688 字节）                             | 名册、设备文档、清单、领取文档、项目清单                     |
+| `MUTABLE_SOFT_PLAINTEXT`     | 84 KiB（86,016 字节）                               | 清单到这里就先做流退休（§6.9）                               |
+| `LARGE_MIRROR_BYTES`         | 160 KiB                                             | 镜像超过就外置成大镜像（§5.11）                              |
+| `SEGMENT_TARGET_BYTES`       | 128 KiB                                             | §6.9                                                         |
+| `SEGMENT_EVERY`              | 1 小时，或自己的批超过 64 个                        | §6.9                                                         |
+| `PARTITION_TARGET_BYTES`     | 1 MiB                                               | §5.10 分区拆分                                               |
+| `PARTITION_MAX_PREFIX`       | 8 位 hex                                            | §5.10                                                        |
+| `CHECKPOINT_LOG_BYTES`       | 4 MiB（某条流未覆盖日志的明文）                     | §6.8                                                         |
+| `CHECKPOINT_EVERY`           | 7 天                                                | §6.8                                                         |
+| `GC_GRACE`                   | 7 天（满额清理时 1 小时）                           | 回收日志、回收被 CAS 换掉的对象（§6.9、§6.11）               |
+| `ORPHAN_GRACE`               | 1 小时，**所有回收者一律相同**，不随满额变化        | 回收孤儿对象（§6.9，R2-P1-05）                               |
+| `PUBLISH_DEADLINE`           | 50 分钟                                             | 发布者写出第一个新对象到清单 CAS 的时限（§6.8）              |
+| `OUTBOX_KEEP`                | 被一份已生效 30 天的清单覆盖                        | §6.9                                                         |
+| `CONFLICT_KEEP`              | 180 天                                              | §6.4                                                         |
+| `VERSION_META_KEEP`          | 180 天                                              | §6.4                                                         |
+| `BRIEF_CONFLICT_DAYS`        | 7 天，最多 3 行                                     | §6.4                                                         |
+| `BASELINE_WAIT`              | 1 小时                                              | §6.2                                                         |
+| `STAGE_NOTICE`               | 1 小时（列出并重拉）、7 天（设置页提示）            | §6.2                                                         |
+| `CLAIM_LEASE`                | 10 分钟                                             | §6.12                                                        |
+| `CLAIM_TIMEOUT`              | 3 秒                                                | §6.12                                                        |
+| `CLAIM_RETRIES`              | 2                                                   | §6.12                                                        |
+| `ONLINE_WINDOW`              | 60 秒                                               | §6.12                                                        |
+| `UPLOAD_DEBOUNCE`            | 1.5 秒                                              | §6.10                                                        |
+| `POLL_LONG` / `POLL`         | 25 秒长轮询 / 4 秒定时轮询                          | §6.10                                                        |
+| `DEVICE_DOC_EVERY`           | 5 分钟；7 分钟内算在线                              | §5.4                                                         |
+| `CLOCK_SAMPLES`              | 5                                                   | §2.4                                                         |
+| `CLOCK_SAMPLE_MAX_SKEW`      | 1 年                                                | §2.4                                                         |
+| `CLOCK_SWITCH`               | 2 分钟                                              | §2.4                                                         |
+| `CLOCK_SAMPLE_TTL`           | 24 小时                                             | §2.4                                                         |
+| `CLOCK_ANOMALY`              | 1 小时                                              | §6.2                                                         |
+| `QUOTA_DEFAULT`              | 500 MB（524,288,000 字节）                          | §6.11                                                        |
+| `CLEAN_START` / `CLEAN_STOP` | 70% / 60%                                           | §6.11                                                        |
+| `MAINT_RESERVE`              | 6 MiB 与 50 个文档                                  | §6.11                                                        |
+| `T_STEP`                     | 30 天                                               | §6.11                                                        |
+| `QUOTA_RETRY`                | 10 分钟                                             | §6.11                                                        |
+| `INSTALL_BUDGET`             | 60 秒（`submit_with` 专用预算）                     | §6.8 安装检查点                                              |
+| `REKEY_CATCHUP`              | 2 分钟                                              | §6.15                                                        |
+| `REBUILD_BUDGET`             | 60 秒（`submit_with` 专用预算）                     | §6.15（R6-P2-02）                                            |
+| `REKEY_OLD_KEEP`             | 30 天                                               | §6.15                                                        |
+| `B_MAX_REFS`                 | 256                                                 | §5.12（R6-P2-03）                                            |
+| `MASK_AFTER`                 | 10 分钟                                             | 配对码显示后自动遮住                                         |
 
 ## 2. 标识与编码
 
@@ -139,21 +144,22 @@ phys() =
 
 `<D>` = `atm2/<spaceId>`，`spaceId` 是 12 个随机字节的小写 hex（24 位，与手机空间同一格式，`sync-protocol/src/keys.rs:31-34`）。全部键满足中继的 `^[A-Za-z0-9_./-]{1,200}$`（`apps/relay/src/documents.ts:12`）。
 
-| 键                               | 说明                                                   | 最长 |
-| -------------------------------- | ------------------------------------------------------ | ---- |
-| `<D>/roster`                     |                                                        | 36   |
-| `<D>/dev/<deviceId>`             | `pc-` + 12 hex                                         | 49   |
-| `<D>/code/<C>`                   | `C` 20 hex                                             | 55   |
-| `<D>/revoked`、`<D>/moved/<n>`   | `n` 十进制 site                                        | 40   |
-| `<D>/p/<P>/m`                    | `P` 20 hex                                             | 54   |
-| `<D>/p/<P>/cm`                   |                                                        | 55   |
-| `<D>/p/<P>/k/<E>`                | `E` 20 hex                                             | 75   |
-| `<D>/p/<P>/b/<stream>/<q0>`      | `q0` 16 位十进制补零                                   | 93   |
-| `<D>/p/<P>/g/<stream>/<q0>-<q1>` |                                                        | 110  |
-| `<D>/p/<P>/c/<A>`                | `A` 32 hex，**每次写入随机生成**（§2.9）               | 87   |
-| `<D>/p/<P>/o/<A>`                | 大镜像块                                               | 87   |
-| `<D>/kb/…`                       | 知识库：同项目的各键，`p/<P>` 换成 `kb`，没有 `m`、`k` | 更短 |
-| 分片 `<逻辑键>.<d>.<i>`          | `d` 16 hex，`i` 1～47                                  | 130  |
+| 键                               | 说明                                                                       | 最长 |
+| -------------------------------- | -------------------------------------------------------------------------- | ---- |
+| `<D>/roster`                     |                                                                            | 36   |
+| `<D>/dev/<deviceId>`             | `pc-` + 12 hex                                                             | 49   |
+| `<D>/code/<C>`                   | `C` 20 hex                                                                 | 55   |
+| `<D>/revoked`、`<D>/moved/<n>`   | `n` 十进制 site                                                            | 40   |
+| `<D>/p/<P>/m`                    | `P` 20 hex                                                                 | 54   |
+| `<D>/p/<P>/cm`                   |                                                                            | 55   |
+| `<D>/p/<P>/k/<E>`                | `E` 20 hex                                                                 | 75   |
+| `<D>/p/<P>/b/<stream>/<q0>`      | `q0` 16 位十进制补零                                                       | 93   |
+| `<D>/p/<P>/g/<stream>/<q0>-<q1>` |                                                                            | 110  |
+| `<D>/p/<P>/c/<A>`                | `A` 32 hex，**每次写入随机生成**（§2.9）                                   | 87   |
+| `<D>/p/<P>/o/<stream>/<q0>-<k>`  | 事务记录里大镜像的块；`k` 是该记录内的块序号，地址由 `(stream, q, k)` 决定 | 98   |
+| `<D>/p/<P>/x/<A>`                | 发布者为分区新写的大镜像块，`A` 32 hex 随机                                | 87   |
+| `<D>/kb/…`                       | 知识库：同项目的各键，`p/<P>` 换成 `kb`，没有 `m`、`k`                     | 更短 |
+| 分片 `<逻辑键>.<d>.<i>`          | `d` 16 hex，`i` 1～47                                                      | 130  |
 
 ### 2.9 哈希名与对象地址
 
@@ -177,17 +183,22 @@ phys() =
 - 计数器名：原机器沿用现有的七个（`work_item`、`record`、`blocker`、`objective`、`milestone`、`review_request`、`review_submission`，见 `store/src/events.rs:180` 的调用方）；机器 `s` 用 `<名>@s<s>`，`next_value` 存 `n`，取号时加上段基数。
 - 对外的写法一律由 `ProjectKeys`（§6.7）决定；`domain/src/keys.rs:19-43` 的格式化函数只在 `ProjectKeys` 内部使用。
 
-### 2.11 消歧写法（R1-P1-01）
+### 2.11 消歧写法（R1-P1-01、R2-P1-01、R2-P1-02）
 
 规则只有一条：**ATM 输出的编号永远能直接写；对照表里的旧编号永远不会写到错的对象上。**
 
-- **歧义集合** `AK` = 项目对照表（`ali` 单元）里的全部 `old_key`，不分来源：D4 合并（`src = MERGE`）与克隆、恢复造成的相撞改号（`src = RENUMBER`）一视同仁（N10、R3-P1-06 的语义）。
-- 用 `AK` 里的裸编号**写入**：返回 `KEY_AMBIGUOUS`，不执行（§6.7.3）。读取：返回当前持有这个号的条目，附 `notice`。
-- 当前持有某个号的条目，它的规范编号 `k` 如果落在 `AK` 里，就需要另一种写法：
-  - `k` 是原机器的短写法（`ATM-T-0012`）：输出带实际原机器号的写法 `ATM-S<home>-T-0012`（N10 = B）。这种写法不会在 `AK` 里：`ali.old_key` 一律存规范写法，原机器条目的规范写法不带机器段。
-  - `k` 本来就带机器段（`ATM-S1-T-0012`，只会出现在相撞改号里）：输出 **`k + "~" + 后缀`**，后缀是条目 ID（26 位 Crockford base32 ULID）末尾的 `L` 个字符，`L` 从 `SUFFIX_MIN` 起，取能把这个号的全部候选（当前持有者，加上 `ali` 里 `old_key = k` 的全部实体）互相区分开的最小值，最大 `SUFFIX_MAX`。例：`ATM-S1-T-0012~7RX4QD`。最长 28 + 1 + 11 = 40 个字符，正好是 `task_key` 的上限（`http/src/tools.rs:38-39`）。
-- **解析 `X~S`**：`S` 必须是 6～11 个 Crockford 字符（转大写后比较）；在 `X` 的全部候选里找 ID 以 `S` 结尾的：恰好一个 → 就是它；没有 → 该类的 `*_NOT_FOUND`；多个 → `KEY_AMBIGUOUS`。后缀可以验证（必须与条目 ID 一致），不会被误用到别的条目。
-- 所有接受编号的入口（服务、CLI、手机 `is_task_key`、`sync-protocol` 的键校验）都要认 `~` 后缀（WI-01、WI-13）。不在歧义里的编号从不输出后缀，所以从未发生相撞的项目里看不到这种写法。
+- **规范键**：任何输入编号先解析成 `(项目, 类, 段机器号 s, n)`，再生成规范写法 `canon`：项目代码大写；原机器条目不带机器段，其余带 `S<s>`（`s` 十进制、无前导零）；`n` 按 `keys.rs` 的位数补零（任务、阻塞、评审 4 位，记录 3 位，超过位数时原样）。例：`atm-s01-t-12`、`ATM-S1-T-000012` 的 `canon` 都是 `ATM-S1-T-0012`。**歧义判断、候选查找一律用 `canon`**，不用原字符串；`ali.old_key` 也只存 `canon`。
+- **歧义集合** `AK` = 项目对照表（`ali` 事实）里的全部 `old_key`，不分来源：D4 合并（`src = MERGE`）与克隆、恢复造成的相撞改号（`src = RENUMBER`）一视同仁（N10、R3-P1-06 的语义）。
+- 用 `canon ∈ AK` 的编号**写入**：返回 `KEY_AMBIGUOUS`，不执行（§6.7.3）。读取：返回当前持有这个号的条目，附 `notice`。
+- 当前持有某个号的条目，它的 `canon` 如果落在 `AK` 里，就需要另一种写法：
+  - 原机器条目（`canon` 不带机器段）：输出带实际原机器号的写法 `ATM-S<home>-T-0012`（N10 = B）。解析时 `S<home>` 写法直接定位原机器那条，不做歧义判断（`ali.old_key` 是 `canon`，`canon` 从不带 `S<home>`）。
+  - 本来就带机器段（只会出现在相撞改号里）：输出 **`canon + "~" + 后缀`**，后缀是条目 ID（26 位 Crockford base32 ULID）末尾的 `L` 个字符，`L` 从 `SUFFIX_MIN` 起，取能把这个号的全部候选（当前持有者，加上 `ali` 里 `old_key = canon` 的全部实体）互相区分开的最小值。例：`ATM-S1-T-0012~7RX4QD`。
+  - **后缀出口**：`SUFFIX_MAX` 位仍区分不开（两个 ULID 末尾 11 位相同），输出**完整 ID 写法** `CODE~<26 位 ULID>`，例 `ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2`。完整 ID 必然唯一；最长 12 + 1 + 26 = 39 个字符。带后缀的写法最长 28 + 1 + 11 = 40。两者都不超过 `task_key` 的上限 40（`http/src/tools.rs:39`；项目代码最长 12，`store/src/package.rs:1189-1198`）。
+- **解析**：
+  - `X~S`（`S` 6～11 个 Crockford 字符，转大写）：在 `canon(X)` 的全部候选里找 ID 以 `S` 结尾的：恰好一个 → 就是它；没有 → 该类的 `*_NOT_FOUND`；多个 → `KEY_AMBIGUOUS`，候选给完整 ID 写法。
+  - `CODE~<ULID>`：按 ID 在本项目里找，类由参数决定（`task_key` 只找任务，依此类推）；找不到 → `*_NOT_FOUND`。这种写法任何时候都可以用，不限于相撞的条目。
+  - 后缀与完整 ID 都必须与条目 ID 一致，不会被误用到别的条目。
+- 所有接受编号的入口（服务、CLI、手机 `is_task_key`、`sync-protocol` 的键校验，`sync-protocol/src/keys.rs:71-74`、`packages/sync-protocol/src/keys.ts:12` 目前都拒绝 `~`）都要认这两种写法，并在服务层完成候选实体解析（WI-01、WI-13）。不在歧义里的编号从不输出这两种写法。
 
 ## 3. 数据模型
 
@@ -213,6 +224,7 @@ CREATE TABLE sync_projects (
   p_hash TEXT NOT NULL,             -- §2.9 P；知识库为 'kb'
   state TEXT NOT NULL CHECK (state IN ('ACTIVE','PAUSED','LEFT','RECONCILING','DETACHED','REKEY_CUT')),
   cm_revision INTEGER NOT NULL DEFAULT 0, cm_gen INTEGER NOT NULL DEFAULT 0,
+  installed_space TEXT,             -- 本机已经为哪个空间装好了基线（安装、重建或自己发布第一代）；NULL = 还没有（§6.8）
   policy_gen INTEGER NOT NULL DEFAULT 0, history_floor_ms INTEGER NOT NULL DEFAULT 0,
   last_seen_relay_at TEXT
 );
@@ -445,24 +457,24 @@ sync::flush 成功后:                   conn_flag = false
 - **物化**（确定性，与到达顺序无关）：
   - 每个 REVIEW 任务只物化 `r` 最大的那条请求事实（生效请求）；
   - 每个生效请求只物化它名下 `r` 最大的那条提交事实（生效提交）；
-  - 生效者变了，就在 `sync_applying` 下删掉业务表里的旧行、插入新行（没有别的表引用这两张表的行）。不是生效者的事实只在 `sync_rows` 里，界面在「历史版本」里列出，标「未生效」；它们的审计记录（`records`，`scope = 'REVIEW_AUDIT'`）照常保留。
+  - 生效者变了，就在 `sync_applying` 下重新物化这个 REVIEW 任务的整组行：删掉旧的提交行与请求行，插入新的生效请求与它的生效提交（`review_submissions.request_id` 引用 `review_requests`，`0001_schema_v1.sql:430`，所以请求换了，它名下的提交行必须同事务一起换；外键是 `DEFERRABLE INITIALLY DEFERRED`，提交时一致即可）。除此之外没有别的表引用这两张表。不是生效者的事实只在 `sync_rows` 里，界面在「历史版本」里列出，标「未生效」；它们的审计记录（`records`，`scope = 'REVIEW_AUDIT'`）照常保留。
   - 每次提交都同事务写一次父检查项（ADR §2.5）。检查项本身按 L 取较新，与「`r` 最大的提交」一致：两者在同一写入里、用同一个 hlc。
 - **投影用的「最新裁决」**（§6.5 第 ① 步）：对检查项 K，在**全部**提交事实里（不论所属请求是否生效）取「所属请求事实的 `parent_checklist_id = K`」且 `r` 最大的那条。它与检查项的头版本来自同一次写入，所以裁决和检查项不会分叉。
 - **迁移前的请求**（`parent_checklist_digest IS NULL`，绑定的是不复制的本机 `version`）：项目第一次发布或合并时，在同一个本地事务里给每个这类请求补上摘要：本机检查项的 `version` 仍等于请求记下的 `parent_checklist_version` → 填当前 `ck_digest`；不等 → 填 `"STALE"`（任何内容摘要都不等于它，批准一律视为针对旧版本）。补完再上传。所以同步中的请求事实都带摘要，远端不需要也不使用 `version`。
 
 **唯一约束审计**：复制表上的非主键唯一约束与处理方式。新增唯一约束的迁移必须在这张表里加一行，守卫比对 schema。
 
-| 约束                                                       | 处理                                                                                                                |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| 各可编号表 `UNIQUE (project_id, local_no)`                 | 编号相撞规则（§6.7.2）；物化前检查，`NUMBER` 暂存                                                                   |
-| `review_requests UNIQUE (project_id, review_work_item_id)` | 每个 REVIEW 任务只物化生效请求（上文）                                                                              |
-| `review_submissions UNIQUE (project_id, request_id)`       | 每个请求只物化生效提交（上文）                                                                                      |
-| `review_submissions UNIQUE (project_id, record_id)`        | 每条提交有自己新建的审计记录，ID 不会重复                                                                           |
-| `work_items UNIQUE (project_id, source_quick_id)`          | `source_quick_id` 指向不同步的本机快速任务，**不复制**：远端物化为 NULL，克隆后两台各自提升同一条快速任务也不会冲突 |
-| `knowledge_entries.slug UNIQUE`                            | slug 就是单元身份，一个 slug 只物化一条                                                                             |
-| `knowledge_entries.id`、`knowledge_revisions.revision_id`  | 本机生成；`origin_id` 已被占用时另生成（下文「知识」）                                                              |
-| `projects.code UNIQUE`                                     | 代码不复制，订阅与合并时处理（ADR §5）                                                                              |
-| `events UNIQUE (project_id, id)`                           | 事件 ID 去重（§6.2）                                                                                                |
+| 约束                                                       | 处理                                                                                                                                                                                                                                                                          |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 各可编号表 `UNIQUE (project_id, local_no)`                 | 编号相撞规则（§6.7.2）；物化前检查，`NUMBER` 暂存                                                                                                                                                                                                                             |
+| `review_requests UNIQUE (project_id, review_work_item_id)` | 每个 REVIEW 任务只物化生效请求（上文）                                                                                                                                                                                                                                        |
+| `review_submissions UNIQUE (project_id, request_id)`       | 每个请求只物化生效提交（上文）                                                                                                                                                                                                                                                |
+| `review_submissions UNIQUE (project_id, record_id)`        | 每条提交有自己新建的审计记录，ID 不会重复                                                                                                                                                                                                                                     |
+| `work_items UNIQUE (project_id, source_quick_id)`          | `source_quick_id` 指向不同步的本机快速任务，**不复制**：远端**新建**的行物化为 NULL；更新已有行时保留本机的值（本机提升快速任务靠它找到已建任务，`service/src/quick.rs:283-312`）；换钥重建时本机行的这一列原样保留（WI-09 验收）。克隆后两台各自提升同一条快速任务也不会冲突 |
+| `knowledge_entries.slug UNIQUE`                            | slug 就是单元身份，一个 slug 只物化一条                                                                                                                                                                                                                                       |
+| `knowledge_entries.id`、`knowledge_revisions.revision_id`  | 本机生成；`origin_id` 已被占用时另生成（下文「知识」）                                                                                                                                                                                                                        |
+| `projects.code UNIQUE`                                     | 代码不复制，订阅与合并时处理（ADR §5）                                                                                                                                                                                                                                        |
+| `events UNIQUE (project_id, id)`                           | 事件 ID 去重（§6.2）                                                                                                                                                                                                                                                          |
 
 **会话**：镜像里的 `origin_site` 取本机行的值，本机行为 NULL（本机会话）时写本机的 site；物化时 `origin_site` 等于本机 site 就存 NULL（重新加入、换钥重建后自己的会话回到本机，仍算本机会话）。存根 `ses` 与其余列 `sesx` 分成两个单元，「会话与时间线」关着时只发存根，打开时再发 `sesx`，两者都取较新，互不覆盖。在别的机器上物化时，不复制的 NOT NULL 列取：`work_state` = `sesx` 有值时取它，否则 `'IDLE'`；`connection_state` = `closed_at` 非空时 `'CLOSED'`，否则 `'ONLINE'`；`updated_at` = `closed_at` 或 `started_at`；`git_available = 0`。别机会话的在线状态以设备文档为准（ADR §3.6）；占位的 `connection_state` **不是**在线事实。
 
@@ -502,7 +514,7 @@ sync::flush 成功后:                   conn_flag = false
 
 `wic` 被补发时，同时补发它的 `wis`（新建行需要两组）。闭包是递归的：补发的镜像同样检查引用。
 
-**外键检查**（暂存判断，§6.2）用的就是这张表里有数据库外键的那些引用（`0001_schema_v1.sql` 里 `REFERENCES` 的列）；`assignee_agent_id`、`claimed_by_session_id` 没有数据库外键，缺了不暂存，投影按「会话未知」处理（§6.5）。
+**外键检查**（暂存判断，§6.2）在**原始状态层**做（`sync_heads` 里未删除的头版本，或 `sync_rows` 里的事实），不看业务表：未生效的评审请求只在事实层，它名下迟到的提交照样能被接收（R2-P1-03）。业务表的外键一致由物化保证（只物化生效请求名下的生效提交）。检查的引用就是这张表里有数据库外键的那些（`0001_schema_v1.sql` 里 `REFERENCES` 的列）；`assignee_agent_id`、`claimed_by_session_id` 没有数据库外键，缺了不暂存，投影按「会话未知」处理（§6.5）。
 
 ## 5. 线上格式
 
@@ -515,7 +527,7 @@ sync::flush 成功后:                   conn_flag = false
 - **信封 v2**（只在机器空间用）：第 0 片在逻辑键本身，是提交点，`{"v":2,"kid","iv","z","n","d","c"}`，字段含义同 v1（`sync-protocol/src/envelope.rs:20-45`）；第 i 片（1 ≤ i < n）在 **`<逻辑键>.<d>.<i>`**，内容 `{"v":2,"d","i","c"}`。`d` = hex(SHA-256(完整密文)) 前 16 位。
   - 与 v1 的唯一区别是分片键带 `d`：竞争同一逻辑键的两个写者各写各的分片，不会互相覆盖（ADR §7.2）。
   - 写入：先写全部 `i ≥ 1` 的分片（CAS 0），最后写第 0 片（不可变对象 CAS 0；可变文档按修订号 CAS）。读取：读第 0 片 → 按它的 `d` 读分片；读不到或 `d` 不符 → `OBJECT_INCOMPLETE`，稍后重读。
-  - **大小按明文判断**：可变文档明文不超过 `MUTABLE_MAX_PLAINTEXT`，就一定是单片；不可变对象明文不超过 `OBJECT_MAX_PLAINTEXT`，就一定不超过 48 片。理由：raw deflate 对任何输入的膨胀不超过每 16 KiB 5 字节加常数，GCM 只加 16 字节标签，base64url 是 4/3：114,688 字节明文封装后不超过约 153,200 字符（< 160,000）；4 MiB 明文不超过约 5.6 M 字符（< 48 × 160,000 = 7.68 M）。所以写入方在 flush 与组批时只看明文长度，**不会在上传时才发现超限**（R1-P1-06）。
+  - **大小按最终序列化后的完整明文判断**（R2-P1-06）：可变文档整体明文不超过 `MUTABLE_MAX_PLAINTEXT`，就一定是单片；不可变对象整体明文不超过 `OBJECT_MAX_PLAINTEXT`，就一定不超过 48 片。「整体」包括外壳字段与字符串转义，构造对象时按序列化后的实际字节数判断，不按内部载荷估算。理由：raw deflate 对任何输入的膨胀不超过每 16 KiB 5 字节加常数，GCM 只加 16 字节标签，base64url 是 4/3：114,688 字节明文封装后不超过约 153,200 字符（< 160,000）；4 MiB 明文不超过约 5.6 M 字符（< 48 × 160,000 = 7.68 M）。所以写入方在 flush 与组批时只看明文长度，**不会在上传时才发现超限**（R1-P1-06）。
 - 中继 `data` 上限 256 KiB（`apps/relay/src/limits.ts:31-32`），一片 160,000 字符的信封远在其下。
 
 ### 5.2 配对码 `atmd1:`
@@ -706,11 +718,11 @@ sync::flush 成功后:                   conn_flag = false
 ```
 
 - 一个事务记录只属于一个项目（或知识库）。一个 SQLite 写事务改了几个项目，就在每个项目各写一条（或几条）记录，共用 `ltx`、`hlc`，各自在本项目的流里分配 `q`，在同一个本地事务里提交（R1-P1-05；现有跨项目写事务见 `service/src/session.rs:2008-2054` 的超时扫描）。**跨项目的原子性不是线上保证**：接收方逐项目、逐记录应用；项目之间没有外键，所以不会因此出现非法状态。
-- op 的形状由单元的合并方式决定：**L** 有 `r`、`b`，可编号单元有 `cr`，镜像在 `v`（或删除 `d: 1`，或大镜像 `o` + `h`，§5.11）；**M** 只有 `m`（列 → 值）；**A** 有 `r`（事实的创建 rev）与 `a`（整行）。
+- op 的形状由单元的合并方式决定：**L** 有 `r`、`b`，可编号单元有 `cr`，镜像在 `v`（或删除 `d: 1`，或大镜像 `o` + `h`，§5.11）；**M** 只有 `m`（列 → 值）；**A** 有 `r`（事实的创建 rev）与 `a`（整行）。补发的 op 另带 `fw: 1`（§6.1.4）；`fw` 不进摘要。
 - `ev` 是本事务在写入方产生的 `events` 行，`id` 是写入方首次提交时生成的 ULID（`store/src/events.rs:88`、`:263-268`），重编进新化身的流时不变；`payload` 是解析后的 JSON，接收方写入时补 `"site"`。
 - `pv`：写入方写这个事务时的空间协议等级；`crit`：这个事务用到的、高于等级 1 的必需能力名（等级 1 没有，恒为空）。
-- **拆分在 flush 时决定，不在上传时**（R1-P1-06）：一个项目的事务记录明文超过 `OBJECT_MAX_PLAINTEXT` 时，flush 先把 op 按业务行分组（同一行的组合单元 `wic`/`wis`/`wia`、`rr`/`rrn`、`rs`/`rsn` 在一组，物化时要一起出现，§6.2），再按组的顺序切成几条记录（`part = 0, 1, …`，`parts` 是总数），全部用同一个 `hlc`、在流里占连续的 `q`；`ev` 放在最后一条。超过 `LARGE_MIRROR_BYTES` 的镜像先外置（§5.11），所以每个 op 都远小于上限，切分总能成功。接收方把同一 `ltx` 的各条记录当作独立事务应用，缺外键的照常暂存等其余几条。q 一经提交就不再改变含义。
-- 批的 `txs` 是同一条流里 `q` 连续的一段，`from`、`to` 是首尾；批**不可变**（CAS 0），明文不超过 `OBJECT_MAX_PLAINTEXT`，一次上传的记录太多就分成几个批。单条记录已经不超过上限，所以组批总能成功。
+- **拆分在 flush 时决定，不在上传时**（R1-P1-06、R2-P1-06）：flush 先把 op 按业务行分组（同一行的组合单元 `wic`/`wis`/`wia`、`rr`/`rrn`、`rs`/`rsn` 在一组，物化时要一起出现，§6.2），再按组的顺序往记录里放，**每放一组就按序列化后的整条记录计算大小**，超过 `RECORD_MAX` 就另起一条；事件按 `seq` 顺序接在后面，同样逐个计算，放不下就另起一条（一条记录可以只有事件）。各条记录用同一个 `hlc`、在流里占连续的 `q`（`part = 0, 1, …`，`parts` 是总数）。一组最多三个 op，每个 op 的镜像不超过 `LARGE_MIRROR_BYTES`（超过就外置，§5.11），单个事件不超过 `EVENT_MAX`（事件载荷是摘要，`service/src/work/core.rs:554-590`；WI-03 在写事件处断言），所以任何一组、任何一个事件都放得进一条空记录，切分总能完成。接收方把同一 `ltx` 的各条记录当作独立事务应用，缺外键的照常暂存等其余几条。`q` 一经提交就不再改变含义。
+- 批的 `txs` 是同一条流里 `q` 连续的一段，`from`、`to` 是首尾；批**不可变**（CAS 0），整体明文不超过 `OBJECT_MAX_PLAINTEXT`，组批时逐条加入并按序列化后的大小判断，放不下就开新批。批的外壳（`v`、`k`、`s`、`from`、`to` 与括号逗号）不超过 200 字节，而一条记录不超过 `RECORD_MAX`（比上限少 1 KiB），所以只含一条记录的批一定放得下，组批总能完成。段同理。
 
 ### 5.9 段 `<D>/p/<P>/g/<stream>/<q0>-<q1>`
 
@@ -749,17 +761,21 @@ sync::flush 成功后:                   conn_flag = false
 
 - 一个分区只装一种东西：`t` 是单元类型（装 `heads` / `acts` / `rows`）或下列伪类型之一：`$conf`（冲突正文，只含 `publishable` 的）、`$vers`（180 天内的版本元数据）、`$hev`（「会话与时间线」的历史事件，不含 `sync_excluded_events` 里的）。
 - **记录键**（R1-P1-10）：每条记录有自己唯一的键——`heads`、`acts`、`rows` 用 `unit_key`；`$vers` 用 `unit_key + "#" + rev`；`$conf` 用冲突 ID；`$hev` 用事件 ID。
-- **分区划分**：先按 `t` 分；每个 `t` 从 `pre = ""` 开始。分区明文超过 `PARTITION_TARGET_BYTES` 时，按「记录键的 SHA-256 hex」的下一位拆成 16 个子分区（`pre` 加一位），递归。因为记录键各不相同，热点单元的大量历史版本会被分散，拆分一定收敛。`pre` 最长 `PARTITION_MAX_PREFIX` 位；到了最长仍超过目标就保持一个分区，只要求不超过 `OBJECT_MAX_PLAINTEXT`（要 16⁸ 个分区、每个都超过 1 MiB 才会碰到，实际不会发生；真碰到就报 `CHECKPOINT_PARTITION_FULL`，不发布这一代）。单条记录都很小：大镜像已外置（§5.11）。
+- **分区划分**：先按 `t` 分；每个 `t` 从 `pre = ""` 开始。分区明文超过 `PARTITION_TARGET_BYTES` 时，按「记录键的 SHA-256 hex」的下一位拆成 16 个子分区（`pre` 加一位），递归。因为记录键各不相同，热点单元的大量历史版本会被分散，拆分一定收敛。`pre` 最长 `PARTITION_MAX_PREFIX` 位；到了最长仍超过目标就保持一个分区，只要求整体不超过 `OBJECT_MAX_PLAINTEXT`；**按单个分区检查**，超过就报 `CHECKPOINT_PARTITION_FULL`、不发布这一代。记录键经 SHA-256 后大致均匀，一个 8 位前缀的分区要装下超过 4 MiB 的记录，需要记录总量大到使平均每个 8 位前缀都接近这个量级，远超实际规模；但这只是分布上的预期，不是保证，所以保留按分区检查的出口（R2-P3-01）。单条记录都很小：大镜像已外置（§5.11）。
 - 分区明文小于目标的 1/8 且它的 16 个兄弟都存在时，下次换代合并回父分区。
 - 冲突、版本元数据、历史事件里早于清单 `T` 的条目在写分区时丢弃（§6.11）。
 - 内容：每个单元的头版本（含墓碑）、活动时间的最大值、只增事实全集、可发布的冲突、180 天内版本元数据、历史事件。加载方式见 §6.8「安装检查点」。
 
-### 5.11 大镜像 `<D>/p/<P>/o/<A>`
+### 5.11 大镜像
 
-镜像明文超过 `LARGE_MIRROR_BYTES` 时外置：按 `OBJECT_MAX_PLAINTEXT` 切成块，每块一个不可变对象（地址随机，§2.9），明文 `{"v":1,"k":"o","i":0,"c":"<镜像 JCS 文本的第 i 段>"}`。op 与分区里只放 `"o": [块地址…]` 与 `"h"`（整份镜像 JCS 文本的 SHA-256），读取方按序拼接、校验 `h` 后解析。单行最大约 10 MiB（HTTP 请求体上限，`http/src/lib.rs:43`），最多 3 块。
+镜像的 JCS 文本超过 `LARGE_MIRROR_BYTES` 时外置：把它的 UTF-8 字节按 `CHUNK_RAW_MAX` 切块，每块一个不可变对象，明文 `{"c":"<该块字节的 base64url>","i":<块序号>,"k":"o","v":1}`。base64url 不需要转义，`CHUNK_RAW_MAX` 字节编码后正好 4,194,048 个字符，加上外壳约 30 字节，整体明文不超过 `OBJECT_MAX_PLAINTEXT`（R2-P1-06）。op 与分区里只放块地址列表 `"o"` 与整份 JCS 文本的 SHA-256 `"h"`，读取方按序拼接字节、校验 `h` 后解析。块数 = ⌈字节数 / `CHUNK_RAW_MAX`⌉，没有固定上限（一个 10 MiB 的行约 4 块，`http/src/lib.rs:43`）。
 
-- 写入方写出新的大镜像总是用新地址；分区换代时，未变化的头版本**按引用沿用**基础清单里该分区的 `o` 地址（§6.8），不重新上传。
-- 回收见 §6.9。
+块有两种地址，回收规则不同（§6.9）：
+
+- **事务记录里的块**：`o/<stream>/<q0>-<k>`，地址由所属记录 `(stream, q)` 与块序号决定，只由这条流的机器号写和删。上传批之前先写它的块（CAS 0；已存在且内容相同 = 成功），所以重传是幂等的。
+- **发布者为分区新写的块**：`x/<A>`，地址随机，与分区一样按清单的规则管理。
+
+分区换代时，未变化的头版本**按引用沿用**块地址，条件见 §6.8。
 
 ### 5.12 B 对象（R6-P2-03）
 
@@ -855,7 +871,9 @@ flush(tx):
 
 #### 6.1.4 补发
 
-「请求补发」（§5.4 `want`）与引用闭包的补发都是把**当前头版本原样**作为 op：`r`、`b`、`cr`、镜像都不变。请求补发的那次放进一个新的本机事务（只含补发的 op）。接收方按 rev 去重。
+「请求补发」（§5.4 `want`）与引用闭包的补发都是把**当前头版本原样**作为 op：`r`、`b`、`cr`、镜像都不变，并带标记 **`"fw": 1`**（转发）。请求补发的那次放进一个新的本机事务（只含补发的 op）。接收方按 rev 去重，对 `fw` 不做区别处理。
+
+`fw` 只在换钥时起作用（R2-P1-07）：转发的 op 不是本机写的内容，即使它所在的记录在本机发件表里、不在 B 里，也**不算自有操作**，不会被带进新空间（§6.15.2）。本机的新写入、本机写入时同时生成的编号单元，都不带 `fw`。
 
 #### 6.1.5 `sync_applying` 的持有（R1-P1-04）
 
@@ -908,19 +926,20 @@ materialize(touched):
     把组成单元的头版本（L）、最大值（M）、事实（A）拼成完整行；不复制的 NOT NULL 列按 §4 的物化规则补
     新建的行缺组成单元（例如有 wic 没有 wis、有 rr 没有 rrn）→ return INCOMPLETE
         （写入方总是把同一行的组合单元放在同一条记录里，§5.8；缺了说明数据不完整，整事务暂存，不写半行）
-    生效者变了（rr、rs）→ 删除旧行、插入新行；删除（rel 墓碑）→ DELETE；其余 UPSERT
+    生效者变了（rr、rs）→ 重新物化该 REVIEW 任务的整组请求行与提交行（§4）；删除（rel 墓碑）→ DELETE；其余 UPSERT
+    rr 事实到达 → 失效集合加入同一 REVIEW 任务的请求与提交；rs 事实到达 → 加入它所属请求的提交
   知识：本机没有这个 slug → 新建条目（ID 优先 origin_id）；追加修订，较新的设为头（§4）
 ```
 
 `blocked(tx)` 依次检查，第一个命中的就是原因：
 
-| 原因         | 条件                                                                                                               | 什么时候重试                                      |
-| ------------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
-| `LEVEL`      | `tx.crit` 里有本机不认识的能力                                                                                     | 本机升级后                                        |
-| `BASELINE`   | 某个 L op 的 `b` 比本机该单元头版本新（`b > head.rev`，或本机没有头而 `b` 非空），且首次接收不到 `BASELINE_WAIT`   | 有新事务应用后；满 `BASELINE_WAIT` 后不再因此暂存 |
-| `FK`         | 事务里**任何一个** op 的镜像（不论是否会胜出）按 §4 有数据库外键的引用指向的单元，本机业务表里没有，本事务里也没有 | 有新事务应用后                                    |
-| `NUMBER`     | 物化后某个业务行的 `local_no` 会与本机另一条（ID 不同、同类编号）相同                                              | 本机任何可编号行的 `local_no` 变化后              |
-| `INCOMPLETE` | 物化时新建的行缺组成单元（上文）                                                                                   | 有新事务应用后                                    |
+| 原因         | 条件                                                                                                                                                      | 什么时候重试                                      |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `LEVEL`      | `tx.crit` 里有本机不认识的能力                                                                                                                            | 本机升级后                                        |
+| `BASELINE`   | 某个 L op 的 `b` 比本机该单元头版本新（`b > head.rev`，或本机没有头而 `b` 非空），且首次接收不到 `BASELINE_WAIT`                                          | 有新事务应用后；满 `BASELINE_WAIT` 后不再因此暂存 |
+| `FK`         | 事务里**任何一个** op 的镜像（不论是否会胜出）按 §4 有数据库外键的引用指向的单元，在原始状态层（`sync_heads` 未删除 / `sync_rows`）里没有，本事务里也没有 | 有新事务应用后                                    |
+| `NUMBER`     | 物化后某个业务行的 `local_no` 会与本机另一条（ID 不同、同类编号）相同                                                                                     | 本机任何可编号行的 `local_no` 变化后              |
+| `INCOMPLETE` | 物化时新建的行缺组成单元（上文）                                                                                                                          | 有新事务应用后                                    |
 
 - 外键检查对全部 op 做、不看是否胜出：外键目标一旦存在就不会消失（同步中的项目只有关系边会被硬删，它不被任何行引用），所以「哪些事务最终能应用」与到达顺序无关（§8.3）。
 - 其余唯一约束按 §4「唯一约束审计」在物化里处理，不会在 SQLite 层报错。
@@ -1053,11 +1072,12 @@ owner 上任何一个进程发现本段相撞:
 `ProjectKeys::parse(input, 项目上下文)`，输入先 trim、转大写（`domain/src/keys.rs:15-17`）：
 
 ```text
-X~S（§2.11）:         候选 = 持有 X 对应 local_no 的条目 ∪ ali 里 old_key = 规范(X) 的实体；按 ID 后缀 S 选
-CODE-S<s>-<类>-<n>:   s == home → local_no = n，不歧义（ali.old_key 只存规范写法，规范写法从不带 S<home>）
-                     否则 local_no = (s+1)·NO_SEGMENT + n；X ∈ AK → 写入 KEY_AMBIGUOUS；读取返回当前持有者 + notice
-CODE-<类>-<n>:        规范(X) ∈ AK → 写入 KEY_AMBIGUOUS(reason RENUMBERED)；读取返回当前持有者 + notice
-                     否则 local_no = n
+c = canon(输入)                                    // §2.11：先解析再规范化，所有分支共用
+CODE~<ULID>:          按 ID 找（类由参数决定）
+X~S:                  候选 = 持有 c 对应 local_no 的条目 ∪ ali 里 old_key = c 的实体；按 ID 后缀 S 选
+带 S<home> 的写法:     local_no = n，不歧义
+c ∈ AK:               写入 → KEY_AMBIGUOUS(reason RENUMBERED)；读取 → 当前持有者 + notice
+否则:                 local_no 按 §2.10 由 (s, n) 算出
 项目代码歧义（ADR §4）: 同时有项目 X 与 X-S<数字> → KEY_AMBIGUOUS(reason PROJECT_CODE)
 ```
 
@@ -1069,10 +1089,12 @@ CODE-<类>-<n>:        规范(X) ∈ AK → 写入 KEY_AMBIGUOUS(reason RENUMBER
 
 ```text
 format(条目):
-  k = 规范写法（s == home 时 CODE-<类>-<n>，否则 CODE-S<s>-<类>-<n>；补零沿用 keys.rs 的位数）
+  k = canon(条目)（§2.11）
   if k ∉ AK: return k
   if s == home: return CODE-S<home>-<类>-<n>
-  return k + "~" + ID 后缀（§2.11，长度取能区分 k 的全部候选的最小值）
+  L = 能区分 k 的全部候选的最小后缀长度（从 SUFFIX_MIN 起）
+  if L ≤ SUFFIX_MAX: return k + "~" + ID 末尾 L 位
+  return CODE + "~" + 完整 ID                       // 后缀出口，必然唯一
 ```
 
 **结构化编号一律按条目 ID 现算**，不读存下来的字符串；历史正文、事件 payload 文字、幂等重放的原回执不改写（ADR §5.3 通道清单，WI-01/08/13）。
@@ -1087,7 +1109,12 @@ covered(cm, s, q) = s ∈ cm.cov 且 (q ≤ cm.cov[s].p 或 q ∈ cm.cov[s].x)
 
 不在 `cov` 里的流（从未见过的、已退休的）一律未覆盖，从 `q = 1` 读。
 
-**安装检查点**（R1-P1-07）：本机已应用集合不包含某一代清单的 `cov` 时（首次订阅、落后太久的机器从检查点追赶），必须整代安装；包含时只记下这一代的 `gen` 与修订号，不需要安装。
+**安装检查点**（R1-P1-07、R2-P1-04）：满足下面任一条件就必须整代安装，否则只记下这一代的 `gen` 与修订号：
+
+1. `sync_projects.installed_space` 不等于当前空间 ID（首次订阅；换钥后的新空间第一代 `cov` 是空的，但 `parts` 不空，不能凭覆盖集合跳过）；
+2. 本机已应用集合不包含 `cm.cov`（落后太久，日志已回收，只能从检查点追赶）。
+
+安装、换钥重建（§6.15.2）、自己发布某个空间里的第一代清单之后，在同一个事务里把 `installed_space` 设成当前空间 ID。§10.6 有「`parts` 非空、`cov` 为空、没有日志」的向量。
 
 ```text
 install(cm):
@@ -1101,9 +1128,10 @@ install(cm):
     materialize(全部被改动的单元)；project(全部受影响任务)；进度沿有效树全量重算
     已应用集合 ∪= cm.cov（applied_q 取较大，例外并入，前缀追上的例外删掉）
     inbox 里被 cm.cov 覆盖的事务标 APPLIED（它们的效果已在检查点里）
-    sync_projects.cm_gen、cm_revision、history_floor_ms = cm 的值
+    sync_projects.cm_gen、cm_revision、history_floor_ms = cm 的值；installed_space = 当前空间 ID
     drop g; 提交
-  超出预算: 整体回滚，本机什么都没改；预算翻倍重试（最多 10 分钟），仍不够 → 状态 SYNC_INSTALL_TOO_LARGE
+  超出预算: 整体回滚，本机什么都没改；回滚阈值翻倍重试（最多 10 分钟），仍不够 → 状态 SYNC_INSTALL_TOO_LARGE
+  （预算是回滚阈值，不是持锁时长的硬上限，见 §6.15.2 末尾）
 ```
 
 不允许分批安装：分批会留下「水位已覆盖、状态没装完」。
@@ -1121,10 +1149,11 @@ publish(p):
     $conf / $vers / $hev: base 对应分区的内容 ∪ 本机的（$conf 只取 publishable；$hev 去掉 sync_excluded_events），
                           去掉 180 天以前的与早于 base.T 的
     明文与 base 里同一 (t, pre) 分区的 h 相同 → 按引用沿用（复制 a、h、o）
-    否则写新对象：新地址（§2.9），大镜像的块只沿用 base 的 parts[*].o 里出现过的地址，其余写新块
+    否则写新对象：新地址（§2.9）。分区里的大镜像头版本，块地址可以沿用的只有两种：出现在 base 的 parts[*].o 里的；
+                         属于一条**未被 base.cov 覆盖**的事务记录的 o/<stream>/… 块（它的所属机器在被覆盖之前不会删，§6.9）。其余写新的 x/ 块
   新清单 = {gen: base.gen + 1, cov: A, parts, policy: base.policy, T: base.T,
            maxNo: max(base.maxNo, 本机), rekey: base.rekey, by, at}
-  距本次第一个新对象写入成功已超过 GC_GRACE − 10 分钟 → 放弃这次发布，从头再来（新对象作孤儿，§6.9 回收）
+  距本次第一个新对象写入成功已超过 PUBLISH_DEADLINE（本机单调时钟）→ 放弃这次发布，从头再来（新对象作孤儿，§6.9 回收）
   PUT cm expected_revision = R；409 → 从头再来
 ```
 
@@ -1145,15 +1174,15 @@ publish(p):
 
 由此：**一个对象一旦不被当前清单引用，以后的任何一代都不会再引用它**。回收规则：
 
-| 对象                              | 谁可以删                                                                         | 条件                                                                                                                                                                                                                  |
-| --------------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 被自己这次 CAS 换掉的分区、B 对象 | 发布者                                                                           | CAS 成功后满 `GC_GRACE`（只为让正在读旧一代的机器读完；它们读到 404 会从头再来）                                                                                                                                      |
-| 孤儿分区、孤儿 B 对象             | 任何已追平的机器                                                                 | 不被当前清单的 `parts`、`rekey` 引用，且中继 `updated_at` 早于 `GC_GRACE`。发布者在写出新对象后 `GC_GRACE − 10 分钟` 内必须完成 CAS，否则放弃（§6.8），所以孤儿回收不会删掉一个即将被引用的对象                       |
-| 大镜像块                          | 写它的机器号上的任一进程（块在批里被引用），或任何已追平的机器（块只被分区引用） | 不被当前清单任何分区的 `o` 引用；不被本机发件表与本机现存的批、段引用；中继 `updated_at` 早于 `GC_GRACE`。块只在两处被引用：写入方自己的事务记录（写入方知道），与清单分区的 `o` 列表（明文在清单里，不需要解密分区） |
+| 对象                                       | 谁可以删                                                               | 条件                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 被自己这次 CAS 换掉的分区、B 对象、`x/` 块 | 发布者                                                                 | CAS 成功后满 `GC_GRACE`（只为让正在读旧一代的机器读完；它们读到 404 会从头再来）                                                                                                                                                                                                                                                                 |
+| 孤儿分区、B 对象、`x/` 块                  | 任何已追平的机器                                                       | 不被当前清单的 `parts`（含 `o`）、`rekey` 引用，且中继 `updated_at` 早于 `ORPHAN_GRACE`。**所有回收者、满额与否都用同一个 `ORPHAN_GRACE`**；「当前中继时间」用 5 分钟内的 `Date` 样本估计。发布者必须在 `PUBLISH_DEADLINE`（比 `ORPHAN_GRACE` 少 10 分钟）内完成 CAS，否则放弃（§6.8），所以孤儿回收不会删掉一个即将被首次引用的对象（R2-P1-05） |
+| `o/<stream>/…` 块                          | 这条流的机器号上的任一进程；机器号已撤销、流已退休时，任何已追平的机器 | 所属记录已被当前清单覆盖、记录所在的批或段已删除、块不在当前清单任何分区的 `o` 里。块在被覆盖之前只被它自己的记录引用；被覆盖以后，只有出现在当前清单 `o` 里的才会被沿用（§6.8），所以删掉不在里面的不会悬空                                                                                                                                     |
 
 ### 6.10 上传与读取
 
-- **上传**：写入去抖 `UPLOAD_DEBOUNCE` 后，把每个项目 `PENDING` 的发件记录按 `q` 组成批（§5.8，记录边界在 flush 时已定，上传不再拆分），先写记录引用的大镜像块，再 CAS 0 写批。成功或「409 且解密后逐字节相同」→ `UPLOADED`。409 且内容不同：这条流已被别的进程写过（只可能是克隆后同一 `inc`）→ 本进程换新 `inc`、把 `PENDING` 记录重编进新流（§6.14.2），并按 §6.14.3 检查克隆。
+- **上传**：写入去抖 `UPLOAD_DEBOUNCE` 后，把每个项目 `PENDING` 的发件记录按 `q` 组成批（§5.8，记录边界在 flush 时已定，上传不再拆分），先写记录引用的 `o/` 块（地址固定，重写幂等），再 CAS 0 写批。成功或「409 且解密后逐字节相同」→ `UPLOADED`。409 且内容不同：这条流已被别的进程写过（只可能是克隆后同一 `inc`）→ 本进程换新 `inc`、把 `PENDING` 记录重编进新流（§6.14.2），并按 §6.14.3 检查克隆。
 - **读取**：首次订阅或游标过期：读清单 → 需要时安装（§6.8）→ 列 `b/`、`g/`，读每条流未覆盖的部分 → 应用。读分区 404、列出的批 404、某流出现 `q` 缺口、或清单修订号在读取期间变了 → 从读清单重新开始（ADR §7.4）。平时按变更流增量读；`atm-relay` 长轮询 `POLL_LONG`，AyanamiCloud 定时 `POLL`；另外每天对一次清单与自己的流水位。
 
 ### 6.11 满额自动清理（N4）
@@ -1267,13 +1296,19 @@ USER_ONLY。`m.deleted = true`（CAS）→ 各机器看到后 `sync_projects.sta
        记 prepared_seq = 此刻发件表最大 seq，own_prefix = 发件表里 seq ≤ prepared_seq、且 ¬covered(B, stream, q) 的记录
   重建（一个写事务，store.submit_with(REBUILD_BUDGET)，engine.rs:523-542；持写锁，期间没有别的本机写入）:
        own = own_prefix ∪ 发件表里 seq > prepared_seq 的全部记录（准备期间提交的新写入，在锁内重新读取）
+       own 里的每条记录**去掉带 fw 的 op**（转发的内容不是本机写的，§6.1.4）；去掉后为空的记录丢弃（R2-P1-07）
        g = applying_guard
-       原始状态（sync_heads、sync_acts、sync_rows、sync_versions）与业务行 ← new_raw（物化 §6.2）
-       逐条应用 own（§6.2 的 blocked 与物化；缺外键的进新的 sync_inbox，STAGED，不当作已应用）
-       投影与进度全量重算（§6.5）
-       切面镜像与重建结果不同的单元 → sync_conflicts(source = 'REKEY', publishable = 0)
-       §6.15.3 的逐表规则；sync_space 换成新空间、新化身；own 里的记录重编进新流（q 从 1 起），state = PENDING
-       sync_projects.state = ACTIVE；drop g；提交
+       按下面的顺序（R2-P2-01）:
+       ① 清旧空间的本地状态：§6.15.3 表里标「先清」的各表（sync_inbox、sync_streams、sync_applied_extra、sync_claims、
+          sync_known、sync_history_events）
+       ② 原始状态（sync_heads、sync_acts、sync_rows、sync_versions）与业务行 ← new_raw（物化 §6.2）
+       ③ sync_space 换成新空间、新化身；own 的记录按 seq 顺序重编进本机新流（q 从 1 起，记录内容同步改写），state = PENDING
+       ④ 以新流身份逐条应用 own（§6.2 的 blocked 与物化）：能应用的计入本机新流的已应用集合（applied_q 或 extra）；
+          不能应用的在（刚清空的）sync_inbox 里以新 (stream, q) 记为 STAGED，保留诊断，不计入已应用
+       ⑤ 投影与进度全量重算（§6.5）；切面镜像与重建结果不同的单元 → sync_conflicts(source = 'REKEY', publishable = 0)
+       ⑥ §6.15.3 表里其余各表；sync_projects.state = ACTIVE、installed_space = 新空间 ID
+       同事务核对：own 的每条记录在发件表里有新 (stream, q)，且要么已应用、要么在 sync_inbox 里 STAGED
+       drop g；提交
   超出 REBUILD_BUDGET → 整体回滚，仍是 REKEY_CUT（可恢复）；本机照常写（新写入进发件表，下次重建时在锁内一并读到）；
        界面「正在切换到新空间，稍后自动重试」；按 1、2、4、8…分钟退避，最长 1 小时
   提交之后: 上传（事务外）；最后写 <旧D>/moved/<site>
@@ -1281,28 +1316,30 @@ USER_ONLY。`m.deleted = true`（CAS）→ 各机器看到后 `sync_projects.sta
 
 - 「切换空间」「重编待发记录」「换化身」在同一个提交里完成，提交后崩溃也不会留下「已重建、未重编」的状态；提交前崩溃则什么都没发生。
 - 判断「在不在 B 里」用 `covered(B, s, q)`；B 里没有的流当作全部不在 B 里；重复应用是幂等的。
-- 准备阶段的工作量不计入写锁；锁内只做落库。验收记录代表性大项目的持锁时长（WI-15）。
+- 准备阶段的工作量不计入写锁；锁内只做落库。
+- `REBUILD_BUDGET`、`INSTALL_BUDGET` 是**回滚阈值**，不是持锁时长的硬上限：`run_write` 在作业返回后才判断耗时，预算解除之后才 `commit`（`engine.rs:743-756`），所以纯 Rust 计算与提交本身可以让持锁时间超过预算。WI-15 记录代表性大项目在重建与安装两种场景下的总持锁时间（计算、SQL、提交、回滚），并验证期间其他写请求的排队表现（R2-P2-03）。
+- 本机行里不复制的列（如 `source_quick_id`）在重建时保留本机值，不被 `new_raw` 清空（R2-P2-02）。
 
 #### 6.15.3 切换空间时的逐表规则（R1-P1-11）
 
 发起方第 4 步与保留机器重建的同一个事务里执行。原则：**旧空间里 B 之外、别人的东西，不得经任何发布路径进入新空间。**
 
-| 表                                                      | 处理                                                                                                                                                           |
-| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sync_heads`、`sync_acts`、`sync_rows`、`sync_versions` | 保留机器：换成新空间检查点的原始状态，再叠加 own；发起方：本来就等于 B 的折叠加冻结后的自有事务，不动                                                          |
-| `sync_known`                                            | 清空后按新的原始状态重建                                                                                                                                       |
-| `sync_inbox`                                            | **全部删除**（旧空间的 RECEIVED、STAGED、APPLIED 一律作废）；不在 B 里的暂存事务本来就没有进入本机状态，删除后也不会再被重试                                   |
-| `sync_streams`、`sync_applied_extra`                    | 删除旧空间的全部流（B 已另存）                                                                                                                                 |
-| `sync_outbox`                                           | 在 B 里的记录删除；不在 B 里的（own）重编进新流，`PENDING`                                                                                                     |
-| `sync_conflicts`                                        | 保留；`MERGE` 来源里，`lost_rev` 或 `won_rev` 不在重建后的 `sync_versions`（新检查点的 `$vers` 加 own）里的，改成 `source = 'REKEY'`（随之 `publishable = 0`） |
-| `sync_history_events`                                   | 清空后按新空间检查点的 `$hev` 与 own 的事件重建                                                                                                                |
-| `events`（业务表）                                      | 不删（本机时间线连续）；从旧空间 APPLIED 但不在 B 里的事务带来的事件 ID 写进 `sync_excluded_events`，任何回填、发布都跳过它们                                  |
-| `sync_claims`                                           | 全部删除（旧空间的领取文档作废）                                                                                                                               |
-| `sync_aliases`、`sync_conflict_acks`                    | 按新的 `sync_rows` 重建                                                                                                                                        |
-| `sync_reconcile`                                        | 切面用完后清空                                                                                                                                                 |
-| `sync_scope_baseline`、`sync_quarantine`                | 只在本机，保留                                                                                                                                                 |
+| 表                                                      | 处理                                                                                                                                                            |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sync_heads`、`sync_acts`、`sync_rows`、`sync_versions` | 保留机器：换成新空间检查点的原始状态，再叠加 own；发起方：本来就等于 B 的折叠加冻结后的自有事务，不动                                                           |
+| `sync_known`                                            | **先清**，再按新的原始状态重建                                                                                                                                  |
+| `sync_inbox`                                            | **先清**：旧空间的 RECEIVED、STAGED、APPLIED 一律删除（不在 B 里的暂存事务本来就没有进入本机状态，删除后也不会再被重试）；之后只放 own 里暂存的记录（新流身份） |
+| `sync_streams`、`sync_applied_extra`                    | **先清**：删除旧空间的全部流（B 另存）；之后只有本机新流                                                                                                        |
+| `sync_outbox`                                           | 在 B 里的记录删除；不在 B 里的去掉 `fw` op 后作为 own 重编进新流（§6.15.2 ③）；只剩 `fw` op 的记录删除                                                          |
+| `sync_conflicts`                                        | 保留；`MERGE` 来源里，`lost_rev` 或 `won_rev` 不在重建后的 `sync_versions`（新检查点的 `$vers` 加 own）里的，改成 `source = 'REKEY'`（随之 `publishable = 0`）  |
+| `sync_history_events`                                   | **先清**，再按新空间检查点的 `$hev` 与 own 的事件重建                                                                                                           |
+| `events`（业务表）                                      | 不删（本机时间线连续）；从旧空间 APPLIED 但不在 B 里的事务带来的事件 ID 写进 `sync_excluded_events`，任何回填、发布都跳过它们                                   |
+| `sync_claims`                                           | **先清**（旧空间的领取文档作废）                                                                                                                                |
+| `sync_aliases`、`sync_conflict_acks`                    | 按新的 `sync_rows` 重建                                                                                                                                         |
+| `sync_reconcile`                                        | 切面用完后清空                                                                                                                                                  |
+| `sync_scope_baseline`、`sync_quarantine`                | 只在本机，保留                                                                                                                                                  |
 
-两条可能绕回的发布路径都被堵住：检查点只发 `publishable = 1` 的冲突与不在 `sync_excluded_events` 里的事件；旧空间的暂存事务随 `sync_inbox` 一起删除，不会在以后的 `apply_ready()` 里落库。验收（WI-09）分别覆盖这两条路径。
+三条可能绕回的路径都被堵住：检查点只发 `publishable = 1` 的冲突与不在 `sync_excluded_events` 里的事件；旧空间的暂存事务随 `sync_inbox` 一起删除，不会在以后的 `apply_ready()` 里落库；本机转发过的 B 外远端版本带 `fw`，不算自有操作（§6.1.4）。验收（WI-09）分别覆盖这三条路径，以及「own 里有依赖被剔除的转发内容的本机写入 → 整事务暂存」。
 
 ### 6.16 中继丢数据或回滚
 
@@ -1543,33 +1580,41 @@ NaN（`7fffffffffffffff`）、±∞（`7ff0000000000000`）必须报错，不得
 
 ### 10.5 编码与编号（手算）
 
-| 项              | 输入                                                                                   | 期望                                        |
-| --------------- | -------------------------------------------------------------------------------------- | ------------------------------------------- |
-| rev 排序        | `…0001.0000000a.<d>` 与 `…0001.00000002.<d>`（hlc 相同）                               | S10 的 rev 较大（字符串比较与数值比较一致） |
-| rev 排序        | `000000000000ffff.…` 与 `0000000000010000.…`                                           | 后者较大（计数进位）                        |
-| `local_no` 拆分 | home = 0：`12`；`2000012`；`10000999999`                                               | `(0, 12)`；`(1, 12)`；`(9999, 999999)`      |
-| `local_no` 非法 | `1000000`（n = 0）；`10001000001`（s = 10000）                                         | 数据错误                                    |
-| 格式化          | home = 2，`local_no = 12`，`AK = ∅`                                                    | `ATM-T-0012`                                |
-| 格式化          | home = 2，`local_no = 12`，`AK ∋ ATM-T-0012`                                           | `ATM-S2-T-0012`                             |
-| 格式化          | `local_no = 2000012`，`AK ∋ ATM-S1-T-0012`，持有者 ID `…7RX4QD`，另一候选 ID `…K2M9QF` | `ATM-S1-T-0012~7RX4QD`                      |
-| 后缀加长        | 两个候选 ID 末尾 6 位相同、第 7 位不同                                                 | 后缀取 7 位                                 |
-| 解析            | home = 2：`ATM-S2-T-12`                                                                | `local_no = 12`，不歧义                     |
-| 解析            | `AK ∋ ATM-T-0012`，写入 `ATM-T-12`                                                     | `KEY_AMBIGUOUS`（`RENUMBERED`）             |
-| 解析            | `ATM-S1-T-0012~7rx4qd`                                                                 | 转大写后后缀匹配持有者                      |
-| 解析            | `ATM-S1-T-0012~ZZZZZZ`                                                                 | `WORK_ITEM_NOT_FOUND`                       |
+| 项              | 输入                                                                                                     | 期望                                                                                        |
+| --------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| rev 排序        | `…0001.0000000a.<d>` 与 `…0001.00000002.<d>`（hlc 相同）                                                 | S10 的 rev 较大（字符串比较与数值比较一致）                                                 |
+| rev 排序        | `000000000000ffff.…` 与 `0000000000010000.…`                                                             | 后者较大（计数进位）                                                                        |
+| `local_no` 拆分 | home = 0：`12`；`2000012`；`10000999999`                                                                 | `(0, 12)`；`(1, 12)`；`(9999, 999999)`                                                      |
+| `local_no` 非法 | `1000000`（n = 0）；`10001000001`（s = 10000）                                                           | 数据错误                                                                                    |
+| 格式化          | home = 2，`local_no = 12`，`AK = ∅`                                                                      | `ATM-T-0012`                                                                                |
+| 格式化          | home = 2，`local_no = 12`，`AK ∋ ATM-T-0012`                                                             | `ATM-S2-T-0012`                                                                             |
+| 格式化          | `local_no = 2000012`，`AK ∋ ATM-S1-T-0012`，持有者 ID `…7RX4QD`，另一候选 ID `…K2M9QF`                   | `ATM-S1-T-0012~7RX4QD`                                                                      |
+| 后缀加长        | 两个候选 ID 末尾 6 位相同、第 7 位不同                                                                   | 后缀取 7 位                                                                                 |
+| 解析            | home = 2：`ATM-S2-T-12`                                                                                  | `local_no = 12`，不歧义                                                                     |
+| 解析            | `AK ∋ ATM-T-0012`，写入 `ATM-T-12`                                                                       | `KEY_AMBIGUOUS`（`RENUMBERED`）                                                             |
+| 解析            | `ATM-S1-T-0012~7rx4qd`                                                                                   | 转大写后后缀匹配持有者                                                                      |
+| 解析            | `ATM-S1-T-0012~ZZZZZZ`                                                                                   | `WORK_ITEM_NOT_FOUND`                                                                       |
+| 规范化          | `atm-s01-t-12`、`ATM-S1-T-000012`、`ATM-S1-T-0012`                                                       | `canon` 都是 `ATM-S1-T-0012`；`AK ∋ ATM-S1-T-0012` 时三者写入都 `KEY_AMBIGUOUS`（R2-P1-01） |
+| 规范化          | `ATM-T-12`、`atm-t-00012`                                                                                | `canon` 都是 `ATM-T-0012`                                                                   |
+| 规范化          | 记录 `ATM-D-7`                                                                                           | `canon` 是 `ATM-D-007`                                                                      |
+| 后缀出口        | 候选 `01JFZ8M2Q4G7R5T6Y8V9W0X1Y2`（持有者）与 `01JFZ9AAAAG7R5T6Y8V9W0X1Y2`，末尾 11 位都是 `6Y8V9W0X1Y2` | 输出 `ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2`（R2-P1-02）                                           |
+| 解析            | `ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2`                                                                         | 按 ID 定位，不论是否在歧义里                                                                |
 
 ### 10.6 覆盖与 B 大小
 
-| 项            | 输入                                                             | 期望                                                                            |
-| ------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `covered`     | `cov = {s: (p 10, x {12, 15})}`：q = 10、11、12、16；流 t：q = 1 | 真、假、真、假；假                                                              |
-| `superset`    | old `{s: (10, {12})}`，new `{s: (12, ∅)}`                        | 真                                                                              |
-| `superset`    | old `{s: (10, {12})}`，new `{s: (11, ∅)}`                        | 假（12 丢了）                                                                   |
-| `superset`    | old `{s: (10, ∅), r: (5, ∅)}`，new `{s: (10, ∅)}`，`r` 可退休    | 真                                                                              |
-| B 明文（JCS） | 1 条流，`p = 1`                                                  | 55 字节                                                                         |
-| B 明文        | 1 条流，`p = 2⁵³ − 1`                                            | 70 字节                                                                         |
-| B 明文        | 1000 条流，`p = 2⁵³ − 1`                                         | 47,023 字节（每条 47）                                                          |
-| B 明文        | 1 条流 `0000.0000000000000000`，`p = 10`，`x = [12, 15]`         | `{"cov":{"0000.0000000000000000":{"p":10,"x":[12,15]}},"k":"B","v":1}`，68 字节 |
+| 项            | 输入                                                                | 期望                                                                            |
+| ------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `covered`     | `cov = {s: (p 10, x {12, 15})}`：q = 10、11、12、16；流 t：q = 1    | 真、假、真、假；假                                                              |
+| `superset`    | old `{s: (10, {12})}`，new `{s: (12, ∅)}`                           | 真                                                                              |
+| `superset`    | old `{s: (10, {12})}`，new `{s: (11, ∅)}`                           | 假（12 丢了）                                                                   |
+| `superset`    | old `{s: (10, ∅), r: (5, ∅)}`，new `{s: (10, ∅)}`，`r` 可退休       | 真                                                                              |
+| 是否安装      | `installed_space` 为空；清单 `cov = {}`、`parts` 非空；没有任何日志 | 必须安装（R2-P1-04）                                                            |
+| 是否安装      | `installed_space` = 当前空间；已应用集合 ⊇ `cov`                    | 不安装，只记 `gen`                                                              |
+| 是否安装      | `installed_space` = 当前空间；已应用集合缺 `cov` 里的 `(s, 12)`     | 必须安装                                                                        |
+| B 明文（JCS） | 1 条流，`p = 1`                                                     | 55 字节                                                                         |
+| B 明文        | 1 条流，`p = 2⁵³ − 1`                                               | 70 字节                                                                         |
+| B 明文        | 1000 条流，`p = 2⁵³ − 1`                                            | 47,023 字节（每条 47）                                                          |
+| B 明文        | 1 条流 `0000.0000000000000000`，`p = 10`，`x = [12, 15]`            | `{"cov":{"0000.0000000000000000":{"p":10,"x":[12,15]}},"k":"B","v":1}`，68 字节 |
 
 ### 10.7 交付
 
