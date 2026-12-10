@@ -1,6 +1,6 @@
 # 密钥库规格（vault v1）
 
-状态：WI-00（ATM-T-1264）r4 修订，待评审（评审与回应：`output/peer-ATM-T-1264-r1.md` / `-r1-response.md`，`-r2.md` / `-r2-response.md`，`-r3.md` / `-r3-response.md`）。设计依据是 [ADR-020](./adr/ADR-020-secrets-vault.md)（r4 已通过评审）；后续各 WI 照本文写代码、写测试。本文把 ADR 精确到可以实现，**不改变 ADR「已定」里的任何决定**；与 ADR 文字不一致的地方以本文为准，差异列在 §11。
+状态：WI-00（ATM-T-1264）r5 修订，待评审（评审与回应：`output/peer-ATM-T-1264-r1.md` / `-r1-response.md`，`-r2.md` / `-r2-response.md`，`-r3.md` / `-r3-response.md`，`-r4.md` / `-r4-response.md`）。设计依据是 [ADR-020](./adr/ADR-020-secrets-vault.md)（r4 已通过评审）；后续各 WI 照本文写代码、写测试。本文把 ADR 精确到可以实现，**不改变 ADR「已定」里的任何决定**；与 ADR 文字不一致的地方以本文为准，差异列在 §11。
 
 同步相关的编码一律引用 [多台电脑同步协议规格](./multi-device-sync.md)（下称「同步规格」）。**引用固定在 `multi-device` 分支 `4dd14ced` 的同步规格 r5**（本轮实际核对的版本，正在评审）；同步规格以后改了被引用的条文，本文跟着改一次版本号，不按「节名不变取最新」浮动。本文不另写一套：HLC 与它的分配公共入口（同步规格 §2.3、§2.3.1）、物理时间（§2.4）、机器号（§2.1）、规范化 JSON 与摘要（§2.6）、文档键前缀 `<D>`（§2.8）、哈希名的算法（§2.9）、密钥与信封 v2（§5.1）、上传与读取（§6.10）、协议等级与按功能抬等级（§6.17、§6.17.1）、换钥流程（§6.15）。本版没有待对齐的点；同步规格再改动被引用的条文时，本文改一次引用版本。
 
@@ -276,14 +276,17 @@ CREATE TABLE vault_meta (
   sstate TEXT NOT NULL CHECK (sstate IN ('OFF','JOINING','ACTIVE','REKEYING')),
   space_id TEXT, epoch INTEGER, manifest_ver INTEGER NOT NULL DEFAULT 0,
   jid TEXT, join_expires_at TEXT,
+  join_via TEXT CHECK (join_via IN ('ANCHOR','SAS','RECOVERY')), -- JOINING 时是哪一种（§6.4），其余为 NULL
   rpk BLOB, rv INTEGER,                  -- 当前恢复公钥与版本
   rauth_pending INTEGER NOT NULL DEFAULT 0, -- 换空间后还没有 K_rauth(S)（§6.6）
   vk_fp TEXT,                            -- 在用 VK 的指纹（§3.2）；JOINING 时是加入或建锚途中已落盘的 VK；OFF 时是停用的引用或 NULL（§5.5）
   rauth_fp TEXT,                         -- 在用 K_rauth 的指纹；没有时为 NULL
   lk_rotate_rv INTEGER,                  -- 采用新纪元后待做的 LK 轮换（目标 rv）；做完置 NULL（§6.6）
+  recovery_checked_rv INTEGER,           -- 本机核对过恢复封装可用的 rv（§6.6「核对恢复码」）；≠ rv 时显示未核对
   lk_wrap_json TEXT,                     -- 本机 LK 的恢复封装（§4.6），随整库备份
   updated_at TEXT NOT NULL,
   CHECK (sstate = 'OFF' OR space_id IS NOT NULL),
+  CHECK ((sstate = 'JOINING') = (join_via IS NOT NULL)),
   CHECK (sstate NOT IN ('ACTIVE','REKEYING') OR (epoch IS NOT NULL AND vk_fp IS NOT NULL))
 );
 
@@ -334,7 +337,7 @@ CREATE TABLE vault_rekey_items (
 -- 同空间换纪元（更换恢复码，§6.6）。只有发起这次更换的电脑有这一行。
 CREATE TABLE vault_epoch_change (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-  kind TEXT NOT NULL CHECK (kind IN ('CREATE','CHANGE')), -- 首次生成 / 更换（§6.6 两套步骤）
+  kind TEXT NOT NULL CHECK (kind IN ('CREATE','INPUT','CHANGE')), -- 首次生成 / 补输入 / 更换（§6.6）
   cid TEXT NOT NULL,                     -- 这次操作的 ID：16 个系统随机字节的 hex
   space_id TEXT NOT NULL,
   from_e INTEGER NOT NULL, to_e INTEGER NOT NULL,
@@ -343,7 +346,7 @@ CREATE TABLE vault_epoch_change (
   rauth_fp TEXT NOT NULL,                -- 本次准备的 K_rauth 的指纹
   step TEXT NOT NULL,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-  CHECK ((kind = 'CREATE' AND to_e = from_e AND vk_fp IS NULL AND step IN ('PREPARED','META_DONE'))
+  CHECK ((kind IN ('CREATE','INPUT') AND to_e = from_e AND vk_fp IS NULL AND step IN ('PREPARED','META_DONE'))
       OR (kind = 'CHANGE' AND to_e > from_e AND vk_fp IS NOT NULL AND step IN ('PREPARED','CLAIMED','WRAPPED','SWITCHED')))
 );
 
@@ -399,7 +402,7 @@ CREATE TABLE vault_purge_tasks (
 - `lk`：保留全部版本（同一台电脑恢复旧备份要用旧 LK）。新版本号 = keyring 里已有的最大 `ver` + 1（未激活的也算，版本号永不复用）。
 - `id`：密钥库身份，打开同步时生成；没打开过、或用恢复码打开备份之后为 `null`。
 - `vk`、`rauth`：**保留集合** = 被 `vault_meta`、`vault_epoch_change`、`vault_rekey` 三处任一指纹引用的。宿主启动时（库打开之后）删除不在保留集合里的 `vk`、`rauth`；激活、放弃、清掉停用引用（§5.5）的事务提交后也立即删。保留集合（钥匙留不留）与下面的启动检查（缺了算不算不可用）是两条独立的规则。
-- **登记先于发布**：任何流程在把一把新 VK 或 `K_rauth` 用到云端文档里（加密、封装、MAC、写进清单）之前，必须先在一个写事务里把它的指纹登记进上面三处之一；登记之后重试一律沿用，直到这个流程提交（指纹转到 `vault_meta`）或确认放弃。没登记就崩溃的钥匙从未被用过，启动时删除无害。各流程的登记点：建锚与加入记 `vault_meta.vk_fp`（`JOINING` 期间，§6.4）；恢复码操作记 `vault_epoch_change`（§6.6）；撤销换空间记 `vault_rekey`（§6.5）。
+- **登记先于发布**：任何流程在把一把新 VK 或 `K_rauth` 用到云端文档里（加密、封装、MAC、写进清单）之前，必须先在一个写事务里把它的指纹登记进上面三处之一；登记之后重试一律沿用，直到这个流程提交（指纹转到 `vault_meta`）或确认放弃。没登记就崩溃的钥匙从未被用过，启动时删除无害。各流程的登记点：建锚、加入、用恢复码加入记 `vault_meta.vk_fp`/`rauth_fp`（`JOINING` 期间，`join_via` 区分，§6.4、§6.6）；首次生成、补输入、更换恢复码记 `vault_epoch_change`（`kind` 区分，§6.6）；撤销换空间记 `vault_rekey`（§6.5）。
 - 写入：写 `keyring.dpapi.<pid>.tmp`，`FlushFileBuffers`，再 `MoveFileExW(…, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`；目录与文件设仅当前用户 + SYSTEM 的受保护 ACL（`D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;<用户 SID>)`，目录带继承标志，文件不带）。
 - 打开时自检：对 16 个随机字节做一次 protect→unprotect 往返，且密文里不含这 16 个字节；失败 → 整个密钥库 `VAULT_UNAVAILABLE`。文件存在但解不开（换了 Windows 用户或电脑）→ 同样不可用，界面提示「用恢复码打开」（§6.6）。打开时还按 `vault_meta.sstate` 检查被引用的钥匙都在 keyring 里，缺任何一把 → `VAULT_UNAVAILABLE`（诊断写明缺哪一类，不写钥匙）：
 
@@ -412,7 +415,7 @@ CREATE TABLE vault_purge_tasks (
 - **与库的一致性**（两步：落盘、激活）：
   1. 落盘：新钥匙先写进 keyring（上面的原子替换），此时库还不引用它。
   2. 激活：一个库事务把引用改成新钥匙（`lk_active`；`epoch` 与 `vk_fp`；`rv` 与 `rauth_fp`），LK 的激活还要在同一事务里把用旧钥匙的密文全部换掉（§4.4）。
-  - 第 2 步失败或崩溃：库仍引用旧钥匙，keyring 里多出一把未被引用的。**LK**：同一个操作重试时生成新钥匙（版本号再加一），不沿用那一把（LK 从不离开本机，换一把没有代价）。**VK 与 `K_rauth`**：只要已经登记进 `vault_epoch_change`（`vk_fp`、`rauth_fp`），就可能已经发布出去（成员封装、恢复封装、清单的 `rauth`），**不得**换新的；重试一律沿用登记的那一把，直到 §6.6 按云端状态判定这次操作提交或放弃。没登记进去就崩溃的，启动时当作没被引用删除。
+  - 第 2 步失败或崩溃：库仍引用旧钥匙，keyring 里多出一把未被引用的。**LK**：同一个操作重试时生成新钥匙（版本号再加一），不沿用那一把（LK 从不离开本机，换一把没有代价）。**VK 与 `K_rauth`**：只要已经登记进上面三处之一，就可能已经发布出去（成员封装、恢复封装、清单的 `rauth`、用它加密的清单），**不得**换新的；重试一律沿用登记的那一把，直到按 §6.0 的判定这次操作提交或放弃。没登记进去就崩溃的，启动时当作没被引用删除。
   - 反过来的顺序不得出现（库里引用了 keyring 里没有的钥匙）。
 
 ### 3.3 不进的路径
@@ -706,21 +709,47 @@ WAITING_USER ── 用户点「运行」──┐
 
 钥匙随之保留：保留集合按指纹看引用，不看 `sstate`（§3.2），所以停用引用指着的 VK 与 `K_rauth` 不会被启动回收删掉；启动检查在 `OFF` 时只要求 LK，停用引用指着的钥匙缺了也不算不可用（只是不能直接恢复，见下）。
 
-**重新打开同步**（USER，`OFF`）：`sync::require_level(2)`；然后：
+**重新打开同步**（USER，`OFF`）：`sync::require_level(2)`；然后按 §6.0 判定。先看本机事实，再看已认证的云端状态；验证期间停用引用与钥匙一律保留，`sstate` 仍是 `OFF`：
 
-| 情形                                                                                                                                                           | 处理                                                                                                        |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| 有停用引用，`space_id` 等于本机当前的机器空间，keyring 里有它指向的 VK；读 `v/m`：外层 `e` 等于停用的 `epoch`、用这把 VK 认证通过、本机 `vdid` 在 `members` 里 | 直接回到 `ACTIVE`（本机仍是成员，没人撤销过它）；拉取全部 `v/i/`（§6.2）                                    |
-| 同上，但外层 `e` 更大                                                                                                                                          | 先 `sstate = ACTIVE`，再走 §6.6「采用新纪元」（换纪元时给清单里的全部成员都写了封装，关闭期间的本机也在内） |
-| 其余（没有停用引用；换过机器空间；不在 `members` 里或已被撤销；钥匙缺失；认证不过）                                                                            | 一个写事务清掉停用引用（之后按保留集合删钥匙），走 §6.4「加入」或「用恢复码加入」                           |
+| 情形                                                                                                                       | 依据                   | 处理                                                                                                                                                                                                                    |
+| -------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 没有停用引用                                                                                                               | 本机事实               | 走 §6.4「加入」或「用恢复码加入」                                                                                                                                                                                       |
+| 停用引用的 `space_id` 不是本机当前的机器空间，或 keyring 里没有 `vk_fp`（`rauth_fp` 非空时也包括它）指向的钥匙，或没有身份 | 本机事实：引用已失效   | 一个写事务清掉停用引用（之后按保留集合删钥匙），走「加入」                                                                                                                                                              |
+| `observe(v/m)` 已认证：外层 `e` 等于停用的 `epoch`（用停用的 VK 认证），本机 `vdid` 在 `members` 里、不在 `revoked` 里     | 已认证                 | 核对 §3.2 的 `ACTIVE` 钥匙集合齐全（`id`、`vk_fp`、非空的 `rauth_fp`），一个写事务：`sstate = ACTIVE`，`manifest_ver`、`rpk`、`rv`、`rauth_fp` 取这份清单（`rauth` 与停用的不同 → 先落盘）；之后拉取全部 `v/i/`（§6.2） |
+| `observe(v/m)` 已认证：外层 `e` 大于停用的 `epoch`（经受信封装 `v/w/<e>/<自己>` 解出 VK_e 认证），本机在 `members` 里      | 已认证                 | VK_e 落盘；一个写事务同时完成恢复与采用：`sstate = ACTIVE` 加上 §6.6「采用新纪元」第 b 步的全部内容（`epoch`、`vk_fp` 换成 VK_e，`lk_rotate_rv` 等）；之后同上                                                          |
+| `observe(v/m)` 已认证，本机 `vdid` 不在 `members` 里或在 `revoked` 里                                                      | 已认证：本机已不是成员 | 清掉停用引用，走「加入」                                                                                                                                                                                                |
+| `Absent`、`Unknown`（读不到、损坏、不兼容、受信封装还取不到）                                                              | 不能确定               | **等待**：保持 `OFF`、停用引用与钥匙都不动；设置页显示原因，退避重试。用户可以在界面上明确选择「放弃原来的同步资料、重新加入」（确认框，使用记录 `SYNC_RESET`），这时才清掉停用引用                                     |
 
-用恢复码打开备份（§6.6）也落到 `OFF`，但没有停用引用（钥匙不在了），也没有身份，所以只能走上表最后一行。
+用恢复码打开备份（§6.6）也落到 `OFF`，但没有停用引用、也没有身份，走上表第一行。
 
 `rauth_pending` 是独立标志（§6.6）。`JOINING` 与 `OFF` 时不读写任何 `v/` 文档，只有 `JOINING` 读 `v/w/<e>/<自己的 vdid>` 与 `v/m`。
 
 **同步等级**（ADR-020 §5.1 的 `vault1`）：同步规格 §6.17 定义「等级 2 = 等级 1 + 能力 `vault1`」，密钥库的 `v/` 文档只在名册 `level ≥ 2` 时读写。打开密钥库同步（锚、加入、用恢复码加入）的第一步调用同步规格 §6.17.1 的 `sync::require_level(2)`：`Ok` → 继续；`Err(SYNC_LEVEL_INCOMPATIBLE)` → 不打开，返回 `VAULT_LEVEL_INCOMPATIBLE`（列出要升级的电脑），也不写任何 `v/` 文档。不认识 `vault1` 的电脑不列 `v/` 前缀，不受影响。
 
 ## 6. 算法
+
+### 6.0 读取、认证与判定（通则）
+
+凡是「读云端 → 决定本机怎么做」的地方都经同一个函数，各流程只在它的结果上列自己的判定表：接收（§6.2）、上传前的比较（§6.3）、建锚与加入的续做（§6.4）、撤销换空间的续做（§6.5）、恢复码操作的判定（§6.6）、重新打开同步（§5.5）、墓碑清理（§6.13）。
+
+```text
+observe(逻辑键, 可用钥匙) -> Absent | Unknown(原因) | Authenticated(文档, 外层 e, 用的钥匙)
+  读失败、超时                                   → Unknown(NETWORK)
+  404                                            → Absent
+  不合 §4.5.1：不兼容 / 损坏                       → Unknown(UPGRADE) / Unknown(CORRUPT)
+  外层 e 的钥匙不在「可用钥匙」里                  → Unknown(NO_KEY)
+  AEAD 认证失败、内层与文档键不符                   → Unknown(CORRUPT)
+  否则                                           → Authenticated
+可用钥匙 = 在用的 VK ∪ 本流程登记的准备钥匙（§3.2）∪ 外层 e 大于在用纪元时经受信封装（§4.6，v/w/<e>/<自己>）解出的 VK_e
+```
+
+全部判定表共同遵守五条前提：
+
+1. **认证不了就等**：`Unknown` 的结论一律是「等待」：不改本机任何状态（ADR-020 保证 6），不删钥匙，不覆盖云端，不放弃进行中的操作；设置页显示原因（`VAULT_INTEGRITY`、`VAULT_UPGRADE_NEEDED`、`VAULT_EPOCH_PENDING` 都只是等待的诊断标签），按 1、2、4…分钟退避，最长每小时一次。
+2. **缺失只导致重做同一个写入**：`Absent` 只能让流程重做它本来就要做的 CAS 0 创建（CAS 保证不会盖掉别人写的），不能作为放弃、删除或回退的依据。
+3. **本机已提交的就认**：本机库里已提交的事实（`vault_meta` 的引用、`vault_epoch_change.step`、`vault_rekey.step`）不因为读到 `Unknown` 或 `Absent` 而回退。
+4. **已认证但不同 ≠ 失败**：可变文档（`v/m`、`v/i`）在本次写入之后可能被别的成员合法推进（清单 `ver` 增大、成员增减、`rauth` 补上、纪元前进）。判定问的是「本次写入是否已经包含在已认证的状态里」，不是「云端是否还等于本次写入的字节」。
+5. **只有三种依据可以清理钥匙或放弃操作**：已认证的云端状态证明本次操作没有生效或本机已不是成员；本机事实证明引用已失效（keyring 里没有这把钥匙、本机已换到别的机器空间）；用户在界面上明确选择重置（使用记录 `SYNC_RESET`）。
 
 ### 6.1 本机写入
 
@@ -750,7 +779,7 @@ WAITING_USER ── 用户点「运行」──┐
 
 连接器按同步规格 §6.10 的方式（变更流 + 每日按前缀核对）发现 `v/` 下的变化；密钥库只处理 `v/m`、`v/w/<e>/<自己>`、`v/r/…`（仅恢复时）、`v/i/…`、`v/c/…`。
 
-**指针**（ADR-020 §5.5 的接收顺序，逐条对应；第 1～6 步失败都不改本机任何状态，只记诊断）：
+**指针**（ADR-020 §5.5 的接收顺序，逐条对应；第 1～4 步就是 §6.0 的 `observe`，第 1～6 步失败都不改本机任何状态，只记诊断）：
 
 ```text
 1  读外层（同步规格 §5.1 解封）；外层明文按 §4.5、§4.5.1 校验；不兼容或损坏 → 按 §4.5.1 处理，结束
@@ -799,32 +828,39 @@ WAITING_USER ── 用户点「运行」──┐
 
 ### 6.4 打开同步与加入
 
-**锚**（空间里第一台）：
+三种进入 `ACTIVE` 的方式都先在 `JOINING` 下登记要用的钥匙（§3.2「登记先于发布」），`join_via` 记是哪一种；宿主启动时看到 `JOINING`，按 `join_via` 从对应的「续做」继续。续做与 CAS 结果不确定时的处理都是 §6.0 的 `observe(v/m)` 加下面的判定表。
+
+**锚**（空间里第一台，`join_via = ANCHOR`）：
 
 ```text
 1  sync::require_level(2)（§5.5）；生成身份（若没有）；VK_0 ← 随机，落盘进 keyring
-2  一个写事务（登记，§3.2）：vault_meta ← (sstate = JOINING, space_id, epoch = 0, vk_fp = fp(VK_0), jid = NULL)
+2  一个写事务（登记）：vault_meta ← (sstate = JOINING, join_via = ANCHOR, space_id, epoch = 0, vk_fp = fp(VK_0))
 3  v/m 以修订号 0 CAS 创建：外层 e = 0，内层 {v: 1, ver: 1, level: 1, ehi: 0, members: [自己, via anchor], revoked: [],
-   rpk: null, rv: 0, rauth: null, next: null}
-4  成功 → 一个写事务：sstate = ACTIVE、manifest_ver = 1；vault_devices 写自己（SELF）
-   409 或结果不确定 → 读 v/m：用 VK_0 以 K_meta(0) 认证通过、members 只有自己 → 本次已建成，做「成功」那一步；
-     认证不过（别人先建了锚）→ 一个写事务 vk_fp = NULL、sstate = OFF（VK_0 随之从 keyring 删除），转「加入」；读不到 → 稍后重试
+   rpk: null, rv: 0, rauth: null, next: null}（明文进发件表，重试原样重传）
+4  成功 → 完成（下）；其余 → 续做
+续做（observe(v/m)，可用钥匙 = VK_0）:
+  Absent                                        → 重做第 3 步
+  Authenticated（VK_0 认证通过，本机是 via anchor 的成员）→ 完成（之后被别的成员合法推进过也一样，§6.0 前提 4）
+  Unknown（含认证不过）                           → 等待；界面提示「这个空间里可能已有别的电脑建的密钥库」，
+                                                  用户明确选择「加入已有的密钥库」时（SYNC_RESET）才清掉 VK_0 的登记、转「加入」
+完成：一个写事务：sstate = ACTIVE、join_via = NULL，manifest_ver 等取这份已认证清单；vault_devices 写自己（SELF）
 ```
 
-宿主启动时 `sstate = JOINING`、`jid` 为空、`vk_fp` 非空 = 建锚中断，从第 3 步的「结果不确定」分支继续。
-
-**加入**（申请方）：
+**加入**（申请方，`join_via = SAS`）：
 
 ```text
 1  sync::require_level(2)（§5.5）；生成身份（若没有）；jid ← 16 随机字节；CAS 0 写 v/j/<jid>：{at, jid, name, pk, vdid}
-   vault_meta: sstate = JOINING, jid, join_expires_at = now + JOIN_TTL
+   vault_meta: sstate = JOINING, join_via = SAS, space_id, jid, join_expires_at = now + JOIN_TTL
 2  轮询 v/w/<e>/<自己的 vdid>（e 取 v/m 外层的 e）
 3  收到封装：fpk 对应的 vdid = from；算 sas(level, spaceId, jid, 自己的 pk, fpk) 显示，用户在本机确认「一致」
-   不一致或用户取消 → sstate = OFF、vk_fp = NULL；删除 v/j/<jid>（尽力）
+   不一致、用户取消或满 JOIN_TTL → sstate = OFF、join_via = NULL；删除 v/j/<jid>（尽力）
 4  K_wrap（§4.1，AAD §4.3「成员封装」，发送方 = fpk，接收方 = 自己）解出 VK_e；落盘进 keyring；
-   一个写事务登记 vault_meta.vk_fp = fp(VK_e)（仍是 JOINING）
-5  读 v/m，按 §6.2 认证；要求 members 含自己与 from；一个写事务：vault_devices（from 为 DIRECT，其余 MANIFEST，自己 SELF）、
-   sstate = ACTIVE、space_id、epoch、manifest_ver（vk_fp 已在第 4 步登记）
+   一个写事务登记 vault_meta.vk_fp = fp(VK_e)、epoch = e（仍是 JOINING；此后不再按 JOIN_TTL 过期）
+5  续做（observe(v/m)，可用钥匙 = VK_e 及受信封装）:
+     Authenticated，members 含自己与 from → 一个写事务：vault_devices（from 为 DIRECT，其余 MANIFEST，自己 SELF）、
+       sstate = ACTIVE、join_via = NULL、manifest_ver 等取这份清单；外层 e 大于登记的 epoch → 同一事务按 §6.6 采用
+     Authenticated，members 不含自己 → 批准方的清单合并还没完成：等待（批准方会重试或作废封装）
+     Absent / Unknown → 等待
 6  拉取全部 v/i/（§6.2）
 ```
 
@@ -861,10 +897,17 @@ WAITING_USER ── 用户点「运行」──┐
   上传顺序：正文 → 指针 → 封装 → 最后 v/m（以修订号 0 CAS 创建）。v/m 是「新空间密钥库已建好」的提交点：
   v/m：外层 e = 0；内层 ver 1，ehi 0，members = 旧成员 − 被撤销，revoked = 旧 revoked ∪ {被撤销}，
        rauth = K_rauth(S') 或 null，rpk/rv 照旧，next = null
-  v/m 的 CAS 0 遇 409：读出并用 VK'_0 认证，内容就是发件表里的这一份 → 算成功（上一次已提交、响应丢失）；否则完整性错误，停
-切换（v/m 创建成功之后，一个写事务）:
-  vault_meta ← (space_id = S', epoch = 0, manifest_ver = 1, sstate = ACTIVE, vk_fp = new_vk_fp, rauth_fp = new_rauth_fp,
-                rauth_pending = new_rauth_fp 为空 ? 1 : 0)
+  v/m 的 CAS 0 没有明确成功（409、超时、切换前崩溃后重启）→ 续做（§6.0 的 observe(<新D>/v/m)，可用钥匙 = VK'_0 及受信封装）:
+    Absent                       → 重传发件表里的同一份 v/m
+    Authenticated，外层 e = 0     → 本次已提交（VK'_0 只在本机与收到封装的保留成员手里，保留成员不创建 v/m；
+                                    内容与发件表不同只说明之后被合法推进过：批准了新电脑、补输入了恢复码等，§6.0 前提 4）→ 切换
+    Authenticated，外层 e > 0     → 本次已提交，之后又换过纪元（受信封装 v/w/<e>/<自己> 能解开，说明本机在成员里）→ 切换，再采用
+    Unknown                      → 等待（不删钥匙，不重建新空间）
+切换（一个写事务；用 observe 得到的**最新已认证清单** M，而不是发件表里的初始清单）:
+  M 的 rauth 非空且与 new_rauth_fp 不同 → 先落盘进 keyring
+  vault_meta ← (space_id = S', epoch = 0, manifest_ver = M.ver, rpk = M.rpk, rv = M.rv, sstate = ACTIVE,
+                vk_fp = new_vk_fp, rauth_fp = fp(M.rauth) 或 NULL, rauth_pending = M.rauth 为 null ? 1 : 0)
+  vault_devices 按 M 重建；M 的外层 e > 0 → 同一事务接着做 §6.6「采用新纪元」第 b 步（VK_e 已在续做时落盘）
   冻结之后本机的自有写入（vault_own_writes 中 uploaded = 0 的）按新纪元生成文档进 vault_outbox
   pinned 归零；删除 vault_rekey、vault_rekey_items
 提交后：删除 keyring 里旧空间的 vk 与 rauth
@@ -879,7 +922,8 @@ WAITING_USER ── 用户点「运行」──┐
 准备（事务外，可以很久）:
   等 v/w/0/<自己>：from 必须是本机 vault_devices 里未撤销的成员；解出 VK'_0，落盘进 keyring；
     一个写事务登记 vault_rekey.(new_space = S', new_vk_fp)（§3.2；崩溃后从封装重新解出的是同一把，登记只是防止被启动回收删掉）
-  等 v/m（外层 e = 0）存在并认证通过（它是发起方的提交点；没有它就不读 v/i，否则会把没传完的状态当成基准）
+  等 observe(<新D>/v/m) 为 Authenticated（可用钥匙 = VK'_0 及受信封装；它是发起方的提交点，没有它就不读 v/i，否则会把
+    没传完的状态当成基准；外层 e > 0 也算，说明之后换过纪元，下面按那个纪元读）；Absent / Unknown → 等待
   读新空间全部 v/i 与正文，按 §6.2 第 1～6 步认证，得到 base[id] = (r, s, 正文 | 无)
   发起方的新空间密钥库还没建好 → 一直等，按 1、2、4、8…分钟退避，最长 1 小时（本机照常使用密钥，运行不受影响）
 重建（一个写事务）:
@@ -891,8 +935,9 @@ WAITING_USER ── 用户点「运行」──┐
     result 是 own → 按新纪元生成文档进 vault_outbox（deleted/detached 只有指针），own.uploaded = 0
   sync::absorb_hlc(tx, 全部取自 base 的 result 里 r 的 hlc 最大值)（同步规格 §2.3.1；没有就不调用）
   清单的 rauth 非空 → 先落盘进 keyring（重建事务之前）
-  vault_meta ← (space_id = S', epoch = 0, manifest_ver, sstate = ACTIVE, vk_fp = new_vk_fp, rauth_fp = fp(清单的 rauth) 或 NULL,
-                rauth_pending = v/m.rauth 为 null ? 1 : 0)
+  vault_meta ← (space_id = S', epoch = 0, manifest_ver = 清单的 ver, sstate = ACTIVE, vk_fp = new_vk_fp,
+                rauth_fp = fp(清单的 rauth) 或 NULL, rauth_pending = 清单的 rauth 为 null ? 1 : 0)
+  清单外层 e > 0 → 同一事务接着做 §6.6「采用新纪元」第 b 步
   vault_devices 按新清单重建（被撤销的标 revoked_at）；pinned 归零；删除 vault_rekey
 提交后：删除 keyring 里旧空间的 vk 与 rauth
 ```
@@ -913,10 +958,10 @@ WAITING_USER ── 用户点「运行」──┐
 
 ### 6.6 恢复码与纪元
 
-同一个空间里，纪元只在「更换恢复码」时变（ADR-020 §5.8）。恢复码的两种写操作各有一套持久化步骤，记在 `vault_epoch_change`（`kind` 区分）：**首次生成**（`CREATE`，不换纪元）与**更换**（`CHANGE`，同空间换纪元）。两套共用三条规则：
+同一个空间里，纪元只在「更换恢复码」时变（ADR-020 §5.8）。改清单恢复字段的操作都记在 `vault_epoch_change`（`kind` 区分）：**首次生成**（`CREATE`）与**补输入**（`INPUT`）不换纪元，共用一套步骤；**更换**（`CHANGE`）同空间换纪元。全部共用 §6.0 的判定前提与下面三条规则：
 
-- **云端裁决**：清单 `v/m` 的 CAS 是唯一的提交点。CAS 的结果不确定（超时、响应丢失、409、本机提交步骤之前崩溃）时，一律先做下面的「判定」：读并认证云端清单，按表得出结论。**读不到或暂时认证不了只能稍后重试，不得据此放弃。**
-- **钥匙沿用**：登记进 `vault_epoch_change` 的准备钥匙（`vk_fp`、`rauth_fp`）一直沿用到本次操作被判定为提交或放弃，重试不换新钥匙（§3.2）。
+- **云端裁决**：清单 `v/m` 的 CAS 是唯一的提交点。CAS 没有明确成功（超时、响应丢失、409、本机提交步骤之前崩溃）时，一律做下面的「判定」= §6.0 的 `observe(v/m)` 加各自的判定表，五条前提照样成立：`Absent`、`Unknown` 只等待，不放弃、不删钥匙。
+- **钥匙沿用**：本次操作登记的准备钥匙（`vault_epoch_change` 的 `vk_fp`、`rauth_fp`）一直沿用到本次操作被判定为提交或放弃，重试不换新钥匙（§3.2「登记先于发布」；换空间与建锚、加入的登记见 §6.5、§6.4）。
 - **放弃**：一个写事务删除 `vault_epoch_change` 行、把带本次 `cid` 的发件记录改 `VOID`；提交后从 keyring 删除**只被这一行登记、且不被 `vault_meta` 引用**的钥匙（按指纹判断，所以在用的 VK 与 `K_rauth` 不会被删）。已上传的本次文档成了孤儿，按「更换」第 6 步同样的条件删除（尽力）。
 
 **更换恢复码**（`CHANGE`；USER，`sstate = ACTIVE`，已有恢复码）：
@@ -942,54 +987,100 @@ WAITING_USER ── 用户点「运行」──┐
 6  BODY_GC 之后：以列举到的修订号条件删除 v/w/<from_e>/…、v/r/<from_e>.…（旧纪元的钥匙文档，减少旧恢复码能解开的东西）
 ```
 
-**判定（`CHANGE`）**。宿主启动时有 `vault_epoch_change` 行、或第 2、4 步的 CAS 没有明确成功（包括 409）时执行；这是第 2、4 步失败后的唯一入口。先读云端 `v/m`，按外层 `e` 选钥匙认证：`e = from_e` 用在用的 VK；`e = to_e` 先试登记的 VK_t，不过再试「受信封装」；`e > to_e` 用受信封装。**受信封装** = 读 `v/w/<e>/<自己>`，`fpk` 按 §4.6 核对，解出钥匙，用它的 `K_meta(e)` 认证清单（与「采用新纪元」第 a 步相同）。同一个 `(S, t)` 下可能同时有本次准备的 VK_t 与获胜方的 VK，keyring 按指纹区分（§3.2）。
+**判定（`CHANGE`）**。宿主启动时有 `vault_epoch_change` 行、或第 2、4 步的 CAS 没有明确成功（包括 409）时执行；这是第 2、4 步失败后的唯一入口。`observe(v/m)` 的可用钥匙 = 在用的 VK、登记的 VK_t、受信封装（§6.0）；同一个 `(S, t)` 下可能同时有本次准备的 VK_t 与获胜方的 VK，keyring 按指纹区分（§3.2）。下表「认证用的钥匙」指 `observe` 实际认证通过用的那一把。
 
-| 云端 `v/m`                                                                            | 本机 `step`                | 结论                                                                              | 动作                                                                           |
-| ------------------------------------------------------------------------------------- | -------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `e = from_e`，`next.cid` 是本次                                                       | 任意                       | 仍占位                                                                            | `PREPARED` → 记成 `CLAIMED`；从第 3 步继续（`WRAPPED` 从第 4 步）              |
-| `e = from_e`，`next = null`，`ehi = t − 1`，`rv` 未变                                 | `PREPARED`                 | 还没占到                                                                          | 重做第 2 步                                                                    |
-| `e = from_e`，其余情形（`next` 被取消或是别人的 `cid`；`ehi ≥ t` 而 `next` 不是本次） | 任意                       | 失去占位                                                                          | 放弃                                                                           |
-| `e = to_e`，登记的 VK_t 认证通过，内层 `rv`、`rpk` 都是本次的                         | 任意                       | **本次已提交**（包括切换 CAS 成功但响应丢失、或成功后本机记 `SWITCHED` 之前崩溃） | 写事务 `step = SWITCHED`，转第 5 步。**不得**放弃                              |
-| `e = to_e`，登记的 VK_t 认证不过，受信封装认证通过                                    | `PREPARED`（从未确认占到） | **竞争失败**：别人占到了同一个纪元号并已切换                                      | 放弃本次（按指纹只删本次准备的钥匙），然后走「采用新纪元」采用获胜方的纪元 `t` |
-| `e > to_e`，受信封装认证通过                                                          | 任意                       | 之后又换过纪元（本次提交过、被取消还是竞争失败都已无关）                          | 放弃本次，然后走「采用新纪元」                                                 |
-| `e = to_e` 或 `e > to_e`，受信封装还读不到                                            | 任意                       | 结果未知                                                                          | 状态 `VAULT_EPOCH_PENDING`，退避重试；**钥匙不删**                             |
-| `e = to_e`，登记的 VK_t 认证不过                                                      | `CLAIMED` 及以后           | 不可能：本机确认占到过 `t`，纪元号不复用                                          | `VAULT_INTEGRITY`，停，钥匙不删，等用户处理                                    |
-| `e = to_e`，VK_t 认证通过但 `rv` 或 `rpk` 不是本次的；`e < from_e`                    | 任意                       | 不可能                                                                            | 同上                                                                           |
+| `observe(v/m)`                                                                                                                              | 本机 `step`                | 结论                                                                                                | 动作                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| 外层 `e = from_e`（在用 VK），`next.cid` 是本次                                                                                             | 任意                       | 仍占位                                                                                              | `PREPARED` → 记成 `CLAIMED`；从第 3 步继续（`WRAPPED` 从第 4 步）        |
+| 外层 `e = from_e`，`next = null`，`ehi = t − 1`，`rv` 未变                                                                                  | `PREPARED`                 | 还没占到                                                                                            | 重做第 2 步                                                              |
+| 外层 `e = from_e`，其余情形（`next` 被取消或是别人的 `cid`；`ehi ≥ t` 而 `next` 不是本次）                                                  | 任意                       | 失去占位（已认证的证据，§6.0 前提 5）                                                               | 放弃                                                                     |
+| 外层 `e = to_e`，用登记的 VK_t 认证，内层 `rv`、`rpk` 都是本次的                                                                            | 任意                       | **本次已提交**（包括切换 CAS 成功但响应丢失、成功后本机记 `SWITCHED` 之前崩溃、之后又被合法推进过） | 写事务 `step = SWITCHED`，转第 5 步。**不得**放弃                        |
+| 外层 `e = to_e`，用受信封装解出的别的 VK 认证                                                                                               | `PREPARED`（从未确认占到） | **竞争失败**：别人占到了同一个纪元号并已切换                                                        | 放弃本次（按指纹只删本次准备的钥匙），然后走「采用新纪元」               |
+| 外层 `e > to_e`，用受信封装认证                                                                                                             | 任意                       | 之后又换过纪元（本次提交过、被取消还是竞争失败都已无关）                                            | 放弃本次，然后走「采用新纪元」                                           |
+| `Absent`、`Unknown`（含各把钥匙都认证不过、受信封装还读不到）                                                                               | 任意                       | 不能确定                                                                                            | 等待（`VAULT_EPOCH_PENDING`），钥匙不删                                  |
+| 已认证但与本机已提交的事实矛盾：`step ≥ CLAIMED` 而外层 `e = to_e` 却是别的 VK；VK_t 认证通过但 `rv` 或 `rpk` 不是本次的；外层 `e < from_e` | 任意                       | 不该出现（纪元号不复用）                                                                            | 等待并标 `VAULT_INTEGRITY`，钥匙不删，设置页请用户处理（§6.0 前提 1、3） |
 
 - **两台同时更换**：都读到 `ehi = k`、都选 `t = k + 1`，第 2 步的清单 CAS 只有一个成功。失败的一方进入判定：获胜方还没切换时是「失去占位」，已经切换时是「竞争失败」，两种都放弃本次（后者再采用获胜方的纪元）；它的封装从未上传（第 1 步只进发件表，`step ≥ CLAIMED` 才上传）。所以 `v/w/<t>/…` 与 `v/r/<t>.…` 只由占位成功的那次操作写出，CAS 0 的 409 不会把别人的钥匙当成自己的成功。
 - **占位期间**：其他成员不批准新电脑、不接受恢复码加入（§6.4 与下表，`VAULT_RECOVERY_CHANGE_BUSY`），所以第 3～4 步之间成员集合不变；第 3 步的重读只兜住占位之前刚合并进来的成员。
 - **取消占位**（USER，任一成员）：占位满 `CHANGE_CLAIM_TTL`（`next.at` 起，按本机时钟）之后**允许**用户手动取消；没人取消就一直占着（设置页 `VAULT_RECOVERY_CHANGE_PENDING`）。界面显示发起电脑与时间并要求确认 → CAS 写 `v/m`：要求 `next.cid` 不变，`next = null`，`ehi` 不变。发起方以后醒来，判定为「失去占位」而放弃。使用记录 `RECOVERY_CHANGE_CANCEL`。
 
-**首次生成恢复码**（`CREATE`；USER，`sstate = ACTIVE`，清单 `rv = 0`）：
+**首次生成恢复码**（`CREATE`；USER，`sstate = ACTIVE`，清单 `rv = 0`）与**补输入恢复码**（`INPUT`；USER，`rauth_pending = 1`）：两者都只改清单的恢复认证字段、不换纪元，共用一套步骤与判定。「目标」= 本次要写进清单的 `(rpk, rv, rauth)`：`CREATE` 是 `(rpk(R), 1, K_rauth(S))`；`INPUT` 是 `(清单现有的 rpk, 清单现有的 rv, K_rauth(S))`。
 
 ```text
-0  R ← 随机；显示恢复码，用户输入最后一组确认；派生 rsk、rpk、K_rauth(S)
-   读并认证当前 v/m：rv = 0 且 next = null，否则 VAULT_RECOVERY_CHANGE_BUSY
-1  落盘：keyring 加入 rauth(S, 1)
-   一个写事务：vault_epoch_change ← (CREATE, cid, S, from_e = to_e = 在用纪元 e, 1, rpk, vk_fp = NULL, fp(K_rauth), PREPARED)；
-     vault_outbox ← v/r/<e>.1（用在用的 VK_e 与 rpk 封装，带 mac），cid = 本次（step = META_DONE 之前不上传）
-   内存里的 R、rsk 清零
-2  CAS 写 v/m：要求云端 e 不变、rv = 0、next = null；写 rpk、rv = 1、rauth = K_rauth(S)，ver + 1
+0  解析或生成 R（CREATE：R ← 随机，显示恢复码，用户输入最后一组确认；INPUT：解析用户输入的恢复码）；派生 rsk、rpk(R)、K_rauth(S)
+   observe(v/m)（在用 VK）为 Authenticated，且：
+     CREATE：rv = 0、next = null；INPUT：rauth = null、next = null、rpk(R) = 清单的 rpk（不等 → VAULT_RECOVERY_CODE_MISMATCH）
+   不满足 → VAULT_RECOVERY_CHANGE_BUSY；Absent / Unknown → 稍后再试（这一步还没有任何持久状态）
+1  落盘：keyring 加入 rauth(S, 目标 rv)
+   一个写事务（登记）：vault_epoch_change ← (kind, cid, S, from_e = to_e = 在用纪元 e, 目标 rv, 目标 rpk, vk_fp = NULL,
+     fp(K_rauth), PREPARED)；vault_outbox ← v/r/<e>.<目标 rv>（用在用的 VK_e 与目标 rpk 封装，带 mac），cid = 本次
+     （step = META_DONE 之前不上传）
+   R、rsk 只留在这次界面会话的内存里（第 3 步核对用），会话结束或第 4 步完成即清零；从不落盘
+2  CAS 写 v/m：要求云端 e、rv、rpk 与第 0 步读到的相同，rauth = null（CREATE 还要求 rv = 0），next = null；写入目标，ver + 1
    成功 → 写事务 step = META_DONE；其余（包括 409）→ 判定
-3  上传 v/r/<e>.1：CAS 0；409 → 按下面的「恢复封装冲突」处理
-4  一个写事务：vault_meta 的 rpk、rv = 1、rauth_fp；重做本机 LK 封装（下文条件）；删除 vault_epoch_change 行
+3  上传 v/r/<e>.<目标 rv>：CAS 0；409 → 「恢复封装冲突」；内存里还有 R 时，冲突之后再做一次「核对恢复码」的第 2～4 步
+4  一个写事务：vault_meta 的 rpk、rv、rauth_fp、rauth_pending = 0；第 3 步是本机写成功的、或核对通过 → recovery_checked_rv = 目标 rv；
+   重做本机 LK 封装；删除 vault_epoch_change 行；清零 R、rsk
 ```
 
-**判定（`CREATE`）**：
+**判定（`CREATE` / `INPUT`）**，`observe(v/m)` 的可用钥匙 = 在用的 VK 与受信封装：
 
-| 云端 `v/m`（已认证）                                                | 结论                   | 动作                                                                                      |
-| ------------------------------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------- |
-| 外层 `e` 不变，`rv = 0`、`next = null`，且 `step = PREPARED`        | 还没提交               | 重做第 2 步                                                                               |
-| 外层 `e` 不变，`rv = 1`，`rpk` 与 `rauth` 都是本次的                | **本次已提交**         | 写事务 `step = META_DONE`，从第 3 步继续（重复启动只会重传同一份 `v/r/<e>.1` 明文，幂等） |
-| `rpk` 不是本次的（别人先生成了），或外层 `e` 已变（之后又换过纪元） | 本次没有生效或已被取代 | 放弃：只删本次登记的 `K_rauth`。`CREATE` 从不登记 VK，所以不会碰在用的 VK                 |
-| 外层 `e` 不变，`rv = 0` 但 `step = META_DONE`                       | 不可能                 | `VAULT_INTEGRITY`，停                                                                     |
+| `observe(v/m)`                                                                                           | 本机 `step` | 结论                                          | 动作                                                                   |
+| -------------------------------------------------------------------------------------------------------- | ----------- | --------------------------------------------- | ---------------------------------------------------------------------- |
+| 在用纪元，清单的 `rauth`、`rpk` 等于目标                                                                 | 任意        | **本次已提交**（之后 `ver` 被合法推进也一样） | `step = META_DONE`，从第 3 步继续（重传同一份 `v/r` 明文，幂等）       |
+| 在用纪元，还没写入目标：`CREATE` 是 `rv = 0`；`INPUT` 是 `rauth = null` 且 `rpk` 等于目标；`next = null` | `PREPARED`  | 还没提交                                      | 重做第 2 步                                                            |
+| 在用纪元，同上但 `next` 非空                                                                             | `PREPARED`  | 有换纪元占位                                  | 等待（占位成功后会换掉 `rpk`，落到下一行）                             |
+| 在用纪元，`rpk` 不是目标（别人先生成、或恢复码已被更换）                                                 | 任意        | 本次没有生效（已认证的证据）                  | 放弃：只删本次登记的 `K_rauth`；本操作从不登记 VK，所以不会碰在用的 VK |
+| 外层 `e` 大于在用纪元（受信封装认证）                                                                    | 任意        | 之后换过纪元                                  | 放弃本次，走「采用新纪元」                                             |
+| `Absent`、`Unknown`                                                                                      | 任意        | 不能确定                                      | 等待，钥匙不删                                                         |
+| 已认证但与本机已提交的事实矛盾（`step = META_DONE` 而清单显示还没写入目标、`rpk` 仍是目标）              | `META_DONE` | 不该出现                                      | 等待并标 `VAULT_INTEGRITY`，钥匙不删                                   |
 
 - **不会留下「清单说有恢复码、云端却没有恢复封装」的终态**：发起方每次启动都从 `META_DONE` 补传；发起方永远不回来时，由下面的「补写恢复封装」兜底。
-- **补写恢复封装**（任一成员，后台）：在用纪元的清单 `rv ≥ 1`、`rauth` 非空、`rpk` 非空，而 `v/r/<e>.<rv>` 不存在已满 1 小时 → 用清单里的 `rpk` 与 `rauth`、本机在用的 VK_e 写一份（新临时钥匙，生成进发件表后 CAS 0）；409 → 按「恢复封装冲突」处理。写恢复封装只需要公开的 `rpk`、成员都有的 `rauth` 与在用 VK；按算法写出的封装彼此等价（字节不同，因为临时钥匙不同）。
-- **恢复封装冲突**（CAS 0 写 `v/r/<e>.<rv>` 遇 409；适用于 `CREATE` 第 3 步、补写、§6.5 建新空间）。成员手里没有恢复私钥 `rsk`（`R` 用完即清零），也没有对方的临时私钥，所以**解不开**别人写的恢复封装，只核对不需要私钥的部分：
+- **补写恢复封装**（任一成员，后台）：在用纪元的清单 `rv ≥ 1`、`rauth` 非空、`rpk` 非空，而 `observe(v/r/<e>.<rv>)` 为 `Absent` 已满 1 小时 → 用清单里的 `rpk` 与 `rauth`、本机在用的 VK_e 写一份（新临时钥匙，生成进发件表后 CAS 0）；409 → 按「恢复封装冲突」处理。按算法写出的封装彼此等价（字节不同，因为临时钥匙不同）。
+- **恢复封装冲突**（CAS 0 写 `v/r/<e>.<rv>` 遇 409；适用于上面第 3 步、补写、§6.5 建新空间）。成员手里没有恢复私钥 `rsk`（除非用户这次正在输入恢复码），也没有对方的临时私钥，所以**解不开**别人写的恢复封装，只核对不需要私钥的部分：
   1. 读到的明文与本条发件记录的明文逐字节相同 → 成功（本次重传，幂等）。
-  2. 否则：外层字段合法（§4.5.1），`e`、`rv` 与键一致，`rpk` 等于清单的 `rpk`，且 `mac` 用本机的 `K_rauth(S)` 验证通过 → 接受为「已有一份恢复封装」，本条标 `DONE`。这只证明写入者持有 `K_rauth(S)`（同一空间里的成员，ADR-020 §5.8：同空间换纪元时全部成员可信），**不声称核对过封装里的 VK**；封装里的钥匙对不对，要等真正用恢复码时（「用恢复码加入」解开后认证清单，「补输入」时用户输入的 `R` 可以派生 `rsk` 解开核对）才能验证。
-  3. `mac` 验不过或字段不合 → `VAULT_INTEGRITY`，停，不覆盖。
+  2. 否则：外层字段合法（§4.5.1），`e`、`rv` 与键一致，`rpk` 等于清单的 `rpk`，且 `mac` 用本机的 `K_rauth(S)` 验证通过 → 接受为「**已有一份恢复封装**」，本条标 `DONE`。这只证明写入者持有 `K_rauth(S)`（同一空间里的成员，ADR-020 §5.8：同空间换纪元时全部成员可信），**不等于「恢复已核对」**：封装里的钥匙对不对，只有持恢复码的人才能核对（下面的「核对恢复码」）。
+  3. `mac` 验不过或字段不合 → 等待并标 `VAULT_INTEGRITY`，不覆盖；修复走「核对恢复码」。
+
+**核对恢复码**（USER，`sstate = ACTIVE`，清单 `rv ≥ 1`；设置页入口「核对恢复码」）。「已有恢复封装」与「恢复已核对」是两个状态：本机只在核对通过（或本机自己写出并上传成功）后才记 `vault_meta.recovery_checked_rv = rv`；`recovery_checked_rv ≠ rv` 时设置页显示 `VAULT_RECOVERY_UNVERIFIED`（「恢复码还没有在这台电脑上核对过」），不显示「已验证」。
+
+```text
+1  解析恢复码 → R；rpk(R) = 清单的 rpk，否则 VAULT_RECOVERY_CODE_MISMATCH；派生 rsk、K_rauth(S)
+2  读 v/r/<e>.<rv>（e、rv 取已认证的在用清单）:
+     404            → 缺失：用在用 VK_e 写一份（CAS 0），转 4
+     读不到          → 稍后再试
+3  先验 mac（K_rauth(S)），再用 rsk 解封装:
+     解出的钥匙 = 在用的 VK_e                       → 核对通过
+     mac 通过但解不开或钥匙不同（已证实写错）          → 修复：以这次读到的修订号条件删除，再 CAS 0 写一份正确的；
+                                                     409（别人刚重写）→ 回到 2
+     mac 不通过或字段不合                            → 界面说明「恢复封装损坏」，用户确认「用本机重写」后同样条件删除再写（SYNC_RESET 类的明确选择，§6.0 前提 5）
+4  一个写事务：recovery_checked_rv = rv；使用记录 RECOVERY_VERIFY；清零 R、rsk
+```
+
+- 修复要求本机仍持有正确的在用 VK。全部成员都不在了时，错误的恢复封装无法修复，恢复码也就救不回同步条目；这在 ADR-020 不承诺 4、§5.8「全部成员可信」的边界之内，本文不另设机制。仍有可用成员时，也可以直接「更换恢复码」建立新纪元。
+- 「用恢复码加入」成功时，本机已经用 R 解开并认证过清单，同样记 `recovery_checked_rv`。
+
+**用恢复码加入**（新电脑，已加入同步空间 S；`join_via = RECOVERY`）：
+
+```text
+1  sync::require_level(2)（§5.5）；解析恢复码 → R；派生 rsk、K_rauth(S)
+   读 v/m 的外层 e（只用来决定列哪个前缀，未认证，不改任何状态）；以字面前缀 <D>/v/r/<e>. 列举（§4.5）
+   对每一份：先验 mac，再用 rsk 解出候选 VK；用候选 VK 做 observe(v/m)：
+     Authenticated，rpk = rpk(R)，rv 与这份封装一致，next = null → 选定这把 VK_e
+     Authenticated 但 next 非空 → VAULT_RECOVERY_CHANGE_BUSY，稍后再试
+   都不成 → VAULT_RECOVERY_NOT_FOUND（读不到时是「稍后再试」）；这一步还没有任何持久状态
+   界面列出成员与纪元请用户确认
+2  生成身份（若没有）；VK_e、K_rauth(S) 落盘
+   一个写事务（登记）：vault_meta ← (sstate = JOINING, join_via = RECOVERY, space_id = S, epoch = e, vk_fp, rauth_fp)；清零 R、rsk
+3  CAS 合并清单加入自己（by = null，via = recovery）
+4  续做（observe(v/m)，可用钥匙 = VK_e 及受信封装）:
+     Authenticated，本机在 members 里     → 一个写事务：sstate = ACTIVE、join_via = NULL；vault_devices 全部 MANIFEST、自己 SELF；
+                                            manifest_ver、rpk、rv、rauth_fp 取这份清单；recovery_checked_rv = rv；
+                                            外层 e 大于登记的 epoch → 同一事务按 §6.6 采用
+     Authenticated，不在 members 里，next = null，外层 e 未变 → 重做第 3 步
+     Authenticated，next 非空                → 等待（换纪元占位期间不接受恢复码加入）
+     Absent、Unknown                         → 等待
+```
 
 **采用新纪元**（任一成员；读到外层 `e` 大于在用纪元的 `v/m`、`v/i`，或更换的发起方第 5 步）：
 
@@ -1021,12 +1112,10 @@ c  提交后：keyring 删除不再被引用的 vk 与 rauth（§3.2）；执行
 
 **其他动作**：
 
-| 动作                                                   | 步骤                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **撤销时输入**                                         | §6.5 发起方「建新空间」；跳过则 `rauth_pending = 1`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| **补输入**（USER，`rauth_pending = 1`）                | 解析恢复码；要求 `rpk(R)` 等于清单的 `rpk`（不等 → `VAULT_RECOVERY_CODE_MISMATCH`）；派生 `K_rauth(S)`；落盘；CAS 清单写 `rauth`（云端已有且相等 → 视同成功）；写 `v/r/<e>.<rv>`：409 且内容不同 → 读出，先验 `mac`，再用刚输入的 `R` 派生的 `rsk` 解封装，**解出的钥匙等于本机在用的 VK_e、`rpk` 与 `rv` 相同**才算成功（这一步用户刚输入恢复码，`rsk` 在内存里，用完清零），否则 `VAULT_INTEGRITY`；一个写事务：`rauth_fp`、`rauth_pending = 0`、重做 LK 封装；各电脑经清单拿到 `rauth` 后在接收清单的事务里重做 LK 封装                             |
-| **用恢复码加入**（新电脑，已加入同步空间 S）           | `sync::require_level(2)`（§5.5）；解析恢复码 → R；派生 `rsk`、`K_rauth(S)`；读 `v/m` 外层得 `e`；以字面前缀 `<D>/v/r/<e>.` 列举（§4.5），逐个**先验 `mac` 再解**；都不通过 → `VAULT_RECOVERY_NOT_FOUND`；解出 VK_e 后认证清单，要求 `rpk = rpk(R)`、`rv` 与封装一致、`next = null`（否则 `VAULT_RECOVERY_CHANGE_BUSY`，稍后再试）；界面列出成员与纪元请用户确认；生成身份，CAS 合并清单加入自己（`by = null`，`via = recovery`；CAS 时 `next` 非空或 `e` 变了 → 从头再来）；成员全部 `MANIFEST`；`sstate = ACTIVE`，`vk_fp`、`rauth_fp` 指向这两把钥匙 |
-| **用恢复码打开备份**（换了电脑或用户、keyring 解不开） | 见下                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| 动作                                                   | 步骤                                                |
+| ------------------------------------------------------ | --------------------------------------------------- |
+| **撤销时输入**                                         | §6.5 发起方「建新空间」；跳过则 `rauth_pending = 1` |
+| **用恢复码打开备份**（换了电脑或用户、keyring 解不开） | 见下                                                |
 
 **用恢复码打开备份**：结果是一个合法的「只有本机值」状态：与用户关闭同步（§5.5）落在同一个 `OFF`，但没有停用的同步引用、也没有身份，之后按 §5.5「重新打开同步」的最后一行重新加入。
 
@@ -1035,7 +1124,7 @@ c  提交后：keyring 删除不再被引用的 vk 与 rauth（§3.2）；执行
    lk_ver = vault_local.lk_active（§4.4，不等 → VAULT_RECOVERY_NOT_FOUND）；用其中 space 派生 K_rauth，先验 mac 再解出 LK
 2  落盘：新建 keyring = {v: 1, lk: [这一版 LK], id: null, vk: [], rauth: []}（覆盖解不开的旧文件）
 3  一个写事务：
-     vault_meta ← (sstate = OFF, space_id、epoch、jid、join_expires_at、rpk、rv、vk_fp、rauth_fp、lk_rotate_rv = NULL,
+     vault_meta ← (sstate = OFF, space_id、epoch、jid、join_expires_at、join_via、rpk、rv、vk_fp、rauth_fp、lk_rotate_rv、recovery_checked_rv = NULL,
                    manifest_ver = 0, rauth_pending = 0；lk_wrap_json 保留：它封装的就是这一版 LK，用同一个恢复码仍能打开以后的备份)
      清空 vault_devices、vault_own_writes、vault_outbox、vault_rekey、vault_rekey_items、vault_epoch_change、
           vault_purge_tasks、vault_body_gc（都属于原来那台电脑的身份与空间成员资格）
@@ -1252,7 +1341,7 @@ cwd_rel：相对路径；按 \ 与 / 切段；不得有空段、"."（整个值�
 
 ### 6.14 使用记录与允许字段
 
-**动作**：`ITEM_CREATE`、`ITEM_UPDATE`、`ITEM_DELETE`、`ITEM_SYNC_ON`、`ITEM_DETACH`、`ITEM_RESYNC`、`ITEM_IMPORT`、`ITEM_EXPORT`、`ITEM_SAVE_FILE`、`ITEM_REVEAL`、`ITEM_COPY`、`GRANT_SAVE`、`GRANT_REVOKE`、`REQUEST_CREATE`、`REQUEST_APPROVE`、`REQUEST_REJECT`、`RUN_CONFIRM_ASKED`、`RUN_CONFIRMED`、`RUN_DENIED`、`RUN_START`、`RUN_END`、`DEVICE_APPROVE`、`DEVICE_JOIN`、`RECOVERY_CREATE`、`RECOVERY_CHANGE`、`RECOVERY_CHANGE_CANCEL`、`ITEM_REPAIR`、`RECOVERY_INPUT`、`RECOVERY_JOIN`、`BACKUP_OPEN`、`LK_ROTATE`、`REKEY`、`SYNC_OFF`。`result` = `OK`、`REFUSED:<错误码>` 或 `FAILED:<fail_reason>`。
+**动作**：`ITEM_CREATE`、`ITEM_UPDATE`、`ITEM_DELETE`、`ITEM_SYNC_ON`、`ITEM_DETACH`、`ITEM_RESYNC`、`ITEM_IMPORT`、`ITEM_EXPORT`、`ITEM_SAVE_FILE`、`ITEM_REVEAL`、`ITEM_COPY`、`GRANT_SAVE`、`GRANT_REVOKE`、`REQUEST_CREATE`、`REQUEST_APPROVE`、`REQUEST_REJECT`、`RUN_CONFIRM_ASKED`、`RUN_CONFIRMED`、`RUN_DENIED`、`RUN_START`、`RUN_END`、`DEVICE_APPROVE`、`DEVICE_JOIN`、`RECOVERY_CREATE`、`RECOVERY_CHANGE`、`RECOVERY_CHANGE_CANCEL`、`RECOVERY_VERIFY`、`SYNC_RESET`、`ITEM_REPAIR`、`RECOVERY_INPUT`、`RECOVERY_JOIN`、`BACKUP_OPEN`、`LK_ROTATE`、`REKEY`、`SYNC_OFF`。`result` = `OK`、`REFUSED:<错误码>` 或 `FAILED:<fail_reason>`。
 
 **允许字段**：密钥库服务产生的错误 `details`、幂等回执、日志行、使用记录，只能含这些类型的值：ID（ULID、`vdid`、`jid`）、条目名、授权名、状态与原因的枚举值、计数与字节数、错误码、时间。实现上全部经过一个只接受这些类型的结构（WI-02），不接受任意字符串；守卫⑤：每个错误分支、每种回执，用含哨兵字符串的输入（值、参数、理由、普通环境变量值）触发，断言输出里没有哨兵。
 
@@ -1316,6 +1405,8 @@ cwd_rel：相对路径；按 \ 与 / 切段；不得有空段、"."（整个值�
 | `VAULT_EPOCH_PENDING`           | 清单已到新纪元，还没拿到给本机的封装（§6.6）                                                                       |
 | `VAULT_RECOVERY_CHANGE_PENDING` | 清单上有换纪元占位；占位满 `CHANGE_CLAIM_TTL` 后提供「取消」（不会自动取消）                                       |
 | `VAULT_LK_ROTATE_PENDING`       | 采用新纪元后本机的 LK 轮换还没做完（§6.6「待轮换 LK」）；做完之前本机不算换码完成                                  |
+| `VAULT_RECOVERY_UNVERIFIED`     | 清单有恢复码，但这台电脑还没核对过恢复封装可用（§6.6「核对恢复码」）；只表示「未核对」，不表示有错                 |
+| `VAULT_REOPEN_PENDING`          | 重新打开同步时云端状态不能确定（§5.5），停用引用与钥匙都保留，等待重试或用户选择重置                               |
 
 ## 8. 接口
 
@@ -1390,6 +1481,8 @@ cwd_rel：相对路径；按 \ 与 / 切段；不得有空段、"."（整个值�
 | `POST /recovery/create`、`POST /recovery/change`      | `vault.sync_configure` | 第一次：— → `{code(值), confirmToken}`；第二次：`{confirmToken, lastGroup}`        | `{rv}`                                                                                                                       |
 | `POST /recovery/input`、`POST /recovery/join`         | `vault.sync_configure` | `{code(值)}`                                                                       | `{state}`                                                                                                                    |
 | `POST /recovery/cancel-claim`                         | `vault.sync_configure` | `{cid}`                                                                            | `{}`                                                                                                                         |
+| `POST /recovery/verify`                               | `vault.sync_configure` | `{code(值)}`                                                                       | `{checked: true}` 或修复确认所需的 `{damaged: true, revision}`（§6.6「核对恢复码」）                                         |
+| `POST /sync/reset`                                    | `vault.sync_configure` | —                                                                                  | `{state}`（§5.5 等待中的明确重置，清掉停用引用后走加入）                                                                     |
 | `POST /recovery/open-backup`                          | `vault.sync_configure` | `{code(值)}`                                                                       | `{state}`                                                                                                                    |
 | `POST /lk/rotate`                                     | `vault.write`          | —                                                                                  | `{lkVer}`                                                                                                                    |
 
@@ -1603,6 +1696,15 @@ WI-11 另加两条拒绝向量（由实现按上面的输入生成、断言失�
 | 关闭同步       | 关闭后启动                                                                                               | 停用引用指着的 VK 与 `K_rauth` 仍在 keyring；启动检查只要求 LK                                                     |
 | 关闭同步       | 关闭后重新打开，本机仍在 `members`、纪元没变                                                             | 直接回到 `ACTIVE`，不需要别的成员批准                                                                              |
 | 历史恢复       | 关闭同步期间恢复一个墓碑条目的历史                                                                       | 新 ID 的 `LOCAL` 条目；原 ID 只剩墓碑（I3 成立）                                                                   |
+| 重新打开同步   | 关闭后重新打开，云端清单损坏（认证不过）                                                                 | 等待：`OFF`、停用引用与钥匙都保留，`VAULT_REOPEN_PENDING`；云端恢复正确后再试可直接回到 `ACTIVE`                   |
+| 重新打开同步   | 已认证清单里本机已被撤销                                                                                 | 清掉停用引用，走加入                                                                                               |
+| 撤销换空间     | 发起方新空间 `v/m` 提交后响应丢失；保留方随后批准了新电脑、补输入了恢复码                                | 发起方续做读到已认证、`ver` 更大的清单 → 本次已提交，按最新清单切换（`manifest_ver`、`rauth` 取最新）              |
+| 撤销换空间     | 同上，但之后还换过纪元                                                                                   | 经受信封装认证 → 切换后同一事务采用新纪元                                                                          |
+| 建锚           | `v/m` 已存在但用 VK_0 认证不过                                                                           | 等待；用户选择「加入已有的密钥库」后才清掉 VK_0 的登记                                                             |
+| 补输入         | 清单 CAS 成功后崩溃                                                                                      | 判定为本次已提交，从 `META_DONE` 补传恢复封装                                                                      |
+| 用恢复码加入   | 合并清单后崩溃                                                                                           | 启动时 `JOINING`、`join_via = RECOVERY`，续做认证到本机在成员里 → `ACTIVE`                                         |
+| 核对恢复码     | 恢复封装 `mac` 正确但解出的不是在用 VK                                                                   | 已证实写错：条件删除后重写，记 `recovery_checked_rv`                                                               |
+| 恢复封装冲突   | 只凭 `mac` 接受了别人补写的封装                                                                          | 设置页仍显示 `VAULT_RECOVERY_UNVERIFIED`，不显示「已核对」                                                         |
 
 ### 9.11 交付
 
@@ -1628,25 +1730,26 @@ WI-11 另加两条拒绝向量（由实现按上面的输入生成、断言失�
 
 ## 11. ADR 中被本文澄清的地方
 
-| ADR-020 位置          | 原文                                                                       | 本文的规则                                                                                                                                                                                                                                                                             |
-| --------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| §5.7 重建             | 「新空间 = BV + 保留电脑的自有写入」                                       | §6.5：保留方以**新空间里已认证的状态**为基准（BV 加上发起方冻结后、其他保留方已补传的写入），再叠自有写入；这些都只能由持新空间钥匙的成员写出。BV 只决定发起方最初写什么                                                                                                               |
-| §2.2 表清单           | 9 张表，`vault_items` 有 `sync` 列，`vault_runs` 有 `cleanup_pending` 状态 | §3.1：本机值（`vault_items.mode`）与同步高水位（`vault_sync`）分两张表，关系见不变量 I1～I6；另加 `vault_local`、`vault_outbox`、`vault_rekey`、`vault_rekey_items`、`vault_epoch_change`、`vault_body_gc`、`vault_purge_tasks`；目录清理是独立的 `dir_state` 列；分阶段 A、B 两个迁移 |
-| §5.4                  | 没有定义 `vdid`、申请 ID 的格式                                            | §2.4                                                                                                                                                                                                                                                                                   |
-| §3.2 批处理           | 「程序路径同样不得含这些字符」（含空格与括号）                             | §6.11 照 ADR 原文，**不放宽**。r1 曾提议允许空格与括号（`C:\Program Files\…\pnpm.cmd` 是常见情形），评审认为理由成立，但这改变已批准的合同，**待用户拍板**；拍板放宽时只改 §6.11 这一条与对应的 WI-03 验收                                                                             |
-| §5.8 恢复码           | 「`atmv1:` + base32 + 校验位」                                             | §4.8：Crockford base32、2 字节校验、5 个一组；生成时输入最后一组确认已抄下                                                                                                                                                                                                             |
-| §5.5 接收             | 只写了 `vrev` 较大才接受                                                   | §6.2：旧纪元指针丢弃、较新纪元先采用新纪元；相同 `vrev` 不改状态，状态或正文不同按完整性错误；首次收到的墓碑与脱离标记只记高水位（§5.1）                                                                                                                                               |
-| §5.4 CAS 409          | 「认证通过后重新比较版本号，自己的较大才重写」                             | §6.3：认证不通过的情形分成不兼容、缺钥（较新纪元 / 旧纪元）、损坏；只有旧纪元允许按读到的修订号替换（同 `vrev` 跨纪元），损坏只由用户触发修复，其余都不写                                                                                                                              |
-| §5.8 更换恢复码       | 「同一空间内换新纪元 `VK_{e+1}`」                                          | §6.6：`CHANGE` 的占位 → 发布封装 → 切换清单 → 采用并补发；纪元号取 `ehi + 1`、永不复用；结果不确定时按云端清单「判定」，已提交的一定转采用；首次生成是独立的 `CREATE` 步骤；每台电脑的 LK 轮换由持久标记 `lk_rotate_rv` 保证做完                                                       |
-| §5.8 恢复封装         | 「VK_e 封装给当前恢复公钥」，没说谁写、写重了怎么办                        | §6.6：发起方写，缺了满 1 小时任一成员补写；CAS 冲突时只按字节相同或 `mac` 判定，不解封装（成员没有恢复私钥）                                                                                                                                                                           |
-| §5.7 换空间的新钥匙   | 没说崩溃后怎么办                                                           | §3.2、§6.5：新空间 `VK'_0` 在发布任何文档前登记进 `vault_rekey`，重试沿用，切换时转为在用                                                                                                                                                                                              |
-| §5.5 HLC              | 「只借用 ADR-019 的 HLC」                                                  | §2.1：只经同步规格 §2.3.1 的 `sync::tx_hlc` / `sync::absorb_hlc`，不直接写 `sync_space.hlc`                                                                                                                                                                                            |
-| §5.1 `vault1` 能力    | 「新能力 `vault1`」                                                        | §5.5：等级 2 = 等级 1 + `vault1`；打开密钥库同步先调同步规格 §6.17.1 的 `sync::require_level(2)`                                                                                                                                                                                       |
-| §5.8 LK 封装与备份    | 没说 keyring 里哪一把钥匙在用                                              | §3.2、§4.4：在用的 LK 版本与 VK、`K_rauth` 的指纹存在库里，钥匙先落盘、后由库事务激活；任何已提交状态只用一把 LK；启动检查按 `sstate` 只查被引用的钥匙                                                                                                                                 |
-| §5.1 范围开关         | 没说关闭密钥库同步时条目怎么办                                             | §5.5：`SYNCED` 改 `DETACHED`，不写云端；同步引用与钥匙作为「停用引用」保留，重新打开时仍是成员就直接恢复，否则重新加入                                                                                                                                                                 |
-| §5.8 用恢复码打开备份 | 没说打开后同步状态                                                         | §6.6：落到 `OFF`，清掉原电脑的同步引用与成员资格，keyring 只有那一版 LK；退出再打开仍可用，之后照常重新加入                                                                                                                                                                            |
-| §3.7 旧值 24 小时     | 没说存在哪                                                                 | §6.9：只在内存，宿主重启后不再有                                                                                                                                                                                                                                                       |
-| §5.9 墓碑清理         | 没说云端指针怎么办                                                         | §6.13：先以读到的修订号条件删除仍是同一份墓碑的云端指针，再删本机行；云端较新或 CAS 冲突就停                                                                                                                                                                                           |
-| 云端文档的多余字段    | 未定义                                                                     | §0、§4.5.1：不接受也不覆盖，按不兼容或损坏停下（同步规格是保留在 `x`）                                                                                                                                                                                                                 |
-| §2.2 项目永久删除     | 没说运行记录怎么办                                                         | §3.3：有活动运行时拒绝；目录没清完的运行行保留到目录删掉                                                                                                                                                                                                                               |
-| §3.5 遮罩             | 行界与完整原文同时出现                                                     | §6.8：先跨行界匹配，再按行界做长度保护                                                                                                                                                                                                                                                 |
+| ADR-020 位置                                 | 原文                                                                       | 本文的规则                                                                                                                                                                                                                                                                             |
+| -------------------------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| §5.7 重建                                    | 「新空间 = BV + 保留电脑的自有写入」                                       | §6.5：保留方以**新空间里已认证的状态**为基准（BV 加上发起方冻结后、其他保留方已补传的写入），再叠自有写入；这些都只能由持新空间钥匙的成员写出。BV 只决定发起方最初写什么                                                                                                               |
+| §2.2 表清单                                  | 9 张表，`vault_items` 有 `sync` 列，`vault_runs` 有 `cleanup_pending` 状态 | §3.1：本机值（`vault_items.mode`）与同步高水位（`vault_sync`）分两张表，关系见不变量 I1～I6；另加 `vault_local`、`vault_outbox`、`vault_rekey`、`vault_rekey_items`、`vault_epoch_change`、`vault_body_gc`、`vault_purge_tasks`；目录清理是独立的 `dir_state` 列；分阶段 A、B 两个迁移 |
+| §5.4                                         | 没有定义 `vdid`、申请 ID 的格式                                            | §2.4                                                                                                                                                                                                                                                                                   |
+| §3.2 批处理                                  | 「程序路径同样不得含这些字符」（含空格与括号）                             | §6.11 照 ADR 原文，**不放宽**。r1 曾提议允许空格与括号（`C:\Program Files\…\pnpm.cmd` 是常见情形），评审认为理由成立，但这改变已批准的合同，**待用户拍板**；拍板放宽时只改 §6.11 这一条与对应的 WI-03 验收                                                                             |
+| §5.8 恢复码                                  | 「`atmv1:` + base32 + 校验位」                                             | §4.8：Crockford base32、2 字节校验、5 个一组；生成时输入最后一组确认已抄下                                                                                                                                                                                                             |
+| §5.5 接收                                    | 只写了 `vrev` 较大才接受                                                   | §6.2：旧纪元指针丢弃、较新纪元先采用新纪元；相同 `vrev` 不改状态，状态或正文不同按完整性错误；首次收到的墓碑与脱离标记只记高水位（§5.1）                                                                                                                                               |
+| §5.4 CAS 409                                 | 「认证通过后重新比较版本号，自己的较大才重写」                             | §6.3：认证不通过的情形分成不兼容、缺钥（较新纪元 / 旧纪元）、损坏；只有旧纪元允许按读到的修订号替换（同 `vrev` 跨纪元），损坏只由用户触发修复，其余都不写                                                                                                                              |
+| §5.8 更换恢复码                              | 「同一空间内换新纪元 `VK_{e+1}`」                                          | §6.6：`CHANGE` 的占位 → 发布封装 → 切换清单 → 采用并补发；纪元号取 `ehi + 1`、永不复用；结果不确定时按云端清单「判定」，已提交的一定转采用；首次生成是独立的 `CREATE` 步骤；每台电脑的 LK 轮换由持久标记 `lk_rotate_rv` 保证做完                                                       |
+| §5.8 恢复封装                                | 「VK_e 封装给当前恢复公钥」，没说谁写、写重了或写错了怎么办                | §6.6：发起方写，缺了满 1 小时任一成员补写；CAS 冲突时只按字节相同或 `mac` 判定（成员没有恢复私钥）；「已有封装」与「已核对」分开，用户输入恢复码「核对」时才验证并可修复                                                                                                               |
+| 保证 6「未认证的同步文档不改变本机任何状态」 | 原则                                                                       | §6.0：全部「读云端 → 判定」走同一个 `observe`，五条前提（认证不了就等、缺失只重做同一写入、本机已提交的就认、已认证但不同不等于失败、只有三种依据可以清理）                                                                                                                            |
+| §5.7 换空间的新钥匙                          | 没说崩溃后怎么办                                                           | §3.2、§6.5：新空间 `VK'_0` 在发布任何文档前登记进 `vault_rekey`，重试沿用，切换时转为在用                                                                                                                                                                                              |
+| §5.5 HLC                                     | 「只借用 ADR-019 的 HLC」                                                  | §2.1：只经同步规格 §2.3.1 的 `sync::tx_hlc` / `sync::absorb_hlc`，不直接写 `sync_space.hlc`                                                                                                                                                                                            |
+| §5.1 `vault1` 能力                           | 「新能力 `vault1`」                                                        | §5.5：等级 2 = 等级 1 + `vault1`；打开密钥库同步先调同步规格 §6.17.1 的 `sync::require_level(2)`                                                                                                                                                                                       |
+| §5.8 LK 封装与备份                           | 没说 keyring 里哪一把钥匙在用                                              | §3.2、§4.4：在用的 LK 版本与 VK、`K_rauth` 的指纹存在库里，钥匙先落盘、后由库事务激活；任何已提交状态只用一把 LK；启动检查按 `sstate` 只查被引用的钥匙                                                                                                                                 |
+| §5.1 范围开关                                | 没说关闭密钥库同步时条目怎么办                                             | §5.5：`SYNCED` 改 `DETACHED`，不写云端；同步引用与钥匙作为「停用引用」保留，重新打开时仍是成员就直接恢复，否则重新加入                                                                                                                                                                 |
+| §5.8 用恢复码打开备份                        | 没说打开后同步状态                                                         | §6.6：落到 `OFF`，清掉原电脑的同步引用与成员资格，keyring 只有那一版 LK；退出再打开仍可用，之后照常重新加入                                                                                                                                                                            |
+| §3.7 旧值 24 小时                            | 没说存在哪                                                                 | §6.9：只在内存，宿主重启后不再有                                                                                                                                                                                                                                                       |
+| §5.9 墓碑清理                                | 没说云端指针怎么办                                                         | §6.13：先以读到的修订号条件删除仍是同一份墓碑的云端指针，再删本机行；云端较新或 CAS 冲突就停                                                                                                                                                                                           |
+| 云端文档的多余字段                           | 未定义                                                                     | §0、§4.5.1：不接受也不覆盖，按不兼容或损坏停下（同步规格是保留在 `x`）                                                                                                                                                                                                                 |
+| §2.2 项目永久删除                            | 没说运行记录怎么办                                                         | §3.3：有活动运行时拒绝；目录没清完的运行行保留到目录删掉                                                                                                                                                                                                                               |
+| §3.5 遮罩                                    | 行界与完整原文同时出现                                                     | §6.8：先跨行界匹配，再按行界做长度保护                                                                                                                                                                                                                                                 |
