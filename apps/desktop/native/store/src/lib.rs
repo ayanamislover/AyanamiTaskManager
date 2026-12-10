@@ -149,6 +149,32 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// 一份库（整库备份、项目包）的迁移集合与本程序的关系。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SchemaFit {
+    /// 与本程序内置的迁移完全相同。
+    Current,
+    /// 是内置迁移的真前缀（版本与文本都一致）：旧版本写的，迁移一份副本后就能读。
+    Older,
+    /// 比本程序新、文本不同或缺了中间某条：拒绝。
+    Foreign,
+}
+
+/// 按已应用的 `(版本, sha256)`（升序）判断一份库能不能被本程序读（先迁移再用）。
+pub fn schema_fit(applied: &[(i64, String)]) -> SchemaFit {
+    let builtin: Vec<(i64, String)> = MIGRATIONS.iter().map(|m| (m.version, m.sha256())).collect();
+    if applied == builtin.as_slice() {
+        SchemaFit::Current
+    } else if !applied.is_empty()
+        && applied.len() < builtin.len()
+        && applied == &builtin[..applied.len()]
+    {
+        SchemaFit::Older
+    } else {
+        SchemaFit::Foreign
+    }
+}
+
 /// 内置迁移里库还没有应用的那些，按版本升序。库比程序新、或已应用的文本被改过时报
 /// [`StoreError::MigrationMismatch`]（拒绝降级：旧程序不打开新 schema 的库）。
 pub fn pending_migrations(conn: &Connection) -> Result<Vec<&'static Migration>> {

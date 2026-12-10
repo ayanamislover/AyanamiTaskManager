@@ -432,6 +432,24 @@ fn counts(c: &Connection) -> Result<Map<String, Value>> {
     Ok(out)
 }
 
+/// 包的 manifest 里的迁移集合与本程序的关系（格式不对按 `Foreign`）。
+fn manifest_fit(m: &Value) -> crate::SchemaFit {
+    let listed: Option<Vec<(i64, String)>> = m
+        .get("migrations")
+        .and_then(Value::as_array)
+        .and_then(|list| {
+            list.iter()
+                .map(|e| {
+                    let version = e.get("version")?.as_i64()?;
+                    let sha = e.get("sha256")?.as_str()?.to_owned();
+                    // 每项只有这两个字段（与 current_migrations 的形状相同）。
+                    (e.as_object()?.len() == 2).then_some((version, sha))
+                })
+                .collect()
+        });
+    listed.map_or(crate::SchemaFit::Foreign, |l| crate::schema_fit(&l))
+}
+
 fn current_migrations() -> Vec<Value> {
     crate::MIGRATIONS
         .iter()
@@ -901,8 +919,9 @@ fn verify_scanned(s: &Scanned) -> Result<(i64, PackagedProject)> {
                 "manifest.json: attachments differ from the package",
             ));
         }
-        let migrations = m.get("migrations").cloned().unwrap_or(Value::Null);
-        if migrations != Value::Array(current_migrations()) {
+        // 本程序写的，或本程序之前的 schema 写的（导入前先迁移，[`import_in`]）；比本程序新、文本不同的拒绝。
+        if manifest_fit(m) == crate::SchemaFit::Foreign {
+            let migrations = m.get("migrations").cloned().unwrap_or(Value::Null);
             return Err(PackageError::SchemaMismatch(format!(
                 "the package was written with migrations {migrations}, this build has {}",
                 Value::Array(current_migrations())
@@ -1277,7 +1296,13 @@ fn import_in(
             let (version, project) = verify_scanned(&s)?;
             let (sha, _) = hash_file(path)?;
             let db = if version == FORMAT_VERSION {
-                staging.join(DB_ENTRY)
+                let db = staging.join(DB_ENTRY);
+                // 本程序之前的 schema 写的包：解出来的库是本次的暂存副本，先迁移到本程序的 schema 再导入。
+                if manifest_fit(&s.manifest) == crate::SchemaFit::Older {
+                    crate::backup::migrate_in_place(&db)
+                        .map_err(|e| PackageError::SchemaMismatch(e.to_string()))?;
+                }
+                db
             } else {
                 let converted = convert_legacy(
                     &staging.join(DB_ENTRY),
@@ -1323,7 +1348,16 @@ fn import_in(
         ImportSource::WholeBackupProject { backup, project_id } => {
             let db = staging.join(DB_ENTRY);
             let recorded = crate::backup::artifacts_root(store.path()).join(project_id);
-            extract_project(&backup.source_db(), &db, project_id, &recorded)?;
+            // 本程序之前的 schema 写的整库备份：先在暂存里迁移一份副本，再从副本取出项目。
+            let source = if backup.upgrade {
+                let dir = staging.join("upgraded");
+                fs::create_dir(&dir)?;
+                crate::backup::upgraded_copy(&backup.source_db(), &dir)
+                    .map_err(|e| PackageError::SchemaMismatch(e.to_string()))?
+            } else {
+                backup.source_db()
+            };
+            extract_project(&source, &db, project_id, &recorded)?;
             if let Some(artifacts) = backup.source_artifacts() {
                 let relative = Path::new(project_id);
                 let mut pinned = crate::chain::pin_inside(artifacts, &[relative])?;
@@ -1743,6 +1777,24 @@ impl ExportStaging {
         drop(self.owned.take());
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// 一个暂存目录：`root` 下的 `.staging/<ULID>`，钉住、排他新建，用完 [`Scratch::remove`]。按范围恢复旧 schema 的
+/// 备份时，迁移过的副本放在备份根下的这里（调用方持有附件锁）。
+pub(crate) struct Scratch(ExportStaging);
+
+impl Scratch {
+    pub(crate) fn dir(&self) -> &Path {
+        &self.0.dir
+    }
+
+    pub(crate) fn remove(self) {
+        self.0.remove();
+    }
+}
+
+pub(crate) fn scratch_in(root: &Path) -> Result<Scratch> {
+    fresh_staging(root).map(Scratch)
 }
 
 /// 先清掉上一次中断留下的暂存（调用方持有附件锁，同一时间只有一个导出或导入），再排他新建本次的。

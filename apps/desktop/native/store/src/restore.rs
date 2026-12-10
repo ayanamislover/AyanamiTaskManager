@@ -121,6 +121,8 @@ pub fn restore_project(
     crate::backup::reinstate_locked(store, &mut backups, backup_id);
     let vb = verify_backup(store, backup_id)?;
     require_project(store, &vb, project_id)?;
+    // 本程序之前的 schema 写的备份：先迁移一份副本，从副本恢复（备份本身不动）。
+    let (source_db, scratch) = readable_source(store, opts.backups_root, &vb)?;
     pin(store, backup_id, opts.pin_until)?;
     let pre = create_backup_locked(store, &mut backups, &mut serial, "PRE_RESTORE", opts.at)?;
 
@@ -135,7 +137,7 @@ pub fn restore_project(
         at: opts.at.to_string(),
         staging_marker: staging.marker.clone(),
     };
-    let uri = readonly_uri(&vb.source_db())?;
+    let uri = readonly_uri(&source_db)?;
     let db = store.path().to_path_buf();
     let outcome = run(store, opts.budget, move |conn| {
         conn.execute("ATTACH DATABASE ?1 AS bk", [uri])?;
@@ -154,6 +156,9 @@ pub fn restore_project(
     let finished = finish_swaps_locked(store, &mut serial);
     if outcome.is_err() && !staging.marker.exists() && staging.dir.exists() {
         let _ = fs::remove_dir_all(&staging.dir);
+    }
+    if let Some(s) = scratch {
+        s.remove();
     }
     let out = outcome?;
     finished?;
@@ -183,6 +188,7 @@ pub fn restore_knowledge(
     if !present {
         return Err(BackupError::ScopeMissing("knowledge".into()));
     }
+    let (source_db, scratch) = readable_source(store, opts.backups_root, &vb)?;
     pin(store, backup_id, opts.pin_until)?;
     let pre = create_backup_locked(store, &mut backups, &mut serial, "PRE_RESTORE", opts.at)?;
     let ctx = KnowledgeCtx {
@@ -190,14 +196,39 @@ pub fn restore_knowledge(
         pre_id: pre.id.clone(),
         at: opts.at.to_string(),
     };
-    let uri = readonly_uri(&vb.source_db())?;
-    run(store, opts.budget, move |conn| {
+    let uri = readonly_uri(&source_db)?;
+    let out = run(store, opts.budget, move |conn| {
         conn.execute("ATTACH DATABASE ?1 AS bk", [uri])?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let out = restore_knowledge_tx(&tx, &ctx)?;
         tx.commit()?;
         Ok(out)
-    })
+    });
+    if let Some(s) = scratch {
+        s.remove();
+    }
+    out
+}
+
+/// 恢复要读的库：备份与当前 schema 相同就是备份本身；是本程序之前的 schema 时，在备份根的暂存里迁移一份副本
+/// （先迁移再恢复）。返回的暂存由调用方在恢复结束后删掉。
+fn readable_source(
+    store: &Store,
+    backups_root: &Path,
+    vb: &VerifiedBackup,
+) -> Result<(PathBuf, Option<crate::package::Scratch>)> {
+    if !vb.upgrade {
+        return Ok((vb.source_db(), None));
+    }
+    let scratch = crate::package::scratch_in(&store.rebase(backups_root)?)
+        .map_err(|e| BackupError::Io(std::io::Error::other(e.to_string())))?;
+    match crate::backup::upgraded_copy(&vb.source_db(), scratch.dir()) {
+        Ok(db) => Ok((db, Some(scratch))),
+        Err(e) => {
+            scratch.remove();
+            Err(e)
+        }
+    }
 }
 
 fn run<F>(store: &Store, budget: Duration, f: F) -> Result<RestoreOutcome>
