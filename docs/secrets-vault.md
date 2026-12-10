@@ -316,3 +316,199 @@ CREATE TABLE vault_rekey_items (         -- 冻结时 SYNCED/DELETED/DETACHED �
 | ADR-019 账本捕获 | 同步规格 §3.3 的触发器生成器的表清单不含 `vault_` | 静态断言 + 开同步后改条目，发件表无记录 |
 | 项目永久删除 | 与现有写法一致（`store/src/purge.rs:597-602` 逐表 `DELETE`，库里不用 `ON DELETE CASCADE`）：同一事务删除该项目的 `vault_grants`、`vault_requests`、`vault_runs`；条目不属于项目，不动 | purge 用例断言三张表无残留 |
 | settings 表、`daemon.json`、状态接口 | 不含任何钥匙或值 | 沿用 `native/sync/tests/connector.rs:139`、`:162` 的写法 |
+
+## 4. 加密格式
+
+### 4.1 密钥与派生
+
+全部 HKDF 都是 HKDF-SHA256，输出 32 字节；`salt`、`info` 是字符串时取 UTF-8。
+
+| 钥 | 输入 | salt | info |
+| --- | --- | --- | --- |
+| 本机条目钥 `K_local` | LK | `atm-vault-local/v1` | `item` |
+| 同步子钥 `K_item` / `K_ptr` / `K_meta` | VK_e | `lp("atm-vault-sync/v1", spaceId, e)` | `item` / `ptr` / `meta` |
+| 封装钥 `K_wrap` | X25519 共享秘密（32 字节） | `atm-vault-wrap/v1` | 该封装的 AAD 字节（§4.3） |
+| 恢复私钥 `rsk` | R（32 字节） | `atm-vault-recovery/v1` | `x25519` |
+| 恢复认证钥 `K_rauth(S)` | R | `atm-vault-rauth/v1` | spaceId `S`（24 位 hex 字符串） |
+
+- LK、VK、身份私钥、R、`wid`、`jid`、nonce、临时私钥：一律取系统随机源（同 `sync-protocol/src/crypto.rs` 的 `random_bytes`），取不到就拒绝这次操作，不退回别的来源。
+- X25519 私钥按 RFC 7748 使用（钳位由 X25519 函数完成，存的是原始 32 字节）。共享秘密全零（对方给的是低阶点）→ 拒绝。
+- `names` 钥按同步规格 §5.1 由空间密钥派生，只用来算 `V`（§2.4）。
+
+### 4.2 AEAD
+
+- AES-256-GCM，nonce 12 字节（系统随机，每次加密新取），tag 16 字节。
+- **密封值** `sealed = nonce ‖ ciphertext ‖ tag`。库里拆成 `nonce` 与 `cipher`（= `ciphertext ‖ tag`）两列；线上 JSON 用 `n` = b64url(nonce)、`c` = b64url(ciphertext ‖ tag)。
+- 解密先取 AAD（§4.3，全部字段解密前可得），认证失败一律当作「没有这份文档」，不报给 Agent，只记诊断。
+
+### 4.3 AAD 与 MAC 的字节编码
+
+都是 `lp(…)`（§2.2）。第一个字段是标签，标签里带格式版本。
+
+| 用途 | 字段（按顺序） | 解密前从哪来 |
+| --- | --- | --- |
+| 本机条目 | `"vault-local-item/1"`, 条目 ID, `lk_ver`, `kind` | 库里同一行 |
+| 指针 | `"vault-ptr/1"`, spaceId, e, `"v/i/" + V` | 文档键与外层明文的 `e` |
+| 清单 | `"vault-meta/1"`, spaceId, e, `"v/m"` | 同上 |
+| 正文 | `"vault-item/1"`, spaceId, e, 条目 ID, `vrev` | 条目 ID 与 `vrev` 取自**已认证**的指针 |
+| 成员封装 | `"vault-wrap-member/1"`, spaceId, e, 发送方公钥, 接收方公钥 | 发送方公钥在封装文档明文里；接收方是自己 |
+| VK 的恢复封装 | `"vault-wrap-recovery-vk/1"`, spaceId, e, `rv`, 临时公钥, 恢复公钥 | 封装文档明文里 |
+| LK 的恢复封装 | `"vault-wrap-recovery-lk/1"`, spaceId, `vdid`, `lk_ver`, `rv`, 临时公钥, 恢复公钥 | `vault_meta.lk_wrap_json` 明文里 |
+
+**恢复 MAC**：`mac = HMAC-SHA256(K_rauth(S), lp("vault-rmac/1", AAD, nonce ‖ ciphertext ‖ tag))`，hex 64 位。VK 与 LK 的恢复封装都带；`S` 就是 AAD 里的 spaceId。验证用常量时间比较，**先验 MAC 再解封装**。
+
+封装（三种）的明文是 32 字节原始钥匙，AEAD 钥 = `K_wrap`（HKDF info 就是这一行的 AAD 字节），AEAD 的 AAD 也是同一串字节。所以 `key_kind`（`vk` / `lk`）、空间、纪元或电脑与 `lk_ver` 同时绑在钥匙派生、AEAD 与 MAC 上，互换任何一项都解不开或验不过（§9.6 有互换向量）。
+
+### 4.4 本机条目密文
+
+- 明文 = JCS `{"note": 备注, "v": 1, "value": b64url(值字节)}`。
+- `vault_items.nonce`、`cipher` = §4.2；钥 `K_local`（当前 LK 版本）；AAD = §4.3「本机条目」。
+- 历史行（`vault_item_history`）与快照行（`vault_rekey_items`）用同一格式、同一 AAD（条目 ID 是原条目的 ID）。
+- 轮换 LK：一个写事务里把 `vault_items`、`vault_item_history`、`vault_rekey_items` 全部行用新版本重新加密，`lk_ver` 改成新版本。
+
+### 4.5 云端文档
+
+全部在 `<D>/v/` 下，外层是同步规格 §5.1 的信封 v2。下表是**外层明文**（一律 JCS）。字段全部必需；同一 `v` 下出现不认识的字段**拒绝**这份文档（密钥库文档里出现多余字段只可能是伪造或版本错配，不值得保留）。
+
+| 键 | 写法 | 外层明文 | 内层明文（AEAD 之后） |
+| --- | --- | --- | --- |
+| `v/m` | 可变，按修订号 CAS | `{"c","e","k":"vm","n","v":1}` | 清单，见下 |
+| `v/j/<jid>` | CAS 0 | `{"at","jid","k":"vj","name","pk","v":1,"vdid"}` | — |
+| `v/w/<e>/<vdid>` | CAS 0 | `{"c","e","fpk","from","k":"vw","n","to","v":1}` | 32 字节 VK_e |
+| `v/r/<e>.<rv>` | CAS 0 | `{"c","e","epk","k":"vr","mac","n","rpk","rv","v":1}` | 32 字节 VK_e |
+| `v/i/<V>` | 可变，按修订号 CAS | `{"c","e","k":"vi","n","v":1}` | 指针，见下 |
+| `v/c/<地址>` | CAS 0 | `{"c","e","k":"vc","n","v":1}` | 正文，见下 |
+
+- `pk`、`fpk`、`epk`、`rpk` 是 b64url 的 32 字节公钥；`at` 是 Unix 毫秒；`name` ≤ 64 个字符（电脑名）；`from`、`to`、`vdid` 是 §2.4 的 `vdid`，读取方必须核对 `vdid` 与对应公钥相符。
+- **指针**内层：`{"b": 正文地址 | null, "id": 条目 ID, "r": vrev, "s": "active" | "deleted" | "detached", "v": 1}`；`s = "active"` 时 `b` 必须非空，其余必须为 `null`。
+- **正文**内层：`{"id", "kind", "name", "note", "v": 1, "value": b64url(值字节)}`。
+- **清单**内层：
+
+```json
+{
+  "v": 1,
+  "ver": 7,
+  "level": 1,
+  "members": [
+    { "id": "vd…", "pk": "<b64url>", "name": "台式机", "by": null, "via": "anchor", "at": 1765400000000 },
+    { "id": "vd…", "pk": "<b64url>", "name": "笔记本", "by": "vd…", "via": "sas", "at": 1765400100000 }
+  ],
+  "revoked": [],
+  "rpk": "<b64url> | null",
+  "rv": 1,
+  "rauth": "<b64url 32 字节> | null"
+}
+```
+
+  `members` 按 `id` 排序，最多 `MEMBERS_MAX`；`via` ∈ `anchor` / `sas` / `recovery`；`rauth` 是当前空间的 `K_rauth(S)`（§6.6），换空间后用户补输入恢复码之前为 `null`；`rpk` 与 `rv` 是当前恢复公钥与版本，没有恢复码时 `rpk = null`、`rv = 0`。
+- **大小**：正文内层最大约 2,799,000 字节（值 2 MiB 经 b64url 2,796,203 字节，加名字 ≤ 512、备注 ≤ 2,048 与字段）；外层再经 b64url 约 3,732,000 字节，低于 `OBJECT_MAX_PLAINTEXT`（4,194,304）。指针外层约 400 字节；清单 64 个成员约 30 KB，低于 `MUTABLE_MAX_PLAINTEXT`。写入方按明文检查，不会在上传时才超限。
+
+### 4.6 封装
+
+| 封装 | 发送方私钥 | 接收方公钥 | 存在哪 |
+| --- | --- | --- | --- |
+| 成员封装 | 发送方的身份私钥（静态） | 接收方身份公钥 | `v/w/<e>/<vdid>` |
+| VK 的恢复封装 | 每次新取的临时私钥 | 恢复公钥 | `v/r/<e>.<rv>`，带 `mac` |
+| LK 的恢复封装 | 每次新取的临时私钥 | 恢复公钥 | `vault_meta.lk_wrap_json`，带 `mac` |
+
+`lk_wrap_json` = JCS `{"c","epk","k":"lr","lk_ver","mac","n","rpk","rv","space","v":1,"vdid"}`。接收方解开成员封装时，要求 `fpk` 是本机 `vault_devices` 里未撤销的成员（`DIRECT` 或 `MANIFEST`）。
+
+### 4.7 核对码
+
+```text
+sas = b32c( SHA-256( lp("atm-vault-sas/v1", level, spaceId, jid, 申请方公钥, 批准方公钥) )[0..16] )
+```
+
+16 字节 = 128 位，`b32c` 得 26 个字符，显示成 `5-5-5-5-6` 分组（例 `3ZY6Q-GEKJM-10XED-3H62E-FGDA6R`）。两边各自用自己算的结果显示，用户核对的是整串。
+
+### 4.8 恢复码
+
+```text
+R = 32 个系统随机字节
+check = SHA-256("atmv1" ‖ R)[0..2]
+恢复码 = "atmv1:" + 每 5 个字符一组用 "-" 连接( b32c(R ‖ check) )
+```
+
+`R ‖ check` 是 34 字节 = 272 位，`b32c` 得 55 个字符（最后一个字符的低 3 位是补的 0），11 组。解析：去掉前缀，按 §2.5 解码成 34 字节，核对 `check`，不符 → `VAULT_RECOVERY_CODE_INVALID`（只说「恢复码有误，请检查」，不说哪一位）。
+
+## 5. 状态机
+
+### 5.1 条目（`vault_items.sstate`）
+
+| 从 | 事件 | 到 | 同时做 |
+| --- | --- | --- | --- |
+| （无） | 新建，不同步 | `LOCAL` | — |
+| （无） | 新建，勾选同步 | `SYNCED` | 新 `vrev`；自有写入记录；上传 |
+| `LOCAL` | 改值 / 改名 / 改备注 | `LOCAL` | 旧值进历史 `OVERWRITTEN` |
+| `LOCAL` | 勾选同步 | `SYNCED` | 新 `vrev`；上传 |
+| `LOCAL` | 删除 | （行删除） | 值进历史 `DELETED` |
+| `SYNCED` | 本机改 | `SYNCED` | 新 `vrev`；旧值进历史；上传 |
+| `SYNCED` | 本机删除 | `DELETED` | 新 `vrev`；`deleted` 指针；值进历史 |
+| `SYNCED` | 本机停止同步 | `DETACHED` | 新 `vrev`；`detached` 指针 |
+| `SYNCED` | 收到较新 `active` | `SYNCED` | 吸收 HLC；本机旧值进历史（`OVERWRITTEN`，记 `source_site`） |
+| `SYNCED` | 收到较新 `deleted` | `DELETED` | 值进历史 |
+| `SYNCED` | 收到较新 `detached` | `DETACHED` | — |
+| `DETACHED` | 本机改 | `DETACHED` | `local_dirty = 1`；不上传，不改 `vrev` |
+| `DETACHED` | 本机「重新同步」 | `SYNCED` | 新 `vrev`；当前值作为 `active` 上传；`local_dirty = 0` |
+| `DETACHED` | 收到较新 `active` | `SYNCED` | `local_dirty = 1` 时本机值进历史 `DETACHED_LOCAL`；提示 |
+| `DETACHED` | 收到较新 `deleted` | `DELETED` | 值进历史 |
+| `DETACHED` | 本机删除 | `DELETED` | `tomb_local = 1`；不上传；值进历史 |
+| `DELETED` | 收到较新 `active` | `SYNCED` | `tomb_local = 0`；提示「已删除的条目被另一台电脑恢复」 |
+| `DELETED` | 收到较新 `detached` | `DELETED` | 只推进 `vrev` |
+
+- 「较新」= 指针的 `vrev` 大于本行 `vrev`；不大于的一律忽略（§6.2）。
+- `DELETED` 行保留到 §6.13 的墓碑清理；它的 `vrev` 是回放防线。
+- 本机写入都在一个写事务里完成（§6.1）。
+
+### 5.2 授权命令
+
+授权行只有两个持久状态：`ACTIVE`、`REVOKED`（终态）。能不能运行由下面的条件现算，`list` 与错误都给出第一条不满足的原因：
+
+| 序 | 条件 | 不满足时的 `status` / 错误 `reason` |
+| --- | --- | --- |
+| 1 | `status = ACTIVE` | `REVOKED` |
+| 2 | `approved_digest = def_digest` | `NEEDS_APPROVAL` |
+| 3 | `expires_at` 为空或晚于现在 | `EXPIRED` |
+| 4 | `session_id` 为空，或等于发起会话且会话未关闭 | `SESSION` |
+| 5 | 每个绑定的条目存在且 `sstate ∈ {LOCAL, SYNCED, DETACHED}` | `MISSING_ITEM`（条目正在同步下载时 `SYNCING`） |
+| 6 | `program`（以及 `interpreter`）文件存在 | `INVALID_PROGRAM` |
+| 7 | 密钥库可用 | `VAULT_UNAVAILABLE` |
+
+- 用户在界面上保存授权 = 同一个 USER 动作里写定义并令 `approved_digest = def_digest`；界面在保存前显示完整的程序、参数、目录、绑定。
+- 批准 Agent 的申请：生成 `ACTIVE` 授权（`from_request` 指回申请），申请变 `APPROVED`。
+- 任何不经用户的代码路径改了定义（迁移、格式升级），`def_digest` 重算后与 `approved_digest` 不等 → `NEEDS_APPROVAL`。
+
+### 5.3 申请（`vault_requests.state`）
+
+`PENDING` →（用户批准）`APPROVED` ｜（用户拒绝）`REJECTED` ｜（满 `REQUEST_TTL`）`EXPIRED`。每项目 `PENDING` 达到 `REQUEST_PENDING_MAX` 时新申请返回 `SECRET_REQUEST_LIMIT`。同一项目、同名、同 `argv`、同 `secrets` 的 `PENDING` 申请已存在时，返回那一条（幂等），不新建。
+
+### 5.4 运行（`vault_runs.state`）
+
+```text
+           ┌──────────── 用户拒绝 / CONFIRM_WAIT 超时 ───────────► DENIED
+WAITING_USER ── 用户点「运行」──┐
+                                ▼
+(无确认) ─────────────────► STARTING ── 起进程失败 ─────────────► FAILED
+                                │
+                                └─ 出生标识已提交 ─► RUNNING ─┬─ 退出 ─► EXITED（exit_code）
+                                                              ├─ 超时 ─► TIMEOUT
+                                                              └─ 取消 ─► CANCELLED
+宿主启动时，凡是 WAITING_USER / STARTING / RUNNING ─────────────────► INTERRUPTED
+```
+
+`fail_reason` 取值：`GRANT_CHANGED`、`ITEM_MISSING`、`DIR_ACL`、`DIR_CREATE`、`JOB`、`CREATE_PROCESS`、`BIRTH_RECORD`、`CWD`。`dir_state` 独立推进：`NONE`（没有 file 绑定）或 `PLANNED` → `PRESENT` → `REMOVED`／`REMOVE_FAILED`（§6.7）。
+
+### 5.5 密钥库同步（`vault_meta.sstate`）
+
+| 从 | 事件 | 到 |
+| --- | --- | --- |
+| `OFF` | 本机是空间里第一台打开密钥库同步的（`v/m` 不存在） | `ACTIVE`（锚，§6.4） |
+| `OFF` | `v/m` 已存在，用户点「使用同步的密钥」 | `JOINING` |
+| `JOINING` | 收到给本机的成员封装、用户在本机确认核对码 | `ACTIVE` |
+| `JOINING` | 满 `JOIN_TTL` 或用户取消 | `OFF` |
+| `OFF` | 用恢复码加入（§6.6） | `ACTIVE` |
+| `ACTIVE` | ADR-019 撤销第 1 步冻结（发起方）或粘贴新配对码切面（保留方） | `REKEYING` |
+| `REKEYING` | §6.5 的切换事务提交 | `ACTIVE`（新空间） |
+| `ACTIVE` | 用户关闭密钥库同步 | `OFF`（全部 `SYNCED` 条目改 `DETACHED`，不写云端；钥匙保留在 keyring） |
+
+`rauth_pending` 是独立标志（§6.6）。`JOINING` 与 `OFF` 时不读写任何 `v/` 文档，只有 `JOINING` 读 `v/w/<e>/<自己的 vdid>` 与 `v/m`。
