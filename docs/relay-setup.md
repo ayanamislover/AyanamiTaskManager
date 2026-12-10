@@ -6,10 +6,10 @@ ATM 的手机同步和多台电脑同步（[ADR-019](adr/ADR-019-cross-device-sy
 
 ## 0. 先选：自建还是 AyanamiCloud
 
-| 方式             | 适合谁                 | 说明                                                                                                                                                                                                                                                       |
-| ---------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 自建 `atm-relay` | 所有人                 | 本文第 1～9 节                                                                                                                                                                                                                                             |
-| AyanamiCloud     | 维护者本人（私有服务） | 在 AyanamiCloud 网页「应用」里登记一个 app（多台电脑建议 `atm-desk`，手机 `atm`），各签一枚 token，然后直接跳到第 5 节。它没有长轮询，电脑每 4 秒轮询一次。**它能否承担每空间 500 MB 的常驻存储还没有实测**（ADR-019 WI-14），实测前大量数据建议用自建中继 |
+| 方式             | 适合谁                 | 说明                                                                                                                                                                                                                                           |
+| ---------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 自建 `atm-relay` | 所有人                 | 本文第 1～9 节                                                                                                                                                                                                                                 |
+| AyanamiCloud     | 维护者本人（私有服务） | 在 AyanamiCloud 网页「应用」里登记 app（多台电脑建议 `atm-desk`，手机 `atm`），各签 token，然后跳到第 5 节。它没有长轮询，电脑每 4 秒轮询一次。**它能否承担每空间 500 MB 的常驻存储还没有实测**（ADR-019 WI-14），实测前大量数据建议用自建中继 |
 
 中继**只看得到密文**、键名、大小和时间，读不到任务内容。但从多台电脑同步开始，它保存的是全部同步数据（ADR-019 决定 3），**要像数据库一样备份**（第 6 节）。
 
@@ -17,13 +17,14 @@ ATM 的手机同步和多台电脑同步（[ADR-019](adr/ADR-019-cross-device-sy
 
 开始前向用户确认这几项，缺一项就停下来问，不要猜：
 
-| 项目     | 要求                                                                                                  | 例子                      |
-| -------- | ----------------------------------------------------------------------------------------------------- | ------------------------- |
-| 服务器   | Linux，能装 Docker（含 `docker compose` v2）；电脑和手机都能访问到它；磁盘 ≥ 应用数 × 配额 × 2 + 备份 | 云服务器、NAS、常开的电脑 |
-| 域名     | 一个已解析到服务器公网 IP 的域名（A / AAAA 记录）                                                     | `relay.example.com`       |
-| 端口     | 服务器的 80、443 对外开放（Caddy 申请证书要用 80）                                                    | —                         |
-| 部署目录 | 放 compose 文件、备份的目录                                                                           | `/opt/atm-relay`          |
-| 配额     | 每个同步空间的字节上限，默认 500 MB                                                                   | `524288000`               |
+| 项目     | 要求                                                                             | 例子                      |
+| -------- | -------------------------------------------------------------------------------- | ------------------------- |
+| 服务器   | Linux；电脑和手机都能访问到它；磁盘 ≥ 应用数 × 配额 × 2 + 30 天备份              | 云服务器、NAS、常开的电脑 |
+| 软件     | Docker（含 `docker compose` v2 与 buildx）、`git`、`curl`、`flock`（util-linux） | —                         |
+| 域名     | 已解析到服务器公网 IP 的域名（A / AAAA 记录）                                    | `relay.example.com`       |
+| 端口     | 服务器的 80、443 对外开放（Caddy 申请证书要用 80）                               | —                         |
+| 部署目录 | 放 compose 文件、脚本和备份的目录                                                | `/opt/atm-relay`          |
+| 配额     | 每个同步空间的字节上限，默认 500 MB                                              | `524288000`               |
 
 下文所有 `relay.example.com` 换成用户的域名，`/opt/atm-relay` 换成部署目录。
 
@@ -33,8 +34,11 @@ ATM 的手机同步和多台电脑同步（[ADR-019](adr/ADR-019-cross-device-sy
 docker version --format '{{.Server.Version}}'        # 有输出即可
 docker compose version                               # v2.x
 docker buildx version                                # 构建要用 BuildKit
+git --version && curl --version | head -1 && flock --version
 getent hosts relay.example.com                       # 解析出的 IP 应是本机公网 IP
 ```
+
+**token 的处理规则**（全文适用）：token 只在终端里出现，**不写进任何文件、命令行参数、日志、提交或 ATM 记录**。需要在命令里用时，先 `read -rs TOKEN` 粘贴（不回显、不进 shell 历史），用完 `unset TOKEN`。
 
 ## 2. 取源码、写配置
 
@@ -42,8 +46,11 @@ getent hosts relay.example.com                       # 解析出的 IP 应是本
 sudo mkdir -p /opt/atm-relay && sudo chown "$USER" /opt/atm-relay
 cd /opt/atm-relay
 git clone https://github.com/ayanamislover/AyanamiTaskManager.git
-mkdir -p backups
+mkdir -m 700 backups
+touch revoked-tokens.txt && chmod 600 revoked-tokens.txt
 ```
+
+`revoked-tokens.txt` 记下每一次吊销的 token ID（第 8 节），从备份恢复后要据此重新吊销。
 
 写三个文件。
 
@@ -99,7 +106,7 @@ ATM_RELAY_MAX_DOCUMENTS=50000
 说明：
 
 - 这两个值对这台中继上**所有** app 生效（手机用的 `atm` 也是）。按 app 单独设置要等 `atm-relay` 支持（ADR-019 WI-14）。
-- 其余限额（请求体 300 KiB、每 token 50 次/秒、变更保留 30 天或 1 万条等）保持默认即可，全部列在 [apps/relay/README.md「限额」](../apps/relay/README.md#限额)。变更流过期只会让客户端重新列一遍文档，不丢数据。
+- 其余限额保持默认，全部列在 [apps/relay/README.md「限额」](../apps/relay/README.md#限额)。变更流过期只会让客户端重新列一遍文档，不丢数据。
 
 ## 3. 构建并启动
 
@@ -109,12 +116,7 @@ docker compose build relay
 docker compose up -d
 docker compose ps                                     # relay、caddy 都是 running；relay 稍后变 healthy
 docker compose exec relay atm-relay --version         # 打印版本号
-```
-
-核对（证书申请可能要几十秒，失败就等一会儿再试一次）：
-
-```bash
-curl -fsS https://relay.example.com/health/live       # 期望输出 {"ok":true}
+curl -fsS https://relay.example.com/health/live       # 期望 {"ok":true}；证书申请要几十秒，失败就等一会儿再试
 ```
 
 ## 4. 建应用、签 token
@@ -125,52 +127,50 @@ curl -fsS https://relay.example.com/health/live       # 期望输出 {"ok":true}
 
 ```bash
 docker compose exec relay atm-relay app create atm-desk --name 多台电脑同步
-# 每台电脑一枚 token，标签写电脑名。stdout 只有 token 明文这一行，只出现这一次：
+# 每台电脑一枚 token，标签写电脑名。输出只有 token 明文这一行，只出现这一次，直接交给用户：
 docker compose exec relay atm-relay token create --app atm-desk --label 台式机
 docker compose exec relay atm-relay token create --app atm-desk --label 笔记本
 ```
 
-**手机同步**（如果要用）：
+**手机同步**（如果要用）：`docker compose exec relay cat /data/initial-token.txt` 得到 app `atm` 的第一枚 token。
 
-```bash
-docker compose exec relay cat /data/initial-token.txt   # app atm 的第一枚 token
-```
-
-无论用不用手机同步，抄完都删掉这个文件：
+无论用不用手机同步，都删掉这个文件：
 
 ```bash
 docker compose exec relay rm /data/initial-token.txt
 ```
 
-把 token 交给用户，**不要写进任何文件、日志、提交或 ATM 记录**。每台电脑用自己的 token，丢了或换电脑时可以单独吊销（第 8 节）。
-
-核对 token（`<TOKEN>` 换成刚签的那枚）：
+核对 token（粘贴刚签的那枚）：
 
 ```bash
-curl -fsS -H "Authorization: Bearer <TOKEN>" https://relay.example.com/v1/apps/atm-desk
+read -rs TOKEN
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -fsS -H @- https://relay.example.com/v1/apps/atm-desk
+unset TOKEN
 # 期望：JSON 里 "id":"atm-desk"，并且有 "relay":{"name":"atm-relay",…,"long_poll":true,…}
 ```
 
-可选，对这台中继跑一遍兼容性契约测试（会在 `contract/<运行 ID>/` 前缀下读写并清理自己的文档，只对自己的中继跑）：
+可选：对这台中继跑兼容性契约测试。它在宿主机上运行，额外需要 Node.js ≥ 22.13、pnpm，并在仓库里先 `pnpm install`；会在 `contract/<运行 ID>/` 前缀下读写并清理自己的文档，只对自己的中继跑：
 
 ```bash
-cd /opt/atm-relay/AyanamiTaskManager
-RELAY_CONTRACT_URL=https://relay.example.com RELAY_CONTRACT_APP=atm-desk RELAY_CONTRACT_TOKEN=<TOKEN> \
+cd /opt/atm-relay/AyanamiTaskManager && pnpm install --frozen-lockfile
+read -rs TOKEN
+RELAY_CONTRACT_URL=https://relay.example.com RELAY_CONTRACT_APP=atm-desk RELAY_CONTRACT_TOKEN="$TOKEN" \
   pnpm --filter @ayanami-task/relay contract
+unset TOKEN
 ```
 
 ## 5. 在 ATM 里填写
 
-- **手机同步**（现在可用）：桌面端「设置 → 手机同步」填服务器地址 `https://relay.example.com`、app `atm`、token，然后按[手机端部署](mobile-deploy.md)配对手机。
+- **手机同步**（现在可用）：桌面端「设置 → 手机同步」填地址 `https://relay.example.com`、app `atm`、token，然后按[手机端部署](mobile-deploy.md)配对手机。
 - **多台电脑同步**（ADR-019 实现后）：
-  1. 在第一台电脑「设置 → 多台电脑」填地址、app `atm-desk`、这台电脑的 token，建立同步空间（这台成为 S0），勾选要同步的项目和范围。
-  2. 点「生成配对码」，得到一段以 `atmd1:` 开头的文字。**它包含空间密钥，等于这个空间的全部权限**：只用自己的方式带到另一台电脑（远程桌面剪贴板、U 盘），不要发到聊天群或贴进 ATM 记录。
-  3. 在另一台电脑「设置 → 多台电脑」粘贴配对码，把 token 换成这台电脑自己的，加入后勾选要订阅的项目。
+  1. 在第一台电脑「设置 → 多台电脑」填地址、app `atm-desk`、这台电脑的 token、配额（默认 500 MB，与 `relay.env` 一致），建立同步空间（这台成为 S0），勾选项目和范围。
+  2. 点「生成配对码」，得到以 `atmd1:` 开头的文字。**它包含空间密钥，等于这个空间的全部权限**：只用自己的方式带到另一台电脑（远程桌面剪贴板、U 盘），不要发到聊天群或贴进 ATM 记录。
+  3. 在另一台电脑粘贴配对码，把 token 换成这台电脑自己的，加入后勾选要订阅的项目。
   - 手机配对码以 `atm1:` 开头，电脑之间的以 `atmd1:` 开头，两者不能混用。
 
 ## 6. 备份
 
-中继的全部数据在数据卷里的 `relay.db`（运行时另有 `-wal`、`-shm`）。用 SQLite 的 `VACUUM INTO` 在线做一致的快照，不用停机。
+数据在数据卷里的 `relay.db`（运行时另有 `-wal`、`-shm`）。用 SQLite 的 `VACUUM INTO` 在线做一致快照，不停机。
 
 `/opt/atm-relay/backup.sh`：
 
@@ -178,51 +178,104 @@ RELAY_CONTRACT_URL=https://relay.example.com RELAY_CONTRACT_APP=atm-desk RELAY_C
 #!/bin/sh
 set -eu
 cd /opt/atm-relay
-stamp=$(date +%Y%m%d-%H%M)
-docker compose exec -T relay rm -f /data/backup.db
-docker compose exec -T relay node -e "
+exec 9>backups/.lock
+flock -n 9 || { echo "另一个备份正在进行" >&2; exit 1; }
+umask 077
+stamp=$(date +%Y%m%d-%H%M%S)
+tmp="/data/backup-$stamp.db"
+docker compose exec -T -e TMP="$tmp" relay node -e "
 const { DatabaseSync } = require('node:sqlite');
 const db = new DatabaseSync('/data/relay.db');
-db.exec(\"VACUUM INTO '/data/backup.db'\");
+db.exec(\"VACUUM INTO '\" + process.env.TMP + \"'\");
 db.close();
-const check = new DatabaseSync('/data/backup.db', { readOnly: true });
-const r = check.prepare('PRAGMA integrity_check').get();
+const check = new DatabaseSync(process.env.TMP, { readOnly: true });
+const ok = Object.values(check.prepare('PRAGMA integrity_check').get())[0] === 'ok';
 check.close();
-if (Object.values(r)[0] !== 'ok') { console.error('integrity_check failed'); process.exit(1); }
+if (!ok) { console.error('integrity_check failed'); process.exit(1); }
 "
-docker compose cp relay:/data/backup.db "backups/relay-$stamp.db"
-docker compose exec -T relay rm -f /data/backup.db
+docker compose cp "relay:$tmp" "backups/relay-$stamp.db"
+docker compose exec -T relay rm -f "$tmp"
 find backups -name 'relay-*.db' -mtime +30 -delete
 echo "backup ok: backups/relay-$stamp.db"
 ```
 
 ```bash
-chmod +x /opt/atm-relay/backup.sh
+chmod 700 /opt/atm-relay/backup.sh
 /opt/atm-relay/backup.sh                                 # 先手动跑一次，期望最后一行 backup ok
 ( crontab -l 2>/dev/null; echo "17 3 * * * /opt/atm-relay/backup.sh >> /opt/atm-relay/backups/backup.log 2>&1" ) | crontab -
 ```
 
-- 每天 3:17 一份，保留 30 天。备份文件里是密文，但键名、大小与时间可见，放在只有自己能读的地方；最好再拷一份到另一台机器或对象存储。
-- 备份期间数据卷里会临时多出一份库的大小，磁盘要留出余量。
+- 每天一份，**保留 30 天**（与 ATM 本机保留自有数据的时长对齐，见第 7 节）。`flock` 防止两个备份同时跑，文件名精确到秒，目录只有自己能读。
+- 备份里只有密文、token 的哈希和键名，没有解密密钥，但仍放在只有自己能读的地方；最好再拷一份到另一台机器或对象存储。
+- 备份期间数据卷会临时多出一份库的大小。
 
 ## 7. 从备份恢复
 
+恢复的原则：**先校验备份、先留下当前库，再替换；恢复后重新吊销 token，再对外开放**。
+
+`/opt/atm-relay/restore.sh`：
+
 ```bash
+#!/bin/sh
+# 用法：./restore.sh relay-20261210-031700.db
+set -eu
 cd /opt/atm-relay
-docker compose stop relay
-docker compose run --rm --no-deps --entrypoint sh -v "$PWD/backups:/backup:ro" relay \
-  -c "rm -f /data/relay.db /data/relay.db-wal /data/relay.db-shm && cp /backup/relay-<时间戳>.db /data/relay.db"
+file=$(basename "$1")
+[ -s "backups/$file" ] || { echo "找不到备份 backups/$file" >&2; exit 1; }
+stamp=$(date +%Y%m%d-%H%M%S)
+docker compose stop caddy relay                         # 先停对外服务，再停中继
+docker compose run --rm --no-deps -T --entrypoint sh \
+  -v "$PWD/backups:/backup:ro" -e FILE="$file" -e STAMP="$stamp" relay -s <<'EOS'
+set -eu
+check() {
+  node -e "
+const { DatabaseSync } = require('node:sqlite');
+const db = new DatabaseSync(process.argv[1], { readOnly: true });
+const ok = Object.values(db.prepare('PRAGMA integrity_check').get())[0] === 'ok';
+const apps = db.prepare('SELECT count(*) AS n FROM apps').get().n;
+db.close();
+if (!ok || apps < 1) { console.error('不是完整的 atm-relay 库：' + process.argv[1]); process.exit(1); }
+" "$1"
+}
+check "/backup/$FILE"                                   # 1. 校验备份
+mkdir "/data/pre-restore-$STAMP"                        # 2. 当前库连同 -wal/-shm 原样留一份
+for f in /data/relay.db /data/relay.db-wal /data/relay.db-shm; do
+  [ -e "$f" ] && cp -p "$f" "/data/pre-restore-$STAMP/"
+done
+cp "/backup/$FILE" /data/relay.db.new                   # 3. 复制到同一个卷里再校验一次
+check /data/relay.db.new
+rm -f /data/relay.db-wal /data/relay.db-shm             # 4. 原子替换
+mv /data/relay.db.new /data/relay.db
+echo "restored; previous database kept in /data/pre-restore-$STAMP"
+EOS
 docker compose start relay
-curl -fsS https://relay.example.com/health/live           # {"ok":true}
+# 5. 重新吊销：备份之后吊销过的 token 在恢复出的库里又是有效的
+while read -r id; do
+  [ -n "$id" ] && docker compose exec -T relay atm-relay token revoke "$id" </dev/null || true
+done < revoked-tokens.txt
+docker compose exec -T relay atm-relay token list --app atm-desk
+docker compose exec -T relay atm-relay app list          # 文档数、字节数应与恢复点相符
+docker compose start caddy                              # 6. 核对无误后再对外开放
 ```
 
-恢复后不需要在电脑上做任何事：
+```bash
+chmod 700 /opt/atm-relay/restore.sh
+ls /opt/atm-relay/backups                               # 选一份
+/opt/atm-relay/restore.sh relay-20261210-031700.db
+curl -fsS https://relay.example.com/health/live
+```
 
-- 客户端手里的游标比库里新，中继回 `410 CURSOR_EXPIRED`，客户端自动重新列文档。
-- **多台电脑同步**：每台电脑核对自己上传过的数据是否还在，缺的从本机自动补传（ADR-019 §7.6）。恢复后让各台电脑都联网开一会儿 ATM。
-- **手机同步**：电脑会重新发布快照；只有「手机发出、电脑还没收到」的命令会丢。
+- 第 1～3 步任何一步失败，原库都没有被动过；第 4 步之后若要退回，把 `/data/pre-restore-<时间>/` 里的文件按同样方式换回。
+- `token list` 里核对：`revoked-tokens.txt` 里的都显示已吊销；**备份之后才签发的 token 已不存在**，用它们的电脑和手机会收到 401，需要重新签发并在 ATM 里换上。
+- 恢复确认无误、运行几天后，删掉 `/data/pre-restore-<时间>/` 释放空间。
 
-## 8. 升级、调整配额、吊销
+恢复之后客户端会发生什么（不需要在电脑上操作，但要让各台电脑联网开一会儿 ATM）：
+
+- 客户端的游标比库里新，中继回 `410`，客户端重新列文档；ATM 另外每天自查一次，不只靠 410。
+- **多台电脑同步**：每台电脑把云端缺的自有数据补传上去。恢复点在 **30 天以内**时不丢当前数据；更旧的恢复点，各电脑会以本地状态重新发布，当前数据仍完整，但更早的中间版本与时间线明细可能缺失（ADR-019 §7.6）。
+- **手机同步**：电脑重新发布快照；恢复点之后手机发出、电脑还没收到的命令，以及恢复点之后的命令回执会丢。
+
+## 8. 升级、配额、吊销
 
 **升级**（新版第一次打开旧库会迁移结构，之后旧版拒绝打开，所以先备份、保留旧镜像）：
 
@@ -237,39 +290,41 @@ docker compose exec relay atm-relay --version
 curl -fsS https://relay.example.com/health/live
 ```
 
-回退：把 `compose.yaml` 的 `image` 改成 `atm-relay:previous`，按第 7 节恢复升级前的那份备份，再 `docker compose up -d relay`。
+回退：把 `compose.yaml` 的 `image` 改成 `atm-relay:previous`，按第 7 节恢复升级前的那份备份，再 `docker compose up -d --force-recreate relay` 重建容器。
 
-**查看用量、调整配额**：
+**用量与配额**：
 
 ```bash
 docker compose exec relay atm-relay app list             # 每个 app 的文档数与字节数
-# 改 relay.env 里的数值后重建容器生效：
-docker compose up -d relay
+# 改 relay.env 后重建容器生效：
+docker compose up -d --force-recreate relay
 ```
 
-用量到配额时中继回 `507 INSUFFICIENT_STORAGE`：ATM 停止上传、本机照常写，设置页提示「云端空间已满」。处理办法是调高 `ATM_RELAY_MAX_APP_BYTES`（磁盘允许的话），或在 ATM 里关掉「会话与时间线」、清理旧的历史版本、取消同步不需要的项目。
+多台电脑同步接近配额时，ATM **自动从最旧的开始清理**云端历史（时间线、被覆盖的旧版本、已合并的日志），上传不停，各台电脑会看到一条「已自动清理某日期之前的历史」的提示；各电脑本地的历史不受影响（ADR-019 §7.5）。只有**当前数据本身**超过配额时才需要人处理：调高 `ATM_RELAY_MAX_APP_BYTES`（磁盘允许的话），或在 ATM 里取消同步某些项目、关掉「会话与时间线」。
 
 **吊销某台电脑或某部手机的 token**：
 
 ```bash
 docker compose exec relay atm-relay token list --app atm-desk   # 按标签找到 tok_… ID
 docker compose exec relay atm-relay token revoke tok_xxxxxxxxxxxxxxxx
+echo tok_xxxxxxxxxxxxxxxx >> /opt/atm-relay/revoked-tokens.txt   # 恢复备份后要据此重新吊销
 ```
 
 吊销立即生效。但 token 只管「能不能连中继」，**不管「能不能解密」**：电脑丢失、配对码泄露时，还要在 ATM 里「撤销」那台电脑，让其余电脑换新的空间密钥（ADR-019 §9.5）。
 
 ## 9. 排障
 
-| 现象                                    | 原因与处理                                                                              |
-| --------------------------------------- | --------------------------------------------------------------------------------------- |
-| `curl` 证书错误或连不上                 | 域名没解析到本机、80/443 没开放、Caddy 还在申请证书。`docker compose logs caddy` 看原因 |
-| `401 UNAUTHORIZED`                      | token 写错或已吊销。重新签一枚                                                          |
-| `403 FORBIDDEN`                         | token 属于别的 app（例如拿手机的 token 去访问 `atm-desk`）                              |
-| `413 PAYLOAD_TOO_LARGE`                 | 单个请求超过 300 KiB。ATM 自己会分片到 160 KiB 以内，出现说明客户端版本不对，升级 ATM   |
-| `429 RATE_LIMITED` / `TOO_MANY_WAITERS` | 同一枚 token 被多台设备共用或请求过快。每台电脑用自己的 token                           |
-| `507 INSUFFICIENT_STORAGE`              | 到配额了，见第 8 节                                                                     |
-| `410 CURSOR_EXPIRED`                    | 正常：设备离线太久或中继从备份恢复，客户端会自动重新同步                                |
-| 中继起不来，日志说环境变量必须是正整数  | `relay.env` 里的值写错（例如 `500MB`），改成字节数                                      |
-| 中继起不来，说库由更新版本创建          | 用旧镜像打开了升级过的库。换回新镜像，或按第 7 节恢复升级前的备份                       |
+| 现象                                       | 原因与处理                                                                              |
+| ------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `curl` 证书错误或连不上                    | 域名没解析到本机、80/443 没开放、Caddy 还在申请证书。`docker compose logs caddy` 看原因 |
+| `401 UNAUTHORIZED`                         | token 写错、已吊销，或中继从备份恢复后不存在了。重新签一枚                              |
+| `403 FORBIDDEN`                            | token 属于别的 app（例如拿手机的 token 去访问 `atm-desk`）                              |
+| `413 PAYLOAD_TOO_LARGE`                    | 单个请求超过 300 KiB。ATM 自己会分片，出现说明客户端版本不对，升级 ATM                  |
+| `429 RATE_LIMITED` / `TOO_MANY_WAITERS`    | 同一枚 token 被多台设备共用或请求过快。每台电脑用自己的 token                           |
+| `507 INSUFFICIENT_STORAGE`                 | 到配额了。ATM 会自动清理旧历史后重试；持续出现说明当前数据超过配额，见第 8 节           |
+| `410 CURSOR_EXPIRED`                       | 正常：设备离线太久或中继从备份恢复，客户端会自动重新同步                                |
+| 中继起不来，说环境变量必须是正整数         | `relay.env` 里的值写错（例如 `500MB`），改成字节数                                      |
+| 中继起不来，说库由更新版本创建             | 用旧镜像打开了升级过的库。换回新镜像，或按第 7 节恢复升级前的备份                       |
+| `restore.sh` 报「不是完整的 atm-relay 库」 | 选错文件或备份损坏，原库没有被动过；换一份备份                                          |
 
-完成后向用户汇报：中继地址、建了哪些 app、给哪些电脑签了 token（只报标签和 `tok_` ID，不报明文）、配额、备份位置与计划任务。
+完成后向用户汇报：中继地址、建了哪些 app、给哪些电脑签了 token（只报标签和 `tok_` ID，不报明文）、配额、备份位置与计划任务、恢复脚本位置。
