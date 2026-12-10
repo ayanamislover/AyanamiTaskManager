@@ -52,8 +52,13 @@ pub fn decode_space_secret(secret: &str) -> Result<[u8; SPACE_SECRET_BYTES]> {
 impl SpaceKeys {
     /// `deriveSpaceKeys`。
     pub fn derive(secret: &str) -> Result<SpaceKeys> {
+        Self::derive_with_salt(secret, HKDF_SALT)
+    }
+
+    /// 同一套派生换一个 salt：机器空间用 `atm-desk/v1`（`desk::names::DeskKeys`），两种空间的钥互不相通。
+    pub(crate) fn derive_with_salt(secret: &str, salt: &[u8]) -> Result<SpaceKeys> {
         let raw = decode_space_secret(secret)?;
-        let hk = hkdf::Hkdf::<Sha256>::new(Some(HKDF_SALT), &raw);
+        let hk = hkdf::Hkdf::<Sha256>::new(Some(salt), &raw);
         let mut aead = [0u8; 32];
         let mut names = [0u8; 32];
         // 32 字节远小于 HKDF-SHA256 的输出上限（255 × 32），不会失败。
@@ -80,6 +85,12 @@ impl SpaceKeys {
     /// `projectHash`：项目码经 HMAC 才进文档键，中继看不到项目名。
     pub fn project_hash(&self, project_code: &str) -> String {
         self.hmac_hex(&format!("project:{project_code}"))[..20].to_owned()
+    }
+
+    /// 两把派生钥（只给本 crate 的向量测试核对 §10.3 用）。
+    #[cfg(test)]
+    pub(crate) fn raw_keys(&self) -> (&[u8; 32], &[u8; 32]) {
+        (&self.aead, &self.names)
     }
 
     fn cipher(&self) -> Aes256Gcm {

@@ -1,0 +1,20 @@
+{
+  "secret": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "aead": "e5ec08fee7ff223c789f793dd966c50db51e9fcf875c0d49536803ea97a2fc68",
+  "names": "17c5d7bf8a3518b41e04aa3b79e4f05ec097fd0e61065296305ae25ef82f57df",
+  "kid": "c9943660",
+  "project": {
+    "id": "01JFZ8M2Q4G7R5T6Y8V9W0X1Z0",
+    "P": "f88e8c70446df724a856"
+  },
+  "code": {
+    "code": "ATM",
+    "C": "12de970f64e2f2d9dd09"
+  },
+  "item": {
+    "project": "01JFZ8M2Q4G7R5T6Y8V9W0X1Z0",
+    "task": "01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+    "E": "9a4f53d7dcf489735f84"
+  },
+  "phoneKid": "4d4dad7d"
+}

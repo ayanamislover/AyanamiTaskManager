@@ -6,7 +6,9 @@ export type SyncProtocolErrorCode =
   | "DECRYPT_FAILED"
   | "OBJECT_INCOMPLETE"
   | "OBJECT_TOO_LARGE"
-  | "SCHEMA_INVALID";
+  | "SCHEMA_INVALID"
+  /** 手机入口收到多台电脑之间的配对码（`atmd1:`，docs/multi-device-sync.md §5.2）。 */
+  | "PAIRING_CODE_WRONG_PURPOSE";
 
 const MESSAGES: Record<SyncProtocolErrorCode, string> = {
   PAIRING_CODE_INVALID: "配对码无法识别，请重新扫码或完整复制电脑上的配对码",
@@ -17,6 +19,8 @@ const MESSAGES: Record<SyncProtocolErrorCode, string> = {
   OBJECT_INCOMPLETE: "内容正在更新，稍后再试",
   OBJECT_TOO_LARGE: "内容超过同步上限",
   SCHEMA_INVALID: "内容格式不符合同步协议",
+  PAIRING_CODE_WRONG_PURPOSE:
+    "配对码用途不对：手机配对码以 atm1: 开头，多台电脑之间的配对码以 atmd1: 开头",
 };
 
 /** 同步协议层的错误。`message` 是可以直接给用户看的中文。 */

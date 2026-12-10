@@ -13,6 +13,8 @@ aes-gcm = { version = "0.10", default-features = false, features = ["aes", "allo
 hkdf = "0.12"
 hmac = "0.12"
 miniz_oxide = "0.8"
-serde_json = { workspace = true }
+# float_roundtrip：解析小数时正确舍入。默认的快速解析可能差 1 ULP（`123456789012345680000` 会读成另一个双精度数），
+# 参与摘要的 JSON（docs/multi-device-sync.md §2.6）读回再规范化就会得到不同的文本。
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = "0.10"
 url = "2"

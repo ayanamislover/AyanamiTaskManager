@@ -15,6 +15,7 @@ import {
   normalizeRelayUrl,
   partKey,
   projectKey,
+  toBase64Url,
   type PairingPayload,
 } from "../src/index.js";
 
@@ -49,6 +50,22 @@ describe("配对码", () => {
       );
     }
     expect(() => encodePairingCode(payload({ k: "short" }))).toThrow();
+  });
+
+  it("多台电脑之间的配对码（atmd1:）在手机入口给出 PAIRING_CODE_WRONG_PURPOSE", () => {
+    const body = toBase64Url(
+      new TextEncoder().encode(JSON.stringify({ ...payload(), x: 1765400000000 })),
+    );
+    for (const code of [`atmd1:${body}`, ` atmd1:\n${body} `]) {
+      expect(() => decodePairingCode(code)).toThrowError(
+        expect.objectContaining({
+          code: "PAIRING_CODE_WRONG_PURPOSE",
+          // 与 Rust 的 atm-sync-protocol 逐字相同。
+          message:
+            "配对码用途不对：手机配对码以 atm1: 开头，多台电脑之间的配对码以 atmd1: 开头（这是多台电脑之间的配对码）",
+        }),
+      );
+    }
   });
 
   it("只接受 https；http 只留给本机调试", () => {

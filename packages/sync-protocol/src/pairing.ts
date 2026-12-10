@@ -6,6 +6,8 @@ import { SyncProtocolError } from "./errors.js";
 import { APP_ID_PATTERN, SPACE_ID_PATTERN, newSpaceId } from "./keys.js";
 
 export const PAIRING_PREFIX = "atm1:";
+/** 多台电脑之间的配对码（docs/multi-device-sync.md §5.2）：手机不收，单独报 PAIRING_CODE_WRONG_PURPOSE。 */
+const DESK_PAIRING_PREFIX = "atmd1:";
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 /**
@@ -55,6 +57,9 @@ export function encodePairingCode(payload: PairingPayload): string {
 export function decodePairingCode(code: string): PairingPayload {
   const compact = code.replace(/\s+/g, "");
   if (!compact.startsWith(PAIRING_PREFIX)) {
+    if (compact.startsWith(DESK_PAIRING_PREFIX)) {
+      throw new SyncProtocolError("PAIRING_CODE_WRONG_PURPOSE", "这是多台电脑之间的配对码");
+    }
     throw new SyncProtocolError("PAIRING_CODE_INVALID", "应以 atm1: 开头");
   }
   let parsed: unknown;

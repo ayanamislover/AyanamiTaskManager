@@ -12,11 +12,16 @@
 //! - 明文按 UTF-8 严格解码，开头的 BOM 去掉（`TextDecoder` 的默认行为）。
 //!
 //! 本 crate 不做网络、不碰磁盘、不持有令牌：中继客户端与连接器在 W7c。
+//!
+//! 多台电脑之间的同步（机器空间，`docs/multi-device-sync.md`）在 [`desk`]，与手机空间的格式互不相通；
+//! 参与摘要的规范化 JSON（RFC 8785）在 [`jcs`]。
 
 pub mod crypto;
+pub mod desk;
 pub mod encoding;
 pub mod envelope;
 pub mod error;
+pub mod jcs;
 pub mod keys;
 pub mod pairing;
 pub mod schema;
