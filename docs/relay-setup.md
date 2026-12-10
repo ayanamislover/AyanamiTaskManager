@@ -211,7 +211,11 @@ chmod 700 /opt/atm-relay/backup.sh
 
 ## 7. 从备份恢复
 
-恢复的原则：**先校验备份、先留下当前库，再替换；恢复后重新吊销 token，再对外开放**。
+恢复分三步，**每一步成功才做下一步，任何一步失败外部服务都保持关闭**：
+
+1. `restore.sh`：停掉 Caddy 与中继，校验备份，留下当前库，原子替换。**不启动任何服务**。
+2. 用**目标镜像**重建中继容器（正常恢复用当前镜像；回退升级时先把镜像改回旧版，见第 8 节）。
+3. `reconcile-tokens.sh`：按 `revoked-tokens.txt` 重新吊销、逐个复核，全部确认后才启动 Caddy。
 
 `/opt/atm-relay/restore.sh`：
 
@@ -220,53 +224,74 @@ chmod 700 /opt/atm-relay/backup.sh
 # 用法：./restore.sh relay-20261210-031700.db
 set -eu
 cd /opt/atm-relay
+exec 9>backups/.lock                                    # 与 backup.sh 同一把锁，恢复和备份不会同时进行
+flock -n 9 || { echo "备份或恢复正在进行" >&2; exit 1; }
 file=$(basename "$1")
 [ -s "backups/$file" ] || { echo "找不到备份 backups/$file" >&2; exit 1; }
 stamp=$(date +%Y%m%d-%H%M%S)
 docker compose stop caddy relay                         # 先停对外服务，再停中继
-docker compose run --rm --no-deps -T --entrypoint sh \
-  -v "$PWD/backups:/backup:ro" -e FILE="$file" -e STAMP="$stamp" relay -s <<'EOS'
+# 备份由宿主机读出、经标准输入送进容器，不要求容器用户能读宿主机的 backups 目录
+docker compose run --rm --no-deps -T --entrypoint sh relay -c 'cat > /data/relay.db.new' < "backups/$file"
+docker compose run --rm --no-deps -T --entrypoint sh -e STAMP="$stamp" relay -s <<'EOS'
 set -eu
-check() {
-  node -e "
+node -e "
 const { DatabaseSync } = require('node:sqlite');
-const db = new DatabaseSync(process.argv[1], { readOnly: true });
+const db = new DatabaseSync('/data/relay.db.new', { readOnly: true });
 const ok = Object.values(db.prepare('PRAGMA integrity_check').get())[0] === 'ok';
 const apps = db.prepare('SELECT count(*) AS n FROM apps').get().n;
 db.close();
-if (!ok || apps < 1) { console.error('不是完整的 atm-relay 库：' + process.argv[1]); process.exit(1); }
-" "$1"
-}
-check "/backup/$FILE"                                   # 1. 校验备份
-mkdir "/data/pre-restore-$STAMP"                        # 2. 当前库连同 -wal/-shm 原样留一份
+if (!ok || apps < 1) { console.error('不是完整的 atm-relay 库'); process.exit(1); }
+"
+mkdir "/data/pre-restore-$STAMP"                        # 当前库连同 -wal/-shm 原样留一份
 for f in /data/relay.db /data/relay.db-wal /data/relay.db-shm; do
-  [ -e "$f" ] && cp -p "$f" "/data/pre-restore-$STAMP/"
+  if [ -e "$f" ]; then cp -p "$f" "/data/pre-restore-$STAMP/"; fi
 done
-cp "/backup/$FILE" /data/relay.db.new                   # 3. 复制到同一个卷里再校验一次
-check /data/relay.db.new
-rm -f /data/relay.db-wal /data/relay.db-shm             # 4. 原子替换
+rm -f /data/relay.db-wal /data/relay.db-shm             # 原子替换
 mv /data/relay.db.new /data/relay.db
 echo "restored; previous database kept in /data/pre-restore-$STAMP"
 EOS
-docker compose start relay
-# 5. 重新吊销：备份之后吊销过的 token 在恢复出的库里又是有效的
-while read -r id; do
-  [ -n "$id" ] && docker compose exec -T relay atm-relay token revoke "$id" </dev/null || true
-done < revoked-tokens.txt
-docker compose exec -T relay atm-relay token list --app atm-desk
-docker compose exec -T relay atm-relay app list          # 文档数、字节数应与恢复点相符
-docker compose start caddy                              # 6. 核对无误后再对外开放
+echo "数据已替换。下一步：docker compose up -d --force-recreate relay，然后 ./reconcile-tokens.sh"
+```
+
+`/opt/atm-relay/reconcile-tokens.sh`：
+
+```bash
+#!/bin/sh
+# 恢复后重新吊销 revoked-tokens.txt 里的 token，逐个复核；全部确认后才开放 HTTPS。
+set -eu
+cd /opt/atm-relay
+ids=$(grep -v '^[[:space:]]*$' revoked-tokens.txt | tr '\n' ' ' || true)
+docker compose exec -T -e IDS="$ids" relay node -e "
+const { execFileSync } = require('node:child_process');
+const list = () => JSON.parse(execFileSync('atm-relay', ['token', 'list', '--json'], { encoding: 'utf8' }));
+const ids = (process.env.IDS || '').split(/\s+/).filter(Boolean);
+for (const id of ids) {
+  const t = list().find((x) => x.id === id);
+  if (!t) { console.log(id + '：恢复出的库里没有（备份之后才签发），无需吊销'); continue; }
+  if (t.revoked_at) { console.log(id + '：已吊销'); continue; }
+  execFileSync('atm-relay', ['token', 'revoke', id], { stdio: 'inherit' });   // 失败即抛错退出
+}
+const still = list().filter((t) => ids.includes(t.id) && !t.revoked_at);
+if (still.length) { console.error('仍然有效：' + still.map((t) => t.id).join(' ')); process.exit(1); }
+console.log('吊销已全部复核');
+" </dev/null
+docker compose exec -T relay atm-relay app list </dev/null     # 文档数、字节数应与恢复点相符
+docker compose start caddy
+echo "已开放 HTTPS"
 ```
 
 ```bash
-chmod 700 /opt/atm-relay/restore.sh
+chmod 700 /opt/atm-relay/restore.sh /opt/atm-relay/reconcile-tokens.sh
 ls /opt/atm-relay/backups                               # 选一份
 /opt/atm-relay/restore.sh relay-20261210-031700.db
+docker compose up -d --force-recreate relay
+/opt/atm-relay/reconcile-tokens.sh
 curl -fsS https://relay.example.com/health/live
 ```
 
-- 第 1～3 步任何一步失败，原库都没有被动过；第 4 步之后若要退回，把 `/data/pre-restore-<时间>/` 里的文件按同样方式换回。
-- `token list` 里核对：`revoked-tokens.txt` 里的都显示已吊销；**备份之后才签发的 token 已不存在**，用它们的电脑和手机会收到 401，需要重新签发并在 ATM 里换上。
+- `restore.sh` 在替换之前失败（找不到文件、校验不过），原库没有被动过，Caddy 与中继停着：换一份备份重来，或 `docker compose start relay caddy` 恢复原状。替换之后若要退回，把 `/data/pre-restore-<时间>/` 里的文件按同样方式换回。
+- `reconcile-tokens.sh` 失败时**Caddy 保持关闭**：看报错（容器没起来、库被锁、某个 token 吊销失败），处理后重跑，直到输出「吊销已全部复核」。
+- **备份之后才签发的 token 已不存在**，用它们的电脑和手机会收到 401，需要重新签发并在 ATM 里换上。
 - 恢复确认无误、运行几天后，删掉 `/data/pre-restore-<时间>/` 释放空间。
 
 恢复之后客户端会发生什么（不需要在电脑上操作，但要让各台电脑联网开一会儿 ATM）：
@@ -290,7 +315,7 @@ docker compose exec relay atm-relay --version
 curl -fsS https://relay.example.com/health/live
 ```
 
-回退：把 `compose.yaml` 的 `image` 改成 `atm-relay:previous`，按第 7 节恢复升级前的那份备份，再 `docker compose up -d --force-recreate relay` 重建容器。
+回退（顺序不能换，否则新版容器会先把恢复出的旧库再迁移一次）：① 把 `compose.yaml` 的 `image` 改成 `atm-relay:previous`；② `./restore.sh <升级前的那份备份>`（只替换数据，不启动任何服务）；③ `docker compose up -d --force-recreate relay`，此时用的已是旧镜像；④ `./reconcile-tokens.sh`，确认后才开放 HTTPS。
 
 **用量与配额**：
 
@@ -314,17 +339,18 @@ echo tok_xxxxxxxxxxxxxxxx >> /opt/atm-relay/revoked-tokens.txt   # 恢复备份�
 
 ## 9. 排障
 
-| 现象                                       | 原因与处理                                                                              |
-| ------------------------------------------ | --------------------------------------------------------------------------------------- |
-| `curl` 证书错误或连不上                    | 域名没解析到本机、80/443 没开放、Caddy 还在申请证书。`docker compose logs caddy` 看原因 |
-| `401 UNAUTHORIZED`                         | token 写错、已吊销，或中继从备份恢复后不存在了。重新签一枚                              |
-| `403 FORBIDDEN`                            | token 属于别的 app（例如拿手机的 token 去访问 `atm-desk`）                              |
-| `413 PAYLOAD_TOO_LARGE`                    | 单个请求超过 300 KiB。ATM 自己会分片，出现说明客户端版本不对，升级 ATM                  |
-| `429 RATE_LIMITED` / `TOO_MANY_WAITERS`    | 同一枚 token 被多台设备共用或请求过快。每台电脑用自己的 token                           |
-| `507 INSUFFICIENT_STORAGE`                 | 到配额了。ATM 会自动清理旧历史后重试；持续出现说明当前数据超过配额，见第 8 节           |
-| `410 CURSOR_EXPIRED`                       | 正常：设备离线太久或中继从备份恢复，客户端会自动重新同步                                |
-| 中继起不来，说环境变量必须是正整数         | `relay.env` 里的值写错（例如 `500MB`），改成字节数                                      |
-| 中继起不来，说库由更新版本创建             | 用旧镜像打开了升级过的库。换回新镜像，或按第 7 节恢复升级前的备份                       |
-| `restore.sh` 报「不是完整的 atm-relay 库」 | 选错文件或备份损坏，原库没有被动过；换一份备份                                          |
+| 现象                                           | 原因与处理                                                                              |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `curl` 证书错误或连不上                        | 域名没解析到本机、80/443 没开放、Caddy 还在申请证书。`docker compose logs caddy` 看原因 |
+| `401 UNAUTHORIZED`                             | token 写错、已吊销，或中继从备份恢复后不存在了。重新签一枚                              |
+| `403 FORBIDDEN`                                | token 属于别的 app（例如拿手机的 token 去访问 `atm-desk`）                              |
+| `413 PAYLOAD_TOO_LARGE`                        | 单个请求超过 300 KiB。ATM 自己会分片，出现说明客户端版本不对，升级 ATM                  |
+| `429 RATE_LIMITED` / `TOO_MANY_WAITERS`        | 同一枚 token 被多台设备共用或请求过快。每台电脑用自己的 token                           |
+| `507 INSUFFICIENT_STORAGE`                     | 到配额了。ATM 会自动清理旧历史后重试；持续出现说明当前数据超过配额，见第 8 节           |
+| `410 CURSOR_EXPIRED`                           | 正常：设备离线太久或中继从备份恢复，客户端会自动重新同步                                |
+| 中继起不来，说环境变量必须是正整数             | `relay.env` 里的值写错（例如 `500MB`），改成字节数                                      |
+| 中继起不来，说库由更新版本创建                 | 用旧镜像打开了升级过的库。换回新镜像，或按第 7 节恢复升级前的备份                       |
+| `restore.sh` 报「不是完整的 atm-relay 库」     | 选错文件或备份损坏，原库没有被动过；换一份备份                                          |
+| `reconcile-tokens.sh` 报「仍然有效」或吊销失败 | Caddy 保持关闭；处理报错后重跑，直到输出「吊销已全部复核」                              |
 
 完成后向用户汇报：中继地址、建了哪些 app、给哪些电脑签了 token（只报标签和 `tok_` ID，不报明文）、配额、备份位置与计划任务、恢复脚本位置。
