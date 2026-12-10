@@ -74,7 +74,9 @@ describe("掉电演练本身（scripts/power-loss-drill.ts）", () => {
       drill.indexOf("async function powerCut("),
       drill.indexOf("async function healthy("),
     );
-    expect(body).toContain('host.child.kill("SIGKILL");');
+    // 按宿主本身的 PID 结束：隐藏桌面上的宿主，child 是拉起它的 PowerShell（scripts/hidden-desktop.ts）。
+    expect(body).toContain('process.kill(host.pid, "SIGKILL");');
+    expect(body).not.toContain("host.child.kill(");
   });
 
   it("全部在 output/ 下的合成根上", () => {

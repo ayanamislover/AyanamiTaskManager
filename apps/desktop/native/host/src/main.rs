@@ -131,16 +131,20 @@ fn relaunch_through(launcher: &Path, argv: &[String], headless: bool) -> i32 {
     }
 }
 
-/// GUI starts explain in a message box; headless entries (CLI, MCP stdio) on stderr — a
-/// box nobody sees would hang an Agent's tool call.
-fn refuse(headless: bool, text: &str) {
-    if headless {
+/// GUI starts explain in a message box; headless entries (CLI, MCP stdio) and hosts setup
+/// started on stderr — a box nobody sees would hang an Agent's tool call.
+fn refuse(unattended: bool, text: &str) {
+    if unattended {
         eprintln!("ATM_INSTALL_STATE: {text}");
     } else {
         message_box(text);
     }
 }
 
+/// `atm-setup --recover --quiet`, like the root launcher's barrier: setup must not put up its own
+/// box. A headless entry (an Agent's MCP stdio, the CLI) would wait on a modal nobody sees, and a
+/// GUI start gets this host's own message (`refuse`) when recovery does not finish — setup's
+/// details stay in `state\setup.log`.
 fn run_recovery(install_root: &Path, app_dir: &Path) -> bool {
     let candidates = [
         install_root.join("atm-setup.exe"),
@@ -150,7 +154,7 @@ fn run_recovery(install_root: &Path, app_dir: &Path) -> bool {
         return false;
     };
     Command::new(setup)
-        .arg("--recover")
+        .args(["--recover", "--quiet"])
         .status()
         .is_ok_and(|status| status.success())
 }
@@ -165,6 +169,17 @@ fn admit(layout: &paths::Layout, parsed: &args::Args, argv: &[String]) -> Result
         (Some(txn), _) => LaunchIntent::TxnStart(txn.clone()),
         (None, Some(txn)) => LaunchIntent::Probe(txn.clone()),
         _ => LaunchIntent::Normal,
+    };
+    // A host setup started (`--txn-start`, `--health-probe`) has nobody in front of it: setup, or
+    // the recovery that takes it over, reports how the transaction ended. Like a headless entry it
+    // explains a refusal on stderr; a box here would sit on the desktop while that recovery
+    // replaces this process (W8 reverse-replay: INSTALL_LOCK_BUSY under a running recovery).
+    let unattended = headless || intent != LaunchIntent::Normal;
+    let tell = |text: &str| {
+        if unattended {
+            log(&layout.v3_root, &format!("admission refused: {text}"));
+        }
+        refuse(unattended, text);
     };
     let started = Instant::now();
     let mut recovered = false;
@@ -197,7 +212,7 @@ fn admit(layout: &paths::Layout, parsed: &args::Args, argv: &[String]) -> Result
                 std::thread::sleep(Duration::from_millis(500));
             }
             Admission::WaitForInstaller => {
-                refuse(headless, i18n::INSTALLING.get());
+                tell(i18n::INSTALLING.get());
                 return Err(3);
             }
             Admission::NeedsRecovery if !recovered => {
@@ -208,15 +223,12 @@ fn admit(layout: &paths::Layout, parsed: &args::Args, argv: &[String]) -> Result
                     .map(Path::to_path_buf)
                     .unwrap_or_default();
                 if !run_recovery(&root, &layout.app_dir) {
-                    refuse(
-                        headless,
-                        &i18n::install_state_incomplete(repair_entry_label()),
-                    );
+                    tell(&i18n::install_state_incomplete(repair_entry_label()));
                     return Err(3);
                 }
             }
             Admission::NeedsRecovery | Admission::RecoveryFailed => {
-                refuse(headless, &i18n::install_unfinished(repair_entry_label()));
+                tell(&i18n::install_unfinished(repair_entry_label()));
                 return Err(3);
             }
             Admission::Reject(reason) => {
