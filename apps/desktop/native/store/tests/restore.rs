@@ -1165,6 +1165,8 @@ fn every_table_with_a_project_column_is_accounted_for() {
         .iter()
         .copied()
         .chain(PROJECT_TABLES_HANDLED_ELSEWHERE.iter().map(|(t, _)| *t))
+        // 多机同步的本机状态：按范围恢复不碰（`sync_schema::SYNC_PROJECT_TABLES` 的说明）。
+        .chain(atm_store::sync_schema::SYNC_PROJECT_TABLES.iter().copied())
         .collect();
     for t in &tables {
         assert!(

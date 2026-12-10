@@ -111,6 +111,15 @@ fn next_lease_generation(runtime_dir: &Path) -> u64 {
 pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
     let runtime_dir = p.layout.runtime();
     std::fs::create_dir_all(&runtime_dir).map_err(|e| e.to_string())?;
+    // 库要套用新迁移时先做 PRE_MIGRATION 备份（ADR-009、ADR-019 §12）；做不成就不迁移、不开入口。
+    let at = atm_install_state::startup::iso_utc(atm_install_state::handoff::now_ms());
+    atm_store::backup_before_migration(&p.layout.database(), &p.layout.root.join("backups"), &at)
+        .map_err(|e| {
+        format!(
+            "back up {} before migrating: {e}",
+            p.layout.database().display()
+        )
+    })?;
     let store = Store::open(&p.layout.database(), Config::default())
         .map_err(|e| format!("open {}: {e}", p.layout.database().display()))?;
     // 离线恢复之后的第一次启动（R4）：推进各范围的 scope generation，记 `database.recovered`，删标记。

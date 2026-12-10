@@ -103,7 +103,10 @@ fn integrity(c: &Connection) -> (String, usize) {
 fn a_fresh_database_is_consistent_and_registered() {
     let c = fresh("fresh");
     assert_eq!(integrity(&c), ("ok".into(), 0));
-    assert_eq!(schema_version(&c).unwrap(), Some(1));
+    assert_eq!(
+        schema_version(&c).unwrap(),
+        Some(MIGRATIONS.last().unwrap().version)
+    );
     let journal: String = c
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();

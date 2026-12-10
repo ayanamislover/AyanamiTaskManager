@@ -1,0 +1,129 @@
+//! 读写连接上的同步钩子（规格 `docs/multi-device-sync.md` §3.4；WI-02）。
+//!
+//! ```text
+//! conn_flag: 只属于这个连接
+//! update_hook(op, db, table, rowid):   table == "sync_dirty" && op == INSERT → conn_flag = true
+//! rollback_hook():                     conn_flag = false；清空本事务的 TxState
+//! commit_hook() -> bool:               conn_flag 为真 → 清掉它并否决提交（随后触发 rollback_hook）
+//!                                      否则清空 TxState，放行
+//! sync::flush 成功后:                   conn_flag = false（[`ConnHooks::flushed`]）
+//! ```
+//!
+//! 作用是兜底「标了脏却忘了 flush」：触发器往 `sync_dirty` 插过行、而本事务没有 flush 掉，提交就被否决，
+//! 不会出现「业务行已提交、发件表里没有」的状态。从未开启同步的库里触发器从不写 `sync_dirty`，钩子永远放行。
+//!
+//! 钩子里不执行任何 SQL。`TxState`（§6.1.2 的本事务状态：ltx、hlc、base、ops…）属于 WI-03 的 flush，
+//! 这里只提供一个按连接存放、在提交与回滚时清空的槽位（[`ConnHooks::with_tx_state`]）。
+//!
+//! 已知限制（留给 WI-03）：`ROLLBACK TO SAVEPOINT` 不触发 rollback_hook，保存点里标的脏行被撤销后标志仍为真，
+//! 提交会被否决。现有生产代码不用保存点；flush 若要在保存点里工作，需要先 flush 或改成按 `sync_dirty` 复核。
+
+use rusqlite::Connection;
+use rusqlite::hooks::Action;
+use std::any::Any;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+type TxSlot = Option<Box<dyn Any + Send>>;
+
+/// 一个读写连接的钩子状态。
+#[derive(Default)]
+pub struct ConnHooks {
+    dirty: AtomicBool,
+    tx_state: Mutex<TxSlot>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl ConnHooks {
+    /// 本事务里触发器标过脏、且还没有 flush。
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::SeqCst)
+    }
+
+    /// flush 把 `sync_dirty` 清空之后调用（WI-03）。
+    pub fn flushed(&self) {
+        self.dirty.store(false, Ordering::SeqCst);
+    }
+
+    /// 本事务的状态槽：第一次访问时按 `T::default()` 建，提交或回滚时清空。槽里已经是别的类型时也重建。
+    pub fn with_tx_state<T, R>(&self, f: impl FnOnce(&mut T) -> R) -> R
+    where
+        T: Any + Send + Default,
+    {
+        let mut slot = lock(&self.tx_state);
+        if !slot.as_ref().is_some_and(|s| s.is::<T>()) {
+            *slot = Some(Box::new(T::default()));
+        }
+        let state = slot
+            .as_mut()
+            .and_then(|s| s.downcast_mut::<T>())
+            .expect("the slot was just filled with T");
+        f(state)
+    }
+
+    /// 本事务是否已经有状态（测试与诊断用）。
+    pub fn has_tx_state(&self) -> bool {
+        lock(&self.tx_state).is_some()
+    }
+
+    fn end_tx(&self) {
+        *lock(&self.tx_state) = None;
+    }
+
+    fn on_update(&self, action: Action, table: &str) {
+        if action == Action::SQLITE_INSERT && table == "sync_dirty" {
+            self.dirty.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// 返回 `true` 否决提交。
+    fn on_commit(&self) -> bool {
+        if self.dirty.swap(false, Ordering::SeqCst) {
+            return true;
+        }
+        self.end_tx();
+        false
+    }
+
+    fn on_rollback(&self) {
+        self.dirty.store(false, Ordering::SeqCst);
+        self.end_tx();
+    }
+}
+
+/// 连接（按 `sqlite3*` 句柄的地址）到它的钩子状态。只存弱引用：连接关闭时钩子闭包随之释放，条目自然失效。
+static REGISTRY: Mutex<Vec<(usize, Weak<ConnHooks>)>> = Mutex::new(Vec::new());
+
+fn key(conn: &Connection) -> usize {
+    // SAFETY: 只取句柄指针的数值当作连接的身份，不解引用、不经它调用 SQLite。
+    unsafe { conn.handle() as usize }
+}
+
+/// 给一个读写连接注册钩子（[`crate::configure`] 对每个读写连接调用）。重复注册会换掉旧的状态。
+pub fn install(conn: &Connection) -> rusqlite::Result<()> {
+    let hooks = Arc::new(ConnHooks::default());
+    let (u, c, r) = (hooks.clone(), hooks.clone(), hooks.clone());
+    conn.update_hook(Some(
+        move |action: Action, _db: &str, table: &str, _rowid: i64| u.on_update(action, table),
+    ))?;
+    conn.commit_hook(Some(move || c.on_commit()))?;
+    conn.rollback_hook(Some(move || r.on_rollback()))?;
+    let k = key(conn);
+    let mut reg = lock(&REGISTRY);
+    reg.retain(|(at, w)| *at != k && w.strong_count() > 0);
+    reg.push((k, Arc::downgrade(&hooks)));
+    Ok(())
+}
+
+/// 这个连接的钩子状态；没有注册过（只读连接、迁移前的旁路连接）时为 `None`。
+/// 返回的 `Arc` 只在当前事务里用，不要跨事务保存。
+pub fn of(conn: &Connection) -> Option<Arc<ConnHooks>> {
+    let k = key(conn);
+    lock(&REGISTRY)
+        .iter()
+        .find(|(at, _)| *at == k)
+        .and_then(|(_, w)| w.upgrade())
+}

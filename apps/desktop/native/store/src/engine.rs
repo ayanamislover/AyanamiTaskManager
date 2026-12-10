@@ -27,7 +27,7 @@
 //! 写线程空闲满 `idle_checkpoint` 时自己做 TRUNCATE（有读者或正在进行的 PASSIVE 挡着就下次再试）；
 //! 关闭时先停 checkpoint 线程，再做最后一次 TRUNCATE。
 
-use crate::{StoreError, configure, migrate};
+use crate::{StoreError, check_applied, configure, migrate};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -357,6 +357,16 @@ pub struct Store {
 impl Store {
     /// 打开（或新建）数据库，迁移到最新，启动写线程，打开只读连接。
     pub fn open(path: &Path, config: Config) -> Result<Store, StoreError> {
+        Store::open_with(path, config, true)
+    }
+
+    /// 同 [`Store::open`]，但不应用尚未应用的迁移（只核对已应用的都认得）：给迁移前的 PRE_MIGRATION 备份用
+    /// （[`crate::backup_before_migration`]）。这样打开的 Store 只用来做备份，不要交给服务层。
+    pub(crate) fn open_unmigrated(path: &Path, config: Config) -> Result<Store, StoreError> {
+        Store::open_with(path, config, false)
+    }
+
+    fn open_with(path: &Path, config: Config, migrate_now: bool) -> Result<Store, StoreError> {
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -385,7 +395,11 @@ impl Store {
         conn.pragma_update(None, "wal_autocheckpoint", 0)?;
         conn.pragma_update(None, "cache_size", -i64::from(config.cache_kib))?;
         conn.pragma_update(None, "journal_size_limit", config.wal_soft_limit as i64)?;
-        migrate(&conn)?;
+        if migrate_now {
+            migrate(&conn)?;
+        } else {
+            check_applied(&conn)?;
+        }
         let budget = Budget::install(&conn)?;
 
         let mut readers = Vec::with_capacity(config.readers);

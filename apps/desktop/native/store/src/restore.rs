@@ -51,6 +51,7 @@ pub const PROJECT_TABLES: &[&str] = &[
 ];
 
 /// 有 `project_id` 列、但不按上面的方式整表替换的表，以及各自的处理方式。新加带 `project_id` 的表必须登记到两处之一。
+/// 多机同步的本机状态表另列在 [`crate::sync_schema::SYNC_PROJECT_TABLES`]，恢复不碰它们。
 pub const PROJECT_TABLES_HANDLED_ELSEWHERE: &[(&str, &str)] = &[
     (
         "search_docs",

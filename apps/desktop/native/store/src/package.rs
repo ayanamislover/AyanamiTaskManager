@@ -81,6 +81,7 @@ pub const PACKAGED_TABLES: &[&str] = &[
 ];
 
 /// 有 `project_id` 列、但不进包的表与理由。新加带 `project_id` 的表必须登记到两处之一（用例核对）。
+/// 多机同步的本机状态表另列在 [`crate::sync_schema::SYNC_PROJECT_TABLES`]，一律不进包。
 pub const NOT_PACKAGED: &[(&str, &str)] = &[
     (
         "global_feed",

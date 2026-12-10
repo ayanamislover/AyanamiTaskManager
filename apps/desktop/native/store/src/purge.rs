@@ -615,7 +615,10 @@ pub fn delete_live_rows(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
         "DELETE FROM global_feed WHERE project_id = ?1 OR aggregate_id = ?1",
         [project_id],
     )?;
-    for table in PROJECT_ROWS {
+    for table in PROJECT_ROWS
+        .iter()
+        .chain(crate::sync_schema::SYNC_PROJECT_TABLES)
+    {
         tx.execute(
             &format!("DELETE FROM {table} WHERE project_id = ?1"),
             [project_id],
