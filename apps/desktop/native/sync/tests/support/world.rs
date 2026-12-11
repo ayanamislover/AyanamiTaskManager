@@ -315,8 +315,10 @@ pub type DispatchCall = (EnqueueInput, Option<(String, String, String)>);
 #[derive(Default)]
 pub struct FakeDispatch {
     pub reject: Option<(String, String)>,
-    /// 派单执行中途要做的事（模拟执行期间别的连接提交了外部改库，或本进程解除了暂扣）。
+    /// 派单执行中途要做的事（模拟执行期间别的连接提交了外部改库）。
     pub during: Option<Box<dyn Fn() + Send + Sync>>,
+    /// 快照读派单状态时要做的事（模拟读的那一刻别的连接提交了外部改库，派单器的状态由它算出）。
+    pub on_lookup: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     pub calls: Mutex<Vec<DispatchCall>>,
     pub runs: Mutex<std::collections::HashMap<String, DispatchRun>>,
 }
@@ -330,6 +332,9 @@ impl DispatchPort for FakeDispatch {
         }
     }
     fn run_for_task(&self, project: &str, key: &str) -> Option<DispatchRun> {
+        if let Some(hook) = self.on_lookup.lock().unwrap().take() {
+            hook();
+        }
         self.runs
             .lock()
             .unwrap()

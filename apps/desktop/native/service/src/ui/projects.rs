@@ -92,47 +92,14 @@ impl Service {
             .map_err(dom_read_error)
     }
 
-    /// 暂扣中的项目代码（多台电脑同步：项目里有外部直接改库留下的、或因此暂扣的本机修改，ADR-019 §2.1）。
-    /// 手机同步的出口据此过滤（用户决定：手机同步同样遵守「直接改库不同步」）。从未开启多机捕获的库永远为空。
-    pub fn sync_withheld_projects(
-        &self,
-        principal: &Principal,
-    ) -> Result<std::collections::BTreeSet<String>, DomainError> {
+    /// 同步出站是否整体暂停（用户决定 ATM-D-794）：库里有外部直接改库留下的、或暂停期间留下的标脏
+    /// （`atm_store::sync::paused`）。手机同步的唯一出口（`atm_sync::outbound`）在每次发出前查它。从未开启多机捕获
+    /// 的库永远为 `false`。
+    pub fn sync_paused(&self, principal: &Principal) -> Result<bool, DomainError> {
         capability::require(principal, Capability::ProjectRead)?;
         self.store()
-            .read(|tx| -> Result<_, DomainError> {
-                let mut codes = std::collections::BTreeSet::new();
-                for (project, _, _) in atm_store::sync::withheld(tx).map_err(db)? {
-                    let code: Option<String> = tx
-                        .query_row("SELECT code FROM projects WHERE id = ?1", [&project], |r| {
-                            r.get(0)
-                        })
-                        .optional()
-                        .map_err(db)?;
-                    codes.extend(code);
-                }
-                Ok(codes)
-            })
+            .read(|tx| atm_store::sync::paused(tx).map_err(db))
             .map_err(dom_read_error)
-    }
-
-    /// 本进程里暂扣被解除过几次（`atm_store::sync::release_generation`）：手机回执在执行前后比较它。
-    pub fn sync_release_generation(&self) -> u64 {
-        atm_store::sync::release_generation()
-    }
-
-    /// 在同一个只读快照里做一组读（`Store::read_pinned`）：闭包里经服务层的读接口都看到同一个快照。
-    /// 手机快照用它让暂扣检查与内容读取一致（评审 WI-03 R5-P1-02）。
-    pub fn read_consistent<R>(&self, f: impl FnOnce() -> R) -> Result<R, DomainError> {
-        self.store().read_pinned(f).map_err(|e| {
-            dom_read_error(match e {
-                atm_store::ReadError::Busy => atm_store::ReadError::Busy,
-                atm_store::ReadError::OverBudget => atm_store::ReadError::OverBudget,
-                atm_store::ReadError::Panicked => atm_store::ReadError::Panicked,
-                atm_store::ReadError::Sqlite(e) => atm_store::ReadError::Sqlite(e),
-                atm_store::ReadError::Rejected(never) => match never {},
-            })
-        })
     }
 
     /// 一个项目的界面形状（写入回执、`GET /projects/:code`）。按代码或 id 找，不看生命周期。

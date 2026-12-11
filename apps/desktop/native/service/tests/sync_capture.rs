@@ -138,7 +138,7 @@ fn an_unsynced_project_writes_no_sync_state() {
     }
 }
 
-/// 评审 R2-P1-01（服务层）：外部工具改了任务标题，Agent 随后只改描述。写入照常成功，但项目整体暂扣：发件表不
+/// 评审 R2-P1-01（服务层）：外部工具改了任务标题，Agent 随后只改描述。写入照常成功，但出站整体暂停：发件表不
 /// 增加（`work.updated` 的载荷带着当前标题，发出去就泄露了外部修改），暂扣列表里有这个任务与事件。
 #[test]
 fn an_agent_edit_of_an_externally_changed_task_succeeds_but_is_withheld() {
@@ -175,7 +175,7 @@ fn an_agent_edit_of_an_externally_changed_task_succeeds_but_is_withheld() {
 }
 
 /// 评审 R3-P1-01：外部改了标题之后，Agent 只领取（只改 `wis`，`wic` 不再标脏）、再改负责人。`work.claimed` 等事件
-/// 的载荷带着当前标题；项目整体暂扣，发件表的 op 和事件里都没有外部标题，被扣的单元与事件都能查到。
+/// 的载荷带着当前标题；出站整体暂停，发件表的 op 和事件里都没有外部标题，被扣的单元与事件都能查到。
 #[test]
 fn an_agent_status_change_after_an_external_title_change_publishes_neither_op_nor_event() {
     let w = world("sync-capture-withheld-status");
@@ -282,8 +282,8 @@ fn a_knowledge_save_authored_from_a_withheld_project_is_withheld() {
 }
 
 /// 评审 R5-P1-01（服务层），评审给的生产路径：PA 的一条记录被外部改了正文；用户把它预览成知识草稿、按原样保存
-/// （用户保存没有 `publishedBy`，只有来源引用）。知识库是共享范围，有项目暂扣就一并暂扣：本机照常保存，发件表
-/// 不增加，外部正文没有出去，暂扣列表里有这条知识。
+/// （用户保存没有 `publishedBy`，只有来源引用）。库里有外部标脏，出站整体暂停（ATM-D-794）：本机照常保存，
+/// 发件表不增加，外部正文没有出去，暂停列表里有这条知识。
 #[test]
 fn a_record_distilled_into_knowledge_while_its_project_is_withheld_is_withheld() {
     let w = world("sync-capture-distill");
@@ -356,38 +356,73 @@ fn a_record_distilled_into_knowledge_while_its_project_is_withheld_is_withheld()
     );
 }
 
-/// 评审 R5-P1-02：`read_consistent` 里的读都落在同一个快照上。确定性的同步点：在读暂扣集合之后、读任务内容
-/// 之前，用另一个连接提交一次外部改库（改标题并留下标脏）。快照里两者都看不到这次提交，暂扣集合与内容一致；
-/// 出了 `read_consistent` 再读，两者都看得到。
+/// 评审 R6-P1-01，用户决定 ATM-D-794（整体暂停）：外部改了 PA 的会话 S1 的作者；Agent 带着 S1 把一条 Quick
+/// 晋升到另一个项目 EMP（也在同步）。S1 的作者会被写进 EMP 的任务（`created_by_agent_id`）和事件。按整体暂停，
+/// 库里有外部标脏，什么都不发：本机照常晋升，发件表不增加，外部作者没有出去，EMP 写过的任务留标脏；
+/// `sync_paused` 为真。
 #[test]
-fn a_consistent_read_sees_the_withheld_set_and_the_content_from_one_snapshot() {
-    let w = world("sync-consistent-read");
+fn a_quick_promoted_into_another_project_while_paused_publishes_nothing() {
+    let w = world("sync-capture-quick");
     sync_pa(&w);
-    let key = w.task("原标题");
-    let (held, title) = w
+    w.exec("INSERT INTO sync_scope VALUES ('PE', 'base')");
+    let quick = w
         .svc
-        .read_consistent(|| {
-            let held = w.svc.sync_withheld_projects(&user()).unwrap();
-            let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
-            raw.execute(
-                "UPDATE work_items SET title = '外部标题' WHERE project_id = 'PA' AND title = '原标题'",
+        .quick_create(
+            &user(),
+            atm_service::quick::QuickCreateRequest {
+                title: "晋升".into(),
+                ..Default::default()
+            },
+            "q1",
+        )
+        .unwrap()
+        .result["quick"]
+        .clone();
+    assert!(!w.svc.sync_paused(&user()).unwrap());
+    let records = w.count("SELECT count(*) FROM sync_outbox");
+    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+    raw.execute(
+        "UPDATE agent_sessions SET agent_id = 'codex' WHERE project_id = 'PA' AND id = 'S1'",
+        [],
+    )
+    .unwrap();
+    drop(raw);
+    assert!(w.svc.sync_paused(&user()).unwrap());
+    w.svc
+        .quick_promote(
+            &agent(),
+            quick["key"].as_str().unwrap(),
+            atm_service::quick::QuickPromoteRequest {
+                expected_version: quick["version"].as_i64().unwrap(),
+                target_project: Some("EMP".into()),
+                session: Some("S1".into()),
+                ..Default::default()
+            },
+            "p1",
+        )
+        .unwrap();
+    let author: String = w
+        .svc
+        .store()
+        .read(|tx| {
+            tx.query_row(
+                "SELECT created_by_agent_id FROM work_items WHERE project_id = 'PE' AND source_quick_id IS NOT NULL",
                 [],
+                |r| r.get(0),
             )
-            .unwrap();
-            (held, w.col(&key, "title"))
         })
         .unwrap();
-    assert!(held.is_empty());
-    assert_eq!(title, json!("原标题"));
-    assert_eq!(
-        w.svc
-            .sync_withheld_projects(&user())
-            .unwrap()
-            .into_iter()
-            .collect::<Vec<_>>(),
-        ["ATM"]
+    assert_eq!(author, "codex", "the external author reached EMP locally");
+    assert_eq!(w.count("SELECT count(*) FROM sync_outbox"), records);
+    let held = w
+        .svc
+        .store()
+        .read(|tx| atm_store::sync::withheld(tx))
+        .unwrap();
+    assert!(
+        held.iter().any(|(p, t, _)| p == "PE" && t == "wic"),
+        "{held:?}"
     );
-    assert_eq!(w.col(&key, "title"), json!("外部标题"));
 }
 
 /// 一次直接走 `Service::write` 的写入：action 改一个复制列，`settle_in_action` 决定它自己落不落账。

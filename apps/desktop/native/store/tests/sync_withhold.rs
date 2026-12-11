@@ -1,6 +1,6 @@
-//! 暂扣（WI-03 评审 R2、R3；ADR-019 §2.1「直接改库」不同步）：项目里有外部直接改库留下的标脏，本机之后在这个
-//! 项目里的写入照常成功，但镜像、闭包、事件一概不发，每个写过的单元留一行标脏；别的项目照常。同一事务多次 flush
-//! 时结果只取决于事务末尾。另有 flush 失败的锁存（R2-P2-01）。
+//! 整体暂停（ADR-019 §2.1「直接改库」不同步；用户决定 ATM-D-794）：库里有外部直接改库留下的标脏时，本机之后的
+//! 写入照常成功，但所有项目、知识库的镜像、闭包、事件一概不发，每个写过的单元留一行标脏。同一事务多次 flush 时
+//! 结果只取决于事务末尾。另有 flush 失败的锁存（R2-P2-01）。
 
 mod sync_support;
 
@@ -78,11 +78,11 @@ fn unit(t: &str, id: &str) -> (String, String) {
     (t.to_owned(), format!("\"{id}\""))
 }
 
-/// 评审 R2 路径一与 R3-P1-01：外部改了 W2 的标题。之后本机在 P1 里的写入——同一单元的另一列、只改另一组
-/// （`wis`）、别的任务、带着当前标题的事件——都照常成功，但一概不发：原始状态一字节不动，每个写过的单元留一行
-/// 标脏（W2 的 `wic` 已有外部那一行，不再多留）。P2 照常发出。
+/// 评审 R2 路径一与 R3-P1-01：外部改了 P1 的 W2 的标题。之后本机的写入——同一单元的另一列、只改另一组
+/// （`wis`）、别的任务、带着当前标题的事件、另一个项目 P2——都照常成功，但一概不发：原始状态一字节不动，每个
+/// 写过的单元留一行标脏（W2 的 `wic` 已有外部那一行，不再多留）。
 #[test]
-fn an_external_change_holds_back_everything_the_project_writes() {
+fn an_external_change_pauses_everything() {
     let (db, mut c) = setup("withhold-project");
     write(
         &mut c,
@@ -126,18 +126,19 @@ fn an_external_change_holds_back_everything_the_project_writes() {
         ]
     );
     assert_eq!(count(&c, "SELECT count(*) FROM sync_dirty"), 4);
+    assert!(sync::paused(&c).unwrap());
 
+    // 另一个项目也不发（ATM-D-794；评审 R6-P1-01 的跨项目作者身份由此一并挡住）。
     write(
         &mut c,
         "UPDATE work_items SET title = 'p2' WHERE project_id = 'P2' AND id = 'W2'",
     );
-    let out = outbox(&c);
-    let last = out.last().unwrap();
-    assert_eq!(last.project, "P2");
-    assert!(op(&last.rec.ops, "wic", &json!("W2")).is_some());
-    for o in &out {
-        assert!(!o.rec.to_json().to_string().contains("external"));
-    }
+    assert_eq!(raw_state(&c), before, "nothing of P2 published either");
+    assert!(sync::withheld(&c).unwrap().contains(&(
+        "P2".to_string(),
+        "wic".to_string(),
+        "\"W2\"".to_string()
+    )));
 }
 
 /// 评审 R2 路径二：外部新建 W9，本机让 W1 引用它。W9 不补发，W1 也不发；暂扣列表里有两者。从没发布过的项目
@@ -235,11 +236,10 @@ fn a_later_flush_drops_what_the_transaction_no_longer_needs() {
     assert!(held(&c).is_empty());
 }
 
-/// 评审 R4-P2-01：同一事务里既写暂扣的 P1，又写 P2 与知识库，两次 flush，提交后重开。P1 的单元与事件、知识库
-/// （共享范围，R5-P1-01）全部留标脏、一点不发；P2 的单元与事件照常发出，第二次 flush 的重算不撤掉它们；流水位
-/// 只有发出的项目才有。
+/// 评审 R4-P2-01 按整体暂停：同一事务里写 P1、P2 与知识库，两次 flush，提交后重开。外部只改了 P1，但三处
+/// 全部留标脏、一点不发，流水位不动。
 #[test]
-fn one_transaction_spanning_a_withheld_project_and_others_keeps_them_apart() {
+fn one_transaction_spanning_several_scopes_publishes_none_of_them() {
     let (db, mut c) = setup("withhold-mixed");
     knowledge(&c);
     capture(&c, "", &["kb"]);
@@ -251,7 +251,7 @@ fn one_transaction_spanning_a_withheld_project_and_others_keeps_them_apart() {
         &db,
         "UPDATE work_items SET title = 'external' WHERE project_id = 'P1' AND id = 'W2'",
     );
-    let n = outbox(&c).len();
+    let before = raw_state(&c);
     {
         let tx = c.transaction().unwrap();
         tx.execute_batch(&format!(
@@ -276,61 +276,27 @@ fn one_transaction_spanning_a_withheld_project_and_others_keeps_them_apart() {
     }
     drop(c);
     let c = atm_store::open(&db).unwrap();
-    let out = outbox(&c);
-    let new: Vec<_> = out[n..].iter().collect();
-    assert!(new.iter().all(|o| o.project != "P1"), "nothing of P1");
-    let p2: Vec<_> = new.iter().filter(|o| o.project == "P2").collect();
-    let p2_ops: Vec<_> = p2.iter().flat_map(|o| o.rec.ops.clone()).collect();
-    for id in ["W2", "W3"] {
-        assert!(op(&p2_ops, "wic", &json!(id)).is_some(), "P2 {id}");
-    }
-    assert!(p2.iter().any(|o| o.rec.ev.iter().any(|e| e["id"] == "E8")));
-    // 知识库是共享范围：有项目暂扣，它就一并暂扣（评审 R5-P1-01）。
-    assert!(
-        new.iter().all(|o| !o.project.is_empty()),
-        "the knowledge base is held too"
-    );
-    for o in &new {
-        let text = o.rec.to_json().to_string();
-        assert!(!text.contains("external") && !text.contains("p1a") && !text.contains("p1b"));
-    }
-    let projects: std::collections::BTreeSet<String> = sync::withheld(&c)
-        .unwrap()
-        .into_iter()
-        .map(|u| u.0)
-        .collect();
-    assert_eq!(projects.into_iter().collect::<Vec<_>>(), ["", "P1"]);
-    let h = held(&c);
-    for u in [
-        unit("wic", "W2"),
-        unit("wic", "W3"),
-        unit("wic", "W1"),
-        unit("$ev", "E9"),
+    assert_eq!(raw_state(&c), before);
+    let all = sync::withheld(&c).unwrap();
+    for (p, t, id) in [
+        ("P1", "wic", "\"W2\""),
+        ("P1", "wic", "\"W3\""),
+        ("P1", "wic", "\"W1\""),
+        ("P1", "$ev", "\"E9\""),
+        ("P2", "wic", "\"W2\""),
+        ("P2", "wic", "\"W3\""),
+        ("P2", "$ev", "\"E8\""),
+        ("", "kb", "\"old\""),
     ] {
-        assert!(h.contains(&u), "{u:?} in {h:?}");
+        let u = (p.to_string(), t.to_string(), id.to_string());
+        assert!(all.contains(&u), "{u:?} in {all:?}");
     }
-    assert_eq!(
-        count(
-            &c,
-            "SELECT count(*) FROM sync_streams WHERE project_id = 'P1'"
-        ),
-        0
-    );
-    let last_p2: i64 = c
-        .query_row(
-            "SELECT applied_q FROM sync_streams WHERE project_id = 'P2'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(last_p2, p2.last().unwrap().q);
 }
 
-/// 评审 R5-P1-01：知识库是共享范围（作者身份、从项目记录提炼的正文、手工复制都能把项目内容带进来），不追踪
-/// 来源：只要有任何项目暂扣，知识库的写入就一并暂扣，与作者是谁、有没有 `publishedBy` 无关；没有暂扣项目时照常
-/// 发布。暂扣时写过的知识留行，之后即使所有项目的外部行都清掉，知识库也要等用户处理（TODO(WI-11)）。
+/// 评审 R5-P1-01 按整体暂停：知识库的写入与作者是谁、有没有 `publishedBy` 无关，暂停时一律不发；没有外部标脏时
+/// 照常发布。暂停时写过的知识留行，之后即使外部行都清掉，这些行本身仍让出站暂停，等用户处理（TODO(WI-11)）。
 #[test]
-fn any_withheld_project_withholds_the_knowledge_base() {
+fn an_external_change_pauses_the_knowledge_base() {
     let (db, mut c) = setup("withhold-kb");
     knowledge(&c);
     capture(&c, "", &["kb"]);
@@ -387,24 +353,12 @@ fn any_withheld_project_withholds_the_knowledge_base() {
     assert_eq!(raw_state(&c), before);
 }
 
-/// 共享范围只有知识库：复制单元里项目表达式不是本行项目 id 的只有 `kb`。新增别的共享范围时这里变红，提醒把它
-/// 加进 `capture::run` 的共享范围规则（评审 R5-P1-01）。
-#[test]
-fn the_knowledge_base_is_the_only_shared_scope() {
-    let shared: Vec<&str> = atm_store::sync_schema::UNITS
-        .iter()
-        .filter(|u| !(u.project.contains("project_id") || u.project == "{r}.id"))
-        .map(|u| u.code)
-        .collect();
-    assert_eq!(shared, ["kb"]);
-}
-
-/// 评审 R5-P2-01：事务稳定性保护的直接验证。正常生产路径里，一个项目在事务中不会从「已发布」变成「暂扣」；这里
-/// 用测试注入造出这个情形——事务里插一行 P1 的标脏，再从本连接的归属里拿掉它，让它看起来像外部行。flush 报
+/// 评审 R5-P2-01：事务稳定性保护的直接验证。正常生产路径里，事务中途不会出现外部标脏（单写者）；这里用测试注入
+/// 造出这个情形——事务里插一行 P1 的标脏，再从本连接的归属里拿掉它，让它看起来像外部行。flush 报
 /// `SYNC_QUARANTINE_CHANGED`，之后的 flush 报 `SYNC_FLUSH_FAILED`，提交被否决；回滚后业务行与同步状态都回到
 /// 事务开始时。
 #[test]
-fn a_project_turning_withheld_mid_transaction_fails_the_transaction() {
+fn an_external_mark_appearing_mid_transaction_fails_the_transaction() {
     let (_db, mut c) = setup("withhold-changed");
     write(
         &mut c,

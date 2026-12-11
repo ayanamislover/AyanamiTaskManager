@@ -1,5 +1,5 @@
-//! flush 的捕获部分（§6.1.2）：读本连接的 `sync_dirty`，决定哪些项目暂扣，其余交给 [`super::plan`] 算出要发的
-//! 单元，写进原始状态（`sync_heads` / `sync_versions` / `sync_acts` / `sync_rows` / `sync_known`），事件收进
+//! flush 的捕获部分（§6.1.2）：读本连接的 `sync_dirty`；库里有外部标脏时整体暂停（什么都不发），否则交给
+//! [`super::plan`] 算出要发的单元，写进原始状态（`sync_heads` / `sync_versions` / `sync_acts` / `sync_rows` / `sync_known`），事件收进
 //! 本事务，最后交给 [`super::records`] 拆分写进发件表。
 //!
 //! 同一事务里每次 flush 都整体重算：先把本事务写过的原始状态恢复成事务开始时的样子，再按本事务标过脏的全部单元
@@ -8,7 +8,7 @@
 use atm_sync_protocol::desk::ids::new_ltx;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use super::plan::{self, Effect, Planner, Slot};
 use super::state::{Head, TxState};
@@ -114,9 +114,9 @@ fn foreign(
     Ok(out)
 }
 
-/// 落账。`fresh` 是本连接自上次 flush 以来插进 `sync_dirty` 的 rowid：只认这些行（和本事务暂扣时留下的
-/// [`TxState::kept`]），别的连接留下的行不读、不删（ADR §2.1「直接改库」不同步，R1-P1-01），只用来判断哪些项目
-/// 有没发布的外部修改（评审 R3）。返回本次发出的单元（投影的输入）。
+/// 落账。`fresh` 是本连接自上次 flush 以来插进 `sync_dirty` 的 rowid：只认这些行（和本事务暂停时留下的
+/// [`TxState::kept`]），别的连接留下的行不读、不删（ADR §2.1「直接改库」不同步，R1-P1-01），只用来判断出站是否
+/// 整体暂停（用户决定 ATM-D-794）。返回本次发出的单元（投影的输入）。
 pub(crate) fn run(
     conn: &Connection,
     st: &mut TxState,
@@ -147,27 +147,22 @@ pub(crate) fn run(
         .collect::<rusqlite::Result<HashSet<(String, String)>>>()?;
     let own: HashSet<i64> = fresh.iter().chain(&kept).map(|m| m.rowid).collect();
     let foreign = foreign(conn, &own)?;
-    // 暂扣按项目（评审 R3）：项目里有不属于本事务的标脏，说明它的本机行里有没发布的外部修改。ATM 在这个项目里
-    // 的任何输出——镜像、闭包、事件载荷、从别的行派生的值（摘要草稿、会话复制、未改列的标题……）——都可能带着它，
-    // 所以本事务在这个项目里什么都不发。这些行在事务里不会变（单写者；本连接插的行都是自己的），所以一个项目
-    // 在整个事务里要么一直暂扣、要么一直不暂扣，后一次 flush 不会撤回前一次发出的内容。
-    let mut held: BTreeSet<String> = foreign.iter().map(|u| u.0.clone()).collect();
-    // 共享范围（评审 R5-P1-01）：知识库（项目 `""`）不属于任何项目，却能吸收任何项目的内容（作者身份、从项目记录
-    // 提炼的正文、用户手工复制……），无法逐条追踪来源。所以只要有任何项目暂扣，知识库就一并暂扣。复制单元里只有
-    // 它一个共享范围（`sync_schema::UNITS` 里项目表达式不是本行项目 id 的只有 `kb`）。
-    if held.iter().any(|p| !p.is_empty()) {
-        held.insert(String::new());
-    }
-    if let Some(p) = held.intersection(&st.published).next() {
+    // 整体暂停（用户决定 ATM-D-794，取代按项目暂扣）：库里只要有一行不属于本事务的标脏——外部直接改库留下的，
+    // 或以前暂停时留下的——本机的行里就有没发布的外部修改，而 ATM 的任何输出（镜像、闭包、事件载荷、跨项目或
+    // 进知识库的派生值）都可能带着它。所以本事务什么都不发，不分项目、范围。
+    let paused = !foreign.is_empty();
+    // 事务内稳定：外部行在本事务里不会出现（单写者：本事务写过之后一直持有写锁，本连接插的行都归本事务），所以
+    // 暂停与否在整个事务里不变。万一违反（先发过、后暂停），报错回滚，不留下「发了一半」的事务。
+    if paused && !st.published.is_empty() {
         return Err(internal(
             "SYNC_QUARANTINE_CHANGED",
-            format!("项目 {p} 在本事务里先发布、后暂扣"),
+            "本事务先发布、后出现外部标脏",
         ));
     }
     let mut dirty = Vec::new();
     for (project, code, id_text) in st.units.clone() {
         st.projects.insert(project.clone());
-        if held.contains(&project) {
+        if paused {
             continue;
         }
         let id: Value = serde_json::from_str(&id_text)
@@ -184,7 +179,7 @@ pub(crate) fn run(
     let touched = apply(conn, st, planner.plan)?;
     st.published.extend(st.ops.keys().cloned());
     st.published.extend(st.ev.keys().cloned());
-    keep_marks(conn, st, fresh.into_iter().chain(kept), &held, &foreign)?;
+    keep_marks(conn, st, fresh.into_iter().chain(kept), paused, &foreign)?;
     for project in st.projects.clone() {
         records::write(conn, st, &space, &project)?;
     }
@@ -292,23 +287,23 @@ fn apply(
     Ok(touched)
 }
 
-/// 暂扣项目里本连接标过脏的单元（含事件）各留一行标脏，好让以后的事务和 [`super::withheld`] 认出它们；这个单元
-/// 已经有别的行（外部的或以前暂扣的）就不用再留。没暂扣的项目删掉本连接的行。
+/// 暂停时本连接标过脏的单元（含事件）各留一行标脏，好让以后的事务和 [`super::withheld`] 认出它们；这个单元
+/// 已经有别的行（外部的或以前暂停时留下的）就不用再留。不暂停时删掉本连接的行。
 ///
-/// 一个项目在整个事务里暂扣与否不变（见 [`run`]），所以本事务任何一次 flush 标过的单元都在 `rows`（本次新标的
-/// 加上以前留下的）里：前面 flush 发出过的单元所在的项目不会在后面变成暂扣（评审 R3-P1-02）。
+/// 暂停与否在整个事务里不变（见 [`run`]），所以本事务任何一次 flush 标过的单元都在 `rows`（本次新标的加上以前
+/// 留下的）里（评审 R3-P1-02）。
 fn keep_marks(
     conn: &Connection,
     st: &mut TxState,
     rows: impl Iterator<Item = Mark>,
-    held: &BTreeSet<String>,
+    paused: bool,
     foreign: &HashSet<(String, String, String)>,
 ) -> rusqlite::Result<()> {
     let (mut keep, mut drop) = (Vec::new(), Vec::new());
     let mut seen = HashSet::new();
     for m in rows {
         let unit = (m.project.clone(), m.code.clone(), m.id.clone());
-        if held.contains(&m.project) && !foreign.contains(&unit) && seen.insert(unit) {
+        if paused && !foreign.contains(&unit) && seen.insert(unit) {
             keep.push(m.rowid);
         } else {
             drop.push(m.rowid);

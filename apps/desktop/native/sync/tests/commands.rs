@@ -634,15 +634,11 @@ fn a_phone_cannot_do_anything_but_create_and_dispatch() {
     c.stop();
 }
 
-/// 评审 WI-03 R5-P1-03：命令所属项目在多台电脑同步里暂扣（库里有外部直接改库留下的标脏）时，建任务、派单都不
-/// 执行，回执由出口换成固定的「项目暂扣中」，只有命令 ID、时间与错误码，不带任何业务字段（任务状态、领取会话、
-/// key、项目名都没有）。另一个项目照常。
+/// 评审 WI-03 R5-P1-03，用户决定 ATM-D-794：库里有外部直接改库留下的标脏时同步出站整体暂停。手机发来的建任务、
+/// 派单都不执行（哪个项目都一样），回执是固定的「同步已暂停」，只有命令 ID、时间与错误码，不带任何业务字段。
 #[test]
-fn commands_for_a_withheld_project_get_a_generic_ack_and_do_nothing() {
-    let w = world(
-        "cmd-withheld",
-        &[("PA", "ALPHA", true), ("PB", "BETA", true)],
-    );
+fn commands_while_sync_is_paused_get_a_generic_ack_and_do_nothing() {
+    let w = world("cmd-paused", &[("PA", "ALPHA", true), ("PB", "BETA", true)]);
     let key = w.seed_task("ALPHA", "已有任务");
     let dispatch = Arc::new(FakeDispatch::default());
     let c = w.connector_with(Opts {
@@ -657,10 +653,11 @@ fn commands_for_a_withheld_project_get_a_generic_ack_and_do_nothing() {
         [],
     )
     .unwrap();
-    let before = w.task_keys("ALPHA");
+    let (alpha, beta) = (w.task_keys("ALPHA"), w.task_keys("BETA"));
     for input in [
         json!({ "type": "task.create", "body": { "project": "ALPHA", "title": "不该建出来", "dispatch": true } }),
         json!({ "type": "task.dispatch", "body": { "project": "ALPHA", "key": key } }),
+        json!({ "type": "task.create", "body": { "project": "BETA", "title": "也不该建出来" } }),
     ] {
         let id = phone.send(input);
         let ack = phone.await_ack(&id);
@@ -673,15 +670,21 @@ fn commands_for_a_withheld_project_get_a_generic_ack_and_do_nothing() {
         fields.sort_unstable();
         assert_eq!(fields, ["at", "error", "id", "ok", "v"], "{ack}");
         assert_eq!(ack["ok"], json!(false));
-        assert_eq!(ack["error"]["code"], "PROJECT_WITHHELD");
+        assert_eq!(ack["error"]["code"], "SYNC_PAUSED");
         let text = ack.to_string();
         assert!(!text.contains("ALPHA") && !text.contains(&key) && !text.contains("已有任务"));
     }
-    assert_eq!(w.task_keys("ALPHA"), before, "nothing created");
+    assert_eq!(
+        (w.task_keys("ALPHA"), w.task_keys("BETA")),
+        (alpha, beta),
+        "nothing created"
+    );
     assert!(
         dispatch.calls.lock().unwrap().is_empty(),
         "nothing dispatched"
     );
+    // 解除（TODO(WI-11) 的出口）之后照常。
+    raw.execute("DELETE FROM sync_dirty", []).unwrap();
     let id = phone
         .send(json!({ "type": "task.create", "body": { "project": "BETA", "title": "照常" } }));
     assert_eq!(phone.await_ack(&id)["ok"], json!(true));

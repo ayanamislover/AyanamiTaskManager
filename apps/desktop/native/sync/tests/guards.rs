@@ -85,16 +85,17 @@ fn the_guard_recognises_every_forbidden_form() {
     assert!(hits("let dir = home.join(\".codex\").join(\"config.toml\");").len() == 1);
 }
 
-/// 评审 WI-03 R5-P1-02/03：发往手机的内容只能经 `src/outbound.rs`（暂扣过滤的唯一出口）写进中继。别的源码文件
-/// 出现写中继的调用即红；`space.rs` 是这些方法的定义处，`relay.rs` 定义 `put_document`。注释里的同名文字不算。
+/// 评审 WI-03 R5-P1-02/03、R6-P3-01：发往手机的内容只能经 `src/outbound.rs`（同步暂停的唯一出口）写进中继。
+/// 别的源码文件出现写中继的调用即红——方法调用（`.name(`）与关联函数调用（`::name(`）都算；`space.rs` 是这些
+/// 方法的定义处，`relay.rs` 定义 `put_document`。注释里的同名文字不算。
 const RELAY_WRITES: &[&str] = &[
-    ".write_head(",
-    ".write_project(",
-    ".write_ack(",
-    ".write_device(",
-    ".write_revoked(",
-    ".write_object(",
-    ".put_document(",
+    "write_head(",
+    "write_project(",
+    "write_ack(",
+    "write_device(",
+    "write_revoked(",
+    "write_object(",
+    "put_document(",
 ];
 
 fn code_lines(text: &str) -> Vec<(usize, String)> {
@@ -115,12 +116,14 @@ fn relay_writes(text: &str) -> Vec<String> {
     }
     let text: String = compact.iter().collect();
     let mut out = Vec::new();
-    for w in RELAY_WRITES {
-        let mut at = 0;
-        while let Some(found) = text[at..].find(w) {
-            let byte = at + found;
-            out.push(format!("{}: {w}", line_of[text[..byte].chars().count()]));
-            at = byte + w.len();
+    for name in RELAY_WRITES {
+        for w in [format!(".{name}"), format!("::{name}")] {
+            let mut at = 0;
+            while let Some(found) = text[at..].find(&w) {
+                let byte = at + found;
+                out.push(format!("{}: {w}", line_of[text[..byte].chars().count()]));
+                at = byte + w.len();
+            }
         }
     }
     out
@@ -158,4 +161,36 @@ fn everything_sent_to_the_phone_goes_through_the_outbound_gate() {
     );
     assert_eq!(relay_writes("    store . write_ack (&ack)?;").len(), 1);
     assert_eq!(relay_writes("    // store.write_ack(&ack)?;").len(), 0);
+    assert_eq!(
+        relay_writes("    SpaceStore::write_ack(&store, &ack)?;").len(),
+        1
+    );
+    assert_eq!(
+        relay_writes("    pub fn write_ack(&self, doc: &Value) {").len(),
+        0
+    );
+}
+
+/// 中继客户端与空间存储只在 atm-sync 里用：别的 crate 的源码出现它们即红（出口守卫只扫 atm-sync）。
+#[test]
+fn no_other_crate_talks_to_the_relay() {
+    let native = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = Vec::new();
+    for e in std::fs::read_dir(native).unwrap().flatten() {
+        let src = e.path().join("src");
+        if src.is_dir() && e.file_name() != "sync" {
+            sources(&src, &mut files);
+        }
+    }
+    assert!(files.len() > 50, "{}", files.len());
+    let mut found = Vec::new();
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap();
+        for word in ["SpaceStore", "RelayClient", "put_document"] {
+            if text.contains(word) {
+                found.push(format!("{}: {word}", f.display()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
 }

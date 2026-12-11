@@ -10,8 +10,9 @@
 //! ```
 //!
 //! 没注册钩子的连接（外部工具、手工 SQL）写入时触发器也会标脏，但 flush 只认 update_hook 记下的本连接的行，
-//! 外部的标脏不发出（ADR §2.1「直接改库」不同步），留在表里由 [`withheld`] 列出。有这种标脏的项目整体暂扣：
-//! 本机之后在这个项目里的写入照常成功，但什么都不发（`capture::run`，评审 R3）。
+//! 外部的标脏不发出（ADR §2.1「直接改库」不同步），留在表里由 [`withheld`] 列出。库里有这种标脏时出站整体暂停
+//! （[`paused`]，用户决定 ATM-D-794）：本机之后的写入照常成功，但所有项目、知识库什么都不发，手机同步也停
+//! （`atm_sync::outbound`）。
 //!
 //! 从未开启同步的库：`sync_scope` 是空的，触发器不写 `sync_dirty`，没有连接碰过同步记账；进程里也没有别的连接
 //! 在用同步记账时，[`flush`] / [`settle`] 只做一次原子读就返回，提交钩子也只做一次原子读：不进入捕获 SQL、锁和
@@ -166,27 +167,28 @@ fn flush_unhooked(_conn: &Connection) -> rusqlite::Result<Flushed> {
     Ok(Flushed::default())
 }
 
-/// 暂扣的内容（评审 R2、R3）：`sync_dirty` 里不属于本连接本事务、还没落账的行。两种来源：
+/// 暂停中的内容：`sync_dirty` 里不属于本连接本事务、还没落账的行。两种来源：
 ///
 /// - 没注册钩子的连接（外部工具、手工 SQL）在同步范围打开时改了复制列。ADR §2.1：这类修改不同步。
-/// - 本机经 ATM 在有上面那种行的项目里写入（含事件）。ATM 的输出可能取自这个项目里任何一行（镜像整行、事件
-///   载荷里没改的标题、摘要草稿汇总别的任务、会话行整行复制……），无法逐个证明没带上外部修改，所以本机写入照常
-///   成功，但整个项目都不发，每个写过的单元留一行标脏在这里。
+/// - 暂停期间本机经 ATM 写过的单元（含事件）。ATM 的输出可能取自任何一行（镜像整行、事件载荷里没改的标题、
+///   摘要草稿汇总别的任务、Quick 晋升带上别的项目的会话作者、提炼进知识库的记录正文……），无法逐个证明没带上
+///   外部修改，所以本机写入照常成功，但什么都不发，每个写过的单元留一行标脏在这里。
 ///
-/// 项目只要还有一行，就一直暂扣。暂扣不改原始状态：`sync_heads`、`sync_acts`、`sync_rows`、`sync_known` 都停在
-/// 上一次发出时。
+/// 只要还有一行，出站就整体暂停（[`paused`]）。暂停不改原始状态：`sync_heads`、`sync_acts`、`sync_rows`、
+/// `sync_known`、流水位都停在上一次发出时。
 ///
-/// TODO(WI-11)：设置页按项目列出这些单元，让用户二选一，在一个经 flush 的写事务里做完并删掉这个项目的全部行：
+/// TODO(WI-11)：设置页列出这些单元，让用户二选一，在一个经 flush 的写事务里做完并删掉**全部**行（一次处理
+/// 全部，不按项目分批：只剩一行也仍然整体暂停）：
 /// - 「发布这些本机修改」：按当前行重新捕获列出的单元（与它们的闭包、新行的各组），事件按原样发出。
 /// - 「丢弃、按云端恢复」：按单元类型恢复——L 有头版本的按头版本改回、没有头的（本机新行）删掉或保留为本机数据
 ///   需由 WI-11 定；M 按 `sync_acts` 改回；A 已有事实的不动、未发布的新事实删掉或保留同上；`$ev` 没有恢复基线，
 ///   只能保留为本机历史。恢复写入本身不能再被当成外部修改。
+/// - 解除与手机出口：解除只能在宿主进程里做（CLI、MCP 桥经宿主 HTTP 写入，不是独立写者）。做之前先停下手机
+///   连接器的出站（等在途的发布、命令处理结束），解除事务提交后让派单器等由库内容派生的内存状态失效，再恢复
+///   出站并强制全量重发。这样「读内容时还没解除、发出时已经解除」的在途输出不会存在（`atm_sync::outbound`
+///   只在发出前查一次 [`paused`]，不另设解除计数）。
 ///
 /// 返回 `(project_id, unit_type, unit_id)`，按第一次标脏的顺序，同一单元只列一次。
-///
-/// 知识库（项目 `""`）是共享范围：只要有任何项目暂扣，知识库就一并暂扣（`capture::run`，评审 R5-P1-01），
-/// 写过的知识条目也留行。TODO(WI-11)：知识库的行在**全部**项目都处理完之后才一起解除——先处理项目、最后处理
-/// 知识库；还有项目暂扣时不能单独解除知识库。解除（删掉暂扣行）的事务提交后调用 [`note_release`]。
 pub fn withheld(conn: &Connection) -> rusqlite::Result<Vec<(String, String, String)>> {
     if !has_table(conn, "sync_dirty")? {
         return Ok(Vec::new());
@@ -210,18 +212,23 @@ pub fn withheld(conn: &Connection) -> rusqlite::Result<Vec<(String, String, Stri
     Ok(out)
 }
 
-static RELEASES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// 本进程里暂扣被解除过几次。外部直接改库只会**增加**暂扣行；删掉暂扣行只有本进程的用户出口（WI-11）会做。
-/// 读者在读内容之前记下它、发出之前再比一次，就知道中间有没有解除（手机回执用，`atm_sync::outbound`）：
-/// 增加由「发出前再查一次暂扣」挡住，解除由这个计数挡住。
-pub fn release_generation() -> u64 {
-    RELEASES.load(std::sync::atomic::Ordering::SeqCst)
-}
-
-/// TODO(WI-11)：删掉暂扣行（「发布这些本机修改」或「丢弃、按云端恢复」）的事务提交之后调用。
-pub fn note_release() {
-    RELEASES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+/// 出站是否整体暂停：`sync_dirty` 里有不属于本连接本事务的行（见 [`withheld`]）。从读连接上看，表里的每一行都
+/// 是。从未开启多机捕获的库这张表永远为空（或者还不存在），返回 `false`。
+pub fn paused(conn: &Connection) -> rusqlite::Result<bool> {
+    if !has_table(conn, "sync_dirty")? {
+        return Ok(false);
+    }
+    let own: std::collections::HashSet<i64> = sync_hooks::of(conn)
+        .map(|h| h.marks().into_iter().collect())
+        .unwrap_or_default();
+    let mut st = conn.prepare("SELECT rowid FROM sync_dirty")?;
+    let rows = st.query_map([], |r| r.get::<_, i64>(0))?;
+    for row in rows {
+        if !own.contains(&row?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {

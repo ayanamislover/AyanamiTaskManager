@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use atm_sync::connector::{Phase, Timings};
+use atm_sync::dispatch::DispatchPort;
 use atm_sync::transport::{Cancel, HttpRequest, HttpResponse, NetFailure, Transport};
 use serde_json::{Value, json};
 use support::MemoryRelay;
 use support::world::{
-    Opts, RELAY_URL, agent, connect, fast, phone_for, requests_for, user, wait_for, world,
+    FakeDispatch, Opts, RELAY_URL, agent, connect, fast, phone_for, requests_for, user, wait_for,
+    world,
 };
 
 fn head_projects(phone: &support::world::Phone) -> Vec<Value> {
@@ -140,47 +142,12 @@ fn an_archived_project_leaves_the_head_and_its_document_is_deleted() {
 /// 用户决定（WI-03 r4）：手机同步也遵守「直接改库不同步」。多台电脑同步里暂扣中的项目（库里有外部直接改库留下的
 /// 标脏）当作不再活动：head 去掉它、已发布的文档删掉（撤回可能已带出去的外部修改）；解除后按新项目重新发布。
 /// 从未开启同步时 `sync_dirty` 永远为空，上面的用例照旧。
+/// 用户决定 ATM-D-794：库里有外部直接改库留下的标脏时，同步出站整体暂停，手机什么都收不到：外部改了 BETA 的
+/// 任务标题，BETA 收到变化通知，但它的快照和 head 一次都没写（没有 PUT），已发布的内容原样留着（那是暂停之前、
+/// 检查过才写出去的）。解除（TODO(WI-11) 的出口）之后照常发布。
 #[test]
-fn a_project_withheld_by_desktop_sync_leaves_the_phone_until_released() {
-    let w = world(
-        "pub-withheld",
-        &[("PA", "ALPHA", true), ("PB", "BETA", true)],
-    );
-    let c = w.connector();
-    let pairing = connect(&c, &w.relay);
-    let phone = phone_for(&w.relay, &pairing);
-    wait_for(|| head_projects(&phone).len() == 2, "首次发布");
-    let beta_hash = head_projects(&phone)[1]["h"].as_str().unwrap().to_owned();
-    // 外部工具改库留下的标脏（没注册钩子的连接写的行）。BETA 没有变化通知，不重建快照：由 head 出口撤下。
-    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
-    raw.execute(
-        "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PB', 'wic', '\"X\"')",
-        [],
-    )
-    .unwrap();
-    c.mark_dirty(None);
-    c.sync_now();
-    wait_for(|| head_projects(&phone).len() == 1, "head 去掉 BETA");
-    assert_eq!(head_projects(&phone)[0]["code"], "ALPHA");
-    assert!(phone.store.read_project(&beta_hash).unwrap().is_none());
-    assert!(!c.config().published.contains_key("BETA"));
-    raw.execute("DELETE FROM sync_dirty", []).unwrap();
-    drop(raw);
-    c.mark_dirty(None);
-    c.sync_now();
-    wait_for(|| head_projects(&phone).len() == 2, "解除后 BETA 回来");
-    assert!(c.config().published.contains_key("BETA"));
-    c.stop();
-}
-
-/// 评审 R5-P1-02：外部改库改了 BETA 的任务标题并留下标脏，BETA 收到变化通知要重建快照。快照出口在读内容的
-/// 同一个快照里看到暂扣：带着外部标题的快照一次都没写出去（没有对它的 PUT），已发布的文档撤下。
-#[test]
-fn a_withheld_project_snapshot_is_never_written_to_the_relay() {
-    let w = world(
-        "pub-withheld-snapshot",
-        &[("PA", "ALPHA", true), ("PB", "BETA", true)],
-    );
+fn a_paused_store_sends_nothing_to_the_phone_until_released() {
+    let w = world("pub-paused", &[("PA", "ALPHA", true), ("PB", "BETA", true)]);
     w.seed_task("BETA", "原标题");
     let c = w.connector();
     let pairing = connect(&c, &w.relay);
@@ -188,12 +155,14 @@ fn a_withheld_project_snapshot_is_never_written_to_the_relay() {
     wait_for(|| head_projects(&phone).len() == 2, "首次发布");
     let beta_hash = head_projects(&phone)[1]["h"].as_str().unwrap().to_owned();
     let puts = || {
-        requests_for(&w.relay, &beta_hash)
-            .into_iter()
-            .filter(|(m, _)| m == "PUT")
+        w.relay
+            .state()
+            .requests
+            .iter()
+            .filter(|r| r.method == "PUT")
             .count()
     };
-    let published = puts();
+    let before = puts();
     let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
     raw.execute(
         "UPDATE work_items SET title = '外部标题' WHERE project_id = 'PB'",
@@ -207,10 +176,76 @@ fn a_withheld_project_snapshot_is_never_written_to_the_relay() {
     .unwrap();
     c.mark_dirty(Some("BETA"));
     c.sync_now();
-    wait_for(|| head_projects(&phone).len() == 1, "head 去掉 BETA");
-    assert_eq!(puts(), published, "no PUT of the withheld project");
-    assert!(phone.store.read_project(&beta_hash).unwrap().is_none());
-    assert!(!c.config().published.contains_key("BETA"));
+    assert_eq!(puts(), before, "nothing written while paused");
+    assert_eq!(head_projects(&phone).len(), 2);
+    assert!(phone.store.read_project(&beta_hash).unwrap().is_some());
+    raw.execute("DELETE FROM sync_dirty", []).unwrap();
+    drop(raw);
+    c.mark_dirty(Some("BETA"));
+    c.sync_now();
+    wait_for(|| puts() > before, "解除后照常发布");
+    c.stop();
+}
+
+/// 评审 R6-P1-02：快照里的派单状态来自派单器的内存，不在数据库读事务里。构建快照、读派单状态的那一刻，别的连接
+/// 提交了外部改库（派单器的状态可能正是由它算出来的）。出口在写之前再查一次暂停：这份快照一次都没写出去。
+#[test]
+fn a_change_committed_while_the_snapshot_is_built_keeps_it_off_the_relay() {
+    let w = world("pub-paused-mid", &[("PA", "ALPHA", true)]);
+    let key = w.seed_task("ALPHA", "原标题");
+    let dispatch = Arc::new(FakeDispatch::default());
+    dispatch.runs.lock().unwrap().insert(
+        format!("ALPHA/{key}"),
+        atm_sync::dispatch::DispatchRun {
+            run: "run-1".into(),
+            state: "cancelled".into(),
+            at: atm_sync::time::iso(atm_sync::time::now_ms()),
+            error: None,
+        },
+    );
+    let c = w.connector_with(Opts {
+        dispatch: Some(dispatch.clone() as Arc<dyn DispatchPort>),
+        ..Opts::default()
+    });
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    wait_for(|| head_projects(&phone).len() == 1, "首次发布");
+    let alpha_hash = head_projects(&phone)[0]["h"].as_str().unwrap().to_owned();
+    let puts = || {
+        requests_for(&w.relay, &alpha_hash)
+            .into_iter()
+            .filter(|(m, _)| m == "PUT")
+            .count()
+    };
+    let before = puts();
+    let path = w.dir.join("atm.sqlite");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    // 这次改动本身不留标脏（测试里没开同步范围），只是让 ALPHA 的快照有变化、要重写。
+    raw.execute(
+        "UPDATE work_items SET title = '新标题' WHERE title = '原标题'",
+        [],
+    )
+    .unwrap();
+    drop(raw);
+    *dispatch.on_lookup.lock().unwrap() = Some(Box::new(move || {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute(
+            "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PA', 'wic', '\"X\"')",
+            [],
+        )
+        .unwrap();
+    }));
+    c.mark_dirty(Some("ALPHA"));
+    c.sync_now();
+    assert!(
+        dispatch.on_lookup.lock().unwrap().is_none(),
+        "the snapshot read the run"
+    );
+    assert_eq!(
+        puts(),
+        before,
+        "the snapshot built across the change was not written"
+    );
     c.stop();
 }
 
