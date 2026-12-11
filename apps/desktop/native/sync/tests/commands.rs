@@ -667,6 +667,11 @@ fn commands_while_sync_is_paused_stay_on_the_relay_until_released() {
     .into_iter()
     .map(|input| phone.send(input))
     .collect();
+    // 三条命令都已经到了待处理里，再同步一次（处理待处理命令）。
+    wait_for(
+        || c.status(&user()).unwrap()["pendingCommands"] == json!(3),
+        "三条命令进了待处理",
+    );
     c.sync_now();
     assert_eq!(
         host_changes(&w.relay, since),
