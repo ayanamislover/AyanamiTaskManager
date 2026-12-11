@@ -46,6 +46,7 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   NUMBER_RANGE_EXHAUSTED:
     "This computer has used up its numbers in this project. Create the item on another computer in the space.",
   RESERVED_FOR_SYNC: "This project code is reserved by cross-device sync. Choose a different code.",
+  SYNC_FLUSH_ORDER: "Something went wrong inside ATM, and the change was not saved. Try again.",
   SLUG_SYNCED:
     "Knowledge sync is on, so a slug can't change. Create an entry with the new slug, then archive the old one.",
   PURGE_CLEANUP_PENDING:

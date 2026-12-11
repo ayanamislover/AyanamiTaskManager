@@ -2,12 +2,15 @@
 //!
 //! ```text
 //! ① 业务 action 写业务行            触发器往 sync_dirty 标脏（§3.3），update_hook 置连接标志（§3.4）
-//! ② flush(tx)                      读 sync_dirty → 按事务末尾的当前行组镜像 → sync_heads / sync_acts / sync_rows
+//! ② flush(tx)                      读本连接本事务标的 sync_dirty 行 → 按事务末尾的当前行组镜像 → sync_heads / sync_acts / sync_rows
 //!                                  → 引用闭包 → 拆成事务记录写进 sync_outbox → 清 sync_dirty 与标志 → 投影（WI-05）
 //! ③ 读最终返回视图                  `Work::view` 开头先 settle（服务层）
 //! ④ 心跳续租 → flush 再一次         投影又变了就是 SYNC_FLUSH_ORDER（服务层）
 //! ⑤ 存回执；⑥ 提交                  run_write 提交前再 settle 一次；commit_hook 兜底「忘了 flush」
 //! ```
+//!
+//! 没注册钩子的连接（外部工具、手工 SQL）写入时触发器也会标脏，但 flush 只认 update_hook 记下的本连接的行，
+//! 外部的标脏不发出（ADR §2.1「直接改库」不同步），留在表里由 [`foreign_marks`] 列出。
 //!
 //! 从未开启同步的库：`sync_scope` 是空的，触发器不写 `sync_dirty`，连接标志永远为假；[`flush`] / [`settle`]
 //! 看到标志为假就直接返回，不执行任何 SQL、不建本事务状态，所以行为、输出与性能路径都不变。
@@ -115,8 +118,9 @@ pub fn flush(conn: &Connection) -> rusqlite::Result<Flushed> {
     if conn.is_autocommit() {
         return Err(internal("SYNC_NOT_IN_TX", "flush 只能在写事务里调用"));
     }
+    let marks = hooks.take_marks();
     let mut st = state::take(&hooks);
-    let out = capture::run(conn, &mut st);
+    let out = capture::run(conn, &mut st, &marks);
     let touched = match out {
         Ok(touched) => touched,
         Err(e) => {
@@ -136,20 +140,37 @@ pub fn settle(conn: &Connection) -> rusqlite::Result<Flushed> {
     flush(conn)
 }
 
-/// 没有注册钩子的连接（维护连接、外部工具）：不能保存本事务状态，所以不能落账。
-/// 表里没有标脏就是无事可做；有就报错，不在这种连接上半截地捕获。
-fn flush_unhooked(conn: &Connection) -> rusqlite::Result<Flushed> {
-    if has_table(conn, "sync_dirty")?
-        && conn.query_row("SELECT EXISTS (SELECT 1 FROM sync_dirty)", [], |r| {
-            r.get::<_, bool>(0)
-        })?
-    {
-        return Err(internal(
-            "SYNC_NO_HOOKS",
-            "这个连接没有注册同步钩子，不能落账",
-        ));
-    }
+/// 没有注册钩子的连接（维护连接、外部工具）：认不出哪些标脏是自己的，什么都不落账（ADR §2.1「直接改库」
+/// 不同步）。它留下的标脏见 [`foreign_marks`]。
+fn flush_unhooked(_conn: &Connection) -> rusqlite::Result<Flushed> {
     Ok(Flushed::default())
+}
+
+/// 不属于本连接本事务的标脏：没注册钩子的连接（外部工具、手工 SQL）改了同步中的复制列。这些修改不同步，
+/// 本机行与原始头版本从此不同（`sync_heads` 仍是上一次同步的值）；行留在 `sync_dirty` 里供状态页与诊断列出
+/// （WI-07 / WI-11 接「本机有未经 ATM 的直接修改」提示）。之后经 ATM 再写同一个单元时，镜像取整行当前值，
+/// 外部改动随那次本机写入一起发出。返回 `(project_id, unit_type, unit_id)`，同一单元只列一次。
+pub fn foreign_marks(conn: &Connection) -> rusqlite::Result<Vec<(String, String, String)>> {
+    if !has_table(conn, "sync_dirty")? {
+        return Ok(Vec::new());
+    }
+    let own: std::collections::HashSet<i64> = sync_hooks::of(conn)
+        .map(|h| h.marks().into_iter().collect())
+        .unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut st = conn
+        .prepare("SELECT rowid, project_id, unit_type, unit_id FROM sync_dirty ORDER BY rowid")?;
+    let rows = st.query_map([], |r| {
+        Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+    })?;
+    for row in rows {
+        let (rowid, key): (i64, (String, String, String)) = row?;
+        if !own.contains(&rowid) && seen.insert(key.clone()) {
+            out.push(key);
+        }
+    }
+    Ok(out)
 }
 
 fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {

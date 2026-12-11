@@ -68,6 +68,9 @@ pub(crate) struct TxState {
     pub source: TimeSource,
     /// 本事务第一次碰到 `(project, unit_key)` 时的原始头版本（L 单元；`None` = 没有头）。
     pub base: HashMap<(String, String), Option<Head>>,
+    /// 本事务第一次碰到 M 单元时它在 `sync_acts` 里的值（`None` = 没有）。每次 flush 都按「事务前的值 ＋ 本事务
+    /// 最终的行」重算，原始状态里不留只在事务中间出现过的值（评审 R1-P1-02）。
+    pub acts_base: HashMap<(String, String), Option<String>>,
     pub ops: BTreeMap<String, Ops>,
     /// 本事务插入的事件：项目 → seq → 线上形状。
     pub ev: BTreeMap<String, BTreeMap<i64, Value>>,

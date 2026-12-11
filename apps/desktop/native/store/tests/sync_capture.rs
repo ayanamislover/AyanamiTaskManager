@@ -677,40 +677,65 @@ fn a_store_write_job_is_flushed_before_its_commit() {
     assert_eq!(count(&c, "SELECT count(*) FROM sync_dirty"), 0);
 }
 
-/// §2.1 出口表「直接改库」：不支持。没注册钩子的连接写入时触发器照样标脏（触发器在库里），提交不被否决；
-/// 标脏留在 `sync_dirty`，在这个连接上不能落账（SYNC_NO_HOOKS），要等下一次有钩子的连接 flush 时作为本机
-/// 写入发出（读的是那时的当前行）。
+/// §2.1 出口表「直接改库」：不同步（评审 R1-P1-01）。没注册钩子的连接写入照常成功（触发器在库里，照样标脏，
+/// 但没有钩子否决提交）；之后有钩子的事务 flush 只认自己插入的标脏，外部那条不读、不删、不发，重开连接也一样。
+/// 外部修改留在 `foreign_marks` 里：本机行与原始头版本从此不同，状态页据此提示。
 #[test]
-fn a_connection_without_hooks_leaves_its_marks_for_the_next_flush() {
+fn a_write_through_a_connection_without_hooks_is_never_sent() {
     let d = dir("raw");
     let db = d.join("atm.sqlite");
     let mut c = atm_store::open(&db).unwrap();
     seed(&c, "P1", "AAA", 1);
     join(&c);
     capture(&c, "P1", &["base"]);
+    write(
+        &mut c,
+        "UPDATE work_items SET title = 'synced' WHERE id = 'W2'",
+    );
+    let w2_head = head_rev(&c, "P1", "wic|\"W2\"").unwrap();
     let raw = Connection::open(&db).unwrap();
     assert!(sync_hooks::of(&raw).is_none());
     raw.execute("UPDATE work_items SET title = 'raw' WHERE id = 'W2'", [])
         .unwrap();
-    assert_eq!(count(&raw, "SELECT count(*) FROM sync_dirty"), 1);
     let tx = raw.unchecked_transaction().unwrap();
-    let e = sync::flush(&tx).unwrap_err();
-    assert_eq!(sync::internal_reason(&e), Some("SYNC_NO_HOOKS"));
-    drop(tx);
-    // 有钩子的连接：本事务没标脏时照常提交，不碰别人留下的标脏。
+    assert_eq!(
+        sync::flush(&tx).unwrap(),
+        Flushed::default(),
+        "nothing to own here"
+    );
+    tx.commit().unwrap();
+    drop(raw);
+    let foreign = vec![("P1".to_string(), "wic".to_string(), "\"W2\"".to_string())];
+    assert_eq!(sync::foreign_marks(&c).unwrap(), foreign);
+    let n = outbox(&c).len();
+    // 有钩子的事务：没标脏的照常提交；标了脏的只发自己的单元。
     write(&mut c, "UPDATE work_items SET version = 3 WHERE id = 'W2'");
-    assert!(outbox(&c).is_empty());
-    // 本事务标了脏：flush 把留下的那条一起落账。
     write(
         &mut c,
         "UPDATE work_items SET title = 'own' WHERE id = 'W1'",
     );
-    let ops = ops(&c);
-    assert_eq!(
-        mirror(op(&ops, "wic", &json!("W2")).unwrap())["title"],
-        json!("raw")
+    let mut c = {
+        drop(c);
+        atm_store::open(&db).unwrap()
+    };
+    write(
+        &mut c,
+        "UPDATE work_items SET title = 'again' WHERE id = 'W1'",
     );
-    assert_eq!(count(&c, "SELECT count(*) FROM sync_dirty"), 0);
+    let out = outbox(&c);
+    assert_eq!(out.len(), n + 2);
+    for o in &out[n..] {
+        assert!(
+            op(&o.rec.ops, "wic", &json!("W2")).is_none(),
+            "the external change is not published"
+        );
+    }
+    assert_eq!(head_rev(&c, "P1", "wic|\"W2\"").unwrap(), w2_head);
+    assert_eq!(
+        sync::foreign_marks(&c).unwrap(),
+        foreign,
+        "kept as evidence"
+    );
 }
 
 /// 闭包目标有头版本却不在 `sync_known`（例如 WI-09 换空间后）：原样补发头版本，`r`、`b`、`cr`、镜像都不变，
@@ -752,4 +777,60 @@ fn a_target_with_a_head_but_not_known_is_forwarded_unchanged_unless_its_scope_is
         "forwarding writes no new version"
     );
     assert_eq!(head_rev(&c, "P1", "rec|\"R1\"").unwrap(), r1);
+}
+
+/// M 单元同一事务里先升高、flush、再降低或改回、再 flush（评审 R1-P1-02）：本机原始状态等于
+/// 「事务前的值 ⊔ 最终发出的值」，不留只在事务中间出现过的值。
+#[test]
+fn an_activity_column_raised_then_lowered_in_one_transaction_keeps_raw_state_and_outbox_consistent()
+{
+    let mut c = synced("m-multi-flush");
+    write(
+        &mut c,
+        "UPDATE work_items SET last_evidence_at = 't0' WHERE id = 'W1'",
+    );
+    // 第二轮改回 t0：事务前已经是第一轮发出的 t1，取最大仍是 t1；中间的 t2 两轮都不留下。
+    for (back, want) in [("t1", "t1"), ("t0", "t1")] {
+        let tx = c.transaction().unwrap();
+        tx.execute(
+            "UPDATE work_items SET last_evidence_at = 't2' WHERE id = 'W1'",
+            [],
+        )
+        .unwrap();
+        sync::flush(&tx).unwrap();
+        tx.execute(
+            "UPDATE work_items SET last_evidence_at = ?1 WHERE id = 'W1'",
+            [back],
+        )
+        .unwrap();
+        sync::flush(&tx).unwrap();
+        tx.commit().unwrap();
+        // 独立折叠全部发出的 wia：逐列取最大。
+        let mut folded = serde_json::Map::new();
+        for o in ops(&c).iter().filter(|o| o.t == "wia") {
+            let OpKind::M { m } = &o.kind else { panic!() };
+            for (k, v) in m {
+                let bigger = folded
+                    .get(k)
+                    .is_none_or(|old: &Value| v.as_str() > old.as_str());
+                if bigger {
+                    folded.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        let acts: String = c
+            .query_row(
+                "SELECT mirror_json FROM sync_acts WHERE unit_key = 'wia|\"W1\"'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let acts: Value = serde_json::from_str(&acts).unwrap();
+        assert_eq!(
+            acts,
+            Value::Object(folded),
+            "raw state == fold of what was sent ({back})"
+        );
+        assert_eq!(acts["last_evidence_at"], json!(want));
+    }
 }

@@ -390,6 +390,8 @@ pub(crate) fn run(w: &mut Work<'_>, items: &[PatchItem]) -> Result<Value, Domain
     }
     w.finish()?;
     // 视图取事务提交时的最终状态：末尾的统一重算（C-21）也已反映在里面。形状是 2.0 回执的 hydrated 任务。
+    // 同步中的项目先落账（规格 §6.1.1 ③：投影与派生进度在 flush 里算）；从未开启同步时什么都不做。
+    atm_store::sync::settle(w.tx).map_err(db)?;
     let views = ids
         .iter()
         .map(|id| crate::ui::hydrated(w.tx, &w.project, &w.keys, id))

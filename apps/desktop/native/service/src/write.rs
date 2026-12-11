@@ -354,9 +354,12 @@ pub(crate) fn internal(e: impl std::fmt::Display) -> DomainError {
     DomainError::new(ErrorCode::INTERNAL_ERROR, format!("服务内部错误：{e}"))
 }
 
-/// §7.1：`SYNC_FLUSH_ORDER` 只是内部原因，不外显细节。
+/// §7.1：`SYNC_FLUSH_ORDER` 不外显细节——Agent 信封不变（通用 `INTERNAL_ERROR`，没有 `details`）。原因写进
+/// 只给界面与诊断的子码 [`DomainError::reason`]（Agent 信封不序列化它），并明确这笔写入没有提交（评审 R1-P2-02）。
 fn flush_order() -> DomainError {
     DomainError::new(ErrorCode::INTERNAL_ERROR, "服务内部错误")
+        .reason("SYNC_FLUSH_ORDER")
+        .committed(atm_domain::error::Committed::No)
 }
 
 fn run<A>(

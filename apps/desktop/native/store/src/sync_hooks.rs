@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! conn_flag: 只属于这个连接
-//! update_hook(op, db, table, rowid):   table == "sync_dirty" && op == INSERT → conn_flag = true
+//! update_hook(op, db, table, rowid):   table == "sync_dirty" && op == INSERT → conn_flag = true，记下 rowid
 //! rollback_hook():                     conn_flag = false；清空本事务的 TxState
 //! commit_hook() -> bool:               conn_flag 为真 → 清掉它并否决提交（随后触发 rollback_hook）
 //!                                      否则清空 TxState，放行
@@ -12,12 +12,17 @@
 //! 作用是兜底「标了脏却忘了 flush」：触发器往 `sync_dirty` 插过行、而本事务没有 flush 掉，提交就被否决，
 //! 不会出现「业务行已提交、发件表里没有」的状态。从未开启同步的库里触发器从不写 `sync_dirty`，钩子永远放行。
 //!
+//! **标脏的归属**（WI-03 评审 R1-P1-01）：触发器在库里，没有注册钩子的连接（外部工具、手工 SQL）写复制列时
+//! 照样往 `sync_dirty` 插行，而 ADR §2.1 规定这类修改不同步。所以 flush 只认本连接本事务插入的行：
+//! update_hook 记下每一行的 rowid（[`ConnHooks::take_marks`]），别的行不读、不删，留在表里作为「有未经 ATM 的
+//! 直接修改」的证据（[`crate::sync::foreign_marks`]）。
+//!
 //! 钩子里不执行任何 SQL。`TxState`（§6.1.2 的本事务状态：ltx、hlc、base、ops…）属于 WI-03 的 flush，
 //! 这里只提供一个按连接存放、在提交与回滚时清空的槽位（[`ConnHooks::with_tx_state`]）。
 //!
 //! 保存点（WI-03 的处理）：`ROLLBACK TO SAVEPOINT` 不触发 rollback_hook，保存点里标的脏行被撤销后标志仍为真。
-//! flush 看到标志为真时按 `sync_dirty` 复核，表是空的就只清标志（[`crate::sync::flush`]），所以经 flush 的出口不会被
-//! 误否决；`TxState` 却不随保存点回滚，flush 过的内容回滚掉以后它会与库不一致。所以生产代码不用保存点，
+//! flush 看到标志为真时按记下的 rowid 复核，这些行都不在了就只清标志（[`crate::sync::flush`]），所以经 flush 的出口
+//! 不会被误否决；`TxState` 却不随保存点回滚，flush 过的内容回滚掉以后它会与库不一致。所以生产代码不用保存点，
 //! `tests/sync_exits.rs` 守着（出现即红）。
 //!
 //! 投影（WI-05）由 flush 调用。`store` 不依赖服务层，投影函数从外面注入：进程级默认值
@@ -35,6 +40,8 @@ type TxSlot = Option<Box<dyn Any + Send>>;
 #[derive(Default)]
 pub struct ConnHooks {
     dirty: AtomicBool,
+    /// 本事务里本连接插进 `sync_dirty` 的 rowid（按插入顺序）。
+    marks: Mutex<Vec<i64>>,
     tx_state: Mutex<TxSlot>,
     projector: Mutex<Option<crate::sync::Projector>>,
 }
@@ -49,9 +56,19 @@ impl ConnHooks {
         self.dirty.load(Ordering::SeqCst)
     }
 
-    /// flush 把 `sync_dirty` 清空之后调用（WI-03）。
+    /// flush 把本事务的标脏落账之后调用（WI-03）。
     pub fn flushed(&self) {
         self.dirty.store(false, Ordering::SeqCst);
+    }
+
+    /// 本事务里本连接插进 `sync_dirty`、还没取走的 rowid。
+    pub fn marks(&self) -> Vec<i64> {
+        lock(&self.marks).clone()
+    }
+
+    /// 取走本事务里本连接插进 `sync_dirty` 的 rowid（flush 用；取走后清空）。
+    pub fn take_marks(&self) -> Vec<i64> {
+        std::mem::take(&mut *lock(&self.marks))
     }
 
     /// 本事务的状态槽：第一次访问时按 `T::default()` 建，提交或回滚时清空。槽里已经是别的类型时也重建。
@@ -86,10 +103,12 @@ impl ConnHooks {
 
     fn end_tx(&self) {
         *lock(&self.tx_state) = None;
+        lock(&self.marks).clear();
     }
 
-    fn on_update(&self, action: Action, table: &str) {
+    fn on_update(&self, action: Action, table: &str, rowid: i64) {
         if action == Action::SQLITE_INSERT && table == "sync_dirty" {
+            lock(&self.marks).push(rowid);
             self.dirty.store(true, Ordering::SeqCst);
         }
     }
@@ -122,7 +141,7 @@ pub fn install(conn: &Connection) -> rusqlite::Result<()> {
     let hooks = Arc::new(ConnHooks::default());
     let (u, c, r) = (hooks.clone(), hooks.clone(), hooks.clone());
     conn.update_hook(Some(
-        move |action: Action, _db: &str, table: &str, _rowid: i64| u.on_update(action, table),
+        move |action: Action, _db: &str, table: &str, rowid: i64| u.on_update(action, table, rowid),
     ))?;
     conn.commit_hook(Some(move || c.on_commit()))?;
     conn.rollback_hook(Some(move || r.on_rollback()))?;

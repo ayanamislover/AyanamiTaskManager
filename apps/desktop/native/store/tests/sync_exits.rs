@@ -1,15 +1,22 @@
 //! 守卫③（ADR-019 §14、§2.1 出口表；WI-03）：每个会改复制数据的提交出口都落账，其余出口各有理由。
 //!
-//! 静态部分扫 `store/src` 与 `service/src` 的生产代码（文件末尾的 `#[cfg(test)] mod …` 之后不算）：
-//! - **提交出口**：每个 `.commit()` 与 `BEGIN IMMEDIATE` 都要在 [`EXITS`] 里有一行处置。`FLUSH` 的提交之前
-//!   20 行内必须调用 `sync::flush` / `sync::settle`；`REFUSE` 之前 8 行内必须调用 `refuse_synced_in`；
-//!   `MAINTENANCE` 所在函数里不得有写复制表的 SQL。新加一个出口而不登记，或者删掉落账调用，都会变红。
+//! 静态部分扫 `store/src` 与 `service/src` 的生产代码。源码先经 WI-01 守卫的词法切分（`domain/tests/rust_lex`）：
+//! `#[cfg(test)]` 的项整段去掉；**调用只在代码里认**（注释、字符串里的同名文字不算），**SQL 只在字符串里认**，
+//! 大小写不敏感（评审 R1-P2-01）。
+//! - **提交出口**：代码里的 `.commit()`，以及字符串里的 `BEGIN [IMMEDIATE|EXCLUSIVE|DEFERRED|TRANSACTION]`、
+//!   `COMMIT`、`END TRANSACTION`，每个都要在 [`EXITS`] 里有一行处置。`FLUSH` 的提交之前 20 行内必须有一次
+//!   实际调用 `sync::flush` / `sync::settle`；`REFUSE` 之前 8 行内必须调用 `refuse_synced_in`；调用不能在
+//!   `if false` 这类不会执行的块里。`MAINTENANCE` 所在函数**及它调用的同文件函数**里不得有写复制表的 SQL。
 //! - **连接**：生产代码里自己打开的连接，要么立即 `configure`（注册了钩子），要么是只读的，要么在
-//!   [`UNHOOKED`] 里登记为维护连接并写明理由；维护连接所在函数同样不得写复制表。
-//! - **保存点**：生产代码不用保存点。`ROLLBACK TO` 不会回滚连接上的本事务捕获状态（`sync_hooks` 模块说明）。
+//!   [`UNHOOKED`] 里登记为维护连接并写明理由；维护连接所在函数（连同它调用的同文件函数）同样不得写复制表。
+//! - **保存点**：生产代码不用保存点（`.savepoint(`、`savepoint_with_name(`，字符串里的 `SAVEPOINT`、
+//!   `ROLLBACK TO`）。`ROLLBACK TO` 不会回滚连接上的本事务捕获状态（`sync_hooks` 模块说明）。
 //! - **迁移**：迁移不得修改复制列的值（§2.1 出口表「迁移」）：迁移 SQL（去掉触发器正文）里没有写复制表的语句。
 //!
 //! 运行时部分在 `sync_capture.rs`（commit_hook 否决忘了 flush 的事务）与各出口自己的用例里（见 [`EXITS`]）。
+
+#[path = "../../domain/tests/rust_lex/mod.rs"]
+mod rust_lex;
 
 use atm_store::MIGRATIONS;
 use atm_store::sync_schema::UNITS;
@@ -80,9 +87,9 @@ const EXITS: &[(&str, usize, How, &str)] = &[
     ),
     (
         "store/src/legacy/settle.rs",
-        1,
+        2,
         How::Untouched,
-        "2.x 转换的收尾（同上）",
+        "2.x 转换的收尾（同上；手写的 BEGIN IMMEDIATE 与 COMMIT 各算一处）",
     ),
 ];
 
@@ -172,8 +179,53 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// 生产代码：相对路径（`/` 分隔）→ 去掉末尾测试模块后的行。
-fn production() -> BTreeMap<String, Vec<String>> {
+/// 一个源文件的生产部分：只有代码的行（注释、字符串换成空格），与各字符串字面量 `(行号, 内容)`。行号从 0 起。
+struct Src {
+    code: Vec<String>,
+    strings: Vec<(usize, String)>,
+}
+
+impl Src {
+    fn of(text: &str) -> Src {
+        let b: Vec<char> = rust_lex::production_text(text).chars().collect();
+        let kinds = rust_lex::classify(&b);
+        let code: String = rust_lex::skeleton(&b, &kinds).into_iter().collect();
+        let mut strings = Vec::new();
+        let (mut i, mut line) = (0usize, 0usize);
+        while i < b.len() {
+            if kinds[i] == rust_lex::Kind::Str {
+                let (start_line, mut s) = (line, String::new());
+                while i < b.len() && kinds[i] == rust_lex::Kind::Str {
+                    if b[i] == '\n' {
+                        line += 1;
+                    }
+                    s.push(b[i]);
+                    i += 1;
+                }
+                strings.push((start_line, s));
+                continue;
+            }
+            if b[i] == '\n' {
+                line += 1;
+            }
+            i += 1;
+        }
+        Src {
+            code: code.lines().map(str::to_owned).collect(),
+            strings,
+        }
+    }
+
+    fn strings_in(&self, from: usize, to: usize) -> impl Iterator<Item = &String> {
+        self.strings
+            .iter()
+            .filter(move |(l, _)| *l >= from && *l <= to)
+            .map(|(_, s)| s)
+    }
+}
+
+/// 生产代码：相对路径（`/` 分隔）→ [`Src`]。
+fn production() -> BTreeMap<String, Src> {
     let root = native();
     let mut files = Vec::new();
     for d in ["store/src", "service/src"] {
@@ -189,73 +241,164 @@ fn production() -> BTreeMap<String, Vec<String>> {
         if TEST_ONLY.contains(&rel.as_str()) {
             continue;
         }
-        let text = std::fs::read_to_string(&f).unwrap();
-        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-        let end = lines
-            .windows(2)
-            .position(|w| w[0].trim() == "#[cfg(test)]" && w[1].starts_with("mod "))
-            .unwrap_or(lines.len());
-        out.insert(rel, lines[..end].to_vec());
+        out.insert(rel, Src::of(&std::fs::read_to_string(&f).unwrap()));
     }
     out
 }
 
-fn is_comment(line: &str) -> bool {
-    let t = line.trim_start();
-    t.starts_with("//")
-}
-
-fn commit_sites(lines: &[String]) -> Vec<usize> {
-    lines
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| {
-            !is_comment(l) && (l.contains(".commit()") || l.contains("BEGIN IMMEDIATE"))
-        })
-        .map(|(i, _)| i)
+fn sql_words(s: &str) -> Vec<String> {
+    s.to_ascii_uppercase()
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
         .collect()
 }
 
-fn window(lines: &[String], at: usize, back: usize) -> String {
-    lines[at.saturating_sub(back)..=at].join("\n")
+/// SQL 文本按 `;` 切成的语句，每条是大写的词。
+fn statements(s: &str) -> Vec<Vec<String>> {
+    s.split(';')
+        .map(sql_words)
+        .filter(|w| !w.is_empty())
+        .collect()
 }
 
-/// `at` 所在函数的名字与开始行。
-fn enclosing_fn(lines: &[String], at: usize) -> (String, usize) {
+/// SQL 文本里开、提交事务的语句（大小写不敏感）：以 `BEGIN [IMMEDIATE|EXCLUSIVE|DEFERRED|TRANSACTION]`、`COMMIT`、
+/// `END TRANSACTION` 开头的语句。裸 `BEGIN` 只在带 `;` 的 SQL 里算（字符串 `"begin"` 是操作名）；触发器正文的
+/// `BEGIN INSERT …` / `BEGIN SELECT …` 不算。
+fn sql_tx_statement(s: &str) -> bool {
+    let sql = s.contains(';');
+    statements(s).iter().any(|w| match w[0].as_str() {
+        "COMMIT" => true,
+        "END" => w.get(1).is_some_and(|n| n == "TRANSACTION"),
+        "BEGIN" => match w.get(1) {
+            None => sql,
+            Some(n) => ["IMMEDIATE", "EXCLUSIVE", "DEFERRED", "TRANSACTION"].contains(&n.as_str()),
+        },
+        _ => false,
+    })
+}
+
+/// 以 `SAVEPOINT`、`ROLLBACK TO`、`RELEASE` 开头的语句（大小写不敏感）。
+fn sql_savepoint(s: &str) -> bool {
+    statements(s).iter().any(|w| match w[0].as_str() {
+        "SAVEPOINT" => true,
+        "RELEASE" => w.len() > 1,
+        "ROLLBACK" => w.get(1).is_some_and(|n| n == "TO"),
+        _ => false,
+    })
+}
+
+/// 提交出口所在的行：代码里的 `.commit()`，字符串里的事务语句。
+fn commit_sites(src: &Src) -> Vec<usize> {
+    let mut out: Vec<usize> = src
+        .code
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.contains(".commit()"))
+        .map(|(i, _)| i)
+        .collect();
+    out.extend(
+        src.strings
+            .iter()
+            .filter(|(_, s)| sql_tx_statement(s))
+            .map(|(l, _)| *l),
+    );
+    out.sort_unstable();
+    out
+}
+
+/// `at` 所在函数的名字与开始行（只看代码，注释里的 `fn` 不算）。
+fn enclosing_fn(src: &Src, at: usize) -> (String, usize) {
     for i in (0..=at).rev() {
-        let t = lines[i].trim_start();
-        let t = t
-            .strip_prefix("pub(crate) ")
-            .or_else(|| t.strip_prefix("pub "))
-            .unwrap_or(t);
-        if let Some(rest) = t.strip_prefix("fn ") {
-            let name: String = rest
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
+        if let Some(name) = fn_name(&src.code[i]) {
             return (name, i);
         }
     }
     (String::new(), 0)
 }
 
+fn fn_name(line: &str) -> Option<String> {
+    let t = line.trim_start();
+    let t = t
+        .strip_prefix("pub(crate) ")
+        .or_else(|| t.strip_prefix("pub "))
+        .unwrap_or(t);
+    let rest = t.strip_prefix("fn ")?;
+    Some(
+        rest.chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect(),
+    )
+}
+
+/// 从 `start` 行的函数签名起，到它的 `{` 配对的 `}` 所在的行。
+fn fn_end(src: &Src, start: usize) -> usize {
+    let mut depth = 0i64;
+    let mut opened = false;
+    for (i, line) in src.code.iter().enumerate().skip(start) {
+        for c in line.chars() {
+            match c {
+                '{' => {
+                    depth += 1;
+                    opened = true;
+                }
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if opened && depth <= 0 {
+            return i;
+        }
+    }
+    src.code.len().saturating_sub(1)
+}
+
+/// `[from, to]` 行里有一次真正会执行的调用 `needle`：在代码里（不是注释、字符串），且不在 `if false`、
+/// `#[cfg(any())]` 这类永远不执行的块里。
+fn reachable_call(src: &Src, from: usize, to: usize, needle: &str) -> bool {
+    let text: Vec<char> = src.code[from..=to].join("\n").chars().collect();
+    let joined: String = text.iter().collect();
+    let mut at = 0;
+    while let Some(found) = joined[at..].find(needle) {
+        let pos = joined[..at + found].chars().count();
+        at += found + needle.len();
+        // 往回找每一层没闭合的 `{`，看它前面的块头。
+        let mut depth = 0i64;
+        let mut dead = false;
+        for j in (0..pos).rev() {
+            match text[j] {
+                '}' => depth += 1,
+                '{' if depth > 0 => depth -= 1,
+                '{' => {
+                    let head: String = text[j.saturating_sub(60)..j].iter().collect();
+                    let head = head.split([';', '}', '{']).next_back().unwrap_or("");
+                    let compact: String = head.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if compact.ends_with("if false") || compact.contains("cfg(any())") {
+                        dead = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !dead {
+            return true;
+        }
+    }
+    false
+}
+
 fn replicated_tables() -> BTreeSet<&'static str> {
     UNITS.iter().map(|u| u.table).collect()
 }
 
-/// 文本里写复制表的语句（`UPDATE t`、`INSERT [OR x] INTO t`、`DELETE FROM t`、`REPLACE INTO t`）。
+/// 文本里写复制表的语句（`UPDATE t`、`INSERT [OR x] INTO t`、`DELETE FROM t`、`REPLACE INTO t`），大小写不敏感。
 fn writes_to_replicated(text: &str) -> Vec<String> {
     let tables = replicated_tables();
-    let upper = text.to_ascii_uppercase();
-    let words: Vec<&str> = upper
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
-        .filter(|w| !w.is_empty())
-        .collect();
+    let words = sql_words(text);
     let mut hits = Vec::new();
     for (i, w) in words.iter().enumerate() {
-        let target = match *w {
-            "UPDATE" => words.get(i + 1),
-            "INTO" => words.get(i + 1),
+        let target = match w.as_str() {
+            "UPDATE" | "INTO" => words.get(i + 1),
             "FROM" if i > 0 && words[i - 1] == "DELETE" => words.get(i + 1),
             _ => None,
         };
@@ -269,13 +412,82 @@ fn writes_to_replicated(text: &str) -> Vec<String> {
     hits
 }
 
+/// 函数 `start` 及它（递归）调用的同文件函数里写复制表的 SQL。
+fn fn_writes(src: &Src, start: usize) -> Vec<String> {
+    let fns: BTreeMap<String, usize> = src
+        .code
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| fn_name(l).map(|n| (n, i)))
+        .collect();
+    let (mut todo, mut seen, mut hits) = (vec![start], BTreeSet::new(), Vec::new());
+    while let Some(s) = todo.pop() {
+        if !seen.insert(s) {
+            continue;
+        }
+        let e = fn_end(src, s);
+        for text in src.strings_in(s, e) {
+            hits.extend(writes_to_replicated(text));
+        }
+        let body = src.code[s + 1..=e.max(s + 1).min(src.code.len() - 1)].join("\n");
+        for (name, at) in &fns {
+            if body.contains(&format!("{name}(")) {
+                todo.push(*at);
+            }
+        }
+    }
+    hits
+}
+
+/// 一个文件里提交出口的问题。
+fn exit_problems(rel: &str, src: &Src, how: How) -> Vec<String> {
+    let mut problems = Vec::new();
+    for at in commit_sites(src) {
+        let (name, start) = enclosing_fn(src, at);
+        let from = at.saturating_sub(20).max(start);
+        match how {
+            How::Flush
+                if rel == "store/src/package.rs"
+                    && PACKAGE_UNFLUSHED.iter().any(|(f, _)| *f == name) => {}
+            How::Flush => {
+                if !(reachable_call(src, from, at, "sync::flush(")
+                    || reachable_call(src, from, at, "sync::settle("))
+                {
+                    problems.push(format!("{rel}:{} ({name}) 提交前没有落账", at + 1));
+                }
+            }
+            How::Refuse => {
+                if !reachable_call(
+                    src,
+                    at.saturating_sub(8).max(start),
+                    at,
+                    "refuse_synced_in(",
+                ) {
+                    problems.push(format!("{rel}:{} ({name}) 没有拒绝已同步的范围", at + 1));
+                }
+            }
+            How::Maintenance => {
+                let hits = fn_writes(src, start);
+                if !hits.is_empty() {
+                    problems.push(format!(
+                        "{rel}:{} ({name}) 维护出口写了复制表 {hits:?}",
+                        at + 1
+                    ));
+                }
+            }
+            How::Untouched => {}
+        }
+    }
+    problems
+}
+
 #[test]
 fn every_commit_exit_is_registered_and_flushes_or_has_a_reason() {
     let files = production();
     let mut found: BTreeMap<&str, usize> = BTreeMap::new();
     let mut problems = Vec::new();
-    for (rel, lines) in &files {
-        let sites = commit_sites(lines);
+    for (rel, src) in &files {
+        let sites = commit_sites(src);
         if sites.is_empty() {
             continue;
         }
@@ -287,41 +499,13 @@ fn every_commit_exit_is_registered_and_flushes_or_has_a_reason() {
         if *n != sites.len() {
             problems.push(format!("{rel}: 登记 {n} 个提交出口，实际 {}", sites.len()));
         }
-        for &at in &sites {
-            let (name, start) = enclosing_fn(lines, at);
-            match how {
-                How::Flush
-                    if rel == "store/src/package.rs"
-                        && PACKAGE_UNFLUSHED.iter().any(|(f, _)| *f == name) => {}
-                How::Flush => {
-                    let w = window(lines, at, 20);
-                    if !(w.contains("sync::flush(") || w.contains("sync::settle(")) {
-                        problems.push(format!("{rel}:{} ({name}) 提交前没有落账", at + 1));
-                    }
-                }
-                How::Refuse => {
-                    if !window(lines, at, 8).contains("refuse_synced_in(") {
-                        problems.push(format!("{rel}:{} ({name}) 没有拒绝已同步的范围", at + 1));
-                    }
-                }
-                How::Maintenance => {
-                    let hits = writes_to_replicated(&lines[start..=at].join("\n"));
-                    if !hits.is_empty() {
-                        problems.push(format!(
-                            "{rel}:{} ({name}) 维护出口写了复制表 {hits:?}",
-                            at + 1
-                        ));
-                    }
-                }
-                How::Untouched => {}
-            }
-        }
+        problems.extend(exit_problems(rel, src, *how));
     }
     // package.rs：两处不落账的提交正好是登记的那两个函数。
-    if let Some(lines) = files.get("store/src/package.rs") {
-        let names: BTreeSet<String> = commit_sites(lines)
+    if let Some(src) = files.get("store/src/package.rs") {
+        let names: BTreeSet<String> = commit_sites(src)
             .into_iter()
-            .map(|at| enclosing_fn(lines, at).0)
+            .map(|at| enclosing_fn(src, at).0)
             .collect();
         for (f, _) in PACKAGE_UNFLUSHED {
             if !names.contains(*f) {
@@ -337,42 +521,43 @@ fn every_commit_exit_is_registered_and_flushes_or_has_a_reason() {
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
+/// 一个文件里没注册钩子的读写连接：`(所在函数, 开始行, 问题)`。
+fn unhooked_connections(src: &Src) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    for (at, line) in src.code.iter().enumerate() {
+        // 内存库只用来算 JSON 或 ULID，不是库文件。
+        if !line.contains("Connection::open") || line.contains("open_in_memory") {
+            continue;
+        }
+        let after = src.code[at..(at + 6).min(src.code.len())].join("\n");
+        if after.contains("configure(") || after.contains("SQLITE_OPEN_READ_ONLY") {
+            continue;
+        }
+        out.push(enclosing_fn(src, at));
+    }
+    out
+}
+
 #[test]
 fn connections_without_sync_hooks_are_registered_maintenance_only() {
     let files = production();
     let mut problems = Vec::new();
     let mut used = BTreeSet::new();
-    for (rel, lines) in &files {
-        for (at, line) in lines.iter().enumerate() {
-            // 内存库只用来算 JSON 或 ULID，不是库文件。
-            if is_comment(line)
-                || !line.contains("Connection::open")
-                || line.contains("open_in_memory")
-            {
-                continue;
-            }
-            let after = lines[at..(at + 6).min(lines.len())].join("\n");
-            if after.contains("configure(") || after.contains("SQLITE_OPEN_READ_ONLY") {
-                continue;
-            }
-            let (name, start) = enclosing_fn(lines, at);
+    for (rel, src) in &files {
+        for (name, start) in unhooked_connections(src) {
             let Some(entry) = UNHOOKED
                 .iter()
                 .find(|(f, n, ..)| f == rel && (*n == "*" || *n == name))
             else {
                 problems.push(format!(
                     "{rel}:{} ({name}) 读写连接没有注册钩子，也没有登记",
-                    at + 1
+                    start + 1
                 ));
                 continue;
             };
             used.insert((entry.0, entry.1));
             if !entry.2 {
-                // 登记的都是顶层函数：到第一个顶格的 `}` 为止。
-                let end = (start + 1..lines.len())
-                    .find(|i| lines[*i] == "}")
-                    .unwrap_or(lines.len());
-                let hits = writes_to_replicated(&lines[start..end].join("\n"));
+                let hits = fn_writes(src, start);
                 if !hits.is_empty() {
                     problems.push(format!("{rel} ({name}) 维护连接写了复制表 {hits:?}"));
                 }
@@ -387,18 +572,32 @@ fn connections_without_sync_hooks_are_registered_maintenance_only() {
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
+fn savepoints(src: &Src) -> Vec<usize> {
+    let mut out: Vec<usize> = src
+        .code
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.contains(".savepoint(") || l.contains("savepoint_with_name("))
+        .map(|(i, _)| i)
+        .collect();
+    out.extend(
+        src.strings
+            .iter()
+            .filter(|(_, s)| sql_savepoint(s))
+            .map(|(l, _)| *l),
+    );
+    out
+}
+
 #[test]
 fn production_code_uses_no_savepoints() {
     let mut hits = Vec::new();
-    for (rel, lines) in production() {
-        for (i, l) in lines.iter().enumerate() {
-            if is_comment(l) {
-                continue;
-            }
-            if l.contains("SAVEPOINT") || l.contains(".savepoint(") || l.contains("ROLLBACK TO") {
-                hits.push(format!("{rel}:{}", i + 1));
-            }
-        }
+    for (rel, src) in production() {
+        hits.extend(
+            savepoints(&src)
+                .into_iter()
+                .map(|l| format!("{rel}:{}", l + 1)),
+        );
     }
     assert!(hits.is_empty(), "{hits:?}");
 }
@@ -428,12 +627,12 @@ fn migrations_do_not_write_replicated_tables() {
     }
 }
 
-/// 阳性对照：上面几个扫描确实认得出违规的写法。
+/// 阳性对照：扫描器认得出违规写法，也不被注释、字符串、死分支骗过（评审 R1-P2-01）。
 #[test]
-fn the_scanners_see_what_they_are_looking_for() {
+fn the_scanners_see_through_comments_strings_and_dead_branches() {
     assert_eq!(
         writes_to_replicated(
-            "UPDATE work_items SET x = 1; INSERT OR IGNORE INTO main.records VALUES (1)"
+            "update work_items SET x = 1; INSERT OR IGNORE INTO main.records VALUES (1)"
         ),
         ["UPDATE work_items", "INTO records"]
     );
@@ -450,16 +649,49 @@ fn the_scanners_see_what_they_are_looking_for() {
             .trim()
             .eq("UPDATE app_meta")
     );
-    let lines: Vec<String> = [
-        "fn a() {",
-        "  let tx = c.transaction()?;",
-        "  tx.commit()?;",
-        "}",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    assert_eq!(commit_sites(&lines), [2]);
-    assert_eq!(enclosing_fn(&lines, 2), ("a".to_string(), 0));
-    assert!(!window(&lines, 2, 20).contains("sync::flush("));
+    let flushed = |body: &str| {
+        let src = Src::of(&format!(
+            "fn job(c: &mut Connection) -> R {{\n    let tx = c.transaction()?;\n{body}\n    tx.commit()?;\n    Ok(())\n}}\n"
+        ));
+        exit_problems("x.rs", &src, How::Flush).is_empty()
+    };
+    assert!(flushed("    crate::sync::flush(&tx)?;"), "a real call");
+    assert!(
+        !flushed("    // crate::sync::flush(&tx)?;"),
+        "only a comment left"
+    );
+    assert!(
+        !flushed("    /* crate::sync::flush(&tx)?; */"),
+        "a block comment"
+    );
+    assert!(
+        !flushed("    let _ = \"crate::sync::flush(&tx)\";"),
+        "inside a string"
+    );
+    assert!(
+        !flushed("    if false {\n        crate::sync::flush(&tx)?;\n    }"),
+        "a dead branch"
+    );
+    assert!(
+        flushed("    if dirty {\n        crate::sync::settle(&tx)?;\n    }"),
+        "a live branch counts"
+    );
+    // 提交与保存点：代码里的 API，字符串里的 SQL，大小写都认；注释与触发器正文不算。
+    let src = Src::of(
+        "fn a(c: &C) {\n    c.execute_batch(\"begin immediate;\")?;\n    c.execute_batch(\"Commit\")?;\n    // tx.commit()?;\n    c.execute_batch(\"CREATE TRIGGER t AFTER INSERT ON x BEGIN SELECT 1; END;\")?;\n    let s = c.savepoint()?;\n    c.execute_batch(\"rollback to s\")?;\n}\n",
+    );
+    assert_eq!(commit_sites(&src), [1, 2]);
+    assert_eq!(savepoints(&src), [5, 6]);
+    // 维护函数自己不写，经同文件的辅助函数写复制表：照样认出来。
+    let src = Src::of(
+        "fn finish(db: &Path) -> R {\n    let c = Connection::open(db)?;\n    let tx = c.transaction()?;\n    bump(&tx)?;\n    tx.commit()?;\n}\n\nfn bump(tx: &Tx) -> R {\n    tx.execute(\"UPDATE work_items SET title = title\", [])?;\n}\n",
+    );
+    assert_eq!(unhooked_connections(&src), [("finish".to_string(), 0)]);
+    assert_eq!(fn_writes(&src, 0), ["UPDATE work_items"]);
+    assert_eq!(exit_problems("x.rs", &src, How::Maintenance).len(), 1);
+    // 注释掉的 configure 不算注册了钩子。
+    let src = Src::of(
+        "fn open(db: &Path) -> R {\n    let c = Connection::open(db)?;\n    // configure(&c)?;\n}\n",
+    );
+    assert_eq!(unhooked_connections(&src).len(), 1);
 }

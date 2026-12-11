@@ -6,6 +6,9 @@
 
 mod support;
 
+#[path = "../../domain/tests/rust_lex/mod.rs"]
+mod rust_lex;
+
 use atm_domain::capability::Capability;
 use atm_domain::error::ErrorCode;
 use atm_domain::work::Operation;
@@ -133,7 +136,12 @@ fn an_unsynced_project_writes_no_sync_state() {
 }
 
 /// 一次直接走 `Service::write` 的写入：action 改一个复制列，`settle_in_action` 决定它自己落不落账。
-fn raw_write(w: &World, op: &str, title: &str, settle_in_action: bool) -> Result<(), ErrorCode> {
+fn raw_write(
+    w: &World,
+    op: &str,
+    title: &str,
+    settle_in_action: bool,
+) -> Result<(), atm_domain::error::DomainError> {
     let title = title.to_owned();
     let fp: FpInput = Box::new(|_, _, _| Some(JsValue::object([("t", JsValue::str("x"))])));
     let req = WriteRequest {
@@ -170,7 +178,6 @@ fn raw_write(w: &World, op: &str, title: &str, settle_in_action: bool) -> Result
             Ok(json!({ "ok": true }))
         })
         .map(|_| ())
-        .map_err(|e| e.code)
 }
 
 #[test]
@@ -199,10 +206,13 @@ fn a_projection_change_after_the_view_rolls_the_write_back() {
     );
     let records = w.count("SELECT count(*) FROM sync_outbox");
     // action 写了复制列却没在返回前落账：④ 的 flush 捕获到它、投影报告变化 → INTERNAL_ERROR，整笔回滚。
-    assert_eq!(
-        raw_write(&w, "op-late", "晚了", false),
-        Err(ErrorCode::INTERNAL_ERROR)
-    );
+    let e = raw_write(&w, "op-late", "晚了", false).unwrap_err();
+    assert_eq!(e.code, ErrorCode::INTERNAL_ERROR);
+    // 诊断原因在只给界面与诊断的子码里；Agent 能看到的消息与 details 不带细节。
+    assert_eq!(e.reason, Some("SYNC_FLUSH_ORDER"));
+    assert_eq!(e.message, "服务内部错误");
+    assert!(e.details.is_empty(), "{:?}", e.details);
+    assert_eq!(e.committed, Some(atm_domain::error::Committed::No));
     assert_eq!(
         w.scalar("SELECT title FROM objectives WHERE project_id = 'PA' AND id = 'O1'"),
         json!("落账了")
@@ -222,8 +232,13 @@ fn a_projection_change_after_the_view_rolls_the_write_back() {
         .unwrap();
 }
 
+/// 生产代码只留代码：注释、字符串换成空格（WI-01 守卫的词法切分），注释里的同名文字不算（评审 R1-P2-01）。
 fn source(rel: &str) -> String {
-    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).unwrap()
+    let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel))
+        .unwrap();
+    let b: Vec<char> = rust_lex::production_text(&text).chars().collect();
+    let kinds = rust_lex::classify(&b);
+    rust_lex::skeleton(&b, &kinds).into_iter().collect()
 }
 
 /// 函数 `name` 的正文（从签名到第一个与签名同缩进的 `}`）。
@@ -251,6 +266,15 @@ fn the_view_settles_first_and_the_pipeline_flushes_between_heartbeat_and_receipt
         first_statement.contains("sync::settle(self.tx)"),
         "Work::view starts with settle: {first_statement}"
     );
+    // patch 的 hydrate 不经过 Work::view：读视图之前同样先 settle。
+    let patch = source("src/work/patch.rs");
+    let settle = patch
+        .find("atm_store::sync::settle(w.tx)")
+        .expect("patch settles");
+    let hydrate = patch
+        .find("crate::ui::hydrated(w.tx")
+        .expect("patch hydrates");
+    assert!(settle < hydrate);
     let write = source("src/write.rs");
     let run = body(&write, "fn run<A>(");
     let at = |needle: &str| {

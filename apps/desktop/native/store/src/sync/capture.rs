@@ -59,17 +59,57 @@ impl Cx<'_> {
     }
 }
 
-/// 落账。返回本次捕获的单元（投影的输入）。
-pub(crate) fn run(conn: &Connection, st: &mut TxState) -> rusqlite::Result<Vec<Touched>> {
-    let dirty: Vec<(String, String, String)> = conn
-        .prepare(
-            "SELECT project_id, unit_type, unit_id FROM sync_dirty
-              GROUP BY project_id, unit_type, unit_id ORDER BY min(rowid)",
-        )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
+/// `sync_dirty` 里 rowid 为 `marks` 的行，按 rowid 顺序，同一单元只留第一次。
+fn own_marks(conn: &Connection, marks: &[i64]) -> rusqlite::Result<Vec<(String, String, String)>> {
+    let mut rows: Vec<(i64, String, String, String)> = Vec::new();
+    for chunk in marks.chunks(500) {
+        let list = chunk
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut st = conn.prepare(&format!(
+            "SELECT rowid, project_id, unit_type, unit_id FROM sync_dirty WHERE rowid IN ({list})"
+        ))?;
+        let got = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        for row in got {
+            rows.push(row?);
+        }
+    }
+    rows.sort_by_key(|r| r.0);
+    let mut seen = HashSet::new();
+    Ok(rows
+        .into_iter()
+        .map(|(_, p, u, id)| (p, u, id))
+        .filter(|k| seen.insert(k.clone()))
+        .collect())
+}
+
+fn delete_marks(conn: &Connection, marks: &[i64]) -> rusqlite::Result<()> {
+    for chunk in marks.chunks(500) {
+        let list = chunk
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        conn.execute(
+            &format!("DELETE FROM sync_dirty WHERE rowid IN ({list})"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// 落账。`marks` 是本连接本事务插进 `sync_dirty` 的 rowid：只认这些行，别的连接（没注册钩子的外部写入）
+/// 留下的行不读、不删（ADR §2.1「直接改库」不同步，R1-P1-01）。返回本次捕获的单元（投影的输入）。
+pub(crate) fn run(
+    conn: &Connection,
+    st: &mut TxState,
+    marks: &[i64],
+) -> rusqlite::Result<Vec<Touched>> {
+    let dirty = own_marks(conn, marks)?;
     if dirty.is_empty() {
-        // 标志为真、表却是空的：保存点里标的脏行被 ROLLBACK TO 撤掉了。没有要落账的，只清标志。
+        // 标志为真、行却都不在了：保存点里标的脏行被 ROLLBACK TO 撤掉了。没有要落账的，只清标志。
         return Ok(Vec::new());
     }
     let space = space(conn)?;
@@ -101,7 +141,7 @@ pub(crate) fn run(conn: &Connection, st: &mut TxState) -> rusqlite::Result<Vec<T
             capture(&mut cx, st, &project, unit, &id)?;
         }
     }
-    conn.execute("DELETE FROM sync_dirty", [])?;
+    delete_marks(conn, marks)?;
     for project in &cx.projects {
         records::write(conn, st, &cx.space, project)?;
     }
@@ -181,7 +221,7 @@ fn capture(
             Some(op) => op,
             None => return Ok(()),
         },
-        Merge::M => match capture_m(cx, project, unit, id, &key, row.as_ref())? {
+        Merge::M => match capture_m(cx, st, project, unit, id, &key, row.as_ref())? {
             Some(op) => op,
             None => return Ok(()),
         },
@@ -330,8 +370,11 @@ fn larger(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// M 单元（§6.1.2「M」）：op 是本行最终的非空复制列；`sync_acts` = 事务开始前的值与它逐列取最大。
+/// 同一事务里多次 flush 每次都从事务前的值重算，所以本机原始状态等于「已发出的 ⊔ 这次发出的」。
 fn capture_m(
     cx: &mut Cx<'_>,
+    st: &mut TxState,
     project: &str,
     unit: &'static Unit,
     id: &Value,
@@ -345,14 +388,19 @@ fn capture_m(
         .filter(|(_, v)| !v.is_null())
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    let stored: Option<String> = cx
-        .conn
-        .query_row(
-            "SELECT mirror_json FROM sync_acts WHERE project_id = ?1 AND unit_key = ?2",
-            [project, key],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let slot = (project.to_owned(), key.to_owned());
+    if !st.acts_base.contains_key(&slot) {
+        let before: Option<String> = cx
+            .conn
+            .query_row(
+                "SELECT mirror_json FROM sync_acts WHERE project_id = ?1 AND unit_key = ?2",
+                [project, key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        st.acts_base.insert(slot.clone(), before);
+    }
+    let stored = st.acts_base[&slot].clone();
     let mut acts: Map<String, Value> = match stored {
         Some(s) => serde_json::from_str(&s)
             .map_err(|e| internal("SYNC_STATE", format!("sync_acts {key}：{e}")))?,
