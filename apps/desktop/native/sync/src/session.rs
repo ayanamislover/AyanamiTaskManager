@@ -320,7 +320,11 @@ impl Session {
             .map(|(code, p)| (code.clone(), p.h.clone()))
             .collect();
         for (code, hash) in stale {
-            self.store.delete_project(&hash)?;
+            // 暂停时不删：手机保留暂停前的内容，发布缓存也不动（head 还引用着它）。
+            if outbound::retract_project(host, &self.store, &hash)? == outbound::Sent::Paused {
+                out.paused = true;
+                return Ok(out);
+            }
             host.commit(|c| {
                 let mut next = c.clone();
                 next.published.remove(&code);
@@ -404,7 +408,12 @@ impl Session {
     }
 
     /// 逐条处理。中继错误原样返回（连接器退避后重来），待处理的留着下次继续。
+    /// 同步出站暂停时一条都不处理：命令留在中继上、留在待处理里，解除后再处理（`outbound`）。
     pub fn process_pending(&self) -> Result<(), Failure> {
+        if outbound::paused(&self.host)? {
+            self.host.state.on_pending(self.pending_count());
+            return Ok(());
+        }
         let batch: Vec<(String, u32)> = lock(&self.pending).clone();
         let result = (|| {
             for (id, attempts) in batch {
@@ -430,8 +439,10 @@ impl Session {
         let host = &self.host;
         if host.config().processed.iter().any(|p| p == id) {
             // 回执已经写过（上次删命令没成功，或中继把旧密文原样放了回来）：只补删，不再执行。
-            self.store.delete_command(id)?;
-            return Ok(Outcome::Done);
+            return Ok(match outbound::remove_command(host, &self.store, id)? {
+                outbound::Sent::Done => Outcome::Done,
+                outbound::Sent::Paused => Outcome::Deferred,
+            });
         }
         let doc = match self.store.read_command(id) {
             Ok(doc) => doc,
@@ -444,17 +455,15 @@ impl Session {
                     "v": 1, "id": id, "at": iso(host.now_ms()), "ok": false,
                     "error": { "code": "COMMAND_UNREADABLE", "message": describe(&e.into()) },
                 });
-                self.finish(id, &ack)?;
-                return Ok(Outcome::Done);
+                return self.finish(id, &ack);
             }
         };
         let Some(doc) = doc else {
             return Ok(Outcome::Done);
         };
-        // 同步出站暂停中：不执行，回执是固定的「同步已暂停」（`outbound`）。执行之后写回执前出口还会再查一次。
+        // 同步出站暂停中：不执行，命令留着（`outbound`）。执行之后写回执前出口还会再查一次。
         if outbound::paused(host)? {
-            self.finish(id, &outbound::paused_ack(&json!(id), host.now_ms()))?;
-            return Ok(Outcome::Done);
+            return Ok(Outcome::Deferred);
         }
         let executed = validate_command(&doc, id, host.now_ms()).and_then(|()| {
             let phone = phone_principal(&self.space_id, &doc);
@@ -482,19 +491,25 @@ impl Session {
                 json!({ "v": 1, "id": id, "at": iso(host.now_ms()), "ok": false, "error": { "code": code, "message": message } })
             }
         };
-        self.finish(id, &ack)?;
-        Ok(Outcome::Done)
+        self.finish(id, &ack)
     }
 
-    /// 先写回执、记下已处理，再删命令。回执写失败时命令留在待处理里、稍后整条重做：建任务靠 ATM 的
-    /// op_id（`mobile:<命令 ID>`，回执与任务同一个事务提交）拿回同一个任务，派单靠派单层以命令 ID 为键的
-    /// 请求账本拿回同一次派单，所以重做只会补写回执。
-    fn finish(&self, id: &str, ack: &Value) -> Result<(), Failure> {
-        outbound::ack(&self.host, &self.store, ack)?;
+    /// 先写回执、记下已处理，再删命令。回执写失败、或同步出站暂停（一个请求都不发）时命令留在待处理里、稍后
+    /// 整条重做：建任务靠 ATM 的 op_id（`mobile:<命令 ID>`，回执与任务同一个事务提交）拿回同一个任务，派单靠派单层
+    /// 以命令 ID 为键的请求账本拿回同一次派单，所以重做只会补写回执。回执写了、删命令时才暂停的，已记下已处理，
+    /// 之后走「只补删」。
+    fn finish(&self, id: &str, ack: &Value) -> Result<Outcome, Failure> {
+        if outbound::ack(&self.host, &self.store, ack)? == outbound::Sent::Paused {
+            return Ok(Outcome::Deferred);
+        }
         let now = self.host.now_ms().max(0) as u64;
         self.host.commit(|c| remember_processed(c, id, now))?;
-        self.store.delete_command(id)?;
-        Ok(())
+        Ok(
+            match outbound::remove_command(&self.host, &self.store, id)? {
+                outbound::Sent::Done => Outcome::Done,
+                outbound::Sent::Paused => Outcome::Deferred,
+            },
+        )
     }
 
     /// 每天一次：删掉 7 天前的回执（手机没来得及删的）。命令 ID 自带时间，不用解密。
@@ -519,8 +534,10 @@ impl Session {
             };
             if let Some(sent) = command_timestamp(&id)
                 && i128::from(now) - i128::from(sent) > i128::from(COMMAND_MAX_AGE_MS)
+                && outbound::remove_ack(&self.host, &self.store, &id)? == outbound::Sent::Paused
             {
-                self.store.delete_ack(&id)?;
+                // 暂停：不删，也不记清理时间，下次再清。
+                return Ok(());
             }
         }
         self.host.commit(|c| {
@@ -532,9 +549,11 @@ impl Session {
 
     // ─── 设备 ───
 
+    /// 报在场。同步出站暂停时不写（`outbound`）。
     pub fn write_presence(&self, state: &str) -> Result<(), Failure> {
         let config = self.host.config();
-        outbound::device(
+        let _ = outbound::device(
+            &self.host,
             &self.store,
             &json!({
                 "v": 1,

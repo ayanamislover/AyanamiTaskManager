@@ -12,8 +12,8 @@ use atm_sync::transport::{Cancel, HttpRequest, HttpResponse, NetFailure, Transpo
 use serde_json::{Value, json};
 use support::MemoryRelay;
 use support::world::{
-    FakeDispatch, Opts, RELAY_URL, agent, connect, fast, phone_for, requests_for, user, wait_for,
-    world,
+    FakeDispatch, Opts, RELAY_URL, agent, connect, fast, host_changes, phone_for, request_count,
+    requests_for, user, wait_for, world,
 };
 
 fn head_projects(phone: &support::world::Phone) -> Vec<Value> {
@@ -299,6 +299,122 @@ fn a_change_committed_while_the_head_is_built_keeps_it_off_the_relay() {
         before,
         "the head built across the change was not written"
     );
+    c.stop();
+}
+
+/// 评审 R7-P1-02：发布开始时没暂停；BETA 已不再活动（要从中继删掉），构建 ALPHA 快照的那一刻外部改库提交。
+/// 删 BETA 文档之前出口再查一次：不删，发布缓存不动，head 也不写，电脑对中继一个写、删请求都没有。
+#[test]
+fn a_retraction_after_the_pause_began_is_not_sent() {
+    let w = world(
+        "pub-paused-retract",
+        &[("PA", "ALPHA", true), ("PB", "BETA", true)],
+    );
+    let key = w.seed_task("ALPHA", "原标题");
+    let dispatch = Arc::new(FakeDispatch::default());
+    dispatch.runs.lock().unwrap().insert(
+        format!("ALPHA/{key}"),
+        atm_sync::dispatch::DispatchRun {
+            run: "run-1".into(),
+            state: "queued".into(),
+            at: "2026-12-11T00:00:00.000Z".into(),
+            error: None,
+        },
+    );
+    let c = w.connector_with(Opts {
+        dispatch: Some(dispatch.clone() as Arc<dyn DispatchPort>),
+        ..Opts::default()
+    });
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    wait_for(|| head_projects(&phone).len() == 2, "首次发布");
+    let beta_hash = head_projects(&phone)[1]["h"].as_str().unwrap().to_owned();
+    let path = w.dir.join("atm.sqlite");
+    // BETA 归档（测试里没开同步范围，这次改动本身不留证据）。
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE projects SET lifecycle = 'ARCHIVED' WHERE id = 'PB'",
+            [],
+        )
+        .unwrap();
+    *dispatch.on_lookup.lock().unwrap() = Some(Box::new(move || {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PA', 'wic', '\"X\"')",
+                [],
+            )
+            .unwrap();
+    }));
+    let since = request_count(&w.relay);
+    c.mark_dirty(Some("ALPHA"));
+    c.sync_now();
+    assert!(
+        dispatch.on_lookup.lock().unwrap().is_none(),
+        "the pause began mid-publish"
+    );
+    assert_eq!(
+        host_changes(&w.relay, since),
+        Vec::<(String, String)>::new()
+    );
+    assert!(phone.store.read_project(&beta_hash).unwrap().is_some());
+    assert!(c.config().published.contains_key("BETA"));
+    assert_eq!(head_projects(&phone).len(), 2);
+    c.stop();
+}
+
+/// 评审 R7-P1-03：外部工具只改已有进度的正文（进度是只增的事实，复制单元不监听它的更新，`sync_dirty` 不会多一行）。
+/// 外部修改的证据按表覆盖（`sync_touch`）：出站暂停，带着外部正文的快照一次都没写出去，中继上的仍是原正文。
+#[test]
+fn an_external_edit_of_an_existing_progress_note_keeps_it_off_the_relay() {
+    let w = world("pub-paused-progress", &[("PA", "ALPHA", true)]);
+    w.seed_task("ALPHA", "原标题");
+    let path = w.dir.join("atm.sqlite");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "INSERT INTO progress_updates (project_id, id, work_item_id, percent, summary, summary_hash, actor, created_at)
+           SELECT 'PA', 'PG1', id, 10, '原正文', 'h', 'claude', '2026-12-10T00:00:00.000Z'
+           FROM work_items WHERE project_id = 'PA' LIMIT 1;
+         INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+           VALUES (1, 'SP', 'pc-000000000001', 2, '0123456789abcdef', 1, '0000000000000000', 'ACTIVE', '2026-12-10T00:00:00.000Z');
+         INSERT INTO sync_scope VALUES ('PA', 'base');",
+    )
+    .unwrap();
+    let c = w.connector();
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    wait_for(|| head_projects(&phone).len() == 1, "首次发布");
+    let hash = head_projects(&phone)[0]["h"].as_str().unwrap().to_owned();
+    let doc = || {
+        phone
+            .store
+            .read_project(&hash)
+            .unwrap()
+            .unwrap()
+            .to_string()
+    };
+    assert!(doc().contains("原正文"));
+    let since = request_count(&w.relay);
+    raw.execute(
+        "UPDATE progress_updates SET summary = '外部正文' WHERE id = 'PG1'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        raw.query_row("SELECT count(*) FROM sync_dirty", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0,
+        "no unit was marked"
+    );
+    c.mark_dirty(Some("ALPHA"));
+    c.sync_now();
+    assert_eq!(
+        host_changes(&w.relay, since),
+        Vec::<(String, String)>::new()
+    );
+    assert!(doc().contains("原正文") && !doc().contains("外部正文"));
     c.stop();
 }
 

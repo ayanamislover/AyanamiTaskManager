@@ -122,7 +122,8 @@ fn an_external_change_pauses_everything() {
             unit("wic", "W2"),
             unit("wis", "W2"),
             unit("wic", "W3"),
-            unit("$ev", "E9")
+            unit("$ev", "E9"),
+            unit("$touch", "work_items")
         ]
     );
     assert_eq!(count(&c, "SELECT count(*) FROM sync_dirty"), 4);
@@ -139,6 +140,52 @@ fn an_external_change_pauses_everything() {
         "wic".to_string(),
         "\"W2\"".to_string()
     )));
+}
+
+/// 评审 R7-P1-03：外部只改了已有进度的正文——进度是只增的事实，复制单元不监听它的更新，`sync_dirty` 一行都不多。
+/// 外部修改的证据按表覆盖（`sync_touch`）：出站照样整体暂停，之后本机在任何项目的写入都不发，暂停列表里有这张表。
+#[test]
+fn an_external_edit_of_any_table_pauses_everything() {
+    let (db, mut c) = setup("withhold-touch");
+    write(
+        &mut c,
+        "UPDATE work_items SET title = 'synced' WHERE project_id = 'P2' AND id = 'W1'",
+    );
+    let before = raw_state(&c);
+    assert!(!sync::paused(&c).unwrap());
+    external(
+        &db,
+        "UPDATE progress_updates SET summary = 'external' WHERE project_id = 'P1' AND id = 'PU1'",
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM sync_dirty"),
+        0,
+        "no unit marked"
+    );
+    assert!(sync::paused(&c).unwrap());
+    write(
+        &mut c,
+        "UPDATE work_items SET title = 'p2' WHERE project_id = 'P2' AND id = 'W2'",
+    );
+    assert_eq!(raw_state(&c), before, "nothing published");
+    assert!(held(&c).contains(&unit("$touch", "progress_updates")));
+}
+
+/// 本机经 flush 的写入改不复制的列、不复制的表：证据由 flush 收回，不暂停。不经 flush 就提交的本机写入（没有落账
+/// 出口的路径）留下证据，按外部修改处理——宁可错停。
+#[test]
+fn own_writes_leave_no_evidence_unless_they_skip_the_flush() {
+    let (_db, mut c) = setup("withhold-own-touch");
+    write(
+        &mut c,
+        "UPDATE work_items SET version = version + 1 WHERE project_id = 'P1' AND id = 'W1';
+         INSERT INTO settings (key, value_json, updated_at) VALUES ('k', '1', '2026-12-10T00:00:00.000Z');",
+    );
+    assert!(!sync::paused(&c).unwrap());
+    assert_eq!(count(&c, "SELECT count(*) FROM sync_touch"), 0);
+    c.execute("UPDATE settings SET value_json = '2' WHERE key = 'k'", [])
+        .unwrap();
+    assert!(sync::paused(&c).unwrap());
 }
 
 /// 评审 R2 路径二：外部新建 W9，本机让 W1 引用它。W9 不补发，W1 也不发；暂扣列表里有两者。从没发布过的项目

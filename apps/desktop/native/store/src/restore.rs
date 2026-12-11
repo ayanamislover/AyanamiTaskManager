@@ -145,6 +145,8 @@ pub fn restore_project(
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         refuse_synced_in(&tx, &ctx.project_id)?;
         let out = restore_project_tx(&tx, &ctx)?;
+        // 别的范围在捕获时，按范围恢复写的行也会留外部修改的证据（`sync_touch`）：提交前收回，它是 ATM 自己的写入。
+        crate::sync::settle(&tx)?;
         fault(&db, SwapStep::BeforeCommit)?;
         tx.commit()?;
         Ok(out)
@@ -205,6 +207,7 @@ pub fn restore_knowledge(
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         refuse_synced_in(&tx, "")?;
         let out = restore_knowledge_tx(&tx, &ctx)?;
+        crate::sync::settle(&tx)?;
         tx.commit()?;
         Ok(out)
     });

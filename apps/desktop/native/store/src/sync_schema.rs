@@ -419,11 +419,81 @@ pub const GENERATED_BEGIN: &str =
     "-- BEGIN GENERATED: sync capture triggers (atm_store::sync_schema; do not edit by hand)\n";
 pub const GENERATED_END: &str = "-- END GENERATED\n";
 
-/// 全部捕获触发器与 slug 守卫的 SQL（不含起止标记）。
+/// 外部修改的证据（WI-03 评审 R7-P1-03）覆盖的表：库里除同步机制自身的表（`sync_*`）与全文索引（FTS 虚表与它的
+/// 影子表，虚表上不能建触发器；它们由下面的表派生）以外的**每一张**表。只要有任何范围在捕获，这些表的任何
+/// 插入、任何列的更新、任何删除，都往 `sync_touch` 留一行（表里已有一行就不再加）。本连接留下的那一行由
+/// flush 收回（[`crate::sync`]）；别的连接——外部工具、手工 SQL——留下的留在表里，出站整体暂停
+/// （`sync::paused`）。
+///
+/// 为什么按表而不是按复制列：ATM 发出的内容（发件表的镜像与事件、手机快照、回执）会读很多不复制的列和表
+/// （进度正文、编号计数、派单状态、幂等回执里存的结果、Quick……），逐列证明覆盖做不完。整表覆盖时，任何读取
+/// 读到的值要么来自这里的表（改了就有证据），要么来自同步机制自身（外部改同步元数据不在支持范围）。
+/// `tests/sync_schema.rs` 守着：库里每张表要么在这里，要么是 `sync_*` 或全文索引。
+pub const WATCHED: &[&str] = &[
+    "app_meta",
+    "scope_generations",
+    "restore_guard",
+    "projects",
+    "project_paths",
+    "quick_tasks",
+    "quick_task_updates",
+    "saved_views",
+    "settings",
+    "import_history",
+    "project_restore_requests",
+    "global_feed",
+    "knowledge_meta",
+    "knowledge_entries",
+    "knowledge_revisions",
+    "counters",
+    "objectives",
+    "milestones",
+    "work_items",
+    "work_item_relations",
+    "checklist_items",
+    "progress_updates",
+    "project_updates",
+    "blockers",
+    "records",
+    "artifacts",
+    "agents",
+    "agent_sessions",
+    "handoffs",
+    "events",
+    "review_requests",
+    "review_submissions",
+    "engineering_project_metrics",
+    "engineering_work_item_metrics",
+    "idempotency_receipts",
+    "search_docs",
+    "dispatch_config",
+    "dispatch_meta",
+    "dispatch_runs",
+    "dispatch_requests",
+    "backups",
+    "legacy_backups",
+];
+
+/// 一张表的证据触发器（插入、任何列的更新、删除）。
+fn touch_triggers(table: &str, out: &mut String) {
+    for (suffix, event) in [("ai", "INSERT"), ("au", "UPDATE"), ("ad", "DELETE")] {
+        out.push_str(&format!(
+            "CREATE TRIGGER sync_touch_{table}_{suffix} AFTER {event} ON {table}
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('{table}'); END;
+"
+        ));
+    }
+}
+
+/// 全部捕获触发器、外部修改的证据触发器与 slug 守卫的 SQL（不含起止标记）。
 pub fn triggers_sql() -> String {
     let mut out = String::new();
     for u in UNITS {
         unit_triggers(u, &mut out);
+    }
+    for t in WATCHED {
+        touch_triggers(t, &mut out);
     }
     out.push_str(SLUG_GUARD);
     out

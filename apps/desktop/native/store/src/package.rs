@@ -1422,6 +1422,8 @@ fn import_in(
             conn.execute("ATTACH DATABASE ?1 AS pk", [uri])?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let out = import_tx(&tx, &ctx, &placed_in)?;
+            // 别的范围在捕获时，导入新项目写的行也会留外部修改的证据（`sync_touch`）：提交前收回。
+            crate::sync::settle(&tx)?;
             tx.commit()?;
             Ok::<_, PackageError>(out)
         })

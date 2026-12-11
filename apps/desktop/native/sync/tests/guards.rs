@@ -85,17 +85,33 @@ fn the_guard_recognises_every_forbidden_form() {
     assert!(hits("let dir = home.join(\".codex\").join(\"config.toml\");").len() == 1);
 }
 
-/// 评审 WI-03 R5-P1-02/03、R6-P3-01：发往手机的内容只能经 `src/outbound.rs`（同步暂停的唯一出口）写进中继。
-/// 别的源码文件出现写中继的调用即红——方法调用（`.name(`）与关联函数调用（`::name(`）都算；`space.rs` 是这些
-/// 方法的定义处，`relay.rs` 定义 `put_document`。注释里的同名文字不算。
+/// 评审 WI-03 R5-P1-02/03、R6-P3-01、R7-P1-02：对中继的写与删只能经 `src/outbound.rs`（同步暂停的唯一出口）。
+/// 别的源码文件出现写中继、删中继的调用即红——方法调用（`.name(`）与关联函数调用（`::name(`）都算；`space.rs`
+/// 是这些方法的定义处（内部互相调用 `write_object` / `delete_object` / `put_document` / `delete_document`），
+/// `relay.rs` 定义 `put_document` / `delete_document`。注释里的同名文字不算。
 const RELAY_WRITES: &[&str] = &[
     "write_head(",
     "write_project(",
     "write_ack(",
     "write_device(",
     "write_revoked(",
+    "write_command(",
     "write_object(",
     "put_document(",
+    "delete_project(",
+    "delete_command(",
+    "delete_ack(",
+    "delete_device(",
+    "delete_object(",
+    "delete_document(",
+];
+
+/// 定义处内部允许的调用。
+const RELAY_INTERNAL: &[&str] = &[
+    "write_object(",
+    "put_document(",
+    "delete_object(",
+    "delete_document(",
 ];
 
 fn code_lines(text: &str) -> Vec<(usize, String)> {
@@ -144,10 +160,7 @@ fn everything_sent_to_the_phone_goes_through_the_outbound_gate() {
             // 定义处：space.rs 里的 write_* 互相调用 write_object，write_object 调 put_document。
             "space.rs" | "relay.rs" => {
                 for h in hits {
-                    assert!(
-                        h.ends_with(".write_object(") || h.ends_with(".put_document("),
-                        "{name}:{h}"
-                    );
+                    assert!(RELAY_INTERNAL.iter().any(|i| h.ends_with(i)), "{name}:{h}");
                 }
             }
             _ => found.extend(hits.into_iter().map(|h| format!("{name}:{h}"))),
@@ -169,6 +182,11 @@ fn everything_sent_to_the_phone_goes_through_the_outbound_gate() {
         relay_writes("    pub fn write_ack(&self, doc: &Value) {").len(),
         0
     );
+    assert_eq!(
+        relay_writes("    self.store.delete_project(&hash)?;").len(),
+        1
+    );
+    assert_eq!(relay_writes("    client.delete_document(&k, r)?;").len(), 1);
 }
 
 /// 中继客户端与空间存储只在 atm-sync 里用：别的 crate 的源码出现它们即红（出口守卫只扫 atm-sync）。

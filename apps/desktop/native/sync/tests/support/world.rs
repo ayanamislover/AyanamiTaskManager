@@ -376,6 +376,24 @@ impl DispatchPort for FakeDispatch {
 }
 
 /// 中继上这个空间里键名片段（`/cmd/`、`/ack/`）的请求：方法与键。
+/// 电脑一侧发给中继的写与删（第 `since` 个请求之后）：除手机自己写的命令、手机自己的设备文档以外的 PUT，以及
+/// 全部 DELETE。同步出站暂停时它必须为空（用户决定 ATM-D-794）。
+pub fn host_changes(relay: &MemoryRelay, since: usize) -> Vec<(String, String)> {
+    relay.state().requests[since..]
+        .iter()
+        .filter_map(|r| {
+            let key = r.key.clone()?;
+            let phone = key.contains("/cmd/") || key.contains("/dev/m-");
+            ((r.method == "PUT" && !phone) || r.method == "DELETE")
+                .then(|| (r.method.to_owned(), key))
+        })
+        .collect()
+}
+
+pub fn request_count(relay: &MemoryRelay) -> usize {
+    relay.state().requests.len()
+}
+
 pub fn requests_for(relay: &MemoryRelay, fragment: &str) -> Vec<(String, String)> {
     relay
         .state()

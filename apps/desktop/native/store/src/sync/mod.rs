@@ -129,6 +129,11 @@ pub fn flush(conn: &Connection) -> rusqlite::Result<Flushed> {
             "本事务的一次 flush 已经失败，只能回滚",
         ));
     }
+    // 本连接留下的外部修改证据（`sync_touch`）收回：那是 ATM 自己的写入（评审 R7-P1-03）。
+    let touches = hooks.take_touches();
+    if !touches.is_empty() {
+        delete_rowids(conn, "sync_touch", &touches)?;
+    }
     if !hooks.is_dirty() {
         return Ok(Flushed::default());
     }
@@ -167,9 +172,12 @@ fn flush_unhooked(_conn: &Connection) -> rusqlite::Result<Flushed> {
     Ok(Flushed::default())
 }
 
-/// 暂停中的内容：`sync_dirty` 里不属于本连接本事务、还没落账的行。两种来源：
+/// 暂停中的内容：`sync_dirty` 里不属于本连接本事务、还没落账的行，加上 `sync_touch` 里别的连接留下的外部修改
+/// 证据（列为 `("", "$touch", 表名)`）。来源：
 ///
 /// - 没注册钩子的连接（外部工具、手工 SQL）在同步范围打开时改了复制列。ADR §2.1：这类修改不同步。
+/// - 同样的连接改了 `sync_schema::WATCHED` 里任何表的任何列（不只复制列，评审 R7-P1-03），或者 ATM 自己不经
+///   flush 的出口改了这些表（没被收回，宁可错停）。这类只有表名，WI-11 只能让用户确认后清掉，无从恢复。
 /// - 暂停期间本机经 ATM 写过的单元（含事件）。ATM 的输出可能取自任何一行（镜像整行、事件载荷里没改的标题、
 ///   摘要草稿汇总别的任务、Quick 晋升带上别的项目的会话作者、提炼进知识库的记录正文……），无法逐个证明没带上
 ///   外部修改，所以本机写入照常成功，但什么都不发，每个写过的单元留一行标脏在这里。
@@ -209,11 +217,27 @@ pub fn withheld(conn: &Connection) -> rusqlite::Result<Vec<(String, String, Stri
             out.push(key);
         }
     }
+    if has_table(conn, "sync_touch")? {
+        let own: std::collections::HashSet<i64> = sync_hooks::of(conn)
+            .map(|h| h.touches().into_iter().collect())
+            .unwrap_or_default();
+        let mut st =
+            conn.prepare("SELECT rowid, json_quote(tbl) FROM sync_touch ORDER BY rowid")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (rowid, table) = row?;
+            let key = (String::new(), "$touch".to_owned(), table);
+            if !own.contains(&rowid) && seen.insert(key.clone()) {
+                out.push(key);
+            }
+        }
+    }
     Ok(out)
 }
 
-/// 出站是否整体暂停：`sync_dirty` 里有不属于本连接本事务的行（见 [`withheld`]）。从读连接上看，表里的每一行都
-/// 是。从未开启多机捕获的库这张表永远为空（或者还不存在），返回 `false`。
+/// 出站是否整体暂停：`sync_dirty` 里有不属于本连接本事务的行，或 `sync_touch` 里有别的连接留下的外部修改证据
+/// （见 [`withheld`]）。从读连接上看，两张表里的每一行都是。从未开启多机捕获的库两张表永远为空（或者还不存在），
+/// 返回 `false`。
 pub fn paused(conn: &Connection) -> rusqlite::Result<bool> {
     if !has_table(conn, "sync_dirty")? {
         return Ok(false);
@@ -222,6 +246,58 @@ pub fn paused(conn: &Connection) -> rusqlite::Result<bool> {
         .map(|h| h.marks().into_iter().collect())
         .unwrap_or_default();
     let mut st = conn.prepare("SELECT rowid FROM sync_dirty")?;
+    let rows = st.query_map([], |r| r.get::<_, i64>(0))?;
+    for row in rows {
+        if !own.contains(&row?) {
+            return Ok(true);
+        }
+    }
+    touched(conn)
+}
+
+fn delete_rowids(conn: &Connection, table: &str, rowids: &[i64]) -> rusqlite::Result<()> {
+    for chunk in rowids.chunks(500) {
+        let list = chunk
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        conn.execute(&format!("DELETE FROM {table} WHERE rowid IN ({list})"), [])?;
+    }
+    Ok(())
+}
+
+/// 没有钩子的 ATM 自己的连接（整库恢复的收尾）用：写之前记下 `sync_touch` 有没有行（`Some(最大 rowid)`），
+/// 写完用 [`drop_touch_after`] 删掉这期间多出来的那一行。表里本来有行时触发器不会再加，什么都不删。
+pub(crate) fn touch_mark(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    if !has_table(conn, "sync_touch")? {
+        return Ok(None);
+    }
+    conn.query_row("SELECT max(rowid) FROM sync_touch", [], |r| r.get(0))
+}
+
+/// 见 [`touch_mark`]。
+pub(crate) fn drop_touch_after(conn: &Connection, mark: Option<i64>) -> rusqlite::Result<()> {
+    if !has_table(conn, "sync_touch")? {
+        return Ok(());
+    }
+    conn.execute(
+        "DELETE FROM sync_touch WHERE rowid > ?1",
+        [mark.unwrap_or(0)],
+    )?;
+    Ok(())
+}
+
+/// 库里有没有别的连接留下的外部修改证据（`sync_touch`，评审 R7-P1-03）。本连接的已在 flush 时收回；从读连接上看
+/// 表里每一行都是。
+pub(crate) fn touched(conn: &Connection) -> rusqlite::Result<bool> {
+    if !has_table(conn, "sync_touch")? {
+        return Ok(false);
+    }
+    let own: std::collections::HashSet<i64> = sync_hooks::of(conn)
+        .map(|h| h.touches().into_iter().collect())
+        .unwrap_or_default();
+    let mut st = conn.prepare("SELECT rowid FROM sync_touch")?;
     let rows = st.query_map([], |r| r.get::<_, i64>(0))?;
     for row in rows {
         if !own.contains(&row?) {

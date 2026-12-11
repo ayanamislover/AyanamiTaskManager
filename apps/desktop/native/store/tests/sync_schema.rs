@@ -143,6 +143,97 @@ fn update_of(sql: &str) -> BTreeSet<String> {
     sql[start..end].split(", ").map(str::to_string).collect()
 }
 
+/// 一张表属于哪一类（评审 R7-P1-03 的前提守卫）：`Watched` 的表被外部修改的证据触发器整表覆盖；`Machinery` 是同步
+/// 机制自身的表（外部改它们不在支持范围）；`Fts` 是全文索引（虚表上不能建触发器，内容由被覆盖的表派生，发件与
+/// 手机快照不读它）。都不是就是 `None`：新加的表必须先归类。
+#[derive(Debug, PartialEq, Eq)]
+enum Class {
+    Watched,
+    Machinery,
+    Fts,
+}
+
+fn classify(table: &str) -> Option<Class> {
+    if atm_store::sync_schema::WATCHED.contains(&table) {
+        Some(Class::Watched)
+    } else if table.starts_with("sync_")
+        || table == "schema_migrations"
+        || table.starts_with("sqlite_")
+    {
+        Some(Class::Machinery)
+    } else if table.ends_with("_fts") || table.contains("_fts_") {
+        Some(Class::Fts)
+    } else {
+        None
+    }
+}
+
+/// 评审 R7-P1-03：「没有证据就没有外部修改」这条前提的守卫。发件（镜像、闭包、事件、派生值）与手机快照、回执读的
+/// 任何表、任何列，都在库里某张表上；库里每一张表要么被证据触发器整表覆盖（插入、任何列的更新、删除各一个，
+/// 且真的建在库里），要么是同步机制自身或全文索引。新加一张表不归类即红。
+#[test]
+fn every_table_is_covered_by_the_external_change_evidence() {
+    let d = dir("touch-cover");
+    let c = open(&d.join("atm.sqlite")).unwrap();
+    let tables: Vec<String> = c
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let triggers: BTreeSet<String> = c
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let mut unclassified = Vec::new();
+    for t in &tables {
+        match classify(t) {
+            Some(Class::Watched) => {
+                for suffix in ["ai", "au", "ad"] {
+                    let name = format!("sync_touch_{t}_{suffix}");
+                    assert!(triggers.contains(&name), "{name}");
+                }
+            }
+            Some(_) => {}
+            None => unclassified.push(t.clone()),
+        }
+    }
+    assert!(
+        unclassified.is_empty(),
+        "classify these tables: {unclassified:?}"
+    );
+    // 清单里的表都真的存在、没有重复。
+    let all: BTreeSet<&str> = tables.iter().map(String::as_str).collect();
+    let watched: BTreeSet<&str> = atm_store::sync_schema::WATCHED.iter().copied().collect();
+    assert_eq!(watched.len(), atm_store::sync_schema::WATCHED.len());
+    assert!(
+        watched.is_subset(&all),
+        "{:?}",
+        watched.difference(&all).collect::<Vec<_>>()
+    );
+    // 全文索引确实是虚表或它的影子表（不是名字碰巧带 `_fts` 的普通表）。
+    for t in tables.iter().filter(|t| classify(t) == Some(Class::Fts)) {
+        let base = t.split("_fts").next().unwrap();
+        let virtual_table = format!("{base}_fts");
+        let sql: String = c
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = ?1",
+                [&virtual_table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(sql.starts_with("CREATE VIRTUAL TABLE"), "{t}: {sql}");
+    }
+    // 阳性对照：一张新表、一张名字像同步表以外的表都归不了类。
+    assert_eq!(classify("vault_entries"), None);
+    assert_eq!(classify("work_item_notes"), None);
+    assert_eq!(classify("sync_touch"), Some(Class::Machinery));
+}
+
 #[test]
 fn every_replicated_column_is_watched_and_no_other_column_is() {
     let d = dir("watch");
@@ -221,7 +312,8 @@ fn every_replicated_column_is_watched_and_no_other_column_is() {
         .iter()
         .map(|u| 1 + usize::from(!u.watch.is_empty()) + usize::from(u.delete))
         .sum::<usize>()
-        + 1;
+        + 1
+        + 3 * atm_store::sync_schema::WATCHED.len();
     assert_eq!(triggers.len(), expected);
     assert!(triggers.contains_key("sync_kb_slug_bu"));
 }

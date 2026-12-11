@@ -5,7 +5,7 @@ use std::time::Instant;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_sync_protocol::SpaceKeys;
 use atm_sync_protocol::encoding::{js_is_whitespace, js_trim};
-use atm_sync_protocol::keys::{is_app_id, space_prefix};
+use atm_sync_protocol::keys::is_app_id;
 use atm_sync_protocol::pairing::normalize_relay_url;
 use serde_json::{Value, json};
 
@@ -220,24 +220,9 @@ pub fn probe_result(
     }
 }
 
-/// 删掉一个空间前缀下的全部文档（含分片）；返回删掉的个数。
+/// 删掉一个空间前缀下的全部文档（含分片）；返回删掉的个数（经 [`crate::outbound::purge_space`]）。
 pub fn purge_space(client: &RelayClient, space_id: &str) -> Result<u64, Failure> {
-    let mut removed = 0;
-    for meta in client.list_documents(&space_prefix(space_id)?)? {
-        match client.delete_document(&meta.key, meta.revision) {
-            Ok(true) => removed += 1,
-            Ok(false) => {}
-            Err(e) if e.status == 409 => {
-                if let Some(current) = client.get_document(&meta.key, None)?
-                    && client.delete_document(&meta.key, current.meta.revision)?
-                {
-                    removed += 1;
-                }
-            }
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Ok(removed)
+    crate::outbound::purge_space(client, space_id)
 }
 
 /// 在（已清空的）旧空间里留撤销标记，用旧空间的密钥加密：旧手机读到就回到「需要重新配对」，
