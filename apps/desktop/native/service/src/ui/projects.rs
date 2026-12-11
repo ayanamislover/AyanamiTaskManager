@@ -92,6 +92,24 @@ impl Service {
             .map_err(dom_read_error)
     }
 
+    /// 暂扣中的项目 id（多台电脑同步：项目里有外部直接改库留下的、或因此暂扣的本机修改，ADR-019 §2.1）。
+    /// 手机快照跳过它们（用户决定：手机同步同样遵守「直接改库不同步」）。从未开启同步的库永远为空。
+    pub fn sync_withheld_projects(
+        &self,
+        principal: &Principal,
+    ) -> Result<std::collections::BTreeSet<String>, DomainError> {
+        capability::require(principal, Capability::ProjectRead)?;
+        self.store()
+            .read(|tx| -> Result<_, DomainError> {
+                Ok(atm_store::sync::withheld(tx)
+                    .map_err(db)?
+                    .into_iter()
+                    .map(|(project, _, _)| project)
+                    .collect())
+            })
+            .map_err(dom_read_error)
+    }
+
     /// 一个项目的界面形状（写入回执、`GET /projects/:code`）。按代码或 id 找，不看生命周期。
     pub fn ui_project(&self, principal: &Principal, project: &str) -> Result<Value, DomainError> {
         capability::require(principal, Capability::ProjectRead)?;

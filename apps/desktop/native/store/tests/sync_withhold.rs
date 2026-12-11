@@ -235,6 +235,143 @@ fn a_later_flush_drops_what_the_transaction_no_longer_needs() {
     assert!(held(&c).is_empty());
 }
 
+/// 评审 R4-P2-01：同一事务里既写暂扣的 P1，又写 P2 与知识库，两次 flush，提交后重开。P1 的单元与事件全部留标脏、
+/// 一点不发；P2 的单元、事件与知识库照常发出，第二次 flush 的重算不撤掉它们；流水位只有发出的项目才有。
+#[test]
+fn one_transaction_spanning_a_withheld_project_and_others_keeps_them_apart() {
+    let (db, mut c) = setup("withhold-mixed");
+    knowledge(&c);
+    capture(&c, "", &["kb"]);
+    write(
+        &mut c,
+        "UPDATE work_items SET title = 'synced' WHERE project_id = 'P2' AND id = 'W1'",
+    );
+    external(
+        &db,
+        "UPDATE work_items SET title = 'external' WHERE project_id = 'P1' AND id = 'W2'",
+    );
+    let n = outbox(&c).len();
+    {
+        let tx = c.transaction().unwrap();
+        tx.execute_batch(&format!(
+            "UPDATE work_items SET title = 'p1a' WHERE project_id = 'P1' AND id = 'W3';
+             UPDATE work_items SET title = 'p2a' WHERE project_id = 'P2' AND id = 'W2';
+             {EVENT};
+             {}",
+            EVENT
+                .replace("'P1', 900, 'E9'", "'P2', 900, 'E8'")
+                .replace("external", "p2 event")
+        ))
+        .unwrap();
+        sync::flush(&tx).unwrap();
+        tx.execute_batch(
+            "UPDATE work_items SET title = 'p1b' WHERE project_id = 'P1' AND id = 'W1';
+             UPDATE work_items SET title = 'p2b' WHERE project_id = 'P2' AND id = 'W3';",
+        )
+        .unwrap();
+        sync::touch(&tx, "", "kb", &json!("old")).unwrap();
+        sync::flush(&tx).unwrap();
+        tx.commit().unwrap();
+    }
+    drop(c);
+    let c = atm_store::open(&db).unwrap();
+    let out = outbox(&c);
+    let new: Vec<_> = out[n..].iter().collect();
+    assert!(new.iter().all(|o| o.project != "P1"), "nothing of P1");
+    let p2: Vec<_> = new.iter().filter(|o| o.project == "P2").collect();
+    let p2_ops: Vec<_> = p2.iter().flat_map(|o| o.rec.ops.clone()).collect();
+    for id in ["W2", "W3"] {
+        assert!(op(&p2_ops, "wic", &json!(id)).is_some(), "P2 {id}");
+    }
+    assert!(p2.iter().any(|o| o.rec.ev.iter().any(|e| e["id"] == "E8")));
+    let kb: Vec<_> = new.iter().filter(|o| o.project.is_empty()).collect();
+    assert!(op(&kb[0].rec.ops, "kb", &json!("old")).is_some());
+    for o in &new {
+        let text = o.rec.to_json().to_string();
+        assert!(!text.contains("external") && !text.contains("p1a") && !text.contains("p1b"));
+    }
+    let projects: std::collections::BTreeSet<String> = sync::withheld(&c)
+        .unwrap()
+        .into_iter()
+        .map(|u| u.0)
+        .collect();
+    assert_eq!(projects.into_iter().collect::<Vec<_>>(), ["P1"]);
+    let h = held(&c);
+    for u in [
+        unit("wic", "W2"),
+        unit("wic", "W3"),
+        unit("wic", "W1"),
+        unit("$ev", "E9"),
+    ] {
+        assert!(h.contains(&u), "{u:?} in {h:?}");
+    }
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM sync_streams WHERE project_id = 'P1'"
+        ),
+        0
+    );
+    let last_p2: i64 = c
+        .query_row(
+            "SELECT applied_q FROM sync_streams WHERE project_id = 'P2'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(last_p2, p2.last().unwrap().q);
+}
+
+/// 评审 R4-P1-01：知识库修订的 `publishedBy` 带着作者会话所在的项目。作者来自暂扣的 P1 时，知识库一并暂扣
+/// （它的 `agentId` 可能正是外部改过的会话值）；之后即使作者换成 P2，知识库在用户处理前也继续暂扣，先前的作者
+/// 不会被带出去。作者来自正常项目时照常发布。
+#[test]
+fn knowledge_authored_from_a_withheld_project_is_withheld_with_the_knowledge_base() {
+    let (db, mut c) = setup("withhold-kb");
+    knowledge(&c);
+    capture(&c, "", &["kb"]);
+    external(
+        &db,
+        "UPDATE work_items SET title = 'external' WHERE project_id = 'P1' AND id = 'W2'",
+    );
+    // 每次保存是一条新修订（修订不可改），头指向它；作者的项目写在 `publishedBy.projectId`。
+    let mut revision = 1;
+    let mut save = |c: &mut Connection, project: &str| {
+        revision += 1;
+        let tx = c.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO knowledge_revisions (entry_id, revision, revision_id, snapshot)
+             SELECT 'K1', ?1, 'KR' || ?1, json_set(snapshot, '$.revision', ?1, '$.publishedBy',
+               json_object('type', 'AGENT', 'agentId', 'claude', 'sessionId', 'S1', 'projectId', ?2))
+             FROM knowledge_revisions WHERE entry_id = 'K1' AND revision = 1",
+            rusqlite::params![revision, project],
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE knowledge_entries SET head_revision = ?1, version = ?1 WHERE id = 'K1'",
+            [revision],
+        )
+        .unwrap();
+        sync::touch(&tx, "", "kb", &json!("old")).unwrap();
+        sync::flush(&tx).unwrap();
+        tx.commit().unwrap();
+    };
+    save(&mut c, "P2");
+    let last = outbox(&c).pop().unwrap();
+    assert_eq!(last.project, "");
+    assert!(op(&last.rec.ops, "kb", &json!("old")).is_some());
+    let before = raw_state(&c);
+    save(&mut c, "P1");
+    assert_eq!(raw_state(&c), before);
+    assert!(sync::withheld(&c).unwrap().contains(&(
+        String::new(),
+        "kb".to_string(),
+        "\"old\"".to_string()
+    )));
+    save(&mut c, "P2");
+    assert_eq!(raw_state(&c), before, "the knowledge base stays withheld");
+}
+
 /// R2-P2-01：一次 flush 失败后，之后的 flush 一律报错、提交被否决，直到回滚；回滚后一切照常。
 #[test]
 fn a_failed_flush_latches_until_rollback() {

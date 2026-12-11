@@ -13,6 +13,7 @@ use atm_domain::capability::Capability;
 use atm_domain::error::ErrorCode;
 use atm_domain::work::Operation;
 use atm_service::fp::JsValue;
+use atm_service::knowledge::{AgentSave, Content};
 use atm_service::receipts::ReceiptScope;
 use atm_service::work::Target;
 use atm_service::work::{EditFields, PatchItem};
@@ -216,6 +217,67 @@ fn an_agent_status_change_after_an_external_title_change_publishes_neither_op_no
         .unwrap();
     assert!(held.iter().any(|(_, t, _)| t == "wis"), "{held:?}");
     assert!(held.iter().any(|(_, t, _)| t == "$ev"), "{held:?}");
+}
+
+/// 评审 R4-P1-01（服务层）：Agent 保存知识时，作者（`publishedBy`）取自它所在项目 PA 的会话。PA 干净时知识照常
+/// 发布；PA 有外部修改后，这次知识写入一并暂扣（作者的 `agentId` 来自可能被改过的会话行），暂扣列表里能查到。
+#[test]
+fn a_knowledge_save_authored_from_a_withheld_project_is_withheld() {
+    let w = world("sync-capture-kb");
+    sync_pa(&w);
+    w.exec("INSERT INTO sync_scope VALUES ('', 'kb')");
+    let save = |slug: &str, op: &str| {
+        w.svc
+            .knowledge_save_agent(
+                &agent(),
+                "PA",
+                "S1",
+                AgentSave {
+                    content: Content {
+                        slug: slug.into(),
+                        title: format!("{slug} 的标题"),
+                        summary: "摘要".into(),
+                        body_markdown: "正文".into(),
+                        ..Content::default()
+                    },
+                    ..AgentSave::default()
+                },
+                op,
+            )
+            .unwrap();
+    };
+    save("clean", "k1");
+    assert!(
+        outbox_ops(&w)
+            .iter()
+            .any(|(t, id)| t == "kb" && id == &json!("clean"))
+    );
+    let records = w.count("SELECT count(*) FROM sync_outbox");
+    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+    raw.execute(
+        "UPDATE agent_sessions SET agent_id = 'codex' WHERE project_id = 'PA' AND id = 'S1'",
+        [],
+    )
+    .unwrap();
+    drop(raw);
+    save("tainted", "k2");
+    assert_eq!(w.count("SELECT count(*) FROM sync_outbox"), records);
+    // 本机照常保存，作者是外部改过的会话值。
+    assert!(
+        w.scalar("SELECT snapshot FROM knowledge_revisions ORDER BY rowid DESC LIMIT 1")
+            .as_str()
+            .unwrap()
+            .contains("codex")
+    );
+    let held = w
+        .svc
+        .store()
+        .read(|tx| atm_store::sync::withheld(tx))
+        .unwrap();
+    assert!(
+        held.contains(&(String::new(), "kb".into(), "\"tainted\"".into())),
+        "{held:?}"
+    );
 }
 
 /// 一次直接走 `Service::write` 的写入：action 改一个复制列，`settle_in_action` 决定它自己落不落账。

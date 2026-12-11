@@ -250,18 +250,22 @@ impl Session {
 
     // ─── 快照 ───
 
-    /// 重建受影响项目的快照，摘要变了才写；已不再活动的项目删掉；head 最后写。
+    /// 重建受影响项目的快照，摘要变了才写；已不再活动或暂扣中的项目删掉；head 最后写。
     pub fn publish(&self, dirty: &Dirty, force: bool) -> Result<Published, Failure> {
         let host = &self.host;
         let now = host.now_ms();
         let at = iso(now);
-        let projects: Vec<(String, String)> = host
-            .service()?
+        let service = host.service()?;
+        // 暂扣中的项目（多台电脑同步里有外部直接改库的本机修改）不上手机：当作不再活动，已发布的文档按下面的
+        // 陈旧处理删掉（撤回可能已经带出去的外部修改）；解除后按新项目重新发布。从未开启同步时这个集合是空的。
+        let withheld = service.sync_withheld_projects(&reader())?;
+        let projects: Vec<(String, String)> = service
             .ui_projects(&reader())?
             .as_array()
             .into_iter()
             .flatten()
             .filter(|p| p["lifecycle"] == "ACTIVE")
+            .filter(|p| p["id"].as_str().is_none_or(|id| !withheld.contains(id)))
             .filter_map(|p| {
                 Some((
                     p["code"].as_str()?.to_owned(),

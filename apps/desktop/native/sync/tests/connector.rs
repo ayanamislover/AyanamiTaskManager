@@ -135,6 +135,42 @@ fn an_archived_project_leaves_the_head_and_its_document_is_deleted() {
     c.stop();
 }
 
+/// 用户决定（WI-03 r4）：手机同步也遵守「直接改库不同步」。多台电脑同步里暂扣中的项目（库里有外部直接改库留下的
+/// 标脏）当作不再活动：head 去掉它、已发布的文档删掉（撤回可能已带出去的外部修改）；解除后按新项目重新发布。
+/// 从未开启同步时 `sync_dirty` 永远为空，上面的用例照旧。
+#[test]
+fn a_project_withheld_by_desktop_sync_leaves_the_phone_until_released() {
+    let w = world(
+        "pub-withheld",
+        &[("PA", "ALPHA", true), ("PB", "BETA", true)],
+    );
+    let c = w.connector();
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    wait_for(|| head_projects(&phone).len() == 2, "首次发布");
+    let beta_hash = head_projects(&phone)[1]["h"].as_str().unwrap().to_owned();
+    // 外部工具改库留下的标脏（没注册钩子的连接写的行）。
+    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+    raw.execute(
+        "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PB', 'wic', '\"X\"')",
+        [],
+    )
+    .unwrap();
+    c.mark_dirty(None);
+    c.sync_now();
+    wait_for(|| head_projects(&phone).len() == 1, "head 去掉 BETA");
+    assert_eq!(head_projects(&phone)[0]["code"], "ALPHA");
+    assert!(phone.store.read_project(&beta_hash).unwrap().is_none());
+    assert!(!c.config().published.contains_key("BETA"));
+    raw.execute("DELETE FROM sync_dirty", []).unwrap();
+    drop(raw);
+    c.mark_dirty(None);
+    c.sync_now();
+    wait_for(|| head_projects(&phone).len() == 2, "解除后 BETA 回来");
+    assert!(c.config().published.contains_key("BETA"));
+    c.stop();
+}
+
 #[test]
 fn the_ledger_keeps_the_device_and_publish_cache_but_no_secrets() {
     let w = world("pub-ledger", &[("PA", "ALPHA", true)]);
