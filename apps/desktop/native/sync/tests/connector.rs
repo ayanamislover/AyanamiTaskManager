@@ -10,7 +10,9 @@ use atm_sync::connector::{Phase, Timings};
 use atm_sync::transport::{Cancel, HttpRequest, HttpResponse, NetFailure, Transport};
 use serde_json::{Value, json};
 use support::MemoryRelay;
-use support::world::{Opts, RELAY_URL, agent, connect, fast, phone_for, user, wait_for, world};
+use support::world::{
+    Opts, RELAY_URL, agent, connect, fast, phone_for, requests_for, user, wait_for, world,
+};
 
 fn head_projects(phone: &support::world::Phone) -> Vec<Value> {
     phone
@@ -149,7 +151,7 @@ fn a_project_withheld_by_desktop_sync_leaves_the_phone_until_released() {
     let phone = phone_for(&w.relay, &pairing);
     wait_for(|| head_projects(&phone).len() == 2, "首次发布");
     let beta_hash = head_projects(&phone)[1]["h"].as_str().unwrap().to_owned();
-    // 外部工具改库留下的标脏（没注册钩子的连接写的行）。
+    // 外部工具改库留下的标脏（没注册钩子的连接写的行）。BETA 没有变化通知，不重建快照：由 head 出口撤下。
     let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
     raw.execute(
         "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PB', 'wic', '\"X\"')",
@@ -168,6 +170,47 @@ fn a_project_withheld_by_desktop_sync_leaves_the_phone_until_released() {
     c.sync_now();
     wait_for(|| head_projects(&phone).len() == 2, "解除后 BETA 回来");
     assert!(c.config().published.contains_key("BETA"));
+    c.stop();
+}
+
+/// 评审 R5-P1-02：外部改库改了 BETA 的任务标题并留下标脏，BETA 收到变化通知要重建快照。快照出口在读内容的
+/// 同一个快照里看到暂扣：带着外部标题的快照一次都没写出去（没有对它的 PUT），已发布的文档撤下。
+#[test]
+fn a_withheld_project_snapshot_is_never_written_to_the_relay() {
+    let w = world(
+        "pub-withheld-snapshot",
+        &[("PA", "ALPHA", true), ("PB", "BETA", true)],
+    );
+    w.seed_task("BETA", "原标题");
+    let c = w.connector();
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    wait_for(|| head_projects(&phone).len() == 2, "首次发布");
+    let beta_hash = head_projects(&phone)[1]["h"].as_str().unwrap().to_owned();
+    let puts = || {
+        requests_for(&w.relay, &beta_hash)
+            .into_iter()
+            .filter(|(m, _)| m == "PUT")
+            .count()
+    };
+    let published = puts();
+    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+    raw.execute(
+        "UPDATE work_items SET title = '外部标题' WHERE project_id = 'PB'",
+        [],
+    )
+    .unwrap();
+    raw.execute(
+        "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PB', 'wic', '\"X\"')",
+        [],
+    )
+    .unwrap();
+    c.mark_dirty(Some("BETA"));
+    c.sync_now();
+    wait_for(|| head_projects(&phone).len() == 1, "head 去掉 BETA");
+    assert_eq!(puts(), published, "no PUT of the withheld project");
+    assert!(phone.store.read_project(&beta_hash).unwrap().is_none());
+    assert!(!c.config().published.contains_key("BETA"));
     c.stop();
 }
 
