@@ -359,6 +359,21 @@ const code: ErrorTexts = {
   VAULT_NAME_TAKEN: say("Another secret already uses this name."),
   VAULT_ITEMS_FULL: say("The secret vault is full. Delete a secret you no longer need first."),
   VAULT_ITEM_TOO_LARGE: say("This secret or its note is too large."),
+  VAULT_AUDIT_UNAVAILABLE: say(
+    "The secret vault couldn't record this use, so it was refused. Try again in a moment.",
+  ),
+  VAULT_CLIPBOARD_UNAVAILABLE: say("The clipboard couldn't be set safely. Try again in a moment."),
+  VAULT_EXPORT_PATH_REFUSED: say(
+    "Choose a file outside the project folders that doesn't exist yet.",
+  ),
+  SECRET_COMMAND_NOT_GRANTED: say("This command isn't approved to use secrets."),
+  SECRET_COMMAND_INVALID: say("This command's program, folder or arguments aren't valid."),
+  SECRET_ITEM_MISSING: say("A secret this command needs isn't available."),
+  SECRET_RUN_LIMIT: say("Too many secret commands are running. Try again in a moment."),
+  SECRET_RUN_NOT_FOUND: say("That secret command run wasn't found."),
+  SECRET_REQUEST_LIMIT: say("This project has too many pending secret requests."),
+  SECRET_VALUE_IN_TEXT: say("This text contains a stored secret. Refer to it by name instead."),
+  PROJECT_PATH_UNBOUND: say("This project has no linked folder."),
   // —— 界面专有码 ——
   SERVICE_BUSY: say("ATM is busy. Try again in a moment."),
   NETWORK_ERROR: say("Couldn't reach the ATM service. Make sure ATM is running, then try again."),

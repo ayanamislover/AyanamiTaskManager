@@ -111,6 +111,17 @@ pub const UI_ROUTES: &[UiRoute] = &[
     r(113, "POST", "/api/v1/projects/:code/purge"),
     r(114, "GET", "/api/v1/backups/:id/deleted-projects"),
     r(115, "POST", "/api/v1/backups/:id/import-project"),
+    // 加密密钥库的用户路由（ADR-020 §7.4；规格 §8.3；WI-02）。
+    r(116, "GET", "/api/v1/vault/status"),
+    r(117, "GET", "/api/v1/vault/items"),
+    r(118, "POST", "/api/v1/vault/items"),
+    r(119, "PATCH", "/api/v1/vault/items/:id"),
+    r(120, "DELETE", "/api/v1/vault/items/:id"),
+    r(121, "GET", "/api/v1/vault/items/:id/history"),
+    r(122, "GET", "/api/v1/vault/history"),
+    r(123, "POST", "/api/v1/vault/items/:id/history/:hid/restore"),
+    r(124, "GET", "/api/v1/vault/audit"),
+    r(125, "POST", "/api/v1/vault/lk/rotate"),
 ];
 
 /// 路径参数：`(名字, 已解码的值)`。

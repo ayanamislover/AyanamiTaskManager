@@ -11,6 +11,7 @@
 mod handlers;
 mod input;
 pub mod routes;
+mod vault;
 
 use atm_domain::error::{DomainError, Envelope, ErrorCode};
 use atm_domain::principal::{Principal, UiSurface};

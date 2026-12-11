@@ -93,6 +93,16 @@ pub fn write(
     at: &str,
     entry: &Entry<'_>,
 ) -> rusqlite::Result<()> {
+    // 允许字段（§6.14）：条目只记 ID。不是 ID 的东西（名字、值、参数……）进不来：整个写入失败，事务回滚。
+    if let Some(bad) = entry
+        .item_ids
+        .iter()
+        .position(|i| !super::allowed::is_ulid(i))
+    {
+        return Err(rusqlite::Error::InvalidParameterName(format!(
+            "vault_audit.item_ids[{bad}] is not an id"
+        )));
+    }
     let id = atm_store::events::ulid(tx)?;
     let items = serde_json::to_string(entry.item_ids).expect("a list of ids serializes");
     tx.execute(

@@ -10,6 +10,8 @@
 
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
+
+use super::allowed::{self, Allowed};
 use atm_domain::principal::Principal;
 use atm_domain::time::Timestamp;
 use atm_vault::limits::{
@@ -55,17 +57,21 @@ pub struct Written {
 }
 
 fn invalid(field: &'static str, reason: &'static str) -> DomainError {
-    DomainError::new(ErrorCode::INVALID_ARGUMENT, format!("参数不合法：{field}"))
-        .detail("field", field)
-        .detail("reason", reason)
+    allowed::error(
+        ErrorCode::INVALID_ARGUMENT,
+        "密钥库请求的参数不合格",
+        Some(reason),
+        vec![("field", Allowed::word(field))],
+    )
 }
 
 fn too_large(field: &'static str) -> DomainError {
-    DomainError::new(
+    allowed::error(
         ErrorCode::VAULT_ITEM_TOO_LARGE,
-        format!("{field} 超过上限或格式不对"),
+        "值或备注超过上限，或者格式不对",
+        None,
+        vec![("field", Allowed::word(field))],
     )
-    .detail("field", field)
 }
 
 /// 条目名：1～`NAME_MAX` 个字符，`[A-Za-z0-9_.-]`（§1）。
@@ -102,19 +108,21 @@ fn check_note(note: &str) -> Result<(), DomainError> {
     Ok(())
 }
 
-fn not_found() -> DomainError {
-    DomainError::new(ErrorCode::NOT_FOUND, "没有这个密钥条目")
+pub(super) fn not_found() -> DomainError {
+    allowed::error(ErrorCode::NOT_FOUND, "没有这个密钥条目", None, Vec::new())
 }
 
-fn version_conflict() -> DomainError {
-    DomainError::new(
+pub(super) fn version_conflict() -> DomainError {
+    allowed::error(
         ErrorCode::VERSION_CONFLICT,
         "这个条目已经在别处改过，请刷新后再试",
+        None,
+        Vec::new(),
     )
 }
 
 /// `version_seq + 1`，返回新值（§6.1「版本号」）。
-fn next_version(tx: &Transaction<'_>, now: &str) -> Result<i64, DomainError> {
+pub(super) fn next_version(tx: &Transaction<'_>, now: &str) -> Result<i64, DomainError> {
     tx.query_row(
         "UPDATE vault_local SET version_seq = version_seq + 1, updated_at = ?1 WHERE singleton = 1
          RETURNING version_seq",
@@ -124,7 +132,11 @@ fn next_version(tx: &Transaction<'_>, now: &str) -> Result<i64, DomainError> {
     .map_err(store_failed)
 }
 
-fn name_taken(tx: &Transaction<'_>, name: &str, except: Option<&str>) -> Result<bool, DomainError> {
+pub(super) fn name_taken(
+    tx: &Transaction<'_>,
+    name: &str,
+    except: Option<&str>,
+) -> Result<bool, DomainError> {
     tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM vault_items WHERE name = ?1 AND id IS NOT ?2)",
         params![name, except],
@@ -139,15 +151,15 @@ fn expires(now: &str) -> String {
 }
 
 /// 当前行（第 3 步要复制进历史的那一份）。
-struct Current {
-    name: String,
-    kind: Kind,
-    lk_ver: u32,
-    version: i64,
-    sealed: Sealed,
+pub(super) struct Current {
+    pub(super) name: String,
+    pub(super) kind: Kind,
+    pub(super) lk_ver: u32,
+    pub(super) version: i64,
+    pub(super) sealed: Sealed,
 }
 
-fn current(tx: &Transaction<'_>, id: &str) -> Result<Option<Current>, DomainError> {
+pub(super) fn current(tx: &Transaction<'_>, id: &str) -> Result<Option<Current>, DomainError> {
     let row = tx
         .query_row(
             "SELECT name, kind, lk_ver, version, nonce, cipher FROM vault_items WHERE id = ?1",
@@ -178,7 +190,7 @@ fn current(tx: &Transaction<'_>, id: &str) -> Result<Option<Current>, DomainErro
 }
 
 /// 第 3 步：旧值原样进历史（阶段 A：`vrev`、`source_site` 为 NULL，原因只有 OVERWRITTEN / DELETED，E7）。
-fn to_history(
+pub(super) fn to_history(
     tx: &Transaction<'_>,
     id: &str,
     old: &Current,
@@ -222,7 +234,7 @@ fn admit_new(item: &NewItem) -> Result<bool, DomainError> {
 }
 
 /// 事务收尾：E1、使用记录、I6 / E7。
-fn finish(
+pub(super) fn finish(
     tx: &Transaction<'_>,
     hooks: &dyn super::hooks::SyncHooks,
     change: WriteChange,
@@ -272,11 +284,12 @@ impl Service {
                     .query_row("SELECT count(*) FROM vault_items", [], |r| r.get(0))
                     .map_err(store_failed)?;
                 if count as usize >= ITEMS_LOCAL_MAX {
-                    return Err(DomainError::new(
+                    return Err(allowed::error(
                         ErrorCode::VAULT_ITEMS_FULL,
                         "密钥库的条目数已到上限",
-                    )
-                    .detail("limit", ITEMS_LOCAL_MAX as i64));
+                        None,
+                        vec![("limit", Allowed::count(ITEMS_LOCAL_MAX as i64))],
+                    ));
                 }
                 if name_taken(tx, &item.name, None)? {
                     return Err(taken(&item.name));
@@ -486,7 +499,15 @@ impl Service {
     }
 }
 
-fn taken(name: &str) -> DomainError {
-    DomainError::new(ErrorCode::VAULT_NAME_TAKEN, "已经有同名的条目")
-        .detail("item", name.to_owned())
+pub(super) fn taken(name: &str) -> DomainError {
+    // 走到这里的名字都校验过（`valid_name`）；校验不过的不进 details。
+    let details = Allowed::item_name(name)
+        .map(|n| vec![("item", n)])
+        .unwrap_or_default();
+    allowed::error(
+        ErrorCode::VAULT_NAME_TAKEN,
+        "已经有同名的条目",
+        None,
+        details,
+    )
 }

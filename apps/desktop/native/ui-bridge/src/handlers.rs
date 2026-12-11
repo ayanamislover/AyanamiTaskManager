@@ -822,6 +822,8 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
         // 与 e2e 适配器都不缓存），不需要。
         95 => sync(ui, |c| c.create_pairing(p)),
         96 => sync(ui, |c| c.reset_space(p)),
+        // 加密密钥库（规格 §8.3，WI-02）。
+        116..=125 => crate::vault::route(ui, p, n, i),
         _ => Err(error_reply(
             500,
             ErrorCode::INTERNAL_ERROR.as_str(),

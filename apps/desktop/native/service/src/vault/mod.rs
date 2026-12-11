@@ -9,12 +9,16 @@
 //!   `tests/vault_outflow.rs`）。错误只带允许字段（§6.14）。
 //! - 每个写事务末尾检查 I6 与 E7（[`check_invariants`]）。
 //!
-//! 子模块：[`items`] 条目，[`keys`] LK 的初始化与轮换，[`audit`] 使用记录，[`hooks`] 第 II 部分的接触点。
+//! 子模块：[`items`] 条目，[`restore`] 历史恢复，[`views`] 状态、已删除条目与使用记录的读，[`keys`] LK 的初始化与
+//! 轮换，[`audit`] 使用记录，[`hooks`] 第 II 部分的接触点，[`allowed`] 允许字段（错误只经它构造）。
 
+pub mod allowed;
 pub mod audit;
 pub mod hooks;
 pub mod items;
 pub mod keys;
+pub mod restore;
+pub mod views;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -61,11 +65,12 @@ impl Unavailable {
     }
 
     pub fn error(self) -> DomainError {
-        DomainError::new(
+        allowed::error(
             ErrorCode::VAULT_UNAVAILABLE,
             "密钥库当前不可用（Windows 数据保护或本机钥匙不可用），没有做任何改动",
+            Some(self.reason()),
+            Vec::new(),
         )
-        .reason(self.reason())
     }
 }
 
@@ -170,11 +175,12 @@ impl Vault {
             };
             return Err(match e {
                 KeyringError::Protect => Unavailable::Dpapi.error(),
-                _ => DomainError::new(
+                _ => allowed::error(
                     ErrorCode::INTERNAL_ERROR,
                     "本机钥匙没有保存成功，没有做任何改动",
-                )
-                .reason("VAULT_KEYRING_WRITE_FAILED"),
+                    Some("VAULT_KEYRING_WRITE_FAILED"),
+                    Vec::new(),
+                ),
             });
         }
         Ok(ver)
@@ -211,25 +217,31 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub(crate) fn random_failed() -> DomainError {
-    DomainError::new(
+    allowed::error(
         ErrorCode::INTERNAL_ERROR,
         "系统随机数源不可用，没有做任何改动",
+        Some("VAULT_RANDOM_FAILED"),
+        Vec::new(),
     )
-    .reason("VAULT_RANDOM_FAILED")
 }
 
 /// 库错误：只给固定说明（SQLite 的错误文字不进密钥库的错误，§6.14）。
 pub(crate) fn store_failed(_: impl std::fmt::Debug) -> DomainError {
-    DomainError::new(ErrorCode::INTERNAL_ERROR, "密钥库存储出错，没有做任何改动")
-        .reason("VAULT_STORE_FAILED")
+    allowed::error(
+        ErrorCode::INTERNAL_ERROR,
+        "密钥库存储出错，没有做任何改动",
+        Some("VAULT_STORE_FAILED"),
+        Vec::new(),
+    )
 }
 
 pub(crate) fn crypto_failed() -> DomainError {
-    DomainError::new(
+    allowed::error(
         ErrorCode::INTERNAL_ERROR,
         "密钥库里的密文解不开，没有做任何改动",
+        Some("VAULT_DECRYPT_FAILED"),
+        Vec::new(),
     )
-    .reason("VAULT_DECRYPT_FAILED")
 }
 
 /// 在用的 LK 版本（`vault_local.lk_active`）；还没有密钥库为 `None`。
@@ -271,12 +283,12 @@ pub(crate) fn check_invariants(tx: &Transaction<'_>, phase_b: bool) -> Result<()
 }
 
 fn invariant_broken(which: &'static str) -> DomainError {
-    DomainError::new(
+    allowed::error(
         ErrorCode::INTERNAL_ERROR,
         "密钥库的内部一致性检查没有通过，这次写入已撤销",
+        Some("VAULT_INVARIANT"),
+        vec![("invariant", allowed::Allowed::word(which))],
     )
-    .reason("VAULT_INVARIANT")
-    .detail("invariant", which)
 }
 
 impl Service {

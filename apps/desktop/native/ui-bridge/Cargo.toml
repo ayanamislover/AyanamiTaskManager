@@ -18,6 +18,8 @@ atm-dispatch = { path = "../dispatch" }
 atm-domain = { path = "../domain" }
 atm-http = { path = "../http" }
 atm-service = { path = "../service" }
+# 密钥库的界面路由：条目的类型与值的容器（值不经别的类型）。
+atm-vault = { path = "../vault" }
 serde_json = { workspace = true }
 
 [dev-dependencies]

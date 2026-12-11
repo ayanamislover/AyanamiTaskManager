@@ -188,6 +188,23 @@ catalog! {
     VAULT_NAME_TAKEN => 409, false, AskUser;
     VAULT_ITEMS_FULL => 409, false, AskUser;
     VAULT_ITEM_TOO_LARGE => 422, false, AskUser;
+    // 使用记录写不进去：拒绝显示、复制、导出、运行（§6.12、§6.14）。
+    VAULT_AUDIT_UNAVAILABLE => 503, true, Wait;
+    // 剪贴板格式设置失败（§6.12）。
+    VAULT_CLIPBOARD_UNAVAILABLE => 503, true, Wait;
+    // 导出目标在项目路径之内或已存在。
+    VAULT_EXPORT_PATH_REFUSED => 422, false, AskUser;
+    // 以下 Agent 可见（§7.1）：授权命令与运行。
+    SECRET_COMMAND_NOT_GRANTED => 409, false, Call;
+    SECRET_COMMAND_INVALID => 409, false, AskUser;
+    SECRET_ITEM_MISSING => 409, true, Wait;
+    SECRET_RUN_LIMIT => 429, true, Wait;
+    SECRET_RUN_NOT_FOUND => 404, false, Reread;
+    SECRET_REQUEST_LIMIT => 429, false, AskUser;
+    // 写入的文字含已知密钥值（§6.9，写入防线 WI-04）。
+    SECRET_VALUE_IN_TEXT => 422, false, Call;
+    // 运行时项目没有任何绑定路径。
+    PROJECT_PATH_UNBOUND => 409, false, AskUser;
 }
 
 impl fmt::Display for ErrorCode {

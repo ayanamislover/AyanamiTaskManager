@@ -443,6 +443,54 @@ pub const ROUTES: &[Route] = &[
         "/api/v1/backups/:id/import-project",
         UStar(Cap(C::BackupRestoreScope)),
     ),
+    // 加密密钥库的用户路由（ADR-020 §7.4；规格 §8.3；WI-02）：只经 ui-bridge 的 User，Agent HTTP 上一律拒绝桩
+    // （读路由也是）。§8.3 的其余用户路由（显示、复制、导入导出、授权、申请、确认）随各自的 WI 接上，在那之前
+    // 由 `/api/v1/vault/` 的前缀兜底拒绝（[`crate::vault_routes::fallback_denial`]）。
+    r(116, "GET", "/api/v1/vault/status", UStar(Cap(C::VaultRead))),
+    r(117, "GET", "/api/v1/vault/items", UStar(Cap(C::VaultRead))),
+    r(
+        118,
+        "POST",
+        "/api/v1/vault/items",
+        UStar(Cap(C::VaultWrite)),
+    ),
+    r(
+        119,
+        "PATCH",
+        "/api/v1/vault/items/:id",
+        UStar(Cap(C::VaultWrite)),
+    ),
+    r(
+        120,
+        "DELETE",
+        "/api/v1/vault/items/:id",
+        UStar(Cap(C::VaultWrite)),
+    ),
+    r(
+        121,
+        "GET",
+        "/api/v1/vault/items/:id/history",
+        UStar(Cap(C::VaultRead)),
+    ),
+    r(
+        122,
+        "GET",
+        "/api/v1/vault/history",
+        UStar(Cap(C::VaultRead)),
+    ),
+    r(
+        123,
+        "POST",
+        "/api/v1/vault/items/:id/history/:hid/restore",
+        UStar(Cap(C::VaultWrite)),
+    ),
+    r(124, "GET", "/api/v1/vault/audit", UStar(Cap(C::VaultRead))),
+    r(
+        125,
+        "POST",
+        "/api/v1/vault/lk/rotate",
+        UStar(Cap(C::VaultWrite)),
+    ),
 ];
 
 /// 运行时补进 `/api/v1/system/status` 的部分（产品版本、启动时间、转换状态……）。服务层不知道这些。
@@ -1095,6 +1143,10 @@ impl Surface {
     ) -> Router<AppState> {
         let mut router = Router::new();
         for route in ROUTES {
+            // 密钥库用户路由：在下面按路径整体登记（任何方法都拒绝）。
+            if route.path.starts_with(crate::vault_routes::USER_PREFIX) {
+                continue;
+            }
             let path = axum_path(route.path);
             let method = filter(route.method);
             match route.disp {
@@ -1139,6 +1191,17 @@ impl Surface {
                 Disp::Mcp => {}
             }
         }
+        // 密钥库用户路由（ADR-020 §7.4）：总表里的、§8.3 表里还没接上的、前缀下表外的，任何方法一律拒绝，
+        // 不读 body、不碰服务。整个前缀只登记这一条：按路由逐条登记时，同路径别的方法是 405，参数路由
+        // （`items/:id`）还会把 `items/export-env` 这样的路径接走。
+        router = router.route(
+            &format!("{}{{*rest}}", crate::vault_routes::USER_PREFIX),
+            axum::routing::any(
+                |method: axum::http::Method, uri: axum::http::Uri| async move {
+                    reply(crate::vault_routes::denial_for(method.as_str(), uri.path()))
+                },
+            ),
+        );
         router
     }
 

@@ -169,6 +169,13 @@ impl Capability {
         g.access == Access::Write && g.user && !g.agent
     }
 
+    /// User 有、Agent 没有（不分读写；ADR-020 §7.4）。守卫与拒绝桩的枚举按这个判断：[`Self::is_user_only`]
+    /// 只认写能力，会漏掉 `sync.status`、`vault.read` 这类用户专属的读能力。
+    pub fn is_user_exclusive(self) -> bool {
+        let g = self.grant();
+        g.user && !g.agent
+    }
+
     /// 用户在桌面端完成这一步的入口（03 §5.2 拒绝信封的 `where`）。只对 User 有、Agent 没有的能力有意义；
     /// 其余能力返回 `None`。
     pub fn user_entry(self) -> Option<&'static str> {

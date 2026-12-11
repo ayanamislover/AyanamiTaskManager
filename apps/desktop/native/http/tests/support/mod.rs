@@ -13,7 +13,7 @@ use atm_store::{Config, Store};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -49,6 +49,15 @@ pub fn world(name: &str) -> World {
 
 /// 同上，自己给阻塞池（例如 0 个名额，看排不上队时的信封）。
 pub fn world_with(name: &str, calls: Calls) -> World {
+    world_full(name, calls, |svc, _| svc)
+}
+
+/// 同 [`world`]，服务建好后再经 `build` 加东西（例如接上密钥库：`build` 拿到测试目录）。
+pub fn world_built(name: &str, build: impl FnOnce(Service, &Path) -> Service) -> World {
+    world_full(name, Calls::new(4, Duration::from_secs(5)), build)
+}
+
+fn world_full(name: &str, calls: Calls, build: impl FnOnce(Service, &Path) -> Service) -> World {
     let dir = test_dir(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -61,11 +70,12 @@ pub fn world_with(name: &str, calls: Calls) -> World {
             )
         })
         .unwrap();
-    let svc = Arc::new(
+    let svc = Arc::new(build(
         Service::new(store)
             .with_backups_root(dir.join("backups"))
             .with_liveness(Arc::new(atm_jobs::liveness::alive)),
-    );
+        &dir,
+    ));
     let agent = Principal::authenticated_agent(None);
     let mut begin = BeginRequest::new("claude-code");
     begin.title = Some("演示".into());
