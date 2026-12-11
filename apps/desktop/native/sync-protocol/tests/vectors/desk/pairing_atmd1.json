@@ -1,0 +1,55 @@
+{
+  "payload": {
+    "v": 1,
+    "u": "https://relay.example.com",
+    "a": "atm-desk",
+    "t": "relay-token-0123456789",
+    "s": "0123456789abcdef01234567",
+    "k": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "n": "台式机",
+    "x": 1765400000000
+  },
+  "code": "atmd1:eyJ2IjoxLCJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLmNvbSIsImEiOiJhdG0tZGVzayIsInQiOiJyZWxheS10b2tlbi0wMTIzNDU2Nzg5IiwicyI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2NyIsImsiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R4QVJFaE1VRlJZWEdCa2FHeHdkSGg4IiwibiI6IuWPsOW8j-acuiIsIngiOjE3NjU0MDAwMDAwMDB9",
+  "cases": [
+    {
+      "name": "valid",
+      "code": "atmd1:eyJ2IjoxLCJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLmNvbSIsImEiOiJhdG0tZGVzayIsInQiOiJyZWxheS10b2tlbi0wMTIzNDU2Nzg5IiwicyI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2NyIsImsiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R4QVJFaE1VRlJZWEdCa2FHeHdkSGg4IiwibiI6IuWPsOW8j-acuiIsIngiOjE3NjU0MDAwMDAwMDB9",
+      "now": 1765399999999,
+      "ok": true
+    },
+    {
+      "name": "expired",
+      "code": "atmd1:eyJ2IjoxLCJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLmNvbSIsImEiOiJhdG0tZGVzayIsInQiOiJyZWxheS10b2tlbi0wMTIzNDU2Nzg5IiwicyI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2NyIsImsiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R4QVJFaE1VRlJZWEdCa2FHeHdkSGg4IiwibiI6IuWPsOW8j-acuiIsIngiOjE3NjU0MDAwMDAwMDB9",
+      "now": 1765400000000,
+      "error": "PAIRING_CODE_EXPIRED"
+    },
+    {
+      "name": "phone code at desk entry",
+      "code": "atm1:eyJ2IjoxLCJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLmNvbSIsImEiOiJhdG0tc3luYyIsInQiOiJyZWxheS10b2tlbi0wMTIzNDU2Nzg5IiwicyI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2NyIsImsiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R4QVJFaE1VRlJZWEdCa2FHeHdkSGg4IiwibiI6IuWPsOW8j-acuiJ9",
+      "now": 0,
+      "error": "PAIRING_CODE_WRONG_PURPOSE"
+    },
+    {
+      "name": "extra field",
+      "code": "atmd1:eyJ2IjoxLCJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLmNvbSIsImEiOiJhdG0tZGVzayIsInQiOiJyZWxheS10b2tlbi0wMTIzNDU2Nzg5IiwicyI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2NyIsImsiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R4QVJFaE1VRlJZWEdCa2FHeHdkSGg4IiwibiI6IuWPsOW8j-acuiIsIngiOjE3NjU0MDAwMDAwMDAsImV4dHJhIjoxfQ",
+      "now": 0,
+      "error": "PAIRING_CODE_INVALID"
+    },
+    {
+      "name": "missing x",
+      "code": "atmd1:eyJ2IjoxLCJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLmNvbSIsImEiOiJhdG0tZGVzayIsInQiOiJyZWxheS10b2tlbi0wMTIzNDU2Nzg5IiwicyI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2NyIsImsiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R4QVJFaE1VRlJZWEdCa2FHeHdkSGg4IiwibiI6IuWPsOW8j-acuiJ9",
+      "now": 0,
+      "error": "PAIRING_CODE_INVALID"
+    },
+    {
+      "name": "v=2",
+      "code": "atmd1:eyJ2IjoyLCJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLmNvbSIsImEiOiJhdG0tZGVzayIsInQiOiJyZWxheS10b2tlbi0wMTIzNDU2Nzg5IiwicyI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2NyIsImsiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R4QVJFaE1VRlJZWEdCa2FHeHdkSGg4IiwibiI6IuWPsOW8j-acuiIsIngiOjE3NjU0MDAwMDAwMDB9",
+      "now": 0,
+      "error": "PAIRING_CODE_INVALID"
+    }
+  ],
+  "phoneEntry": {
+    "code": "atmd1:eyJ2IjoxLCJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLmNvbSIsImEiOiJhdG0tZGVzayIsInQiOiJyZWxheS10b2tlbi0wMTIzNDU2Nzg5IiwicyI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2NyIsImsiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R4QVJFaE1VRlJZWEdCa2FHeHdkSGg4IiwibiI6IuWPsOW8j-acuiIsIngiOjE3NjU0MDAwMDAwMDB9",
+    "error": "PAIRING_CODE_WRONG_PURPOSE"
+  }
+}

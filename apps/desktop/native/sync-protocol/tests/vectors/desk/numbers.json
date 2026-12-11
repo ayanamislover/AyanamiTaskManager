@@ -1,5 +1,5 @@
 {
-  "source": "docs/multi-device-sync.md §10.5 (WI-01). The spec places this file under sync-protocol/tests/vectors/desk/; that crate belongs to WI-06, so the vectors live here until it can reference them.",
+  "source": "docs/multi-device-sync.md §10.5 (WI-01); hand-written from the spec, not produced by gen.mjs. Checked by domain/tests/numbers.rs.",
   "split": [
     { "localNo": 12, "segment": null, "n": 12 },
     { "localNo": 2000012, "segment": 1, "n": 12 },

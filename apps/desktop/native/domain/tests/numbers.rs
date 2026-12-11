@@ -6,7 +6,9 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 fn vectors() -> Value {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/numbers.json");
+    // 规格 §10.7 的向量目录（`sync-protocol/tests/vectors/desk/`），与 WI-06 的向量放在一起。
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../sync-protocol/tests/vectors/desk/numbers.json");
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 

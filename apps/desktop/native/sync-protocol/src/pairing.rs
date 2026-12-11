@@ -91,10 +91,17 @@ pub fn encode_pairing_code(payload: &PairingPayload) -> Result<String> {
     Ok(format!("{PAIRING_PREFIX}{}", to_base64url(text.as_bytes())))
 }
 
-/// `decodePairingCode`：容忍复制时带进来的空白与换行（JS `\s`）。
+/// `decodePairingCode`：容忍复制时带进来的空白与换行（JS `\s`）。`atmd1:` 开头的是 PAIRING_CODE_WRONG_PURPOSE。
 pub fn decode_pairing_code(code: &str) -> Result<PairingPayload> {
     let compact: String = code.chars().filter(|c| !js_is_whitespace(*c)).collect();
     let Some(body) = compact.strip_prefix(PAIRING_PREFIX) else {
+        // 多台电脑之间的配对码（`atmd1:`，docs/multi-device-sync.md §5.2）不能拿来配手机。
+        if compact.starts_with(crate::desk::limits::PAIRING_PREFIX) {
+            return Err(SyncError::with(
+                C::PairingCodeWrongPurpose,
+                "这是多台电脑之间的配对码",
+            ));
+        }
         return Err(SyncError::with(C::PairingCodeInvalid, "应以 atm1: 开头"));
     };
     let parsed = from_base64url(body)
