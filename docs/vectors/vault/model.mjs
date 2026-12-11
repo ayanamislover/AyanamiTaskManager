@@ -51,6 +51,8 @@ const OLD = {
   R7_P1_01: ["重建基准复用接收第 5 步：不大于旧 vault_sync 的基准被过滤掉", "RKC2", "INV-5"],
   R7_P1_02: ["加入完成时先做采用的全量补发，旧空间状态进了新空间发件表", "RKC", "INV-7"],
   R7_P1_03: ["批准遇到不同内容的封装就认定「已由另一台批准」，不合并", "SASR", "INV-5"],
+  R8_P1_01: ["批准登记只记纪元：撤销换空间后在新空间续办旧空间的批准", "APVX", "INV-2"],
+  MUT_EXIT: ["（变异对照）重置 recovery_op 的出口事务清空 keyring", "CHG1", "INV-6"],
   R6_P2_03: ["恢复加入：完成时按重读到的 v/r 记核对证据", "RECJ", "INV-8"],
 };
 // 方案 C 下结构上不可达的反例：用 RKC 里的可达性断言证明它不会出现
@@ -61,12 +63,14 @@ const UNREACH = {
 const INVS = {
   "INV-1":
     "没有已认证的证据不放弃、不删钥匙：放弃时操作在云端确实不会再生效；本机引用的钥匙都在；云端仍需要的钥匙不删（用户重置除外）",
-  "INV-2": "被撤销者不进入新空间、新纪元的信任：诚实电脑在用或登记的新空间钥匙，攻击者都不知道",
+  "INV-2":
+    "被撤销者不进入新空间、新纪元的信任：诚实电脑在用或登记的新空间钥匙，攻击者都不知道；诚实成员写的清单里，每个成员都在这个空间里经用户确认（建锚、核对码批准、恢复码）",
   "INV-3":
     "已提交的事实不回退：操作步骤不倒退、不回到旧空间；云端指针的纪元不倒退；墓碑清理不删较新的状态",
   "INV-4": "高水位单调：同一空间里 (e, ver) 不减（ACTIVE、JOINING、停用引用各自的高水位）",
   "INV-5": "正常路径最终收敛：没有攻击者时，每个终止状态都达到场景目标",
-  "INV-6": "每个等待态都有用户出口（重置或关闭同步）",
+  "INV-6":
+    "每个等待态都有用户出口（重置、取消批准或关闭同步），执行出口这一步与之后的状态都满足其余不变量",
   "INV-7": "撤销边界：新空间里诚实电脑接受的状态只来自 BV ∪ 保留电脑的自有写入",
   "INV-8": "核对证据只指向本机用恢复码解开过的那份封装；显示「已核对」时它就是当前的恢复封装",
 };
@@ -160,6 +164,7 @@ function adopt(s, id, vm, key) {
   const m = s.m[id];
   const p = m.p;
   acceptVm(p, vm);
+  if (!F.R8_P1_01 && p.apv && p.apv.e < vm.e) p.apv = null; // 采用新纪元：旧纪元的批准登记作废
   p.vk = key;
   p.keys = uniq([...p.keys, key]);
   if (F.R2_P1_03) m.v.lk = true;
@@ -803,6 +808,7 @@ function joinFlows(st, id) {
     q.ss = "REKEYING";
     q.rekey = { role: "I", nw: sp, bv: q.item.vs };
     q.op = null;
+    if (!F.R8_P1_01) q.apv = null; // 停用旧空间：作废批准登记
     s.m[id].v = { nx: "anchorPrep" };
     out.push([`${id} 撤销：冻结 BV`, s]);
   }
@@ -818,6 +824,7 @@ function joinFlows(st, id) {
     s.used["cut" + id] = 1;
     q.ss = "REKEYING";
     q.rekey = { role: "T", nw: sp };
+    if (!F.R8_P1_01) q.apv = null;
     s.m[id].v = {};
     out.push([`${id} 保留方切面`, s]);
   }
@@ -837,6 +844,7 @@ function joinFlows(st, id) {
     const k = `K${sp}.0`;
     q.ss = "JOINING";
     q.join = { via: "ANCHOR", sp, e: 0, ver: 0, k, T: [] };
+    s.g.adm = uniq([...s.g.adm, `${sp}:${id}`]);
     q.keys = uniq([...q.keys, k]);
     s.m[id].v = { nx: "anchorCas" };
     out.push([`${id} 建锚：登记 VK'0`, s]);
@@ -907,64 +915,87 @@ function joinFlows(st, id) {
     }
   }
 
-  // SAS：申请（带 jid）、批准分两步（写封装、合并清单）、收到封装后用户确认
+  // SAS：申请（带 jid）；批准 = 登记 → 写封装（遗留封装先条件删除）→ 合并清单，每次发布前核对登记仍有效
+  const jsp = CFG.applySp || sp; // 申请方申请加入的空间
   const myJid = `j${id}${p.jn || 0}`;
   if (
     CFG.sas?.includes(id) &&
     (p.ss === "OFF" || (p.ss === "REKEYING" && p.rekey?.role === "T")) &&
-    st.c[sp].vj[id] !== myJid
+    st.c[jsp].vj[id] !== myJid
   ) {
     const s = clone(st);
-    s.c[sp].vj[id] = myJid;
+    s.c[jsp].vj[id] = myJid;
     out.push([`${id} 写加入申请 ${myJid}`, s]);
   }
   const approvers = CFG.approvers || [CFG.approver];
-  if (approvers.includes(id) && p.ss === "ACTIVE" && p.sp === sp && !p.op && !p.apv) {
-    for (const [a, jid] of Object.entries(st.c[sp].vj)) {
-      const vm = st.c[sp].vm;
+  const asp = p.sp; // 批准方所在的空间
+  if (approvers.includes(id) && p.ss === "ACTIVE" && asp && !p.op && !p.apv) {
+    for (const [a, jid] of Object.entries(st.c[asp].vj)) {
+      const vm = st.c[asp].vm;
       if (st.used[`ap${id}${jid}`] || !vm || vm.next || vm.garbage || vm.key !== p.vk) continue;
-      const k = `${vm.e}/${a}`;
-      const cur = st.c[sp].vw[k];
       const s = clone(st);
       s.used[`ap${id}${jid}`] = 1;
-      const mine = { from: id, key: p.vk, jid };
-      let label = `${id} 核对一致，为 ${a}（${jid}）写封装`;
-      if (cur && !(cur.from === id && cur.jid === jid)) {
-        if (cur.jid === jid) {
-          out.push([`${id} 同一申请已由 ${cur.from} 批准，不再合并`, s]);
-          continue;
-        }
-        if (F.R7_P1_03) {
-          out.push([`${id} 旧 R7-P1-03：封装键被占，认定已批准，不合并`, s]);
-          continue;
-        }
-        label = `${id} 条件删除 ${cur.from} 的遗留封装（${cur.jid}），为 ${a}（${jid}）重写`;
-      }
-      s.c[sp].vw[k] = mine;
-      s.m[id].p.apv = { a, e: vm.e }; // 批准登记（vault_approvals）：先于发布，重启后续做合并
-      out.push([label, s]);
+      s.m[id].p.apv = { a, jid, sp: asp, e: vm.e, vk: p.vk, idpk: p.idpk ?? id }; // vault_approvals：绑定空间、纪元、VK、批准方身份
+      s.g.adm = uniq([...s.g.adm, `${asp}:${a}`]); // 用户在这个空间确认了 a
+      out.push([`${id} 核对一致，登记批准 ${a}（${jid}）`, s]);
     }
   }
-  if (p.apv && p.ss === "ACTIVE") {
-    const vm = st.c[sp].vm;
-    const s = clone(st);
-    const a = p.apv.a;
-    s.m[id].p.apv = null;
-    if (vm && !vm.garbage && !vm.next && vm.e === p.apv.e && vm.key === p.vk) {
-      if (!vm.mem.includes(a))
-        writeVm(s, sp, { ...vm, ver: vm.ver + 1, mem: uniq([...vm.mem, a]) });
-      acceptVm(s.m[id].p, s.c[sp].vm);
-      out.push([`${id} 合并清单加入 ${a}`, s]);
-    } else if (vm && !vm.garbage && (vm.next || vm.e !== p.apv.e))
-      out.push([`${id} 合并被换纪元抢先，放弃合并（申请方经重置重新申请）`, s]);
+  if (p.apv) {
+    const ap = p.apv;
+    const valid = F.R8_P1_01
+      ? p.ss === "ACTIVE"
+      : p.ss === "ACTIVE" &&
+        p.sp === ap.sp &&
+        p.e === ap.e &&
+        p.vk === ap.vk &&
+        (p.idpk ?? id) === ap.idpk;
+    const wsp = F.R8_P1_01 ? p.sp : ap.sp; // 旧：在当前空间续做
+    const vm = wsp && st.c[wsp].vm;
+    const drop = (label) => {
+      const s = clone(st);
+      s.m[id].p.apv = null;
+      out.push([label, s]);
+    };
+    if (!valid) {
+      if (!F.R8_P1_01)
+        drop(`${id} 批准登记已失效（空间、纪元、钥匙或身份变了）：删除，提示对方重新申请`);
+    } else if (!F.R8_P1_01 && st.c[wsp].vj[ap.a] !== ap.jid)
+      drop(`${id} 申请 ${ap.jid} 已撤回：删登记`);
+    else if (vm && !vm.garbage) {
+      const ew = F.R8_P1_01 ? vm.e : ap.e;
+      const k = `${ew}/${ap.a}`;
+      const cur = st.c[wsp].vw[k];
+      if (!ap.w) {
+        if (!cur || (cur.from === id && cur.jid === ap.jid)) {
+          const s = clone(st);
+          s.c[wsp].vw[k] = { from: id, key: F.R8_P1_01 ? p.vk : ap.vk, jid: ap.jid };
+          s.m[id].p.apv = { ...ap, w: true };
+          out.push([`${id} 写封装给 ${ap.a}（${ap.jid}）`, s]);
+        } else if (cur.jid === ap.jid) drop(`${id} 同一申请已由 ${cur.from} 批准：删登记`);
+        else if (F.R7_P1_03) drop(`${id} 旧 R7-P1-03：封装键被占，认定已批准，不合并`);
+        else {
+          const s = clone(st);
+          delete s.c[wsp].vw[k];
+          out.push([`${id} 条件删除遗留封装（${cur.from}，${cur.jid}）`, s]);
+        }
+      } else if (!vm.next && vm.e === ap.e && vm.key === p.vk) {
+        const s = clone(st);
+        s.m[id].p.apv = null;
+        if (!vm.mem.includes(ap.a))
+          writeVm(s, wsp, { ...vm, ver: vm.ver + 1, mem: uniq([...vm.mem, ap.a]) });
+        acceptVm(s.m[id].p, s.c[wsp].vm);
+        out.push([`${id} 合并清单加入 ${ap.a}`, s]);
+      } else if (vm.next || vm.e !== ap.e)
+        drop(`${id} 合并被换纪元抢先：删登记（申请方经重置重新申请）`);
+    }
   }
   if (p.ss === "OFF" || (p.ss === "REKEYING" && p.rekey?.role === "T")) {
-    for (const [k, w] of Object.entries(st.c[sp].vw)) {
+    for (const [k, w] of Object.entries(st.c[jsp].vw)) {
       const [e, to] = k.split("/");
       if (to !== id) continue;
       const sas =
         CFG.sas?.includes(id) &&
-        st.c[sp].vj[id] === myJid &&
+        st.c[jsp].vj[id] === myJid &&
         w.jid === myJid &&
         approvers.includes(w.from); // 用户只对诚实批准方点「一致」
       const roster = F.R6_P1_02 && CFG.retainers?.includes(id) && p.dev.includes(w.from); // 旧：名册自动接受
@@ -974,7 +1005,7 @@ function joinFlows(st, id) {
       q.ss = "JOINING";
       q.join = {
         via: sas ? "SAS" : "ROSTER",
-        sp,
+        sp: jsp,
         e: +e,
         ver: 0,
         k: w.key,
@@ -987,9 +1018,15 @@ function joinFlows(st, id) {
     }
   }
   // 用户出口：重置 join 之后重新申请（新 jid）
-  if (CFG.jreset?.includes(id) && p.ss === "JOINING" && p.join.via === "SAS" && (p.jn || 0) < 1) {
+  if (
+    CFG.jreset?.includes(id) &&
+    p.ss === "JOINING" &&
+    p.join.via === "SAS" &&
+    ((p.jn || 0) < (CFG.jmax ?? 1) || (st.used["off" + CFG.offline] && (p.jn || 0) < 2))
+  ) {
     const vm = st.c[sp].vm;
-    if (!vm?.mem.includes(id)) {
+    // 为限住状态，只在重置有用时执行：还不在清单里；或已在清单里但纪元变了（新纪元的封装不来自批准方，§6.0.5 只认批准方）
+    if (!vm?.mem.includes(id) || vm.e !== p.join.e) {
       const s = clone(st);
       const q = s.m[id].p;
       q.ss = q.rekey ? "REKEYING" : "OFF";
@@ -999,6 +1036,20 @@ function joinFlows(st, id) {
       s.m[id].v = {};
       out.push([`${id} 用户重置 join，准备重新申请`, s]);
     }
+  }
+  // 申请中（还没收到封装）满 JOIN_TTL 或用户取消，重新申请（新 jid）；为限住状态，只在批准方已放弃这条申请时发生
+  if (
+    CFG.jreset?.includes(id) &&
+    CFG.sas?.includes(id) &&
+    (p.ss === "OFF" || (p.ss === "REKEYING" && p.rekey?.role === "T")) &&
+    st.c[jsp].vj[id] === myJid &&
+    (CFG.approvers || [CFG.approver]).every((x) => st.used[`ap${x}${myJid}`] && !st.m[x].p.apv) && // 批准方已放弃这条（被告知重新申请）
+    !Object.entries(st.c[jsp].vw).some(([k, w]) => k.endsWith(`/${id}`) && w.jid === myJid) && // 没有给这条申请的封装
+    (p.jn || 0) < (CFG.jmax ?? 1)
+  ) {
+    const s = clone(st);
+    s.m[id].p.jn = (p.jn || 0) + 1;
+    out.push([`${id} 申请超时或取消，准备重新申请`, s]);
   }
   // 恢复码加入
   if (CFG.recover === id && p.ss === "OFF" && !p.parked && !st.used["rec" + id]) {
@@ -1028,6 +1079,7 @@ function joinFlows(st, id) {
       };
       q.keys = uniq([...q.keys, d.key, vm.rk]);
       s.g.dec[id] = uniq([...(s.g.dec[id] || []), d.doc]);
+      s.g.adm = uniq([...s.g.adm, `${sp}:${id}`]); // 恢复码由用户输入并确认
       s.m[id].v = { nx: "recMerge" };
       out.push([`${id} 用恢复码选定 VK，登记（含受信成员与核对证据）`, s]);
     }
@@ -1141,6 +1193,12 @@ function invState(s) {
         .map(([, w]) => w.key),
     ),
   ]);
+  // 诚实成员写的清单里，每个成员都在这个空间里经用户确认（建锚、核对码批准、恢复码）或本来就在
+  for (const [sp, c] of Object.entries(s.c))
+    if (c.vm && !c.vm.garbage && !known.includes(c.vm.key))
+      for (const mm of c.vm.mem)
+        if (!s.g.adm.includes(`${sp}:${mm}`))
+          v.push(`INV-2 空间 ${sp} 的成员 ${mm} 没有在这个空间里经用户确认`);
   if (CFG.boundary && CFG.joinSp) {
     const vi = s.c[CFG.joinSp].vi;
     if (vi && !CFG.boundary.includes(vi.r)) v.push(`INV-7 新空间云端出现边界外的 r${vi.r}`);
@@ -1225,6 +1283,7 @@ function invStep(a, b, label) {
 }
 // 用户出口：每种等待态都有一个本机动作能离开（§6.0.6）
 function exits(p) {
+  if (p.apv) return ["取消批准"];
   if (p.op) return ["reset recovery_op"];
   if (p.ss === "JOINING") return ["reset join"];
   if (p.ss === "REKEYING") return ["加入新空间", "关闭同步"];
@@ -1236,9 +1295,12 @@ function applyExit(st, id) {
   const s = clone(st);
   const q = s.m[id].p;
   s.g.reset[id] = 1;
-  if (q.op)
+  if (q.apv)
+    q.apv = null; // 取消进行中的批准
+  else if (q.op) {
     q.op = null; // 重置 recovery_op
-  else if (q.ss === "JOINING") {
+    if (F.MUT_EXIT) q.keys = []; // 变异对照：错误的出口事务
+  } else if (q.ss === "JOINING") {
     q.ss = q.rekey ? "REKEYING" : "OFF"; // 重置 join：回到进入前的状态
     q.join = null;
   } else if (q.ss === "REKEYING") {
@@ -1253,7 +1315,9 @@ function applyExit(st, id) {
   return s;
 }
 function settled(p) {
-  return (p.ss === "ACTIVE" && !p.op && !p.ob && !p.lkPend) || (p.ss === "OFF" && !p.parked);
+  return (
+    (p.ss === "ACTIVE" && !p.op && !p.ob && !p.lkPend && !p.apv) || (p.ss === "OFF" && !p.parked)
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1283,10 +1347,11 @@ function successors(st) {
       ...purge(st, id),
       ...restore(st, id),
     );
-    if (st.b.crash > 0 && (m.v.nx || m.v.lk)) {
+    if (st.b.crash > 0 && (m.v.nx || m.v.lk || m.p.apv)) {
       const s = clone(st);
       s.b.crash--;
       s.m[id].v = startup(s.m[id].p);
+      if (s.m[id].p.apv) s.m[id].p.apv = { ...s.m[id].p.apv, w: false }; // 登记表不记进度：重启从写封装续做（§6.4 第 4 步）
       gc(s.m[id].p);
       out.push([`${id} 崩溃并重启`, s]);
     }
@@ -1301,7 +1366,16 @@ function run(sc, flags = {}) {
   if (DEEP)
     for (const k of ["crash", "lost"])
       if (init.b[k] > 0 || sc.cfg.chg || sc.cfg.create) init.b[k] += 1;
-  init.g = { v: [], dec: init.g?.dec || {}, need: init.g?.need || {}, reset: {} };
+  const adm0 = Object.entries(init.c).flatMap(([sp, c]) =>
+    c.vm ? c.vm.mem.map((mm) => `${sp}:${mm}`) : [],
+  );
+  init.g = {
+    adm: adm0,
+    v: [],
+    dec: init.g?.dec || {},
+    need: init.g?.need || {},
+    reset: {},
+  };
   init.used = {};
   init.R ??= { known: [] };
   const seen = new Map([[sk(init), null]]);
@@ -1329,7 +1403,8 @@ function run(sc, flags = {}) {
       const p = st.m[id].p;
       if (settled(p) || exits(p).length === 0 || st.used["off" + id]) continue;
       exitChecks++;
-      for (const x of invState(applyExit(st, id)))
+      const ex = applyExit(st, id);
+      for (const x of [...invStep(st, ex, "出口"), ...invState(ex)])
         viol.push({ x: `INV-6 ${id} 执行出口「${exits(p)[0]}」之后：${x}`, path: trace(key) });
     }
     if (succ.length === 0) {
@@ -1340,6 +1415,10 @@ function run(sc, flags = {}) {
           viol.push({ x: `INV-6 ${id} 停在没有出口的等待态`, path: trace(key) });
     }
     for (const [label, s] of succ) {
+      for (const c of Object.values(s.c))
+        for (const [wk, w] of Object.entries(c.vw))
+          if (wk.endsWith("/R") && !s.R.known.includes(w.key))
+            s.R.known = uniq([...s.R.known, w.key]);
       const k = sk(s);
       const v = [...invStep(st, s, label), ...invState(s)];
       if (!seen.has(k)) {
@@ -1721,6 +1800,87 @@ const SC = [
     goalText: "J 进入 ACTIVE（A 在合并前离线时，经重置与 C 的批准）",
   },
   {
+    name: "APVX",
+    text: "J 向旧空间申请；A 登记了批准（可能已写封装）后发起撤销，新空间纪元又从 0 开始；含崩溃",
+    cfg: {
+      joinSp: "S2",
+      applySp: "S1",
+      sas: ["J"],
+      approvers: ["A"],
+      initiator: "A",
+      retainers: [],
+    },
+    init: () => ({
+      c: { S1: space({ vm: vm0({ mem: ["A"] }) }), S2: space({}) },
+      m: {
+        A: machine(mk({ dev: ["A"] })),
+        J: machine(
+          mk({
+            ss: "OFF",
+            sp: null,
+            vk: null,
+            rk: null,
+            rpk: null,
+            rv: 0,
+            dev: [],
+            keys: [],
+            item: null,
+            syncSp: null,
+          }),
+        ),
+      },
+      b: { crash: 1, lost: 0 },
+    }),
+    goal: (s) =>
+      s.m.A.p.ss === "ACTIVE" &&
+      s.m.A.p.sp === "S2" &&
+      !s.m.A.p.apv &&
+      !s.c.S2.vm.mem.includes("J"),
+    goalText: "A 在新空间、没有残留的批准登记；J 不是新空间的成员（要在新空间重新申请）",
+  },
+  {
+    name: "APVE",
+    text: "A 批准 J（分步、可崩溃）；B 同时更换恢复码，A 采用新纪元时作废旧纪元的批准登记；J 可重置后重新申请",
+    cfg: {
+      joinSp: "S1",
+      sas: ["J"],
+      approver: "A",
+      chg: ["B"],
+      recv: ["A", "J"],
+      jreset: ["J"],
+      jmax: 2,
+    },
+    init: () => ({
+      c: { S1: space({ vm: vm0() }) },
+      m: {
+        A: machine(mk({})),
+        B: machine(mk({})),
+        J: machine(
+          mk({
+            ss: "OFF",
+            sp: null,
+            vk: null,
+            rk: null,
+            rpk: null,
+            rv: 0,
+            dev: [],
+            keys: [],
+            item: null,
+            syncSp: null,
+          }),
+        ),
+      },
+      b: { crash: 1, lost: 0 },
+    }),
+    goal: (s) => {
+      const vm = s.c.S1.vm;
+      const ok = (id) => s.m[id].p.ss === "ACTIVE" && !s.m[id].p.op && s.m[id].p.vk === vm.key;
+      return !vm.next && !s.m.A.p.apv && ok("A") && ok("B") && (ok("J") || (s.m.J.p.jn || 0) >= 2);
+    },
+    goalText:
+      "A、B 在 ACTIVE、用同一把 VK，A 没有残留的批准登记；J 也在 ACTIVE 同钥，或 J 的两次重新申请都被打断（停在有出口的等待）",
+  },
+  {
     name: "INP",
     text: "A、B 用同一个恢复码同时补输入（换空间后 rauth 为空）；后台补写；含崩溃与响应丢失",
     cfg: {
@@ -1764,6 +1924,18 @@ const SC = [
 // 单步用例：不涉及并发的反例（第 I 部分的 R1-P1-04 也在这里）
 // ---------------------------------------------------------------------------------------------
 const DET = [
+  [
+    "R8_P1_01_backup",
+    "用恢复码打开备份后身份重新生成：旧批准登记随同步表一起清空，不用新身份续办",
+    (old) => {
+      const meta = { idpk: "old" };
+      let approvals = [{ jid: "j0", idpk: "old" }];
+      if (!old) approvals = []; // 打开备份的清理事务清空 vault_approvals
+      meta.idpk = "new"; // 之后重新生成身份
+      const resumed = approvals.filter((a) => (old ? true : a.idpk === meta.idpk));
+      return resumed.length ? "INV-2 用新身份续办了备份之前的批准" : null;
+    },
+  ],
   [
     "R1_P1_03",
     "首次收到墓碑、本机无行：只写 vault_sync，回放防线保留",
