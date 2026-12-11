@@ -635,12 +635,8 @@ const RESUME_LISTED: usize = 3;
 const RESUME_TITLE_CHARS: usize = 30;
 
 /// 接回候选的辨认信息：最后活动时间，以及最后持有的任务与（截短的）标题（ATM-T-1210）。
-fn candidate_view(
-    tx: &Transaction<'_>,
-    project: &str,
-    code: &str,
-    id: &str,
-) -> Result<Value, DomainError> {
+fn candidate_view(tx: &Transaction<'_>, project: &str, id: &str) -> Result<Value, DomainError> {
+    let keys = crate::keyring::load(tx, project)?;
     tx.query_row(
         "SELECT COALESCE(s.heartbeat_at, s.started_at), w.local_no, w.title
            FROM agent_sessions s
@@ -652,7 +648,7 @@ fn candidate_view(
             let title: Option<String> = r.get(2)?;
             let mut view = json!({ "lastSeenAt": r.get::<_, String>(0)? });
             if let Some(n) = no {
-                view["task"] = json!(atm_domain::keys::task_key(code, n));
+                view["task"] = json!(keys.task(n));
                 view["taskTitle"] =
                     json!(title.map(|t| t.chars().take(RESUME_TITLE_CHARS).collect::<String>()));
             }
@@ -1280,7 +1276,7 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
         // 身份字段不会被 brief 预算裁掉，所以只列最近的 3 个、标题截短，其余只报总数（默认 1200 字符要放得下）。
         let mut list = Vec::with_capacity(candidates.len());
         for id in &candidates {
-            let mut view = candidate_view(tx, &project.id, &project.code, id)?;
+            let mut view = candidate_view(tx, &project.id, id)?;
             view["sessionId"] = json!(id);
             view["next"] =
                 json!({ "operation": "begin", "resume": true, "predecessor_session_id": id });
@@ -1575,7 +1571,6 @@ fn validate_end(r: &EndRequest) -> Result<(), DomainError> {
 fn release(
     tx: &Transaction<'_>,
     project: &str,
-    code: &str,
     session: &str,
     at: &str,
 ) -> Result<Vec<Value>, DomainError> {
@@ -1588,6 +1583,7 @@ fn release(
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db)?;
+    let keys = crate::keyring::load(tx, project)?;
     let mut released = Vec::with_capacity(rows.len());
     for (id, no, version, status) in rows {
         tx.execute(
@@ -1607,9 +1603,7 @@ fn release(
         } else {
             status.as_str()
         };
-        released.push(
-            json!({ "key": keys::task_key(code, no), "version": version + 1, "status": after }),
-        );
+        released.push(json!({ "key": keys.task(no), "version": version + 1, "status": after }));
     }
     Ok(released)
 }
@@ -1770,12 +1764,7 @@ fn end_owned(tx: &Transaction<'_>, ctx: &WriteCtx, group: Option<&str>) -> Resul
 /// 只拦 IN_PROGRESS / VERIFYING：BLOCKED、WAITING_* 已经写明了卡在哪、在等什么，是交代过的去向；
 /// 只占住还没开工的 CLAIMED 释放时会退回 READY，本来就不会变成没人管的任务。
 /// 范围是本 session 与它 lineage 里的祖先——brief 的 `own` 也是这么算的。
-fn unfinished_guard(
-    tx: &Transaction<'_>,
-    project: &str,
-    code: &str,
-    session: &str,
-) -> Result<(), DomainError> {
+fn unfinished_guard(tx: &Transaction<'_>, project: &str, session: &str) -> Result<(), DomainError> {
     let mut members = crate::lineage::lineage(tx, project, session).map_err(db)?;
     if !members.iter().any(|m| m == session) {
         members.push(session.to_owned());
@@ -1787,12 +1776,13 @@ fn unfinished_guard(
     );
     let mut args: Vec<&dyn rusqlite::ToSql> = vec![&project];
     args.extend(members.iter().map(|m| m as &dyn rusqlite::ToSql));
+    let keys = crate::keyring::load(tx, project)?;
     let items: Vec<Value> = tx
         .prepare(&sql)
         .map_err(db)?
         .query_map(args.as_slice(), |r| {
             Ok(json!({
-                "task_key": keys::task_key(code, r.get(0)?),
+                "task_key": keys.task(r.get(0)?),
                 "status": r.get::<_, String>(1)?,
                 "version": r.get::<_, i64>(2)?,
             }))
@@ -1826,9 +1816,10 @@ fn end_action(tx: &Transaction<'_>, ctx: &WriteCtx, r: &EndRequest) -> Result<Va
         .clone()
         .ok_or_else(|| DomainError::new(ErrorCode::SESSION_REQUIRED, "atm_end 需要 session"))?;
     let at = ctx.now.to_string();
-    let code = project_code(tx, project)?;
+    // 项目必须存在（与原来一样在这里报出）。
+    project_code(tx, project)?;
     if r.outcome == Outcome::Completed {
-        unfinished_guard(tx, project, &code, &session)?;
+        unfinished_guard(tx, project, &session)?;
     }
     if let Some(g) = &r.git {
         apply_git(tx, project, &session, g, &at)?;
@@ -1871,7 +1862,7 @@ fn end_action(tx: &Transaction<'_>, ctx: &WriteCtx, r: &EndRequest) -> Result<Va
         }
     }
     let released = if r.release_claims {
-        release(tx, project, &code, &session, &at)?
+        release(tx, project, &session, &at)?
     } else {
         Vec::new()
     };
@@ -2203,9 +2194,9 @@ impl Service {
                     )
                     .detail("session_id", sid.as_str()));
                 };
-                let code = project_code(tx, project)?;
+                project_code(tx, project)?;
                 let released = if release_claims {
-                    release(tx, project, &code, &sid, &at)?.len()
+                    release(tx, project, &sid, &at)?.len()
                 } else {
                     0
                 };

@@ -7,8 +7,9 @@ use std::time::Duration;
 fn database() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch("PRAGMA foreign_keys = ON").unwrap();
-    db.execute_batch(include_str!("../migrations/0001_schema_v1.sql"))
-        .unwrap();
+    for m in atm_store::MIGRATIONS {
+        db.execute_batch(m.sql).unwrap();
+    }
     db.execute_batch(
         "INSERT INTO scope_generations(gen, scope_kind, scope_id, reason, epoch, created_at)
          VALUES (1,'PROJECT','OLD','CREATED','E1','2026-01-01'),
@@ -189,6 +190,7 @@ fn every_project_id_table_has_an_explicit_purge_policy() {
         if columns.iter().any(|c| c == "project_id") {
             assert!(
                 PROJECT_ROWS.contains(&table.as_str())
+                    || atm_store::sync_schema::SYNC_PROJECT_TABLES.contains(&table.as_str())
                     || handled_elsewhere.contains(&table.as_str()),
                 "new project-scoped table {table} needs a purge policy"
             );

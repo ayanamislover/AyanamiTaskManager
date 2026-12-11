@@ -18,6 +18,7 @@ pub mod jsjson;
 #[cfg(all(test, windows))]
 mod late_links;
 pub mod legacy;
+pub mod numbering;
 pub mod package;
 pub mod paths;
 mod pin;
@@ -29,16 +30,27 @@ pub mod restore;
 pub mod search;
 #[cfg(all(test, windows))]
 mod sweep_budget;
+pub mod sync;
+pub mod sync_hooks;
+pub mod sync_schema;
 pub use engine::{Config, ReadError, Stats, Store, Ticket, Waited, WriteError, WriteMark};
 #[doc(hidden)]
 pub use engine::{PassiveHold, hold_next_passive};
 
 /// 内置迁移，按版本号升序。新增迁移只能追加，不能改已发布的文本。
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "schema_v1",
-    sql: include_str!("../migrations/0001_schema_v1.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "schema_v1",
+        sql: include_str!("../migrations/0001_schema_v1.sql"),
+    },
+    // 多台电脑同步（ADR-019，规格 §3；WI-02）。触发器段由 `sync_schema` 生成（`tests/sync_schema.rs` 核对）。
+    Migration {
+        version: 2,
+        name: sync_schema::MIGRATION_NAME,
+        sql: include_str!("../migrations/0002_multi_device_sync.sql"),
+    },
+];
 
 #[derive(Clone, Copy, Debug)]
 pub struct Migration {
@@ -102,6 +114,8 @@ pub fn configure(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     harden(conn)?;
+    // 规格 §3.4：每个读写连接都注册同步钩子（标脏而未 flush 时否决提交）。
+    sync_hooks::install(conn)?;
     Ok(())
 }
 
@@ -135,6 +149,74 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         tx.commit()?;
     }
     Ok(())
+}
+
+/// 一份库（整库备份、项目包）的迁移集合与本程序的关系。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SchemaFit {
+    /// 与本程序内置的迁移完全相同。
+    Current,
+    /// 是内置迁移的真前缀（版本与文本都一致）：旧版本写的，迁移一份副本后就能读。
+    Older,
+    /// 比本程序新、文本不同或缺了中间某条：拒绝。
+    Foreign,
+}
+
+/// 按已应用的 `(版本, sha256)`（升序）判断一份库能不能被本程序读（先迁移再用）。
+pub fn schema_fit(applied: &[(i64, String)]) -> SchemaFit {
+    let builtin: Vec<(i64, String)> = MIGRATIONS.iter().map(|m| (m.version, m.sha256())).collect();
+    if applied == builtin.as_slice() {
+        SchemaFit::Current
+    } else if !applied.is_empty()
+        && applied.len() < builtin.len()
+        && applied == &builtin[..applied.len()]
+    {
+        SchemaFit::Older
+    } else {
+        SchemaFit::Foreign
+    }
+}
+
+/// 内置迁移里库还没有应用的那些，按版本升序。库比程序新、或已应用的文本被改过时报
+/// [`StoreError::MigrationMismatch`]（拒绝降级：旧程序不打开新 schema 的库）。
+pub fn pending_migrations(conn: &Connection) -> Result<Vec<&'static Migration>> {
+    let applied = check_applied(conn)?;
+    Ok(MIGRATIONS
+        .iter()
+        .filter(|m| !applied.iter().any(|(v, _)| *v == m.version))
+        .collect())
+}
+
+/// 已有数据的库要套用新迁移时，先做一份 `PRE_MIGRATION` 整库备份（ADR-009；ADR-019 §12「回滚」：降级到
+/// 不认识新 schema 的版本时拒绝打开库，从这份备份恢复）。宿主在 [`Store::open`] 之前调用。
+///
+/// - 库文件不存在、还一条迁移都没应用（新库）、或已经是最新：什么都不做，返回 `None`。
+/// - 库比程序新或迁移文本对不上：返回 [`StoreError::MigrationMismatch`]，不写任何东西。
+/// - 备份失败：返回错误，调用方不要继续迁移（没有回滚点就不改 schema）。
+///
+/// 备份在旧 schema 上做（不迁移地打开、备份、关闭），登记行进旧库的 `backups` 表，随后由迁移一起带到新 schema。
+pub fn backup_before_migration(
+    path: &Path,
+    backups_root: &Path,
+    at: &str,
+) -> Result<Option<backup::BackupInfo>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let needed = {
+        let conn = Connection::open(path)?;
+        harden(&conn)?;
+        let applied = check_applied(&conn)?;
+        !applied.is_empty() && !pending_migrations(&conn)?.is_empty()
+    };
+    if !needed {
+        return Ok(None);
+    }
+    let store = Store::open_unmigrated(path, Config::default())?;
+    let info = backup::create_backup(&store, backups_root, "PRE_MIGRATION", at)
+        .map_err(|e| StoreError::Io(format!("PRE_MIGRATION backup: {e}")))?;
+    drop(store);
+    Ok(Some(info))
 }
 
 /// 库里已应用的迁移都是这个构建认得的（版本在、文本一致），返回 (版本, sha256)。不写任何东西：没有

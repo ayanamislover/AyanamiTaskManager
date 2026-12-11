@@ -40,12 +40,21 @@
 - `synchronous = NORMAL`。
 - `foreign_keys = ON`：这是连接级参数，默认关闭，漏开时所有复合 FK 都会形同虚设。
 - 关闭「双引号回退」（`SQLITE_DBCONFIG_DQS_DML/DDL = 0`，`lib.rs::harden`），写线程、读连接、旁路连接都关。默认情况下找不到的 `"标识符"` 会被悄悄当成字符串字面量：W1f 里一处列名写错，结果把列名本身写进了数据，没有任何报错。关掉之后写错就报错。
+- 注册同步钩子（`src/sync_hooks.rs`，规格 `docs/multi-device-sync.md` §3.4）：`update_hook` 看到触发器往 `sync_dirty` 插行就置位，`commit_hook` 在置位且没有 flush 时否决提交，`rollback_hook` 清位。从未开启同步的库里触发器不写 `sync_dirty`，钩子永远放行。
 
 `Store::open` 另外设置（`src/engine.rs`，取值依据见 `output/w1-bench/REPORT.md`）：
 
 - `cache_size = -1024`（每条连接 1 MiB page cache，写连接和每个读连接都设）：W1g 在 104 MiB 样本库上的 cache 矩阵（每格一次，有界观测）里 512 KiB～8 MiB 时延看不出差别，内存随之上涨；重复、交错的矩阵留到 W2 性能复核。
 - `wal_autocheckpoint = 0`：checkpoint 不在提交里顺手做。写线程每执行完一个作业就通知独立的 checkpoint 线程（只置位），后者做 PASSIVE，两次至少隔 1 s。PASSIVE 放在写线程上时，一次最长 349 ms，期间写入全部排队；只在队列排空时通知，则队列一直有积压时永远没有 checkpoint（W1 peer r1 P1-02）。
 - `journal_size_limit = 64 MiB`，同时是 WAL 软上限：读者一直占着快照时 PASSIVE 追不平，WAL 只增不减（实测 30 s 涨到 2.2 GiB）。PASSIVE 报告的帧数超过软上限时，写线程在两个作业之间做一次 RESTART（最多等读者 100 ms）。读者一直重叠、总占着同一个 read mark 时 RESTART 会等满 100 ms 后放弃，下一次 PASSIVE（至少隔 1 s）再试；等读者这一部分让写线程停顿的比例，稳态下约为 10%。这是等待预算的估计，不含 RESTART 成功时的页复制与 fsync，不是总停顿或单次停顿的上限，正式总预算仍需在 W2 测量。放在 checkpoint 线程上做时，积压下它抢不到写锁。这是软上限：复制和 fsync 期间写入排队，峰值取决于写入速度和读者，不是硬上限。
+
+## 迁移 0002：多台电脑同步（WI-02）
+
+- `migrations/0002_multi_device_sync.sql`：规格 §3.1 的 `sync_*` 表、§3.2 的四个可空列（`home_site`、`assigned_site`、`origin_site`、`parent_checklist_digest`），以及 §3.3 的捕获触发器。只加不改，已有行的值不变（`tests/sync_schema.rs` 逐列比对升级前后）。
+- 触发器段由 `src/sync_schema.rs` 的单元清单生成，禁止手写；`cargo run -p atm-store --example gen_sync_triggers` 重新生成，用例逐字节核对。迁移一旦发布就不能再改，清单变化要另写新迁移。
+- 宿主启动时先调 `backup_before_migration`：已有数据的库要套用新迁移，就先做一份 `PRE_MIGRATION` 整库备份（在旧 schema 上做），做不成不迁移。库比程序新时 `check_applied` 拒绝打开（拒绝降级），什么都不写。
+- 旧 schema 的整库备份与项目包（迁移集合是内置迁移的真前缀，`schema_fit` 为 `Older`）：先迁移一份副本再恢复或导入——按范围恢复与「从整库备份导入一个项目」在暂存里迁移副本，项目包迁移解出来的暂存库，离线整库恢复迁移暂存的库；备份与包本身不动。比本程序新、文本不同的仍然拒绝（`tests/previous_schema.rs`、`tests/package.rs`、`tests/recover.rs`）。
+- 带 `project_id` 的同步表列在 `sync_schema::SYNC_PROJECT_TABLES`：按范围恢复不碰、不进项目包、永久删除项目时一起删。
 
 ## 验证
 

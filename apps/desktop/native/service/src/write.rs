@@ -354,6 +354,14 @@ pub(crate) fn internal(e: impl std::fmt::Display) -> DomainError {
     DomainError::new(ErrorCode::INTERNAL_ERROR, format!("服务内部错误：{e}"))
 }
 
+/// §7.1：`SYNC_FLUSH_ORDER` 不外显细节——Agent 信封不变（通用 `INTERNAL_ERROR`，没有 `details`）。原因写进
+/// 只给界面与诊断的子码 [`DomainError::reason`]（Agent 信封不序列化它），并明确这笔写入没有提交（评审 R1-P2-02）。
+fn flush_order() -> DomainError {
+    DomainError::new(ErrorCode::INTERNAL_ERROR, "服务内部错误")
+        .reason("SYNC_FLUSH_ORDER")
+        .committed(atm_domain::error::Committed::No)
+}
+
 fn run<A>(
     tx: &Transaction<'_>,
     req: WriteRequest,
@@ -548,6 +556,13 @@ where
     let result = action(tx, &ctx)?;
     if let (Some(s), Some(effective)) = (&session, ctx.actor.session.as_deref()) {
         crate::rebind::heartbeat(tx, &s.project_id, effective, now)?;
+    }
+    // 规格 §6.1.1 ④：存回执之前再 flush 一次。心跳只续租，不改变投影；这次 flush 报告投影又变了，说明 action
+    // 读完返回视图之后还写了影响投影的行，回执会与提交的状态不符，所以整笔回滚（SYNC_FLUSH_ORDER）。
+    // 从未开启同步时什么都不做。
+    let flushed = atm_store::sync::flush(tx).map_err(internal)?;
+    if flushed.changed {
+        return Err(flush_order());
     }
     let receipt_json = serde_json::to_string(&result).map_err(internal)?;
     let created_at = ctx.now.to_string();

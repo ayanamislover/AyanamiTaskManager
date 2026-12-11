@@ -1,0 +1,54 @@
+{
+  "space": "0123456789abcdef01234567",
+  "scope": "f88e8c70446df724a856",
+  "stream": "0001.77ab000000000000",
+  "q": 46,
+  "mirrors": [
+    {
+      "field": "blob",
+      "fill": "a",
+      "count": 3145636
+    },
+    {
+      "field": "blob",
+      "fill": "b",
+      "count": 200000
+    }
+  ],
+  "payload": {
+    "field": "e",
+    "fill": "c",
+    "count": 170000
+  },
+  "record": "{\"q\":46,\"hlc\":\"0193f5c2a1b20000\",\"ltx\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"part\":0,\"parts\":1,\"ops\":[{\"t\":\"wic\",\"id\":\"01J0\",\"r\":\"0193f5c2a1b20000.00000001.abababababababababababababababababababababababababababababababab\",\"b\":null,\"cr\":\"0193f5c2a1b20000.00000001.abababababababababababababababababababababababababababababababab\",\"o\":[0,1],\"h\":\"99c29ce5f1c27fe6ab91d281eecaf5803829e26de5547a2a7c611ca7fdb74878\"},{\"t\":\"wic\",\"id\":\"01J1\",\"r\":\"0193f5c2a1b20000.00000001.abababababababababababababababababababababababababababababababab\",\"b\":null,\"cr\":\"0193f5c2a1b20000.00000001.abababababababababababababababababababababababababababababababab\",\"o\":[2],\"h\":\"45cc074fdf40157a856ef43ea5944cdeb4e473224751e79c5371a320835199d4\"}],\"ev\":[{\"id\":\"01E\",\"type\":\"progress.added\",\"payload\":null,\"po\":[3],\"ph\":\"59637c6d47dcaf1d87c29102e1bef887bf0afc05314c4f9dcfd13028453370cb\"}],\"crit\":[],\"pv\":1}",
+  "blocks": [
+    {
+      "k": 0,
+      "i": 0,
+      "key": "atm2/0123456789abcdef01234567/p/f88e8c70446df724a856/o/0001.77ab000000000000/0000000000000046-0",
+      "bytes": 4194076,
+      "sha256": "04da4f0c41823137eae2153f4e4739079889cd2109e6df8335495ae7b359563b"
+    },
+    {
+      "k": 1,
+      "i": 1,
+      "key": "atm2/0123456789abcdef01234567/p/f88e8c70446df724a856/o/0001.77ab000000000000/0000000000000046-1",
+      "bytes": 176,
+      "sha256": "ae0b779725e000447e8c7fc1265379cd212a56238108178c693939a79fefad0c"
+    },
+    {
+      "k": 2,
+      "i": 0,
+      "key": "atm2/0123456789abcdef01234567/p/f88e8c70446df724a856/o/0001.77ab000000000000/0000000000000046-2",
+      "bytes": 266710,
+      "sha256": "eb81a8da11653d236e1a998c61423a55f70800970672c5ce01c43937e43002f7"
+    },
+    {
+      "k": 3,
+      "i": 0,
+      "key": "atm2/0123456789abcdef01234567/p/f88e8c70446df724a856/o/0001.77ab000000000000/0000000000000046-3",
+      "bytes": 226706,
+      "sha256": "06c78dba13dee43e16d45cf6943cfc641bdb3cc5663f504a49a81097e9a2de9d"
+    }
+  ]
+}

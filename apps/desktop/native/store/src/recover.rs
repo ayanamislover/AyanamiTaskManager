@@ -266,11 +266,8 @@ fn check(dir: &Path, id: &str, generation: &str) -> std::result::Result<Checked,
                 .collect::<rusqlite::Result<_>>()
         })
         .map_err(|e| e.to_string())?;
-    let expected: Vec<(i64, String)> = crate::MIGRATIONS
-        .iter()
-        .map(|m| (m.version, m.sha256()))
-        .collect();
-    if migrations != expected {
+    // 本程序的 schema，或本程序之前的 schema（暂存副本在收尾时先迁移，[`finish_staged`]）；比本程序新、文本不同的拒绝。
+    if crate::schema_fit(&migrations) == crate::SchemaFit::Foreign {
         return Err("the backup was made by another schema".into());
     }
     let backup_generation: String = side
@@ -281,7 +278,8 @@ fn check(dir: &Path, id: &str, generation: &str) -> std::result::Result<Checked,
             "the backup belongs to generation {backup_generation}, the publication is {generation}"
         ));
     }
-    let schema_version = expected.last().map_or(0, |m| m.0);
+    // 登记的是备份文件本身的 schema（与原来一样记备份写成时的版本）。
+    let schema_version = migrations.last().map_or(0, |m| m.0);
     Ok(Checked {
         id: id.to_owned(),
         kind,
@@ -586,6 +584,8 @@ fn finish_staged(
     at: &str,
     pin_until: &str,
 ) -> Result<()> {
+    // 本程序之前的 schema 写的备份：暂存副本先迁移到本程序的 schema，再收尾（先迁移再恢复）。
+    crate::backup::migrate_in_place(db)?;
     let mut conn = Connection::open(db)?;
     let tx = conn.transaction()?;
     let epoch = ulid(&tx)?;

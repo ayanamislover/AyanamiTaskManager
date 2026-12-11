@@ -260,15 +260,15 @@ echo "数据已替换。下一步：docker compose up -d --force-recreate relay�
 # 恢复后重新吊销 revoked-tokens.txt 里的 token，逐个复核；全部确认后才开放 HTTPS。
 set -eu
 cd /opt/atm-relay
-# 入口检查：Caddy 必须是停着的，失败路径不会开放服务
-if docker compose ps --status running --services | grep -qx caddy; then
-  echo "Caddy 正在运行：先完成恢复流程再执行本脚本" >&2; exit 1
-fi
-# 读清单与过滤空行分开：文件缺失或读不出来直接失败；只有成功读到的空文件才表示没有吊销记录
+# 入口检查：先单独取服务状态，查询失败就退出（不能当成「Caddy 没运行」）
+running=$(docker compose ps --status running --services) || { echo "无法查询服务状态" >&2; exit 1; }
+case " $(echo $running) " in
+  *" caddy "*) echo "Caddy 正在运行：先完成恢复流程再执行本脚本" >&2; exit 1 ;;
+esac
+# 文件缺失或读不出来直接失败；只有成功读到的空文件才表示没有吊销记录。原文直接交给 node 拆分，不经 shell 管道
 [ -f revoked-tokens.txt ] && [ -r revoked-tokens.txt ] || { echo "读不到 revoked-tokens.txt" >&2; exit 1; }
 raw=$(cat revoked-tokens.txt) || { echo "读取 revoked-tokens.txt 失败" >&2; exit 1; }
-ids=$(printf '%s\n' "$raw" | sed '/^[[:space:]]*$/d' | tr '\n' ' ')
-docker compose exec -T -e IDS="$ids" relay node -e "
+docker compose exec -T -e IDS="$raw" relay node -e "
 const { execFileSync } = require('node:child_process');
 const list = () => JSON.parse(execFileSync('atm-relay', ['token', 'list', '--json'], { encoding: 'utf8' }));
 const ids = (process.env.IDS || '').split(/\s+/).filter(Boolean);
@@ -297,7 +297,7 @@ curl -fsS https://relay.example.com/health/live
 ```
 
 - `restore.sh` 在替换之前失败，原库都没有被动过：找不到备份文件时脚本在停服务之前就退出，原服务状态不变；校验不过时 Caddy 与中继已经停下，换一份备份重来，或 `docker compose start relay caddy` 恢复原状。替换之后若要退回，把 `/data/pre-restore-<时间>/` 里的文件按同样方式换回。
-- `reconcile-tokens.sh` 失败时**Caddy 保持关闭**：看报错（容器没起来、库被锁、某个 token 吊销失败），处理后重跑，直到输出「吊销已全部复核」。
+- `reconcile-tokens.sh` 的入口检查（查询服务状态失败、或 Caddy 正在运行）不通过时，脚本直接退出、不改变任何服务状态；入口检查通过（已确认 Caddy 停着）之后的任何失败，**Caddy 都保持关闭**：看报错（容器没起来、库被锁、某个 token 吊销失败），处理后重跑，直到输出「吊销已全部复核」。
 - **备份之后才签发的 token 已不存在**，用它们的电脑和手机会收到 401，需要重新签发并在 ATM 里换上。
 - 恢复确认无误、运行几天后，删掉 `/data/pre-restore-<时间>/` 释放空间。
 

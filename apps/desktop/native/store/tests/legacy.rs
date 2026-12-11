@@ -374,6 +374,21 @@ fn a_synthetic_2x_data_root_converts_and_every_family_matches() {
     );
     let t = Connection::open(f.target()).unwrap();
 
+    // ADR-019 §2.1 出口表「2.x 转换」：转换出的新库还没有同步，什么都不捕获。
+    for table in [
+        "sync_space",
+        "sync_scope",
+        "sync_dirty",
+        "sync_outbox",
+        "sync_heads",
+    ] {
+        assert_eq!(
+            q::<i64>(&t, &format!("SELECT count(*) FROM {table}")),
+            0,
+            "{table}"
+        );
+    }
+
     // 重号：两个项目的同号任务、同号事件、同名 session 都在。
     assert_eq!(
         q::<i64>(&t, "SELECT count(*) FROM work_items WHERE local_no = 1"),

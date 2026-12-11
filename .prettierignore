@@ -18,6 +18,8 @@ apps/desktop/native/service/tests/data/agenttask-vectors.json
 # 手机同步的向量（tests/data 下的 tsx 生成器与 ATM_SYNC_BLESS=1 产出），保持生成器原样输出。
 apps/desktop/native/sync-protocol/tests/data/sync-vectors.json
 apps/desktop/native/sync-protocol/tests/data/rust-sealed.json
+# 多台电脑同步的向量（Node 独立算出，docs/multi-device-sync.md §10.7），保持生成器原样输出。
+apps/desktop/native/sync-protocol/tests/vectors/desk/
 apps/desktop/native/sync/tests/data/secret-vectors.json
 # 界面错误信封的样本（ui-bridge 的 error_vectors 用例产出，ATM_UI_ERROR_VECTORS_BLESS=1 重写）。
 apps/desktop/native/ui-bridge/tests/data/ui-error-vectors.json

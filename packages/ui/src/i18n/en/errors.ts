@@ -37,6 +37,18 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   PURGE_NOT_IN_TRASH: "Only projects in the Trash can be deleted permanently.",
   PURGE_DISPATCH_ACTIVE: "This project still has running or queued dispatches. Stop them first.",
   PURGE_SYNC_ENABLED: "Turn off phone sync before deleting the project permanently.",
+  RENUMBERED:
+    "This number was moved to another item when computers merged. Pick one of the listed items and use its number.",
+  SUFFIX:
+    "More than one item ends with that suffix. Pick one of the listed items and use its number.",
+  PROJECT_CODE:
+    "This number could belong to two projects. Pick one of the listed items, or name the project.",
+  NUMBER_RANGE_EXHAUSTED:
+    "This computer has used up its numbers in this project. Create the item on another computer in the space.",
+  RESERVED_FOR_SYNC: "This project code is reserved by cross-device sync. Choose a different code.",
+  SYNC_FLUSH_ORDER: "Something went wrong inside ATM, and the change was not saved. Try again.",
+  SLUG_SYNCED:
+    "Knowledge sync is on, so a slug can't change. Create an entry with the new slug, then archive the old one.",
   PURGE_CLEANUP_PENDING:
     "The project was deleted. Its files will be cleaned up the next time ATM starts.",
   PACKAGE_CODE_INVALID:
@@ -324,6 +336,7 @@ const code: ErrorTexts = {
   NOTIFICATION_MODE_INVALID: say("That notification setting isn't valid."),
   MCP_CLIENT_UNSUPPORTED: say("That MCP client isn't supported."),
   COMMAND_EXPIRED: say("This command has expired."),
+  KEY_AMBIGUOUS: say("That key could mean more than one item. Pick one of the listed keys."),
   // —— 界面专有码 ——
   SERVICE_BUSY: say("ATM is busy. Try again in a moment."),
   NETWORK_ERROR: say("Couldn't reach the ATM service. Make sure ATM is running, then try again."),

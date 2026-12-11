@@ -1,0 +1,98 @@
+//! 本事务的捕获状态（§6.1.2 的 `TxState`）。放在连接钩子的槽里，提交与回滚时清空（`sync_hooks`）。
+
+use atm_sync_protocol::desk::ids::Hlc;
+use atm_sync_protocol::desk::record::Op;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use super::clock::TimeSource;
+use crate::sync_hooks::ConnHooks;
+
+/// `sync_heads` 里的一行（事务开始时的原始头版本，改了又改回时原样恢复）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Head {
+    pub rev: String,
+    pub base: Option<String>,
+    pub cr: Option<String>,
+    pub deleted: bool,
+    pub mirror_json: Option<String>,
+    pub o_ref: Option<String>,
+}
+
+/// 一个项目累积的 op：按第一次出现的顺序，同一单元后一次覆盖前一次。
+#[derive(Default, Debug)]
+pub(crate) struct Ops {
+    order: Vec<String>,
+    by_key: HashMap<String, (String, Op)>,
+}
+
+impl Ops {
+    /// `group`：同一业务行的组合单元（`wic`/`wis`/`wia`、`rr`/`rrn`、`rs`/`rsn`）共用的组键（§5.8）。
+    pub fn put(&mut self, key: String, group: String, op: Op) {
+        if !self.by_key.contains_key(&key) {
+            self.order.push(key.clone());
+        }
+        self.by_key.insert(key, (group, op));
+    }
+
+    /// 按组排好的 op：组按第一次出现的顺序，组内按 op 第一次出现的顺序。
+    pub fn groups(&self) -> Vec<Vec<&Op>> {
+        let mut index: HashMap<&str, usize> = HashMap::new();
+        let mut out: Vec<Vec<&Op>> = Vec::new();
+        for key in &self.order {
+            let (group, op) = &self.by_key[key];
+            let at = *index.entry(group.as_str()).or_insert_with(|| {
+                out.push(Vec::new());
+                out.len() - 1
+            });
+            out[at].push(op);
+        }
+        out
+    }
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct TxState {
+    pub ltx: Option<String>,
+    pub hlc: Option<Hlc>,
+    pub source: TimeSource,
+    /// 本事务第一次碰到 `(project, unit_key)` 时的原始头版本（L 单元；`None` = 没有头）。
+    pub base: HashMap<(String, String), Option<Head>>,
+    /// 本事务第一次碰到 M 单元时它在 `sync_acts` 里的值（`None` = 没有）。每次 flush 都按「事务前的值 ＋ 本事务
+    /// 最终的行」重算，原始状态里不留只在事务中间出现过的值（评审 R1-P1-02）。
+    pub acts_base: HashMap<(String, String), Option<String>>,
+    pub ops: BTreeMap<String, Ops>,
+    /// 本事务插入的事件：项目 → seq → 线上形状。
+    pub ev: BTreeMap<String, BTreeMap<i64, Value>>,
+    /// 本事务在项目流里的第一个 `q`。
+    pub q0: HashMap<String, u64>,
+    /// 被 touch 的单元：值没变也要发出。
+    pub touched: HashSet<(String, String)>,
+    /// 本事务给单元写过的 `sync_versions` 行（rev），重写或撤销时先删掉。
+    pub versions: HashMap<(String, String), String>,
+    /// 本连接本事务标过脏的单元 `(project, unit_type, unit_id)`，按第一次出现的顺序。每次 flush 都从事务开始时的
+    /// 原始状态按它们整体重算。
+    pub units: Vec<(String, String, String)>,
+    /// 暂扣单元留在 `sync_dirty` 里的本连接 rowid（下一次 flush 仍认它们是自己的）。
+    pub kept: Vec<i64>,
+    /// 本事务写过 `sync_heads` 的单元：重算前按 `base` 恢复（没有 `base` 的是从没同步过的闭包目标，删掉）。
+    pub wrote_heads: HashSet<(String, String)>,
+    /// 本事务写过 `sync_acts` 的单元：重算前按 `acts_base` 恢复。
+    pub wrote_acts: HashSet<(String, String)>,
+    /// 本事务新插进 `sync_known` 的单元。
+    pub known_added: HashSet<(String, String)>,
+    /// 本事务新插进 `sync_rows` 的事实。
+    pub rows_added: HashSet<(String, String)>,
+    /// 本事务写过发件记录的项目（重算后没有内容的要删掉记录）。
+    pub projects: BTreeSet<String>,
+    /// 本事务里发出过 op 或事件的项目（暂扣与否在事务里不变，见 `capture::run` 的检查）。
+    pub published: BTreeSet<String>,
+}
+
+pub(crate) fn take(hooks: &ConnHooks) -> TxState {
+    hooks.with_tx_state(|s: &mut TxState| std::mem::take(s))
+}
+
+pub(crate) fn put(hooks: &ConnHooks, st: TxState) {
+    hooks.with_tx_state(|s: &mut TxState| *s = st);
+}

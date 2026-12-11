@@ -898,6 +898,163 @@ fn g_ambiguous(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix>
     })
 }
 
+/// 装编号的参数（工具 schema 里引用任务、记录、评审的字段）：整个值就是一个编号，或是编号的数组。
+const KEY_FIELDS: &[&str] = &[
+    "task_key",
+    "parent_key",
+    "parent",
+    "request_key",
+    "review_task_key",
+    "work_item_key",
+    "depends_on",
+    "discovered_from",
+    "duplicate_of",
+    "superseded_by",
+    "supersedes",
+];
+
+/// 编号查询的参数：列表与搜索的 `query`。服务只在**整句都是编号**时才按编号解析（不像编号的段落让整句按文字查），
+/// 所以歧义只会来自其中某个编号段落：按空白与逗号、顿号切开，只换等于歧义编号的那一段，分隔符与其他段落原样保留。
+const QUERY_FIELDS: &[&str] = &["query"];
+
+/// 一个编号引用在哪：装编号的参数、编号查询的参数，或证据里**结构化**的任务、记录引用
+/// （`{kind: atm_task|atm_record, value}` 的 `value`）。纯文本证据（`Evidence::Text`）、`note`、标题、正文等一律不动。
+#[derive(Clone, Copy, PartialEq)]
+enum KeySlot {
+    Key,
+    Query,
+    None,
+}
+
+fn key_slot(object: &Map<String, Value>, field: &str) -> KeySlot {
+    let evidence_ref = object
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|k| matches!(k, "atm_task" | "atm_record"));
+    if KEY_FIELDS.contains(&field) || (evidence_ref && field == "value") {
+        KeySlot::Key
+    } else if QUERY_FIELDS.contains(&field) {
+        KeySlot::Query
+    } else {
+        KeySlot::None
+    }
+}
+
+/// 查询里等于 `same` 的编号段落换成 `key`，其余字符原样；返回换没换过。
+fn swap_query_tokens(query: &str, same: &dyn Fn(&str) -> bool, key: &str) -> Option<String> {
+    let mut out = String::with_capacity(query.len());
+    let mut token = String::new();
+    let mut changed = false;
+    let mut flush = |token: &mut String, out: &mut String| {
+        if !token.is_empty() {
+            if same(token) {
+                out.push_str(key);
+                changed = true;
+            } else {
+                out.push_str(token);
+            }
+            token.clear();
+        }
+    };
+    for ch in query.chars() {
+        if ch.is_whitespace() || matches!(ch, ',' | '，' | '、') {
+            flush(&mut token, &mut out);
+            out.push(ch);
+        } else {
+            token.push(ch);
+        }
+    }
+    flush(&mut token, &mut out);
+    changed.then_some(out)
+}
+
+/// 编号有不止一种含义（规格 §6.7.3），fix 只在这一处生成：
+/// - `PROJECT_CODE`：原调用带上第一个候选的 `project` 重试，编号不动；
+/// - 其余（`RENUMBERED`、`SUFFIX`）：把原调用里编号引用（[`key_slot`]）中等于 `details.input` 的编号换成第一个候选的
+///   可直接写的编号；被换的是操作目标 `task_key` 时，同一对象里的 `expected_version` 换成候选的当前版本。
+fn g_key_ambiguous(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    let input = e.details.get("input")?.as_str()?;
+    let first = e.details.get("candidates")?.as_array()?.first()?;
+    if e.reason == Some("PROJECT_CODE") {
+        let project = first["project"].as_str()?;
+        return Some(Fix::Call {
+            call: original(ctx, |m| {
+                m.insert("project".into(), json!(project));
+            }),
+            why: format!(
+                "编号 {input} 可以是不止一个项目的：按 candidates 里的第一个项目（{project}）重试"
+            ),
+        });
+    }
+    let key = first["key"].as_str()?;
+    let version = first.get("version").filter(|v| v.is_i64()).cloned();
+    let same = |s: &str| s.trim().eq_ignore_ascii_case(input.trim());
+    /// 换掉子树里编号引用中等于 `input` 的编号，返回换没换过。
+    fn swap(
+        v: &mut Value,
+        same: &dyn Fn(&str) -> bool,
+        key: &str,
+        version: Option<&Value>,
+    ) -> bool {
+        match v {
+            Value::Object(m) => {
+                let slots: Vec<(String, KeySlot)> =
+                    m.keys().map(|k| (k.clone(), key_slot(m, k))).collect();
+                let (mut any, mut target) = (false, false);
+                for (name, slot) in slots {
+                    let Some(x) = m.get_mut(&name) else {
+                        continue;
+                    };
+                    match (slot, x) {
+                        (KeySlot::Key, Value::String(s)) if same(s) => {
+                            *s = key.to_owned();
+                            any = true;
+                            target |= name == "task_key";
+                        }
+                        (KeySlot::Key, Value::Array(list)) => {
+                            for i in list.iter_mut() {
+                                if let Value::String(s) = i
+                                    && same(s)
+                                {
+                                    *s = key.to_owned();
+                                    any = true;
+                                }
+                            }
+                        }
+                        (KeySlot::Query, Value::String(s)) => {
+                            if let Some(next) = swap_query_tokens(s, same, key) {
+                                *s = next;
+                                any = true;
+                            }
+                        }
+                        (_, other) => any |= swap(other, same, key, version),
+                    }
+                }
+                if target && let (Some(v), Some(slot)) = (version, m.get_mut("expected_version")) {
+                    *slot = v.clone();
+                }
+                any
+            }
+            Value::Array(list) => list.iter_mut().fold(false, |any, x| {
+                // 每一项都要换（不能短路）。
+                let here = swap(x, same, key, version);
+                any | here
+            }),
+            _ => false,
+        }
+    }
+    let mut args = Value::Object(ctx.args.clone());
+    if !swap(&mut args, &same, key, version.as_ref()) {
+        return None;
+    }
+    Some(Fix::Call {
+        call: call(ctx, ctx.tool.name, obj(args)),
+        why: format!(
+            "编号 {input} 有不止一种含义：按 candidates 里的第一个（{key}）重试，不对就换另一个"
+        ),
+    })
+}
+
 fn g_identity_mismatch(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     let mut c = begin(ctx, obj(json!({"resume": false})))?;
     if let Some(m) = c.arguments.as_object_mut() {
@@ -1124,6 +1281,7 @@ pub static GENERATORS: &[(ErrorCode, Gen)] = {
         (C::WAITING_FOR_REQUIRED, g_waiting_for),
         (C::INVALID_PROJECT_CODE, g_project_param),
         (C::INVALID_WORK_ITEM_KEY, g_work_item_not_found),
+        (C::KEY_AMBIGUOUS, g_key_ambiguous),
         (C::INVALID_CURSOR, g_drop_cursor),
         (C::CONTINUATION_CONFLICT, g_drop_cursor),
         (C::OPERATION_ID_INVALID, g_drop_op_id),

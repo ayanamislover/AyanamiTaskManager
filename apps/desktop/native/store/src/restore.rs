@@ -51,6 +51,7 @@ pub const PROJECT_TABLES: &[&str] = &[
 ];
 
 /// 有 `project_id` 列、但不按上面的方式整表替换的表，以及各自的处理方式。新加带 `project_id` 的表必须登记到两处之一。
+/// 多机同步的本机状态表另列在 [`crate::sync_schema::SYNC_PROJECT_TABLES`]，恢复不碰它们。
 pub const PROJECT_TABLES_HANDLED_ELSEWHERE: &[(&str, &str)] = &[
     (
         "search_docs",
@@ -120,6 +121,9 @@ pub fn restore_project(
     crate::backup::reinstate_locked(store, &mut backups, backup_id);
     let vb = verify_backup(store, backup_id)?;
     require_project(store, &vb, project_id)?;
+    refuse_synced(store, project_id)?;
+    // 本程序之前的 schema 写的备份：先迁移一份副本，从副本恢复（备份本身不动）。
+    let (source_db, scratch) = readable_source(store, opts.backups_root, &vb)?;
     pin(store, backup_id, opts.pin_until)?;
     let pre = create_backup_locked(store, &mut backups, &mut serial, "PRE_RESTORE", opts.at)?;
 
@@ -134,11 +138,12 @@ pub fn restore_project(
         at: opts.at.to_string(),
         staging_marker: staging.marker.clone(),
     };
-    let uri = readonly_uri(&vb.source_db())?;
+    let uri = readonly_uri(&source_db)?;
     let db = store.path().to_path_buf();
     let outcome = run(store, opts.budget, move |conn| {
         conn.execute("ATTACH DATABASE ?1 AS bk", [uri])?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        refuse_synced_in(&tx, &ctx.project_id)?;
         let out = restore_project_tx(&tx, &ctx)?;
         fault(&db, SwapStep::BeforeCommit)?;
         tx.commit()?;
@@ -153,6 +158,9 @@ pub fn restore_project(
     let finished = finish_swaps_locked(store, &mut serial);
     if outcome.is_err() && !staging.marker.exists() && staging.dir.exists() {
         let _ = fs::remove_dir_all(&staging.dir);
+    }
+    if let Some(s) = scratch {
+        s.remove();
     }
     let out = outcome?;
     finished?;
@@ -173,6 +181,7 @@ pub fn restore_knowledge(
     // 一轮清扫有上限（W8g）：选中的那份不论轮没轮到，都先单独放回。
     crate::backup::reinstate_locked(store, &mut backups, backup_id);
     let vb = verify_backup(store, backup_id)?;
+    refuse_synced(store, "")?;
     let side = side_reader(&vb.source_db())?;
     let present: bool =
         side.query_row("SELECT EXISTS (SELECT 1 FROM knowledge_meta)", [], |r| {
@@ -182,6 +191,7 @@ pub fn restore_knowledge(
     if !present {
         return Err(BackupError::ScopeMissing("knowledge".into()));
     }
+    let (source_db, scratch) = readable_source(store, opts.backups_root, &vb)?;
     pin(store, backup_id, opts.pin_until)?;
     let pre = create_backup_locked(store, &mut backups, &mut serial, "PRE_RESTORE", opts.at)?;
     let ctx = KnowledgeCtx {
@@ -189,14 +199,40 @@ pub fn restore_knowledge(
         pre_id: pre.id.clone(),
         at: opts.at.to_string(),
     };
-    let uri = readonly_uri(&vb.source_db())?;
-    run(store, opts.budget, move |conn| {
+    let uri = readonly_uri(&source_db)?;
+    let out = run(store, opts.budget, move |conn| {
         conn.execute("ATTACH DATABASE ?1 AS bk", [uri])?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        refuse_synced_in(&tx, "")?;
         let out = restore_knowledge_tx(&tx, &ctx)?;
         tx.commit()?;
         Ok(out)
-    })
+    });
+    if let Some(s) = scratch {
+        s.remove();
+    }
+    out
+}
+
+/// 恢复要读的库：备份与当前 schema 相同就是备份本身；是本程序之前的 schema 时，在备份根的暂存里迁移一份副本
+/// （先迁移再恢复）。返回的暂存由调用方在恢复结束后删掉。
+fn readable_source(
+    store: &Store,
+    backups_root: &Path,
+    vb: &VerifiedBackup,
+) -> Result<(PathBuf, Option<crate::package::Scratch>)> {
+    if !vb.upgrade {
+        return Ok((vb.source_db(), None));
+    }
+    let scratch = crate::package::scratch_in(&store.rebase(backups_root)?)
+        .map_err(|e| BackupError::Io(std::io::Error::other(e.to_string())))?;
+    match crate::backup::upgraded_copy(&vb.source_db(), scratch.dir()) {
+        Ok(db) => Ok((db, Some(scratch))),
+        Err(e) => {
+            scratch.remove();
+            Err(e)
+        }
+    }
 }
 
 fn run<F>(store: &Store, budget: Duration, f: F) -> Result<RestoreOutcome>
@@ -208,6 +244,30 @@ where
         Err(crate::WriteError::Rejected(e)) => Err(e),
         Err(other) => Err(other.into()),
     }
+}
+
+/// 已同步的范围不允许按范围恢复（ADR-019 §2.1 出口表、N7）：恢复会把复制数据整体换掉，而恢复事务不能当作一次
+/// 本机写入发出去。先在任何副作用（固定备份、PRE_RESTORE 备份、暂存附件）之前查一次；事务里再查一次，防止
+/// 两次之间开启了同步。`project_id` 为空串是知识库。
+fn refuse_synced(store: &Store, project_id: &str) -> Result<()> {
+    let id = project_id.to_string();
+    let synced = store.read(move |tx| crate::sync::is_synced(tx, &id))?;
+    refused(synced, project_id)
+}
+
+fn refuse_synced_in(tx: &Transaction<'_>, project_id: &str) -> Result<()> {
+    refused(crate::sync::is_synced(tx, project_id)?, project_id)
+}
+
+fn refused(synced: bool, project_id: &str) -> Result<()> {
+    if !synced {
+        return Ok(());
+    }
+    Err(BackupError::SyncRestoreRefused(if project_id.is_empty() {
+        "knowledge".into()
+    } else {
+        format!("project {project_id}")
+    }))
 }
 
 fn require_project(store: &Store, vb: &VerifiedBackup, project_id: &str) -> Result<()> {

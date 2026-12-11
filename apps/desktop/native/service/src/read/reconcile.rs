@@ -21,7 +21,6 @@ use super::{Ctx, db, field};
 use crate::write::Service;
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
-use atm_domain::keys;
 use atm_domain::principal::Principal;
 use atm_domain::time::Timestamp;
 use rusqlite::OptionalExtension;
@@ -235,7 +234,7 @@ fn load(c: &Ctx<'_>) -> Result<Loaded, DomainError> {
         .query_map([&c.p.id], |r| {
             let acceptance: String = r.get(3)?;
             Ok(Task {
-                key: keys::task_key(&c.p.code, r.get(0)?),
+                key: c.p.keys.task(r.get(0)?),
                 title: r.get(1)?,
                 status: r.get(2)?,
                 acceptance: serde_json::from_str(&acceptance).unwrap_or_default(),

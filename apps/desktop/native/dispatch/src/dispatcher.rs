@@ -20,6 +20,7 @@ use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::{JobId, Principal};
 use atm_domain::time::Timestamp;
+use atm_service::TaskKeyKind;
 use atm_service::dispatch_state::{ConfigRow, DispatchWrite, Target, TargetTask};
 use atm_service::write::Service;
 use atm_sync::host::Log;
@@ -31,7 +32,8 @@ use crate::errors::{
 };
 use crate::failure;
 use crate::launch::{
-    child_env, claude_arguments, launch_command, new_run_id, new_session_id, task_key_ok,
+    child_env, claude_arguments, command_safe_key, launch_command, new_run_id, new_session_id,
+    task_key_ok,
 };
 use crate::ledger::{Gate, Ledger, LedgerLog, Loaded, Reservation, request_id_ok};
 use crate::outcome::{self, Outcome, identity_lost_message, log_has_result};
@@ -519,7 +521,12 @@ impl Dispatcher {
         if i.is_closed() {
             return Err(closed().into());
         }
-        if !task_key_ok(&input.key) {
+        // 同步过的项目另认机器段、`~` 写法（规格 §2.11）；从未同步的项目（及不存在的项目）只认原来的写法，
+        // 报错与原来相同，也不进账本。
+        if !task_key_ok(&input.key)
+            && !(command_safe_key(&input.key)
+                && i.service.task_key_kind(&input.project, &input.key) == TaskKeyKind::Synced)
+        {
             return Err(invalid(format!("任务键格式不合法：{}", input.key)).into());
         }
         let Some(request_id) = input.request_id.as_deref() else {
@@ -1031,7 +1038,9 @@ impl Inner {
                     .into(),
             );
         };
-        if !input.key.starts_with(&format!("{}-", target.code)) {
+        if !input.key.starts_with(&format!("{}-", target.code))
+            && !input.key.starts_with(&format!("{}~", target.code))
+        {
             return Err(DispatchError::new(
                 Code::DISPATCH_TASK_NOT_FOUND,
                 format!("{} 不属于项目 {}", input.key, target.code),

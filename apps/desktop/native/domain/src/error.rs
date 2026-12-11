@@ -179,6 +179,8 @@ catalog! {
     NOTIFICATION_MODE_INVALID => 422, false, None;
     MCP_CLIENT_UNSUPPORTED => 422, false, None;
     COMMAND_EXPIRED => 410, false, None;
+    // ADR-019 §5.3、规格 §7.1：编号有不止一种含义（对照表里的旧编号写入、项目代码与机器段、`~` 后缀多个候选）。
+    KEY_AMBIGUOUS => 409, false, Call;
 }
 
 impl fmt::Display for ErrorCode {
@@ -434,13 +436,23 @@ impl Envelope {
             .get("retryable")
             .and_then(Value::as_bool)
             .unwrap_or_else(|| error.code.retryable());
+        let committed = error.committed.unwrap_or(committed);
+        // 内部错误的子码只进日志（规格 §7.1），Agent 拿到的信封不变（评审 R2-P2-03）。
+        if error.code == ErrorCode::INTERNAL_ERROR
+            && let Some(reason) = error.reason
+        {
+            crate::diag::emit(&format!(
+                "request failed: {} reason={reason} committed={committed:?}",
+                error.code
+            ));
+        }
         Envelope {
             problems,
             ok: false,
             code: error.code,
             retryable,
             message: error.message,
-            committed: error.committed.unwrap_or(committed),
+            committed,
             state,
             fix,
             details,

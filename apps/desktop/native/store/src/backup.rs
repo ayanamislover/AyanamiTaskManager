@@ -54,6 +54,9 @@ pub enum BackupError {
         generation: i64,
         cause: String,
     },
+    /// 已同步的项目或知识库不能按范围恢复（ADR-019 N7、规格 §7.3 `SYNC_RESTORE_REFUSED`）：先退出同步再恢复，
+    /// 之后重新加入走对账。参数是范围（`project <id>` 或 `knowledge`）。
+    SyncRestoreRefused(String),
     /// 在写线程的作业里调用了要拿附件锁的操作（备份、恢复、附件访问）。
     /// 恢复持着附件锁时要等写线程执行它的作业，写线程再等附件锁就互相等死，所以直接拒绝。
     Reentrant(&'static str),
@@ -82,6 +85,12 @@ impl std::fmt::Display for BackupError {
                 f,
                 "project {project} was restored to generation {generation} but its attachments are not swapped in yet: {cause}"
             ),
+            BackupError::SyncRestoreRefused(scope) => {
+                write!(
+                    f,
+                    "{scope} is synced across devices and cannot be restored by scope"
+                )
+            }
             BackupError::Reentrant(what) => {
                 write!(
                     f,
@@ -942,6 +951,9 @@ pub struct VerifiedBackup {
     /// 备份时的 global_seq：全局流里比它大的行都在备份点之后。
     pub global_seq: i64,
     pub attachments: Vec<FileEntry>,
+    /// 备份是本程序之前的 schema 写的（迁移集合是内置迁移的真前缀）：读它之前先用 [`upgraded_copy`]
+    /// 迁移一份副本，备份本身不改。
+    pub upgrade: bool,
     source: Arc<PinnedBackup>,
 }
 
@@ -1077,9 +1089,16 @@ pub fn verify_backup(store: &Store, id: &str) -> Result<VerifiedBackup> {
     drop(side);
     let (current_migrations, current_identity) =
         store.read(|tx| Ok::<_, rusqlite::Error>((migrations(tx)?, identity(tx)?)))?;
-    if backup_migrations != current_migrations {
+    // 与当前库相同，或是本程序之前的 schema（先迁移副本再恢复）；比本程序新、文本不同的一律拒绝。
+    let upgrade = if backup_migrations == current_migrations {
+        false
+    } else if crate::schema_fit(&current_migrations) == crate::SchemaFit::Current
+        && crate::schema_fit(&backup_migrations) == crate::SchemaFit::Older
+    {
+        true
+    } else {
         return Err(BackupError::SchemaMismatch);
-    }
+    };
     if backup_identity.is_none() || backup_identity != current_identity {
         return Err(BackupError::TimelineMismatch(
             "data_root_id / instance_epoch differ".into(),
@@ -1100,8 +1119,42 @@ pub fn verify_backup(store: &Store, id: &str) -> Result<VerifiedBackup> {
         created_at,
         global_seq,
         attachments,
+        upgrade,
         source,
     })
+}
+
+/// 旧 schema 的库（备份或包里的项目库）在 `dir` 里复制一份并迁移到本程序的 schema，返回副本的路径。
+/// 源文件不动；副本由调用方随暂存目录一起删。
+pub(crate) fn upgraded_copy(source_db: &Path, dir: &Path) -> Result<PathBuf> {
+    let copy = dir.join(DB_FILE);
+    {
+        let side = side_reader(source_db)?;
+        side.execute("VACUUM INTO ?1", [path_str(&copy)?])?;
+    }
+    migrate_in_place(&copy)?;
+    Ok(copy)
+}
+
+/// 把一个由本程序独占的库文件迁移到本程序的 schema（只接受 [`crate::SchemaFit::Older`] 与 `Current`）。
+pub(crate) fn migrate_in_place(db: &Path) -> Result<()> {
+    let store_error = |e| match e {
+        crate::StoreError::Sqlite(e) => BackupError::Sqlite(e),
+        crate::StoreError::MigrationMismatch(_) => BackupError::SchemaMismatch,
+        crate::StoreError::Io(m) => BackupError::Io(std::io::Error::other(m)),
+    };
+    let conn = Connection::open(db)?;
+    crate::harden(&conn).map_err(store_error)?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    crate::migrate(&conn).map_err(store_error)?;
+    drop(conn);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let _ = fs::remove_file(db.with_file_name(format!(
+            "{}{suffix}",
+            db.file_name().and_then(|n| n.to_str()).unwrap_or(DB_FILE)
+        )));
+    }
+    Ok(())
 }
 
 /// 固定一个备份到 `until`（A4：恢复前先固定，保留策略不得删除）。

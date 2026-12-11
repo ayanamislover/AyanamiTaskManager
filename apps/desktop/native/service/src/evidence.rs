@@ -7,32 +7,35 @@
 //!
 //! 指纹用 [`normalize_or_raw`]：失败时退回原样，让指纹对不上，由业务动作报出准确的错误（2.x session 闸门）。
 
+use crate::keyring::Intent;
 use crate::write::internal;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::evidence::{Evidence, EvidenceKind};
-use atm_domain::keys::{self, RecordLetter};
+use atm_domain::keys::{KeyClass, RecordLetter};
+use atm_domain::project_keys::ProjectKeys;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::Value;
 
-/// 规范化一组证据。`path` 用于错误定位（如 `evidence`、`items[2].evidence`）。
+/// 规范化一组证据。`path` 用于错误定位（如 `evidence`、`items[2].evidence`）。编号经 `keys` 解析与输出
+/// （ADR-019 §5.3：证据是写入，引用对照表里的旧编号返回 `KEY_AMBIGUOUS`）。
 pub(crate) fn normalize(
     tx: &Transaction<'_>,
     project: &str,
-    code: &str,
+    keys: &ProjectKeys,
     path: &str,
     items: Vec<Evidence>,
 ) -> Result<Vec<Evidence>, DomainError> {
     items
         .into_iter()
         .enumerate()
-        .map(|(i, e)| one(tx, project, code, &format!("{path}[{i}]"), e))
+        .map(|(i, e)| one(tx, project, keys, &format!("{path}[{i}]"), e))
         .collect()
 }
 
 fn one(
     tx: &Transaction<'_>,
     project: &str,
-    code: &str,
+    keys: &ProjectKeys,
     path: &str,
     e: Evidence,
 ) -> Result<Evidence, DomainError> {
@@ -40,8 +43,8 @@ fn one(
         return Ok(e);
     };
     let value = match kind {
-        EvidenceKind::AtmRecord => record(tx, project, code, path, &value)?,
-        EvidenceKind::AtmTask => task(tx, project, code, path, &value)?,
+        EvidenceKind::AtmRecord => record(tx, project, keys, path, &value)?,
+        EvidenceKind::AtmTask => task(tx, project, keys, path, &value)?,
         _ => value,
     };
     Ok(Evidence::Item { kind, value, note })
@@ -50,10 +53,11 @@ fn one(
 fn record(
     tx: &Transaction<'_>,
     project: &str,
-    code: &str,
+    keys: &ProjectKeys,
     path: &str,
     value: &str,
 ) -> Result<String, DomainError> {
+    let code = keys.code();
     let not_found = || {
         DomainError::new(
             ErrorCode::RECORD_NOT_FOUND,
@@ -63,7 +67,8 @@ fn record(
         .detail("reference", value)
         .detail("field", path)
     };
-    let (letter, no) = keys::parse_record_key(code, value).ok_or_else(not_found)?;
+    let (letter, no) = crate::keyring::resolve_record(tx, keys, project, value, Intent::Write)?
+        .ok_or_else(not_found)?;
     let kind: Option<String> = tx
         .query_row(
             "SELECT kind FROM records WHERE project_id = ?1 AND local_no = ?2",
@@ -72,40 +77,44 @@ fn record(
         )
         .optional()
         .map_err(internal)?;
-    let matches = match (letter, kind.as_deref()) {
-        (_, None) => false,
-        (RecordLetter::Decision, Some(k)) => k == "DECISION",
-        (RecordLetter::Other, Some(k)) => k != "DECISION",
+    let actual = match kind.as_deref() {
+        None => return Err(not_found()),
+        Some("DECISION") => RecordLetter::Decision,
+        Some(_) => RecordLetter::Other,
     };
-    if !matches {
+    if letter.is_some_and(|l| l != actual) {
         return Err(not_found());
     }
-    Ok(keys::record_key(code, letter, no))
+    Ok(keys.record(actual, no))
 }
 
 fn task(
     tx: &Transaction<'_>,
     project: &str,
-    code: &str,
+    keys: &ProjectKeys,
     path: &str,
     value: &str,
 ) -> Result<String, DomainError> {
-    let found = match keys::parse_task_key(code, value) {
-        Some(no) => tx
-            .query_row(
-                "SELECT 1 FROM work_items WHERE project_id = ?1 AND local_no = ?2",
-                rusqlite::params![project, no],
-                |_| Ok(no),
-            )
-            .optional()
-            .map_err(internal)?,
-        None => None,
-    };
+    let found =
+        match crate::keyring::resolve(tx, keys, project, KeyClass::Task, value, Intent::Write)? {
+            Some(no) => tx
+                .query_row(
+                    "SELECT 1 FROM work_items WHERE project_id = ?1 AND local_no = ?2",
+                    rusqlite::params![project, no],
+                    |_| Ok(no),
+                )
+                .optional()
+                .map_err(internal)?,
+            None => None,
+        };
     match found {
-        Some(no) => Ok(keys::task_key(code, no)),
+        Some(no) => Ok(keys.task(no)),
         None => Err(DomainError::new(
             ErrorCode::WORK_ITEM_NOT_FOUND,
-            format!("证据 {path} 引用的任务 {value} 在项目 {code} 里不存在"),
+            format!(
+                "证据 {path} 引用的任务 {value} 在项目 {} 里不存在",
+                keys.code()
+            ),
         )
         .detail("entity", "WORK_ITEM")
         .detail("reference", value)
@@ -119,15 +128,19 @@ pub(crate) fn normalize_or_raw(
     project: &str,
     items: &[Evidence],
 ) -> Vec<Evidence> {
-    let code: Option<String> = tx
-        .query_row("SELECT code FROM projects WHERE id = ?1", [project], |r| {
-            r.get(0)
-        })
-        .optional()
-        .ok()
-        .flatten();
-    code.and_then(|code| normalize(tx, project, &code, "evidence", items.to_vec()).ok())
-        .unwrap_or_else(|| items.to_vec())
+    let exists: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1)",
+            [project],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if !exists {
+        return items.to_vec();
+    }
+    crate::keyring::load(tx, project)
+        .and_then(|keys| normalize(tx, project, &keys, "evidence", items.to_vec()))
+        .unwrap_or_else(|_| items.to_vec())
 }
 
 /// 存储与回执里的形状（evidence_json）。
