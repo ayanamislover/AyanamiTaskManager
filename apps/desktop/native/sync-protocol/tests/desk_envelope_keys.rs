@@ -41,7 +41,7 @@ fn mutable_plaintext_at_the_limit_seals_to_one_part() {
     assert!(serde_json::to_vec(&sealed.head.data).unwrap().len() < RELAY_DATA_MAX);
     let head = envelope::parse_head(&sealed.head.data).unwrap();
     assert_eq!(
-        envelope::open(&k, &key, &head, envelope::reader(&sealed)).unwrap(),
+        envelope::open_at(&k, SPACE, &key, &head, envelope::reader(&sealed)).unwrap(),
         plain
     );
     let e = envelope::seal(
@@ -73,7 +73,7 @@ fn immutable_plaintext_at_the_limit_fits_in_48_parts() {
         assert!(serde_json::to_vec(&s.data).unwrap().len() < RELAY_DATA_MAX);
     }
     assert_eq!(
-        envelope::open(&k, &key, &head, envelope::reader(&sealed)).unwrap(),
+        envelope::open_at(&k, SPACE, &key, &head, envelope::reader(&sealed)).unwrap(),
         plain
     );
     let e = envelope::seal(
@@ -99,13 +99,13 @@ fn read_failures_are_classified() {
     other.shards[0].key = other.shards[0]
         .key
         .replace(&head.digest, "0000000000000000");
-    let e = envelope::open(&k, &key, &head, envelope::reader(&other)).unwrap_err();
+    let e = envelope::open_at(&k, SPACE, &key, &head, envelope::reader(&other)).unwrap_err();
     assert_eq!(e.code, SyncErrorCode::ObjectIncomplete);
 
     // 片里的 d 与第 0 片不符：OBJECT_INCOMPLETE。
     let mut stale = sealed.clone();
     stale.shards[0].data["d"] = json!("0000000000000000");
-    let e = envelope::open(&k, &key, &head, envelope::reader(&stale)).unwrap_err();
+    let e = envelope::open_at(&k, SPACE, &key, &head, envelope::reader(&stale)).unwrap_err();
     assert_eq!(e.code, SyncErrorCode::ObjectIncomplete);
 
     // 各片齐全、密文被改：DECRYPT_FAILED。
@@ -113,12 +113,13 @@ fn read_failures_are_classified() {
     let c = tampered.shards[0].data["c"].as_str().unwrap().to_owned();
     let flipped = if c.starts_with('A') { "B" } else { "A" };
     tampered.shards[0].data["c"] = json!(format!("{flipped}{}", &c[1..]));
-    let e = envelope::open(&k, &key, &head, envelope::reader(&tampered)).unwrap_err();
+    let e = envelope::open_at(&k, SPACE, &key, &head, envelope::reader(&tampered)).unwrap_err();
     assert_eq!(e.code, SyncErrorCode::DecryptFailed);
 
     // 别的空间的钥：KEY_MISMATCH。
-    let e = envelope::open(
+    let e = envelope::open_at(
         &DeskKeys::derive(&to_base64url(&[1u8; 32])).unwrap(),
+        SPACE,
         &key,
         &head,
         envelope::reader(&sealed),
@@ -132,7 +133,7 @@ fn read_failures_are_classified() {
     for s in &mut relabeled.shards {
         s.key = s.key.replace(&key, &moved);
     }
-    let e = envelope::open(&k, &moved, &head, envelope::reader(&relabeled)).unwrap_err();
+    let e = envelope::open_at(&k, SPACE, &moved, &head, envelope::reader(&relabeled)).unwrap_err();
     assert_eq!(e.code, SyncErrorCode::DecryptFailed);
 }
 

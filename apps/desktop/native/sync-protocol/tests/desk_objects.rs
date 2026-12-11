@@ -382,7 +382,11 @@ fn cov(n: u64) -> atm_sync_protocol::desk::manifest::Cov {
                     site: (i % 10_000) as u16,
                     inc: Inc(i * 7919),
                 },
-                CovEntry { p: i, x },
+                CovEntry {
+                    p: i,
+                    x,
+                    extra: Map::new(),
+                },
             )
         })
         .collect()
@@ -393,7 +397,7 @@ fn b_size_is_exact_and_b_splits_in_stream_order() {
     for n in [0, 1, 2, 5, 37, 400] {
         let c = cov(n);
         assert_eq!(
-            b_size(&c),
+            b_size(&c).unwrap(),
             rekey::b_plaintext(&c).unwrap().len() as u64,
             "{n}"
         );

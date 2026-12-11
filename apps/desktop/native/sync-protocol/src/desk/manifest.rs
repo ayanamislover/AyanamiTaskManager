@@ -3,6 +3,9 @@
 //! 这里是格式与两个只看格式的判断（`covered`、`superset`，§6.8、§8.5）；安装判断、发布、流退休属于连接器。
 //! 明文超过 `MUTABLE_MAX_PLAINTEXT` 时拒绝发布（CHECKPOINT_MANIFEST_FULL）；超过 `MUTABLE_SOFT_PLAINTEXT`
 //! 时 [`Manifest::is_soft_full`] 提示下一次检查点优先做流退休。
+//!
+//! 同版本下不认识的字段在**每一层**都保留（顶层、`cov` 的每条流、`parts[]`、`policy`、`rekey` 与
+//! `rekey.parts[]`），重写时原样带回（§5 开头）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,6 +26,25 @@ use crate::keys::is_space_id;
 pub struct CovEntry {
     pub p: u64,
     pub x: BTreeSet<u64>,
+    pub extra: Map<String, Value>,
+}
+
+impl CovEntry {
+    pub fn prefix(p: u64) -> CovEntry {
+        CovEntry {
+            p,
+            ..CovEntry::default()
+        }
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        let mut m = Map::new();
+        m.insert("p".into(), json!(self.p));
+        if !self.x.is_empty() {
+            m.insert("x".into(), json!(self.x.iter().collect::<Vec<_>>()));
+        }
+        with_rest(m, &self.extra)
+    }
 }
 
 /// 覆盖集合。
@@ -60,7 +82,8 @@ pub(crate) fn parse_cov(map: &Map<String, Value>) -> Result<Cov> {
                 x.insert(q);
             }
         }
-        cov.insert(StreamId::parse(s)?, CovEntry { p, x });
+        let extra = o.rest();
+        cov.insert(StreamId::parse(s)?, CovEntry { p, x, extra });
     }
     Ok(cov)
 }
@@ -68,14 +91,7 @@ pub(crate) fn parse_cov(map: &Map<String, Value>) -> Result<Cov> {
 pub(crate) fn cov_json(cov: &Cov) -> Value {
     let m: Map<String, Value> = cov
         .iter()
-        .map(|(s, e)| {
-            let v = if e.x.is_empty() {
-                json!({ "p": e.p })
-            } else {
-                json!({ "p": e.p, "x": e.x.iter().collect::<Vec<_>>() })
-            };
-            (s.to_string(), v)
-        })
+        .map(|(s, e)| (s.to_string(), e.to_json()))
         .collect();
     Value::Object(m)
 }
@@ -91,6 +107,7 @@ pub struct PartRef {
     pub n: u64,
     pub b: u64,
     pub o: Vec<String>,
+    pub extra: Map<String, Value>,
 }
 
 /// 分区的类型：§4 的单元代码或 `$conf`、`$vers`、`$hev`。
@@ -127,11 +144,20 @@ impl PartRef {
             n: o.uint("n")?,
             b: o.uint("b")?,
             o: o_list,
+            extra: o.rest(),
         })
     }
 
     fn to_json(&self) -> Value {
-        json!({ "t": self.t, "pre": self.pre, "a": self.a, "h": self.h, "n": self.n, "b": self.b, "o": self.o })
+        let mut m = Map::new();
+        m.insert("t".into(), json!(self.t));
+        m.insert("pre".into(), json!(self.pre));
+        m.insert("a".into(), json!(self.a));
+        m.insert("h".into(), json!(self.h));
+        m.insert("n".into(), json!(self.n));
+        m.insert("b".into(), json!(self.b));
+        m.insert("o".into(), json!(self.o));
+        with_rest(m, &self.extra)
     }
 }
 
@@ -163,6 +189,7 @@ pub struct BRef {
     pub h: String,
     pub first: StreamId,
     pub last: StreamId,
+    pub extra: Map<String, Value>,
 }
 
 /// 换钥后新空间清单里的 `rekey`（§5.12）。
@@ -171,6 +198,7 @@ pub struct RekeyRef {
     pub from: String,
     pub revoked: u16,
     pub parts: Vec<BRef>,
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -336,6 +364,7 @@ fn parse_rekey(v: &Value) -> Result<RekeyRef> {
                 h: po.pat("h", is_sha256_hex)?,
                 first: StreamId::parse(po.str("first")?)?,
                 last: StreamId::parse(po.str("last")?)?,
+                extra: po.rest(),
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -348,6 +377,7 @@ fn parse_rekey(v: &Value) -> Result<RekeyRef> {
         from,
         revoked,
         parts,
+        extra: o.rest(),
     })
 }
 
@@ -355,7 +385,18 @@ fn rekey_json(r: &RekeyRef) -> Value {
     let parts: Vec<Value> = r
         .parts
         .iter()
-        .map(|p| json!({ "a": p.a, "h": p.h, "first": p.first.to_string(), "last": p.last.to_string() }))
+        .map(|p| {
+            let mut m = Map::new();
+            m.insert("a".into(), json!(p.a));
+            m.insert("h".into(), json!(p.h));
+            m.insert("first".into(), json!(p.first.to_string()));
+            m.insert("last".into(), json!(p.last.to_string()));
+            with_rest(m, &p.extra)
+        })
         .collect();
-    json!({ "from": r.from, "revoked": r.revoked, "parts": parts })
+    let mut m = Map::new();
+    m.insert("from".into(), json!(r.from));
+    m.insert("revoked".into(), json!(r.revoked));
+    m.insert("parts".into(), Value::Array(parts));
+    with_rest(m, &r.extra)
 }

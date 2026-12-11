@@ -151,6 +151,17 @@ pub fn seal_bytes_with_iv(
 
 /// `openBytes`。
 pub fn open_bytes(keys: &SpaceKeys, aad: &str, sealed: &SealedBytes) -> Result<Vec<u8>> {
+    open_bytes_limited(keys, aad, sealed, MAX_PLAINTEXT_BYTES)
+}
+
+/// [`open_bytes`]，明文上限由调用方给（机器空间按对象种类给 112 KiB 或 4 MiB）：压缩的边解边数，
+/// 超过就停；未压缩的同样核对长度。超过是 OBJECT_TOO_LARGE。
+pub(crate) fn open_bytes_limited(
+    keys: &SpaceKeys,
+    aad: &str,
+    sealed: &SealedBytes,
+    limit: usize,
+) -> Result<Vec<u8>> {
     if sealed.iv.len() != IV_BYTES {
         return Err(SyncError::with(C::DecryptFailed, "iv"));
     }
@@ -165,7 +176,9 @@ pub fn open_bytes(keys: &SpaceKeys, aad: &str, sealed: &SealedBytes) -> Result<V
         )
         .map_err(|_| SyncError::new(C::DecryptFailed))?;
     if sealed.compressed {
-        inflate_limited(&body, MAX_PLAINTEXT_BYTES)
+        inflate_limited(&body, limit)
+    } else if body.len() > limit {
+        Err(SyncError::new(C::ObjectTooLarge))
     } else {
         Ok(body)
     }
@@ -183,4 +196,31 @@ pub fn inflate_limited(data: &[u8], limit: usize) -> Result<Vec<u8>> {
         TINFLStatus::HasMoreOutput => SyncError::new(C::ObjectTooLarge),
         _ => SyncError::with(C::DecryptFailed, "解压失败"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::encoding::to_base64url;
+
+    #[test]
+    fn the_caller_limit_applies_to_uncompressed_and_compressed_plaintext() {
+        let keys = SpaceKeys::derive(&to_base64url(&[4u8; 32])).unwrap();
+        let small = seal_bytes_with_iv(&keys, "k", &[7u8; 500], [1; IV_BYTES]).unwrap();
+        assert!(!small.compressed);
+        assert_eq!(
+            open_bytes_limited(&keys, "k", &small, 500).unwrap().len(),
+            500
+        );
+        let e = open_bytes_limited(&keys, "k", &small, 499).unwrap_err();
+        assert_eq!(e.code, C::ObjectTooLarge);
+        let big = seal_bytes_with_iv(&keys, "k", &[7u8; 5_000], [2; IV_BYTES]).unwrap();
+        assert!(big.compressed);
+        assert_eq!(
+            open_bytes_limited(&keys, "k", &big, 5_000).unwrap().len(),
+            5_000
+        );
+        let e = open_bytes_limited(&keys, "k", &big, 4_999).unwrap_err();
+        assert_eq!(e.code, C::ObjectTooLarge);
+    }
 }

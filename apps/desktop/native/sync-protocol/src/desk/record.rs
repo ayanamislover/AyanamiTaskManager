@@ -2,12 +2,15 @@
 //!
 //! - 一条记录只属于一个项目（或知识库），序列化后不超过 `RECORD_MAX`；拆分在 flush 时决定（WI-03），这里只核对。
 //! - op 的形状由单元的合并方式决定：**L** 有 `r`、`b`（可编号的另有 `cr`），镜像在 `v`，或删除 `d: 1`，或大镜像
-//!   `o` + `h`；**M** 只有 `m`；**A** 有 `r` 与 `a`。补发的 op 另带 `fw: 1`。
+//!   `o` + `h`；**M** 只有 `m`；**A** 有 `r`，事实整行在 `a`，或外置为 `o` + `h`（与 L 的大镜像同一写法，
+//!   `a` 与 `o`/`h` 互斥）。补发的 op 另带 `fw: 1`。
 //! - 批 `b/<stream>/<q0>` 与段 `g/<stream>/<q0>-<q1>` 不可变（CAS 0），`txs` 是同一条流里 `q` 连续的一段，
 //!   整体明文不超过 `OBJECT_MAX_PLAINTEXT`。[`pack`] 逐条加入、按序列化后的实际字节数判断，放不下就另起一个。
 //!
 //! 事务记录里大镜像块的引用 `o` 是**块序号 `k` 的数组**：块的地址 `o/<stream>/<q0>-<k>` 由所属记录的
-//! `(stream, q)` 与 `k` 决定（§2.8、§5.11），不另写地址。事件的 `po` 同理。
+//! `(stream, q)` 与 `k` 决定（§2.8、§5.11），不另写地址。事件的 `po` 同理。`k` 在整条记录内按出现顺序
+//! （先 op、后事件）跨镜像与事件载荷连续分配，从 0 起（[`BlockNumbers`]）；它与块明文里的 `i`
+//! （一份镜像或载荷内从 0 起的序号，`blob`）不是一回事。
 
 use serde_json::{Map, Value, json};
 
@@ -29,6 +32,13 @@ pub enum Body {
     External { blocks: Vec<u32>, h: String },
 }
 
+/// A op 的正文：整行内联在 `a`，或外置（块序号与整行 JCS 文本的 SHA-256）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Row {
+    Inline(Map<String, Value>),
+    External { blocks: Vec<u32>, h: String },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum OpKind {
     L {
@@ -42,7 +52,7 @@ pub enum OpKind {
     },
     A {
         r: Rev,
-        a: Map<String, Value>,
+        row: Row,
     },
 }
 
@@ -105,10 +115,20 @@ impl Op {
             Merge::M => OpKind::M {
                 m: o.object("m")?.clone(),
             },
-            Merge::A => OpKind::A {
-                r: o.rev("r")?,
-                a: o.object("a")?.clone(),
-            },
+            Merge::A => {
+                let r = o.rev("r")?;
+                let row = match (o.opt("a"), o.opt("o"), o.opt("h")) {
+                    (Some(Value::Object(a)), None, None) => Row::Inline(a.clone()),
+                    (None, Some(ext), Some(Value::String(h))) if is_sha256_hex(h) => {
+                        Row::External {
+                            blocks: blocks_of(ext)?,
+                            h: h.clone(),
+                        }
+                    }
+                    _ => return Err(bad(format!("op 正文 {t}"))),
+                };
+                OpKind::A { r, row }
+            }
         };
         let fw = match o.opt("fw") {
             None => false,
@@ -151,15 +171,40 @@ impl Op {
             OpKind::M { m: cols } => {
                 m.insert("m".into(), Value::Object(cols.clone()));
             }
-            OpKind::A { r, a } => {
+            OpKind::A { r, row } => {
                 m.insert("r".into(), json!(r.to_string()));
-                m.insert("a".into(), Value::Object(a.clone()));
+                match row {
+                    Row::Inline(a) => {
+                        m.insert("a".into(), Value::Object(a.clone()));
+                    }
+                    Row::External { blocks, h } => {
+                        m.insert("o".into(), json!(blocks));
+                        m.insert("h".into(), json!(h));
+                    }
+                }
             }
         }
         if self.fw {
             m.insert("fw".into(), json!(1));
         }
         with_rest(m, &self.extra)
+    }
+}
+
+/// 一条记录里外置块的序号 `k`：镜像与事件载荷按写进记录的顺序连续编号，从 0 起。
+#[derive(Debug, Default)]
+pub struct BlockNumbers {
+    next: u32,
+}
+
+impl BlockNumbers {
+    /// 给一份切成 `chunks` 块的镜像或载荷分配序号。
+    pub fn take(&mut self, chunks: usize) -> Result<Vec<u32>> {
+        let n = u32::try_from(chunks).map_err(|_| bad("块数"))?;
+        let end = self.next.checked_add(n).ok_or_else(|| bad("块数"))?;
+        let out = (self.next..end).collect();
+        self.next = end;
+        Ok(out)
     }
 }
 

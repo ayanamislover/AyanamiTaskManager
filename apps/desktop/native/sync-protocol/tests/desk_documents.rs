@@ -34,6 +34,7 @@ fn device_doc_round_trips() {
         .map(|i| WantItem {
             scope: Scope::Kb,
             unit_key: format!("kb|\"{i}\""),
+            extra: Default::default(),
         })
         .collect();
     assert!(too_many.to_plaintext().is_err());

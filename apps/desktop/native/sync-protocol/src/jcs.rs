@@ -203,6 +203,18 @@ mod tests {
     }
 
     #[test]
+    fn lone_surrogates_never_reach_jcs() {
+        // Rust 的字符串装不下孤立代理码元：JSON 输入层就拒绝，规范化不会见到它们。
+        for text in ["\"BSud800\"", "\"BSudc00\"", "{\"BSud83d\":1}"] {
+            let text = text.replace("BS", "\\");
+            assert!(serde_json::from_str::<Value>(&text).is_err(), "{text}");
+        }
+        let pair = "\"BSud83dBSude00\"".replace("BS", "\\");
+        let v: Value = serde_json::from_str(&pair).unwrap();
+        assert_eq!(to_string(&v).unwrap(), "\"😀\"");
+    }
+
+    #[test]
     fn keys_sort_by_utf16_code_units() {
         // U+FB33（一个码元）排在 U+1F600（代理对 D83D DE00）后面：按 UTF-16 码元比较，不按码点。
         let dalet = char::from_u32(0xFB33).unwrap().to_string();

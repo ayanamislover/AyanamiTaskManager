@@ -54,6 +54,8 @@ pub struct SiteEntry {
     pub revoked: Option<String>,
     /// 程序已经改成这个范围、但还没生效（§6.17）。
     pub want: Option<Range>,
+    /// `want` 对象里同版本不认识的字段；`want` 撤回或生效时一起去掉。
+    pub want_extra: Map<String, Value>,
     pub extra: Map<String, Value>,
 }
 
@@ -81,10 +83,6 @@ fn range_of(o: &mut Obj<'_>) -> Result<Range> {
     let min = u32::try_from(o.uint("min")?).map_err(|_| bad("min"))?;
     let max = u32::try_from(o.uint("max")?).map_err(|_| bad("max"))?;
     Range::new(min, max)
-}
-
-fn range_json(r: Range) -> Value {
-    json!({ "min": r.min, "max": r.max })
 }
 
 fn timestamp(s: &str) -> bool {
@@ -119,9 +117,12 @@ impl SiteEntry {
                     .to_owned(),
             ),
         };
-        let want = match o.opt("want") {
-            None => None,
-            Some(v) => Some(range_of(&mut Obj::of(v, "want")?)?),
+        let (want, want_extra) = match o.opt("want") {
+            None => (None, Map::new()),
+            Some(v) => {
+                let mut wo = Obj::of(v, "want")?;
+                (Some(range_of(&mut wo)?), wo.rest())
+            }
         };
         Ok(SiteEntry {
             site,
@@ -133,6 +134,7 @@ impl SiteEntry {
             joined,
             revoked,
             want,
+            want_extra,
             extra: o.rest(),
         })
     }
@@ -151,7 +153,10 @@ impl SiteEntry {
             m.insert("revoked".into(), json!(r));
         }
         if let Some(w) = self.want {
-            m.insert("want".into(), range_json(w));
+            let mut wm = Map::new();
+            wm.insert("min".into(), json!(w.min));
+            wm.insert("max".into(), json!(w.max));
+            m.insert("want".into(), with_rest(wm, &self.want_extra));
         }
         with_rest(m, &self.extra)
     }
@@ -279,6 +284,9 @@ pub fn reconcile(roster: &Roster, me: Option<u16>, program: Range) -> Reconciled
         .filter(|e| e.is_active())
     {
         e.want = (program != e.range).then_some(program);
+        if e.want.is_none() {
+            e.want_extra.clear();
+        }
     }
     // ② 提交：全体未撤销机器的协商范围有不低于当前等级的公共等级时，一次换掉全部 want。
     let mut active = r.sites.iter().filter(|e| e.is_active()).peekable();
@@ -290,6 +298,7 @@ pub fn reconcile(roster: &Roster, me: Option<u16>, program: Range) -> Reconciled
         if lo <= hi && hi >= r.level {
             for e in r.sites.iter_mut().filter(|e| e.is_active()) {
                 if let Some(w) = e.want.take() {
+                    e.want_extra.clear();
                     e.range = w;
                 }
             }
@@ -404,6 +413,7 @@ pub fn join(roster: &Roster, req: JoinRequest) -> Result<JoinOutcome> {
         joined: req.joined,
         revoked: None,
         want: None,
+        want_extra: Map::new(),
         extra: Map::new(),
     });
     Ok(JoinOutcome::Joined { roster: r, site })

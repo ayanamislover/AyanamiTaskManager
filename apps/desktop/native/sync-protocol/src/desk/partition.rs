@@ -4,6 +4,9 @@
 //!   `$hev`（对应 `conf` / `vers` / `hev`）。只写这一个数组；读取时其余数组缺省或为空都可以。
 //! - 记录键：`heads` / `acts` / `rows` 用 `unit_key`，`$vers` 用 `unit_key + "#" + rev`，`$conf` 用冲突 ID，
 //!   `$hev` 用事件 ID。分区里的记录按记录键排序。
+//! - 外置：`heads` 的大镜像写 `o` + `h`（`v` 为 `null`），`rows` 的大事实写 `o` + `h`（没有 `a`），`$hev` 的大载荷在
+//!   事件 `e` 里写 `payload: null` + `po` + `ph`。分区里的 `o` / `po` 一律是 `x/<A>` 块的 32 位 hex 地址，
+//!   不引用事务记录的 `o/` 块（§6.8）；[`Partition::block_refs`] 汇总它们写进清单的 `parts[].o`。
 //! - 明文用 JCS：同样的内容一定得到同样的字节与 `h`，发布时才能按 `h` 判断「与 base 同一分区相同 → 沿用」。
 //! - 划分（[`plan`]）：从 `pre = ""` 开始，明文超过 `PARTITION_TARGET_BYTES` 就按「记录键的 SHA-256 hex」的下一位
 //!   拆成子分区（没有记录的子分区不写），递归；`pre` 到 `PARTITION_MAX_PREFIX` 位仍超过目标就保持一个分区，
@@ -161,6 +164,7 @@ impl Planned {
             n: self.partition.entries.len() as u64,
             b: self.plaintext.len() as u64,
             o: self.o.clone(),
+            extra: Map::new(),
         }
     }
 }

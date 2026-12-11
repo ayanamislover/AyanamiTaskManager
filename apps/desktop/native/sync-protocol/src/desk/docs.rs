@@ -37,6 +37,8 @@ fn mutable_plaintext(value: &Value) -> Result<Vec<u8>> {
 pub struct WantItem {
     pub scope: Scope,
     pub unit_key: String,
+    /// 同版本不认识的字段，重写时原样带回。
+    pub extra: Map<String, Value>,
 }
 
 /// 设备文档 `<D>/dev/<deviceId>`：只由该机器写，每 `DEVICE_DOC_EVERY` 写一次。
@@ -82,6 +84,7 @@ impl DeviceDoc {
                 Ok(WantItem {
                     scope: Scope::from_label(wo.str("p")?).map_err(|_| bad("dev.want"))?,
                     unit_key: wo.text("u", 1, 2000)?,
+                    extra: wo.rest(),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -109,7 +112,12 @@ impl DeviceDoc {
         let want: Vec<Value> = self
             .want
             .iter()
-            .map(|w| json!({ "p": w.scope.label(), "u": w.unit_key }))
+            .map(|w| {
+                let mut wm = Map::new();
+                wm.insert("p".into(), json!(w.scope.label()));
+                wm.insert("u".into(), json!(w.unit_key));
+                with_rest(wm, &w.extra)
+            })
             .collect();
         let mut m = Map::new();
         m.insert("v".into(), json!(1));

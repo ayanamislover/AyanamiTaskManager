@@ -119,6 +119,11 @@ fn desk_keys_and_hash_names() {
     assert_ne!(phone.kid, k.kid());
 }
 
+/// 向量里的逻辑键都在空间 `0123456789abcdef01234567` 里。
+fn kind_of(key: &str) -> Kind {
+    Kind::of_key("0123456789abcdef01234567", key).unwrap()
+}
+
 fn parts(x: &Value) -> Vec<SealedPart> {
     x.as_array()
         .unwrap()
@@ -159,8 +164,14 @@ fn envelope_v2_fixed_iv_is_byte_exact() {
         docs::ProjectManifest::parse(&serde_json::from_str(s(&f["plaintext"])).unwrap()).unwrap();
     assert_eq!(m.to_plaintext().unwrap(), s(&f["plaintext"]).as_bytes());
     let head = envelope::parse_head(&sealed.head.data).unwrap();
-    let plain =
-        envelope::open(&keys, s(&f["logicalKey"]), &head, envelope::reader(&sealed)).unwrap();
+    let plain = envelope::open(
+        &keys,
+        s(&f["logicalKey"]),
+        &head,
+        Kind::Mutable,
+        envelope::reader(&sealed),
+    )
+    .unwrap();
     assert_eq!(plain, s(&f["plaintext"]).as_bytes());
 }
 
@@ -181,16 +192,28 @@ fn envelope_v2_node_sealed_objects_open() {
         };
         let h = envelope::parse_head(&sealed.head.data).unwrap();
         assert!(h.compressed, "{}", s(&o["name"]));
-        let plain =
-            envelope::open(&keys, s(&o["logicalKey"]), &h, envelope::reader(&sealed)).unwrap();
+        let plain = envelope::open(
+            &keys,
+            s(&o["logicalKey"]),
+            &h,
+            kind_of(s(&o["logicalKey"])),
+            envelope::reader(&sealed),
+        )
+        .unwrap();
         assert_eq!(plain, s(&o["plaintext"]).as_bytes(), "{}", s(&o["name"]));
         if s(&o["name"]) == "multiPart" {
             assert!(h.parts >= 2);
             // 缺一片：OBJECT_INCOMPLETE。
             let mut missing = sealed.clone();
             missing.shards.pop();
-            let e = envelope::open(&keys, s(&o["logicalKey"]), &h, envelope::reader(&missing))
-                .unwrap_err();
+            let e = envelope::open(
+                &keys,
+                s(&o["logicalKey"]),
+                &h,
+                kind_of(s(&o["logicalKey"])),
+                envelope::reader(&missing),
+            )
+            .unwrap_err();
             assert_eq!(e.code.as_str(), "OBJECT_INCOMPLETE");
         }
     }
@@ -273,11 +296,62 @@ fn b_size_vectors() {
             None => cov_of(&row["cov"]),
         };
         let bytes = row["bytes"].as_u64().unwrap();
-        assert_eq!(b_size(&cov), bytes, "{}", s(&row["name"]));
+        assert_eq!(b_size(&cov).unwrap(), bytes, "{}", s(&row["name"]));
         let plain = b_plaintext(&cov).unwrap();
         assert_eq!(plain.len() as u64, bytes, "{}", s(&row["name"]));
         if let Some(text) = row.get("text") {
             assert_eq!(plain, s(text).as_bytes());
         }
     }
+}
+
+/// §5.11 勘误：同一记录里两个外置镜像与一个外置事件。块序号 k 在记录内连续（0、1 | 2 | 3），块明文的 i 是
+/// 镜像或载荷内的序号（0、1 | 0 | 0）；块键由 (stream, q, k) 决定。
+#[test]
+fn record_block_numbers_and_chunk_indexes() {
+    use atm_sync_protocol::desk::blob;
+    use atm_sync_protocol::desk::keys::{Scope, record_block_key};
+    use atm_sync_protocol::desk::record::{BlockNumbers, TxRecord};
+
+    let v = load("blocks.json");
+    let text_of = |rule: &Value| {
+        let fill = s(&rule["fill"]).repeat(rule["count"].as_u64().unwrap() as usize);
+        jcs::to_vec(&json!({ s(&rule["field"]): fill })).unwrap()
+    };
+    let stream = StreamId::parse(s(&v["stream"])).unwrap();
+    let q = v["q"].as_u64().unwrap();
+    let scope = Scope::project(s(&v["scope"])).unwrap();
+    let mut numbers = BlockNumbers::default();
+    let mut got = Vec::new();
+    let mut refs = Vec::new();
+    let texts: Vec<Vec<u8>> = v["mirrors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(std::iter::once(&v["payload"]))
+        .map(text_of)
+        .collect();
+    for text in &texts {
+        let chunks = blob::split(text).unwrap();
+        let ks = numbers.take(chunks.plaintexts.len()).unwrap();
+        for (i, (k, pt)) in ks.iter().zip(&chunks.plaintexts).enumerate() {
+            let key = record_block_key(s(&v["space"]), &scope, stream, q, *k).unwrap();
+            got.push(json!({ "k": k, "i": i, "key": key, "bytes": pt.len(), "sha256": atm_sync_protocol::crypto::sha256_hex(pt) }));
+        }
+        refs.push((ks, chunks.h));
+    }
+    assert_eq!(Value::Array(got), v["blocks"]);
+    let rev = format!("0193f5c2a1b20000.00000001.{}", "ab".repeat(32));
+    let ops: Vec<Value> = refs[..2]
+        .iter()
+        .enumerate()
+        .map(|(n, (o, h))| json!({ "t": "wic", "id": format!("01J{n}"), "r": rev, "b": null, "cr": rev, "o": o, "h": h }))
+        .collect();
+    let record = json!({
+        "q": q, "hlc": "0193f5c2a1b20000", "ltx": "cd".repeat(16), "part": 0, "parts": 1, "ops": ops,
+        "ev": [{ "id": "01E", "type": "progress.added", "payload": null, "po": refs[2].0, "ph": refs[2].1 }],
+        "crit": [], "pv": 1
+    });
+    let parsed = TxRecord::parse(&record).unwrap();
+    assert_eq!(parsed.to_bytes().unwrap(), s(&v["record"]).as_bytes());
 }

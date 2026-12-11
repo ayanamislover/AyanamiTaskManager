@@ -13,10 +13,10 @@ use serde_json::{Value, json};
 
 use crate::Result;
 use crate::crypto::{
-    IV_BYTES, SealedBytes, open_bytes, seal_bytes, seal_bytes_with_iv, sha256_hex,
+    IV_BYTES, SealedBytes, open_bytes_limited, seal_bytes, seal_bytes_with_iv, sha256_hex,
 };
 use crate::desk::ids::is_hex_of;
-use crate::desk::keys::shard_key;
+use crate::desk::keys::{DeskKeyKind, classify, shard_key};
 use crate::desk::limits::{MAX_PARTS_V2, MUTABLE_MAX_PLAINTEXT, OBJECT_MAX_PLAINTEXT, PART_CHARS};
 use crate::desk::names::DeskKeys;
 use crate::encoding::{from_base64url, from_utf8_js, js_len, to_base64url};
@@ -24,7 +24,11 @@ use crate::envelope::SealedPart;
 use crate::error::{SyncError, SyncErrorCode as C};
 use crate::schema::{Fields, int_in};
 
-/// 可变文档（名册、设备文档、清单、领取文档、项目清单；按修订号 CAS）与不可变对象（批、段、分区、B、块；CAS 0）。
+/// 对象的大小类别。
+///
+/// - `Mutable`：单片、明文不超过 `MUTABLE_MAX_PLAINTEXT`。名册、设备文档、两种清单、领取文档（可变，按修订号
+///   CAS），以及代码占位、撤销与迁出标记（CAS 0 的小文档，规格没有单列上限，按更严的单片小文档处理）。
+/// - `Immutable`：最多 48 片、明文不超过 `OBJECT_MAX_PLAINTEXT`。批、段、分区（含 B）、两种外置块（CAS 0）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Mutable,
@@ -32,6 +36,33 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// 这种文档该用哪一类。
+    pub fn of(kind: &DeskKeyKind) -> Kind {
+        match kind {
+            DeskKeyKind::Roster
+            | DeskKeyKind::Device(_)
+            | DeskKeyKind::Code(_)
+            | DeskKeyKind::Revoked
+            | DeskKeyKind::Moved(_)
+            | DeskKeyKind::ProjectManifest(_)
+            | DeskKeyKind::Checkpoint(_)
+            | DeskKeyKind::Claim(..) => Kind::Mutable,
+            DeskKeyKind::Batch(..)
+            | DeskKeyKind::Segment(..)
+            | DeskKeyKind::Partition(..)
+            | DeskKeyKind::RecordBlock(..)
+            | DeskKeyKind::PublisherBlock(..) => Kind::Immutable,
+        }
+    }
+
+    /// 从逻辑键判定类别（读取方不信对方自称的类别）。不是这个空间的逻辑键（含分片键）是 KEY_INVALID。
+    pub fn of_key(space_id: &str, logical_key: &str) -> Result<Kind> {
+        match classify(space_id, logical_key) {
+            Some(c) if c.shard.is_none() => Ok(Kind::of(&c.kind)),
+            _ => Err(SyncError::with(C::KeyInvalid, "不是机器空间的逻辑键")),
+        }
+    }
+
     /// 明文上限（§1）。
     pub fn max_plaintext(self) -> usize {
         match self {
@@ -190,8 +221,11 @@ fn shard(data: &Value) -> Option<(String, usize, String)> {
         .then(|| (digest.to_owned(), index as usize, chunk.to_owned()))
 }
 
-/// 按第 0 片读其余各片（`read_shard` 返回 `None` 表示没有这片）再解密，得到明文字节。
+/// 按第 0 片读其余各片（`read_shard` 返回 `None` 表示没有这片）再解密，得到明文字节。`kind` 由调用方按逻辑键
+/// 判定（[`Kind::of_key`]，或直接用 [`open_at`]），不看对方写的内容。
 ///
+/// - 片数超过 `kind` 的上限（可变文档不是单片）：OBJECT_TOO_LARGE，一片都不读；
+/// - 明文超过 `kind` 的上限：OBJECT_TOO_LARGE（压缩的边解边数，到上限就停，不先解出整份再判断）；
 /// - kid 不是这把钥的：KEY_MISMATCH；
 /// - 某片读不到、或片里的 `d`、`i` 与第 0 片对不上：OBJECT_INCOMPLETE（写的一方正在更新，稍后重读）；
 /// - 各片齐全、拼起来的密文摘要却不符：DECRYPT_FAILED「摘要不符」（篡改或损坏）。
@@ -199,8 +233,15 @@ pub fn open(
     keys: &DeskKeys,
     logical_key: &str,
     head: &HeadV2,
+    kind: Kind,
     mut read_shard: impl FnMut(&str) -> Result<Option<Value>>,
 ) -> Result<Vec<u8>> {
+    if head.parts > kind.max_parts() {
+        return Err(SyncError::with(
+            C::ObjectTooLarge,
+            format!("{} 片，上限 {}", head.parts, kind.max_parts()),
+        ));
+    }
     if head.kid != keys.kid() {
         return Err(SyncError::new(C::KeyMismatch));
     }
@@ -222,7 +263,7 @@ pub fn open(
     if sha256_hex(&ciphertext)[..16] != head.digest {
         return Err(SyncError::with(C::DecryptFailed, "摘要不符"));
     }
-    open_bytes(
+    open_bytes_limited(
         keys.inner(),
         logical_key,
         &SealedBytes {
@@ -230,7 +271,20 @@ pub fn open(
             ciphertext,
             compressed: head.compressed,
         },
+        kind.max_plaintext(),
     )
+}
+
+/// [`open`]，类别从逻辑键判定。
+pub fn open_at(
+    keys: &DeskKeys,
+    space_id: &str,
+    logical_key: &str,
+    head: &HeadV2,
+    read_shard: impl FnMut(&str) -> Result<Option<Value>>,
+) -> Result<Vec<u8>> {
+    let kind = Kind::of_key(space_id, logical_key)?;
+    open(keys, logical_key, head, kind, read_shard)
 }
 
 /// [`open`] 再按 UTF-8 JSON 解析。
@@ -238,9 +292,10 @@ pub fn open_json(
     keys: &DeskKeys,
     logical_key: &str,
     head: &HeadV2,
+    kind: Kind,
     read_shard: impl FnMut(&str) -> Result<Option<Value>>,
 ) -> Result<Value> {
-    let plain = open(keys, logical_key, head, read_shard)?;
+    let plain = open(keys, logical_key, head, kind, read_shard)?;
     from_utf8_js(&plain)
         .and_then(|s| serde_json::from_str::<Value>(s).ok())
         .ok_or_else(|| SyncError::with(C::SchemaInvalid, "明文不是 JSON"))
