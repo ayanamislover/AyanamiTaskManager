@@ -69,6 +69,24 @@ pub(crate) struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// 本项目里的编号查询（[`crate::keyring::lookup`] 的显式项目作用域，读取语境）。
+    pub(crate) fn lookup(
+        &self,
+        classes: &[atm_domain::keys::KeyClass],
+        reference: &str,
+    ) -> Result<crate::keyring::Lookup, DomainError> {
+        crate::keyring::lookup(
+            self.tx,
+            crate::keyring::Scope::Project {
+                id: &self.p.id,
+                keys: &self.p.keys,
+            },
+            classes,
+            reference,
+            crate::keyring::Intent::Read,
+        )
+    }
+
     /// 本项目某类条目的编号 → `local_no`（读取语境：对照表里的旧编号返回当前持有者，ADR-019 §5.3）。
     pub(crate) fn resolve(
         &self,

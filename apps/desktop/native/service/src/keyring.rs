@@ -52,105 +52,6 @@ pub(crate) fn by_code(c: &Connection, code: &str) -> Result<ProjectKeys, DomainE
     }
 }
 
-/// 一个跨项目编号在本机的一种解释（ADR §4）：哪个项目、哪类条目、哪个 `local_no`。
-pub(crate) struct Interp {
-    pub code: String,
-    pub project_id: String,
-    pub keys: ProjectKeys,
-    pub class: KeyClass,
-    pub local_no: i64,
-}
-
-/// 跨项目的编号（只带代码）的全部解释：按 [`project_code_candidates`](atm_domain::keys::project_code_candidates)
-/// 给出的代码找本机存在的项目，在每个项目里按 `classes` 依次解析（读取），每个项目至多一种解释。
-/// 解析出错（`~` 后缀匹配到多条等）照样报出。从未同步的项目只认原来的写法，所以项目全都从未同步时至多
-/// 一种解释（与原来按最后一个 `-<类>-` 切的规则相同）。
-pub(crate) fn interpretations(
-    c: &Connection,
-    classes: &[KeyClass],
-    input: &str,
-) -> Result<Vec<Interp>, DomainError> {
-    let mut out: Vec<Interp> = Vec::new();
-    for &class in classes {
-        for code in atm_domain::keys::project_code_candidates(input, class.letter()) {
-            if out.iter().any(|h| h.code == code) {
-                continue;
-            }
-            let row: Option<(String, Option<i64>)> = c
-                .query_row(
-                    "SELECT id, home_site FROM projects WHERE code = ?1",
-                    [&code],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(db)?;
-            let Some((id, home)) = row else {
-                continue;
-            };
-            let keys = with_home(c, &id, code.clone(), home)?;
-            let hit = match class {
-                KeyClass::Record(_) => resolve_record(c, &keys, &id, input, Intent::Read)?
-                    .map(|(l, no)| (KeyClass::Record(l.unwrap_or(RecordLetter::Other)), no)),
-                _ => resolve(c, &keys, &id, class, input, Intent::Read)?.map(|no| (class, no)),
-            };
-            if let Some((class, local_no)) = hit {
-                out.push(Interp {
-                    code,
-                    project_id: id,
-                    keys,
-                    class,
-                    local_no,
-                });
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// 两种以上解释：`KEY_AMBIGUOUS`（`reason: "PROJECT_CODE"`，规格 §6.7.3），候选带项目代码，由调用方带上 `project` 重试。
-pub(crate) fn project_code_error(
-    c: &Connection,
-    input: &str,
-    hits: &[Interp],
-) -> Result<DomainError, DomainError> {
-    let mut candidates = Vec::new();
-    for h in hits {
-        let id = id_at(c, h.class, &h.project_id, h.local_no)?;
-        let (title, version) = match &id {
-            Some(id) => title_version(c, h.class, &h.project_id, id)?,
-            None => (Value::Null, Value::Null),
-        };
-        candidates.push(json!({
-            "key": h.keys.format(h.class, h.local_no),
-            "project": h.code,
-            "site": h.keys.site_of(h.local_no),
-            "siteName": Value::Null,
-            "title": title,
-            "version": version,
-        }));
-    }
-    Ok(DomainError::new(
-        ErrorCode::KEY_AMBIGUOUS,
-        format!("编号 {input} 可以是不止一个项目的：带上 project 重试"),
-    )
-    .reason("PROJECT_CODE")
-    .detail("input", input)
-    .detail("candidates", Value::Array(candidates)))
-}
-
-/// 跨项目的任务类编号：恰好一种解释时返回 `(项目代码, local_no)`；没有是 `None`；多于一种是 `PROJECT_CODE` 歧义。
-pub(crate) fn resolve_cross(
-    c: &Connection,
-    class: KeyClass,
-    input: &str,
-) -> Result<Option<(String, i64)>, DomainError> {
-    let mut hits = interpretations(c, &[class], input)?;
-    if hits.len() > 1 {
-        return Err(project_code_error(c, input, &hits)?);
-    }
-    Ok(hits.pop().map(|h| (h.code, h.local_no)))
-}
-
 /// 跨项目的行按代码取格式化器，同一个代码只装一次。
 #[derive(Default)]
 pub(crate) struct KeysCache(BTreeMap<String, ProjectKeys>);
@@ -235,7 +136,262 @@ fn no_of(
     .map_err(db)
 }
 
-/// 把输入编号解析成 `local_no`。`Ok(None)` = 格式不对或没有这一条（调用方报该类的 `*_NOT_FOUND`）。
+// ---------- 编号查询的唯一入口 ----------
+//
+// 输入分类 × 作用域 × 结果收拢在 [`lookup`] 一处（评审第 2 轮）：
+//
+// | 输入 | 显式项目（`Scope::Project`） | 跨项目（`Scope::Cross`） |
+// |---|---|---|
+// | 不像编号 | `NotAKey`：调用方照原来处理（文字查询、旧规则） | 同左 |
+// | 合法编号、命中 | `Hit` | 恰好一个项目命中：`Hit`；多于一个：`KEY_AMBIGUOUS(PROJECT_CODE)` |
+// | 合法编号、没命中 | `Miss`：按「找不到」处理，不退回文字查询 | 没有项目命中而有项目认得出：`Miss` |
+// | 解析失败（`~` 后缀多条、旧编号写入） | `KEY_AMBIGUOUS`，照样报出 | 同左 |
+//
+// 显式项目只在该项目里解析，别的项目的歧义挡不住它。从未同步的项目只认原来的写法（`ProjectKeys::legacy`），
+// `~`、机器段写法在那里一律是 `NotAKey`，输出与报错与原来相同。原来的写法不查存在与否（`Hit` 只表示编号
+// 算得出），与原来按 `local_no` 查询的语义一致。
+
+/// 在哪里解析：显式给出的一个项目，或按编号里的项目代码找本机项目。
+#[derive(Clone, Copy)]
+pub(crate) enum Scope<'a> {
+    Project { id: &'a str, keys: &'a ProjectKeys },
+    Cross,
+}
+
+/// 命中的那一条。
+pub(crate) struct Found {
+    pub code: String,
+    pub project_id: String,
+    pub keys: ProjectKeys,
+    pub class: KeyClass,
+    pub local_no: i64,
+    /// 写法里的记录字母（`CODE~<ULID>` 没有字母，为 `None`）。
+    pub written_letter: Option<RecordLetter>,
+}
+
+pub(crate) enum Lookup {
+    /// 不像这几类的编号（调用方照原来处理）。
+    NotAKey,
+    /// 认得出是编号，作用域里没有这一条。`class` 是写法给出的类（完整 ID 在多类里都没找到时为 `None`），
+    /// `code` 是认出它的项目。
+    Miss {
+        code: String,
+        class: Option<KeyClass>,
+    },
+    Hit(Found),
+}
+
+/// 编号查询的唯一入口（见上表）。`classes` 是允许的条目类，按顺序尝试（记录只试一次，D、R 由写法决定）。
+pub(crate) fn lookup(
+    c: &Connection,
+    scope: Scope<'_>,
+    classes: &[KeyClass],
+    input: &str,
+    intent: Intent,
+) -> Result<Lookup, DomainError> {
+    match scope {
+        Scope::Project { id, keys } => lookup_in(c, id, keys, classes, input, intent),
+        Scope::Cross => {
+            let mut codes: Vec<String> = Vec::new();
+            // 记录的写法可能是 D 也可能是 R：两种字母都找候选代码。
+            let letters: Vec<&str> = classes
+                .iter()
+                .flat_map(|c| match c {
+                    KeyClass::Record(_) => vec!["D", "R"],
+                    other => vec![other.letter()],
+                })
+                .collect();
+            for letter in letters {
+                for code in atm_domain::keys::project_code_candidates(input, letter) {
+                    if !codes.contains(&code) {
+                        codes.push(code);
+                    }
+                }
+            }
+            let mut hits: Vec<Found> = Vec::new();
+            let mut miss = None;
+            for code in codes {
+                let row: Option<(String, Option<i64>)> = c
+                    .query_row(
+                        "SELECT id, home_site FROM projects WHERE code = ?1",
+                        [&code],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(db)?;
+                let Some((id, home)) = row else {
+                    continue;
+                };
+                let keys = with_home(c, &id, code, home)?;
+                match lookup_in(c, &id, &keys, classes, input, intent)? {
+                    Lookup::Hit(f) => hits.push(f),
+                    m @ Lookup::Miss { .. } => {
+                        miss.get_or_insert(m);
+                    }
+                    Lookup::NotAKey => {}
+                }
+            }
+            if hits.len() > 1 {
+                return Err(project_code_error(c, input, &hits)?);
+            }
+            Ok(match hits.pop() {
+                Some(f) => Lookup::Hit(f),
+                None => miss.unwrap_or(Lookup::NotAKey),
+            })
+        }
+    }
+}
+
+fn lookup_in(
+    c: &Connection,
+    project_id: &str,
+    keys: &ProjectKeys,
+    classes: &[KeyClass],
+    input: &str,
+    intent: Intent,
+) -> Result<Lookup, DomainError> {
+    let mut recognised: Vec<KeyClass> = Vec::new();
+    let mut tried_record = false;
+    for &class in classes {
+        let (parsed, written_letter, class) = match class {
+            KeyClass::Record(_) => {
+                if tried_record {
+                    continue;
+                }
+                tried_record = true;
+                let Some((letter, parsed)) = keys.parse_record(input) else {
+                    continue;
+                };
+                let letter = (!matches!(parsed, KeyRef::Id(_))).then_some(letter);
+                let class = KeyClass::Record(letter.unwrap_or(RecordLetter::Other));
+                (parsed, letter, class)
+            }
+            _ => match keys.parse(class, input) {
+                Some(parsed) => (parsed, None, class),
+                None => continue,
+            },
+        };
+        recognised.push(class);
+        if let Some(local_no) = resolve_ref(c, keys, project_id, class, parsed, input, intent)? {
+            // 完整 ID 的记录：类按行的种类定（D 或 R）。
+            let class = match (class, written_letter) {
+                (KeyClass::Record(_), None) => {
+                    KeyClass::Record(record_letter(c, project_id, local_no)?)
+                }
+                _ => class,
+            };
+            return Ok(Lookup::Hit(Found {
+                code: keys.code().to_owned(),
+                project_id: project_id.to_owned(),
+                keys: keys.clone(),
+                class,
+                local_no,
+                written_letter,
+            }));
+        }
+    }
+    Ok(match recognised.as_slice() {
+        [] => Lookup::NotAKey,
+        [one] => Lookup::Miss {
+            code: keys.code().to_owned(),
+            class: Some(*one),
+        },
+        _ => Lookup::Miss {
+            code: keys.code().to_owned(),
+            class: None,
+        },
+    })
+}
+
+fn record_letter(
+    c: &Connection,
+    project_id: &str,
+    local_no: i64,
+) -> Result<RecordLetter, DomainError> {
+    let kind: Option<String> = c
+        .query_row(
+            "SELECT kind FROM records WHERE project_id = ?1 AND local_no = ?2",
+            params![project_id, local_no],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db)?;
+    Ok(if kind.as_deref() == Some("DECISION") {
+        RecordLetter::Decision
+    } else {
+        RecordLetter::Other
+    })
+}
+
+/// 多于一个项目命中：`KEY_AMBIGUOUS`（`reason: "PROJECT_CODE"`，规格 §6.7.3），候选带项目代码，由调用方带上
+/// `project` 重试。
+fn project_code_error(
+    c: &Connection,
+    input: &str,
+    hits: &[Found],
+) -> Result<DomainError, DomainError> {
+    let mut candidates = Vec::new();
+    for h in hits {
+        let id = id_at(c, h.class, &h.project_id, h.local_no)?;
+        let (title, version) = match &id {
+            Some(id) => title_version(c, h.class, &h.project_id, id)?,
+            None => (Value::Null, Value::Null),
+        };
+        candidates.push(json!({
+            "key": h.keys.format(h.class, h.local_no),
+            "project": h.code,
+            "site": h.keys.site_of(h.local_no),
+            "siteName": Value::Null,
+            "title": title,
+            "version": version,
+        }));
+    }
+    Ok(DomainError::new(
+        ErrorCode::KEY_AMBIGUOUS,
+        format!("编号 {input} 可以是不止一个项目的：带上 project 重试"),
+    )
+    .reason("PROJECT_CODE")
+    .detail("reason", "PROJECT_CODE")
+    .detail("input", input)
+    .detail("candidates", Value::Array(candidates)))
+}
+
+impl crate::write::Service {
+    /// 工具层的分类（派单入口、`atm_task_create` 的引用）：`input` 是不是项目 `project_code`（ACTIVE）里认得出的
+    /// 任务编号（[`lookup`] 的显式项目作用域，只分类、不要求命中）。同步写法只在同步过的项目里认得出；
+    /// 项目不存在或读不到时按认不出。
+    pub fn recognises_task_key(&self, project_code: &str, input: &str) -> bool {
+        let (code, input) = (atm_domain::keys::normalize(project_code), input.to_owned());
+        self.store()
+            .read(move |tx| -> Result<bool, DomainError> {
+                let row: Option<(String, Option<i64>)> = tx
+                    .query_row(
+                        "SELECT id, home_site FROM projects WHERE code = ?1 AND lifecycle = 'ACTIVE'",
+                        [&code],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(db)?;
+                let Some((id, home)) = row else {
+                    return Ok(false);
+                };
+                let keys = with_home(tx, &id, code, home)?;
+                let found = lookup(
+                    tx,
+                    Scope::Project { id: &id, keys: &keys },
+                    &[KeyClass::Task],
+                    &input,
+                    Intent::Read,
+                );
+                // 解析失败（例如 `~` 后缀匹配到多条）也是认出了编号：交给服务按编号处理并报出。
+                Ok(!matches!(found, Ok(Lookup::NotAKey)))
+            })
+            .unwrap_or(false)
+    }
+}
+
+/// 本项目某类条目的编号 → `local_no`（[`lookup`] 的显式项目作用域）。`Ok(None)` = 不像编号或没有这一条
+/// （调用方报该类的 `*_NOT_FOUND`）。
 pub(crate) fn resolve(
     c: &Connection,
     keys: &ProjectKeys,
@@ -244,14 +400,14 @@ pub(crate) fn resolve(
     input: &str,
     intent: Intent,
 ) -> Result<Option<i64>, DomainError> {
-    let parsed = match class {
-        KeyClass::Record(_) => keys.parse_record(input).map(|(_, k)| k),
-        _ => keys.parse(class, input),
+    let scope = Scope::Project {
+        id: project_id,
+        keys,
     };
-    let Some(parsed) = parsed else {
-        return Ok(None);
-    };
-    resolve_ref(c, keys, project_id, class, parsed, input, intent)
+    Ok(match lookup(c, scope, &[class], input, intent)? {
+        Lookup::Hit(f) => Some(f.local_no),
+        _ => None,
+    })
 }
 
 /// 记录编号：返回写法里的字母（`CODE~<ULID>` 没有字母，为 `None`，调用方不核对种类）与 `local_no`。
@@ -262,12 +418,15 @@ pub(crate) fn resolve_record(
     input: &str,
     intent: Intent,
 ) -> Result<Option<(Option<RecordLetter>, i64)>, DomainError> {
-    let Some((letter, parsed)) = keys.parse_record(input) else {
-        return Ok(None);
+    let scope = Scope::Project {
+        id: project_id,
+        keys,
     };
-    let letter = (!matches!(parsed, KeyRef::Id(_))).then_some(letter);
-    let class = KeyClass::Record(letter.unwrap_or(RecordLetter::Other));
-    Ok(resolve_ref(c, keys, project_id, class, parsed, input, intent)?.map(|no| (letter, no)))
+    let class = KeyClass::Record(RecordLetter::Other);
+    Ok(match lookup(c, scope, &[class], input, intent)? {
+        Lookup::Hit(f) => Some((f.written_letter, f.local_no)),
+        _ => None,
+    })
 }
 
 fn resolve_ref(
@@ -379,6 +538,7 @@ fn ambiguous_error(
         format!("编号 {input} 有不止一种含义：按 candidates 里的编号选一条重试"),
     )
     .reason(reason)
+    .detail("reason", reason)
     .detail("input", input)
     .detail("candidates", Value::Array(candidates)))
 }

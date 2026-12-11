@@ -619,3 +619,196 @@ fn objective_and_milestone_lists_show_the_same_numbers_as_their_receipts() {
     );
     assert_eq!(row["site"], 2);
 }
+
+// ---------- 评审第 2 轮（output/peer-sync-code-wi0102-r2.md） ----------
+
+fn list_all(w: &World, query: &str) -> Result<Value, atm_domain::error::DomainError> {
+    w.svc.task_list_all(
+        &agent(),
+        &TaskListRequest {
+            query: Some(query.into()),
+            sort: TaskSort::UpdatedDesc,
+            ..TaskListRequest::default()
+        },
+    )
+}
+
+fn search(
+    w: &World,
+    project: Option<&str>,
+    query: &str,
+) -> Result<Value, atm_domain::error::DomainError> {
+    w.svc.search(
+        &agent(),
+        &SearchRequest {
+            project: project.map(str::to_owned),
+            query: Some(query.into()),
+            ..SearchRequest::default()
+        },
+    )
+}
+
+/// P1-02：合法编号没命中时，跨项目列表与精确搜索按「找不到」处理，不退回文字查询。干扰条目的标题恰好含这个编号，
+/// 退回文字查询就会把它列出来。
+#[test]
+fn a_well_formed_key_that_matches_nothing_never_falls_back_to_text() {
+    let w = world("numbering-miss");
+    synced(&w, 1, 2);
+    let (key, _) = create(&w, "真正的任务");
+    let suffix_miss = format!("{key}~ZZZZZZ");
+    let id_miss = "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2";
+    create(&w, &format!("标题里提到 {suffix_miss} 与 {id_miss}"));
+    for q in [suffix_miss.as_str(), id_miss] {
+        let all = list_all(&w, q).unwrap();
+        assert_eq!(all["items"].as_array().unwrap().len(), 0, "{q}: {all}");
+        let one = w
+            .svc
+            .task_list(
+                &agent(),
+                "ATM",
+                &TaskListRequest {
+                    query: Some(q.into()),
+                    ..TaskListRequest::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(one["items"].as_array().unwrap().len(), 0, "{q}: {one}");
+    }
+    // 精确搜索：后缀写法给出了类 → 该类的找不到；完整 ID 在任务、记录里都没有 → NOT_FOUND。
+    for project in [None, Some("ATM")] {
+        assert_eq!(
+            search(&w, project, &suffix_miss).unwrap_err().code,
+            ErrorCode::WORK_ITEM_NOT_FOUND
+        );
+        assert_eq!(
+            search(&w, project, id_miss).unwrap_err().code,
+            ErrorCode::NOT_FOUND
+        );
+    }
+}
+
+/// P1-03：项目代码可以含 `-T-`（`A-T-B`）；它的完整 ID 写法照样能读、能搜。
+#[test]
+fn a_full_id_key_works_for_a_project_code_containing_a_class_marker() {
+    let w = world("numbering-a-t-b");
+    w.exec("UPDATE projects SET code = 'A-T-B' WHERE id = 'PA'");
+    synced(&w, 1, 2);
+    let (key, id) = {
+        let r = w
+            .create_as(&agent(), Some("S1"), vec![item("A-T-B 的任务")])
+            .unwrap();
+        let it = &r.result["items"][0];
+        (
+            it["key"].as_str().unwrap().to_owned(),
+            it["id"].as_str().unwrap().to_owned(),
+        )
+    };
+    assert_eq!(key, "A-T-B-S2-T-0001");
+    let full = format!("A-T-B~{id}");
+    let got = w
+        .svc
+        .task_get(&agent(), "A-T-B", &TaskGetRequest::new(&full))
+        .unwrap();
+    assert_eq!(key_of(&got), key);
+    for project in [None, Some("A-T-B")] {
+        let found = search(&w, project, &full).unwrap();
+        assert_eq!(found["entity_type"], "WORK_ITEM", "{project:?}: {found}");
+    }
+    let all = list_all(&w, &full).unwrap();
+    assert_eq!(all["items"][0]["key"], key.as_str(), "{all}");
+}
+
+/// P1-04：显式 project 先限定范围再解析：别的项目里的歧义挡不住它。
+#[test]
+fn an_explicit_project_is_not_blocked_by_ambiguity_elsewhere() {
+    let w = world("numbering-explicit");
+    synced(&w, 1, 2);
+    let (key, a) = create(&w, "甲");
+    let (_, b) = create(&w, "乙");
+    let tail = &a[a.len() - 6..];
+    let b2 = format!("{}{tail}", &b[..b.len() - 6]);
+    w.exec(&format!(
+        "UPDATE work_items SET id = '{b2}' WHERE project_id = 'PA' AND id = '{b}'"
+    ));
+    alias(&w, &key, &b2);
+    let ambiguous = format!("{key}~{tail}");
+    // 不指定：ATM 里歧义。
+    assert_eq!(
+        search(&w, None, &ambiguous).unwrap_err().reason,
+        Some("SUFFIX")
+    );
+    // 指定 EMP：只在 EMP 里解析，那里认不出这个编号，照原来全文搜索（不报 ATM 的歧义）。
+    let other = search(&w, Some("EMP"), &ambiguous).unwrap();
+    assert_ne!(other["exact"], true, "{other}");
+    // 项目代码有两种解释时也一样：指定了其中一个就只看它。
+    two_interpretations(&w);
+    assert_eq!(
+        search(&w, None, "ATM-S2-T-0001").unwrap_err().reason,
+        Some("PROJECT_CODE")
+    );
+    let named = search(&w, Some("ATM-S2"), "ATM-S2-T-0001").unwrap();
+    assert!(named.to_string().contains("ATM-S2 的第一个"), "{named}");
+}
+
+/// P2-01：后缀出口的确定性往返。规格 §10.5 的两个 ID 末尾 11 位相同（`6Y8V9W0X1Y2`），后缀区分不开，
+/// 格式化出 `CODE~<完整 ID>`；把服务输出的编号原样交回各个入口，只影响选中的那一条。
+const HOLDER: &str = "01JFZ8M2Q4G7R5T6Y8V9W0X1Y2";
+const OTHER: &str = "01JFZ9AAAAG7R5T6Y8V9W0X1Y2";
+
+#[test]
+fn the_suffix_exit_round_trips_for_tasks() {
+    let w = world("numbering-exit-task");
+    synced(&w, 1, 2);
+    w.exec(&format!(
+        "INSERT INTO work_items (project_id, id, local_no, objective_id, type, title, status, priority, created_at, updated_at) VALUES
+           ('PA', '{HOLDER}', 3000001, 'O1', 'TASK', '持有者', 'READY', 'NORMAL', '{T0}', '{T0}'),
+           ('PA', '{OTHER}', 3000002, 'O1', 'TASK', '另一条', 'READY', 'NORMAL', '{T0}', '{T0}');"
+    ));
+    alias(&w, "ATM-S2-T-0001", OTHER);
+    let shown = key_of(&get(&w, "ATM-S2-T-0001").unwrap());
+    assert_eq!(shown, format!("ATM~{HOLDER}"));
+    assert_eq!(key_of(&get(&w, &shown).unwrap()), shown);
+    let all = list_all(&w, &shown).unwrap();
+    assert_eq!(all["items"][0]["key"], shown.as_str(), "{all}");
+    for project in [None, Some("ATM")] {
+        let found = search(&w, project, &shown).unwrap();
+        assert!(found.to_string().contains("持有者"), "{found}");
+    }
+    w.s1(p(&shown, Operation::Start)).unwrap();
+    assert_eq!(
+        w.scalar(&format!(
+            "SELECT status FROM work_items WHERE id = '{HOLDER}'"
+        )),
+        "IN_PROGRESS"
+    );
+    assert_eq!(
+        w.scalar(&format!(
+            "SELECT status FROM work_items WHERE id = '{OTHER}'"
+        )),
+        "READY"
+    );
+}
+
+#[test]
+fn the_suffix_exit_round_trips_for_records() {
+    let w = world("numbering-exit-record");
+    synced(&w, 1, 2);
+    w.exec(&format!(
+        "INSERT INTO records (project_id, id, local_no, kind, title, summary, importance, status, actor, created_at, updated_at) VALUES
+           ('PA', '{HOLDER}', 3000001, 'DECISION', '持有的决定', 's', 'NORMAL', 'ACTIVE', 'claude', '{T0}', '{T0}'),
+           ('PA', '{OTHER}', 3000002, 'DECISION', '另一个决定', 's', 'NORMAL', 'ACTIVE', 'claude', '{T0}', '{T0}');
+         INSERT INTO sync_aliases (project_id, old_key, entity_type, entity_id, origin_site, merged_at, src)
+           VALUES ('PA', 'ATM-S2-D-001', 'RECORD', '{OTHER}', 1, '{T0}', 'RENUMBER');"
+    ));
+    let first = search(&w, Some("ATM"), "ATM-S2-D-001").unwrap();
+    let shown = first["entity"]["key"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{first}"))
+        .to_owned();
+    assert_eq!(shown, format!("ATM~{HOLDER}"));
+    for project in [None, Some("ATM")] {
+        let found = search(&w, project, &shown).unwrap();
+        assert_eq!(found["entity_type"], "RECORD", "{project:?}: {found}");
+        assert!(found.to_string().contains("持有的决定"), "{found}");
+    }
+}

@@ -117,13 +117,21 @@ fn an_ambiguous_key_is_retried_with_the_first_candidate() {
             ]}),
         ),
         (
-            // 编号出现在引用参数里（不是操作目标）：只换引用，expected_version 不动。
+            // 编号出现在引用参数里（不是操作目标）：只换引用，expected_version 不动；
+            // 纯文本证据（Evidence::Text）与 url 证据、note 原样（评审第 2 轮 P1-01）。
             json!({"session": w.session, "task_key": "ATM-T-0009", "operation": "edit", "expected_version": 2,
                    "depends_on": ["ATM-T-0001"], "note": "ATM-T-0001",
-                   "evidence": [{"kind": "atm_task", "value": "ATM-T-0001"}, {"kind": "url", "value": "ATM-T-0001"}]}),
+                   "evidence": [{"kind": "atm_task", "value": "ATM-T-0001"}, {"kind": "url", "value": "ATM-T-0001"}, "ATM-T-0001"]}),
             json!({"session": w.session, "task_key": "ATM-T-0009", "operation": "edit", "expected_version": 2,
                    "depends_on": ["ATM-S1-T-0001"], "note": "ATM-T-0001",
-                   "evidence": [{"kind": "atm_task", "value": "ATM-S1-T-0001"}, {"kind": "url", "value": "ATM-T-0001"}]}),
+                   "evidence": [{"kind": "atm_task", "value": "ATM-S1-T-0001"}, {"kind": "url", "value": "ATM-T-0001"}, "ATM-T-0001"]}),
+        ),
+        (
+            // 歧义的是操作目标，同一请求里有一模一样的纯文本证据：只换 task_key 与版本。
+            json!({"session": w.session, "task_key": "ATM-T-0001", "operation": "complete", "expected_version": 2,
+                   "evidence": ["ATM-T-0001", "cargo test 全绿"], "note": "ATM-T-0001"}),
+            json!({"session": w.session, "task_key": "ATM-S1-T-0001", "operation": "complete", "expected_version": 7,
+                   "evidence": ["ATM-T-0001", "cargo test 全绿"], "note": "ATM-T-0001"}),
         ),
     ] {
         let args = args.as_object().unwrap().clone();

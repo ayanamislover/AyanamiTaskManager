@@ -141,8 +141,16 @@ fn machine_segment(rest: &str) -> Option<(i64, &str)> {
 /// 哪一个成立由服务按本机的项目决定（两个都成立时 `KEY_AMBIGUOUS`，`reason: "PROJECT_CODE"`）。
 pub fn project_code_candidates(input: &str, letter: &str) -> Vec<String> {
     let text = normalize(input);
+    // `CODE~<26 位 ULID>`：完整 ID 写法只有一个代码，就是 `~` 前面的整段（代码本身可以含 `-T-` 这类片段，
+    // 例如 `A-T-B`，不能据此排除）。后缀最长 11 位，26 位的尾巴只可能是完整 ID。
+    let ulid = |id: &str| {
+        id.len() == 26
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b.is_ascii_uppercase() && !b"ILOU".contains(&b)))
+    };
     let body = match text.rsplit_once('~') {
-        Some((code, id)) if id.len() == 26 && !code.contains(&format!("-{letter}-")) => {
+        Some((code, id)) if ulid(id) => {
             return if code.is_empty() {
                 Vec::new()
             } else {

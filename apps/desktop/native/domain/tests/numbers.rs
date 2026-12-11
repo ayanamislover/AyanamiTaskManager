@@ -222,6 +222,13 @@ fn project_code_candidates_cover_both_readings_of_a_machine_segment() {
         keys::project_code_candidates("ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2", "T"),
         ["ATM"]
     );
+    // 完整 ID 写法：代码就是 `~` 前面的整段，含 `-T-` 的合法代码也一样（评审第 2 轮 P1-03）。
+    for letter in ["T", "D", "R"] {
+        assert_eq!(
+            keys::project_code_candidates("A-T-B~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2", letter),
+            ["A-T-B"]
+        );
+    }
     assert!(keys::project_code_candidates("ATM-X-12", "T").is_empty());
     assert!(keys::project_code_candidates("-T-12", "T").is_empty());
 }

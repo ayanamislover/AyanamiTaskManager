@@ -36,7 +36,8 @@ pub(crate) fn event_error(e: EventError) -> DomainError {
             format!("这台电脑在这个项目里的编号 {counter} 已经用完"),
         )
         .detail("counter", counter)
-        .reason("NUMBER_RANGE_EXHAUSTED"),
+        .reason("NUMBER_RANGE_EXHAUSTED")
+        .detail("reason", "NUMBER_RANGE_EXHAUSTED"),
         other => internal(other),
     }
 }

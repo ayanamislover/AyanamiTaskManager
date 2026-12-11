@@ -391,7 +391,8 @@ pub(crate) fn create_tx(
             format!("项目代码 {code} 是已同步项目的机器段写法，留给跨设备同步：换一个代码"),
         )
         .detail("code", code.as_str())
-        .reason("RESERVED_FOR_SYNC"));
+        .reason("RESERVED_FOR_SYNC")
+        .detail("reason", "RESERVED_FOR_SYNC"));
     }
     let id = store_events::ulid(tx).map_err(db)?;
     let (generation, epoch) =

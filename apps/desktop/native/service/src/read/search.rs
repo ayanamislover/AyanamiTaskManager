@@ -17,9 +17,9 @@ use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::Principal;
 use atm_domain::text::js_trim;
 use atm_store::search::{TermsError, fts_phrase, like_pattern, terms, uses_fts};
-use rusqlite::Transaction;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value as Sql;
+use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Debug)]
@@ -106,10 +106,11 @@ fn public_key(query: &str) -> Option<(&'static str, String)> {
 }
 
 impl Service {
-    /// 精确读取的公开 key 与它的项目（[`public_key`]）。同步过的项目另认机器段（`ATM-S2-T-0012`，项目代码按
-    /// ADR §4 去掉机器段）、`~` 后缀与 `CODE~<ULID>`（按 ID 认是任务还是记录）；这些写法只在项目同步过时成立，
-    /// 从未同步的项目照原来的规则。没指定 project 而两种项目代码的解释都成立时是 `KEY_AMBIGUOUS`
-    /// （`reason: "PROJECT_CODE"`）。
+    /// 精确读取的公开 key 与它的项目（[`public_key`]），经编号查询的公共规则（[`crate::keyring::lookup`]）：
+    /// - 指定了 project：只在这个项目里解析（别的项目的歧义挡不住它）；原来的写法照原来按指定的项目读。
+    /// - 没指定：按编号里的项目代码找本机项目，两种项目代码的解释都成立是 `KEY_AMBIGUOUS(PROJECT_CODE)`。
+    /// - 认得出但没命中：按写法给出的类报找不到（完整 ID 在任务、记录里都没有时报 `NOT_FOUND`），不退回全文搜索。
+    /// - 不像编号：照原来（原来的写法走精确读取，其余全文搜索）。同步写法只在同步过的项目里认得出。
     fn exact_key(
         &self,
         principal: &Principal,
@@ -117,18 +118,6 @@ impl Service {
         project: Option<&str>,
     ) -> Result<Option<(&'static str, String)>, DomainError> {
         let legacy = public_key(query);
-        let codes: Vec<String> = ["T", "D", "R"]
-            .iter()
-            .flat_map(|l| atm_domain::keys::project_code_candidates(query, l))
-            .collect();
-        // 原来的写法、且没有去掉机器段的第二个代码：不用查库，与原来相同。
-        let shorter = codes
-            .iter()
-            .any(|c| legacy.as_ref().is_some_and(|(_, l)| l != c));
-        if codes.is_empty() || (legacy.is_some() && !shorter) {
-            return Ok(legacy);
-        }
-        // 指定了 project 且是原来的写法：照原来按指定的项目读。
         if project.is_some() && legacy.is_some() {
             return Ok(legacy);
         }
@@ -136,29 +125,50 @@ impl Service {
         let (project, query) = (project.map(str::to_owned), query.to_owned());
         self.store()
             .read(move |tx| -> Result<_, DomainError> {
+                use crate::keyring::{Intent, Lookup, Scope};
                 use atm_domain::keys::{KeyClass, RecordLetter};
-                let classes = [
-                    KeyClass::Task,
-                    KeyClass::Record(RecordLetter::Decision),
-                    KeyClass::Record(RecordLetter::Other),
-                ];
-                let mut hits = crate::keyring::interpretations(tx, &classes, &query)?;
-                // 同步写法只在同步过的项目里成立；原来的写法在它自己的项目里照旧成立。
-                hits.retain(|h| {
-                    h.keys.synced() || legacy.as_ref().is_some_and(|(_, l)| *l == h.code)
-                });
-                if let Some(p) = &project {
-                    let p = atm_domain::keys::normalize(p);
-                    hits.retain(|h| h.code == p);
-                }
-                let kind = |h: &crate::keyring::Interp| match h.class {
+                let classes = [KeyClass::Task, KeyClass::Record(RecordLetter::Other)];
+                let kind = |c: KeyClass| match c {
                     KeyClass::Task => "WORK_ITEM",
                     _ => "RECORD",
                 };
-                match hits.len() {
-                    0 => Ok(legacy),
-                    1 => Ok(Some((kind(&hits[0]), hits[0].code.clone()))),
-                    _ => Err(crate::keyring::project_code_error(tx, &query, &hits)?),
+                let found = match &project {
+                    Some(p) => {
+                        let code = atm_domain::keys::normalize(p);
+                        let row: Option<(String, Option<i64>)> = tx
+                            .query_row(
+                                "SELECT id, home_site FROM projects WHERE code = ?1",
+                                [&code],
+                                |r| Ok((r.get(0)?, r.get(1)?)),
+                            )
+                            .optional()
+                            .map_err(db)?;
+                        let Some((id, home)) = row else {
+                            return Ok(legacy);
+                        };
+                        let keys = crate::keyring::with_home(tx, &id, code, home)?;
+                        let scope = Scope::Project {
+                            id: &id,
+                            keys: &keys,
+                        };
+                        crate::keyring::lookup(tx, scope, &classes, &query, Intent::Read)?
+                    }
+                    None => {
+                        crate::keyring::lookup(tx, Scope::Cross, &classes, &query, Intent::Read)?
+                    }
+                };
+                match found {
+                    Lookup::NotAKey => Ok(legacy),
+                    Lookup::Hit(f) => Ok(Some((kind(f.class), f.code))),
+                    Lookup::Miss {
+                        code,
+                        class: Some(c),
+                    } => Ok(Some((kind(c), code))),
+                    Lookup::Miss { code, class: None } => Err(DomainError::new(
+                        ErrorCode::NOT_FOUND,
+                        format!("项目 {code} 里没有编号 {query} 的任务或记录"),
+                    )
+                    .detail("reference", query.as_str())),
                 }
             })
             .map_err(crate::project::dom_read_error)

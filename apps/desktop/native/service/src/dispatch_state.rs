@@ -337,23 +337,6 @@ impl Service {
             .map_err(write_error)
     }
 
-    /// 项目是否同步过（`home_site` 非空、ACTIVE）。派单入口据此决定认不认同步写法的任务键；读不到按没有。
-    pub fn project_synced(&self, code: &str) -> bool {
-        let code = code.to_owned();
-        self.store()
-            .read(move |tx| {
-                tx.query_row(
-                    "SELECT home_site IS NOT NULL FROM projects WHERE code = ?1 AND lifecycle = 'ACTIVE'",
-                    [&code],
-                    |r| r.get::<_, bool>(0),
-                )
-                .optional()
-            })
-            .ok()
-            .flatten()
-            .unwrap_or(false)
-    }
-
     /// 派单准入（2.x `taskServiceDispatchHost`）：ACTIVE 项目的名字、路径（主路径在前）与按键找到的任务。
     /// 项目不存在或不是 ACTIVE 是 `None`。只给能起派单的主体（User、Phone）。
     pub fn dispatch_target(

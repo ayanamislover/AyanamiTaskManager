@@ -11,6 +11,7 @@ use super::views::{
     self, PRIORITY_RANK_SQL, SESSION_COLS, SESSION_FROM, TASK_COLS, TaskRow, TaskView,
 };
 use super::{Ctx, db, too_large};
+use crate::keyring::Lookup;
 use crate::write::Service;
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
@@ -353,10 +354,11 @@ fn task_filter(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<TaskFilter, DomainEr
         // ATM-T-1206：query 写的全是本项目的任务 key 时按 key 精确列出（一次取多个任务）。
         // 认得出是本项目的编号就按编号查（找不到的按 -1，查不到任何任务）；不像编号的段落让整句按文字查。
         let parsed = key_tokens(q, |t| {
-            if cx.p.keys.parse(KeyClass::Task, t).is_none() {
-                return Ok(None);
-            }
-            Ok(Some(cx.resolve(KeyClass::Task, t)?.unwrap_or(-1)))
+            Ok(match cx.lookup(&[KeyClass::Task], t)? {
+                Lookup::NotAKey => None,
+                Lookup::Miss { .. } => Some(-1),
+                Lookup::Hit(f) => Some(f.local_no),
+            })
         })?;
         match parsed {
             Some(nos) => {
@@ -738,8 +740,18 @@ fn split_task_key(
     tx: &rusqlite::Connection,
     token: &str,
 ) -> Result<Option<(String, i64)>, DomainError> {
-    if let Some(hit) = crate::keyring::resolve_cross(tx, KeyClass::Task, token)? {
-        return Ok(Some(hit));
+    // 编号查询的公共规则（keyring::lookup）：命中按编号查；认得出但没命中查不到任何任务（不退回文字查询）；
+    // 不像同步写法的才照原来的规则切。
+    match crate::keyring::lookup(
+        tx,
+        crate::keyring::Scope::Cross,
+        &[KeyClass::Task],
+        token,
+        crate::keyring::Intent::Read,
+    )? {
+        Lookup::Hit(f) => return Ok(Some((f.code, f.local_no))),
+        Lookup::Miss { code, .. } => return Ok(Some((code, -1))),
+        Lookup::NotAKey => {}
     }
     let k = keys::normalize(token);
     let Some((code, _)) = k.rsplit_once("-T-") else {

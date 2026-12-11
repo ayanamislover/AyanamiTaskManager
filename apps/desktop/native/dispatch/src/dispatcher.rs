@@ -523,7 +523,8 @@ impl Dispatcher {
         // 同步过的项目另认机器段、`~` 写法（规格 §2.11）；从未同步的项目（及不存在的项目）只认原来的写法，
         // 报错与原来相同，也不进账本。
         if !task_key_ok(&input.key)
-            && !(synced_task_key_ok(&input.key) && i.service.project_synced(&input.project))
+            && !(synced_task_key_ok(&input.key)
+                && i.service.recognises_task_key(&input.project, &input.key))
         {
             return Err(invalid(format!("任务键格式不合法：{}", input.key)).into());
         }
