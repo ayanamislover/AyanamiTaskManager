@@ -668,12 +668,42 @@ fn invalid_writes(s: &atm_service::write::Service, id: &str) -> Vec<ErrorCode> {
     out
 }
 
-fn vault_rows(w: &World) -> i64 {
-    q(
-        w,
-        "SELECT (SELECT count(*) FROM vault_local) + (SELECT count(*) FROM vault_items)
-              + (SELECT count(*) FROM vault_item_history) + (SELECT count(*) FROM vault_audit)",
-    )
+/// 密钥库全部表（`vault_*`）的内容快照：逐表、逐行、全部列，按全部列排序（评审 r3 P3-01：「库不变」比的是
+/// 内容，不只是总行数——原行被改、等量替换、跨表数量抵消都会被看出来）。
+fn vault_rows(w: &World) -> Vec<(String, Vec<String>)> {
+    w.svc
+        .store()
+        .read(|tx| {
+            let tables: Vec<String> = tx
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'vault\\_%' ESCAPE '\\'
+                     ORDER BY name",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut out = Vec::new();
+            for table in tables {
+                let mut st = tx.prepare(&format!("SELECT * FROM \"{table}\""))?;
+                let n = st.column_count();
+                let mut rows = st
+                    .query_map([], |r| {
+                        (0..n)
+                            .map(|i| r.get_ref(i).map(|v| format!("{v:?}")))
+                            .collect::<rusqlite::Result<Vec<_>>>()
+                            .map(|cols| cols.join("|"))
+                    })?
+                    .collect::<rusqlite::Result<Vec<String>>>()?;
+                rows.sort();
+                out.push((table, rows));
+            }
+            Ok::<_, rusqlite::Error>(out)
+        })
+        .unwrap()
+}
+
+/// 快照里每张表都是空的。
+fn all_empty(snapshot: &[(String, Vec<String>)]) -> bool {
+    !snapshot.is_empty() && snapshot.iter().all(|(_, rows)| rows.is_empty())
 }
 
 /// DPAPI 不可用时整个密钥库不可用：每个入口都是 `VAULT_UNAVAILABLE`，库与磁盘都不变（绝不退回明文）。
@@ -691,7 +721,7 @@ fn without_dpapi_the_whole_vault_is_unavailable() {
     let e = w.svc.vault_list_items(&user()).unwrap_err();
     assert_eq!(e.reason, Some("VAULT_DPAPI_UNAVAILABLE"));
     assert!(e.details.is_empty(), "{:?}", e.details);
-    assert_eq!(vault_rows(&w), 0);
+    assert!(all_empty(&vault_rows(&w)), "{:?}", vault_rows(&w));
     assert!(!vault_dir(&w.dir).exists());
     assert!(w.svc.vault_unavailable().is_some());
 
@@ -701,7 +731,7 @@ fn without_dpapi_the_whole_vault_is_unavailable() {
         assert_eq!(c, ErrorCode::VAULT_UNAVAILABLE, "{entry}");
     }
     invalid_writes(&bare.svc, "01JFZ8M2Q4G7R5T6Y8V9W0X1V1");
-    assert_eq!(vault_rows(&bare), 0);
+    assert!(all_empty(&vault_rows(&bare)), "{:?}", vault_rows(&bare));
 }
 
 /// keyring 在、但这个 Windows 账户解不开（另一个用户的 DPAPI），或库引用的 LK 不在 keyring 里：同样不可用，

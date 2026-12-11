@@ -13,6 +13,23 @@ pub const KEYRING_ENTROPY: &[u8] = b"AyanamiTaskManager/secret-vault/v1";
 pub const RUN_DIR: &str = "run";
 
 pub const ENV_MAX: usize = 65_536;
+/// 不补位的 base64url 编码 `n` 字节后的长度。
+pub const fn b64url_len(n: usize) -> usize {
+    n / 3 * 4
+        + match n % 3 {
+            0 => 0,
+            1 => 2,
+            _ => 3,
+        }
+}
+/// keyring 明文的大小上限（评审 r3 P2-02；规格没有给数，取保守值 1 MiB）。一把 LK 在明文里约 60 字节，容得下
+/// 上万次轮换与第 II 部分的 E4 字段；超过时读入当作损坏，写出前拒绝（不写一份自己读不回来的 keyring）。
+pub const KEYRING_PLAIN_MAX: usize = 1_048_576;
+/// `keyring.dpapi`（DPAPI 密文）的读取上限：明文上限加 DPAPI 的开销余量。读文件时按它有界读取。
+pub const KEYRING_FILE_MAX: usize = KEYRING_PLAIN_MAX + 65_536;
+/// 条目明文 JSON（§4.1 `{"note","v","value"}`）的大小上限：`FILE_MAX` 的 base64url、全部写成 `\u00XX` 的最长
+/// 备注与固定开销。超过时解密前就当作损坏（评审 r3 P2-02）。
+pub const ITEM_PLAIN_MAX: usize = b64url_len(FILE_MAX) + NOTE_MAX * 6 + 64;
 pub const FILE_MAX: usize = 2_097_152;
 /// 条目名的最大字符数；字符集 `[A-Za-z0-9_.-]`。
 pub const NAME_MAX: usize = 128;

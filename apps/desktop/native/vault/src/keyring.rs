@@ -11,11 +11,21 @@ use zeroize::Zeroize;
 
 use crate::VaultError;
 use crate::json;
-use crate::limits::{KEY_BYTES, VAULT_FORMAT};
+use crate::limits::{KEY_BYTES, KEYRING_PLAIN_MAX, VAULT_FORMAT};
 use crate::plain::{
     Sink, b64url_decode_secret, b64url_write, jcs_string, jcs_value, scrub_json, sized,
 };
 use crate::secret::{Key32, SecretBytes};
+
+/// keyring 明文的解析预算（评审 r3 P2-02）：整份不超过 [`KEYRING_PLAIN_MAX`]；E4 字段属于第 II 部分，深度与个数
+/// 留足余量。
+const KEYRING_JSON: json::Limits = json::Limits {
+    input: KEYRING_PLAIN_MAX,
+    depth: 32,
+    string: KEYRING_PLAIN_MAX,
+    number: 32,
+    nodes: 131_072,
+};
 
 /// keyring 里的一把 LK。
 #[derive(Debug)]
@@ -64,7 +74,8 @@ impl Keyring {
     /// 解析走会清零的 [`json::parse`]（评审 r2 P1-03）：字符串不经 serde_json 的临时缓冲，解析到一半失败时已经解出的
     /// 部分随它抹掉；解析成功后整份交给会清零的 [`Rest`] 持有，之后任何一步失败都随它抹掉，成功时留作 E4。
     pub fn parse(plain: &SecretBytes) -> Result<Self, VaultError> {
-        let mut doc = json::parse(plain.expose_secret()).map_err(|_| VaultError::Corrupt)?;
+        let mut doc =
+            json::parse(plain.expose_secret(), &KEYRING_JSON).map_err(|_| VaultError::Corrupt)?;
         let mut parsed = match &mut *doc {
             Value::Object(map) => Rest(std::mem::take(map)),
             _ => return Err(VaultError::Corrupt),
@@ -81,6 +92,8 @@ impl Keyring {
             return Err(VaultError::Corrupt);
         };
         let mut entries: Vec<LkEntry> = Vec::with_capacity(items.len());
+        // 版本号去重用集合（评审 r3：逐项线性查找在大量 LK 时是平方的）。
+        let mut seen = std::collections::BTreeSet::new();
         for item in items {
             let Value::Object(fields) = item else {
                 return Err(VaultError::Corrupt);
@@ -100,7 +113,7 @@ impl Keyring {
                 .and_then(b64url_decode_secret)
                 .filter(|k| k.len() == KEY_BYTES)
                 .ok_or(VaultError::Corrupt)?;
-            if entries.iter().any(|e| e.ver == ver) {
+            if !seen.insert(ver) {
                 return Err(VaultError::Corrupt);
             }
             let mut bytes = [0u8; KEY_BYTES];
@@ -277,6 +290,21 @@ mod tests {
             r#"{"id":null,"lk":[{"key":"QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE","ver":3}],"v":1,"vk":[{"e":0,"key":"AAAA","space":"s"}],"zz":{"a":[1,"x"],"b":1}}"#
         );
         assert_eq!(k.next_lk_ver(), 4);
+    }
+
+    /// 评审 r3 P2-02：解析本身也按 `KEYRING_PLAIN_MAX` 设预算（不依赖读文件的那一层）。
+    #[test]
+    fn the_parser_has_its_own_size_budget() {
+        let key = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE";
+        let head = format!(r#"{{"lk":[{{"key":"{key}","ver":1}}],"v":1,"pad":""#);
+        let fill = KEYRING_PLAIN_MAX - head.len() - 2;
+        let exact = format!("{head}{}\"}}", "x".repeat(fill));
+        assert!(Keyring::parse(&plain(&exact)).is_ok());
+        let over = format!("{head}{}\"}}", "x".repeat(fill + 1));
+        assert!(matches!(
+            Keyring::parse(&plain(&over)),
+            Err(VaultError::Corrupt)
+        ));
     }
 
     #[test]

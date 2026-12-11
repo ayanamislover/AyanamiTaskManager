@@ -12,6 +12,16 @@ use crate::assets::ipc_source_trusted;
 /// this leaves room for the outer JSON escaping (`bridge_limits_fit_the_largest_vault_write`).
 pub const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 
+/// 渲染端消息的解析预算（评审 r3 P2-02）。深度与 serde_json 相同；数字的文本不超过 32 字节（JS 的
+/// `JSON.stringify` 写出的数最长 24 字节）；值的个数 10 万（消息是小对象，请求体是一个字符串）。
+const MESSAGE_JSON: atm_vault::json::Limits = atm_vault::json::Limits {
+    input: MAX_MESSAGE_BYTES,
+    depth: atm_vault::json::DEPTH_MAX,
+    string: MAX_MESSAGE_BYTES,
+    number: 32,
+    nodes: 100_000,
+};
+
 /// 一条渲染端消息的正文。它可能带着密钥库的值（`runtimeRequest` 的请求体，ADR-020 §2.3）：`Debug` 只给长度，
 /// 离开作用域清零（评审 r1 P1-02）。
 pub struct Message(Zeroizing<String>);
@@ -208,7 +218,8 @@ pub fn parse(source: &str, body: &str) -> Result<Call, Rejected> {
     // 会清零的解析（评审 r2 P1-03）：`body` 这一层是被再次转义的整段请求体，交给 serde_json 会先进它内部的临时
     // 缓冲；这里由我们自己解码，解析到一半失败时已经解出的字符串随之抹掉。解析结果由会清零的 [`Doc`] 持有：
     // 参数原样移出（不复制），其余在这次调用结束时抹掉。
-    let mut whole = atm_vault::json::parse(body.as_bytes()).map_err(|_| Rejected::Malformed)?;
+    let mut whole =
+        atm_vault::json::parse(body.as_bytes(), &MESSAGE_JSON).map_err(|_| Rejected::Malformed)?;
     let value = &mut *whole;
     let id = value
         .get("id")
@@ -514,6 +525,27 @@ mod tests {
                 "{name}: a scrubbed string still holds data"
             );
         }
+    }
+
+    /// 评审 r3 P2-02：渲染端消息有解析预算。值的个数、数字长度超出时整条拒绝（4 MiB 以内也一样）。
+    #[test]
+    fn renderer_messages_have_a_parse_budget() {
+        let many = format!(
+            r#"{{"id":1,"method":"copyText","args":[[{}]]}}"#,
+            vec!["0"; MESSAGE_JSON.nodes].join(",")
+        );
+        assert!(many.len() < MAX_MESSAGE_BYTES);
+        assert_eq!(parse(SOURCE, &many).unwrap_err(), Rejected::Malformed);
+        let ok = format!(
+            r#"{{"id":1,"method":"getAutoLaunch","args":[],"x":{}}}"#,
+            "1".repeat(MESSAGE_JSON.number)
+        );
+        assert!(parse(SOURCE, &ok).is_ok());
+        let digits = format!(
+            r#"{{"id":1,"method":"getAutoLaunch","args":[],"x":{}}}"#,
+            "1".repeat(MESSAGE_JSON.number + 1)
+        );
+        assert_eq!(parse(SOURCE, &digits).unwrap_err(), Rejected::Malformed);
     }
 
     /// W8h：选数据来源只收两个取值；别的（含大小写不同、数组、对象）在桥上就被拒，到不了宿主。

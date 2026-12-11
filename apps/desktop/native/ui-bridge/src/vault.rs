@@ -46,19 +46,20 @@ fn written(w: Written) -> Value {
 
 /// 写入路由的请求体上限：`FILE_MAX` 的 base64url 长度，加上名字（`NAME_MAX` 个 ASCII 字符）、最坏全部写成
 /// `\u00XX` 的备注（`NOTE_MAX` × 6）与键名、引号、版本号这些固定开销。
-pub const WRITE_BODY_MAX: usize = b64url_len(atm_vault::limits::FILE_MAX)
+pub const WRITE_BODY_MAX: usize = atm_vault::limits::b64url_len(atm_vault::limits::FILE_MAX)
     + atm_vault::limits::NAME_MAX
     + atm_vault::limits::NOTE_MAX * 6
     + 1024;
 
-const fn b64url_len(n: usize) -> usize {
-    n / 3 * 4
-        + match n % 3 {
-            0 => 0,
-            1 => 2,
-            _ => 3,
-        }
-}
+/// 写入正文的解析预算（评审 r3 P2-02）：一层对象、至多六个字段。单个字符串不另设更紧的上限：值超过
+/// `FILE_MAX` 时要由服务按明文字节报 `VAULT_ITEM_TOO_LARGE`（契约），而不是在解析时报正文不合格。
+const WRITE_JSON: atm_vault::json::Limits = atm_vault::json::Limits {
+    input: WRITE_BODY_MAX,
+    depth: 2,
+    string: WRITE_BODY_MAX,
+    number: 32,
+    nodes: 16,
+};
 
 /// 带值的两条写入路由（#118 新建、#119 修改）：正文不经通用解析。
 pub(crate) fn takes_secret_body(n: u16) -> bool {
@@ -75,8 +76,8 @@ const WRITE_FIELDS: [&str; 6] = ["name", "kind", "valueBase64", "note", "sync", 
 struct WriteBody(Doc);
 
 fn parse_body(body: Option<&[u8]>) -> Result<WriteBody, Reply> {
-    let doc =
-        atm_vault::json::parse_strict(body.unwrap_or_default()).map_err(|_| invalid("body"))?;
+    let doc = atm_vault::json::parse_strict(body.unwrap_or_default(), &WRITE_JSON)
+        .map_err(|_| invalid("body"))?;
     match &*doc {
         Value::Object(map) if map.keys().all(|k| WRITE_FIELDS.contains(&k.as_str())) => {
             Ok(WriteBody(doc))

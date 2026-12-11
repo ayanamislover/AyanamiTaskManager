@@ -16,7 +16,7 @@ use sha2::Sha256;
 use crate::VaultError;
 use crate::codec::{Field, lp};
 use crate::json;
-use crate::limits::{NONCE_BYTES, TAG_BYTES, VAULT_FORMAT};
+use crate::limits::{FILE_MAX, ITEM_PLAIN_MAX, NONCE_BYTES, TAG_BYTES, VAULT_FORMAT, b64url_len};
 use crate::plain::{b64url_decode_secret, b64url_write, jcs_string, sized};
 use crate::secret::{Key32, SecretBytes, SecretText};
 
@@ -97,13 +97,23 @@ pub fn encode_plain(value: &[u8], note: &str) -> SecretBytes {
     })
 }
 
-/// 解析明文 JSON；字段不全、多字段、重复字段、`v` 不认识、值不是 base64url 都是损坏。
+/// 条目明文的解析预算（评审 r3 P2-02）：一层对象、三个字段；值的 base64 文本最长 `FILE_MAX` 的编码长度。
+const ITEM_JSON: json::Limits = json::Limits {
+    input: ITEM_PLAIN_MAX,
+    depth: 2,
+    string: b64url_len(FILE_MAX),
+    number: 16,
+    nodes: 4,
+};
+
+/// 解析明文 JSON；字段不全、多字段、重复字段、`v` 不认识、值不是 base64url、超出预算都是损坏。
 ///
 /// 走会清零的 [`json::parse_strict`]（评审 r2 P1-03）：备注带转义也不经 serde_json 的临时缓冲；解析到一半失败、
 /// 或字段检查不通过时，已经解出的字符串随 [`json::Doc`] 抹掉。备注那一份直接移交给 [`SecretText`]（不复制），
 /// 值从 base64url 直接解码进 [`SecretBytes`]。
 pub fn decode_plain(plain: &SecretBytes) -> Result<ItemPlain, VaultError> {
-    let mut doc = json::parse_strict(plain.expose_secret()).map_err(|_| VaultError::Corrupt)?;
+    let mut doc =
+        json::parse_strict(plain.expose_secret(), &ITEM_JSON).map_err(|_| VaultError::Corrupt)?;
     let Value::Object(map) = &mut *doc else {
         return Err(VaultError::Corrupt);
     };
@@ -173,7 +183,11 @@ pub fn open_item(
     kind: Kind,
     sealed: &Sealed,
 ) -> Result<ItemPlain, VaultError> {
-    if sealed.nonce.len() != NONCE_BYTES || sealed.cipher.len() < TAG_BYTES {
+    // 密文的长度上限按明文上限算：超过的不解密，当作损坏（评审 r3 P2-02）。
+    if sealed.nonce.len() != NONCE_BYTES
+        || sealed.cipher.len() < TAG_BYTES
+        || sealed.cipher.len() > ITEM_PLAIN_MAX + TAG_BYTES
+    {
         return Err(VaultError::Corrupt);
     }
     let key = k_local(lk);
@@ -306,5 +320,36 @@ mod tests {
         assert_eq!(sizes, vec![7]);
         assert!(seen.iter().all(|b| b.iter().all(|&x| x == 0)));
         assert_eq!(ok.note.expose_secret(), "a\nnote");
+    }
+
+    /// 评审 r3 P2-02：最大的合法条目（`FILE_MAX` 字节、最长且全部转义的备注）的明文正好在 `ITEM_PLAIN_MAX` 之内，
+    /// 加密后打得开；密文超过上限的不解密，直接当作损坏。
+    #[test]
+    fn item_plaintext_has_a_size_budget_that_fits_the_largest_item() {
+        use crate::limits::{FILE_MAX, ITEM_PLAIN_MAX, NOTE_MAX};
+        let value = vec![0xa5u8; FILE_MAX];
+        let note = "\u{1}".repeat(NOTE_MAX);
+        let plain = encode_plain(&value, &note);
+        assert!(
+            plain.len() <= ITEM_PLAIN_MAX,
+            "{} > {ITEM_PLAIN_MAX}",
+            plain.len()
+        );
+        let sealed = seal_item(&lk(), "ID1", 1, Kind::File, &value, &note).unwrap();
+        let opened = open_item(&lk(), "ID1", 1, Kind::File, &sealed).unwrap();
+        assert_eq!(opened.value.len(), FILE_MAX);
+        let mut big = sealed.clone();
+        big.cipher = vec![0; ITEM_PLAIN_MAX + TAG_BYTES + 1];
+        assert!(matches!(
+            open_item(&lk(), "ID1", 1, Kind::File, &big),
+            Err(VaultError::Corrupt)
+        ));
+        // 明文本身是合法 JSON、但超过预算：不解析，当作损坏。
+        let head = r#"{"note":""#;
+        let tail = r#"","v":1,"value":"eA"}"#;
+        let pad = ITEM_PLAIN_MAX + 1 - head.len() - tail.len();
+        let over = SecretBytes::new(format!("{head}{}{tail}", "n".repeat(pad)).into_bytes());
+        assert_eq!(over.len(), ITEM_PLAIN_MAX + 1);
+        assert!(matches!(decode_plain(&over), Err(VaultError::Corrupt)));
     }
 }

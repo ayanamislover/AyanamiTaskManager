@@ -195,3 +195,39 @@ fn the_directory_and_the_file_carry_the_protected_acl() {
     let plain = acl::dacl_sddl(&d.join("plain.txt")).unwrap();
     assert_ne!(ace_set(&plain), ace_set(&acl::file_sddl(&sid)), "{plain}");
 }
+
+/// 评审 r3 P2-02：keyring 文件有界读取。文件超过 `KEYRING_FILE_MAX`、解出的明文超过 `KEYRING_PLAIN_MAX` 都当作
+/// 损坏（不读进任意大的文件、不解析任意大的明文）；正好在上限内的照常读。写出前也按明文上限拒绝。
+#[test]
+fn oversized_keyrings_are_refused_on_read_and_write() {
+    use atm_vault::limits::{KEYRING_FILE_MAX, KEYRING_PLAIN_MAX};
+    let d = dir("oversized");
+    let file = KeyringFile::new(&d, Box::new(Fake::default()));
+    let mut k = Keyring::empty();
+    k.add_lk(Key32::from_bytes([3; 32]));
+    file.save(&k).unwrap();
+    // 合法 JSON，正好填到明文上限：读得回。
+    let key = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM";
+    let head = format!(r#"{{"lk":[{{"key":"{key}","ver":1}}],"v":1,"pad":""#);
+    let fill = KEYRING_PLAIN_MAX - head.len() - 2;
+    let exact = format!("{head}{}\"}}", "x".repeat(fill));
+    assert_eq!(exact.len(), KEYRING_PLAIN_MAX);
+    let seal = |plain: &[u8]| Fake::default().protect(plain).unwrap();
+    fs::write(file.path(), seal(exact.as_bytes())).unwrap();
+    assert_eq!(file.load().unwrap().unwrap().lk_versions(), vec![1]);
+    // 明文多一个字节：损坏。
+    let over = format!("{head}{}\"}}", "x".repeat(fill + 1));
+    fs::write(file.path(), seal(over.as_bytes())).unwrap();
+    assert!(matches!(file.load(), Err(KeyringError::Corrupt)));
+    // 文件本身超过读取上限：不解密，直接损坏。
+    fs::write(file.path(), vec![b'F'; KEYRING_FILE_MAX + 1]).unwrap();
+    assert!(matches!(file.load(), Err(KeyringError::Corrupt)));
+    // 写出：明文超过上限的 keyring 不落盘，原文件不变。
+    fs::write(file.path(), seal(exact.as_bytes())).unwrap();
+    let before = fs::read(file.path()).unwrap();
+    let big = Keyring::parse(&atm_vault::secret::SecretBytes::new(exact.into_bytes())).unwrap();
+    let mut bigger = big;
+    bigger.add_lk(Key32::from_bytes([4; 32]));
+    assert!(matches!(file.save(&bigger), Err(KeyringError::Corrupt)));
+    assert_eq!(fs::read(file.path()).unwrap(), before);
+}

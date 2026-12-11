@@ -10,11 +10,11 @@
 //! [`KEYRING_ENTROPY`]: crate::limits::KEYRING_ENTROPY
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::keyring::Keyring;
-use crate::limits::KEYRING_FILE;
+use crate::limits::{KEYRING_FILE, KEYRING_FILE_MAX, KEYRING_PLAIN_MAX};
 use crate::secret::SecretBytes;
 use crate::{VaultError, acl};
 
@@ -103,12 +103,22 @@ impl KeyringFile {
     }
 
     /// 读 keyring。文件不存在为 `Ok(None)`（这台电脑还没有密钥库）。
+    ///
+    /// 有界读取（评审 r3 P2-02）：文件超过 [`KEYRING_FILE_MAX`] 当作损坏，不把任意大的文件读进内存；解出的明文
+    /// 由会清零的 [`SecretBytes`] 持有，超过 [`KEYRING_PLAIN_MAX`] 由 [`Keyring::parse`] 的解析预算拒绝（损坏）。
     pub fn load(&self) -> Result<Option<Keyring>, KeyringError> {
-        let sealed = match fs::read(self.path()) {
-            Ok(b) => b,
+        let file = match fs::File::open(self.path()) {
+            Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(KeyringError::Io(e)),
         };
+        let mut sealed = Vec::new();
+        file.take(KEYRING_FILE_MAX as u64 + 1)
+            .read_to_end(&mut sealed)
+            .map_err(KeyringError::Io)?;
+        if sealed.len() > KEYRING_FILE_MAX {
+            return Err(KeyringError::Corrupt);
+        }
         let plain = self
             .sealer
             .unprotect(&sealed)
@@ -122,6 +132,10 @@ impl KeyringFile {
     /// 原子替换整个文件（§3.2「写入」）。目录不在就建，目录与文件都设受保护 ACL。
     pub fn save(&self, keyring: &Keyring) -> Result<(), KeyringError> {
         let plain = keyring.to_plain().map_err(|_| KeyringError::Corrupt)?;
+        // 不写一份自己读不回来的 keyring（评审 r3 P2-02）。
+        if plain.len() > KEYRING_PLAIN_MAX {
+            return Err(KeyringError::Corrupt);
+        }
         let sealed = self
             .sealer
             .protect(plain.expose_secret())
