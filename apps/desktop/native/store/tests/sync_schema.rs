@@ -151,11 +151,15 @@ enum Class {
     Watched,
     Machinery,
     Fts,
+    /// 本机专用、不出站（`sync_schema::LOCAL_ONLY`，例如密钥库）。
+    LocalOnly,
 }
 
 fn classify(table: &str) -> Option<Class> {
     if atm_store::sync_schema::WATCHED.contains(&table) {
         Some(Class::Watched)
+    } else if atm_store::sync_schema::LOCAL_ONLY.contains(&table) {
+        Some(Class::LocalOnly)
     } else if table.starts_with("sync_")
         || table == "schema_migrations"
         || table.starts_with("sqlite_")
@@ -228,8 +232,40 @@ fn every_table_is_covered_by_the_external_change_evidence() {
             .unwrap();
         assert!(sql.starts_with("CREATE VIRTUAL TABLE"), "{t}: {sql}");
     }
-    // 阳性对照：一张新表、一张名字像同步表以外的表都归不了类。
-    assert_eq!(classify("vault_entries"), None);
+    // 本机专用的表不在捕获里，也不出站：不在 WATCHED、UNITS 里，出站读取路径不提它们（也不提 `vault_`）。
+    for t in atm_store::sync_schema::LOCAL_ONLY {
+        assert!(!atm_store::sync_schema::WATCHED.contains(t), "{t}");
+        assert!(UNITS.iter().all(|u| u.table != *t), "{t}");
+    }
+    let native = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut mentions = Vec::new();
+    for dir in [
+        "sync/src",
+        "store/src/sync",
+        "service/src/ui",
+        "service/src/read",
+    ] {
+        for f in rust_files(&native.join(dir)) {
+            let text = std::fs::read_to_string(&f).unwrap();
+            for word in
+                std::iter::once("vault_").chain(atm_store::sync_schema::LOCAL_ONLY.iter().copied())
+            {
+                if text.contains(word) {
+                    mentions.push(format!("{}: {word}", f.display()));
+                }
+            }
+        }
+    }
+    assert!(
+        mentions.is_empty(),
+        "outbound read paths mention local-only tables: {mentions:#?}"
+    );
+    // 阳性对照：一张新表、一张名字像同步表以外的表都归不了类；`vault_` 的表也要逐表登记。
+    assert_eq!(
+        classify("vault_entries"),
+        None,
+        "vault tables are listed one by one"
+    );
     assert_eq!(classify("work_item_notes"), None);
     assert_eq!(classify("sync_touch"), Some(Class::Machinery));
 }
@@ -1104,4 +1140,17 @@ fn the_unit_list_matches_the_frozen_spec_column_list() {
             u.code
         );
     }
+}
+
+fn rust_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(rust_files(&p));
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+    out
 }

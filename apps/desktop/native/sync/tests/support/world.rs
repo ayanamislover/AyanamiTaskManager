@@ -138,6 +138,8 @@ pub struct Opts {
     pub sleep: Option<Sleeper>,
     /// 用连接器自己的等待（停下时打断），不注入 `sleep`。
     pub real_sleep: bool,
+    /// 连接器的时钟（默认真实时间）。
+    pub now: Option<atm_sync::host::Clock>,
 }
 
 impl Default for Opts {
@@ -148,6 +150,7 @@ impl Default for Opts {
             timings: fast(),
             sleep: None,
             real_sleep: false,
+            now: None,
         }
     }
 }
@@ -165,7 +168,7 @@ impl World {
             dispatch: o.dispatch,
             transport: o.transport.unwrap_or_else(|| Arc::new(self.relay.clone())),
             log: None,
-            now: None,
+            now: o.now,
             device_name: Some("测试电脑".into()),
             timings: o.timings,
             sleep: if o.real_sleep {
@@ -311,12 +314,17 @@ impl Phone {
 /// 派单调用：入参，以及 Phone 主体的（空间、设备、命令）。
 pub type DispatchCall = (EnqueueInput, Option<(String, String, String)>);
 
+/// 请求账本里记下的一次派单结果：派出的运行，或拒绝的 `(码, 说明)`。
+pub type Recorded = Result<DispatchRun, (String, String)>;
+
 /// 记录调用的派单端口替身。
 #[derive(Default)]
 pub struct FakeDispatch {
     pub reject: Option<(String, String)>,
     /// 派单执行中途要做的事（模拟执行期间别的连接提交了外部改库）。
     pub during: Option<Box<dyn Fn() + Send + Sync>>,
+    /// 以 requestId 为键的请求账本（同真实派单器：记过的再来只回放，不再调用、不再执行 `during`）。
+    pub ledger: Mutex<std::collections::HashMap<String, Recorded>>,
     /// 快照读派单状态时要做的事（模拟读的那一刻别的连接提交了外部改库，派单器的状态由它算出）。
     pub on_lookup: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// head 读派单摘要时要做的事（同上，在 head 构建的那一刻）。
@@ -346,7 +354,35 @@ impl DispatchPort for FakeDispatch {
             .get(&format!("{project}/{key}"))
             .cloned()
     }
+    fn requested(&self, request_id: &str) -> bool {
+        self.ledger.lock().unwrap().contains_key(request_id)
+    }
     fn enqueue(&self, principal: &Principal, input: EnqueueInput) -> Result<DispatchRun, Failure> {
+        if let Some(id) = &input.request_id
+            && let Some(recorded) = self.ledger.lock().unwrap().get(id).cloned()
+        {
+            return recorded.map_err(|(code, message)| Failure::Dispatch { code, message });
+        }
+        let result = self.enqueue_new(principal, &input);
+        if let Some(id) = &input.request_id {
+            let recorded = match &result {
+                Ok(run) => Ok(run.clone()),
+                Err(Failure::Dispatch { code, message }) => Err((code.clone(), message.clone())),
+                Err(_) => return result,
+            };
+            self.ledger.lock().unwrap().insert(id.clone(), recorded);
+        }
+        result
+    }
+}
+
+impl FakeDispatch {
+    fn enqueue_new(
+        &self,
+        principal: &Principal,
+        input: &EnqueueInput,
+    ) -> Result<DispatchRun, Failure> {
+        let input = input.clone();
         let phone = principal
             .phone()
             .map(|(s, d, c)| (s.to_owned(), d.to_owned(), c.to_owned()));

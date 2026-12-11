@@ -396,6 +396,14 @@ impl Dispatcher {
             .collect()
     }
 
+    /// 请求账本里有没有这个 requestId（手机命令 ID）：有就说明这条命令派过单（或被拒过），再调 `enqueue` 只会
+    /// 回放那次的结果。手机命令的恢复据此跳过重新判断（WI-03 评审 R8-P1-01）。账本读不出来时按「没有」。
+    pub fn has_request(&self, request_id: &str) -> bool {
+        let now = (self.inner.now)();
+        let mut s = self.inner.lock();
+        s.ledger.is_available() && s.ledger.find(request_id, now).is_some()
+    }
+
     /// 该任务最近一次派单（进行中的优先）；从没派过是 `None`。
     pub fn run_for_task(&self, project: &str, key: &str) -> Option<Record> {
         let s = self.inner.lock();

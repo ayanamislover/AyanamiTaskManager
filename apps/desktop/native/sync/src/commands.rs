@@ -27,8 +27,8 @@ fn invalid(message: &str) -> Failure {
     Failure::command("COMMAND_INVALID", message)
 }
 
-/// 键名里的命令 ID 必须与明文一致、属于发送设备，时间合理且不过期。`doc` 已经过 `COMMAND_DOC` 校验。
-pub fn validate_command(doc: &Value, key_command_id: &str, now_ms: i64) -> Result<(), Failure> {
+/// 键名里的命令 ID 必须与明文一致、属于发送设备。恢复已执行过的命令（[`recorded`]）也要先过这一步。
+pub fn validate_identity(doc: &Value, key_command_id: &str) -> Result<(), Failure> {
     let id = doc["id"].as_str().unwrap_or_default();
     if id != key_command_id {
         return Err(invalid("命令内容与文档键不一致，已拒绝"));
@@ -37,6 +37,13 @@ pub fn validate_command(doc: &Value, key_command_id: &str, now_ms: i64) -> Resul
     if !id.starts_with(&format!("{device}.")) {
         return Err(invalid("命令 ID 与发送设备不符，已拒绝"));
     }
+    Ok(())
+}
+
+/// 键名里的命令 ID 必须与明文一致、属于发送设备，时间合理且不过期。`doc` 已经过 `COMMAND_DOC` 校验。
+pub fn validate_command(doc: &Value, key_command_id: &str, now_ms: i64) -> Result<(), Failure> {
+    validate_identity(doc, key_command_id)?;
+    let id = doc["id"].as_str().unwrap_or_default();
     let at = doc["at"].as_str().and_then(js_date_parse);
     let stamped = command_timestamp(id);
     let (Some(at), Some(stamped)) = (at, stamped) else {
@@ -58,7 +65,8 @@ pub fn validate_command(doc: &Value, key_command_id: &str, now_ms: i64) -> Resul
     Ok(())
 }
 
-/// 命令的发送方：命令已解密、核对过键名、通过了 [`validate_command`]，才构造手机主体（03 §2.3）。
+/// 命令的发送方：命令已解密、核对过键名与发送设备（[`validate_identity`]），才构造手机主体（03 §2.3）。新命令
+/// 执行前还要过 [`validate_command`]。
 pub fn phone_principal(space_id: &str, doc: &Value) -> Principal {
     Principal::verified_phone(
         space_id.to_owned(),
@@ -188,6 +196,72 @@ fn dispatch_task(host: &Host, phone: &Principal, doc: &Value) -> Result<Value, F
         }
         Err(e) => return Err(e.into()),
     }
+    dispatched(host, phone, doc, project, key)
+}
+
+/// 这条命令以前执行过吗？执行过就按当初的结果给出回执内容，不再做期限、项目状态、任务状态这些判断（WI-03
+/// 评审 R8-P1-01：回执因暂停、写失败或重启没发出去，之后项目归档了、命令过了七天，结果也不能变成失败）。
+///
+/// 「执行过」只认与执行一起持久化的幂等账本：建任务看 op_id `mobile:<命令 ID>` 的回执（与任务同一个事务），派单看
+/// 派单器以命令 ID 为键的请求账本（与派单记录同一次落盘；再 `enqueue` 只回放当初的派单或拒绝）。建任务并派单、建好了却没来得及派单的，补派一次
+/// （由派单器自己判断能不能派）。没执行过是 `None`，按新命令走 [`validate_command`] 与 [`execute_command`]。
+/// 调用前要过 [`validate_identity`]。
+pub fn recorded(host: &Host, phone: &Principal, doc: &Value) -> Result<Option<Value>, Failure> {
+    let id = doc["id"].as_str().unwrap_or_default();
+    let body = &doc["body"];
+    match doc["type"].as_str() {
+        Some("task.create") => {
+            let Some((project, key)) = host
+                .service()?
+                .mobile_created(&reader(), &format!("mobile:{id}"))?
+            else {
+                return Ok(None);
+            };
+            let mut result = Map::new();
+            result.insert("project".into(), json!(project));
+            result.insert("key".into(), json!(key));
+            if body["dispatch"] == Value::Bool(true) {
+                let outcome = dispatch_outcome(
+                    host,
+                    phone,
+                    EnqueueInput {
+                        project,
+                        key,
+                        requested_by: doc["device"]["name"].as_str().map(str::to_owned),
+                        request_id: Some(id.to_owned()),
+                    },
+                )?;
+                result.extend(outcome);
+            }
+            Ok(Some(Value::Object(result)))
+        }
+        Some("task.dispatch") => {
+            let Some(dispatch) = host.dispatch()? else {
+                return Ok(None);
+            };
+            if !dispatch.requested(id) {
+                return Ok(None);
+            }
+            let given = body["project"].as_str().unwrap_or_default();
+            let project = match host.service()?.ui_project(&reader(), given) {
+                Ok(p) => p["code"].as_str().unwrap_or(given).to_owned(),
+                Err(_) => given.to_owned(),
+            };
+            let key = body["key"].as_str().unwrap_or_default().to_owned();
+            dispatched(host, phone, doc, project, key).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// 派单命令的结果（新执行与回放共用）：派单被拒就是这条命令失败。
+fn dispatched(
+    host: &Host,
+    phone: &Principal,
+    doc: &Value,
+    project: String,
+    key: String,
+) -> Result<Value, Failure> {
     let outcome = dispatch_outcome(
         host,
         phone,

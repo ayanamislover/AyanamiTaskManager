@@ -418,6 +418,60 @@ fn an_external_edit_of_an_existing_progress_note_keeps_it_off_the_relay() {
     c.stop();
 }
 
+/// 评审 R8-P1-02：BETA 已不再活动。先发不再引用它的 head、再删它的文档；暂停发生在构建 head 的那一刻（删除之前）。
+/// head 不写、文档不删、发布缓存不动：中继上 head 引用的每个项目文档都还在，不会出现指向已删文档的 head。
+#[test]
+fn a_pause_while_the_head_is_built_never_leaves_a_head_pointing_at_a_deleted_document() {
+    let w = world(
+        "pub-paused-dangling",
+        &[("PA", "ALPHA", true), ("PB", "BETA", true)],
+    );
+    let dispatch = Arc::new(FakeDispatch::default());
+    let c = w.connector_with(Opts {
+        dispatch: Some(dispatch.clone() as Arc<dyn DispatchPort>),
+        ..Opts::default()
+    });
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    wait_for(|| head_projects(&phone).len() == 2, "首次发布");
+    let path = w.dir.join("atm.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE projects SET lifecycle = 'ARCHIVED' WHERE id = 'PB'",
+            [],
+        )
+        .unwrap();
+    *dispatch.on_summary.lock().unwrap() = Some(Box::new(move || {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PA', 'wic', '\"X\"')",
+                [],
+            )
+            .unwrap();
+    }));
+    c.mark_dirty(None);
+    c.sync_now();
+    assert!(
+        dispatch.on_summary.lock().unwrap().is_none(),
+        "the head was being built"
+    );
+    for entry in head_projects(&phone) {
+        let hash = entry["h"].as_str().unwrap();
+        assert!(
+            phone.store.read_project(hash).unwrap().is_some(),
+            "the head points at {} whose document is gone",
+            entry["code"]
+        );
+    }
+    assert!(
+        c.config().published.contains_key("BETA"),
+        "kept for cleanup"
+    );
+    c.stop();
+}
+
 #[test]
 fn the_ledger_keeps_the_device_and_publish_cache_but_no_secrets() {
     let w = world("pub-ledger", &[("PA", "ALPHA", true)]);

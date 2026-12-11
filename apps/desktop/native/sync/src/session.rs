@@ -12,7 +12,9 @@ use atm_sync_protocol::keys::{KeyKind, classify_key, command_timestamp, is_proje
 use atm_sync_protocol::schema::{COMMAND_MAX_AGE_MS, PERMISSION_MODES};
 use serde_json::{Value, json};
 
-use crate::commands::{execute_command, phone_principal, validate_command};
+use crate::commands::{
+    execute_command, phone_principal, recorded, validate_command, validate_identity,
+};
 use crate::config::remember_processed;
 use crate::errors::{Failure, ack_error, describe};
 use crate::feed::{ChangeFeed, ChangeFeedOptions};
@@ -319,8 +321,18 @@ impl Session {
             .filter(|(code, _)| !live.contains(code.as_str()))
             .map(|(code, p)| (code.clone(), p.h.clone()))
             .collect();
+        // 先发不再引用它们的 head，再删它们的文档（评审 R8-P1-02）：两步之间暂停时，留下的是没人引用的孤立文档，
+        // 不会是指向已删文档的 head。删之前它们一直留在发布缓存里，作为待清理的记录：这次没删成（暂停、失败），
+        // 下次发布照样认出它们不再活动，再删一次。
+        let gone: BTreeSet<&str> = stale.iter().map(|(c, _)| c.as_str()).collect();
+        match self.publish_head(&at, force, &gone)? {
+            Some(written) => out.head_written = written,
+            None => {
+                out.paused = true;
+                return Ok(out);
+            }
+        }
         for (code, hash) in stale {
-            // 暂停时不删：手机保留暂停前的内容，发布缓存也不动（head 还引用着它）。
             if outbound::retract_project(host, &self.store, &hash)? == outbound::Sent::Paused {
                 out.paused = true;
                 return Ok(out);
@@ -332,15 +344,16 @@ impl Session {
             })?;
             out.removed.push(code);
         }
-        match self.publish_head(&at, force)? {
-            Some(written) => out.head_written = written,
-            None => out.paused = true,
-        }
         Ok(out)
     }
 
-    /// 写 head：`Some(是否写了)`；同步出站暂停时 `None`。
-    fn publish_head(&self, at: &str, force: bool) -> Result<Option<bool>, Failure> {
+    /// 写 head（不含 `gone` 里那些不再活动的项目）：`Some(是否写了)`；同步出站暂停时 `None`。
+    fn publish_head(
+        &self,
+        at: &str,
+        force: bool,
+        gone: &BTreeSet<&str>,
+    ) -> Result<Option<bool>, Failure> {
         let host = &self.host;
         let config = host.config();
         let dispatch = match host.dispatch()? {
@@ -357,8 +370,9 @@ impl Session {
         };
         let heads: Vec<Value> = config
             .published
-            .values()
-            .map(|p| p.head.clone())
+            .iter()
+            .filter(|(code, _)| !gone.contains(code.as_str()))
+            .map(|(_, p)| p.head.clone())
             .take(HEAD_PROJECT_LIMIT)
             .collect();
         let (body, digest) = build_head_body(
@@ -465,9 +479,15 @@ impl Session {
         if outbound::paused(host)? {
             return Ok(Outcome::Deferred);
         }
-        let executed = validate_command(&doc, id, host.now_ms()).and_then(|()| {
+        // 以前执行过（回执因暂停、写失败或重启没发出去）：按幂等账本里当初的结果补回执，不再判断期限与项目、任务
+        // 的此刻状态（评审 R8-P1-01）。没执行过才按新命令校验、执行。
+        let executed = validate_identity(&doc, id).and_then(|()| {
             let phone = phone_principal(&self.space_id, &doc);
-            execute_command(host, &phone, &doc)
+            match recorded(host, &phone, &doc)? {
+                Some(result) => Ok(result),
+                None => validate_command(&doc, id, host.now_ms())
+                    .and_then(|()| execute_command(host, &phone, &doc)),
+            }
         });
         let ack = match executed {
             Ok(result) => {

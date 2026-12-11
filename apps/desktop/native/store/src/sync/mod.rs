@@ -269,6 +269,9 @@ fn delete_rowids(conn: &Connection, table: &str, rowids: &[i64]) -> rusqlite::Re
 
 /// 没有钩子的 ATM 自己的连接（整库恢复的收尾）用：写之前记下 `sync_touch` 有没有行（`Some(最大 rowid)`），
 /// 写完用 [`drop_touch_after`] 删掉这期间多出来的那一行。表里本来有行时触发器不会再加，什么都不删。
+///
+/// 只能用在当前事务独占的库上（整库恢复的暂存库，换入之前）：写之前与删之间不能有别的连接提交，否则会把别人
+/// 留下的证据当成自己的删掉。不是并发维护的通用清理接口（评审 R8）。
 pub(crate) fn touch_mark(conn: &Connection) -> rusqlite::Result<Option<i64>> {
     if !has_table(conn, "sync_touch")? {
         return Ok(None);

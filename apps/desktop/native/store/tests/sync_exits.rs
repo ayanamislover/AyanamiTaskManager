@@ -1,4 +1,6 @@
-//! 守卫③（ADR-019 §14、§2.1 出口表；WI-03）：每个会改复制数据的提交出口都落账，其余出口各有理由。
+//! 守卫③（ADR-019 §14、§2.1 出口表；WI-03）：每个会改复制数据的提交出口都落账，其余出口各有理由；每个提交出口
+//! 另有一种外部修改证据（`sync_touch`，评审 R7-P1-03、R8-P2-02）的处置——任何受监视表的写入都会留下证据，没
+//! 收回就会让出站整体暂停，所以不分是否复制数据：经 flush/settle 收回、按标记收回、或写的库里不会有捕获范围。
 //!
 //! 静态部分扫 `store/src` 与 `service/src` 的生产代码。源码先经 WI-01 守卫的词法切分（`domain/tests/rust_lex`）：
 //! `#[cfg(test)]` 的项整段去掉；**调用只在代码里认**（注释、字符串里的同名文字不算），**SQL 只在字符串里认**，
@@ -35,75 +37,91 @@ enum How {
     Untouched,
 }
 
-/// `(文件, 提交出口数, 处置, 理由与用例)`。
-const EXITS: &[(&str, usize, How, &str)] = &[
+/// 外部修改证据（`sync_touch`）的处置。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Touch {
+    /// 提交前经 `sync::flush` / `sync::settle`（收回本连接的那一行）。
+    Settle,
+    /// 没有钩子的连接：写之前 `touch_mark`、提交前 `drop_touch_after`（只删自己多出来的那一行，原有的留着）。
+    Mark,
+    /// 写的库里不会有捕获范围（新建的导出库、2.x 转换出的新库）：触发器条件为假，不留证据。
+    NewDatabase,
+    /// 迁移：0002（建同步表的那一次）之后的迁移不得写受监视的表，`migrations_leave_no_evidence` 核对。
+    Migration,
+}
+
+/// `(文件, 提交出口数, 复制数据的处置, 证据的处置, 理由与用例)`。
+const EXITS: &[(&str, usize, How, Touch, &str)] = &[
     (
         "store/src/engine.rs",
         1,
         How::Flush,
+        Touch::Settle,
         "run_write：服务层全部写入。作业返回后、提交前 settle。用例 service/tests/sync_capture.rs",
     ),
     (
         "store/src/package.rs",
         3,
         How::Flush,
-        "知识导入（merge_knowledge_tx 之后 flush，用例 package.rs 的 sync 用例）；另两处见下一行",
+        Touch::Settle,
+        "知识导入、项目导入：提交前 flush / settle（用例 package.rs 的 sync 用例，含「导入后不暂停」）；导出见下一行",
     ),
     (
         "store/src/restore.rs",
         2,
         How::Refuse,
-        "按范围恢复：已同步的项目或知识库拒绝（N7）。用例 restore.rs 的 sync 用例",
+        Touch::Settle,
+        "按范围恢复：已同步的项目或知识库拒绝（N7）；别的范围在捕获时，提交前 settle 收回证据。用例 restore.rs 的 sync 用例",
     ),
     (
         "store/src/recover.rs",
         1,
         How::Maintenance,
-        "整库恢复的收尾：只改 app_meta、手机账本与 backups 登记（暂存库，换入之前）",
+        Touch::Mark,
+        "整库恢复的收尾：只改 app_meta、手机账本与 backups 登记（暂存库，换入之前）；没有钩子，按标记收回。用例 recover.rs",
     ),
     (
         "store/src/lib.rs",
         1,
         How::Untouched,
+        Touch::Migration,
         "迁移：规定不得修改复制列的值，本文件 migrations_do_not_write_replicated_tables 核对",
     ),
     (
         "store/src/legacy.rs",
         2,
         How::Untouched,
+        Touch::NewDatabase,
         "2.x 转换：写的是转换出的新库，那时还没有同步",
     ),
     (
         "store/src/legacy/jsonfiles.rs",
         1,
         How::Untouched,
+        Touch::NewDatabase,
         "2.x 转换（同上）",
     ),
     (
         "store/src/legacy/root.rs",
         1,
         How::Untouched,
+        Touch::NewDatabase,
         "2.x 转换（同上）",
     ),
     (
         "store/src/legacy/settle.rs",
         2,
         How::Untouched,
+        Touch::NewDatabase,
         "2.x 转换的收尾（同上；手写的 BEGIN IMMEDIATE 与 COMMIT 各算一处）",
     ),
 ];
 
-/// package.rs 里不落账的两处提交：哪一处、为什么。按出现顺序与 FLUSH 那一处一起核对。
-const PACKAGE_UNFLUSHED: &[(&str, &str)] = &[
-    (
-        "extract_project",
-        "项目导出：写的是新建的导出库（crate::open 新文件），不碰在用的库",
-    ),
-    (
-        "import_in",
-        "项目导入：建的是新项目，还没订阅，触发器不标脏；commit_hook 兜底。用例 package.rs",
-    ),
-];
+/// package.rs 里不落账的那一处提交：哪一处、为什么（复制数据与证据都按「新库」处置）。
+const PACKAGE_UNFLUSHED: &[(&str, &str)] = &[(
+    "extract_project",
+    "项目导出：写的是新建的导出库（crate::open 新文件），不碰在用的库，也没有捕获范围",
+)];
 
 /// 没有注册钩子的读写连接：`(文件, 所在函数（`*` = 整个文件）, 打开的是别的 schema 的库, 理由)`。
 /// 打开本程序 schema 的库的，函数体里不得写复制表（静态核对）；`*` 与别的 schema 的不核对。
@@ -517,7 +535,11 @@ fn replicated_tables() -> BTreeSet<&'static str> {
 
 /// 文本里写复制表的语句（`UPDATE t`、`INSERT [OR x] INTO t`、`DELETE FROM t`、`REPLACE INTO t`），大小写不敏感。
 fn writes_to_replicated(text: &str) -> Vec<String> {
-    let tables = replicated_tables();
+    writes_to(text, &replicated_tables())
+}
+
+/// 文本里写 `tables` 里的表的语句。
+fn writes_to(text: &str, tables: &BTreeSet<&str>) -> Vec<String> {
     let words = sql_words(&sql_code(text));
     let mut hits = Vec::new();
     for (i, w) in words.iter().enumerate() {
@@ -561,6 +583,42 @@ fn fn_writes(src: &Src, start: usize) -> Vec<String> {
         }
     }
     hits
+}
+
+/// 一个文件里提交出口的证据处置问题。
+fn touch_problems(rel: &str, src: &Src, touch: Touch) -> Vec<String> {
+    let mut problems = Vec::new();
+    for at in commit_sites(src) {
+        let (name, start) = enclosing_fn(src, at);
+        let exempt =
+            rel == "store/src/package.rs" && PACKAGE_UNFLUSHED.iter().any(|(f, _)| *f == name);
+        match touch {
+            _ if exempt => {}
+            Touch::Settle => {
+                let from = at.saturating_sub(20).max(start);
+                if !(reachable_call(src, from, at, "sync::flush(")
+                    || reachable_call(src, from, at, "sync::settle("))
+                {
+                    problems.push(format!(
+                        "{rel}:{} ({name}) 提交前没有收回外部修改证据",
+                        at + 1
+                    ));
+                }
+            }
+            Touch::Mark => {
+                if !(reachable_call(src, start, at, "touch_mark(")
+                    && reachable_call(src, start, at, "drop_touch_after("))
+                {
+                    problems.push(format!(
+                        "{rel}:{} ({name}) 没有按标记收回外部修改证据",
+                        at + 1
+                    ));
+                }
+            }
+            Touch::NewDatabase | Touch::Migration => {}
+        }
+    }
+    problems
 }
 
 /// 一个文件里提交出口的问题。
@@ -616,7 +674,7 @@ fn every_commit_exit_is_registered_and_flushes_or_has_a_reason() {
             continue;
         }
         found.insert(rel.as_str(), sites.len());
-        let Some((_, n, how, _)) = EXITS.iter().find(|(f, ..)| f == rel) else {
+        let Some((_, n, how, touch, _)) = EXITS.iter().find(|(f, ..)| f == rel) else {
             problems.push(format!("{rel}: {} 个提交出口没有登记处置", sites.len()));
             continue;
         };
@@ -624,8 +682,9 @@ fn every_commit_exit_is_registered_and_flushes_or_has_a_reason() {
             problems.push(format!("{rel}: 登记 {n} 个提交出口，实际 {}", sites.len()));
         }
         problems.extend(exit_problems(rel, src, *how));
+        problems.extend(touch_problems(rel, src, *touch));
     }
-    // package.rs：两处不落账的提交正好是登记的那两个函数。
+    // package.rs：不落账的提交正好是登记的那个函数。
     if let Some(src) = files.get("store/src/package.rs") {
         let names: BTreeSet<String> = commit_sites(src)
             .into_iter()
@@ -747,6 +806,31 @@ fn migrations_do_not_write_replicated_tables() {
     }
 }
 
+/// 评审 R8-P2-02：建同步表的那次迁移（0002）之后，迁移可能跑在已经有捕获范围的库上，写任何受监视的表都会留下
+/// 外部修改证据、让出站整体暂停。所以之后的迁移 SQL（去掉触发器正文）不得写 `WATCHED` 里的表；确实要写时，
+/// 先在迁移里设计好证据的收回，再改这条守卫。
+#[test]
+fn migrations_leave_no_evidence() {
+    let watched: BTreeSet<&str> = atm_store::sync_schema::WATCHED.iter().copied().collect();
+    let sync = MIGRATIONS
+        .iter()
+        .find(|m| m.name == atm_store::sync_schema::MIGRATION_NAME)
+        .unwrap()
+        .version;
+    for m in MIGRATIONS.iter().filter(|m| m.version > sync) {
+        let hits = writes_to(&without_triggers(m.sql), &watched);
+        assert!(hits.is_empty(), "{} writes {hits:?}", m.name);
+    }
+    // 阳性对照。
+    assert_eq!(
+        writes_to(
+            "UPDATE settings SET x = 1; INSERT INTO sync_touch VALUES (1)",
+            &watched
+        ),
+        ["UPDATE settings"]
+    );
+}
+
 /// 阳性对照：扫描器认得出违规写法，也不被注释、字符串、死分支骗过（评审 R1-P2-01）。
 #[test]
 fn the_scanners_see_through_comments_strings_and_dead_branches() {
@@ -829,4 +913,42 @@ fn the_scanners_see_through_comments_strings_and_dead_branches() {
         "fn open(db: &Path) -> R {\n    let c = Connection::open(db)?;\n    // configure(&c)?;\n}\n",
     );
     assert_eq!(unhooked_connections(&src).len(), 1);
+}
+
+/// 阳性对照：证据处置的核对认得出没收回的出口（评审 R8-P2-02）。
+#[test]
+fn the_evidence_check_sees_an_exit_that_does_not_reclaim() {
+    let exit = |body: &str, touch: Touch| {
+        let src = Src::of(&format!(
+            "fn job(c: &mut Connection) -> R {{\n    let tx = c.transaction()?;\n{body}\n    tx.commit()?;\n    Ok(())\n}}\n"
+        ));
+        touch_problems("x.rs", &src, touch).len()
+    };
+    assert_eq!(exit("    write(&tx)?;", Touch::Settle), 1);
+    assert_eq!(
+        exit(
+            "    write(&tx)?;\n    crate::sync::settle(&tx)?;",
+            Touch::Settle
+        ),
+        0
+    );
+    assert_eq!(
+        exit("    if false { crate::sync::settle(&tx)?; }", Touch::Settle),
+        1
+    );
+    assert_eq!(
+        exit(
+            "    let m = crate::sync::touch_mark(&tx)?;\n    write(&tx)?;",
+            Touch::Mark
+        ),
+        1
+    );
+    assert_eq!(
+        exit(
+            "    let m = crate::sync::touch_mark(&tx)?;\n    write(&tx)?;\n    crate::sync::drop_touch_after(&tx, m)?;",
+            Touch::Mark
+        ),
+        0
+    );
+    assert_eq!(exit("    write(&tx)?;", Touch::NewDatabase), 0);
 }
