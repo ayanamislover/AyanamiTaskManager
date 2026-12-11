@@ -286,10 +286,71 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// 代码行去掉空白后有没有对 `name` 的方法或路径调用（`.name(`、`::name(`；`tx . commit ()` 也算）。
-fn calls(line: &str, name: &str) -> bool {
-    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-    compact.contains(&format!(".{name}(")) || compact.contains(&format!("::{name}("))
+/// 代码里对 `name` 的方法或路径调用（`.name(`、`::name(`）所在的行：整个文件的代码去掉空白后再找，所以
+/// `tx . commit ()`、`tx.commit` 换行再 `()`、`tx` 换行再 `.savepoint()` 都认得出（评审 R2-P2-02、R3-P2-01）。
+/// 行号取 `.` 或 `::` 所在的行。
+fn call_lines(src: &Src, name: &str) -> Vec<usize> {
+    let (mut compact, mut line_of) = (Vec::new(), Vec::new());
+    for (i, l) in src.code.iter().enumerate() {
+        for c in l.chars().filter(|c| !c.is_whitespace()) {
+            compact.push(c);
+            line_of.push(i);
+        }
+    }
+    let text: String = compact.iter().collect();
+    let mut out = Vec::new();
+    for prefix in [".", "::"] {
+        let needle = format!("{prefix}{name}(");
+        let mut at = 0;
+        while let Some(found) = text[at..].find(&needle) {
+            let byte = at + found;
+            out.push(line_of[text[..byte].chars().count()]);
+            at = byte + needle.len();
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// 去掉 SQL 的注释（`-- …` 到行尾、`/* … */`），单引号字符串的内容换成空格（里面的 `;`、`COMMIT` 不是语句）；
+/// 双引号、反引号是标识符，保留（评审 R3-P2-01）。
+fn sql_code(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let (mut i, mut quote) = (0, None::<char>);
+    while i < c.len() {
+        let ch = c[i];
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+                out.push(ch);
+            } else {
+                out.push(if q == '\'' { ' ' } else { ch });
+            }
+            i += 1;
+        } else if ch == '\'' || ch == '"' || ch == '`' {
+            quote = Some(ch);
+            out.push(ch);
+            i += 1;
+        } else if ch == '-' && c.get(i + 1) == Some(&'-') {
+            while i < c.len() && c[i] != char::from(10u8) {
+                i += 1;
+            }
+            out.push(' ');
+        } else if ch == '/' && c.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i < c.len() && !(c[i] == '*' && c.get(i + 1) == Some(&'/')) {
+                i += 1;
+            }
+            i = (i + 2).min(c.len());
+            out.push(' ');
+        } else {
+            out.push(ch);
+            i += 1;
+        }
+    }
+    out
 }
 
 /// 生产代码：相对路径（`/` 分隔）→ [`Src`]。
@@ -324,7 +385,8 @@ fn sql_words(s: &str) -> Vec<String> {
 
 /// SQL 文本按 `;` 切成的语句，每条是大写的词。
 fn statements(s: &str) -> Vec<Vec<String>> {
-    s.split(';')
+    sql_code(s)
+        .split(';')
         .map(sql_words)
         .filter(|w| !w.is_empty())
         .collect()
@@ -358,13 +420,7 @@ fn sql_savepoint(s: &str) -> bool {
 
 /// 提交出口所在的行：代码里的 `.commit()`（含 `Transaction::commit(tx)`），字符串里的事务语句。
 fn commit_sites(src: &Src) -> Vec<usize> {
-    let mut out: Vec<usize> = src
-        .code
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| calls(l, "commit"))
-        .map(|(i, _)| i)
-        .collect();
+    let mut out = call_lines(src, "commit");
     out.extend(
         src.strings
             .iter()
@@ -462,7 +518,7 @@ fn replicated_tables() -> BTreeSet<&'static str> {
 /// 文本里写复制表的语句（`UPDATE t`、`INSERT [OR x] INTO t`、`DELETE FROM t`、`REPLACE INTO t`），大小写不敏感。
 fn writes_to_replicated(text: &str) -> Vec<String> {
     let tables = replicated_tables();
-    let words = sql_words(text);
+    let words = sql_words(&sql_code(text));
     let mut hits = Vec::new();
     for (i, w) in words.iter().enumerate() {
         let target = match w.as_str() {
@@ -641,13 +697,8 @@ fn connections_without_sync_hooks_are_registered_maintenance_only() {
 }
 
 fn savepoints(src: &Src) -> Vec<usize> {
-    let mut out: Vec<usize> = src
-        .code
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| calls(l, "savepoint") || calls(l, "savepoint_with_name"))
-        .map(|(i, _)| i)
-        .collect();
+    let mut out = call_lines(src, "savepoint");
+    out.extend(call_lines(src, "savepoint_with_name"));
     out.extend(
         src.strings
             .iter()
@@ -758,6 +809,13 @@ fn the_scanners_see_through_comments_strings_and_dead_branches() {
     assert_eq!(commit_sites(&src), [1, 3, 4, 5]);
     assert_eq!(savepoints(&src), [2, 6, 7]);
     assert_eq!(literal_value("r#\"a\"b\"#"), "a\"b");
+    // 跨行的调用、前面带 SQL 注释的语句（评审 R3-P2-01）；SQL 字符串里的 `;`、`COMMIT` 不算。
+    let src = Src::of(
+        "fn c(t: T) {\n    tx.commit\n        ()?;\n    let s = tx\n        .savepoint()?;\n    c.execute_batch(\"/* stage */ SAVEPOINT s\")?;\n    c.execute_batch(\"-- finish\\nCOMMIT\")?;\n    c.execute(\"SELECT '/* x */; COMMIT'\", [])?;\n}\n",
+    );
+    assert_eq!(commit_sites(&src), [1, 6]);
+    assert_eq!(savepoints(&src), [4, 5]);
+    assert!(writes_to_replicated("SELECT 1 -- UPDATE work_items\n").is_empty());
     assert_eq!(literal_value("\"\\x41\\u{42}\\\n    C\""), "ABC");
     // 维护函数自己不写，经同文件的辅助函数写复制表：照样认出来。
     let src = Src::of(

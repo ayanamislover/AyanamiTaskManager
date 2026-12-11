@@ -136,8 +136,8 @@ fn an_unsynced_project_writes_no_sync_state() {
     }
 }
 
-/// 评审 R2-P1-01（服务层）：外部工具改了任务标题，Agent 随后只改描述。写入照常成功，但这次写入连同它的事件都
-/// 暂扣：发件表不增加（`work.updated` 的载荷带着当前标题，发出去就泄露了外部修改），暂扣列表里有这个任务与事件。
+/// 评审 R2-P1-01（服务层）：外部工具改了任务标题，Agent 随后只改描述。写入照常成功，但项目整体暂扣：发件表不
+/// 增加（`work.updated` 的载荷带着当前标题，发出去就泄露了外部修改），暂扣列表里有这个任务与事件。
 #[test]
 fn an_agent_edit_of_an_externally_changed_task_succeeds_but_is_withheld() {
     let w = world("sync-capture-withheld");
@@ -169,6 +169,52 @@ fn an_agent_edit_of_an_externally_changed_task_succeeds_but_is_withheld() {
         .read(|tx| atm_store::sync::withheld(tx))
         .unwrap();
     assert!(held.iter().any(|(_, t, _)| t == "wic"), "{held:?}");
+    assert!(held.iter().any(|(_, t, _)| t == "$ev"), "{held:?}");
+}
+
+/// 评审 R3-P1-01：外部改了标题之后，Agent 只领取（只改 `wis`，`wic` 不再标脏）、再改负责人。`work.claimed` 等事件
+/// 的载荷带着当前标题；项目整体暂扣，发件表的 op 和事件里都没有外部标题，被扣的单元与事件都能查到。
+#[test]
+fn an_agent_status_change_after_an_external_title_change_publishes_neither_op_nor_event() {
+    let w = world("sync-capture-withheld-status");
+    sync_pa(&w);
+    let key = w.task("同步的任务");
+    let records = w.count("SELECT count(*) FROM sync_outbox");
+    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+    raw.execute(
+        "UPDATE work_items SET title = '外部标题' WHERE project_id = 'PA' AND title = '同步的任务'",
+        [],
+    )
+    .unwrap();
+    drop(raw);
+    w.s1(p(&key, Operation::Claim)).unwrap();
+    let v = w.version(&key);
+    w.s1(PatchItem {
+        edit: EditFields {
+            assignee_agent_id: Some(Some("claude".into())),
+            ..EditFields::default()
+        },
+        ..p(&key, Operation::Edit).version(v)
+    })
+    .unwrap();
+    assert_eq!(w.col(&key, "status"), json!("CLAIMED"));
+    assert_eq!(w.count("SELECT count(*) FROM sync_outbox"), records);
+    let all: Vec<String> = w
+        .svc
+        .store()
+        .read(|tx| {
+            tx.prepare("SELECT tx_json FROM sync_outbox")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .unwrap();
+    assert!(all.iter().all(|j| !j.contains("外部标题")));
+    let held = w
+        .svc
+        .store()
+        .read(|tx| atm_store::sync::withheld(tx))
+        .unwrap();
+    assert!(held.iter().any(|(_, t, _)| t == "wis"), "{held:?}");
     assert!(held.iter().any(|(_, t, _)| t == "$ev"), "{held:?}");
 }
 

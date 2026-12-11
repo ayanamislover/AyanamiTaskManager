@@ -71,7 +71,7 @@ pub(crate) struct TxState {
     /// 本事务给单元写过的 `sync_versions` 行（rev），重写或撤销时先删掉。
     pub versions: HashMap<(String, String), String>,
     /// 本连接本事务标过脏的单元 `(project, unit_type, unit_id)`，按第一次出现的顺序。每次 flush 都从事务开始时的
-    /// 原始状态按它们整体重算（评审 R2-P1-01：后一次 flush 可能让前一次发出的单元变成暂扣）。
+    /// 原始状态按它们整体重算。
     pub units: Vec<(String, String, String)>,
     /// 暂扣单元留在 `sync_dirty` 里的本连接 rowid（下一次 flush 仍认它们是自己的）。
     pub kept: Vec<i64>,
@@ -85,6 +85,8 @@ pub(crate) struct TxState {
     pub rows_added: HashSet<(String, String)>,
     /// 本事务写过发件记录的项目（重算后没有内容的要删掉记录）。
     pub projects: BTreeSet<String>,
+    /// 本事务里发出过 op 或事件的项目（暂扣与否在事务里不变，见 `capture::run` 的检查）。
+    pub published: BTreeSet<String>,
 }
 
 pub(crate) fn take(hooks: &ConnHooks) -> TxState {

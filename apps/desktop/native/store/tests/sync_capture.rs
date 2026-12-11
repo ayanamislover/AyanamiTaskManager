@@ -679,7 +679,7 @@ fn a_store_write_job_is_flushed_before_its_commit() {
 
 /// §2.1 出口表「直接改库」：不同步（评审 R1-P1-01）。没注册钩子的连接写入照常成功（触发器在库里，照样标脏，
 /// 但没有钩子否决提交）；之后有钩子的事务 flush 只认自己插入的标脏，外部那条不读、不删、不发，重开连接也一样。
-/// 外部修改留在 `withheld` 里：本机行与原始头版本从此不同，状态页据此提示（之后对同一单元的写入见 `sync_withhold.rs`）。
+/// 外部修改留在 `withheld` 里：本机行与原始头版本从此不同，状态页据此提示；这个项目之后的本机写入整体暂扣（见 `sync_withhold.rs`）。
 #[test]
 fn a_write_through_a_connection_without_hooks_is_never_sent() {
     let d = dir("raw");
@@ -708,7 +708,7 @@ fn a_write_through_a_connection_without_hooks_is_never_sent() {
     let foreign = vec![("P1".to_string(), "wic".to_string(), "\"W2\"".to_string())];
     assert_eq!(sync::withheld(&c).unwrap(), foreign);
     let n = outbox(&c).len();
-    // 有钩子的事务：没标脏的照常提交；标了脏的只发自己的单元。
+    // 有钩子的事务：没标脏的照常提交；标了脏的照常提交，但 P1 有外部修改，整个项目暂扣（评审 R3），重开连接也一样。
     write(&mut c, "UPDATE work_items SET version = 3 WHERE id = 'W2'");
     write(
         &mut c,
@@ -722,16 +722,11 @@ fn a_write_through_a_connection_without_hooks_is_never_sent() {
         &mut c,
         "UPDATE work_items SET title = 'again' WHERE id = 'W1'",
     );
-    let out = outbox(&c);
-    assert_eq!(out.len(), n + 2);
-    for o in &out[n..] {
-        assert!(
-            op(&o.rec.ops, "wic", &json!("W2")).is_none(),
-            "the external change is not published"
-        );
-    }
+    assert_eq!(outbox(&c).len(), n, "the external change is not published");
     assert_eq!(head_rev(&c, "P1", "wic|\"W2\"").unwrap(), w2_head);
-    assert_eq!(sync::withheld(&c).unwrap(), foreign, "kept as evidence");
+    let mut held = foreign.clone();
+    held.push(("P1".to_string(), "wic".to_string(), "\"W1\"".to_string()));
+    assert_eq!(sync::withheld(&c).unwrap(), held, "kept as evidence");
 }
 
 /// 闭包目标有头版本却不在 `sync_known`（例如 WI-09 换空间后）：原样补发头版本，`r`、`b`、`cr`、镜像都不变，

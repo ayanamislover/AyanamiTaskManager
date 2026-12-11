@@ -1,13 +1,11 @@
-//! flush 的捕获部分（§6.1.2）：读本连接的 `sync_dirty`，交给 [`super::plan`] 算出要发的单元与暂扣的单元，
-//! 把要发的写进原始状态（`sync_heads` / `sync_versions` / `sync_acts` / `sync_rows` / `sync_known`），事件收进
+//! flush 的捕获部分（§6.1.2）：读本连接的 `sync_dirty`，决定哪些项目暂扣，其余交给 [`super::plan`] 算出要发的
+//! 单元，写进原始状态（`sync_heads` / `sync_versions` / `sync_acts` / `sync_rows` / `sync_known`），事件收进
 //! 本事务，最后交给 [`super::records`] 拆分写进发件表。
 //!
 //! 同一事务里每次 flush 都整体重算：先把本事务写过的原始状态恢复成事务开始时的样子，再按本事务标过脏的全部单元
-//! 重新计划。后一次 flush 可能让前一次发出的单元变成暂扣（例如它改成引用一个外部新建的行），重算让结果只取决于
-//! 「事务开始时的原始状态 + 事务末尾的本机行」（评审 R2-P1-01）。
+//! 重新计划，结果只取决于「事务开始时的原始状态 + 事务末尾的本机行」（改了又改回、M 单元的中间值都不留下）。
 
 use atm_sync_protocol::desk::ids::new_ltx;
-use atm_sync_protocol::desk::units::unit_key;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
@@ -117,8 +115,8 @@ fn foreign(
 }
 
 /// 落账。`fresh` 是本连接自上次 flush 以来插进 `sync_dirty` 的 rowid：只认这些行（和本事务暂扣时留下的
-/// [`TxState::kept`]），别的连接留下的行不读、不删（ADR §2.1「直接改库」不同步，R1-P1-01），只用来判断哪些单元
-/// 被外部改过（R2-P1-01）。返回本次发出的单元（投影的输入）。
+/// [`TxState::kept`]），别的连接留下的行不读、不删（ADR §2.1「直接改库」不同步，R1-P1-01），只用来判断哪些项目
+/// 有没发布的外部修改（评审 R3）。返回本次发出的单元（投影的输入）。
 pub(crate) fn run(
     conn: &Connection,
     st: &mut TxState,
@@ -149,37 +147,38 @@ pub(crate) fn run(
         .collect::<rusqlite::Result<HashSet<(String, String)>>>()?;
     let own: HashSet<i64> = fresh.iter().chain(&kept).map(|m| m.rowid).collect();
     let foreign = foreign(conn, &own)?;
+    // 暂扣按项目（评审 R3）：项目里有不属于本事务的标脏，说明它的本机行里有没发布的外部修改。ATM 在这个项目里
+    // 的任何输出——镜像、闭包、事件载荷、从别的行派生的值（摘要草稿、会话复制、未改列的标题……）——都可能带着它，
+    // 所以本事务在这个项目里什么都不发。这些行在事务里不会变（单写者；本连接插的行都是自己的），所以一个项目
+    // 在整个事务里要么一直暂扣、要么一直不暂扣，后一次 flush 不会撤回前一次发出的内容。
+    let held: BTreeSet<String> = foreign.iter().map(|u| u.0.clone()).collect();
+    if let Some(p) = held.intersection(&st.published).next() {
+        return Err(internal(
+            "SYNC_QUARANTINE_CHANGED",
+            format!("项目 {p} 在本事务里先发布、后暂扣"),
+        ));
+    }
     let mut dirty = Vec::new();
     for (project, code, id_text) in st.units.clone() {
+        st.projects.insert(project.clone());
+        if held.contains(&project) {
+            continue;
+        }
         let id: Value = serde_json::from_str(&id_text)
             .map_err(|e| internal("SYNC_UNIT_ID", format!("{code} {id_text}：{e}")))?;
         let unit = units::unit(&code).ok_or_else(|| internal("SYNC_UNKNOWN_UNIT", code.clone()))?;
-        st.projects.insert(project.clone());
         if unit.merge == Merge::Event {
             event(conn, st, &project, &id)?;
         } else {
             dirty.push((project, unit, id));
         }
     }
-    let mut planner = Planner::new(conn, space.site, hlc, scopes, foreign.clone());
+    let mut planner = Planner::new(conn, space.site, hlc, scopes);
     planner.run(st, &dirty)?;
-    let plan = planner.plan;
-    let held = super::withhold::withheld(&plan);
-    // 暂扣单元所在项目的本事务事件一起暂扣：事件载荷可能带着暂扣单元的当前值（例如 `work.updated` 的 `title`）。
-    let held_projects: BTreeSet<String> = held.iter().map(|s| s.0.clone()).collect();
-    for p in &held_projects {
-        st.ev.remove(p);
-    }
-    let sent = super::withhold::sent(&plan, &held);
-    let touched = apply(conn, st, plan, &sent)?;
-    keep_marks(
-        conn,
-        st,
-        fresh.into_iter().chain(kept),
-        &held,
-        &held_projects,
-        &foreign,
-    )?;
+    let touched = apply(conn, st, planner.plan)?;
+    st.published.extend(st.ops.keys().cloned());
+    st.published.extend(st.ev.keys().cloned());
+    keep_marks(conn, st, fresh.into_iter().chain(kept), &held, &foreign)?;
     for project in st.projects.clone() {
         records::write(conn, st, &space, &project)?;
     }
@@ -233,18 +232,14 @@ fn undo(conn: &Connection, st: &mut TxState) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// 要发的单元按计划的顺序写进原始状态与本事务的 op。
+/// 计划里的单元按顺序写进原始状态与本事务的 op。
 fn apply(
     conn: &Connection,
     st: &mut TxState,
     mut plan: plan::Plan,
-    sent: &HashSet<Slot>,
 ) -> rusqlite::Result<Vec<Touched>> {
     let mut touched = Vec::new();
     for slot in plan.order {
-        if !sent.contains(&slot) {
-            continue;
-        }
         let p = plan.items.remove(&slot).expect("planned");
         let (project, key) = (&slot.0, &slot.1);
         match p.effect {
@@ -291,29 +286,23 @@ fn apply(
     Ok(touched)
 }
 
-/// 发出的单元删掉本连接的标脏；暂扣的单元留一行，好让下一次 flush、以后的事务和 [`super::withheld`] 认出它。
-/// 已经有别的标脏（外部的或以前暂扣的）就不用再留。
+/// 暂扣项目里本连接标过脏的单元（含事件）各留一行标脏，好让以后的事务和 [`super::withheld`] 认出它们；这个单元
+/// 已经有别的行（外部的或以前暂扣的）就不用再留。没暂扣的项目删掉本连接的行。
+///
+/// 一个项目在整个事务里暂扣与否不变（见 [`run`]），所以本事务任何一次 flush 标过的单元都在 `rows`（本次新标的
+/// 加上以前留下的）里：前面 flush 发出过的单元所在的项目不会在后面变成暂扣（评审 R3-P1-02）。
 fn keep_marks(
     conn: &Connection,
     st: &mut TxState,
     rows: impl Iterator<Item = Mark>,
-    held: &HashSet<Slot>,
-    held_projects: &BTreeSet<String>,
+    held: &BTreeSet<String>,
     foreign: &HashSet<(String, String, String)>,
 ) -> rusqlite::Result<()> {
     let (mut keep, mut drop) = (Vec::new(), Vec::new());
     let mut seen = HashSet::new();
     for m in rows {
         let unit = (m.project.clone(), m.code.clone(), m.id.clone());
-        let is_held = if m.code == "$ev" {
-            held_projects.contains(&m.project)
-        } else {
-            let id: Value = serde_json::from_str(&m.id)
-                .map_err(|e| internal("SYNC_UNIT_ID", format!("{} {}：{e}", m.code, m.id)))?;
-            let key = unit_key(&m.code, &id).map_err(protocol)?;
-            held.contains(&(m.project.clone(), key))
-        };
-        if is_held && !foreign.contains(&unit) && seen.insert(unit) {
+        if held.contains(&m.project) && !foreign.contains(&unit) && seen.insert(unit) {
             keep.push(m.rowid);
         } else {
             drop.push(m.rowid);

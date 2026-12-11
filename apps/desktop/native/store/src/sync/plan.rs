@@ -1,15 +1,6 @@
-//! flush 的计划与暂扣（§6.1.2；评审 R2-P1-01）。
-//!
-//! ```text
-//! ① 计划：只读地算出本事务要发的每个单元——op、要写的原始状态、它依赖的单元（引用闭包与同行组）
-//! ② 暂扣：内容取自本机当前行、而这个单元有不属于本连接本事务的标脏（外部直接改库，或以前暂扣留下的）→ 暂扣；
-//!         依赖暂扣单元的单元一并暂扣（闭包目标与同行组，见 [`super::withhold`]）
-//! ③ 落库：capture 只把没暂扣的写进原始状态与发件表
-//! ```
-//!
-//! 「直接改库」不同步（ADR §2.1）。镜像取整行当前值，只要单元被外部改过，本机之后对它的写入、闭包对它的
-//! 补发都会把外部修改一起带出去，所以按单元暂扣：它的本事务写入不发，留在 `sync_dirty` 里由
-//! [`crate::sync::withheld`] 列出，等用户在设置页选「发布」或「按云端恢复」（TODO(WI-11)）。
+//! flush 的计划（§6.1.2）：只读地算出本事务要发的每个单元——op 与要写的原始状态，展开引用闭包与同行组；
+//! 由 [`super::capture`] 落库。暂扣（外部直接改过的项目整体不发，评审 R3）在 capture 里按项目决定，被暂扣的
+//! 项目根本不进计划。
 
 use atm_sync_protocol::desk::ids::{Hlc, Rev};
 use atm_sync_protocol::desk::record::{Body, Op, OpKind, Row};
@@ -45,14 +36,8 @@ pub(crate) struct Pending {
     pub id: Value,
     pub op: Op,
     pub effect: Effect,
-    /// 有不属于本连接本事务的标脏，且内容取自本机当前行。
-    pub tainted: bool,
-    /// 事务开始时已在 `sync_known`：接收方已经有这个单元的某个版本，引用它不需要它同时到达。
+    /// 事务开始时已在 `sync_known`（本机发布过或收到过这个单元）：引用它不需要补发。
     pub known: bool,
-    /// 接收方应用它之前必须一起收到的单元（本事务计划里、不在 `sync_known` 的闭包目标与同行组）。
-    pub deps: Vec<Slot>,
-    /// 本连接本事务标过脏（不是闭包带进来的）。
-    pub own: bool,
     mirror: Option<Map<String, Value>>,
 }
 
@@ -68,8 +53,6 @@ pub(crate) struct Planner<'c> {
     pub site: u16,
     pub hlc: Hlc,
     pub scopes: HashSet<(String, String)>,
-    /// 不属于本连接本事务的标脏：`(project, unit_type, unit_id)`。
-    pub foreign: HashSet<(String, String, String)>,
     /// 本连接标脏的单元先各自算好（`None`：范围关着、改回原值、行不在），按需放进计划。
     own: HashMap<Slot, Option<Pending>>,
     pub plan: Plan,
@@ -81,14 +64,12 @@ impl<'c> Planner<'c> {
         site: u16,
         hlc: Hlc,
         scopes: HashSet<(String, String)>,
-        foreign: HashSet<(String, String, String)>,
     ) -> Self {
         Planner {
             conn,
             site,
             hlc,
             scopes,
-            foreign,
             own: HashMap::new(),
             plan: Plan::default(),
         }
@@ -105,14 +86,6 @@ impl<'c> Planner<'c> {
             [project, key],
             |r| r.get(0),
         )
-    }
-
-    fn tainted(&self, project: &str, unit: &Unit, id: &Value) -> rusqlite::Result<bool> {
-        Ok(self.foreign.contains(&(
-            project.to_owned(),
-            unit.code.to_owned(),
-            jcs::to_string(id).map_err(protocol)?,
-        )))
     }
 
     /// 本连接标脏的单元（按标脏顺序）：先各自算出 op，再按顺序放进计划、展开闭包。
@@ -143,10 +116,9 @@ impl<'c> Planner<'c> {
         if self.plan.items.contains_key(slot) {
             return Ok(());
         }
-        let Some(Some(mut p)) = self.own.remove(slot) else {
+        let Some(Some(p)) = self.own.remove(slot) else {
             return Ok(());
         };
-        p.own = true;
         self.insert(slot.clone(), p)
     }
 
@@ -174,46 +146,32 @@ impl<'c> Planner<'c> {
             t
         };
         for (target, tid) in targets {
-            if let Some(dep) = self.ensure(&slot.0, target, &tid)? {
-                let deps = &mut self.plan.items.get_mut(slot).expect("placed").deps;
-                if !deps.contains(&dep) {
-                    deps.push(dep);
-                }
-            }
+            self.ensure(&slot.0, target, &tid)?;
         }
         Ok(())
     }
 
-    /// 闭包目标：接收方没有它（不在 `sync_known`）就一起发，返回依赖边。
-    fn ensure(
-        &mut self,
-        project: &str,
-        code: &'static str,
-        id: &Value,
-    ) -> rusqlite::Result<Option<Slot>> {
+    /// 闭包目标：不在 `sync_known` 就一起发。
+    fn ensure(&mut self, project: &str, code: &'static str, id: &Value) -> rusqlite::Result<()> {
         let slot = (project.to_owned(), unit_key(code, id).map_err(protocol)?);
-        if let Some(p) = self.plan.items.get(&slot) {
-            return Ok((!p.known).then_some(slot));
+        if self.plan.items.contains_key(&slot) {
+            return Ok(());
         }
         if let Some(Some(p)) = self.own.get(&slot) {
-            // 本连接也改了它：已知的等它自己的顺序再放；接收方没有的现在就放，作为依赖。
-            if p.known {
-                return Ok(None);
+            // 本连接也改了它：已知的等它自己的顺序再放，不在 sync_known 的现在就放。
+            if !p.known {
+                self.place(&slot)?;
             }
-            self.place(&slot)?;
-            return Ok(Some(slot));
+            return Ok(());
         }
         if self.known(project, &slot.1)? {
-            return Ok(None);
+            return Ok(());
         }
         let unit = units::unit(code).ok_or_else(|| internal("SYNC_UNKNOWN_UNIT", code))?;
-        match self.forward(project, unit, id, &slot.1)? {
-            Some(p) => {
-                self.insert(slot.clone(), p)?;
-                Ok(Some(slot))
-            }
-            None => Ok(None),
+        if let Some(p) = self.forward(project, unit, id, &slot.1)? {
+            self.insert(slot, p)?;
         }
+        Ok(())
     }
 
     /// 不在 `sync_known` 的闭包目标：有头版本（或事实）就原样补发、带 `fw: 1`（§6.1.4），从没同步过的就是
@@ -268,10 +226,7 @@ impl<'c> Planner<'c> {
                         extra: Map::new(),
                     },
                     effect: Effect::Keep,
-                    tainted: false,
                     known: false,
-                    deps: Vec::new(),
-                    own: false,
                     mirror,
                 }))
             }
@@ -398,10 +353,7 @@ impl<'c> Planner<'c> {
                 extra: Map::new(),
             },
             effect: Effect::Head(head),
-            tainted: self.tainted(project, unit, id)?,
             known: false,
-            deps: Vec::new(),
-            own: false,
             mirror,
         }))
     }
@@ -457,10 +409,7 @@ impl<'c> Planner<'c> {
                 extra: Map::new(),
             },
             effect: Effect::Acts(text(&Value::Object(acts))?),
-            tainted: self.tainted(project, unit, id)?,
             known: false,
-            deps: Vec::new(),
-            own: false,
             mirror: None,
         }))
     }
@@ -484,14 +433,13 @@ impl<'c> Planner<'c> {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let (r, a, effect, fw, tainted) = match stored {
+        let (r, a, effect, fw) = match stored {
             Some((r, a)) => (
                 parse_rev(&r)?,
                 serde_json::from_str::<Map<String, Value>>(&a)
                     .map_err(|e| internal("SYNC_STATE", format!("sync_rows {key}：{e}")))?,
                 Effect::Keep,
                 !own,
-                false,
             ),
             None => {
                 let a = Value::Object(row.mirror.clone());
@@ -501,13 +449,7 @@ impl<'c> Planner<'c> {
                     digest: unit_digest(unit.code, id, Some(&a)).map_err(protocol)?,
                 };
                 let effect = Effect::Fact(r.to_string(), text(&a)?);
-                (
-                    r,
-                    row.mirror,
-                    effect,
-                    false,
-                    self.tainted(project, unit, id)?,
-                )
+                (r, row.mirror, effect, false)
             }
         };
         Ok(Pending {
@@ -524,10 +466,7 @@ impl<'c> Planner<'c> {
                 extra: Map::new(),
             },
             effect,
-            tainted,
             known: false,
-            deps: Vec::new(),
-            own: false,
             mirror: Some(a),
         })
     }

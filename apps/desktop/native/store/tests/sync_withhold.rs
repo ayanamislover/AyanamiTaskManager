@@ -1,6 +1,6 @@
-//! 暂扣（WI-03 评审 R2-P1-01；ADR-019 §2.1「直接改库」不同步）：被外部改过的单元，本机之后对它的写入、闭包对它的
-//! 补发都不发；依赖它的单元（闭包目标、同一业务行的另一组）一起暂扣；同一事务里多次 flush 结果只取决于事务末尾。
-//! 本机写入照常成功。另有 flush 失败的锁存（R2-P2-01）。
+//! 暂扣（WI-03 评审 R2、R3；ADR-019 §2.1「直接改库」不同步）：项目里有外部直接改库留下的标脏，本机之后在这个
+//! 项目里的写入照常成功，但镜像、闭包、事件一概不发，每个写过的单元留一行标脏；别的项目照常。同一事务多次 flush
+//! 时结果只取决于事务末尾。另有 flush 失败的锁存（R2-P2-01）。
 
 mod sync_support;
 
@@ -11,14 +11,22 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use sync_support::*;
 
+/// P1、P2 都开着 base。
 fn setup(name: &str) -> (PathBuf, Connection) {
     let db = dir(name).join("atm.sqlite");
     let c = atm_store::open(&db).unwrap();
     seed(&c, "P1", "AAA", 1);
+    seed(&c, "P2", "BBB", 2);
     join(&c);
     capture(&c, "P1", &["base"]);
+    capture(&c, "P2", &["base"]);
     (db, c)
 }
+
+const EVENT: &str = "INSERT INTO events (project_id, seq, id, type, actor_type, actor_id, session_id, aggregate_type, aggregate_id,
+                                         correlation_id, payload_json, created_at, op_id)
+                     VALUES ('P1', 900, 'E9', 'work.claimed', 'AGENT', 'claude', 'S1', 'WORK_ITEM', 'W2', NULL,
+                             '{\"title\":\"external\"}', '2026-12-10T00:00:00.000Z', 'op')";
 
 /// 没注册钩子的连接（外部工具）改库。
 fn external(db: &Path, sql: &str) {
@@ -70,98 +78,81 @@ fn unit(t: &str, id: &str) -> (String, String) {
     (t.to_owned(), format!("\"{id}\""))
 }
 
-/// 路径一：外部改了任务标题，本机之后只改同一单元（`wic`）的另一列。整个 `wic` 镜像会带上外部标题，所以这次
-/// 写入暂扣：本机写入成功，但不发、头版本不动，`sync_dirty` 只留外部那一行。接收方已有这一行，另一组（`wis`）
-/// 照常单独发出，里面没有标题。
+/// 评审 R2 路径一与 R3-P1-01：外部改了 W2 的标题。之后本机在 P1 里的写入——同一单元的另一列、只改另一组
+/// （`wis`）、别的任务、带着当前标题的事件——都照常成功，但一概不发：原始状态一字节不动，每个写过的单元留一行
+/// 标脏（W2 的 `wic` 已有外部那一行，不再多留）。P2 照常发出。
 #[test]
-fn a_later_write_to_an_externally_changed_unit_is_withheld() {
-    let (db, mut c) = setup("withhold-same-unit");
+fn an_external_change_holds_back_everything_the_project_writes() {
+    let (db, mut c) = setup("withhold-project");
     write(
         &mut c,
         "UPDATE work_items SET title = 'synced' WHERE id = 'W2'",
     );
     let before = raw_state(&c);
-    let w2 = head(&c, "wic|\"W2\"").unwrap();
-    external(&db, "UPDATE work_items SET title = 'raw' WHERE id = 'W2'");
-    write(
-        &mut c,
-        "UPDATE work_items SET description = 'own' WHERE id = 'W2'",
+    external(
+        &db,
+        "UPDATE work_items SET title = 'external' WHERE project_id = 'P1' AND id = 'W2'",
     );
     write(
         &mut c,
-        "UPDATE work_items SET title = 'own again' WHERE id = 'W2'",
+        "UPDATE work_items SET description = 'own' WHERE project_id = 'P1' AND id = 'W2'",
     );
-    assert_eq!(
-        raw_state(&c),
-        before,
-        "nothing published, no raw state moved"
+    write(
+        &mut c,
+        "UPDATE work_items SET reported_progress = 40 WHERE project_id = 'P1' AND id = 'W2'",
     );
-    assert_eq!(head(&c, "wic|\"W2\"").unwrap(), w2);
+    write(
+        &mut c,
+        &format!(
+            "UPDATE work_items SET title = 'w3' WHERE project_id = 'P1' AND id = 'W3'; {EVENT}"
+        ),
+    );
+    assert_eq!(raw_state(&c), before, "nothing of P1 published");
     let (title, description): (String, String) = c
         .query_row(
-            "SELECT title, description FROM work_items WHERE id = 'W2'",
+            "SELECT title, description FROM work_items WHERE project_id = 'P1' AND id = 'W2'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!((title.as_str(), description.as_str()), ("own again", "own"));
-    assert_eq!(held(&c), [unit("wic", "W2")]);
+    assert_eq!((title.as_str(), description.as_str()), ("external", "own"));
     assert_eq!(
-        count(&c, "SELECT count(*) FROM sync_dirty"),
-        1,
-        "the external mark is evidence enough"
+        held(&c),
+        [
+            unit("wic", "W2"),
+            unit("wis", "W2"),
+            unit("wic", "W3"),
+            unit("$ev", "E9")
+        ]
     );
+    assert_eq!(count(&c, "SELECT count(*) FROM sync_dirty"), 4);
 
-    let n = outbox(&c).len();
     write(
         &mut c,
-        "UPDATE work_items SET reported_progress = 40 WHERE id = 'W2'",
+        "UPDATE work_items SET title = 'p2' WHERE project_id = 'P2' AND id = 'W2'",
     );
     let out = outbox(&c);
-    assert_eq!(out.len(), n + 1);
-    let ops = &out[n].rec.ops;
-    assert!(op(ops, "wis", &json!("W2")).is_some());
-    assert!(op(ops, "wic", &json!("W2")).is_none());
-    assert!(!out[n].rec.to_json().to_string().contains("raw"));
-
-    // 引用它的单元照常发出：接收方已有 W2，不需要它同时到达。
-    write(
-        &mut c,
-        "UPDATE work_items SET parent_id = 'W2' WHERE id = 'W3'",
-    );
-    let out = outbox(&c);
-    assert_eq!(out.len(), n + 2);
-    let ops = &out[n + 1].rec.ops;
-    assert!(op(ops, "wic", &json!("W3")).is_some());
-    assert!(op(ops, "wic", &json!("W2")).is_none());
-    assert!(!out[n + 1].rec.to_json().to_string().contains("raw"));
-
-    // 同一事务里既写了暂扣的 W2、又写了引用它的 W3：W2 接收方已有，W3 照常发出。
-    write(
-        &mut c,
-        "UPDATE work_items SET description = 'own2' WHERE id = 'W2'; UPDATE work_items SET title = 'w3' WHERE id = 'W3'",
-    );
-    let out = outbox(&c);
-    assert_eq!(out.len(), n + 3);
-    let ops = &out[n + 2].rec.ops;
-    assert!(op(ops, "wic", &json!("W3")).is_some());
-    assert!(op(ops, "wic", &json!("W2")).is_none());
+    let last = out.last().unwrap();
+    assert_eq!(last.project, "P2");
+    assert!(op(&last.rec.ops, "wic", &json!("W2")).is_some());
+    for o in &out {
+        assert!(!o.rec.to_json().to_string().contains("external"));
+    }
 }
 
-/// 路径二：外部新建了一个任务，本机让另一个任务引用它。目标从没同步过、内容取自外部写入，不能作为本机新版本
-/// 补发；引用它的单元单独发出去，接收方会因为缺父任务一直暂存，所以一起暂扣。不相干的写入照常发出。
+/// 评审 R2 路径二：外部新建 W9，本机让 W1 引用它。W9 不补发，W1 也不发；暂扣列表里有两者。
 #[test]
-fn a_closure_target_created_externally_holds_back_what_references_it() {
+fn a_closure_target_created_externally_holds_back_the_project() {
     let (db, mut c) = setup("withhold-closure");
     write(
         &mut c,
-        "UPDATE work_items SET title = 'synced' WHERE id = 'W1'",
+        "UPDATE work_items SET title = 'synced' WHERE project_id = 'P1' AND id = 'W1'",
     );
     let before = raw_state(&c);
     external(&db, W9);
     write(
         &mut c,
-        "UPDATE work_items SET parent_id = 'W9' WHERE id = 'W1'",
+        "UPDATE work_items SET parent_id = 'W9' WHERE project_id = 'P1' AND id = 'W1'",
     );
     assert_eq!(raw_state(&c), before);
     assert_eq!(head(&c, "wic|\"W9\""), None);
@@ -169,150 +160,80 @@ fn a_closure_target_created_externally_holds_back_what_references_it() {
     for u in [unit("wic", "W9"), unit("wis", "W9"), unit("wic", "W1")] {
         assert!(h.contains(&u), "{u:?} in {h:?}");
     }
-
-    let n = outbox(&c).len();
-    write(
-        &mut c,
-        "UPDATE work_items SET title = 'free' WHERE id = 'W2'",
-    );
-    let out = outbox(&c);
-    assert_eq!(out.len(), n + 1);
-    let ops = &out[n].rec.ops;
-    assert!(op(ops, "wic", &json!("W2")).is_some());
-    assert!(op(ops, "wic", &json!("W9")).is_none());
-    assert!(op(ops, "wic", &json!("W1")).is_none());
-    assert!(!out[n].rec.to_json().to_string().contains("external"));
 }
 
-/// 同一事务多次 flush：第一次发出的单元，第二次改成引用外部新建的行，就整体撤回——发件记录、头版本、版本元数据、
-/// 已知集合都回到事务开始时；反过来，第一次暂扣的单元第二次不再依赖它，就照常发出，暂扣时留下的标脏删掉。
+/// 评审 R3-P1-02 的推演：外部先建了 W9；同一事务里第一次 flush 前新建 W8、让 W1 引用 W8、写一条事件，第二次
+/// flush 前再让 W8 引用 W9。项目从事务一开始就暂扣，第一次 flush 什么都不发，所以第二次没有要撤回的；提交、重开
+/// 连接后，每个写过的单元和事件都在暂扣列表里。
 #[test]
-fn a_later_flush_in_the_same_transaction_can_withdraw_or_release_a_unit() {
-    let (db, mut c) = setup("withhold-reflush");
+fn every_unit_written_in_a_withheld_project_stays_marked_across_flushes() {
+    let (db, mut c) = setup("withhold-multi-flush");
     write(
         &mut c,
-        "UPDATE work_items SET title = 'synced' WHERE id = 'W1'",
+        "UPDATE work_items SET title = 'synced' WHERE project_id = 'P1' AND id = 'W1'",
     );
     external(&db, W9);
     let before = raw_state(&c);
     {
-        // W1 有头版本（恢复成事务开始时的头），W2 从没同步过（删掉头、版本元数据与已知）。
         let tx = c.transaction().unwrap();
+        tx.execute_batch(&format!(
+            "INSERT INTO work_items (project_id, id, local_no, objective_id, type, title, status, priority, created_at, updated_at)
+               VALUES ('P1', 'W8', 8, 'OBJ', 'TASK', 'w8', 'BACKLOG', 'NORMAL', '{T}', '{T}');
+             UPDATE work_items SET parent_id = 'W8' WHERE project_id = 'P1' AND id = 'W1';
+             {EVENT}"
+        ))
+        .unwrap();
+        sync::flush(&tx).unwrap();
+        assert_eq!(raw_state(&tx), before, "held from the first flush on");
         tx.execute(
-            "UPDATE work_items SET title = 't1' WHERE id IN ('W1', 'W2')",
+            "UPDATE work_items SET parent_id = 'W9' WHERE project_id = 'P1' AND id = 'W8'",
             [],
         )
         .unwrap();
-        sync::flush(&tx).unwrap();
-        assert_ne!(
-            raw_state(&tx),
-            before,
-            "the first flush published W1 and W2"
-        );
-        tx.execute(
-            "UPDATE work_items SET parent_id = 'W9' WHERE id IN ('W1', 'W2')",
-            [],
-        )
-        .unwrap();
-        sync::flush(&tx).unwrap();
-        assert_eq!(raw_state(&tx), before, "the second flush withdrew both");
-        tx.commit().unwrap();
-    }
-    assert_eq!(raw_state(&c), before);
-    let h = held(&c);
-    assert!(h.contains(&unit("wic", "W1")) && h.contains(&unit("wic", "W2")));
-
-    let (db2, mut c2) = setup("withhold-release");
-    write(
-        &mut c2,
-        "UPDATE work_items SET title = 'synced' WHERE id = 'W1'",
-    );
-    external(&db2, W9);
-    let n = outbox(&c2).len();
-    {
-        let tx = c2.transaction().unwrap();
-        tx.execute(
-            "UPDATE work_items SET title = 't2', parent_id = 'W9' WHERE id = 'W1'",
-            [],
-        )
-        .unwrap();
-        sync::flush(&tx).unwrap();
-        assert_eq!(outbox(&tx).len(), n);
-        tx.execute("UPDATE work_items SET parent_id = NULL WHERE id = 'W1'", [])
-            .unwrap();
         sync::flush(&tx).unwrap();
         tx.commit().unwrap();
     }
-    let out = outbox(&c2);
-    assert_eq!(out.len(), n + 1);
-    let w1 = op(&out[n].rec.ops, "wic", &json!("W1")).expect("released");
-    assert!(format!("{w1:?}").contains("t2"));
-    assert!(!held(&c2).contains(&unit("wic", "W1")));
-}
-
-/// 同一业务行的各组：接收方还没有这一行时，有一组暂扣就整行暂扣（不发半截，接收方不会因为缺另一组一直暂存）；
-/// 接收方已有这一行时，各组分开处理。
-#[test]
-fn a_new_row_is_never_split_across_withheld_and_sent_groups() {
-    let (db, mut c) = setup("withhold-group-new");
-    let before = raw_state(&c);
-    external(
-        &db,
-        "UPDATE work_items SET last_evidence_at = 'ext' WHERE id = 'W2'",
-    );
-    write(
-        &mut c,
-        "UPDATE work_items SET title = 'own', last_evidence_at = 'own' WHERE id = 'W2'",
-    );
-    assert_eq!(
-        raw_state(&c),
-        before,
-        "W2 is new to receivers: nothing of it goes"
-    );
-    let h = held(&c);
-    assert!(h.contains(&unit("wia", "W2")));
-
-    let (db, mut c) = setup("withhold-group-known");
-    write(
-        &mut c,
-        "UPDATE work_items SET title = 'synced' WHERE id = 'W2'",
-    );
-    external(
-        &db,
-        "UPDATE work_items SET last_evidence_at = 'ext' WHERE id = 'W2'",
-    );
-    let n = outbox(&c).len();
-    write(
-        &mut c,
-        "UPDATE work_items SET title = 'own', last_evidence_at = 'own' WHERE id = 'W2'",
-    );
-    let out = outbox(&c);
-    assert_eq!(out.len(), n + 1);
-    let ops = &out[n].rec.ops;
-    assert!(op(ops, "wic", &json!("W2")).is_some());
-    assert!(op(ops, "wia", &json!("W2")).is_none());
-}
-
-/// 暂扣单元所在项目的本事务事件一起暂扣（事件载荷可能带着暂扣单元的当前值），留一行标脏待处理。
-#[test]
-fn events_of_a_transaction_with_a_withheld_unit_are_withheld_too() {
-    let (db, mut c) = setup("withhold-events");
-    write(
-        &mut c,
-        "UPDATE work_items SET title = 'synced' WHERE id = 'W1'",
-    );
-    external(&db, W9);
-    let before = raw_state(&c);
-    write(
-        &mut c,
-        "UPDATE work_items SET parent_id = 'W9' WHERE id = 'W1';
-         INSERT INTO events (project_id, seq, id, type, actor_type, actor_id, session_id, aggregate_type, aggregate_id,
-                             correlation_id, payload_json, created_at, op_id)
-         VALUES ('P1', 900, 'E9', 'work.moved', 'AGENT', 'claude', 'S1', 'WORK_ITEM', 'W1', NULL, '{\"title\":\"external\"}',
-                 '2026-12-10T00:00:00.000Z', 'op')",
-    );
+    drop(c);
+    let c = atm_store::open(&db).unwrap();
     assert_eq!(raw_state(&c), before);
-    assert!(held(&c).contains(&unit("$ev", "E9")));
+    let h = held(&c);
+    for u in [
+        unit("wic", "W1"),
+        unit("wic", "W8"),
+        unit("wis", "W8"),
+        unit("$ev", "E9"),
+    ] {
+        assert!(h.contains(&u), "{u:?} in {h:?}");
+    }
+}
+
+/// 同一事务多次 flush 整体重算：第一次 flush 因引用带进来的从没同步过的目标，第二次不再引用时连同它的头版本、
+/// 版本元数据、已知一起撤掉；改回原值的单元恢复事务开始时的头版本。原始状态回到事务开始时。
+#[test]
+fn a_later_flush_drops_what_the_transaction_no_longer_needs() {
+    let (_db, mut c) = setup("withhold-reflush");
+    write(
+        &mut c,
+        "UPDATE work_items SET title = 'synced' WHERE project_id = 'P1' AND id = 'W1'",
+    );
+    let before = raw_state(&c);
+    let tx = c.transaction().unwrap();
+    tx.execute(
+        "UPDATE work_items SET parent_id = 'W2' WHERE project_id = 'P1' AND id = 'W1'",
+        [],
+    )
+    .unwrap();
+    sync::flush(&tx).unwrap();
+    assert!(head(&tx, "wic|\"W2\"").is_some(), "W2 rode along");
+    tx.execute(
+        "UPDATE work_items SET parent_id = NULL WHERE project_id = 'P1' AND id = 'W1'",
+        [],
+    )
+    .unwrap();
+    sync::flush(&tx).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(raw_state(&c), before);
+    assert!(held(&c).is_empty());
 }
 
 /// R2-P2-01：一次 flush 失败后，之后的 flush 一律报错、提交被否决，直到回滚；回滚后一切照常。
