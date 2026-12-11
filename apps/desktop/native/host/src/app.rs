@@ -1900,10 +1900,12 @@ impl App {
                 assets::serve(&renderer_dir, &request)
             })
             .with_ipc_handler(move |request| {
+                // 接管 wry 交来的那一份正文（不复制，评审 r2 P1-02）。
+                let (source, body) = bridge::Message::from_request(request);
                 let _ = ipc_proxy.send_event(UserEvent::Ipc {
                     generation,
-                    source: request.uri().to_string(),
-                    body: bridge::Message::copy_from(request.body()),
+                    source,
+                    body,
                 });
             })
             .with_navigation_handler(assets::navigation_allowed_owned)

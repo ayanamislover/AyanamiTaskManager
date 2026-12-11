@@ -615,3 +615,51 @@ fn secret_bodies_skip_the_generic_body_parser() {
     // 阳性对照：扫描认得出违规。
     assert!("let v = i.get(\"valueBase64\");".contains("i.get("));
 }
+
+/// 评审 r2 P1-03：写入路由的正文在每条路径上（成功、字段拒绝、服务拒绝、JSON 语法错误）都不留下没抹掉的明文：
+/// 解出来的值的 base64 文本与备注，在释放前被写成全零（观察那块分配本身，`atm_vault::plain::observe`）。
+#[test]
+fn write_bodies_are_scrubbed_on_every_path() {
+    use atm_ui_bridge::Request;
+    let w = vault_world("vault-body-scrub");
+    let value = atm_vault::codec::to_base64url(b"VALUE-SENTINEL-0123456789-abcdefghij");
+    // 备注带转义（解码后 27 字节），确认带转义的字符串也由我们解码、也被抹掉。
+    let note = r#"NOTE-SENTINEL\n\"quoted\"-0123"#;
+    let note_len = 27;
+    let body = |name: &str, kind: &str| {
+        format!(r#"{{"name":"{name}","kind":"{kind}","valueBase64":"{value}","note":"{note}"}}"#)
+    };
+    let created = body("OK_NAME", "env");
+    let cases: Vec<(&str, String, u16, bool)> = vec![
+        // 成功：备注移交给 SecretText（由 Zeroizing 抹掉），这里观察到的是值的 base64 文本。
+        ("success", created.clone(), 201, false),
+        ("field", body("K2", "nope"), 400, true),
+        ("service", body("OK_NAME", "env"), 409, false),
+        (
+            "syntax",
+            format!("{},", &created[..created.len() - 1]),
+            400,
+            true,
+        ),
+    ];
+    for (name, text, status, note_seen) in cases {
+        atm_vault::plain::observe::start();
+        let r = w.ui.dispatch(
+            &user(),
+            Request {
+                method: "POST",
+                target: "/api/v1/vault/items",
+                body: Some(text.as_bytes()),
+            },
+        );
+        let seen = atm_vault::plain::observe::finish();
+        assert_eq!(r.status, status, "{name}: {}", r.body);
+        let sizes: Vec<usize> = seen.iter().map(Vec::len).collect();
+        assert!(sizes.contains(&value.len()), "{name}: {sizes:?}");
+        assert_eq!(sizes.contains(&note_len), note_seen, "{name}: {sizes:?}");
+        assert!(
+            seen.iter().all(|b| b.iter().all(|&x| x == 0)),
+            "{name}: a scrubbed string still holds data"
+        );
+    }
+}

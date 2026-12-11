@@ -102,11 +102,19 @@ function toBase64Url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
 }
 
-/** 线上的写法：`value` 换成 `valueBase64`，其余字段原样。 */
+/**
+ * 线上的写法：`value` 换成 `valueBase64`，其余字段原样。编码用的字节缓冲是这里自己建的可变内存，用完清零
+ * （评审 r2 P1-02）；JS 字符串本身不可变、无法原地擦除，那是 WebView/JS 引擎的平台限制。
+ */
 function onTheWire<T extends object>(input: T): Omit<T, "value"> & { valueBase64?: string } {
   if (!("value" in input) || typeof input.value !== "string") return input;
   const { value, ...rest } = input as T & { value: string };
-  return { ...rest, valueBase64: toBase64Url(new TextEncoder().encode(value)) };
+  const bytes = new TextEncoder().encode(value);
+  try {
+    return { ...rest, valueBase64: toBase64Url(bytes) };
+  } finally {
+    bytes.fill(0);
+  }
 }
 
 export function createVaultSurface(request: ClientRequest) {

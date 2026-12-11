@@ -178,10 +178,47 @@ pub fn jcs_value(out: &mut dyn Sink, value: &Value) {
 /// 抹掉 JSON 值里全部字符串（含对象的值，不含键）的内容，连同未用的容量。
 pub fn scrub_json(value: &mut Value) {
     match value {
-        Value::String(s) => s.zeroize(),
+        Value::String(s) => {
+            s.zeroize();
+            #[cfg(any(test, feature = "observe"))]
+            observe::record(s);
+        }
         Value::Array(items) => items.iter_mut().for_each(scrub_json),
         Value::Object(map) => map.values_mut().for_each(scrub_json),
         _ => {}
+    }
+}
+
+/// 测试用的观察点（评审 r2 P2-02）：在这个线程上记下每个被 [`scrub_json`] 抹过的字符串，抹完之后、释放之前，
+/// 它整块分配里的字节。用例据此确认内存真的被写成了零，而不只是「析构跑过」。只在本 crate 的测试与
+/// `observe` 特性（其他 crate 的测试打开）下存在；没调 [`observe::start`] 的线程什么都不记。
+#[cfg(any(test, feature = "observe"))]
+pub mod observe {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SEEN: RefCell<Option<Vec<Vec<u8>>>> = const { RefCell::new(None) };
+    }
+
+    /// 开始在这个线程上记录（清掉之前的）。
+    pub fn start() {
+        SEEN.with(|seen| *seen.borrow_mut() = Some(Vec::new()));
+    }
+
+    /// 停止记录，交出记下的内容：每个字符串一项，长度是它的容量。
+    pub fn finish() -> Vec<Vec<u8>> {
+        SEEN.with(|seen| seen.borrow_mut().take().unwrap_or_default())
+    }
+
+    pub(crate) fn record(s: &String) {
+        SEEN.with(|seen| {
+            if let Some(out) = seen.borrow_mut().as_mut() {
+                // SAFETY: 字符串还活着，`[as_ptr, as_ptr + capacity)` 是它自己的分配；zeroize 把整块容量都写过，
+                // 每个字节都已初始化。
+                let bytes = unsafe { std::slice::from_raw_parts(s.as_ptr(), s.capacity()) };
+                out.push(bytes.to_vec());
+            }
+        });
     }
 }
 

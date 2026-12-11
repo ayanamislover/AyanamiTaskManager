@@ -330,6 +330,7 @@ impl Service {
     /// 不记的：能力检查的拒绝（调用方在进来之前就挡掉了，Agent 的拒绝保持零副作用，守卫②）；`INTERNAL_ERROR`、
     /// `STORE_BUSY`、`SERVICE_UNAVAILABLE` 这类不是「拒绝」而是没做成的（§6.14 的 `FAILED:` 只给运行，§5.4）；
     /// `VAULT_UNAVAILABLE`（密钥库整体不可用时什么都不写，库与文件保持原样，评审 r1 P1-01）。
+    /// 密钥库不可用（没接上、DPAPI 不可用、keyring 解不开、缺库里在用的 LK）时一律不写，不论原来是什么错误码。
     /// 记录本身写不进去时不改变原来的结果。
     pub(crate) fn vault_refusal_audit<T>(
         &self,
@@ -360,7 +361,18 @@ impl Service {
             .map(str::to_owned)
             .into_iter()
             .collect();
+        // 只在密钥库确实可用时写（评审 r2 P1-01）：参数校验可能先于可用性检查失败，所以不能只看原来的错误码。
+        // 与业务入口同一套检查：接上了、打开时的检查通过、库里引用的 LK 在 keyring 里（同一个写事务里核对）。
+        let Ok(vault) = self.vault().map(Arc::clone) else {
+            return result;
+        };
+        let Ok(keys) = vault.snapshot() else {
+            return result;
+        };
         let _ = self.store().write(move |tx| {
+            if keys::require_keys(tx, &vault, &keys).is_err() {
+                return Ok(());
+            }
             audit::write(
                 tx,
                 who,

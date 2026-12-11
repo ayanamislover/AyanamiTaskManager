@@ -8,6 +8,10 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+# 测试用的清零观察点（`plain::observe`，评审 r2 P2-02）：只由其他 crate 的 dev-dependencies 打开，不进正式构建。
+observe = []
+
 [dependencies]
 # 与 atm-sync-protocol 同一版本（AES-256-GCM、HKDF-SHA256、SHA-256）：阶段 A 不新增依赖（ADR-020「后果」）。
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }

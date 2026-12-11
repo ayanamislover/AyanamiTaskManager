@@ -335,6 +335,20 @@ fn updates_and_deletes_keep_the_old_value_in_history() {
     );
 }
 
+/// 阳性对照：可用时，同一组不合格写入各留一条 `REFUSED:` 记录（不可用时的「什么都不写」才有意义）。
+#[test]
+fn invalid_writes_are_recorded_while_the_vault_is_available() {
+    let w = vault_world("vault-invalid-recorded");
+    let n = invalid_writes(&w.svc, "01JFZ8M2Q4G7R5T6Y8V9W0X1V1").len() as i64;
+    assert_eq!(
+        q::<i64>(
+            &w,
+            "SELECT count(*) FROM vault_audit WHERE result LIKE 'REFUSED:%'"
+        ),
+        n
+    );
+}
+
 #[test]
 fn limits_and_names_are_checked_before_anything_is_written() {
     let w = vault_world("vault-limits");
@@ -615,6 +629,45 @@ fn every_entry_of(
     ]
 }
 
+/// 参数不合格的写入（名字、备注、值、同步标记、修改的名字与备注）。这些校验可能先于可用性检查失败；不可用时
+/// 也一律不写库（评审 r2 P1-01）。返回每一次的错误码（不可用时是哪个码都行，要紧的是什么都没写）。
+fn invalid_writes(s: &atm_service::write::Service, id: &str) -> Vec<ErrorCode> {
+    let p = user();
+    let mut synced = new_item("A", b"v", "");
+    synced.sync = true;
+    let mut out: Vec<ErrorCode> = [
+        new_item("bad name", b"v", ""),
+        new_item("A", b"v", &"n".repeat(NOTE_MAX + 1)),
+        new_item("A", &vec![b'x'; ENV_MAX + 1], ""),
+        new_item("A", b"has\0nul", ""),
+        synced,
+    ]
+    .into_iter()
+    .map(|item| code(s.vault_create_item(&p, item).unwrap_err()))
+    .collect();
+    for patch in [
+        ItemPatch {
+            version: 1,
+            name: Some("bad name".into()),
+            ..Default::default()
+        },
+        ItemPatch {
+            version: 1,
+            note: Some(SecretText::copy_from(&"n".repeat(NOTE_MAX + 1))),
+            ..Default::default()
+        },
+        ItemPatch {
+            version: 1,
+            value: Some(SecretBytes::new(vec![b'x'; ENV_MAX + 1])),
+            ..Default::default()
+        },
+    ] {
+        out.push(code(s.vault_update_item(&p, id, patch).unwrap_err()));
+    }
+    out.push(code(s.vault_delete_item(&p, "not-an-id", 1).unwrap_err()));
+    out
+}
+
 fn vault_rows(w: &World) -> i64 {
     q(
         w,
@@ -634,6 +687,7 @@ fn without_dpapi_the_whole_vault_is_unavailable() {
     for (entry, c) in every_entry(&w, &user()) {
         assert_eq!(c, ErrorCode::VAULT_UNAVAILABLE, "{entry}");
     }
+    invalid_writes(&w.svc, "01JFZ8M2Q4G7R5T6Y8V9W0X1V1");
     let e = w.svc.vault_list_items(&user()).unwrap_err();
     assert_eq!(e.reason, Some("VAULT_DPAPI_UNAVAILABLE"));
     assert!(e.details.is_empty(), "{:?}", e.details);
@@ -646,6 +700,8 @@ fn without_dpapi_the_whole_vault_is_unavailable() {
     for (entry, c) in every_entry(&bare, &user()) {
         assert_eq!(c, ErrorCode::VAULT_UNAVAILABLE, "{entry}");
     }
+    invalid_writes(&bare.svc, "01JFZ8M2Q4G7R5T6Y8V9W0X1V1");
+    assert_eq!(vault_rows(&bare), 0);
 }
 
 /// keyring 在、但这个 Windows 账户解不开（另一个用户的 DPAPI），或库引用的 LK 不在 keyring 里：同样不可用，
@@ -693,6 +749,7 @@ fn a_keyring_that_does_not_open_or_lacks_the_active_key_makes_the_vault_unavaila
     for (entry, c) in every_entry_of(&other_user, &user()) {
         assert_eq!(c, ErrorCode::VAULT_UNAVAILABLE, "{entry}");
     }
+    invalid_writes(&other_user, &a.id);
     drop(other_user);
     assert_eq!(std::fs::read(&keyring).unwrap(), sealed);
     assert_eq!(vault_rows(&w), rows);
@@ -728,6 +785,7 @@ fn a_keyring_that_does_not_open_or_lacks_the_active_key_makes_the_vault_unavaila
     for (entry, c) in every_entry_of(&missing, &user()) {
         assert_eq!(c, ErrorCode::VAULT_UNAVAILABLE, "{entry}");
     }
+    invalid_writes(&missing, &a.id);
     assert!(!keyring.exists(), "a rotation wrote a new keyring");
     drop(missing);
     assert_eq!(vault_rows(&w), rows);

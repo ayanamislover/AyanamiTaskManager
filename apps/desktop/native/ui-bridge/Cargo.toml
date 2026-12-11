@@ -26,6 +26,8 @@ serde_json = { workspace = true }
 zeroize = "1"
 
 [dev-dependencies]
+# 清零观察点（atm_vault::plain::observe，评审 r2 P1-03 / P2-02）：只在测试构建里打开。
+atm-vault = { path = "../vault", features = ["observe"] }
 atm-sync = { path = "../sync" }
 atm-store = { path = "../store" }
 rusqlite = { version = "0.39", features = ["bundled"] }

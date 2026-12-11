@@ -11,6 +11,7 @@
 
 pub mod acl;
 pub mod codec;
+pub mod json;
 pub mod keyfile;
 pub mod keyring;
 pub mod limits;

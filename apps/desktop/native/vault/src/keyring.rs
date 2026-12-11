@@ -10,6 +10,7 @@ use std::fmt;
 use zeroize::Zeroize;
 
 use crate::VaultError;
+use crate::json;
 use crate::limits::{KEY_BYTES, VAULT_FORMAT};
 use crate::plain::{
     Sink, b64url_decode_secret, b64url_write, jcs_string, jcs_value, scrub_json, sized,
@@ -30,10 +31,6 @@ struct Rest(Map<String, Value>);
 
 impl Drop for Rest {
     fn drop(&mut self) {
-        #[cfg(test)]
-        if !self.0.is_empty() {
-            tests::SCRUBBED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
         self.0.values_mut().for_each(scrub_json);
     }
 }
@@ -64,26 +61,22 @@ impl Keyring {
 
     /// 解析明文。`v` 不是 1、`lk` 缺失或格式不对、`ver` 重复或不是正整数、钥匙不是 32 字节 → 损坏。
     ///
-    /// 解析出的 JSON 先交给会清零的 [`Rest`] 持有：成功时整份留作 E4，任何一步失败都随它抹掉。框架内部的残留：
-    /// 带转义的字符串会先进 serde_json 解析器内部的临时缓冲（scratch）再复制出来，那块缓冲在这次解析返回前释放、
-    /// 不清零，外面拿不到。
+    /// 解析走会清零的 [`json::parse`]（评审 r2 P1-03）：字符串不经 serde_json 的临时缓冲，解析到一半失败时已经解出的
+    /// 部分随它抹掉；解析成功后整份交给会清零的 [`Rest`] 持有，之后任何一步失败都随它抹掉，成功时留作 E4。
     pub fn parse(plain: &SecretBytes) -> Result<Self, VaultError> {
-        let mut parsed = match serde_json::from_slice::<Value>(plain.expose_secret()) {
-            Ok(Value::Object(map)) => Rest(map),
-            Ok(mut other) => {
-                scrub_json(&mut other);
-                return Err(VaultError::Corrupt);
-            }
-            Err(_) => return Err(VaultError::Corrupt),
+        let mut doc = json::parse(plain.expose_secret()).map_err(|_| VaultError::Corrupt)?;
+        let mut parsed = match &mut *doc {
+            Value::Object(map) => Rest(std::mem::take(map)),
+            _ => return Err(VaultError::Corrupt),
         };
-        let v = parsed.0.remove("v");
+        if parsed.0.get("v").and_then(Value::as_u64) != Some(u64::from(VAULT_FORMAT)) {
+            return Err(VaultError::Corrupt);
+        }
+        parsed.0.remove("v");
         let lk = parsed
             .0
             .remove("lk")
             .map(|lk| Rest(Map::from_iter([("lk".to_owned(), lk)])));
-        if v.as_ref().and_then(Value::as_u64) != Some(u64::from(VAULT_FORMAT)) {
-            return Err(VaultError::Corrupt);
-        }
         let Some(Value::Array(items)) = lk.as_ref().map(|l| &l.0["lk"]) else {
             return Err(VaultError::Corrupt);
         };
@@ -197,19 +190,16 @@ impl Keyring {
 mod tests {
     use super::*;
 
-    /// 清零了多少份非空的 [`Rest`]（用例核对成功、失败两条路径都会抹掉解析出的 E4 字段）。
-    pub(super) static SCRUBBED: std::sync::atomic::AtomicUsize =
-        std::sync::atomic::AtomicUsize::new(0);
-
-    /// E4 的哨兵既不出现在 `Debug` 里，解析成功或失败时那份 JSON 都会被抹掉；写出的明文一次分配、大小正好。
+    /// E4 的哨兵不出现在 `Debug` 里；写出的明文一次分配、大小正好；解析成功（随后析构）、语义拒绝（`v` 不对）、
+    /// JSON 语法错误三条路径上，装过哨兵的那块内存在释放前都被写成全零（评审 r2 P2-02：观察内存本身，不数析构）。
     #[test]
     fn e4_fields_are_redacted_and_scrubbed() {
-        use std::sync::atomic::Ordering::SeqCst;
         let key = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE";
+        const VK: &str = "E4-SENTINEL-vk-0123456789";
+        const SK: &str = "E4-SENTINEL-sk-01234567890123";
         let good = format!(
-            r#"{{"v":1,"lk":[{{"ver":1,"key":"{key}"}}],"vk":[{{"key":"E4-SENTINEL-vk"}}],"id":{{"sk":"E4-SENTINEL-sk"}}}}"#
+            r#"{{"v":1,"lk":[{{"ver":1,"key":"{key}"}}],"vk":[{{"key":"{VK}"}}],"id":{{"sk":"{SK}"}}}}"#
         );
-        let before = SCRUBBED.load(SeqCst);
         let k = Keyring::parse(&plain(&good)).unwrap();
         let shown = format!("{k:?}");
         assert!(
@@ -222,16 +212,41 @@ mod tests {
         );
         let out = k.to_plain().unwrap();
         assert_eq!(out.capacity(), out.len());
+        drop(out);
         drop(k);
-        // 解析中途失败（`v` 不对）：已经解析出的 E4 字段同样抹掉。
-        let bad = good.replace(r#""v":1"#, r#""v":9"#);
-        assert!(Keyring::parse(&plain(&bad)).is_err());
-        // 成功的那份（drop）、`lk` 的临时容器两次，失败的那份与它的 `lk` 两次。
-        assert!(
-            SCRUBBED.load(SeqCst) - before >= 3,
-            "{}",
-            SCRUBBED.load(SeqCst) - before
-        );
+
+        let semantic = good.replace(r#""v":1"#, r#""v":9"#);
+        // 最后一个 `}` 换成 `,`：整份读到末尾才发现不合格，此前解出的字符串都在半成品里。
+        let syntax = format!("{},", &good[..good.len() - 1]);
+        for (name, run) in [
+            (
+                "success",
+                Box::new(|| drop(Keyring::parse(&plain(&good)).unwrap())) as Box<dyn FnOnce()>,
+            ),
+            (
+                "semantic",
+                Box::new(|| assert!(Keyring::parse(&plain(&semantic)).is_err())),
+            ),
+            (
+                "syntax",
+                Box::new(|| assert!(Keyring::parse(&plain(&syntax)).is_err())),
+            ),
+        ] {
+            crate::plain::observe::start();
+            run();
+            let seen = crate::plain::observe::finish();
+            let sizes: Vec<usize> = seen.iter().map(Vec::len).collect();
+            assert!(
+                sizes.contains(&VK.len())
+                    && sizes.contains(&SK.len())
+                    && sizes.contains(&key.len()),
+                "{name}: {sizes:?}"
+            );
+            assert!(
+                seen.iter().all(|b| b.iter().all(|&x| x == 0)),
+                "{name}: a scrubbed string still holds data"
+            );
+        }
     }
 
     fn plain(text: &str) -> SecretBytes {

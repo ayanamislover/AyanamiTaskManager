@@ -3,13 +3,11 @@
 //!
 //! - 值只出现在请求里（`POST /items`、`PATCH /items/:id`），响应不回值；错误只有常量说明与允许字段（§6.14）：
 //!   这里的参数错误不回显输入。
-//! - **值的写法**：`valueBase64`（RFC 4648 §5 base64url，不带补位）。只有这一种：base64url 里没有需要 JSON 转义的
-//!   字符，解析时直接借用请求体，不经 serde_json 的临时缓冲；客户端把文本值先按 UTF-8 编成它。
-//! - **明文的生命周期**（评审 r1 P1-02）：这两条路由不经通用的 [`Input`] 正文（那会把整份正文复制进普通的
-//!   `serde_json::Map`），而是用 [`WriteBody`] 借用请求体解析，值直接解码进会清零的 [`SecretBytes`]，备注复制进
-//!   [`SecretText`]；请求体本身由宿主持有并在请求结束时清零（`host/src/ui_api.rs`）。框架内部的残留：备注带转义时
-//!   serde_json 先解到解析器内部的临时缓冲再复制出来（随后由 `WriteBody` 的析构抹掉那份复制），临时缓冲在解析
-//!   返回前释放、不清零，外面拿不到；正文 JSON 不合格而解析中途失败时，已经解出来的带转义的字符串同样不受控。
+//! - **值的写法**：`valueBase64`（RFC 4648 §5 base64url，不带补位）。只有这一种；客户端把文本值先按 UTF-8 编成它。
+//! - **明文的生命周期**（评审 r1 P1-02、r2 P1-03）：这两条路由不经通用的 [`Input`] 正文（那会把整份正文复制进
+//!   普通的 `serde_json::Map`），也不经 serde：[`WriteBody`] 用会清零的 [`atm_vault::json`] 解析请求体，字符串不经
+//!   解析器的临时缓冲，任何一步失败（语法、字段、服务拒绝）时已经解出的字符串都在释放前抹掉；值直接解码进会清零的
+//!   [`SecretBytes`]，备注移交给 [`SecretText`]。请求体本身由宿主持有并在请求结束时清零（`host/src/ui_api.rs`）。
 //! - **大小**（评审 r1 P1-06）：这两条路由的请求体上限是 [`WRITE_BODY_MAX`]，按 `FILE_MAX` 的明文经 base64url
 //!   编码、再加上名字与（最坏全部转义的）备注算出；解码后仍按明文字节检查 `ENV_MAX` / `FILE_MAX`。
 
@@ -19,13 +17,11 @@ use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::Principal;
 use atm_service::vault::items::{ItemPatch, NewItem, Written};
 use atm_service::vault::restore::RestoreWhen;
+use atm_vault::json::Doc;
 use atm_vault::local::Kind;
 use atm_vault::plain::b64url_decode_secret;
 use atm_vault::secret::{SecretBytes, SecretText};
-use serde::Deserialize;
 use serde_json::{Value, json};
-use std::borrow::Cow;
-use zeroize::Zeroize;
 
 type Out = Result<Reply, Reply>;
 
@@ -69,79 +65,111 @@ pub(crate) fn takes_secret_body(n: u16) -> bool {
     matches!(n, 118 | 119)
 }
 
-/// 写入路由的正文。字符串字段借用请求体（没有转义时）；有转义时 serde 给出的那份复制在析构时抹掉。
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WriteBody<'a> {
-    #[serde(borrow, default)]
-    name: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    kind: Option<Cow<'a, str>>,
-    #[serde(rename = "valueBase64", borrow, default)]
-    value_base64: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    note: Option<Cow<'a, str>>,
-    #[serde(default)]
-    sync: Option<bool>,
-    #[serde(default)]
-    version: Option<i64>,
-}
+/// 写入路由正文里认得的字段（其余一律拒绝，同原来的 `deny_unknown_fields`）。
+const WRITE_FIELDS: [&str; 6] = ["name", "kind", "valueBase64", "note", "sync", "version"];
 
-impl Drop for WriteBody<'_> {
-    fn drop(&mut self) {
-        for field in [&mut self.value_base64, &mut self.note] {
-            if let Some(Cow::Owned(text)) = field {
-                text.zeroize();
-            }
+/// 写入路由的正文（评审 r2 P1-03）：用会清零的 [`atm_vault::json::parse_strict`] 解析请求体，不经 serde。
+/// 字符串不经 serde_json 的临时缓冲；解析到一半失败、字段检查不通过、服务拒绝时，已经解出的字符串（值的 base64
+/// 文本、备注）都随 [`Doc`] 在释放前抹掉。备注直接移交给 [`SecretText`]（不复制），值从 base64url 直接解码进
+/// [`SecretBytes`]。
+struct WriteBody(Doc);
+
+fn parse_body(body: Option<&[u8]>) -> Result<WriteBody, Reply> {
+    let doc =
+        atm_vault::json::parse_strict(body.unwrap_or_default()).map_err(|_| invalid("body"))?;
+    match &*doc {
+        Value::Object(map) if map.keys().all(|k| WRITE_FIELDS.contains(&k.as_str())) => {
+            Ok(WriteBody(doc))
         }
+        _ => Err(invalid("body")),
     }
 }
 
-fn parse_body(body: Option<&[u8]>) -> Result<WriteBody<'_>, Reply> {
-    serde_json::from_slice(body.unwrap_or_default()).map_err(|_| invalid("body"))
-}
+impl WriteBody {
+    /// 没给或为 `null` 时是 `None`；类型不对是正文不合格（同原来的反序列化）。
+    fn field(&self, key: &str) -> Option<&Value> {
+        self.0.get(key).filter(|v| !v.is_null())
+    }
 
-fn kind(b: &WriteBody<'_>) -> Result<Kind, Reply> {
-    b.kind
-        .as_deref()
-        .and_then(Kind::parse)
-        .ok_or_else(|| invalid("kind"))
-}
+    fn str(&self, key: &str) -> Result<Option<&str>, Reply> {
+        match self.field(key) {
+            None => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s)),
+            Some(_) => Err(invalid("body")),
+        }
+    }
 
-/// `valueBase64` 解码进会清零的缓冲区；没给时是 `None`。
-fn value(b: &WriteBody<'_>) -> Result<Option<SecretBytes>, Reply> {
-    b.value_base64
-        .as_deref()
-        .map(|text| b64url_decode_secret(text).ok_or_else(|| invalid("valueBase64")))
-        .transpose()
-}
+    fn bool(&self, key: &str) -> Result<Option<bool>, Reply> {
+        match self.field(key) {
+            None => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(*b)),
+            Some(_) => Err(invalid("body")),
+        }
+    }
 
-fn note(b: &WriteBody<'_>) -> Option<SecretText> {
-    b.note.as_deref().map(SecretText::copy_from)
+    fn i64(&self, key: &str) -> Result<Option<i64>, Reply> {
+        match self.field(key) {
+            None => Ok(None),
+            Some(v) => v.as_i64().map(Some).ok_or_else(|| invalid("body")),
+        }
+    }
+
+    fn kind(&self) -> Result<Kind, Reply> {
+        self.str("kind")?
+            .and_then(Kind::parse)
+            .ok_or_else(|| invalid("kind"))
+    }
+
+    /// `valueBase64` 解码进会清零的缓冲区；没给时是 `None`。
+    fn value(&self) -> Result<Option<SecretBytes>, Reply> {
+        self.str("valueBase64")?
+            .map(|text| b64url_decode_secret(text).ok_or_else(|| invalid("valueBase64")))
+            .transpose()
+    }
+
+    /// 备注整份移交给 [`SecretText`]（不复制）。
+    fn note(&mut self) -> Result<Option<SecretText>, Reply> {
+        self.str("note")?;
+        Ok(match self.0.get_mut("note") {
+            Some(Value::String(text)) => Some(SecretText::new(std::mem::take(text))),
+            _ => None,
+        })
+    }
+
+    fn validate(&self) -> Result<(), Reply> {
+        self.str("name")?;
+        self.str("kind")?;
+        self.str("valueBase64")?;
+        self.str("note")?;
+        self.bool("sync")?;
+        self.i64("version")?;
+        Ok(())
+    }
 }
 
 /// #118、#119：请求体由调用方持有（宿主在请求结束时清零），这里只借用。
 pub(crate) fn write(ui: &Ui, p: &Principal, n: u16, i: &Input, body: Option<&[u8]>) -> Reply {
     let s = &ui.svc;
     let out = (|| -> Out {
-        let b = parse_body(body)?;
+        let mut b = parse_body(body)?;
+        b.validate()?;
         match n {
             118 => {
                 let item = NewItem {
-                    name: b.name.as_deref().ok_or_else(|| invalid("name"))?.to_owned(),
-                    kind: kind(&b)?,
-                    value: value(&b)?.ok_or_else(|| invalid("valueBase64"))?,
-                    note: note(&b).unwrap_or_default(),
-                    sync: b.sync.unwrap_or(false),
+                    name: b.str("name")?.ok_or_else(|| invalid("name"))?.to_owned(),
+                    kind: b.kind()?,
+                    value: b.value()?.ok_or_else(|| invalid("valueBase64"))?,
+                    note: b.note()?.unwrap_or_default(),
+                    sync: b.bool("sync")?.unwrap_or(false),
                 };
                 svc(s.vault_create_item(p, item)).map(|w| Reply::created(written(w)))
             }
             119 => {
                 let patch = ItemPatch {
-                    version: b.version.ok_or_else(|| invalid("version"))?,
-                    name: b.name.as_deref().map(str::to_owned),
-                    value: value(&b)?,
-                    note: note(&b),
+                    version: b.i64("version")?.ok_or_else(|| invalid("version"))?,
+                    name: b.str("name")?.map(str::to_owned),
+                    value: b.value()?,
+                    note: b.note()?,
                 };
                 svc(s.vault_update_item(p, i.param("id"), patch))
                     .map(|w| Reply::ok(json!({ "version": w.version })))

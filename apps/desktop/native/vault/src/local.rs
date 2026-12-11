@@ -10,12 +10,12 @@
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use hkdf::Hkdf;
-use serde::Deserialize;
+use serde_json::Value;
 use sha2::Sha256;
-use std::borrow::Cow;
 
 use crate::VaultError;
 use crate::codec::{Field, lp};
+use crate::json;
 use crate::limits::{NONCE_BYTES, TAG_BYTES, VAULT_FORMAT};
 use crate::plain::{b64url_decode_secret, b64url_write, jcs_string, sized};
 use crate::secret::{Key32, SecretBytes, SecretText};
@@ -97,33 +97,27 @@ pub fn encode_plain(value: &[u8], note: &str) -> SecretBytes {
     })
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlainDoc<'a> {
-    /// 没有转义时借用明文缓冲区；有转义时 serde 给出一份 `String`，随后交给 [`SecretText`] 接管清零。
-    #[serde(borrow)]
-    note: Cow<'a, str>,
-    v: u32,
-    /// base64url 没有转义，借用明文缓冲区，不另复制一份。
-    #[serde(borrow)]
-    value: &'a str,
-}
-
-/// 解析明文 JSON；字段不全、多字段、`v` 不认识、值不是 base64url 都是损坏。
+/// 解析明文 JSON；字段不全、多字段、重复字段、`v` 不认识、值不是 base64url 都是损坏。
 ///
-/// 框架内部的残留：备注带转义时，serde_json 先把它解到解析器内部的临时缓冲（scratch）再复制出来；那块缓冲在
-/// 这次调用返回前释放、不清零，外面拿不到。停留时间是这一次解析。
+/// 走会清零的 [`json::parse_strict`]（评审 r2 P1-03）：备注带转义也不经 serde_json 的临时缓冲；解析到一半失败、
+/// 或字段检查不通过时，已经解出的字符串随 [`json::Doc`] 抹掉。备注那一份直接移交给 [`SecretText`]（不复制），
+/// 值从 base64url 直接解码进 [`SecretBytes`]。
 pub fn decode_plain(plain: &SecretBytes) -> Result<ItemPlain, VaultError> {
-    let doc: PlainDoc<'_> =
-        serde_json::from_slice(plain.expose_secret()).map_err(|_| VaultError::Corrupt)?;
-    let note = match doc.note {
-        Cow::Borrowed(text) => SecretText::copy_from(text),
-        Cow::Owned(text) => SecretText::new(text),
+    let mut doc = json::parse_strict(plain.expose_secret()).map_err(|_| VaultError::Corrupt)?;
+    let Value::Object(map) = &mut *doc else {
+        return Err(VaultError::Corrupt);
     };
-    if doc.v != VAULT_FORMAT {
+    if map.len() != 3 || map.get("v").and_then(Value::as_u64) != Some(u64::from(VAULT_FORMAT)) {
         return Err(VaultError::Corrupt);
     }
-    let value = b64url_decode_secret(doc.value).ok_or(VaultError::Corrupt)?;
+    let value = match map.get("value") {
+        Some(Value::String(text)) => b64url_decode_secret(text).ok_or(VaultError::Corrupt)?,
+        _ => return Err(VaultError::Corrupt),
+    };
+    let note = match map.get_mut("note") {
+        Some(Value::String(text)) => SecretText::new(std::mem::take(text)),
+        _ => return Err(VaultError::Corrupt),
+    };
     Ok(ItemPlain { value, note })
 }
 
@@ -261,6 +255,8 @@ mod tests {
             br#"{"note":"","v":1,"value":"eA","x":1}"#,
             br#"{"note":"","v":1}"#,
             br#"{"note":"","v":1,"value":"e"}"#,
+            br#"{"note":"","note":"","v":1}"#,
+            br#"{"note":1,"v":1,"value":"eA"}"#,
             b"not json",
         ] {
             assert!(matches!(
@@ -268,5 +264,47 @@ mod tests {
                 Err(VaultError::Corrupt)
             ));
         }
+    }
+
+    /// 评审 r2 P1-03：解析成功后的备注直接移交（不复制）；字段检查不通过、JSON 语法错误时，解出的备注与值的
+    /// base64 文本在释放前被写成全零（观察那块内存本身）。
+    #[test]
+    fn decoding_scrubs_what_it_decoded_on_every_path() {
+        // JSON 里的 `\n` 转义（解码后是一个换行）。
+        const NOTE: &str = r"NOTE-SENTINEL\n-with-escape-0123";
+        const VALUE: &str = "VkFMVUUtU0VOVElORUwtMDEyMzQ1Njc4OQ";
+        let decoded_note = NOTE.replace("\\n", "\n").len();
+        for (name, text) in [
+            (
+                "version",
+                format!(r#"{{"note":"{NOTE}","v":2,"value":"{VALUE}"}}"#),
+            ),
+            (
+                "extra",
+                format!(r#"{{"note":"{NOTE}","v":1,"value":"{VALUE}","x":"y"}}"#),
+            ),
+            (
+                "syntax",
+                format!(r#"{{"note":"{NOTE}","v":1,"value":"{VALUE}","#),
+            ),
+        ] {
+            crate::plain::observe::start();
+            assert!(decode_plain(&SecretBytes::new(text.into_bytes())).is_err());
+            let seen = crate::plain::observe::finish();
+            let sizes: Vec<usize> = seen.iter().map(Vec::len).collect();
+            assert!(
+                sizes.contains(&decoded_note) && sizes.contains(&VALUE.len()),
+                "{name}: {sizes:?}"
+            );
+            assert!(seen.iter().all(|b| b.iter().all(|&x| x == 0)), "{name}");
+        }
+        crate::plain::observe::start();
+        let ok = decode_plain(&encode_plain(b"value", "a\nnote")).unwrap();
+        let seen = crate::plain::observe::finish();
+        // 成功时备注移交出去（容量正好），只有值的 base64 文本被抹掉。
+        let sizes: Vec<usize> = seen.iter().map(Vec::len).filter(|&n| n > 0).collect();
+        assert_eq!(sizes, vec![7]);
+        assert!(seen.iter().all(|b| b.iter().all(|&x| x == 0)));
+        assert_eq!(ok.note.expose_secret(), "a\nnote");
     }
 }

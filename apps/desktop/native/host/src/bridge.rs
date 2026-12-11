@@ -17,11 +17,11 @@ pub const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 pub struct Message(Zeroizing<String>);
 
 impl Message {
-    /// 从 WebView 给的消息复制一份（那一份归 wry / WebView2，宿主碰不到）。
-    pub fn copy_from(text: &str) -> Self {
-        let mut s = String::with_capacity(text.len());
-        s.push_str(text);
-        Self(Zeroizing::new(s))
+    /// 接管 wry 交来的请求（评审 r2 P1-02）：wry 0.55 的 IPC 回调按值拿到 `Request<String>`，正文就是这一份 Rust
+    /// 字符串，这里把它整个移进会清零的容器（不复制）。返回消息来源（顶层文档的 URL）与正文。
+    pub fn from_request(request: wry::http::Request<String>) -> (String, Self) {
+        let source = request.uri().to_string();
+        (source, Self(Zeroizing::new(request.into_body())))
     }
 
     pub fn as_str(&self) -> &str {
@@ -205,11 +205,11 @@ pub fn parse(source: &str, body: &str) -> Result<Call, Rejected> {
     if body.len() > MAX_MESSAGE_BYTES {
         return Err(Rejected::TooLarge);
     }
-    // 整条消息先交给会清零的 [`Args`] 持有：参数原样移出（不复制），其余在这次调用结束时抹掉。
-    let mut whole = Args::new(vec![
-        serde_json::from_str::<Value>(body).map_err(|_| Rejected::Malformed)?,
-    ]);
-    let value = &mut whole[0];
+    // 会清零的解析（评审 r2 P1-03）：`body` 这一层是被再次转义的整段请求体，交给 serde_json 会先进它内部的临时
+    // 缓冲；这里由我们自己解码，解析到一半失败时已经解出的字符串随之抹掉。解析结果由会清零的 [`Doc`] 持有：
+    // 参数原样移出（不复制），其余在这次调用结束时抹掉。
+    let mut whole = atm_vault::json::parse(body.as_bytes()).map_err(|_| Rejected::Malformed)?;
+    let value = &mut *whole;
     let id = value
         .get("id")
         .and_then(Value::as_u64)
@@ -436,13 +436,84 @@ mod tests {
         assert!(message.len() <= MAX_MESSAGE_BYTES, "{}", message.len());
         let mut call = parse(SOURCE, &message).unwrap();
         assert_eq!(call.method, Method::Core("runtimeRequest"));
-        let shown = format!("{call:?} {:?}", Message::copy_from(&message));
+        let shown = format!(
+            "{call:?} {:?}",
+            Message::from_request(wry::http::Request::new(message.clone())).1
+        );
         assert!(
             !shown.contains("AAAA") && !shown.contains("NNNN"),
             "{shown}"
         );
         let ui = crate::ui_api::parse(&mut call.args[0]).unwrap();
         assert_eq!(ui.body.as_ref().unwrap().len(), body.len());
+    }
+
+    /// 评审 r2 P1-02：IPC 接收边界接管 wry 交来的那一份正文（同一块内存，不复制）；宿主的 IPC 回调用的就是它。
+    #[test]
+    fn the_ipc_body_is_taken_over_not_copied() {
+        let text = format!(
+            "{{\"id\":1,\"method\":\"getAutoLaunch\",\"args\":[]}}{}",
+            " ".repeat(64)
+        );
+        let at = text.as_ptr();
+        let request = wry::http::Request::builder()
+            .uri(SOURCE)
+            .body(text)
+            .unwrap();
+        let (source, message) = Message::from_request(request);
+        assert_eq!(source, SOURCE);
+        assert_eq!(message.as_str().as_ptr(), at);
+        assert!(parse(&source, message.as_str()).is_ok());
+        let app = include_str!("app.rs");
+        let handler = app
+            .split(".with_ipc_handler(")
+            .nth(1)
+            .and_then(|rest| rest.split(".with_navigation_handler(").next())
+            .expect("the IPC handler");
+        assert!(
+            handler.contains("bridge::Message::from_request(request)"),
+            "{handler}"
+        );
+        assert!(!handler.contains("request.body()"), "{handler}");
+    }
+
+    /// 评审 r2 P1-03：渲染端消息在每条路径上（成功后析构、参数类型不对、未知方法、JSON 语法错误）都不留下没抹掉
+    /// 的请求体：`body` 那一层由我们自己解码（不经 serde_json 的临时缓冲），释放前被写成全零。
+    #[test]
+    fn renderer_messages_are_scrubbed_on_every_path() {
+        let body =
+            r#"{"name":"K","kind":"env","valueBase64":"U0VOVElORUwtMDEyMzQ1Njc4OQ","note":"a\nb"}"#;
+        let request = |method: &str, extra: &str| {
+            serde_json::to_string(&json!({
+                "id": 3,
+                "method": method,
+                "args": [{"path": "/api/v1/vault/items", "method": "POST", "body": body, "x": extra}],
+            }))
+            .unwrap()
+        };
+        let good = request("runtimeRequest", "");
+        let cases = [
+            ("success", good.clone(), true),
+            ("arguments", request("setAutoLaunch", ""), false),
+            ("unknown", request("noSuchMethod", ""), false),
+            ("syntax", format!("{},", &good[..good.len() - 1]), false),
+        ];
+        for (name, message, ok) in cases {
+            atm_vault::plain::observe::start();
+            let parsed = parse(SOURCE, &message);
+            assert_eq!(parsed.is_ok(), ok, "{name}");
+            drop(parsed);
+            let seen = atm_vault::plain::observe::finish();
+            assert!(
+                seen.iter().any(|b| b.len() == body.len()),
+                "{name}: {:?}",
+                seen.iter().map(Vec::len).collect::<Vec<_>>()
+            );
+            assert!(
+                seen.iter().all(|b| b.iter().all(|&x| x == 0)),
+                "{name}: a scrubbed string still holds data"
+            );
+        }
     }
 
     /// W8h：选数据来源只收两个取值；别的（含大小写不同、数组、对象）在桥上就被拒，到不了宿主。
