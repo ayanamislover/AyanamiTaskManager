@@ -1,17 +1,23 @@
 //! `serde_json` 的 `float_roundtrip`（本 crate 的 Cargo.toml 打开）的兼容性证据。
 //!
 //! 打开后，解析小数是**正确舍入**：读到的就是离十进制文本最近的双精度数（与 `str::parse::<f64>` 相同）。
-//! 关掉时的快速解析在部分输入上会差 1 ULP。所以这个开关只可能改变「旧解析读错了」的那些数，改成文本本来
-//! 表示的值；对 ATM 自己写出的文本（serde_json/ryu 与 JS 都写最短可读回的十进制），新的读法一定读回写入时的
-//! 原值，「读 → 写」逐字节不变。下面三组用例分别守着：
+//! 关掉时的快速解析在部分输入上读到的不是正确舍入值——**包括 serde_json 自己写出的最短写法**（锁定版本
+//! serde_json 1.0.151 的回归用例 `tests/test.rs` 的 `test_roundtrip_f64`：`97.45365320034685` 旧解析读成
+//! `97.45365320034684`，见下面的 [`old_parser_regressions_now_read_back_exactly`]）。
+//!
+//! 兼容性结论：打开后恢复正确舍入；包括最短格式在内，部分文本的解析结果可能与旧解析器不同。正确舍入能恢复
+//! 序列化时的原数值，但**不保证**与旧版读取、重写或摘要的结果一致：旧版读错过、又重写或参与过摘要的数，
+//! 打开后会得到不同的值或文本。这里不承诺「只有某类文本受影响」，也不给统一的误差上界。
+//!
+//! 下面的用例证明的是打开特性之后的性质（不是新旧解析器行为相同）：
 //!
 //! 1. 回执重放（`service/src/write.rs` 读 `receipt_json` 再原样返回）、手机协议读后写回：serde_json 写出的
 //!    数，读回位模式相同，再写出逐字节相同；
-//! 2. 2.x 由 JS 写出的数（`Number#toString`，即 `jcs::format_f64`）：读回位模式相同；摘要（JCS）重算得到原文；
-//! 3. 仓库里已提交的 JSON 夹具：每个数字记号的解析结果等于正确舍入的结果，整份「读 → 写 → 读 → 写」稳定。
-//!
-//! 允许发生的数值纠正：只有「不是由最短写法产生」的文本（超过 17 位有效数字、或超出 u64 的整数写法）才可能
-//! 与旧解析结果不同，差别不超过 1 ULP，新结果是正确舍入值。
+//! 2. 按 JS `Number#toString` 写法写出的数：文本由本项目的 `jcs::format_f64` 生成（它与 Node 的一致性另由
+//!    `tests/vectors/desk/jcs.json` 的 Node 随机向量核对），读回位模式相同，JCS 重算得到原文；
+//! 3. 仓库里已提交的 JSON 夹具：每个数字记号的解析结果等于正确舍入的结果，整份「读 → 写 → 读 → 写」稳定；
+//!    另核对 Node 独立写出的 4000 个随机数逐个读回原值；
+//! 4. serde_json 自带的旧解析器回归样本：记下旧解析结果，确认现在读回原值。
 
 use atm_sync_protocol::jcs;
 use serde_json::Value;
@@ -84,6 +90,28 @@ fn js_written_numbers_read_back_bit_exact_and_digest_text_is_stable() {
         assert_eq!(back.to_bits(), x.to_bits(), "{text}");
         let v: Value = serde_json::from_str(&format!("[{text}]")).unwrap();
         assert_eq!(jcs::to_string(&v).unwrap(), format!("[{text}]"));
+    }
+}
+
+/// serde_json 1.0.151 `tests/test.rs` `test_roundtrip_f64` 里的样本：(serde_json 写出的最短文本, 旧解析器读到的值)。
+/// 旧值取自该用例的注释，本构建里没有旧解析器可跑；这里断言新解析读回原值、且与旧值不同（说明这些最短文本
+/// 打开特性前后读到的数确实不一样，兼容性结论见模块说明）。
+const OLD_PARSER_REGRESSIONS: [(f64, &str); 5] = [
+    (51.248_178_375_505_404, "51.24817837550541"),
+    (-93.311_370_376_880_33, "-93.31137037688032"),
+    (-36.573_994_842_753_436, "-36.57399484275344"),
+    (52.314_008_204_106_244, "52.31400820410624"),
+    (97.453_653_200_346_85, "97.45365320034684"),
+];
+
+#[test]
+fn old_parser_regressions_now_read_back_exactly() {
+    for (x, old) in OLD_PARSER_REGRESSIONS {
+        let text = serde_json::to_string(&x).unwrap();
+        let back: f64 = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.to_bits(), x.to_bits(), "{text}");
+        let old: f64 = old.parse().unwrap();
+        assert_ne!(old.to_bits(), x.to_bits(), "{text}");
     }
 }
 
