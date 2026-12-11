@@ -16,6 +16,8 @@ serde_json = { workspace = true }
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
 # 公开编号的格式（多台电脑同步的机器段与消歧写法，ADR-019 §5.3）：CSV 导出与按机器取号用。
 atm-domain = { path = "../domain" }
+# 多台电脑同步的线上格式（rev、事务记录、JCS、外置块）：本机写入的捕获在 store 里组事务记录（ADR-019 WI-03）。
+atm-sync-protocol = { path = "../sync-protocol" }
 # 与 setup 共用的持久化契约（durable）与启动交接格式（07 §1、§8）。
 atm-install-state = { path = "../install-state" }
 # `runtime\damaged.json` 的格式，与 atm-mcp 共用同一份读法（W8 关口 peer r11 P2-01d）。

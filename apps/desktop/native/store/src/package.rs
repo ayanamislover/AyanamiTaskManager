@@ -1664,6 +1664,9 @@ pub fn import_legacy_knowledge(
                 conn.execute("ATTACH DATABASE ?1 AS kb", [uri])?;
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let out = merge_knowledge_tx(&tx, &at, &sha, &label)?;
+                // 知识库同步开启时导入的条目要发出去（ADR-019 §2.1 出口表「2.x 知识导入」）：提交前落账，
+                // 与 run_write 用同一个函数；没开启时连接标志为假，什么都不做。
+                crate::sync::flush(&tx)?;
                 tx.commit()?;
                 Ok::<_, PackageError>(out)
             })

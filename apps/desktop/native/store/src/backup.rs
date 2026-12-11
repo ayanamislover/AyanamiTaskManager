@@ -54,6 +54,9 @@ pub enum BackupError {
         generation: i64,
         cause: String,
     },
+    /// 已同步的项目或知识库不能按范围恢复（ADR-019 N7、规格 §7.3 `SYNC_RESTORE_REFUSED`）：先退出同步再恢复，
+    /// 之后重新加入走对账。参数是范围（`project <id>` 或 `knowledge`）。
+    SyncRestoreRefused(String),
     /// 在写线程的作业里调用了要拿附件锁的操作（备份、恢复、附件访问）。
     /// 恢复持着附件锁时要等写线程执行它的作业，写线程再等附件锁就互相等死，所以直接拒绝。
     Reentrant(&'static str),
@@ -82,6 +85,12 @@ impl std::fmt::Display for BackupError {
                 f,
                 "project {project} was restored to generation {generation} but its attachments are not swapped in yet: {cause}"
             ),
+            BackupError::SyncRestoreRefused(scope) => {
+                write!(
+                    f,
+                    "{scope} is synced across devices and cannot be restored by scope"
+                )
+            }
             BackupError::Reentrant(what) => {
                 write!(
                     f,

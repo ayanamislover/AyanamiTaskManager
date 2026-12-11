@@ -297,6 +297,7 @@ dependencies = [
  "atm-damaged-state",
  "atm-domain",
  "atm-install-state",
+ "atm-sync-protocol",
  "rusqlite",
  "serde_json",
  "sha2",

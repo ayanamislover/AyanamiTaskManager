@@ -835,7 +835,11 @@ impl<'a> Work<'a> {
     }
 
     /// 任务视图（与 2.x WorkItemView 同名的字段，供回执与 ACK 使用）。
+    ///
+    /// 读之前先落账（ADR-019 §2.6、规格 §6.1.1 ③）：同步中的项目，投影与派生进度在 flush 里算，视图要读到最终值。
+    /// 从未开启同步时什么都不做。
     pub fn view(&self, id: &str) -> Result<Value, DomainError> {
+        atm_store::sync::settle(self.tx).map_err(db)?;
         let t = self.load(id)?;
         let discovered: Option<String> = self
             .tx

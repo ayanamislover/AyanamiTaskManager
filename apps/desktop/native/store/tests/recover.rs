@@ -603,3 +603,49 @@ fn a_backup_from_a_newer_schema_is_still_refused() {
     };
     assert_eq!(data_files(tree(&w.layout.data())), data_files(before));
 }
+
+// ---------- ADR-019 §2.1 出口表「整库恢复」（WI-03） ----------
+
+/// 整库恢复不在事务里捕获：恢复出的库就是备份时的同步状态（发件表、范围、头版本），收尾不标脏；
+/// 之后在恢复出的库上写入照常捕获。恢复后换新化身、编号相撞按 §9 处理（WI-09）。
+#[test]
+fn a_whole_store_recovery_restores_the_sync_log_as_backed_up_and_captures_nothing() {
+    let w = world("synced");
+    let store = Store::open(&w.layout.database(), Config::default()).unwrap();
+    let capture = |store: &Store, name: &'static str| {
+        store
+            .write(move |tx| tx.execute("UPDATE projects SET name = ?1 WHERE id = 'PA'", [name]))
+            .unwrap();
+    };
+    store
+        .write(|tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+                   VALUES (1, 'SP', 'pc-000000000001', 1, '0123456789abcdef', 1, '0000000000000000', 'ACTIVE', '{T0}');
+                 INSERT INTO sync_scope VALUES ('PA', 'base');"
+            ))
+        })
+        .unwrap();
+    capture(&store, "first");
+    let backup = create_backup(&store, &w.layout.root.join("backups"), "MANUAL", T1)
+        .unwrap()
+        .id;
+    capture(&store, "second");
+    drop(store);
+    recover::recover(&w.layout, &backup, options()).unwrap();
+    let c = open(&w.layout);
+    assert_eq!(strings(&c, "SELECT name FROM projects"), ["first"]);
+    assert_eq!(
+        strings(&c, "SELECT CAST(q AS TEXT) FROM sync_outbox"),
+        ["1"],
+        "the outbox is the backed-up one"
+    );
+    assert!(strings(&c, "SELECT project_id FROM sync_dirty").is_empty());
+    drop(c);
+    let store = Store::open(&w.layout.database(), Config::default()).unwrap();
+    capture(&store, "third");
+    let n: i64 = store
+        .read(|tx| tx.query_row("SELECT count(*) FROM sync_outbox", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(n, 2);
+}

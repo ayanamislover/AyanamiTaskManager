@@ -15,8 +15,13 @@
 //! 钩子里不执行任何 SQL。`TxState`（§6.1.2 的本事务状态：ltx、hlc、base、ops…）属于 WI-03 的 flush，
 //! 这里只提供一个按连接存放、在提交与回滚时清空的槽位（[`ConnHooks::with_tx_state`]）。
 //!
-//! 已知限制（留给 WI-03）：`ROLLBACK TO SAVEPOINT` 不触发 rollback_hook，保存点里标的脏行被撤销后标志仍为真，
-//! 提交会被否决。现有生产代码不用保存点；flush 若要在保存点里工作，需要先 flush 或改成按 `sync_dirty` 复核。
+//! 保存点（WI-03 的处理）：`ROLLBACK TO SAVEPOINT` 不触发 rollback_hook，保存点里标的脏行被撤销后标志仍为真。
+//! flush 看到标志为真时按 `sync_dirty` 复核，表是空的就只清标志（[`crate::sync::flush`]），所以经 flush 的出口不会被
+//! 误否决；`TxState` 却不随保存点回滚，flush 过的内容回滚掉以后它会与库不一致。所以生产代码不用保存点，
+//! `tests/sync_exits.rs` 守着（出现即红）。
+//!
+//! 投影（WI-05）由 flush 调用。`store` 不依赖服务层，投影函数从外面注入：进程级默认值
+//! [`crate::sync::set_projector`]，单个连接可以用 [`ConnHooks::set_projector`] 覆盖（测试用）。
 
 use rusqlite::Connection;
 use rusqlite::hooks::Action;
@@ -31,6 +36,7 @@ type TxSlot = Option<Box<dyn Any + Send>>;
 pub struct ConnHooks {
     dirty: AtomicBool,
     tx_state: Mutex<TxSlot>,
+    projector: Mutex<Option<crate::sync::Projector>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -62,6 +68,15 @@ impl ConnHooks {
             .and_then(|s| s.downcast_mut::<T>())
             .expect("the slot was just filled with T");
         f(state)
+    }
+
+    /// 这个连接上 flush 用的投影函数，覆盖进程级默认值；`None` 恢复默认。
+    pub fn set_projector(&self, projector: Option<crate::sync::Projector>) {
+        *lock(&self.projector) = projector;
+    }
+
+    pub(crate) fn projector(&self) -> Option<crate::sync::Projector> {
+        *lock(&self.projector)
     }
 
     /// 本事务是否已经有状态（测试与诊断用）。

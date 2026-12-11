@@ -50,6 +50,10 @@ pub(crate) fn backup_error(e: BackupError) -> DomainError {
             "这份备份里没有知识库数据，无法按知识库恢复".to_owned()
         }
         BackupError::ScopeMissing(_) => "这份备份里没有这个项目，无法按项目恢复".to_owned(),
+        BackupError::SyncRestoreRefused(_) => {
+            "这个范围正在多台电脑之间同步，不能按范围恢复：先退出同步再恢复，之后重新加入"
+                .to_owned()
+        }
         BackupError::LinkedPath(p) => format!(
             "数据目录里的 {p} 是链接（junction 或符号链接）：为了不碰数据根以外的内容，没有做任何改动"
         ),
@@ -70,6 +74,10 @@ pub(crate) fn backup_error(e: BackupError) -> DomainError {
         ),
         BackupError::TimelineMismatch(_) => (ErrorCode::BACKUP_PROJECT_IDENTITY_MISMATCH, None),
         BackupError::ScopeMissing(_) => (ErrorCode::BACKUP_RESTORE_SCOPE_UNSUPPORTED, None),
+        BackupError::SyncRestoreRefused(_) => (
+            ErrorCode::BACKUP_RESTORE_SCOPE_UNSUPPORTED,
+            Some(("reason", json!("SYNC_RESTORE_REFUSED"))),
+        ),
         // 只有真正没执行的才是可重试的 STORE_BUSY / SERVICE_UNAVAILABLE（W2 peer r2 P2-01）。
         // 写准入超时保证这一次写没有提交；读忙只说明这一次读没做，之前的步骤由各自的错误说明。
         BackupError::Write { failure, .. } => match failure {

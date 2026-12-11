@@ -30,6 +30,7 @@ pub mod restore;
 pub mod search;
 #[cfg(all(test, windows))]
 mod sweep_budget;
+pub mod sync;
 pub mod sync_hooks;
 pub mod sync_schema;
 pub use engine::{Config, ReadError, Stats, Store, Ticket, Waited, WriteError, WriteMark};

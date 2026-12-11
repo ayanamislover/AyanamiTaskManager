@@ -1,0 +1,265 @@
+//! 服务层写入的捕获（WI-03；ADR-019 §2.1 出口表「服务层写入」、§2.6；规格 §6.1.1）：
+//! - 同步中的项目，读返回视图之前、存回执之前都已落账（回执插入时 `sync_dirty` 为空，用库里的探针触发器核对）；
+//! - 同 `op_id` 重放拿回原回执，不再产生事务记录；
+//! - ④ 的守卫：存回执前的那次 flush 报告投影又变了 → `INTERNAL_ERROR`，整笔回滚（SYNC_FLUSH_ORDER）；
+//! - 从未开启同步的项目：同样的写入不产生任何同步状态。
+
+mod support;
+
+use atm_domain::capability::Capability;
+use atm_domain::error::ErrorCode;
+use atm_domain::work::Operation;
+use atm_service::fp::JsValue;
+use atm_service::receipts::ReceiptScope;
+use atm_service::work::Target;
+use atm_service::write::{FpInput, Rebind, SessionRef, WriteRequest};
+use atm_store::sync::outbox;
+use atm_store::sync_hooks;
+use serde_json::{Value, json};
+use support::*;
+
+const INC: &str = "0123456789abcdef";
+
+/// 本机加入机器空间，项目 PA 开 base。
+fn sync_pa(w: &World) {
+    w.exec(&format!(
+        "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+           VALUES (1, 'SP', 'pc-000000000001', 2, '{INC}', 1, '0000000000000000', 'ACTIVE', '{T0}');
+         INSERT INTO sync_scope VALUES ('PA', 'base');"
+    ));
+}
+
+/// 探针：回执插入的那一刻还有没落账的标脏，就让这笔写入失败。
+fn probe_receipts(w: &World) {
+    w.exec(
+        "CREATE TRIGGER probe_receipt_after_flush AFTER INSERT ON idempotency_receipts
+         WHEN EXISTS (SELECT 1 FROM sync_dirty)
+         BEGIN SELECT RAISE(ABORT, 'SYNC_DIRTY_AT_RECEIPT'); END;",
+    );
+}
+
+fn outbox_ops(w: &World) -> Vec<(String, Value)> {
+    let rows: Vec<String> = w
+        .svc
+        .store()
+        .read(|tx| {
+            tx.prepare("SELECT tx_json FROM sync_outbox ORDER BY seq")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .unwrap();
+    rows.iter()
+        .flat_map(|j| outbox::wire(j).unwrap().0.ops)
+        .map(|o| (o.t, o.id))
+        .collect()
+}
+
+fn outbox_events(w: &World) -> Vec<String> {
+    let rows: Vec<String> = w
+        .svc
+        .store()
+        .read(|tx| {
+            tx.prepare("SELECT tx_json FROM sync_outbox ORDER BY seq")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .unwrap();
+    rows.iter()
+        .flat_map(|j| outbox::wire(j).unwrap().0.ev)
+        .map(|e| e["type"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_synced_write_is_flushed_before_its_receipt_and_replays_without_new_records() {
+    let w = world("sync-capture-receipt");
+    sync_pa(&w);
+    probe_receipts(&w);
+    let target = Target::new("PA", Some("S1"), "op-create");
+    let first = w
+        .svc
+        .create_work_items(&agent(), &target, vec![item("同步的任务")])
+        .unwrap();
+    let id = first.result["items"][0]["id"].as_str().unwrap().to_owned();
+    let key = first.result["items"][0]["key"].as_str().unwrap().to_owned();
+    let ops = outbox_ops(&w);
+    for t in ["wic", "wis", "wia"] {
+        assert!(
+            ops.iter().any(|(u, i)| u == t && i == &json!(id)),
+            "{t} of the new task in {ops:?}"
+        );
+    }
+    assert!(
+        outbox_events(&w).iter().any(|t| t == "work.created"),
+        "the event rides along"
+    );
+    let records = w.count("SELECT count(*) FROM sync_outbox");
+    // 同 op_id 重放：原回执，不再产生事务记录。
+    let again = w
+        .svc
+        .create_work_items(&agent(), &target, vec![item("同步的任务")])
+        .unwrap();
+    assert!(again.replayed);
+    assert_eq!(again.result, first.result);
+    assert_eq!(w.count("SELECT count(*) FROM sync_outbox"), records);
+    // 领取与开始：心跳续租写在 action 之后，④ 的 flush 在回执之前把它落账（探针不报错）。
+    w.s1(p(&key, Operation::Claim)).unwrap();
+    w.s1(p(&key, Operation::Start)).unwrap();
+    assert_eq!(status(&w, &key), "IN_PROGRESS");
+    assert_eq!(w.count("SELECT count(*) FROM sync_dirty"), 0);
+    assert!(w.count("SELECT count(*) FROM sync_outbox") > records);
+    // 随后读取与回执一致（WI-03 没有投影：本机行就是原始值）。
+    let read = w.col(&key, "status");
+    assert_eq!(read, json!("IN_PROGRESS"));
+}
+
+#[test]
+fn an_unsynced_project_writes_no_sync_state() {
+    let w = world("sync-capture-off");
+    probe_receipts(&w);
+    let key = w.task("不同步");
+    w.s1(p(&key, Operation::Claim)).unwrap();
+    w.s1(p(&key, Operation::Start)).unwrap();
+    for t in [
+        "sync_dirty",
+        "sync_outbox",
+        "sync_heads",
+        "sync_known",
+        "sync_streams",
+        "sync_space",
+    ] {
+        assert_eq!(w.count(&format!("SELECT count(*) FROM {t}")), 0, "{t}");
+    }
+}
+
+/// 一次直接走 `Service::write` 的写入：action 改一个复制列，`settle_in_action` 决定它自己落不落账。
+fn raw_write(w: &World, op: &str, title: &str, settle_in_action: bool) -> Result<(), ErrorCode> {
+    let title = title.to_owned();
+    let fp: FpInput = Box::new(|_, _, _| Some(JsValue::object([("t", JsValue::str("x"))])));
+    let req = WriteRequest {
+        capability: Capability::RecordCreate,
+        operation: Capability::RecordCreate.as_str(),
+        op_id: op.to_owned(),
+        scope: ReceiptScope::project("PA"),
+        session: Some(SessionRef {
+            project_id: "PA".into(),
+            session_id: "S1".into(),
+        }),
+        actor: None,
+        expected_generation: None,
+        fingerprint: fp,
+        compat_v1: None,
+        replay_guard: None,
+        prepare: None,
+        rebind: Rebind::Create,
+    };
+    w.svc
+        .write(&agent(), req, move |tx, _| {
+            tx.execute(
+                "UPDATE objectives SET title = ?1 WHERE project_id = 'PA' AND id = 'O1'",
+                [&title],
+            )
+            .map_err(|e| {
+                atm_domain::error::DomainError::new(ErrorCode::INTERNAL_ERROR, e.to_string())
+            })?;
+            if settle_in_action {
+                atm_store::sync::settle(tx).map_err(|e| {
+                    atm_domain::error::DomainError::new(ErrorCode::INTERNAL_ERROR, e.to_string())
+                })?;
+            }
+            Ok(json!({ "ok": true }))
+        })
+        .map(|_| ())
+        .map_err(|e| e.code)
+}
+
+#[test]
+fn a_projection_change_after_the_view_rolls_the_write_back() {
+    fn always(
+        _: &rusqlite::Connection,
+        touched: &[atm_store::sync::Touched],
+    ) -> rusqlite::Result<bool> {
+        Ok(!touched.is_empty())
+    }
+    let w = world("sync-capture-order");
+    sync_pa(&w);
+    // 写连接上装一个「捕获到任何东西都算投影变了」的投影函数（WI-05 之前没有投影，这里替它）。
+    w.svc
+        .store()
+        .write(|tx| {
+            sync_hooks::of(tx).unwrap().set_projector(Some(always));
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+    // action 在读视图（settle）之后没有再写：④ 的 flush 什么都没捕获，照常提交。
+    raw_write(&w, "op-ok", "落账了", true).unwrap();
+    assert_eq!(
+        w.scalar("SELECT title FROM objectives WHERE project_id = 'PA' AND id = 'O1'"),
+        json!("落账了")
+    );
+    let records = w.count("SELECT count(*) FROM sync_outbox");
+    // action 写了复制列却没在返回前落账：④ 的 flush 捕获到它、投影报告变化 → INTERNAL_ERROR，整笔回滚。
+    assert_eq!(
+        raw_write(&w, "op-late", "晚了", false),
+        Err(ErrorCode::INTERNAL_ERROR)
+    );
+    assert_eq!(
+        w.scalar("SELECT title FROM objectives WHERE project_id = 'PA' AND id = 'O1'"),
+        json!("落账了")
+    );
+    assert_eq!(w.count("SELECT count(*) FROM sync_outbox"), records);
+    assert_eq!(
+        w.count("SELECT count(*) FROM idempotency_receipts WHERE op_id = 'op-late'"),
+        0,
+        "no receipt for a rolled-back write"
+    );
+    w.svc
+        .store()
+        .write(|tx| {
+            sync_hooks::of(tx).unwrap().set_projector(None);
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+}
+
+fn source(rel: &str) -> String {
+    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).unwrap()
+}
+
+/// 函数 `name` 的正文（从签名到第一个与签名同缩进的 `}`）。
+fn body<'a>(text: &'a str, signature: &str) -> &'a str {
+    let start = text
+        .find(signature)
+        .unwrap_or_else(|| panic!("{signature}"));
+    let indent = text[..start].rsplit('\n').next().unwrap().len();
+    let close = format!("\n{}}}", " ".repeat(indent));
+    let end = text[start..].find(&close).map_or(text.len(), |e| start + e);
+    &text[start..end]
+}
+
+/// R6-P2-01 的顺序（规格 §6.1.1）：`Work::view` 一开头就 settle；写入流水线里 ④ 的 flush 在心跳之后、
+/// 回执之前。顺序被改动（或删掉）时变红；运行时的探针见上面的用例。
+#[test]
+fn the_view_settles_first_and_the_pipeline_flushes_between_heartbeat_and_receipt() {
+    let core = source("src/work/core.rs");
+    let view = body(&core, "pub fn view(&self, id: &str)");
+    let first_statement = view
+        .lines()
+        .find(|l| l.trim_start().starts_with(|c: char| c.is_alphabetic()) && !l.contains("pub fn"))
+        .unwrap();
+    assert!(
+        first_statement.contains("sync::settle(self.tx)"),
+        "Work::view starts with settle: {first_statement}"
+    );
+    let write = source("src/write.rs");
+    let run = body(&write, "fn run<A>(");
+    let at = |needle: &str| {
+        run.find(needle)
+            .unwrap_or_else(|| panic!("{needle} in run"))
+    };
+    let action = at("let result = action(tx, &ctx)?;");
+    let heartbeat = at("rebind::heartbeat(");
+    let flush = at("atm_store::sync::flush(tx)");
+    let receipt = at("receipts::insert(");
+    assert!(action < heartbeat && heartbeat < flush && flush < receipt);
+}

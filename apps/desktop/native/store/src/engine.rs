@@ -754,7 +754,12 @@ where
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(WriteError::Sqlite)?;
         let started = b.arm(limit);
-        let out = catch_unwind(AssertUnwindSafe(|| f(&tx)));
+        // 提交前落账（规格 §6.1、ADR-019 §2.1 出口表「服务层写入」）：本事务标过脏而作业没有 flush 的，在这里补上。
+        // 从未开启同步的库里连接标志永远为假，这一步不执行任何 SQL。服务层在读返回视图与存回执之前已经 flush
+        // 过（`Work::view`、`write::run`），这里通常无事可做；commit_hook 仍兜底。
+        let out = catch_unwind(AssertUnwindSafe(|| {
+            f(&tx).map(|r| crate::sync::settle(&tx).map(|_| r))
+        }));
         // 一律按耗时判定：被 progress handler 中断时必然已过截止时间；
         // 不跑 SQL、只是在 Rust 里慢的作业，handler 没机会触发，也要算超时。
         b.disarm();
@@ -767,7 +772,8 @@ where
                 Err(WriteError::OverBudget)
             }
             Ok(Err(e)) => Err(WriteError::Rejected(e)),
-            Ok(Ok(r)) => tx.commit().map(|_| r).map_err(WriteError::Sqlite),
+            Ok(Ok(Err(e))) => Err(WriteError::Sqlite(e)),
+            Ok(Ok(Ok(r))) => tx.commit().map(|_| r).map_err(WriteError::Sqlite),
         }
     })();
     Stats::bump(if result.is_ok() {

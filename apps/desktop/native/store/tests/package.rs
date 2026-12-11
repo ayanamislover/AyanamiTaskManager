@@ -1919,3 +1919,103 @@ fn a_package_from_a_newer_or_unknown_schema_is_still_refused() {
         assert_eq!(fingerprint(&w), fp, "nothing was written");
     }
 }
+
+// ---------- ADR-019 §2.1 出口表：知识导入、项目导入、项目导出（WI-03） ----------
+
+/// 加入机器空间，开 `scopes`（`(项目, 范围)`）。
+fn sync_on(w: &World, scopes: &[(&str, &str)]) {
+    let scopes: Vec<(String, String)> = scopes
+        .iter()
+        .map(|(p, s)| (p.to_string(), s.to_string()))
+        .collect();
+    w.store
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+                 VALUES (1, 'SP', 'pc-000000000001', 1, '0123456789abcdef', 1, '0000000000000000', 'ACTIVE', ?1)",
+                [T0],
+            )?;
+            for (p, s) in &scopes {
+                tx.execute("INSERT INTO sync_scope VALUES (?1, ?2)", params![p, s])?;
+            }
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+}
+
+fn outbox_projects(w: &World) -> Vec<(String, String)> {
+    w.store
+        .read(|tx| {
+            tx.prepare("SELECT project_id, tx_json FROM sync_outbox ORDER BY seq")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_2x_knowledge_import_into_a_synced_knowledge_base_is_captured() {
+    let w = world("package-knowledge-synced");
+    sync_on(&w, &[("", "kb")]);
+    let kdb = w.dir.join("knowledge-backup.sqlite");
+    legacy_knowledge(&kdb);
+    let opts = ImportOptions {
+        exports_dir: &w.exports,
+        at: T2,
+        code: None,
+        source_label: "backup K",
+    };
+    let merged = package::import_legacy_knowledge(&w.store, &kdb, &opts).unwrap();
+    assert_eq!(merged.inserted, ["brand-new"]);
+    let out = outbox_projects(&w);
+    assert_eq!(out.len(), 1, "one record for the knowledge base");
+    assert_eq!(out[0].0, "");
+    let (rec, _) = atm_store::sync::outbox::wire(&out[0].1).unwrap();
+    let ids: Vec<&serde_json::Value> = rec.ops.iter().map(|o| &o.id).collect();
+    assert_eq!(
+        ids,
+        [&serde_json::json!("brand-new")],
+        "only the inserted entry"
+    );
+    let dirty: i64 = one(&w, "SELECT count(*) FROM sync_dirty", &[]).unwrap();
+    assert_eq!(dirty, 0);
+}
+
+#[test]
+fn exporting_a_synced_project_and_importing_it_leave_the_sync_log_alone() {
+    let w = world("package-synced-exits");
+    sync_on(&w, &[("PA", "base")]);
+    let before = outbox_projects(&w);
+    // 导出：写的是新建的导出库，在用的库不变；包里没有同步状态。
+    let exported = export(&w, "PA", Format::Package, T1);
+    assert_eq!(outbox_projects(&w), before);
+    let e = entries(&exported.path);
+    let db = e.iter().find(|(n, _)| n == "project.sqlite").unwrap();
+    let staged = w.dir.join("exported-check.sqlite");
+    fs::write(&staged, &db.1).unwrap();
+    let c = Connection::open(&staged).unwrap();
+    for t in [
+        "sync_space",
+        "sync_scope",
+        "sync_outbox",
+        "sync_heads",
+        "sync_known",
+    ] {
+        let n: i64 = c
+            .query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "{t} is not packaged");
+    }
+    drop(c);
+    // 导入：建的是新项目，还没订阅，不标脏；提交不被否决。
+    let imported = import(&w, ImportSource::Package(&exported.path), Some("ALPHA2")).unwrap();
+    assert_ne!(imported.project_id, "PA");
+    assert_eq!(outbox_projects(&w), before);
+    let scoped: i64 = one(
+        &w,
+        "SELECT count(*) FROM sync_scope WHERE project_id = ?1",
+        &[&imported.project_id],
+    )
+    .unwrap();
+    assert_eq!(scoped, 0);
+}
