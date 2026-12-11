@@ -2,7 +2,8 @@
 //!
 //! - [`limits`]：常量总表（§1）；
 //! - [`codec`]：长度前缀 `lp`（§2.2）、`b32c`（§2.5）；
-//! - [`secret`]：明文与钥匙类型（ADR-020 §2.3：不打印、不序列化、离开作用域清零）；
+//! - [`secret`]：明文与钥匙类型（ADR-020 §2.3：不打印、不序列化、离开作用域清零）；[`plain`]：明文只写进一次分配、
+//!   大小正好的缓冲区；
 //! - [`local`]：本机条目密文（§4.1、§4.3、§4.4）；
 //! - [`keyring`]、[`keyfile`]：`keyring.dpapi` 的格式与读写（§3.2）；[`acl`]：受保护 ACL。
 //!
@@ -14,6 +15,7 @@ pub mod keyfile;
 pub mod keyring;
 pub mod limits;
 pub mod local;
+pub mod plain;
 pub mod secret;
 
 /// 密钥库基础层的错误。不带任何值或钥匙。

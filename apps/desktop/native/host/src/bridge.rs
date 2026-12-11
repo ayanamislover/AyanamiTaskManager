@@ -3,12 +3,77 @@
 //! from the entry document, only for listed methods, with typed arguments.
 
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use crate::assets::ipc_source_trusted;
 
-/// Largest renderer → host message (the runtimeRequest body itself is capped at 2 MiB
-/// by the core; this leaves room for JSON escaping).
+/// Largest renderer → host message. The runtimeRequest body is capped by the ui-bridge
+/// (`MAX_ANY_BODY_BYTES`, about 2.7 MiB for a vault write carrying `FILE_MAX` as base64url);
+/// this leaves room for the outer JSON escaping (`bridge_limits_fit_the_largest_vault_write`).
 pub const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+
+/// 一条渲染端消息的正文。它可能带着密钥库的值（`runtimeRequest` 的请求体，ADR-020 §2.3）：`Debug` 只给长度，
+/// 离开作用域清零（评审 r1 P1-02）。
+pub struct Message(Zeroizing<String>);
+
+impl Message {
+    /// 从 WebView 给的消息复制一份（那一份归 wry / WebView2，宿主碰不到）。
+    pub fn copy_from(text: &str) -> Self {
+        let mut s = String::with_capacity(text.len());
+        s.push_str(text);
+        Self(Zeroizing::new(s))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Message({} bytes)", self.0.len())
+    }
+}
+
+/// 一次调用的参数。同 [`Message`]：可能带着密钥库的值，`Debug` 只给个数，离开作用域把全部字符串抹掉。
+#[derive(Clone, PartialEq, Default)]
+pub struct Args(Vec<Value>);
+
+impl Args {
+    pub fn new(args: Vec<Value>) -> Self {
+        Self(args)
+    }
+
+    /// 交出参数（不带值的宿主方法：Agent 接入等）。交出之后这里是空的。
+    pub fn take(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl std::ops::Deref for Args {
+    type Target = [Value];
+    fn deref(&self) -> &[Value] {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Args {
+    fn deref_mut(&mut self) -> &mut [Value] {
+        &mut self.0
+    }
+}
+
+impl Drop for Args {
+    fn drop(&mut self) {
+        self.0.iter_mut().for_each(atm_vault::plain::scrub_json);
+    }
+}
+
+impl std::fmt::Debug for Args {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Args({} values)", self.0.len())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Local {
@@ -79,7 +144,7 @@ fn method(name: &str) -> Option<Method> {
 pub struct Call {
     pub id: u64,
     pub method: Method,
-    pub args: Vec<Value>,
+    pub args: Args,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,7 +205,11 @@ pub fn parse(source: &str, body: &str) -> Result<Call, Rejected> {
     if body.len() > MAX_MESSAGE_BYTES {
         return Err(Rejected::TooLarge);
     }
-    let value: Value = serde_json::from_str(body).map_err(|_| Rejected::Malformed)?;
+    // 整条消息先交给会清零的 [`Args`] 持有：参数原样移出（不复制），其余在这次调用结束时抹掉。
+    let mut whole = Args::new(vec![
+        serde_json::from_str::<Value>(body).map_err(|_| Rejected::Malformed)?,
+    ]);
+    let value = &mut whole[0];
     let id = value
         .get("id")
         .and_then(Value::as_u64)
@@ -149,12 +218,16 @@ pub fn parse(source: &str, body: &str) -> Result<Call, Rejected> {
         .get("method")
         .and_then(Value::as_str)
         .ok_or(Rejected::Malformed)?;
-    let args = value
-        .get("args")
-        .and_then(Value::as_array)
-        .ok_or(Rejected::Malformed)?
-        .clone();
-    let method = method(name).ok_or(Rejected::UnknownMethod)?;
+    let method = method(name);
+    let args = match value.get_mut("args").map(Value::take) {
+        Some(Value::Array(items)) => Args::new(items),
+        Some(mut other) => {
+            atm_vault::plain::scrub_json(&mut other);
+            return Err(Rejected::Malformed);
+        }
+        None => return Err(Rejected::Malformed),
+    };
+    let method = method.ok_or(Rejected::UnknownMethod)?;
     if !arguments_valid(&method, &args) {
         return Err(Rejected::Arguments);
     }
@@ -329,6 +402,47 @@ mod tests {
             .method,
             Method::Core("runtimeRequest")
         );
+    }
+
+    /// 评审 r1 P1-02、P1-06：最大的合法密钥库写入（`FILE_MAX` 的 base64url、最长的名字、全部转义的备注）装得进
+    /// 一条渲染端消息，宿主与 ui-bridge 都收；消息与参数的 `Debug` 不外显内容。
+    #[test]
+    fn bridge_limits_fit_the_largest_vault_write() {
+        use atm_vault::limits::{FILE_MAX, NAME_MAX, NOTE_MAX};
+        let b64 = "A".repeat(FILE_MAX / 3 * 4 + 3);
+        let body = serde_json::to_string(&json!({
+            "name": "N".repeat(NAME_MAX),
+            "kind": "file",
+            "valueBase64": b64,
+            "note": "\u{1}".repeat(NOTE_MAX),
+            "version": i64::MAX,
+        }))
+        .unwrap();
+        assert!(
+            body.len() <= atm_ui_bridge::vault::WRITE_BODY_MAX,
+            "{}",
+            body.len()
+        );
+        assert!(
+            body.len() > atm_ui_bridge::MAX_BODY_BYTES,
+            "the old 2 MiB limit would refuse it"
+        );
+        let message = serde_json::to_string(&json!({
+            "id": 7,
+            "method": "runtimeRequest",
+            "args": [{"path": "/api/v1/vault/items/X", "method": "PATCH", "body": body}],
+        }))
+        .unwrap();
+        assert!(message.len() <= MAX_MESSAGE_BYTES, "{}", message.len());
+        let mut call = parse(SOURCE, &message).unwrap();
+        assert_eq!(call.method, Method::Core("runtimeRequest"));
+        let shown = format!("{call:?} {:?}", Message::copy_from(&message));
+        assert!(
+            !shown.contains("AAAA") && !shown.contains("NNNN"),
+            "{shown}"
+        );
+        let ui = crate::ui_api::parse(&mut call.args[0]).unwrap();
+        assert_eq!(ui.body.as_ref().unwrap().len(), body.len());
     }
 
     /// W8h：选数据来源只收两个取值；别的（含大小写不同、数组、对象）在桥上就被拒，到不了宿主。

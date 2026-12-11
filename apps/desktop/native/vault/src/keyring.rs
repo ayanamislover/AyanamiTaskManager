@@ -6,11 +6,14 @@
 //!   不解释。
 
 use serde_json::{Map, Value};
-use zeroize::{Zeroize, Zeroizing};
+use std::fmt;
+use zeroize::Zeroize;
 
 use crate::VaultError;
-use crate::codec::{from_base64url, to_base64url};
 use crate::limits::{KEY_BYTES, VAULT_FORMAT};
+use crate::plain::{
+    Sink, b64url_decode_secret, b64url_write, jcs_string, jcs_value, scrub_json, sized,
+};
 use crate::secret::{Key32, SecretBytes};
 
 /// keyring 里的一把 LK。
@@ -20,12 +23,37 @@ pub struct LkEntry {
     pub key: Key32,
 }
 
-#[derive(Debug, Default)]
+/// E4 的顶层字段（`id`、`vk`、`rauth` 里有第 II 部分的钥匙）：原样保留、不解释，但按钥匙对待——不外显，
+/// 离开作用域时抹掉全部字符串（评审 r1 P1-03）。
+#[derive(Default)]
+struct Rest(Map<String, Value>);
+
+impl Drop for Rest {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        if !self.0.is_empty() {
+            tests::SCRUBBED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.0.values_mut().for_each(scrub_json);
+    }
+}
+
+#[derive(Default)]
 pub struct Keyring {
     /// 按 `ver` 升序，`ver` 不重复。
     lk: Vec<LkEntry>,
-    /// E4：不认识的顶层字段，原样保留（`id`、`vk`、`rauth` 里有第 II 部分的钥匙）。
-    rest: Map<String, Value>,
+    /// E4：不认识的顶层字段，原样保留。
+    rest: Rest,
+}
+
+/// 只列版本号与 E4 的字段名，不列任何钥匙与字段值。
+impl fmt::Debug for Keyring {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Keyring")
+            .field("lk_versions", &self.lk_versions())
+            .field("other_fields", &self.other_fields())
+            .finish()
+    }
 }
 
 impl Keyring {
@@ -35,97 +63,106 @@ impl Keyring {
     }
 
     /// 解析明文。`v` 不是 1、`lk` 缺失或格式不对、`ver` 重复或不是正整数、钥匙不是 32 字节 → 损坏。
+    ///
+    /// 解析出的 JSON 先交给会清零的 [`Rest`] 持有：成功时整份留作 E4，任何一步失败都随它抹掉。框架内部的残留：
+    /// 带转义的字符串会先进 serde_json 解析器内部的临时缓冲（scratch）再复制出来，那块缓冲在这次解析返回前释放、
+    /// 不清零，外面拿不到。
     pub fn parse(plain: &SecretBytes) -> Result<Self, VaultError> {
-        let Ok(Value::Object(mut map)) = serde_json::from_slice::<Value>(plain.expose_secret())
-        else {
+        let mut parsed = match serde_json::from_slice::<Value>(plain.expose_secret()) {
+            Ok(Value::Object(map)) => Rest(map),
+            Ok(mut other) => {
+                scrub_json(&mut other);
+                return Err(VaultError::Corrupt);
+            }
+            Err(_) => return Err(VaultError::Corrupt),
+        };
+        let v = parsed.0.remove("v");
+        let lk = parsed
+            .0
+            .remove("lk")
+            .map(|lk| Rest(Map::from_iter([("lk".to_owned(), lk)])));
+        if v.as_ref().and_then(Value::as_u64) != Some(u64::from(VAULT_FORMAT)) {
+            return Err(VaultError::Corrupt);
+        }
+        let Some(Value::Array(items)) = lk.as_ref().map(|l| &l.0["lk"]) else {
             return Err(VaultError::Corrupt);
         };
-        let v = map.remove("v");
-        let lk = map.remove("lk");
-        let result = (|| {
-            if v.as_ref().and_then(Value::as_u64) != Some(u64::from(VAULT_FORMAT)) {
-                return Err(VaultError::Corrupt);
-            }
-            let Some(Value::Array(items)) = &lk else {
+        let mut entries: Vec<LkEntry> = Vec::with_capacity(items.len());
+        for item in items {
+            let Value::Object(fields) = item else {
                 return Err(VaultError::Corrupt);
             };
-            let mut entries: Vec<LkEntry> = Vec::with_capacity(items.len());
-            for item in items {
-                let Value::Object(fields) = item else {
-                    return Err(VaultError::Corrupt);
-                };
-                if fields.len() != 2 {
-                    return Err(VaultError::Corrupt);
-                }
-                let ver = fields
-                    .get("ver")
-                    .and_then(Value::as_u64)
-                    .filter(|&n| n >= 1)
-                    .and_then(|n| u32::try_from(n).ok())
-                    .ok_or(VaultError::Corrupt)?;
-                let key = fields
-                    .get("key")
-                    .and_then(Value::as_str)
-                    .and_then(from_base64url)
-                    .map(Zeroizing::new)
-                    .ok_or(VaultError::Corrupt)?;
-                let key: [u8; KEY_BYTES] = key[..].try_into().map_err(|_| VaultError::Corrupt)?;
-                if entries.iter().any(|e| e.ver == ver) {
-                    return Err(VaultError::Corrupt);
-                }
-                entries.push(LkEntry {
-                    ver,
-                    key: Key32::from_bytes(key),
-                });
+            if fields.len() != 2 {
+                return Err(VaultError::Corrupt);
             }
-            entries.sort_by_key(|e| e.ver);
-            Ok(entries)
-        })();
-        // 解析时 serde_json 把钥匙的 base64 复制进了 `String`：用完抹掉。
-        if let Some(mut lk) = lk {
-            scrub(&mut lk);
+            let ver = fields
+                .get("ver")
+                .and_then(Value::as_u64)
+                .filter(|&n| n >= 1)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or(VaultError::Corrupt)?;
+            let key = fields
+                .get("key")
+                .and_then(Value::as_str)
+                .and_then(b64url_decode_secret)
+                .filter(|k| k.len() == KEY_BYTES)
+                .ok_or(VaultError::Corrupt)?;
+            if entries.iter().any(|e| e.ver == ver) {
+                return Err(VaultError::Corrupt);
+            }
+            let mut bytes = [0u8; KEY_BYTES];
+            bytes.copy_from_slice(key.expose_secret());
+            entries.push(LkEntry {
+                ver,
+                key: Key32::from_bytes(bytes),
+            });
+            bytes.zeroize();
         }
+        entries.sort_by_key(|e| e.ver);
         Ok(Self {
-            lk: result?,
-            rest: map,
+            lk: entries,
+            rest: parsed,
         })
     }
 
-    /// JCS 明文。钥匙只写进会清零的缓冲区。
+    /// JCS 明文，两遍写进大小正好的会清零的缓冲区（[`sized`]）：钥匙与 E4 字段不经中间 `String`，也不因扩容留下
+    /// 没清零的旧分配。
     pub fn to_plain(&self) -> Result<SecretBytes, VaultError> {
-        let mut keys: Vec<&str> = self.rest.keys().map(String::as_str).collect();
+        let mut keys: Vec<&str> = self.rest.0.keys().map(String::as_str).collect();
         keys.push("lk");
         keys.push("v");
         // JCS：对象键按 UTF-16 码元排序。
         keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-        let mut out = Vec::new();
-        out.push(b'{');
-        for (i, key) in keys.iter().enumerate() {
-            if i > 0 {
-                out.push(b',');
-            }
-            out.extend_from_slice(jcs(&Value::String((*key).to_owned()))?.as_bytes());
-            out.push(b':');
-            match *key {
-                "v" => out.extend_from_slice(VAULT_FORMAT.to_string().as_bytes()),
-                "lk" => {
-                    out.push(b'[');
-                    for (j, e) in self.lk.iter().enumerate() {
-                        if j > 0 {
-                            out.push(b',');
-                        }
-                        let b64 = Zeroizing::new(to_base64url(e.key.expose_secret()));
-                        out.extend_from_slice(b"{\"key\":\"");
-                        out.extend_from_slice(b64.as_bytes());
-                        out.extend_from_slice(format!("\",\"ver\":{}}}", e.ver).as_bytes());
-                    }
-                    out.push(b']');
+        let version = VAULT_FORMAT.to_string();
+        Ok(sized(|out: &mut dyn Sink| {
+            out.put(b"{");
+            for (i, key) in keys.iter().enumerate() {
+                if i > 0 {
+                    out.put(b",");
                 }
-                other => out.extend_from_slice(jcs(&self.rest[other])?.as_bytes()),
+                jcs_string(out, key);
+                out.put(b":");
+                match *key {
+                    "v" => out.put(version.as_bytes()),
+                    "lk" => {
+                        out.put(b"[");
+                        for (j, e) in self.lk.iter().enumerate() {
+                            if j > 0 {
+                                out.put(b",");
+                            }
+                            out.put(b"{\"key\":\"");
+                            b64url_write(out, e.key.expose_secret());
+                            out.put(b"\",\"ver\":");
+                            out.put(e.ver.to_string().as_bytes());
+                            out.put(b"}");
+                        }
+                        out.put(b"]");
+                    }
+                    other => jcs_value(out, &self.rest.0[other]),
+                }
             }
-        }
-        out.push(b'}');
-        Ok(SecretBytes::new(out))
+            out.put(b"}");
+        }))
     }
 
     /// `ver` 这一版 LK；没有为 `None`。
@@ -152,27 +189,50 @@ impl Keyring {
 
     /// E4 的顶层字段名（诊断与用例用；不暴露值）。
     pub fn other_fields(&self) -> Vec<&str> {
-        self.rest.keys().map(String::as_str).collect()
-    }
-}
-
-fn jcs(value: &Value) -> Result<String, VaultError> {
-    atm_sync_protocol::jcs::to_string(value).map_err(|_| VaultError::Corrupt)
-}
-
-/// 抹掉 JSON 值里全部字符串的内容。
-fn scrub(value: &mut Value) {
-    match value {
-        Value::String(s) => s.zeroize(),
-        Value::Array(items) => items.iter_mut().for_each(scrub),
-        Value::Object(map) => map.values_mut().for_each(scrub),
-        _ => {}
+        self.rest.0.keys().map(String::as_str).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 清零了多少份非空的 [`Rest`]（用例核对成功、失败两条路径都会抹掉解析出的 E4 字段）。
+    pub(super) static SCRUBBED: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    /// E4 的哨兵既不出现在 `Debug` 里，解析成功或失败时那份 JSON 都会被抹掉；写出的明文一次分配、大小正好。
+    #[test]
+    fn e4_fields_are_redacted_and_scrubbed() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let key = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE";
+        let good = format!(
+            r#"{{"v":1,"lk":[{{"ver":1,"key":"{key}"}}],"vk":[{{"key":"E4-SENTINEL-vk"}}],"id":{{"sk":"E4-SENTINEL-sk"}}}}"#
+        );
+        let before = SCRUBBED.load(SeqCst);
+        let k = Keyring::parse(&plain(&good)).unwrap();
+        let shown = format!("{k:?}");
+        assert!(
+            !shown.contains("E4-SENTINEL") && !shown.contains(key),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("lk_versions: [1]") && shown.contains("\"vk\""),
+            "{shown}"
+        );
+        let out = k.to_plain().unwrap();
+        assert_eq!(out.capacity(), out.len());
+        drop(k);
+        // 解析中途失败（`v` 不对）：已经解析出的 E4 字段同样抹掉。
+        let bad = good.replace(r#""v":1"#, r#""v":9"#);
+        assert!(Keyring::parse(&plain(&bad)).is_err());
+        // 成功的那份（drop）、`lk` 的临时容器两次，失败的那份与它的 `lk` 两次。
+        assert!(
+            SCRUBBED.load(SeqCst) - before >= 3,
+            "{}",
+            SCRUBBED.load(SeqCst) - before
+        );
+    }
 
     fn plain(text: &str) -> SecretBytes {
         SecretBytes::new(text.as_bytes().to_vec())

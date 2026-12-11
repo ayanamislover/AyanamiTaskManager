@@ -27,6 +27,56 @@ impl SecretBytes {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// 缓冲区的容量（用例核对「一次分配、大小正好」：容量等于长度说明写的过程中没有扩容）。
+    #[doc(hidden)]
+    pub fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+}
+
+/// 一段明文文字（条目的备注：它和值一起只在密文里，ADR-020 §2.2）。同 [`SecretBytes`]：`Debug` 不外显，离开作用域
+/// 清零。
+#[derive(Default)]
+pub struct SecretText(Zeroizing<String>);
+
+impl SecretText {
+    /// 接管 `text`（不复制）。
+    pub fn new(text: String) -> Self {
+        Self(Zeroizing::new(text))
+    }
+
+    /// 从借来的文字复制进一块大小正好的缓冲区。
+    pub fn copy_from(text: &str) -> Self {
+        let mut s = String::with_capacity(text.len());
+        s.push_str(text);
+        Self::new(s)
+    }
+
+    pub fn expose_secret(&self) -> &str {
+        &self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for SecretText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl PartialEq for SecretText {
+    /// 只给用例比较用；不是常量时间。
+    fn eq(&self, other: &Self) -> bool {
+        self.0[..] == other.0[..]
+    }
 }
 
 impl fmt::Debug for SecretBytes {

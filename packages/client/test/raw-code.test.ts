@@ -51,6 +51,34 @@ describe("客户端保留服务端原样的错误码", () => {
     expect([conflict.code, conflict.rawCode]).toEqual(["VERSION_CONFLICT", "VERSION_CONFLICT"]);
   });
 
+  // ADR-020 §7.4（ADR-018 附注）：密钥库的领域码带策略进了 AtmErrorCode，客户端认得原码，不再落成 INVALID_RESPONSE。
+  it("密钥库的领域码保留为 code，reason 与 details 照读", async () => {
+    const unavailable = await failure(503, {
+      code: "VAULT_UNAVAILABLE",
+      message: "密钥库当前不可用",
+      retryable: false,
+      reason: "VAULT_DPAPI_UNAVAILABLE",
+    });
+    expect([unavailable.code, unavailable.rawCode, unavailable.reason]).toEqual([
+      "VAULT_UNAVAILABLE",
+      "VAULT_UNAVAILABLE",
+      "VAULT_DPAPI_UNAVAILABLE",
+    ]);
+    expect(unavailable.retryable).toBe(false);
+    const taken = await failure(409, {
+      code: "VAULT_NAME_TAKEN",
+      message: "已经有同名的条目",
+      details: { item: "API_KEY" },
+    });
+    expect([taken.code, taken.retryable, taken.details]).toEqual([
+      "VAULT_NAME_TAKEN",
+      false,
+      { item: "API_KEY" },
+    ]);
+    const limit = await failure(429, { code: "SECRET_RUN_LIMIT", message: "x" });
+    expect([limit.code, limit.retryable]).toEqual(["SECRET_RUN_LIMIT", true]);
+  });
+
   it("界面信封的 reason 读出来；没有时为 null", async () => {
     const withReason = await failure(422, {
       code: "VALIDATION_ERROR",

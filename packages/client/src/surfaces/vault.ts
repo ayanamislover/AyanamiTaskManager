@@ -37,7 +37,11 @@ export type VaultItemView = {
   lastUsedAt: string | null;
 };
 
-/** `value` 是 UTF-8 文本；二进制的 file 值用 `valueBase64`（base64url，不带补位）。两者只给一个。 */
+/**
+ * 值：`value` 是 UTF-8 文本，`valueBase64` 是任意字节的 base64url（不带补位）。两者只给一个。
+ * 线上一律发 `valueBase64`（docs/secrets-vault.md §8.3 的契约细化）：base64url 没有需要 JSON 转义的字符，宿主可以
+ * 借用请求体解析，不经解析器的临时缓冲；文本值在这里先按 UTF-8 编好。
+ */
 export type VaultItemValue = { value: string } | { valueBase64: string };
 
 export type VaultItemCreate = VaultItemValue & {
@@ -89,14 +93,34 @@ export type VaultWritten = { id: string; version: number };
 /** 历史恢复的前置条件：当前有这个条目时给它的 version，没有时给 `{ absent: true }`。 */
 export type VaultRestoreWhen = { version: number } | { absent: true };
 
+/** 不带补位的 base64url。 */
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
+}
+
+/** 线上的写法：`value` 换成 `valueBase64`，其余字段原样。 */
+function onTheWire<T extends object>(input: T): Omit<T, "value"> & { valueBase64?: string } {
+  if (!("value" in input) || typeof input.value !== "string") return input;
+  const { value, ...rest } = input as T & { value: string };
+  return { ...rest, valueBase64: toBase64Url(new TextEncoder().encode(value)) };
+}
+
 export function createVaultSurface(request: ClientRequest) {
   return {
     getVaultStatus: () => request<VaultStatus>("GET", "/api/v1/vault/status"),
     listVaultItems: () => request<VaultItemView[]>("GET", "/api/v1/vault/items"),
     createVaultItem: (item: VaultItemCreate) =>
-      request<VaultWritten>("POST", "/api/v1/vault/items", item),
+      request<VaultWritten>("POST", "/api/v1/vault/items", onTheWire(item)),
     updateVaultItem: (id: string, patch: VaultItemPatch) =>
-      request<{ version: number }>("PATCH", `/api/v1/vault/items/${encodeURIComponent(id)}`, patch),
+      request<{ version: number }>(
+        "PATCH",
+        `/api/v1/vault/items/${encodeURIComponent(id)}`,
+        onTheWire(patch),
+      ),
     deleteVaultItem: (id: string, version: number) =>
       request<Record<string, never>>(
         "DELETE",

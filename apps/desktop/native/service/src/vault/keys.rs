@@ -108,17 +108,25 @@ impl Service {
     /// 返回新的 `lk_ver`。任何一步失败整体回滚，库仍全部是旧版本；keyring 里留下的新钥匙不被引用。
     pub fn vault_rotate_lk(&self, principal: &Principal) -> Result<u32, DomainError> {
         capability::require(principal, Capability::VaultWrite)?;
-        let vault = self.vault()?.clone();
-        let _serial = vault.serialize();
-        // 第 1 步：落盘。
-        let new_ver = vault.add_lk()?;
-        let keys = vault.snapshot()?;
-        let hooks = vault.hooks();
-        let who = audit::principal_kind(principal);
-        let now = self.vault_now();
-        let v = vault.clone();
-        // 第 2 步：一个库事务激活，同时把用旧钥匙的密文全部换掉。
-        self.store()
+        let result = (move || {
+            let vault = self.vault()?.clone();
+            let _serial = vault.serialize();
+            // 第 0 步（评审 r1 P1-01）：先按库核对当前在用的 LK 在不在 keyring 里。缺了就是整体不可用，什么都不写——
+            // 尤其不能先落盘一把新钥匙（keyring 丢了时它会拿到库里已经在用的版本号）。
+            let current = vault.snapshot()?;
+            let checking = vault.clone();
+            self.store()
+                .read(move |tx| require_keys(tx, &checking, &current))
+                .map_err(crate::project::dom_read_error)?;
+            // 第 1 步：落盘。
+            let new_ver = vault.add_lk()?;
+            let keys = vault.snapshot()?;
+            let hooks = vault.hooks();
+            let who = audit::principal_kind(principal);
+            let now = self.vault_now();
+            let v = vault.clone();
+            // 第 2 步：一个库事务激活，同时把用旧钥匙的密文全部换掉。
+            self.store()
             .write(move |tx| {
                 require_keys(tx, &v, &keys)?;
                 let new_key = keys.get(new_ver)?;
@@ -138,7 +146,7 @@ impl Service {
                         new_ver,
                         row.kind,
                         plain.value.expose_secret(),
-                        &plain.note,
+                        plain.note.expose_secret(),
                     )
                     .map_err(|_| super::random_failed())?;
                     tx.execute(
@@ -178,5 +186,7 @@ impl Service {
                 Ok(new_ver)
             })
             .map_err(write_error)
+        })();
+        self.vault_refusal_audit(principal, Action::LkRotate, None, result)
     }
 }

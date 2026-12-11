@@ -12,12 +12,13 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use hkdf::Hkdf;
 use serde::Deserialize;
 use sha2::Sha256;
-use zeroize::Zeroizing;
+use std::borrow::Cow;
 
 use crate::VaultError;
-use crate::codec::{Field, from_base64url, lp, to_base64url};
+use crate::codec::{Field, lp};
 use crate::limits::{NONCE_BYTES, TAG_BYTES, VAULT_FORMAT};
-use crate::secret::{Key32, SecretBytes};
+use crate::plain::{b64url_decode_secret, b64url_write, jcs_string, sized};
+use crate::secret::{Key32, SecretBytes, SecretText};
 
 const LOCAL_SALT: &str = "atm-vault-local/v1";
 const LOCAL_INFO: &str = "item";
@@ -68,12 +69,11 @@ pub fn local_aad(item_id: &str, lk_ver: u32, kind: Kind) -> Vec<u8> {
     ])
 }
 
-/// 解密后的条目内容：值与备注。
+/// 解密后的条目内容：值与备注（备注也只在密文里，ADR-020 §2.2，同样清零）。
 #[derive(Debug)]
 pub struct ItemPlain {
     pub value: SecretBytes,
-    /// 备注也只在密文里（ADR-020 §2.2），同样不进日志；这里不清零，`note` 由调用方按普通文字处理。
-    pub note: String,
+    pub note: SecretText,
 }
 
 /// 一份密封值（§4.2），拆成库里的两列。
@@ -84,46 +84,25 @@ pub struct Sealed {
     pub cipher: Vec<u8>,
 }
 
-/// 明文 JSON（§4.4）。键按 JCS 排序：`note` < `v` < `value`；手写是为了明文只落在会清零的缓冲区里。
+/// 明文 JSON（§4.4）。键按 JCS 排序：`note` < `v` < `value`。手写，并且两遍写进大小正好的缓冲区
+/// （[`crate::plain::sized`]）：明文不经中间 `String`，也不因扩容留下没清零的旧分配。
 pub fn encode_plain(value: &[u8], note: &str) -> SecretBytes {
-    let b64 = Zeroizing::new(to_base64url(value));
-    let mut out = Vec::with_capacity(b64.len() + note.len() * 2 + 40);
-    out.extend_from_slice(b"{\"note\":");
-    jcs_string(&mut out, note);
-    out.extend_from_slice(format!(",\"v\":{VAULT_FORMAT},\"value\":\"").as_bytes());
-    out.extend_from_slice(b64.as_bytes());
-    out.extend_from_slice(b"\"}");
-    SecretBytes::new(out)
-}
-
-/// JCS 的字符串写法（RFC 8785 / 同步规格 §2.6）：只转义 `"`、`\` 与 U+0000～U+001F。
-fn jcs_string(out: &mut Vec<u8>, s: &str) {
-    out.push(b'"');
-    for c in s.chars() {
-        match c {
-            '"' => out.extend_from_slice(b"\\\""),
-            '\\' => out.extend_from_slice(b"\\\\"),
-            '\u{08}' => out.extend_from_slice(b"\\b"),
-            '\t' => out.extend_from_slice(b"\\t"),
-            '\n' => out.extend_from_slice(b"\\n"),
-            '\u{0c}' => out.extend_from_slice(b"\\f"),
-            '\r' => out.extend_from_slice(b"\\r"),
-            c if (c as u32) < 0x20 => {
-                out.extend_from_slice(format!("\\u{:04x}", c as u32).as_bytes());
-            }
-            c => {
-                let mut buf = [0u8; 4];
-                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-            }
-        }
-    }
-    out.push(b'"');
+    let head = format!(",\"v\":{VAULT_FORMAT},\"value\":\"");
+    sized(|out| {
+        out.put(b"{\"note\":");
+        jcs_string(out, note);
+        out.put(head.as_bytes());
+        b64url_write(out, value);
+        out.put(b"\"}");
+    })
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PlainDoc<'a> {
-    note: String,
+    /// 没有转义时借用明文缓冲区；有转义时 serde 给出一份 `String`，随后交给 [`SecretText`] 接管清零。
+    #[serde(borrow)]
+    note: Cow<'a, str>,
     v: u32,
     /// base64url 没有转义，借用明文缓冲区，不另复制一份。
     #[serde(borrow)]
@@ -131,17 +110,21 @@ struct PlainDoc<'a> {
 }
 
 /// 解析明文 JSON；字段不全、多字段、`v` 不认识、值不是 base64url 都是损坏。
+///
+/// 框架内部的残留：备注带转义时，serde_json 先把它解到解析器内部的临时缓冲（scratch）再复制出来；那块缓冲在
+/// 这次调用返回前释放、不清零，外面拿不到。停留时间是这一次解析。
 pub fn decode_plain(plain: &SecretBytes) -> Result<ItemPlain, VaultError> {
     let doc: PlainDoc<'_> =
         serde_json::from_slice(plain.expose_secret()).map_err(|_| VaultError::Corrupt)?;
+    let note = match doc.note {
+        Cow::Borrowed(text) => SecretText::copy_from(text),
+        Cow::Owned(text) => SecretText::new(text),
+    };
     if doc.v != VAULT_FORMAT {
         return Err(VaultError::Corrupt);
     }
-    let value = from_base64url(doc.value).ok_or(VaultError::Corrupt)?;
-    Ok(ItemPlain {
-        value: SecretBytes::new(value),
-        note: doc.note,
-    })
+    let value = b64url_decode_secret(doc.value).ok_or(VaultError::Corrupt)?;
+    Ok(ItemPlain { value, note })
 }
 
 /// 用 `LK(lk_ver)` 加密一个条目值；nonce 从系统随机源取，取不到就拒绝（§4.1）。
@@ -228,8 +211,12 @@ mod tests {
         let plain = encode_plain(b"x", "a\"b\\c\n\u{1}é");
         let expected = r#"{"note":"a\"b\\c\n\u0001é","v":1,"value":"eA"}"#;
         assert_eq!(plain.expose_secret(), expected.as_bytes());
+        // 一次分配、大小正好：写的过程中没有扩容（扩容会留下没清零的旧分配）。
+        assert_eq!(plain.capacity(), plain.len());
         let back = decode_plain(&plain).unwrap();
-        assert_eq!(back.note, "a\"b\\c\n\u{1}é");
+        assert_eq!(back.value.capacity(), back.value.len());
+        assert!(!format!("{back:?}").contains("a\"b"), "{back:?}");
+        assert_eq!(back.note.expose_secret(), "a\"b\\c\n\u{1}é");
         assert_eq!(back.value.expose_secret(), b"x");
     }
 
@@ -239,7 +226,7 @@ mod tests {
         assert_eq!(sealed.nonce.len(), NONCE_BYTES);
         let ok = open_item(&lk(), "ID1", 1, Kind::Env, &sealed).unwrap();
         assert_eq!(ok.value.expose_secret(), b"value");
-        assert_eq!(ok.note, "n");
+        assert_eq!(ok.note.expose_secret(), "n");
         for (id, ver, kind) in [
             ("ID2", 1, Kind::Env),
             ("ID1", 2, Kind::Env),

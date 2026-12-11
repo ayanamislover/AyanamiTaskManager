@@ -110,14 +110,18 @@ impl Service {
     }
 
     /// `GET /api/v1/vault/audit?cursor`：使用记录，新的在前（按写入顺序：同一毫秒里的 ULID 不保证递增），每页
-    /// [`AUDIT_PAGE`] 条；`cursor` 是上一页的 `next`（最后一条的 ID；这条已被清理时下一页为空）。使用记录本身
-    /// 不含值，读它不需要钥匙。
+    /// [`AUDIT_PAGE`] 条；`cursor` 是上一页的 `next`（最后一条的 ID）。使用记录本身
+    /// 不含值，但和其他业务入口一样要求密钥库可用；游标那一条已被清理时是 `INVALID_CURSOR`（`CURSOR_EXPIRED`），
+    /// 从第一页重读。
     pub fn vault_audit(
         &self,
         principal: &Principal,
         cursor: Option<&str>,
     ) -> Result<Value, DomainError> {
         capability::require(principal, Capability::VaultRead)?;
+        // 与其他业务入口一样：密钥库不可用时整体不可用（评审 r1 P1-01；状态接口是唯一用来报告不可用的入口）。
+        let vault = self.vault()?.clone();
+        let keys = vault.snapshot()?;
         if let Some(c) = cursor
             && !is_ulid(c)
         {
@@ -131,6 +135,21 @@ impl Service {
         let cursor = cursor.map(str::to_owned);
         self.store()
             .read(move |tx| {
+                require_keys(tx, &vault, &keys)?;
+                // 游标那一条已经不在（被清理）：说清楚，不当作读完了（评审 r1 P2-02）。
+                if let Some(c) = &cursor {
+                    let present: bool = tx
+                        .query_row("SELECT EXISTS(SELECT 1 FROM vault_audit WHERE id = ?1)", [c], |r| r.get(0))
+                        .map_err(store_failed)?;
+                    if !present {
+                        return Err(allowed::error(
+                            ErrorCode::INVALID_CURSOR,
+                            "这一页的位置已经被清理：请从第一页重新读",
+                            Some("CURSOR_EXPIRED"),
+                            Vec::new(),
+                        ));
+                    }
+                }
                 let mut st = tx
                     .prepare(
                         "SELECT id, at, principal, agent_id, session_id, action, item_ids_json, grant_id,

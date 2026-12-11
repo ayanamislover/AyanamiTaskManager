@@ -192,7 +192,7 @@ fn an_agent_is_refused_on_every_vault_user_route_without_side_effects() {
                 name: "DEPLOY_TOKEN".into(),
                 kind: Kind::Env,
                 value: SecretBytes::new(b"tok-agent-403-first".to_vec()),
-                note: String::new(),
+                note: Default::default(),
                 sync: false,
             },
         )

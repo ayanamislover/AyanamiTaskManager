@@ -84,16 +84,17 @@ impl Service {
         when: RestoreWhen,
     ) -> Result<Written, DomainError> {
         capability::require(principal, Capability::VaultWrite)?;
-        let vault = self.vault()?.clone();
-        let _serial = vault.serialize();
-        let v = vault.clone();
-        let keys = vault.snapshot()?;
-        let hooks = vault.hooks();
-        let who = super::audit::principal_kind(principal);
-        let now = self.vault_now();
-        let item_id = item_id.to_owned();
-        let history_id = history_id.to_owned();
-        self.store()
+        let result = (move || {
+            let vault = self.vault()?.clone();
+            let _serial = vault.serialize();
+            let v = vault.clone();
+            let keys = vault.snapshot()?;
+            let hooks = vault.hooks();
+            let who = super::audit::principal_kind(principal);
+            let now = self.vault_now();
+            let item_id = item_id.to_owned();
+            let history_id = history_id.to_owned();
+            self.store()
             .write(move |tx| {
                 require_keys(tx, &v, &keys)?;
                 let h = history_row(tx, &item_id, &history_id)?.ok_or_else(not_found)?;
@@ -107,7 +108,7 @@ impl Service {
                 let version = match (when, now_cur) {
                     (RestoreWhen::Version(expected), Some(cur)) if cur.version == expected => {
                         to_history(tx, &item_id, &cur, "OVERWRITTEN", &now)?;
-                        let sealed = seal_item(lk, &item_id, lk_ver, cur.kind, value, &plain.note)
+                        let sealed = seal_item(lk, &item_id, lk_ver, cur.kind, value, plain.note.expose_secret())
                             .map_err(|_| random_failed())?;
                         let version = next_version(tx, &now)?;
                         tx.execute(
@@ -151,7 +152,7 @@ impl Service {
                         if name_taken(tx, &h.name, None)? {
                             return Err(taken(&h.name));
                         }
-                        let sealed = seal_item(lk, &id, lk_ver, h.kind, value, &plain.note)
+                        let sealed = seal_item(lk, &id, lk_ver, h.kind, value, plain.note.expose_secret())
                             .map_err(|_| random_failed())?;
                         let version = next_version(tx, &now)?;
                         tx.execute(
@@ -181,5 +182,15 @@ impl Service {
                 Ok(version)
             })
             .map_err(write_error)
+        })();
+        self.vault_refusal_audit(
+            principal,
+            match when {
+                RestoreWhen::Version(_) => Action::ItemUpdate,
+                RestoreWhen::Absent => Action::ItemCreate,
+            },
+            Some(item_id),
+            result,
+        )
     }
 }

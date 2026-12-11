@@ -1,6 +1,7 @@
 /**
  * 界面可能显示的错误码（ADR-018 第 3 节第 1 条）。只用来取文字：没有策略，也不参与任何错误类的构造。
- * `packages/errors` 的 `ERROR_POLICIES` / `AtmErrorCode` 是 2.x 实现的策略表，不扩大。
+ * `packages/errors` 的 `LEGACY_ERROR_POLICIES` 是 2.x 实现的策略表，不扩大；`ERROR_POLICIES` / `AtmErrorCode` 另含
+ * 带策略的 3.x 领域码（ADR-020 的密钥库码，见 ADR-018 附注）。
  *
  * - `DOMAIN_ERROR_CODES`：Rust `ErrorCode::ALL`（`apps/desktop/native/domain/src/error.rs`）。
  *   `domain/tests/errors.rs` 解析这个文件，断言 Rust 目录里的每个码都在这里。

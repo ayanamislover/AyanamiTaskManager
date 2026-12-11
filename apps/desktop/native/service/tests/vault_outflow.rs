@@ -18,7 +18,7 @@ use atm_vault::codec::{to_base64url, to_hex};
 use atm_vault::keyfile::Sealer;
 use atm_vault::limits::ENV_MAX;
 use atm_vault::local::Kind;
-use atm_vault::secret::SecretBytes;
+use atm_vault::secret::{SecretBytes, SecretText};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use support::*;
@@ -120,7 +120,7 @@ fn item(name: &str, value: &str) -> NewItem {
         name: name.to_owned(),
         kind: Kind::Env,
         value: SecretBytes::new(value.as_bytes().to_vec()),
-        note: NOTE.to_owned(),
+        note: SecretText::copy_from(NOTE),
         sync: false,
     }
 }
@@ -169,7 +169,7 @@ fn a_known_value_is_found_nowhere_but_in_ciphertext() {
                 ItemPatch {
                     version: a.version + 100,
                     value: Some(SecretBytes::new(VALUE2.as_bytes().to_vec())),
-                    note: Some(NOTE.into()),
+                    note: Some(SecretText::copy_from(NOTE)),
                     ..Default::default()
                 },
             )

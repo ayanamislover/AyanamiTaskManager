@@ -10,10 +10,11 @@
 //! - 每个写事务末尾检查 I6 与 E7（[`check_invariants`]）。
 //!
 //! 子模块：[`items`] 条目，[`restore`] 历史恢复，[`views`] 状态、已删除条目与使用记录的读，[`keys`] LK 的初始化与
-//! 轮换，[`audit`] 使用记录，[`hooks`] 第 II 部分的接触点，[`allowed`] 允许字段（错误只经它构造）。
+//! 轮换，[`cleanup`] 保留与清理（系统任务 `vault.cleanup`），[`audit`] 使用记录，[`hooks`] 第 II 部分的接触点，[`allowed`] 允许字段（错误只经它构造）。
 
 pub mod allowed;
 pub mod audit;
+pub mod cleanup;
 pub mod hooks;
 pub mod items;
 pub mod keys;
@@ -319,5 +320,58 @@ impl Service {
 
     pub(crate) fn vault_now(&self) -> String {
         self.clock().to_string()
+    }
+}
+
+impl Service {
+    /// 被拒绝的操作也留一条使用记录（§6.14 `REFUSED:<错误码>`；评审 r1 P2-01）。业务事务已经回滚，这里另开一个写
+    /// 事务，只写允许字段：动作、条目 ID（是 ULID 才写）、错误码。
+    ///
+    /// 不记的：能力检查的拒绝（调用方在进来之前就挡掉了，Agent 的拒绝保持零副作用，守卫②）；`INTERNAL_ERROR`、
+    /// `STORE_BUSY`、`SERVICE_UNAVAILABLE` 这类不是「拒绝」而是没做成的（§6.14 的 `FAILED:` 只给运行，§5.4）；
+    /// `VAULT_UNAVAILABLE`（密钥库整体不可用时什么都不写，库与文件保持原样，评审 r1 P1-01）。
+    /// 记录本身写不进去时不改变原来的结果。
+    pub(crate) fn vault_refusal_audit<T>(
+        &self,
+        principal: &atm_domain::principal::Principal,
+        action: audit::Action,
+        item_id: Option<&str>,
+        result: Result<T, DomainError>,
+    ) -> Result<T, DomainError> {
+        let Err(e) = &result else {
+            return result;
+        };
+        if matches!(
+            e.code,
+            ErrorCode::INTERNAL_ERROR
+                | ErrorCode::STORE_BUSY
+                | ErrorCode::SERVICE_UNAVAILABLE
+                | ErrorCode::USER_AUTHORIZATION_REQUIRED
+                | ErrorCode::PRINCIPAL_CAPABILITY_DENIED
+                | ErrorCode::VAULT_UNAVAILABLE
+        ) {
+            return result;
+        }
+        let code = e.code;
+        let who = audit::principal_kind(principal);
+        let now = self.vault_now();
+        let ids: Vec<String> = item_id
+            .filter(|i| allowed::is_ulid(i))
+            .map(str::to_owned)
+            .into_iter()
+            .collect();
+        let _ = self.store().write(move |tx| {
+            audit::write(
+                tx,
+                who,
+                &now,
+                &audit::Entry {
+                    action,
+                    item_ids: &ids,
+                    outcome: audit::Outcome::Refused(code),
+                },
+            )
+        });
+        result
     }
 }

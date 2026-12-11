@@ -251,6 +251,7 @@ fn m12_system_job_snapshot() {
         ("agents.docs", vec!["agents.docs_install"]),
         ("memory.release", vec!["memory.release"]),
         ("keepalive", vec![]),
+        ("vault.cleanup", vec!["vault.cleanup"]),
     ];
     assert_eq!(got, expected);
     // P-009 反例：maintenance 不能做用户决定。

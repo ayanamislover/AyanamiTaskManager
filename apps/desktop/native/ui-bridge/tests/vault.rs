@@ -38,10 +38,23 @@ fn vault_world(name: &str) -> World {
 
 const SENTINEL: &str = "SNTL9q7Zx";
 
+/// 值在线上只有 `valueBase64` 一种写法（规格 §8.3 的契约细化；评审 r1 P1-02）。
+fn b64(text: impl AsRef<str>) -> String {
+    atm_vault::codec::to_base64url(text.as_ref().as_bytes())
+}
+
 /// 响应里出现了哨兵（原文或 hex）。
 fn leaks(body: &Value) -> bool {
     let text = body.to_string();
-    text.contains(SENTINEL) || text.contains(&atm_vault::codec::to_hex(SENTINEL.as_bytes()))
+    text.contains(SENTINEL)
+        || text.contains(&atm_vault::codec::to_hex(SENTINEL.as_bytes()))
+        || [
+            format!("v-{SENTINEL}"),
+            format!("w-{SENTINEL}"),
+            SENTINEL.to_owned(),
+        ]
+        .iter()
+        .any(|v| text.contains(&b64(v)))
 }
 
 #[test]
@@ -54,7 +67,7 @@ fn the_vault_routes_work_end_to_end_through_the_bridge() {
     let made = w.ok(
         "POST",
         "/api/v1/vault/items",
-        Some(json!({"name": "API_KEY", "kind": "env", "value": "first-value", "note": "n"})),
+        Some(json!({"name": "API_KEY", "kind": "env", "valueBase64": b64("first-value"), "note": "n"})),
         201,
     );
     shape(&made, &["id", "version"]);
@@ -95,7 +108,7 @@ fn the_vault_routes_work_end_to_end_through_the_bridge() {
     let patched = w.ok(
         "PATCH",
         &format!("/api/v1/vault/items/{id}"),
-        Some(json!({"version": made["version"], "value": "second-value"})),
+        Some(json!({"version": made["version"], "valueBase64": b64("second-value")})),
         200,
     );
     shape(&patched, &["version"]);
@@ -160,22 +173,31 @@ fn the_vault_routes_work_end_to_end_through_the_bridge() {
     let rotated = w.ok("POST", "/api/v1/vault/lk/rotate", Some(json!({})), 200);
     assert_eq!(rotated["lkVer"], 2);
     let audit = w.get("/api/v1/vault/audit");
-    let actions: Vec<&str> = audit["entries"]
+    let actions: Vec<String> = audit["entries"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|e| e["action"].as_str().unwrap())
+        .map(|e| {
+            format!(
+                "{} {}",
+                e["action"].as_str().unwrap(),
+                e["result"].as_str().unwrap()
+            )
+        })
         .collect();
+    // 被拒绝的两次恢复也有记录（§6.14 `REFUSED:<错误码>`；评审 r1 P2-01）。
     assert_eq!(
         actions,
         [
-            "LK_ROTATE",
-            "ITEM_CREATE",
-            "ITEM_DELETE",
-            "ITEM_UPDATE",
-            "ITEM_UPDATE",
-            "ITEM_CREATE",
-            "ITEM_CREATE"
+            "LK_ROTATE OK",
+            "ITEM_CREATE REFUSED:VERSION_CONFLICT",
+            "ITEM_CREATE OK",
+            "ITEM_DELETE OK",
+            "ITEM_UPDATE REFUSED:VERSION_CONFLICT",
+            "ITEM_UPDATE OK",
+            "ITEM_UPDATE OK",
+            "ITEM_CREATE OK",
+            "ITEM_CREATE OK"
         ]
     );
     assert_eq!(audit["next"], Value::Null);
@@ -204,7 +226,7 @@ fn guard_5_no_error_branch_or_receipt_carries_an_input_string() {
         "POST",
         "/api/v1/vault/items",
         Some(
-            json!({"name": "TOKEN", "kind": "env", "value": format!("v-{s}"), "note": format!("note-{s}")}),
+            json!({"name": "TOKEN", "kind": "env", "valueBase64": b64(format!("v-{s}")), "note": format!("note-{s}")}),
         ),
     );
     assert_eq!(made.status, 201, "{}", made.body);
@@ -216,13 +238,13 @@ fn guard_5_no_error_branch_or_receipt_carries_an_input_string() {
         (
             "POST",
             "/api/v1/vault/items".into(),
-            Some(json!({"name": format!("bad {s}"), "kind": "env", "value": s})),
+            Some(json!({"name": format!("bad {s}"), "kind": "env", "valueBase64": b64(s)})),
             "INVALID_ARGUMENT",
         ),
         (
             "POST",
             "/api/v1/vault/items".into(),
-            Some(json!({"name": "K1", "kind": s, "value": s})),
+            Some(json!({"name": "K1", "kind": s, "valueBase64": b64(s)})),
             "INVALID_ARGUMENT",
         ),
         (
@@ -240,43 +262,50 @@ fn guard_5_no_error_branch_or_receipt_carries_an_input_string() {
         (
             "POST",
             "/api/v1/vault/items".into(),
-            Some(json!({"name": "K1", "kind": "env", "value": format!("{s}\u{0}")})),
-            "VAULT_ITEM_TOO_LARGE",
-        ),
-        (
-            "POST",
-            "/api/v1/vault/items".into(),
-            Some(json!({"name": "K1", "kind": "env", "value": big_env})),
-            "VAULT_ITEM_TOO_LARGE",
-        ),
-        (
-            "POST",
-            "/api/v1/vault/items".into(),
-            Some(json!({"name": "K1", "kind": "env", "value": s, "note": big_note})),
-            "VAULT_ITEM_TOO_LARGE",
-        ),
-        (
-            "POST",
-            "/api/v1/vault/items".into(),
-            Some(json!({"name": "K1", "kind": "env", "value": s, "sync": true})),
+            // 线上不收文本写法的 `value`（只有 valueBase64）。
+            Some(json!({"name": "K1", "kind": "env", "value": s})),
             "INVALID_ARGUMENT",
         ),
         (
             "POST",
             "/api/v1/vault/items".into(),
-            Some(json!({"name": "TOKEN", "kind": "env", "value": s})),
+            Some(json!({"name": "K1", "kind": "env", "valueBase64": b64(format!("{s}\u{0}"))})),
+            "VAULT_ITEM_TOO_LARGE",
+        ),
+        (
+            "POST",
+            "/api/v1/vault/items".into(),
+            Some(json!({"name": "K1", "kind": "env", "valueBase64": b64(big_env)})),
+            "VAULT_ITEM_TOO_LARGE",
+        ),
+        (
+            "POST",
+            "/api/v1/vault/items".into(),
+            Some(json!({"name": "K1", "kind": "env", "valueBase64": b64(s), "note": big_note})),
+            "VAULT_ITEM_TOO_LARGE",
+        ),
+        (
+            "POST",
+            "/api/v1/vault/items".into(),
+            Some(json!({"name": "K1", "kind": "env", "valueBase64": b64(s), "sync": true})),
+            "INVALID_ARGUMENT",
+        ),
+        (
+            "POST",
+            "/api/v1/vault/items".into(),
+            Some(json!({"name": "TOKEN", "kind": "env", "valueBase64": b64(s)})),
             "VAULT_NAME_TAKEN",
         ),
         (
             "PATCH",
             format!("/api/v1/vault/items/{id}"),
-            Some(json!({"version": version + 99, "value": s, "note": s})),
+            Some(json!({"version": version + 99, "valueBase64": b64(s), "note": s})),
             "VERSION_CONFLICT",
         ),
         (
             "PATCH",
             format!("/api/v1/vault/items/{id}"),
-            Some(json!({"version": s, "value": s})),
+            Some(json!({"version": s, "valueBase64": b64(s)})),
             "INVALID_ARGUMENT",
         ),
         (
@@ -288,7 +317,7 @@ fn guard_5_no_error_branch_or_receipt_carries_an_input_string() {
         (
             "PATCH",
             format!("/api/v1/vault/items/{s}"),
-            Some(json!({"version": version, "value": s})),
+            Some(json!({"version": version, "valueBase64": b64(s)})),
             "NOT_FOUND",
         ),
         (
@@ -340,7 +369,7 @@ fn guard_5_no_error_branch_or_receipt_carries_an_input_string() {
     let patched = call(
         "PATCH",
         &format!("/api/v1/vault/items/{id}"),
-        Some(json!({"version": version, "value": format!("w-{s}")})),
+        Some(json!({"version": version, "valueBase64": b64(format!("w-{s}"))})),
     );
     let hid = call("GET", &format!("/api/v1/vault/items/{id}/history"), None).body[0]["historyId"]
         .as_str()
@@ -383,7 +412,7 @@ fn the_audit_log_pages_newest_first_without_gaps_or_repeats() {
         w.ok(
             "POST",
             "/api/v1/vault/items",
-            Some(json!({"name": format!("K{n:03}"), "kind": "env", "value": "v"})),
+            Some(json!({"name": format!("K{n:03}"), "kind": "env", "valueBase64": b64("v")})),
             201,
         );
     }
@@ -461,14 +490,128 @@ fn status_reports_an_unavailable_vault_and_every_other_route_refuses() {
         let r = w.call(
             "POST",
             "/api/v1/vault/items",
-            Some(json!({"name": "K", "kind": "env", "value": "v"})),
+            Some(json!({"name": "K", "kind": "env", "valueBase64": b64("v")})),
         );
         error(&r, 503, "VAULT_UNAVAILABLE");
-        // 使用记录不含值，不可用时照样能读。
-        assert_eq!(w.get("/api/v1/vault/audit")["entries"], json!([]));
+        // 使用记录与其他业务入口一样：不可用时整体不可用（只有状态接口用来报告，评审 r1 P1-01）。
+        let r = w.call("GET", "/api/v1/vault/audit", None);
+        error(&r, 503, "VAULT_UNAVAILABLE");
     }
     assert!(
         !broken.dir.join("data").join("vault").exists(),
         "nothing written"
     );
+}
+
+/// 评审 r1 P1-06：合法的最大值（`FILE_MAX` 字节的二进制、最长的全部转义的备注）经已交付的新建与修改接口都写得进；
+/// 多一个字节是 `VAULT_ITEM_TOO_LARGE`（按明文字节判），请求体超过 `WRITE_BODY_MAX` 是 413；其余路由仍是 2 MiB。
+#[test]
+fn the_largest_legal_values_go_through_create_and_update() {
+    use atm_vault::limits::{FILE_MAX, NOTE_MAX};
+    let w = vault_world("vault-file-max");
+    let bytes: Vec<u8> = (0..FILE_MAX).map(|i| (i * 131 % 251) as u8).collect();
+    let note = "\u{1}".repeat(NOTE_MAX);
+    let body = json!({"name": "big.bin", "kind": "file",
+                      "valueBase64": atm_vault::codec::to_base64url(&bytes), "note": note});
+    assert!(body.to_string().len() > atm_ui_bridge::MAX_BODY_BYTES);
+    let made = w.ok("POST", "/api/v1/vault/items", Some(body), 201);
+    let listed = w.get("/api/v1/vault/items");
+    assert_eq!(listed[0]["size"], FILE_MAX);
+    let mut changed = bytes.clone();
+    changed.reverse();
+    let patched = w.ok(
+        "PATCH",
+        &format!("/api/v1/vault/items/{}", made["id"].as_str().unwrap()),
+        Some(json!({"version": made["version"], "note": note,
+                    "valueBase64": atm_vault::codec::to_base64url(&changed)})),
+        200,
+    );
+    assert!(patched["version"].as_i64().unwrap() > made["version"].as_i64().unwrap());
+    // 文本值经客户端编成 valueBase64：`ENV_MAX` 字节、需要 JSON 转义的字符（换行、引号）照样写得进。
+    let text = "\"\n".repeat(atm_vault::limits::ENV_MAX / 2);
+    w.ok(
+        "POST",
+        "/api/v1/vault/items",
+        Some(json!({"name": "ENV_MAX", "kind": "env", "valueBase64": b64(&text)})),
+        201,
+    );
+    let over: Vec<u8> = vec![7; FILE_MAX + 1];
+    let r = w.call(
+        "POST",
+        "/api/v1/vault/items",
+        Some(json!({"name": "over.bin", "kind": "file",
+                    "valueBase64": atm_vault::codec::to_base64url(&over)})),
+    );
+    error(&r, 422, "VAULT_ITEM_TOO_LARGE");
+    let huge = "A".repeat(atm_ui_bridge::vault::WRITE_BODY_MAX);
+    let r = w.call(
+        "POST",
+        "/api/v1/vault/items",
+        Some(json!({"name": "x", "kind": "file", "valueBase64": huge})),
+    );
+    error(&r, 413, "INVALID_ARGUMENT");
+    let r = w.call(
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"name": "x".repeat(atm_ui_bridge::MAX_BODY_BYTES)})),
+    );
+    error(&r, 413, "INVALID_ARGUMENT");
+}
+
+/// 评审 r1 P2-02：游标那一条已经被清理时，明确报 `INVALID_CURSOR`（`CURSOR_EXPIRED`），不当作读完了。
+#[test]
+fn a_cursor_whose_entry_was_cleaned_up_is_refused() {
+    let w = vault_world("vault-audit-stale");
+    for n in 0..101 {
+        w.ok(
+            "POST",
+            "/api/v1/vault/items",
+            Some(json!({"name": format!("K{n:03}"), "kind": "env", "valueBase64": b64("v")})),
+            201,
+        );
+    }
+    let next = w.get("/api/v1/vault/audit")["next"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let gone = next.clone();
+    w.svc
+        .store()
+        .write(move |tx| tx.execute("DELETE FROM vault_audit WHERE id = ?1", [&gone]))
+        .unwrap();
+    let r = w.call("GET", &format!("/api/v1/vault/audit?cursor={next}"), None);
+    error(&r, 422, "INVALID_CURSOR");
+    assert_eq!(r.body["error"]["reason"], "CURSOR_EXPIRED");
+}
+
+/// 评审 r1 P1-02 的静态部分：带值的两条写入路由不经通用正文解析（通用解析把整份正文复制进普通的
+/// `serde_json::Map`，抹不掉）。分发处给通用解析传 `None`，`vault::write` 里不读 `Input` 的正文。
+#[test]
+fn secret_bodies_skip_the_generic_body_parser() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let lib = std::fs::read_to_string(src.join("lib.rs")).unwrap();
+    let branch = lib
+        .split("if vault::takes_secret_body(route.n) {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n        }\n").next())
+        .expect("the secret-body branch in dispatch");
+    assert!(
+        branch.contains("Input::parse(params, query, None,"),
+        "{branch}"
+    );
+    assert!(branch.contains("vault::write("), "{branch}");
+    let vault = std::fs::read_to_string(src.join("vault.rs")).unwrap();
+    let write = vault
+        .split("pub(crate) fn write(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("vault::write");
+    for banned in ["i.body", "i.get(", "i.str(", "i.strs(", "i.i64(", "i.bool("] {
+        assert!(
+            !write.contains(banned),
+            "vault::write reads the generic body: {banned}"
+        );
+    }
+    // 阳性对照：扫描认得出违规。
+    assert!("let v = i.get(\"valueBase64\");".contains("i.get("));
 }

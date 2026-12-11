@@ -17,7 +17,7 @@ use atm_service::vault::items::{ItemPatch, NewItem};
 use atm_vault::keyfile::{KeyringFile, Sealer};
 use atm_vault::limits::{ENV_MAX, ITEMS_LOCAL_MAX, NOTE_MAX};
 use atm_vault::local::{Kind, Sealed, open_item};
-use atm_vault::secret::SecretBytes;
+use atm_vault::secret::{SecretBytes, SecretText};
 use rusqlite::Transaction;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,7 +96,7 @@ fn new_item(name: &str, value: &[u8], note: &str) -> NewItem {
         name: name.to_owned(),
         kind: Kind::Env,
         value: SecretBytes::new(value.to_vec()),
-        note: note.to_owned(),
+        note: SecretText::copy_from(note),
         sync: false,
     }
 }
@@ -152,7 +152,10 @@ fn open_row(w: &World, table: &str, id: &str) -> Result<(Vec<u8>, String), Strin
         &Sealed { nonce, cipher },
     )
     .map_err(|e| e.to_string())?;
-    Ok((plain.value.expose_secret().to_vec(), plain.note))
+    Ok((
+        plain.value.expose_secret().to_vec(),
+        plain.note.expose_secret().to_owned(),
+    ))
 }
 
 fn code(e: DomainError) -> ErrorCode {
@@ -225,7 +228,7 @@ fn updates_and_deletes_keep_the_old_value_in_history() {
             &a.id,
             ItemPatch {
                 version: a.version,
-                note: Some("note-2".into()),
+                note: Some(SecretText::copy_from("note-2")),
                 ..Default::default()
             },
         )
@@ -311,19 +314,25 @@ fn updates_and_deletes_keep_the_old_value_in_history() {
         ),
         ErrorCode::NOT_FOUND
     );
-    let actions = qs(&w, "SELECT action FROM vault_audit ORDER BY rowid");
+    // 成功的与被拒绝的都有使用记录（§6.14；评审 r1 P2-01）：拒绝的只有动作、条目 ID 与错误码。
+    let actions = qs(
+        &w,
+        "SELECT action || ' ' || result || ' ' || item_ids_json FROM vault_audit ORDER BY rowid",
+    );
+    let a_ids = format!("[\"{}\"]", a.id);
     assert_eq!(
         actions,
         vec![
-            "ITEM_CREATE",
-            "ITEM_UPDATE",
-            "ITEM_UPDATE",
-            "ITEM_DELETE",
-            "ITEM_CREATE"
+            format!("ITEM_CREATE OK {a_ids}"),
+            format!("ITEM_UPDATE OK {a_ids}"),
+            format!("ITEM_UPDATE OK {a_ids}"),
+            format!("ITEM_UPDATE REFUSED:VERSION_CONFLICT {a_ids}"),
+            format!("ITEM_DELETE REFUSED:VERSION_CONFLICT {a_ids}"),
+            format!("ITEM_DELETE OK {a_ids}"),
+            format!("ITEM_CREATE OK [\"{}\"]", d.id),
+            format!("ITEM_DELETE REFUSED:NOT_FOUND {a_ids}"),
         ]
     );
-    let results = qs(&w, "SELECT DISTINCT result FROM vault_audit");
-    assert_eq!(results, vec!["OK"]);
 }
 
 #[test]
@@ -558,7 +567,14 @@ fn a_failed_rotation_rolls_back_and_a_retry_takes_a_new_version() {
 }
 
 fn every_entry(w: &World, p: &atm_domain::principal::Principal) -> Vec<(&'static str, ErrorCode)> {
-    let s = &w.svc;
+    every_entry_of(&w.svc, p)
+}
+
+/// 密钥库的每个业务入口（状态接口除外：它用来报告不可用）。
+fn every_entry_of(
+    s: &atm_service::write::Service,
+    p: &atm_domain::principal::Principal,
+) -> Vec<(&'static str, ErrorCode)> {
     vec![
         (
             "create",
@@ -582,6 +598,20 @@ fn every_entry(w: &World, p: &atm_domain::principal::Principal) -> Vec<(&'static
         ("list", code(s.vault_list_items(p).unwrap_err())),
         ("history", code(s.vault_item_history(p, "X").unwrap_err())),
         ("rotate", code(s.vault_rotate_lk(p).unwrap_err())),
+        ("deleted", code(s.vault_deleted_items(p).unwrap_err())),
+        (
+            "restore",
+            code(
+                s.vault_restore_history(
+                    p,
+                    "01JFZ8M2Q4G7R5T6Y8V9W0X1V1",
+                    "01JFZ8M2Q4G7R5T6Y8V9W0X1V2",
+                    atm_service::vault::restore::RestoreWhen::Absent,
+                )
+                .unwrap_err(),
+            ),
+        ),
+        ("audit", code(s.vault_audit(p, None).unwrap_err())),
     ]
 }
 
@@ -659,8 +689,13 @@ fn a_keyring_that_does_not_open_or_lacks_the_active_key_makes_the_vault_unavaila
         ),
         ErrorCode::VAULT_UNAVAILABLE
     );
+    // 每个入口（含轮换）都不可用；keyring 文件一个字节都不变（评审 r1 P1-01：轮换不先落盘一把新钥匙）。
+    for (entry, c) in every_entry_of(&other_user, &user()) {
+        assert_eq!(c, ErrorCode::VAULT_UNAVAILABLE, "{entry}");
+    }
     drop(other_user);
     assert_eq!(std::fs::read(&keyring).unwrap(), sealed);
+    assert_eq!(vault_rows(&w), rows);
 
     // keyring 没了（换了数据目录、被删）：库还引用 LK 1。
     std::fs::remove_file(&keyring).unwrap();
@@ -689,6 +724,11 @@ fn a_keyring_that_does_not_open_or_lacks_the_active_key_makes_the_vault_unavaila
         ),
         ErrorCode::VAULT_UNAVAILABLE
     );
+    // 轮换也不可用，而且不落盘：keyring 丢了时，先落盘的新钥匙会拿到库里正在用的版本号 1（评审 r1 P1-01）。
+    for (entry, c) in every_entry_of(&missing, &user()) {
+        assert_eq!(c, ErrorCode::VAULT_UNAVAILABLE, "{entry}");
+    }
+    assert!(!keyring.exists(), "a rotation wrote a new keyring");
     drop(missing);
     assert_eq!(vault_rows(&w), rows);
 }

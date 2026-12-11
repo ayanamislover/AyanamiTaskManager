@@ -35,6 +35,9 @@ atm-sync = { path = "../sync" }
 atm-store = { path = "../store" }
 # W5e：WebView 的界面请求在进程内分发。
 atm-ui-bridge = { path = "../ui-bridge" }
+# 渲染端消息里可能有密钥库的值：消息与参数离开作用域时抹掉（ADR-020 §2.3）。
+atm-vault = { path = "../vault" }
+zeroize = "1"
 serde.workspace = true
 # W5g lifecycle：错误消息只留指纹、runId 散列。
 sha2 = "0.10"

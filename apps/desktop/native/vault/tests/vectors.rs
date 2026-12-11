@@ -58,7 +58,7 @@ fn local_item_vectors_match() {
     )
     .unwrap();
     assert_eq!(opened.value.expose_secret(), value.as_bytes());
-    assert_eq!(opened.note, "");
+    assert_eq!(opened.note.expose_secret(), "");
     assert_eq!(
         to_hex(&lp(&[Field::Str(""), Field::Str("0")])),
         s(e, "lp_empty_zero")

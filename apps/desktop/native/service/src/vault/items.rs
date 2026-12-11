@@ -18,7 +18,7 @@ use atm_vault::limits::{
     ENV_MAX, FILE_MAX, HISTORY_KEEP_DAYS, ITEMS_LOCAL_MAX, NAME_MAX, NOTE_MAX,
 };
 use atm_vault::local::{Kind, Sealed, open_item, seal_item};
-use atm_vault::secret::SecretBytes;
+use atm_vault::secret::{SecretBytes, SecretText};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
@@ -35,7 +35,8 @@ pub struct NewItem {
     pub name: String,
     pub kind: Kind,
     pub value: SecretBytes,
-    pub note: String,
+    /// 备注也只在密文里（ADR-020 §2.2）：和值一样清零。
+    pub note: SecretText,
     /// `sync = true` 经 E1，阶段 A 拒绝（`INVALID_ARGUMENT`）。
     pub sync: bool,
 }
@@ -46,7 +47,7 @@ pub struct ItemPatch {
     pub version: i64,
     pub name: Option<String>,
     pub value: Option<SecretBytes>,
-    pub note: Option<String>,
+    pub note: Option<SecretText>,
 }
 
 /// 写入的结果（`{id, version}`）。
@@ -101,7 +102,7 @@ fn check_value(kind: Kind, value: &[u8]) -> Result<bool, DomainError> {
     }
 }
 
-fn check_note(note: &str) -> Result<(), DomainError> {
+fn check_note(note: &SecretText) -> Result<(), DomainError> {
     if note.len() > NOTE_MAX {
         return Err(too_large("note"));
     }
@@ -266,16 +267,17 @@ impl Service {
         item: NewItem,
     ) -> Result<Written, DomainError> {
         capability::require(principal, Capability::VaultWrite)?;
-        let binary = admit_new(&item)?;
-        let vault = self.vault()?.clone();
-        let _serial = vault.serialize();
-        let v = vault.clone();
-        let init = prepare_init(self, &vault)?;
-        let keys = vault.snapshot()?;
-        let hooks = vault.hooks();
-        let who = audit::principal_kind(principal);
-        let now = self.vault_now();
-        self.store()
+        let result = (move || {
+            let binary = admit_new(&item)?;
+            let vault = self.vault()?.clone();
+            let _serial = vault.serialize();
+            let v = vault.clone();
+            let init = prepare_init(self, &vault)?;
+            let keys = vault.snapshot()?;
+            let hooks = vault.hooks();
+            let who = audit::principal_kind(principal);
+            let now = self.vault_now();
+            self.store()
             .write(move |tx| {
                 require_keys(tx, &v, &keys)?;
                 let lk_ver = active_or_init(tx, init, &now)?;
@@ -295,7 +297,7 @@ impl Service {
                     return Err(taken(&item.name));
                 }
                 let id = atm_store::events::ulid(tx).map_err(store_failed)?;
-                let sealed = seal_item(lk, &id, lk_ver, item.kind, item.value.expose_secret(), &item.note)
+                let sealed = seal_item(lk, &id, lk_ver, item.kind, item.value.expose_secret(), item.note.expose_secret())
                     .map_err(|_| random_failed())?;
                 let version = next_version(tx, &now)?;
                 tx.execute(
@@ -321,6 +323,8 @@ impl Service {
                 Ok(Written { id, version })
             })
             .map_err(write_error)
+        })();
+        self.vault_refusal_audit(principal, Action::ItemCreate, None, result)
     }
 
     /// `PATCH /api/v1/vault/items/:id`：改值、改名、改备注（§5.1「LOCAL → LOCAL」，旧值进历史 OVERWRITTEN）。
@@ -331,23 +335,24 @@ impl Service {
         patch: ItemPatch,
     ) -> Result<Written, DomainError> {
         capability::require(principal, Capability::VaultWrite)?;
-        if let Some(name) = &patch.name
-            && !valid_name(name)
-        {
-            return Err(invalid("name", "NAME_FORMAT"));
-        }
-        if let Some(note) = &patch.note {
-            check_note(note)?;
-        }
-        let vault = self.vault()?.clone();
-        let _serial = vault.serialize();
-        let v = vault.clone();
-        let keys = vault.snapshot()?;
-        let hooks = vault.hooks();
-        let who = audit::principal_kind(principal);
-        let now = self.vault_now();
-        let id = id.to_owned();
-        self.store()
+        let result = (move || {
+            if let Some(name) = &patch.name
+                && !valid_name(name)
+            {
+                return Err(invalid("name", "NAME_FORMAT"));
+            }
+            if let Some(note) = &patch.note {
+                check_note(note)?;
+            }
+            let vault = self.vault()?.clone();
+            let _serial = vault.serialize();
+            let v = vault.clone();
+            let keys = vault.snapshot()?;
+            let hooks = vault.hooks();
+            let who = audit::principal_kind(principal);
+            let now = self.vault_now();
+            let id = id.to_owned();
+            self.store()
             .write(move |tx| {
                 require_keys(tx, &v, &keys)?;
                 let old = current(tx, &id)?.ok_or_else(not_found)?;
@@ -360,7 +365,7 @@ impl Service {
                     .map_err(|_| crypto_failed())?;
                 let value = patch.value.as_ref().unwrap_or(&plain.value);
                 let binary = check_value(old.kind, value.expose_secret())?;
-                let note = patch.note.as_deref().unwrap_or(&plain.note);
+                let note = patch.note.as_ref().unwrap_or(&plain.note).expose_secret();
                 let name = patch.name.as_deref().unwrap_or(&old.name);
                 if name != old.name && name_taken(tx, name, Some(&id))? {
                     return Err(taken(name));
@@ -391,6 +396,8 @@ impl Service {
                 Ok(Written { id, version })
             })
             .map_err(write_error)
+        })();
+        self.vault_refusal_audit(principal, Action::ItemUpdate, Some(id), result)
     }
 
     /// `DELETE /api/v1/vault/items/:id?version`：删除（§5.1「LOCAL → 无」，值进历史 DELETED）。
@@ -401,31 +408,34 @@ impl Service {
         version: i64,
     ) -> Result<(), DomainError> {
         capability::require(principal, Capability::VaultWrite)?;
-        let vault = self.vault()?.clone();
-        let _serial = vault.serialize();
-        let v = vault.clone();
-        let keys = vault.snapshot()?;
-        let hooks = vault.hooks();
-        let who = audit::principal_kind(principal);
-        let now = self.vault_now();
-        let id = id.to_owned();
-        self.store()
-            .write(move |tx| {
-                require_keys(tx, &v, &keys)?;
-                let old = current(tx, &id)?.ok_or_else(not_found)?;
-                if old.version != version {
-                    return Err(version_conflict());
-                }
-                to_history(tx, &id, &old, "DELETED", &now)?;
-                tx.execute("DELETE FROM vault_items WHERE id = ?1", [&id])
-                    .map_err(store_failed)?;
-                let change = WriteChange {
-                    item_id: id,
-                    kind: WriteKind::Delete,
-                };
-                finish(tx, hooks.as_ref(), change, Action::ItemDelete, who, &now)
-            })
-            .map_err(write_error)
+        let result = (move || {
+            let vault = self.vault()?.clone();
+            let _serial = vault.serialize();
+            let v = vault.clone();
+            let keys = vault.snapshot()?;
+            let hooks = vault.hooks();
+            let who = audit::principal_kind(principal);
+            let now = self.vault_now();
+            let id = id.to_owned();
+            self.store()
+                .write(move |tx| {
+                    require_keys(tx, &v, &keys)?;
+                    let old = current(tx, &id)?.ok_or_else(not_found)?;
+                    if old.version != version {
+                        return Err(version_conflict());
+                    }
+                    to_history(tx, &id, &old, "DELETED", &now)?;
+                    tx.execute("DELETE FROM vault_items WHERE id = ?1", [&id])
+                        .map_err(store_failed)?;
+                    let change = WriteChange {
+                        item_id: id,
+                        kind: WriteKind::Delete,
+                    };
+                    finish(tx, hooks.as_ref(), change, Action::ItemDelete, who, &now)
+                })
+                .map_err(write_error)
+        })();
+        self.vault_refusal_audit(principal, Action::ItemDelete, Some(id), result)
     }
 
     /// `GET /api/v1/vault/items`：条目列表（不解密）。阶段 A 只有 `LOCAL`。

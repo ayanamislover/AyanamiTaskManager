@@ -158,6 +158,7 @@ dependencies = [
  "atm-store",
  "atm-sync",
  "atm-ui-bridge",
+ "atm-vault",
  "rusqlite",
  "serde",
  "serde_json",
@@ -169,6 +170,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "windows-version",
  "wry",
+ "zeroize",
 ]
 
 [[package]]
@@ -209,6 +211,7 @@ dependencies = [
  "atm-metrics",
  "atm-service",
  "atm-store",
+ "atm-vault",
  "rusqlite",
  "serde",
  "serde_json",
@@ -348,8 +351,10 @@ dependencies = [
  "atm-sync",
  "atm-vault",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]

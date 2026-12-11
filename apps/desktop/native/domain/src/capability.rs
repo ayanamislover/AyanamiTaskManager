@@ -152,6 +152,7 @@ capabilities! {
     VaultCommandsRead => "vault.commands_read", Read, U true, A true, P false, session false, S [];
     VaultRun => "vault.run", Write, U true, A true, P false, session true, S [];
     VaultRequest => "vault.request", Write, U false, A true, P false, session false, S [];
+    VaultCleanup => "vault.cleanup", Write, U false, A false, P false, session false, S [VaultCleanup];
     // —— 03 §2.4 里 job 的「允许」列，表 §3 没有单列的内部能力 ——
     StoreCleanup => "store.cleanup", Write, U false, A false, P false, session false, S [StartupRecover];
     StoreMaintain => "store.maintain", Write, U false, A false, P false, session false, S [Maintenance];

@@ -73,6 +73,7 @@ pub struct Entries {
     scheduler: Option<atm_jobs::Scheduler>,
     notifier: Option<atm_jobs::notify::Notifier>,
     maintenance: Option<atm_jobs::maintenance::Maintenance>,
+    vault_cleanup: Option<atm_jobs::vault::VaultCleanup>,
     metrics: Option<atm_jobs::metrics::MetricsCapture>,
     mobile: Option<Arc<atm_dispatch::mobile::Features>>,
     runtime_dir: PathBuf,
@@ -235,6 +236,7 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
         scheduler: None,
         notifier: None,
         maintenance: None,
+        vault_cleanup: None,
         metrics: None,
         mobile: None,
         runtime_dir,
@@ -303,6 +305,12 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
             entries.svc.clone(),
             atm_jobs::maintenance::FIRST_RUN,
             atm_jobs::maintenance::EVERY,
+        ));
+        // 密钥库的保留与清理（ADR-020 §7.4、规格 §6.13）：同一个开关，启动后一轮、之后每小时。
+        entries.vault_cleanup = Some(atm_jobs::vault::VaultCleanup::start(
+            entries.svc.clone(),
+            atm_jobs::vault::FIRST_RUN,
+            atm_jobs::vault::EVERY,
         ));
     }
     // 8. 工程指标采集（W5h2）：任务操作提交之后由服务把信号交过来。
@@ -436,6 +444,9 @@ impl Entries {
         }
         if let Some(m) = self.maintenance.take() {
             m.stop();
+        }
+        if let Some(c) = self.vault_cleanup.take() {
+            c.stop();
         }
         if let Some(n) = self.notifier.take() {
             n.stop();

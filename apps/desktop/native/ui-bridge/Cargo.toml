@@ -20,7 +20,10 @@ atm-http = { path = "../http" }
 atm-service = { path = "../service" }
 # 密钥库的界面路由：条目的类型与值的容器（值不经别的类型）。
 atm-vault = { path = "../vault" }
+serde = { workspace = true }
 serde_json = { workspace = true }
+# 带值的写入路由：借用请求体解析时，serde 给出的带转义字符串的复制由我们抹掉。
+zeroize = "1"
 
 [dev-dependencies]
 atm-sync = { path = "../sync" }

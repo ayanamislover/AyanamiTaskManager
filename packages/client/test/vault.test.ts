@@ -23,6 +23,7 @@ describe("密钥库 REST 客户端", () => {
     await client.getVaultStatus();
     await client.listVaultItems();
     await client.createVaultItem({ name: "API_KEY", kind: "env", value: "v" });
+    await client.updateVaultItem("01B", { version: 2, value: "é\n\u0000" });
     await client.updateVaultItem("01 A", { version: 3, valueBase64: "AP8" });
     await client.deleteVaultItem("01A", 4);
     await client.listVaultItemHistory("01A");
@@ -36,6 +37,7 @@ describe("密钥库 REST 客户端", () => {
       ["GET", `${base}/status`],
       ["GET", `${base}/items`],
       ["POST", `${base}/items`],
+      ["PATCH", `${base}/items/01B`],
       ["PATCH", `${base}/items/01%20A`],
       ["DELETE", `${base}/items/01A?version=4`],
       ["GET", `${base}/items/01A/history`],
@@ -45,8 +47,10 @@ describe("密钥库 REST 客户端", () => {
       ["GET", `${base}/audit`],
       ["POST", `${base}/lk/rotate`],
     ]);
-    expect(calls[2]?.body).toEqual({ name: "API_KEY", kind: "env", value: "v" });
-    expect(calls[3]?.body).toEqual({ version: 3, valueBase64: "AP8" });
-    expect(calls[7]?.body).toEqual({ absent: true });
+    // 文本值在客户端按 UTF-8 编成 valueBase64（线上只有这一种写法）。
+    expect(calls[2]?.body).toEqual({ name: "API_KEY", kind: "env", valueBase64: "dg" });
+    expect(calls[3]?.body).toEqual({ version: 2, valueBase64: "w6kKAA" });
+    expect(calls[4]?.body).toEqual({ version: 3, valueBase64: "AP8" });
+    expect(calls[8]?.body).toEqual({ absent: true });
   });
 });
