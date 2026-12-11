@@ -89,7 +89,7 @@ fn holder_of(
     canon: &str,
 ) -> rusqlite::Result<Option<String>> {
     for class in CLASSES {
-        if let Some(KeyRef::No { local_no, .. }) = probe.parse(class, canon) {
+        if let Some(KeyRef::No { local_no, .. }) = probe.parse_key(class, canon) {
             return id_at(c, class, project_id, local_no);
         }
     }

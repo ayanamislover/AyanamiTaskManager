@@ -199,7 +199,7 @@ impl ProjectKeys {
     }
 
     /// 解析任务、阻塞、评审请求、评审提交的编号（§6.7.3）。记录用 [`ProjectKeys::parse_record`]。
-    pub fn parse(&self, class: KeyClass, input: &str) -> Option<KeyRef> {
+    pub fn parse_key(&self, class: KeyClass, input: &str) -> Option<KeyRef> {
         if self.home.is_none() {
             let no = match class {
                 KeyClass::Task => keys::parse_task_key(&self.code, input),

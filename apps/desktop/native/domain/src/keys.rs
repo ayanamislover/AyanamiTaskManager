@@ -181,6 +181,16 @@ pub fn project_code_candidates(input: &str, letter: &str) -> Vec<String> {
     out
 }
 
+/// 原来跨项目列表认编号的规则切出的项目代码（2.x 与 3.0 基线的 `split_task_key`：规范化后按最后一个
+/// `-<类>-` 切，前面整段就是代码）。它可以是空串、可以含 `~`，这样的代码不会是本机的项目（项目代码大写字母
+/// 开头、只有大写字母、数字与连字符），只用来让「本机没有这个代码的项目」的输入照原来按编号查（查不到），
+/// 不退回文字查询（评审第 4 轮 P1-01）。现存项目一律按 [`project_code_candidates`] 与项目自己的规则判断。
+pub fn legacy_code_candidate(input: &str, letter: &str) -> Option<String> {
+    let text = normalize(input);
+    let (code, _) = text.rsplit_once(&format!("-{letter}-"))?;
+    Some(code.to_owned())
+}
+
 /// C-15：trim 后转大写。
 pub fn normalize(input: &str) -> String {
     js_trim(input).to_uppercase()

@@ -78,7 +78,7 @@ fn parsing_canonicalises_before_any_ambiguity_check() {
     for case in vectors()["parse"].as_array().unwrap() {
         let k = project(case);
         let input = case["input"].as_str().unwrap();
-        let got = k.parse(class(&case["class"]), input);
+        let got = k.parse_key(class(&case["class"]), input);
         let want = &case["want"];
         if want.is_null() {
             assert_eq!(got, None, "{case}");
@@ -143,7 +143,7 @@ fn every_formatted_key_parses_back_to_its_number() {
     let k = ProjectKeys::new("ATM", Some(2), ak);
     for no in [12, 13, 2_000_012, 2_000_013, 4_000_001, 5_000_007] {
         let key = k.task(no);
-        match k.parse(KeyClass::Task, &key).unwrap() {
+        match k.parse_key(KeyClass::Task, &key).unwrap() {
             KeyRef::No {
                 local_no,
                 ambiguous,
@@ -192,7 +192,7 @@ fn a_never_synced_project_formats_and_parses_exactly_as_before() {
         "OTHER-T-1",
     ] {
         let legacy = keys::parse_task_key("ATM", input);
-        let got = match k.parse(KeyClass::Task, input) {
+        let got = match k.parse_key(KeyClass::Task, input) {
             Some(KeyRef::No { local_no, .. }) => Some(local_no),
             None => None,
             other => panic!("{input}: {other:?}"),

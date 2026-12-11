@@ -863,3 +863,24 @@ fn a_large_number_in_a_never_synced_project_keeps_the_old_rule() {
     let none = list_all(&w, "NOPE-T-0001").unwrap();
     assert_eq!(none["items"].as_array().unwrap().len(), 0, "{none}");
 }
+
+/// 评审第 4 轮 P1-01：原来的规则切出的代码是空串（`-T-0001`）或含 `~`（`AB~C-T-0001`）时，原来照样按编号查
+/// （`p.code = ''` 之类，查不到），不按文字查；标题里写着这些字的任务不会因此被列出来。原来的规则认不出的
+/// （`-T-` 后面没有数字）照原来按文字查。
+#[test]
+fn the_cross_project_list_keeps_the_old_rule_for_codes_no_project_can_have() {
+    let w = world("numbering-empty-code");
+    create(&w, "标题里写着 -T-0001");
+    create(&w, "标题里写着 AB~C-T-0001");
+    for query in ["-T-0001", "-t-0001", "AB~C-T-0001", "~-T-0001"] {
+        let none = list_all(&w, query).unwrap();
+        assert_eq!(
+            none["items"].as_array().unwrap().len(),
+            0,
+            "{query}: {none}"
+        );
+    }
+    // 阳性对照：原来的规则认不出的照样按文字查到。
+    let text = list_all(&w, "-T-").unwrap();
+    assert_eq!(text["items"].as_array().unwrap().len(), 2, "{text}");
+}

@@ -656,3 +656,54 @@ fn service_output_keys_of_hyphenated_synced_projects_can_be_dispatched() {
         wait_state(&d, view["run"].as_str().unwrap(), "succeeded");
     }
 }
+
+/// 评审第 4 轮 P1-02：入口不按原始输入的长度拒绝。同步过的项目里补零很长的写法（机器段、机器号、`~` 后缀）
+/// 公共解析认得出，照常派单；派单记录与启动参数用的是服务输出的规范编号。
+#[test]
+fn long_zero_padded_synced_keys_are_admitted_and_launch_with_the_canonical_key() {
+    let w = world("synced-padded");
+    w.sql_batch(
+        "UPDATE projects SET home_site = 1 WHERE id = 'P1';
+         INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+           VALUES (1, 'SP', 'DEV', 2, 'INC', 1, '0000000000000000', 'ACTIVE', '2026-10-07T00:00:00.000Z');",
+    );
+    let key = w.seed_task("ATM", "第一个");
+    assert_eq!(key, "ATM-S2-T-0001");
+    let id: String = {
+        let c = rusqlite::Connection::open(&w.db).unwrap();
+        c.query_row(
+            "SELECT id FROM work_items WHERE project_id = 'P1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let zeros = "0".repeat(60);
+    let shapes = [
+        format!("ATM-S2-T-{zeros}1"),
+        format!("ATM-S{zeros}2-T-0001"),
+        format!("ATM-S2-T-{zeros}1~{}", &id[id.len() - 6..]),
+    ];
+    let d = w.dispatcher();
+    w.enable(&d, json!({}));
+    for (i, shape) in shapes.iter().enumerate() {
+        assert!(shape.len() > 64, "{shape}");
+        let view = d.enqueue(&user(), &desktop(shape)).unwrap();
+        let run = view["run"].as_str().unwrap().to_owned();
+        wait_state(&d, &run, "succeeded");
+        assert_eq!(
+            w.count(&format!(
+                "SELECT COUNT(*) FROM dispatch_runs WHERE run = '{run}' AND task_key = '{key}'"
+            )),
+            1,
+            "{shape}"
+        );
+        let args = w.dump(&run)["args"].to_string();
+        assert!(args.contains(&format!("ATM · {key}")), "{shape}: {args}");
+        assert!(!args.contains(&zeros), "{shape}");
+        // 带 requestId 的手机命令同样准入。
+        let m = mobile(shape, &command_id(atm_sync::time::now_ms(), 400 + i as u32));
+        let view = d.enqueue(&phone("c"), &m).unwrap();
+        wait_state(&d, view["run"].as_str().unwrap(), "succeeded");
+    }
+}

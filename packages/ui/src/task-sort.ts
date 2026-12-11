@@ -88,8 +88,15 @@ function taskSite(task: ProjectTaskSortTarget): number {
   return typeof task.site === "number" && Number.isSafeInteger(task.site) ? task.site : -1;
 }
 
+/**
+ * 编号以服务给的 `localNo`（同步过的项目里是机器内序号，配合 `site`）为准，不读任务键。
+ * 没有 `localNo` 的回退只为 2.x 留下的数据形状：只认原来的写法末尾的 `-T-<数字>`；带 `~` 的
+ * （`~` 后缀、`CODE~<ULID>` 完整 ID）不解析，按 -1 排。机器段写法在这里只能取到段内序号，原生服务
+ * 总会给 `localNo` 与 `site`，不会走到这里。
+ */
 function taskNumber(task: ProjectTaskSortTarget): number {
   if (typeof task.localNo === "number" && Number.isSafeInteger(task.localNo)) return task.localNo;
+  if (task.key?.includes("~")) return -1;
   const match = /-T-(\d+)$/u.exec(task.key ?? "");
   if (!match) return -1;
   const parsed = Number(match[1]);

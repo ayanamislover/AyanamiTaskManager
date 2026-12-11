@@ -20,16 +20,21 @@ pub fn task_key_ok(key: &str) -> bool {
         && number.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// 进命令行的字符安全校验（不是编号语法）：大写字母开头，只有大写字母、数字、`-`、`~`，最长 64 个字符。
+/// 进命令行的字符安全校验（不是编号语法）：大写字母开头，只有大写字母、数字、`-`、`~`。不限长度：入口拿它
+/// 看原始输入，补零写法（`ATM-S2-T-` 加 60 个 `0` 再加 `1`）照样合法，长短由公共解析判断（评审第 4 轮 P1-02）。
 /// 编号的语义一律由服务的公共查询判断（`Service::task_key_kind`）；这里只保证 `--name "ATM · <key>"` 经
 /// cmd.exe 转发时没有可注入的字符。同步过的项目的服务输出编号（机器段、`~` 后缀、`CODE~<ULID>`，项目代码
 /// 可以含连字符，例如 `A-T-B`、`MY-APP`）都满足。
 pub fn command_safe_key(key: &str) -> bool {
     let mut b = key.bytes();
-    key.len() <= 64
-        && b.next().is_some_and(|c| c.is_ascii_uppercase())
+    b.next().is_some_and(|c| c.is_ascii_uppercase())
         && b.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-' || c == b'~')
 }
+
+/// 进命令行的规范编号最长多少（只约束同步写法；原来的写法照原来不限长）。服务输出的规范编号最长 39 个字符
+/// （代码 12 + `-S` + 机器号 + `-T-` + 号 + `~` 后缀，或 `CODE~<ULID>`），64 留足余量。这条只作用于实际启动用的
+/// 规范编号（派单记录里保存的 `task.key`），不作用于入口的原始输入。
+pub const LAUNCH_KEY_MAX: usize = 64;
 
 /// `^[0-9a-z]{1,16}-[0-9a-f]{8}$`：毫秒时间的 base36 + 8 位随机 hex，按字典序大致就是时间序。
 pub fn run_id_ok(run: &str) -> bool {
@@ -106,9 +111,9 @@ pub fn claude_arguments(
     key: &str,
     config: &DispatchConfig,
 ) -> Result<Vec<String>, DispatchError> {
-    // 到这里的键是入口准入之后服务按 ProjectKeys 输出的编号：只做命令行的字符安全校验，不再判断编号语法
-    // （原来的写法本来就满足；入口的格式校验见 dispatcher 的 enqueue）。
-    if !task_key_ok(key) && !command_safe_key(key) {
+    // 到这里的键是入口准入之后服务按 ProjectKeys 输出的规范编号（派单记录里的 `task.key`）：只做命令行的字符
+    // 安全校验与规范编号的长度上限，不再判断编号语法（原来的写法本来就满足；入口的格式校验见 dispatcher 的 enqueue）。
+    if !task_key_ok(key) && !(command_safe_key(key) && key.len() <= LAUNCH_KEY_MAX) {
         return Err(invalid(format!("任务键格式不合法：{key}")));
     }
     if !uuid_ok(session_id) {
@@ -411,7 +416,14 @@ mod tests {
         ] {
             assert!(claude_arguments(SESSION, key, &config()).is_err(), "{key}");
         }
-        assert!(claude_arguments(SESSION, &format!("A{}", "1".repeat(64)), &config()).is_err());
+        // 长度上限只作用于进命令行的规范编号：入口的字符安全校验不限长（补零的原始输入照样合法）。
+        let long = format!("A{}", "1".repeat(LAUNCH_KEY_MAX));
+        assert!(command_safe_key(&long));
+        assert!(claude_arguments(SESSION, &long, &config()).is_err());
+        assert!(claude_arguments(SESSION, &long[..LAUNCH_KEY_MAX], &config()).is_ok());
+        // 原来的写法照原来不限长。
+        let padded = format!("ATM-T-{}1", "0".repeat(80));
+        assert!(claude_arguments(SESSION, &padded, &config()).is_ok());
         let bad_model = DispatchConfig {
             model: Some("a b".into()),
             ..config()

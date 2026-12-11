@@ -146,6 +146,7 @@ fn no_of(
 // | 合法编号、命中 | `Hit` | 恰好一个项目命中：`Hit`；多于一个：`KEY_AMBIGUOUS(PROJECT_CODE)` |
 // | 合法编号、没命中 | `Miss`：按「找不到」处理，不退回文字查询 | 没有项目命中而有项目认得出：`Miss` |
 // | 解析失败（`~` 后缀多条、旧编号写入） | `KEY_AMBIGUOUS`，照样报出 | 同左 |
+// | 本机没有这个代码的项目（含原来的规则切出的空代码、含 `~` 的代码） | 不适用 | 原来的写法：`Miss`（照原来按编号查、查不到）；同步写法：`NotAKey` |
 //
 // 显式项目只在该项目里解析，别的项目的歧义挡不住它。从未同步的项目只认原来的写法（`ProjectKeys::legacy`），
 // `~`、机器段写法在那里一律是 `NotAKey`，输出与报错与原来相同。原来的写法不查存在与否（`Hit` 只表示编号
@@ -201,11 +202,20 @@ pub(crate) fn lookup(
                     other => vec![other.letter()],
                 })
                 .collect();
-            for letter in letters {
+            for &letter in &letters {
                 for code in atm_domain::keys::project_code_candidates(input, letter) {
                     if !codes.contains(&code) {
                         codes.push(code);
                     }
+                }
+            }
+            // 原来的规则切出的代码排在最后：空代码（`-T-0001`）、含 `~` 的代码（`AB~C-T-0001`）这类本机不会有的
+            // 项目也照原来进缺失项目的分支（按编号查、查不到），不退回文字查询。
+            for &letter in &letters {
+                if let Some(code) = atm_domain::keys::legacy_code_candidate(input, letter)
+                    && !codes.contains(&code)
+                {
+                    codes.push(code);
                 }
             }
             let mut hits: Vec<Found> = Vec::new();
@@ -280,7 +290,7 @@ fn lookup_in(
                 let class = KeyClass::Record(letter.unwrap_or(RecordLetter::Other));
                 (parsed, letter, class)
             }
-            _ => match keys.parse(class, input) {
+            _ => match keys.parse_key(class, input) {
                 Some(parsed) => (parsed, None, class),
                 None => continue,
             },

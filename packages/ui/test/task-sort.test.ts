@@ -95,4 +95,28 @@ describe("项目任务单字段排序", () => {
       sortProjectTasks(synced, { field: "task", direction: "desc" }).map((task) => task.id),
     ).toEqual(["s2-1", "s1-9", "home-5", "home-2"]);
   });
+
+  it("同步过的项目按 localNo 与 site 排序，不读 `~` 后缀与完整 ID 的任务键", () => {
+    const synced = [
+      { id: "full-id", key: "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2", localNo: 3, site: 2 },
+      { id: "suffix", key: "ATM-S2-T-0001~7RX4QD", localNo: 1, site: 2 },
+      { id: "home-suffix", key: "ATM-T-0004~ABCDEF", localNo: 4 },
+      { id: "home-2", key: "ATM-T-0002", localNo: 2 },
+    ];
+    expect(
+      sortProjectTasks(synced, { field: "task", direction: "asc" }).map((task) => task.id),
+    ).toEqual(["home-2", "home-suffix", "suffix", "full-id"]);
+  });
+
+  it("缺少 localNo 时只从原来的写法解析，带 `~` 的任务键不解析、按 -1 排", () => {
+    const legacy = [
+      { id: "plain", key: "ATM-T-0012" },
+      { id: "suffix", key: "ATM-T-0099~123456" },
+      { id: "full-id", key: "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2" },
+      { id: "older", key: "ATM-T-0003" },
+    ];
+    expect(
+      sortProjectTasks(legacy, { field: "task", direction: "asc" }).map((task) => task.id),
+    ).toEqual(["suffix", "full-id", "older", "plain"]);
+  });
 });
