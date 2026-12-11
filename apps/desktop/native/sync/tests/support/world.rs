@@ -315,6 +315,8 @@ pub type DispatchCall = (EnqueueInput, Option<(String, String, String)>);
 #[derive(Default)]
 pub struct FakeDispatch {
     pub reject: Option<(String, String)>,
+    /// 派单执行中途要做的事（模拟执行期间别的连接提交了外部改库，或本进程解除了暂扣）。
+    pub during: Option<Box<dyn Fn() + Send + Sync>>,
     pub calls: Mutex<Vec<DispatchCall>>,
     pub runs: Mutex<std::collections::HashMap<String, DispatchRun>>,
 }
@@ -339,6 +341,9 @@ impl DispatchPort for FakeDispatch {
             .phone()
             .map(|(s, d, c)| (s.to_owned(), d.to_owned(), c.to_owned()));
         self.calls.lock().unwrap().push((input.clone(), phone));
+        if let Some(during) = &self.during {
+            during();
+        }
         if let Some((code, message)) = &self.reject {
             return Err(Failure::Dispatch {
                 code: code.clone(),
