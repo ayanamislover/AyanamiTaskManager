@@ -141,6 +141,17 @@ capabilities! {
     ShellClipboardWrite => "shell.clipboard_write", Write, U true, A false, P false, session false, S [];
     ShellRevealPath => "shell.reveal_path", Write, U true, A false, P false, session false, S [];
     ShellWindow => "shell.window", Write, U true, A false, P false, session false, S [];
+    // —— 加密密钥库（ADR-020 §7.4）——
+    // 用户专属：条目列表、使用记录、状态；显示与复制；条目写入；授权与申请；同步与恢复码（第 II 部分）。
+    VaultRead => "vault.read", Read, U true, A false, P false, session false, S [];
+    VaultReveal => "vault.reveal", Read, U true, A false, P false, session false, S [];
+    VaultWrite => "vault.write", Write, U true, A false, P false, session false, S [];
+    VaultGrant => "vault.grant", Write, U true, A false, P false, session false, S [];
+    VaultSyncConfigure => "vault.sync_configure", Write, U true, A false, P false, session false, S [];
+    // Agent 也有：本项目授权命令的名字与状态；运行、查询、取消自己会话发起的运行；提出授权申请。
+    VaultCommandsRead => "vault.commands_read", Read, U true, A true, P false, session false, S [];
+    VaultRun => "vault.run", Write, U true, A true, P false, session true, S [];
+    VaultRequest => "vault.request", Write, U false, A true, P false, session false, S [];
     // —— 03 §2.4 里 job 的「允许」列，表 §3 没有单列的内部能力 ——
     StoreCleanup => "store.cleanup", Write, U false, A false, P false, session false, S [StartupRecover];
     StoreMaintain => "store.maintain", Write, U false, A false, P false, session false, S [Maintenance];
@@ -199,6 +210,9 @@ impl Capability {
             UpdateStatus | UpdateCheck | UpdateApply => "ATM 窗口 → 设置 → 更新",
             ShellAutostart => "ATM 窗口 → 设置 → 开机启动",
             ShellClipboardWrite | ShellRevealPath | ShellWindow => "ATM 桌面端",
+            VaultRead | VaultReveal | VaultWrite | VaultGrant | VaultSyncConfigure => {
+                "ATM 窗口 → 设置 → 密钥库"
+            }
             _ => return None,
         })
     }

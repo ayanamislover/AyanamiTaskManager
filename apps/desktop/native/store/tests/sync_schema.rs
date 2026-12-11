@@ -73,13 +73,19 @@ fn clear(c: &Connection) {
 
 #[test]
 fn the_migration_is_the_next_number_and_its_triggers_are_generated() {
-    let m = MIGRATIONS.last().unwrap();
-    assert_eq!(m.name, MIGRATION_NAME);
-    assert_eq!(
-        m.version,
-        MIGRATIONS.len() as i64,
-        "migrations are numbered without gaps"
-    );
+    // 同步迁移之后可以再有别的迁移（密钥库阶段 A 是 3）：按名字找，编号整体不留空。
+    let m = MIGRATIONS
+        .iter()
+        .find(|m| m.name == MIGRATION_NAME)
+        .unwrap();
+    assert_eq!(m.version, 2);
+    for (i, m) in MIGRATIONS.iter().enumerate() {
+        assert_eq!(
+            m.version,
+            i as i64 + 1,
+            "migrations are numbered without gaps"
+        );
+    }
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("migrations")
         .join(format!("{:04}_{MIGRATION_NAME}.sql", m.version));

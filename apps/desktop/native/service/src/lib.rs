@@ -26,6 +26,7 @@ pub mod session;
 pub mod settings;
 pub mod sync_state;
 pub mod ui;
+pub mod vault;
 pub mod views;
 pub mod work;
 pub mod write;

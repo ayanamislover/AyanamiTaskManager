@@ -66,6 +66,9 @@ fn m05_user_only_snapshot() {
         "sync.test_relay",
         "update.apply",
         "update.check",
+        "vault.grant",
+        "vault.sync_configure",
+        "vault.write",
     ];
     expected.sort_unstable();
     assert_eq!(got, expected);
@@ -276,6 +279,8 @@ fn agent_session_column() {
             "record.create",
             "record.feedback",
             "knowledge.agent_save",
+            // ADR-020 §7.4、规格 §8.3：运行属于发起它的会话（查询与取消也按会话核对）。
+            "vault.run",
         ]
     );
     // 只对 Agent 有意义：Agent 没有的能力不应标「需 session」。

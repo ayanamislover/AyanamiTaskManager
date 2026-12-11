@@ -13,6 +13,7 @@ pub mod guard;
 pub mod progress;
 pub mod rng;
 pub mod secrets;
+pub mod vault_keys;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

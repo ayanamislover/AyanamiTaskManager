@@ -37,6 +37,22 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   PURGE_NOT_IN_TRASH: "Only projects in the Trash can be deleted permanently.",
   PURGE_DISPATCH_ACTIVE: "This project still has running or queued dispatches. Stop them first.",
   PURGE_SYNC_ENABLED: "Turn off phone sync before deleting the project permanently.",
+  PURGE_VAULT_RUN_ACTIVE:
+    "This project still has authorized commands running. Cancel them before deleting the project permanently.",
+  VAULT_NOT_CONFIGURED: "The secret vault isn't available in this copy of ATM.",
+  VAULT_DPAPI_UNAVAILABLE:
+    "Windows data protection isn't working right now, so the secret vault is turned off. Nothing was changed.",
+  VAULT_KEYRING_UNSEALABLE:
+    "This Windows account can't open the secret vault's key. It may have been created by another account or computer.",
+  VAULT_KEYRING_CORRUPT: "The secret vault's key file is damaged. Nothing was changed.",
+  VAULT_KEYRING_UNREADABLE: "The secret vault's key file can't be read. Nothing was changed.",
+  VAULT_KEY_MISSING:
+    "The key that protects these secrets isn't on this computer. Nothing was changed.",
+  VAULT_KEYRING_WRITE_FAILED: "The secret vault's key couldn't be saved. Nothing was changed.",
+  VAULT_RANDOM_FAILED: "Windows couldn't supply random numbers. Nothing was changed.",
+  VAULT_STORE_FAILED: "The secret vault couldn't be saved. Nothing was changed.",
+  VAULT_DECRYPT_FAILED: "A stored secret couldn't be decrypted. Nothing was changed.",
+  VAULT_INVARIANT: "The secret vault failed an internal check, so the change was undone.",
   RENUMBERED:
     "This number was moved to another item when computers merged. Pick one of the listed items and use its number.",
   SUFFIX:
@@ -337,6 +353,12 @@ const code: ErrorTexts = {
   MCP_CLIENT_UNSUPPORTED: say("That MCP client isn't supported."),
   COMMAND_EXPIRED: say("This command has expired."),
   KEY_AMBIGUOUS: say("That key could mean more than one item. Pick one of the listed keys."),
+  VAULT_UNAVAILABLE: say(
+    "The secret vault can't be opened with this Windows account right now. Nothing was changed.",
+  ),
+  VAULT_NAME_TAKEN: say("Another secret already uses this name."),
+  VAULT_ITEMS_FULL: say("The secret vault is full. Delete a secret you no longer need first."),
+  VAULT_ITEM_TOO_LARGE: say("This secret or its note is too large."),
   // —— 界面专有码 ——
   SERVICE_BUSY: say("ATM is busy. Try again in a moment."),
   NETWORK_ERROR: say("Couldn't reach the ATM service. Make sure ATM is running, then try again."),

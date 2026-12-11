@@ -504,8 +504,11 @@ fn rewrite_backup(dir: &Path, edit: impl FnOnce(&Connection)) {
 fn to_v1(c: &Connection) {
     let later: Vec<(String, String)> = c
         .prepare(
-            "SELECT type, name FROM sqlite_master WHERE name LIKE 'sync\\_%' ESCAPE '\\'
-               AND name NOT IN ('sync_state', 'sync_processed', 'sync_published')
+            "SELECT type, name FROM sqlite_master
+              WHERE ((name LIKE 'sync\\_%' ESCAPE '\\'
+                      AND name NOT IN ('sync_state', 'sync_processed', 'sync_published'))
+                     -- 密钥库阶段 A 的表（迁移 3）。
+                     OR name LIKE 'vault\\_%' ESCAPE '\\')
                AND type IN ('trigger', 'table') ORDER BY type = 'table'",
         )
         .unwrap()

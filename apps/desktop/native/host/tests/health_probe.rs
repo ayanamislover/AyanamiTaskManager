@@ -276,7 +276,8 @@ fn data_this_version_cannot_open_fails_the_probe_with_a_code_and_a_scope() {
     legacy_root(&install.legacy());
     fs::create_dir_all(install.legacy().join("sync")).unwrap();
     let secrets = install.legacy().join("sync").join("secrets.dpapi.json");
-    let sealed = base64(&atm_sync::dpapi::protect(b"relay token").unwrap());
+    let sealed =
+        base64(&atm_sync::dpapi::protect(b"relay token", atm_sync::dpapi::ENTROPY).unwrap());
     fs::write(
         &secrets,
         serde_json::json!({ "relayToken": sealed }).to_string(),

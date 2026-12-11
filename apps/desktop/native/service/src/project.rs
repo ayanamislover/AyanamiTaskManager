@@ -867,6 +867,11 @@ impl Service {
                 "项目还有正在执行或排队的派单，请先停止",
             )
             .reason("PURGE_DISPATCH_ACTIVE"),
+            PurgeError::ActiveVaultRun => DomainError::new(
+                ErrorCode::PROJECT_LIFECYCLE_CONFLICT,
+                "项目还有正在运行的授权命令，请先取消",
+            )
+            .reason("PURGE_VAULT_RUN_ACTIVE"),
             PurgeError::SyncEnabled => DomainError::new(
                 ErrorCode::PROJECT_LIFECYCLE_CONFLICT,
                 "请先关闭手机同步，再永久删除项目",

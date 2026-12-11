@@ -33,6 +33,7 @@ mod sweep_budget;
 pub mod sync;
 pub mod sync_hooks;
 pub mod sync_schema;
+pub mod vault_schema;
 pub use engine::{Config, ReadError, Stats, Store, Ticket, Waited, WriteError, WriteMark};
 #[doc(hidden)]
 pub use engine::{PassiveHold, hold_next_passive};
@@ -49,6 +50,12 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 2,
         name: sync_schema::MIGRATION_NAME,
         sql: include_str!("../migrations/0002_multi_device_sync.sql"),
+    },
+    // 加密密钥库阶段 A（ADR-020，规格 docs/secrets-vault.md §3.1；WI-01）。
+    Migration {
+        version: 3,
+        name: vault_schema::MIGRATION_NAME,
+        sql: include_str!("../migrations/0003_vault_local.sql"),
     },
 ];
 

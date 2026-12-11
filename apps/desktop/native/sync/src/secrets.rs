@@ -55,10 +55,10 @@ pub struct Dpapi;
 
 impl Cipher for Dpapi {
     fn protect(&self, data: &[u8]) -> Option<Vec<u8>> {
-        crate::dpapi::protect(data)
+        crate::dpapi::protect(data, crate::dpapi::ENTROPY)
     }
     fn unprotect(&self, sealed: &[u8]) -> Option<Vec<u8>> {
-        crate::dpapi::unprotect(sealed)
+        crate::dpapi::unprotect(sealed, crate::dpapi::ENTROPY)
     }
 }
 

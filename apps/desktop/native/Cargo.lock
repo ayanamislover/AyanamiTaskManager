@@ -253,6 +253,7 @@ dependencies = [
  "atm-store",
  "atm-sync",
  "atm-sync-protocol",
+ "atm-vault",
  "rusqlite",
  "serde_json",
  "sha2",
@@ -268,11 +269,13 @@ dependencies = [
  "atm-domain",
  "atm-metrics",
  "atm-store",
+ "atm-vault",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2",
  "unicode-normalization",
+ "zip",
 ]
 
 [[package]]
@@ -345,6 +348,20 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "atm-vault"
+version = "0.0.0"
+dependencies = [
+ "aes-gcm",
+ "atm-sync-protocol",
+ "hkdf",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

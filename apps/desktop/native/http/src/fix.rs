@@ -1383,6 +1383,11 @@ pub static GENERATORS: &[(ErrorCode, Gen)] = {
         (C::SAVED_VIEW_NAME_REQUIRED, g_ask_user),
         (C::SETTING_KEY_INVALID, g_ask_user),
         (C::NOTIFICATION_MODE_INVALID, g_ask_user),
+        // 加密密钥库（ADR-020 §7）：都要用户在桌面端处理。
+        (C::VAULT_UNAVAILABLE, g_ask_user),
+        (C::VAULT_NAME_TAKEN, g_ask_user),
+        (C::VAULT_ITEMS_FULL, g_ask_user),
+        (C::VAULT_ITEM_TOO_LARGE, g_ask_user),
         (C::COUNTER_NOT_FOUND, g_ask_user),
         (C::BACKUP_FILE_MISSING, g_ask_user),
         (C::BACKUP_HASH_MISMATCH, g_ask_user),

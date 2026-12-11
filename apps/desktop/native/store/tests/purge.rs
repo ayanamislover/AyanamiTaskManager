@@ -191,6 +191,8 @@ fn every_project_id_table_has_an_explicit_purge_policy() {
             assert!(
                 PROJECT_ROWS.contains(&table.as_str())
                     || atm_store::sync_schema::SYNC_PROJECT_TABLES.contains(&table.as_str())
+                    // 密钥库：授权、申请、运行按 `purge.rs` 的 `delete_vault_rows` 处理（tests/vault_outflow.rs）。
+                    || atm_store::vault_schema::VAULT_PROJECT_TABLES.contains(&table.as_str())
                     || handled_elsewhere.contains(&table.as_str()),
                 "new project-scoped table {table} needs a purge policy"
             );

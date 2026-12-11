@@ -29,6 +29,8 @@ atm-service = { path = "../service" }
 atm-store = { path = "../store" }
 # W7b：手机同步的密钥（DPAPI、secrets.dpapi.json）。
 atm-sync = { path = "../sync" }
+# 加密密钥库（ADR-020）：keyring 的用途常量与 DPAPI 端口。
+atm-vault = { path = "../vault" }
 serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
 

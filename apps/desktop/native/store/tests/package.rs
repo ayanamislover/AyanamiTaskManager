@@ -403,6 +403,12 @@ fn every_table_with_a_project_column_is_packaged_or_excluded() {
         .chain(NOT_PACKAGED.iter().map(|(t, _)| *t))
         // 多机同步的本机状态不进包（`sync_schema::SYNC_PROJECT_TABLES` 的说明）。
         .chain(atm_store::sync_schema::SYNC_PROJECT_TABLES.iter().copied())
+        // 密钥库的授权、申请、运行不进包（`vault_schema::VAULT_PROJECT_TABLES` 的说明）。
+        .chain(
+            atm_store::vault_schema::VAULT_PROJECT_TABLES
+                .iter()
+                .copied(),
+        )
         .collect();
     for t in &tables {
         assert!(
@@ -1721,8 +1727,11 @@ fn downgrade_to_v1(db: &Path) {
     let c = Connection::open(db).unwrap();
     let later: Vec<(String, String)> = c
         .prepare(
-            "SELECT type, name FROM sqlite_master WHERE name LIKE 'sync\\_%' ESCAPE '\\'
-               AND name NOT IN ('sync_state', 'sync_processed', 'sync_published')
+            "SELECT type, name FROM sqlite_master
+              WHERE ((name LIKE 'sync\\_%' ESCAPE '\\'
+                      AND name NOT IN ('sync_state', 'sync_processed', 'sync_published'))
+                     -- 密钥库阶段 A 的表（迁移 3）。
+                     OR name LIKE 'vault\\_%' ESCAPE '\\')
                AND type IN ('trigger', 'table') ORDER BY type = 'table'",
         )
         .unwrap()

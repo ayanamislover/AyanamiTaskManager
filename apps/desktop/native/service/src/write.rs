@@ -166,6 +166,8 @@ pub struct Service {
     pub(crate) metrics_sink: std::sync::Mutex<Option<crate::metrics::SignalSink>>,
     /// 扫描与落库逐个进行：后开始的后落库。
     pub(crate) metrics_lock: std::sync::Mutex<()>,
+    /// 加密密钥库的钥匙（ADR-020；[`crate::vault::Vault`]）。没接时密钥库的入口都是 `VAULT_UNAVAILABLE`。
+    pub(crate) vault: Option<std::sync::Arc<crate::vault::Vault>>,
 }
 
 /// 见 [`Service::set_after_commit_read_fault`]：参数是读的位置（`knowledge.result`、`mutation.ack`）。
@@ -191,6 +193,7 @@ impl Service {
             after_commit_fault: Default::default(),
             metrics_sink: Default::default(),
             metrics_lock: Default::default(),
+            vault: None,
         }
     }
 

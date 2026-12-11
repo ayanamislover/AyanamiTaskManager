@@ -22,6 +22,9 @@ pub enum PurgeError {
     NotTrashed,
     VersionChanged,
     ActiveDispatch,
+    /// The project still has a vault run waiting for the User, starting or running (ADR-020,
+    /// docs/secrets-vault.md §3.3). The User cancels it first.
+    ActiveVaultRun,
     SyncEnabled,
     Storage(String),
     /// The SQL commit succeeded. Startup will retry the remaining file cleanup before exposing
@@ -36,6 +39,10 @@ impl std::fmt::Display for PurgeError {
             Self::NotTrashed => write!(f, "project must be in the trash"),
             Self::VersionChanged => write!(f, "project changed after confirmation"),
             Self::ActiveDispatch => write!(f, "project still has a queued or running dispatch"),
+            Self::ActiveVaultRun => write!(
+                f,
+                "cancel the running authorized commands of this project first"
+            ),
             Self::SyncEnabled => write!(
                 f,
                 "disable mobile sync before permanently deleting a project"
@@ -424,6 +431,9 @@ pub fn purge_project(
         if active_run {
             return Err(PurgeError::ActiveDispatch);
         }
+        if active_vault_run(tx, &id_owned).map_err(storage)? {
+            return Err(PurgeError::ActiveVaultRun);
+        }
         delete_live_rows(tx, &id_owned).map_err(storage)?;
         Ok(())
     });
@@ -513,6 +523,12 @@ pub fn delete_live_rows(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
     if active_run {
         return Err(rusqlite::Error::InvalidParameterName(
             "project has an active dispatch run".into(),
+        ));
+    }
+    // Same for a vault run (docs/secrets-vault.md §3.3): its process may still be alive.
+    if active_vault_run(tx, project_id)? {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "project has an active vault run".into(),
         ));
     }
 
@@ -624,6 +640,7 @@ pub fn delete_live_rows(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
             [project_id],
         )?;
     }
+    delete_vault_rows(tx, project_id)?;
     tx.execute("DELETE FROM projects WHERE id = ?1", params![project_id])?;
     // A source directory may be disconnected while the user deletes the project. Its old marker
     // can reappear later. This non-identifying tombstone lets begin ignore only markers that ATM
@@ -636,4 +653,34 @@ pub fn delete_live_rows(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
     // `scope_generations` remains as an opaque high-water/timeline ledger. It contains no name,
     // code or content and prevents old generation numbers from being reused.
     Ok(true)
+}
+
+/// A vault run of this project that is waiting for the User, starting or running.
+fn active_vault_run(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM vault_runs WHERE project_id = ?1
+                       AND state IN ('WAITING_USER','STARTING','RUNNING'))",
+        [project_id],
+        |r| r.get(0),
+    )
+}
+
+/// The project's vault rows (docs/secrets-vault.md §3.3): its grants and requests go; runs whose
+/// private directory is gone (`NONE`, `REMOVED`) go; a run whose directory is planned, present or
+/// failed to be removed stays (`project_id` has no foreign key) until the host's startup sweep
+/// or the hourly cleanup removes the directory. Vault items do not belong to a project.
+fn delete_vault_rows(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM vault_grants WHERE project_id = ?1",
+        [project_id],
+    )?;
+    tx.execute(
+        "DELETE FROM vault_requests WHERE project_id = ?1",
+        [project_id],
+    )?;
+    tx.execute(
+        "DELETE FROM vault_runs WHERE project_id = ?1 AND dir_state IN ('NONE','REMOVED')",
+        [project_id],
+    )?;
+    Ok(())
 }

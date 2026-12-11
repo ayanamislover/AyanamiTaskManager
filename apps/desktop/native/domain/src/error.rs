@@ -181,6 +181,13 @@ catalog! {
     COMMAND_EXPIRED => 410, false, None;
     // ADR-019 §5.3、规格 §7.1：编号有不止一种含义（对照表里的旧编号写入、项目代码与机器段、`~` 后缀多个候选）。
     KEY_AMBIGUOUS => 409, false, Call;
+    // —— 加密密钥库（ADR-020 §7.4；规格 docs/secrets-vault.md §7）——
+    // DPAPI 自检失败、keyring 解不开或缺被引用的钥匙：整个密钥库不可用（§3.2）。
+    VAULT_UNAVAILABLE => 503, false, AskUser;
+    // 以下只由 User 路由返回（§7.2）。
+    VAULT_NAME_TAKEN => 409, false, AskUser;
+    VAULT_ITEMS_FULL => 409, false, AskUser;
+    VAULT_ITEM_TOO_LARGE => 422, false, AskUser;
 }
 
 impl fmt::Display for ErrorCode {

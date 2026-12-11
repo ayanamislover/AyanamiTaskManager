@@ -1,0 +1,31 @@
+[package]
+name = "atm-vault"
+version = "0.0.0"
+description = "ATM encrypted secret vault (ADR-020, docs/secrets-vault.md): constants, lp/b32c encodings, local item encryption, plaintext types and the DPAPI-sealed keyring file"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+# 与 atm-sync-protocol 同一版本（AES-256-GCM、HKDF-SHA256、SHA-256）：阶段 A 不新增依赖（ADR-020「后果」）。
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+hkdf = "0.12"
+sha2 = "0.10"
+serde = { workspace = true }
+serde_json = { workspace = true }
+# 明文与钥匙离开作用域清零（ADR-020 §2.3）；已在依赖树里。
+zeroize = "1"
+# base64url 与系统随机源（同步规格 §2.7、密钥库规格 §4.1：取不到随机数就拒绝）。
+atm-sync-protocol = { path = "../sync-protocol" }
+
+# keyring 文件的受保护 ACL（当前用户 + SYSTEM）、写穿透改名。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Threading",
+] }

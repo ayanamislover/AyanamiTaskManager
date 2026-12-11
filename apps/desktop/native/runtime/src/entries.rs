@@ -148,7 +148,9 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
                 legacy_exports: Some(p.legacy.join("exports")),
                 app_version: p.version.to_string(),
             })
-            .with_liveness(Arc::new(atm_jobs::liveness::alive)),
+            .with_liveness(Arc::new(atm_jobs::liveness::alive))
+            // 加密密钥库（ADR-020）：DPAPI 自检与 keyring 在这里读；不可用时密钥库整体不可用，别的功能照常。
+            .with_vault(crate::vault_keys::open(&p.layout.data())),
     );
     let token = crate::rng::hex(32);
     let instance_id = crate::rng::hex(16);
