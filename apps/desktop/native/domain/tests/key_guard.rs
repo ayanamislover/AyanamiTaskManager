@@ -333,6 +333,23 @@ fn enclosing_call(b: &[char], kinds: &[Kind], s: usize) -> Option<String> {
     )
 }
 
+/// 字符串字面量去掉前缀与定界符后的内容：`"x"`、`b"x"`、`r"x"`、`br"x"`、`r#"x"#` 都是 `x`。
+fn literal_content(lit: &str) -> &str {
+    let body = lit.strip_prefix('b').unwrap_or(lit);
+    let Some(raw) = body.strip_prefix('r') else {
+        return body
+            .strip_prefix('"')
+            .and_then(|x| x.strip_suffix('"'))
+            .unwrap_or(body);
+    };
+    let hashes = raw.len() - raw.trim_start_matches('#').len();
+    let fence = "#".repeat(hashes);
+    raw[hashes..]
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix(&format!("\"{fence}")))
+        .unwrap_or(raw)
+}
+
 /// 生产代码里每一次手拼手切：`(行号, 签名)`。
 fn splices(text: &str) -> Vec<(usize, String)> {
     let b: Vec<char> = production_text(text).chars().collect();
@@ -350,9 +367,11 @@ fn splices(text: &str) -> Vec<(usize, String)> {
             i += 1;
         }
         let lit: String = b[s..i].iter().collect();
+        // 判断看去掉定界符后的内容（`"…"`、`b"…"`、`r"…"`、`r#"…"#`），签名照旧用源码（评审第 6 轮 P2-01）。
+        let content = literal_content(&lit);
         let whole = LETTERS
             .iter()
-            .any(|l| lit == format!("\"-{l}-\"") || lit.contains(&format!("-{l}-{{")));
+            .any(|l| content == format!("-{l}-") || content.contains(&format!("-{l}-{{")));
         if whole {
             let sig = enclosing_call(&b, &kinds, s).unwrap_or_else(|| lit.clone());
             out.push((line_of(&b, s), sig));
@@ -482,6 +501,23 @@ fn the_guard_recognises_each_form() {
             vec![r#"split_once("-RS-")"#],
         ),
         (r#"const SEP: &str = "-T-";"#, vec![r#""-T-""#]),
+        // 第 6 轮 P2-01：原始字符串、字节串的分隔符同样认得出，签名保留源码原样。
+        (
+            r#"fn f(key: &str) -> Option<(&str, &str)> { key.rsplit_once(r"-T-") }"#,
+            vec![r#"rsplit_once(r"-T-")"#],
+        ),
+        (
+            r###"fn f(key: &str) -> Option<(&str, &str)> { key.rsplit_once(r#"-D-"#) }"###,
+            vec![r###"rsplit_once(r#"-D-"#)"###],
+        ),
+        (
+            r#"fn f(k: &[u8]) { k.split(b"-RR-") }"#,
+            vec![r#"split(b"-RR-")"#],
+        ),
+        (
+            r###"fn f(c: &str) -> String { format!(r#"{c}-T-{}"#, 1) }"###,
+            vec![r###"format!(r#"{c}-T-{}"#,1)"###],
+        ),
         // 评审第 5 轮 P2-02 的反例：保留允许的表达式，同一行再接一处手工改写。
         (
             r#"fn f() { format!("{project_code}-T-{local_no:04}").replace("-T-", "-B-") }"#,
