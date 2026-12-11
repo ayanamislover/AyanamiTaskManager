@@ -135,6 +135,17 @@ fn a_later_write_to_an_externally_changed_unit_is_withheld() {
     assert!(op(ops, "wic", &json!("W3")).is_some());
     assert!(op(ops, "wic", &json!("W2")).is_none());
     assert!(!out[n + 1].rec.to_json().to_string().contains("raw"));
+
+    // 同一事务里既写了暂扣的 W2、又写了引用它的 W3：W2 接收方已有，W3 照常发出。
+    write(
+        &mut c,
+        "UPDATE work_items SET description = 'own2' WHERE id = 'W2'; UPDATE work_items SET title = 'w3' WHERE id = 'W3'",
+    );
+    let out = outbox(&c);
+    assert_eq!(out.len(), n + 3);
+    let ops = &out[n + 2].rec.ops;
+    assert!(op(ops, "wic", &json!("W3")).is_some());
+    assert!(op(ops, "wic", &json!("W2")).is_none());
 }
 
 /// 路径二：外部新建了一个任务，本机让另一个任务引用它。目标从没同步过、内容取自外部写入，不能作为本机新版本
@@ -185,19 +196,31 @@ fn a_later_flush_in_the_same_transaction_can_withdraw_or_release_a_unit() {
     external(&db, W9);
     let before = raw_state(&c);
     {
+        // W1 有头版本（恢复成事务开始时的头），W2 从没同步过（删掉头、版本元数据与已知）。
         let tx = c.transaction().unwrap();
-        tx.execute("UPDATE work_items SET title = 't1' WHERE id = 'W1'", [])
-            .unwrap();
+        tx.execute(
+            "UPDATE work_items SET title = 't1' WHERE id IN ('W1', 'W2')",
+            [],
+        )
+        .unwrap();
         sync::flush(&tx).unwrap();
-        assert_ne!(raw_state(&tx), before, "the first flush published W1");
-        tx.execute("UPDATE work_items SET parent_id = 'W9' WHERE id = 'W1'", [])
-            .unwrap();
+        assert_ne!(
+            raw_state(&tx),
+            before,
+            "the first flush published W1 and W2"
+        );
+        tx.execute(
+            "UPDATE work_items SET parent_id = 'W9' WHERE id IN ('W1', 'W2')",
+            [],
+        )
+        .unwrap();
         sync::flush(&tx).unwrap();
-        assert_eq!(raw_state(&tx), before, "the second flush withdrew it");
+        assert_eq!(raw_state(&tx), before, "the second flush withdrew both");
         tx.commit().unwrap();
     }
     assert_eq!(raw_state(&c), before);
-    assert!(held(&c).contains(&unit("wic", "W1")));
+    let h = held(&c);
+    assert!(h.contains(&unit("wic", "W1")) && h.contains(&unit("wic", "W2")));
 
     let (db2, mut c2) = setup("withhold-release");
     write(
