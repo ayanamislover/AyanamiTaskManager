@@ -319,12 +319,17 @@ pub struct FakeDispatch {
     pub during: Option<Box<dyn Fn() + Send + Sync>>,
     /// 快照读派单状态时要做的事（模拟读的那一刻别的连接提交了外部改库，派单器的状态由它算出）。
     pub on_lookup: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// head 读派单摘要时要做的事（同上，在 head 构建的那一刻）。
+    pub on_summary: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     pub calls: Mutex<Vec<DispatchCall>>,
     pub runs: Mutex<std::collections::HashMap<String, DispatchRun>>,
 }
 
 impl DispatchPort for FakeDispatch {
     fn summary(&self) -> DispatchSummary {
+        if let Some(hook) = self.on_summary.lock().unwrap().take() {
+            hook();
+        }
         DispatchSummary {
             enabled: self.reject.is_none(),
             mode: "auto".into(),

@@ -249,6 +249,59 @@ fn a_change_committed_while_the_snapshot_is_built_keeps_it_off_the_relay() {
     c.stop();
 }
 
+/// 同上，发生在 head 构建的那一刻（项目快照已经写完，读派单摘要时外部改库提交）：head 写之前再查一次，不写。
+#[test]
+fn a_change_committed_while_the_head_is_built_keeps_it_off_the_relay() {
+    let w = world("pub-paused-head", &[("PA", "ALPHA", true)]);
+    w.seed_task("ALPHA", "原标题");
+    let dispatch = Arc::new(FakeDispatch::default());
+    let c = w.connector_with(Opts {
+        dispatch: Some(dispatch.clone() as Arc<dyn DispatchPort>),
+        ..Opts::default()
+    });
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    wait_for(|| head_projects(&phone).len() == 1, "首次发布");
+    let heads = || {
+        requests_for(&w.relay, "/head")
+            .into_iter()
+            .filter(|(m, _)| m == "PUT")
+            .count()
+    };
+    let before = heads();
+    let path = w.dir.join("atm.sqlite");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    // ALPHA 的快照变了（任务改名），head 里的项目条目随之变化、要重写。
+    raw.execute(
+        "UPDATE work_items SET title = '新标题' WHERE title = '原标题'",
+        [],
+    )
+    .unwrap();
+    raw.execute("UPDATE projects SET name = '新名字' WHERE id = 'PA'", [])
+        .unwrap();
+    drop(raw);
+    *dispatch.on_summary.lock().unwrap() = Some(Box::new(move || {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute(
+            "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PA', 'wic', '\"X\"')",
+            [],
+        )
+        .unwrap();
+    }));
+    c.mark_dirty(Some("ALPHA"));
+    c.sync_now();
+    assert!(
+        dispatch.on_summary.lock().unwrap().is_none(),
+        "the head read the summary"
+    );
+    assert_eq!(
+        heads(),
+        before,
+        "the head built across the change was not written"
+    );
+    c.stop();
+}
+
 #[test]
 fn the_ledger_keeps_the_device_and_publish_cache_but_no_secrets() {
     let w = world("pub-ledger", &[("PA", "ALPHA", true)]);
