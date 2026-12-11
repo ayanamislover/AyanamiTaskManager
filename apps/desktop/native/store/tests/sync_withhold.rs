@@ -140,15 +140,14 @@ fn an_external_change_holds_back_everything_the_project_writes() {
     }
 }
 
-/// 评审 R2 路径二：外部新建 W9，本机让 W1 引用它。W9 不补发，W1 也不发；暂扣列表里有两者。
+/// 评审 R2 路径二：外部新建 W9，本机让 W1 引用它。W9 不补发，W1 也不发；暂扣列表里有两者。从没发布过的项目
+/// 暂扣时连流水位行都不建。
 #[test]
 fn a_closure_target_created_externally_holds_back_the_project() {
+    // P1 从没发布过：暂扣时也不建流水位行，原始状态保持全空。
     let (db, mut c) = setup("withhold-closure");
-    write(
-        &mut c,
-        "UPDATE work_items SET title = 'synced' WHERE project_id = 'P1' AND id = 'W1'",
-    );
     let before = raw_state(&c);
+    assert!(before.is_empty());
     external(&db, W9);
     write(
         &mut c,
