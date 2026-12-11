@@ -10,7 +10,7 @@ use atm_domain::work::Operation;
 use atm_service::memory::RecordRequest;
 use atm_service::project::CreateProjectRequest;
 use atm_service::read::{SearchRequest, TaskGetRequest, TaskListRequest, TaskSort};
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::*;
 
 /// 让 ATM 成为同步过的项目：原机器 `home`，本机是机器空间里的 `site`。
@@ -883,4 +883,38 @@ fn the_cross_project_list_keeps_the_old_rule_for_codes_no_project_can_have() {
     // 阳性对照：原来的规则认不出的照样按文字查到。
     let text = list_all(&w, "-T-").unwrap();
     assert_eq!(text["items"].as_array().unwrap().len(), 2, "{text}");
+}
+
+/// 评审第 5 轮 P1-01：从未同步时，不指定项目的精确搜索照原来用 `public_key`（输入原样的 ASCII 大写）取项目代码，
+/// 项目不存在的报错（错误码、文案、`details`）与原来逐字节相同。公共查询为查找规范化过的代码（Unicode 大写、
+/// 原规则切出的含 `~` 的代码）不进入报错。
+#[test]
+fn a_never_synced_search_reports_a_missing_project_exactly_as_before() {
+    let w = world("numbering-search-error");
+    create(&w, "标题里写着 é~X-T-0001 与 ß-T-0001");
+    for (query, project) in [
+        ("é~X-T-0001", "é~X"),
+        ("é~X-R-001", "é~X"),
+        ("é~X-D-001", "é~X"),
+        ("ß-T-0001", "ß"),
+        ("ß-R-001", "ß"),
+        ("nope-t-0001", "NOPE"),
+        ("  Nope-R-001 ", "NOPE"),
+    ] {
+        let e = search(&w, None, query).unwrap_err();
+        assert_eq!(e.code, ErrorCode::PROJECT_NOT_FOUND, "{query}: {e:?}");
+        assert_eq!(e.message, format!("项目 {project} 不存在"), "{query}");
+        assert_eq!(
+            Value::Object(e.details.clone()),
+            json!({ "project": project }),
+            "{query}"
+        );
+        // 与显式指定同一个项目时（这条路径原样保留）的报错完全相同。
+        let explicit = search(&w, Some(project), query).unwrap_err();
+        assert_eq!(
+            (explicit.code, explicit.message, explicit.details),
+            (e.code, e.message, e.details),
+            "{query}"
+        );
+    }
 }

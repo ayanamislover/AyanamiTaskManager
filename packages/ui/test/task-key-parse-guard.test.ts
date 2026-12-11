@@ -10,8 +10,10 @@ import { describe, expect, it } from "vitest";
 // 2.x 的 Node 实现（apps/daemon、packages/storage-sqlite、mcp、cli、agent-dispatch、application、sync）
 // 不在发行链路上，3.0 只拿它们生成 2.x 夹具与跨实现对照（docs/architecture.md），不扫。
 //
-// 判断用 TypeScript 的语法树：只看正则字面量、字符串与模板字符串，注释天然不算。
-// - 正则里出现 `-T-`、`-[DR]-`、`-(?:T|D|R)-` 这类分隔符：在解析编号。
+// 判断用 TypeScript 的语法树：只看正则字面量、`RegExp(...)` / `new RegExp(...)` 的模式、字符串与模板字符串，
+// 注释天然不算。
+// - 正则里出现 `-T-`、`-[DR]-`、`-(?:T|D|R)-` 这类分隔符：在解析编号。`RegExp` 构造的模式取第一个实参里
+//   能静态看出的文字（字符串、模板、`String.raw`、`+` 拼接；变量部分当作占位），按正则同样检查（评审第 5 轮 P2-03）。
 // - 字符串或模板片段以分隔符开头或结尾（`"-T-"`、`` `${code}-T-${n}` ``、`` `${code}-RR-` ``）：在拼或切编号。
 //   完整的示例编号（`"ATM-T-0547"`）不算：那是数据，不是拼法。
 
@@ -34,6 +36,38 @@ function scriptKind(file: string): ts.ScriptKind {
   return file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
 }
 
+/** `RegExp(p, …)`、`new RegExp(p, …)`（含 `globalThis.RegExp`）的模式里能静态看出的文字；不是这种调用时为 undefined。 */
+function regExpPattern(node: ts.Node): string | undefined {
+  if (!ts.isNewExpression(node) && !ts.isCallExpression(node)) return undefined;
+  const callee = node.expression;
+  const named =
+    (ts.isIdentifier(callee) && callee.text === "RegExp") ||
+    (ts.isPropertyAccessExpression(callee) && callee.name.text === "RegExp");
+  const first = node.arguments?.[0];
+  if (!named || !first) return undefined;
+  return staticText(first);
+}
+
+/** 表达式里能静态看出的文字：变量部分换成占位 `§`。 */
+function staticText(node: ts.Expression): string {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+  if (ts.isTemplateExpression(node))
+    return [node.head.text, ...node.templateSpans.map((span) => `§${span.literal.text}`)].join("");
+  if (ts.isTaggedTemplateExpression(node)) {
+    const template = node.template;
+    return ts.isNoSubstitutionTemplateLiteral(template)
+      ? (template.rawText ?? template.text)
+      : [
+          template.head.rawText ?? template.head.text,
+          ...template.templateSpans.map((span) => `§${span.literal.rawText ?? span.literal.text}`),
+        ].join("");
+  }
+  if (ts.isParenthesizedExpression(node)) return staticText(node.expression);
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken)
+    return staticText(node.left) + staticText(node.right);
+  return "§";
+}
+
 /** 每一次拼或切编号：`文件:行: 那个字面量（或整段模板）的原文`。 */
 export function keyShapes(files: Record<string, string>): string[] {
   const found: string[] = [];
@@ -44,7 +78,13 @@ export function keyShapes(files: Record<string, string>): string[] {
       found.push(`${file}:${line}: ${node.getText(sf)}`);
     };
     const visit = (node: ts.Node): void => {
-      if (ts.isRegularExpressionLiteral(node)) {
+      const pattern = regExpPattern(node);
+      if (pattern !== undefined) {
+        if (REGEX_SEPARATOR.test(pattern)) {
+          report(node);
+          return;
+        }
+      } else if (ts.isRegularExpressionLiteral(node)) {
         if (REGEX_SEPARATOR.test(node.text)) report(node);
       } else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
         if (TEXT_SEPARATOR.test(node.text)) report(node);
@@ -148,6 +188,32 @@ describe("发行链路的 TS 不自己拼或切编号", () => {
         'task("ATM-T-0547", "手机 App");',
         'const label = "已创建 ATM-T-xxxx";',
         'const code = "A-T-B";',
+      ].join("\n"),
+    };
+    expect(keyShapes(fine)).toEqual([]);
+  });
+
+  it("阳性对照：RegExp 构造的各种写法都按正则检查（评审第 5 轮 P2-03）", () => {
+    const bad = {
+      "a.ts": 'const m = new RegExp("^(.+)-T-(\\d+)$", "u").exec(key);',
+      "b.ts": 'const m = RegExp("-[DR]-\\d+$").test(key);',
+      "c.ts": "const m = new RegExp(`^${code}-T-(\\d+)$`, 'u');",
+      "d.ts": "const m = new RegExp(String.raw`^(.*)-(?:T|D|R)-\\d+$`);",
+      "e.ts": 'const m = new RegExp("^" + code + "-RR-(\\d+)$");',
+      "f.ts": 'const m = new globalThis.RegExp("-T-");',
+      "g.ts": 'const m = new RegExp(\n  "^(.+)" +\n    "-T-(\\d+)$",\n  "u",\n);',
+    };
+    const hits = keyShapes(bad);
+    for (const file of Object.keys(bad))
+      expect(
+        hits.filter((hit) => hit.startsWith(`${file}:`)),
+        file,
+      ).toHaveLength(1);
+    const fine = {
+      "x.ts": [
+        'const a = new RegExp("^[a-z]+$", "u");',
+        "const b = new RegExp(pattern);",
+        '// new RegExp("-T-(\\d+)$")',
       ].join("\n"),
     };
     expect(keyShapes(fine)).toEqual([]);

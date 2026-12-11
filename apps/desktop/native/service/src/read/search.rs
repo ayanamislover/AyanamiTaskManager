@@ -157,14 +157,22 @@ impl Service {
                         crate::keyring::lookup(tx, Scope::Cross, &classes, &query, Intent::Read)?
                     }
                 };
+                // 按原来的写法认出的（从未同步的项目、本机没有的项目）对外照原来走 `public_key` 的项目代码：
+                // 查找用的代码是规范化过的（Unicode 大写），原来的报错与 `details.project` 用的是输入原样的
+                // ASCII 大写（评审第 5 轮 P1-01）。同步过的项目的结果照公共查询。
                 match found {
                     Lookup::NotAKey => Ok(legacy),
+                    Lookup::Hit(f) if !f.keys.synced() && legacy.is_some() => Ok(legacy),
+                    Lookup::Miss { legacy: true, .. } if legacy.is_some() => Ok(legacy),
                     Lookup::Hit(f) => Ok(Some((kind(f.class), f.code))),
                     Lookup::Miss {
                         code,
                         class: Some(c),
+                        ..
                     } => Ok(Some((kind(c), code))),
-                    Lookup::Miss { code, class: None } => Err(DomainError::new(
+                    Lookup::Miss {
+                        code, class: None, ..
+                    } => Err(DomainError::new(
                         ErrorCode::NOT_FOUND,
                         format!("项目 {code} 里没有编号 {query} 的任务或记录"),
                     )

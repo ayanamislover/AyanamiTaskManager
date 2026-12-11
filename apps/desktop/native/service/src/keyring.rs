@@ -174,10 +174,12 @@ pub(crate) enum Lookup {
     /// 不像这几类的编号（调用方照原来处理）。
     NotAKey,
     /// 认得出是编号，作用域里没有这一条。`class` 是写法给出的类（完整 ID 在多类里都没找到时为 `None`），
-    /// `code` 是认出它的项目。
+    /// `code` 是认出它的项目。`legacy`：是按原来的写法认出的（从未同步的项目，或本机没有这个代码的项目）。
+    /// 这时 `code` 只供查找用（规范化过的），调用方对外显示或报错要照原来的规则取项目代码（评审第 5 轮 P1-01）。
     Miss {
         code: String,
         class: Option<KeyClass>,
+        legacy: bool,
     },
     Hit(Found),
 }
@@ -239,6 +241,7 @@ pub(crate) fn lookup(
                             Lookup::Hit(f) => Some(Lookup::Miss {
                                 code,
                                 class: Some(f.class),
+                                legacy: true,
                             }),
                             m @ Lookup::Miss { .. } => Some(m),
                             Lookup::NotAKey => None,
@@ -319,10 +322,12 @@ fn lookup_in(
         [one] => Lookup::Miss {
             code: keys.code().to_owned(),
             class: Some(*one),
+            legacy: !keys.synced(),
         },
         _ => Lookup::Miss {
             code: keys.code().to_owned(),
             class: None,
+            legacy: !keys.synced(),
         },
     })
 }
