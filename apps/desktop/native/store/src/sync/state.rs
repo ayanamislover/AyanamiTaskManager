@@ -3,7 +3,7 @@
 use atm_sync_protocol::desk::ids::Hlc;
 use atm_sync_protocol::desk::record::Op;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::clock::TimeSource;
 use crate::sync_hooks::ConnHooks;
@@ -27,22 +27,12 @@ pub(crate) struct Ops {
 }
 
 impl Ops {
-    pub fn contains(&self, key: &str) -> bool {
-        self.by_key.contains_key(key)
-    }
-
     /// `group`：同一业务行的组合单元（`wic`/`wis`/`wia`、`rr`/`rrn`、`rs`/`rsn`）共用的组键（§5.8）。
     pub fn put(&mut self, key: String, group: String, op: Op) {
         if !self.by_key.contains_key(&key) {
             self.order.push(key.clone());
         }
         self.by_key.insert(key, (group, op));
-    }
-
-    pub fn remove(&mut self, key: &str) {
-        if self.by_key.remove(key).is_some() {
-            self.order.retain(|k| k != key);
-        }
     }
 
     /// 按组排好的 op：组按第一次出现的顺序，组内按 op 第一次出现的顺序。
@@ -80,6 +70,21 @@ pub(crate) struct TxState {
     pub touched: HashSet<(String, String)>,
     /// 本事务给单元写过的 `sync_versions` 行（rev），重写或撤销时先删掉。
     pub versions: HashMap<(String, String), String>,
+    /// 本连接本事务标过脏的单元 `(project, unit_type, unit_id)`，按第一次出现的顺序。每次 flush 都从事务开始时的
+    /// 原始状态按它们整体重算（评审 R2-P1-01：后一次 flush 可能让前一次发出的单元变成暂扣）。
+    pub units: Vec<(String, String, String)>,
+    /// 暂扣单元留在 `sync_dirty` 里的本连接 rowid（下一次 flush 仍认它们是自己的）。
+    pub kept: Vec<i64>,
+    /// 本事务写过 `sync_heads` 的单元：重算前按 `base` 恢复（没有 `base` 的是从没同步过的闭包目标，删掉）。
+    pub wrote_heads: HashSet<(String, String)>,
+    /// 本事务写过 `sync_acts` 的单元：重算前按 `acts_base` 恢复。
+    pub wrote_acts: HashSet<(String, String)>,
+    /// 本事务新插进 `sync_known` 的单元。
+    pub known_added: HashSet<(String, String)>,
+    /// 本事务新插进 `sync_rows` 的事实。
+    pub rows_added: HashSet<(String, String)>,
+    /// 本事务写过发件记录的项目（重算后没有内容的要删掉记录）。
+    pub projects: BTreeSet<String>,
 }
 
 pub(crate) fn take(hooks: &ConnHooks) -> TxState {

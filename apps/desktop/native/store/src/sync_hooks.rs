@@ -4,10 +4,14 @@
 //! conn_flag: 只属于这个连接
 //! update_hook(op, db, table, rowid):   table == "sync_dirty" && op == INSERT → conn_flag = true，记下 rowid
 //! rollback_hook():                     conn_flag = false；清空本事务的 TxState
-//! commit_hook() -> bool:               conn_flag 为真 → 清掉它并否决提交（随后触发 rollback_hook）
+//! commit_hook() -> bool:               conn_flag 为真（或本事务 flush 失败过）→ 清掉状态并否决提交
 //!                                      否则清空 TxState，放行
 //! sync::flush 成功后:                   conn_flag = false（[`ConnHooks::flushed`]）
 //! ```
+//!
+//! 状态是一个原子字节（`DIRTY` 即 conn_flag、`ENGAGED`、`FAILED`）。没碰过同步记账的事务（从未开启同步的库
+//! 永远如此）提交、回滚时只做一次原子读，不加锁（评审 R2-P2-04）；进程级计数 [`any_engaged`] 让 flush 在没有
+//! 连接用同步记账时连注册表都不查。
 //!
 //! 作用是兜底「标了脏却忘了 flush」：触发器往 `sync_dirty` 插过行、而本事务没有 flush 掉，提交就被否决，
 //! 不会出现「业务行已提交、发件表里没有」的状态。从未开启同步的库里触发器从不写 `sync_dirty`，钩子永远放行。
@@ -15,7 +19,7 @@
 //! **标脏的归属**（WI-03 评审 R1-P1-01）：触发器在库里，没有注册钩子的连接（外部工具、手工 SQL）写复制列时
 //! 照样往 `sync_dirty` 插行，而 ADR §2.1 规定这类修改不同步。所以 flush 只认本连接本事务插入的行：
 //! update_hook 记下每一行的 rowid（[`ConnHooks::take_marks`]），别的行不读、不删，留在表里作为「有未经 ATM 的
-//! 直接修改」的证据（[`crate::sync::foreign_marks`]）。
+//! 直接修改」的证据（[`crate::sync::withheld`]）。
 //!
 //! 钩子里不执行任何 SQL。`TxState`（§6.1.2 的本事务状态：ltx、hlc、base、ops…）属于 WI-03 的 flush，
 //! 这里只提供一个按连接存放、在提交与回滚时清空的槽位（[`ConnHooks::with_tx_state`]）。
@@ -31,15 +35,31 @@
 use rusqlite::Connection;
 use rusqlite::hooks::Action;
 use std::any::Any;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 type TxSlot = Option<Box<dyn Any + Send>>;
 
+/// 连接状态位：本事务有未落账的标脏。
+const DIRTY: u8 = 1;
+/// 本事务碰过同步记账（标过脏或建过 `TxState`）：提交、回滚时要清空。
+const ENGAGED: u8 = 2;
+/// 本事务的一次 flush 失败过：之后的 flush 一律报错，提交一律否决，直到回滚（评审 R2-P2-01）。
+const FAILED: u8 = 4;
+
+/// 此刻碰过同步记账的连接数。为 0 时 [`crate::sync::flush`] / [`crate::sync::settle`] 不查注册表、不加锁就返回，
+/// 从未开启同步的库每次调用只多一次原子读（评审 R2-P2-04）。
+static ENGAGED_CONNS: AtomicUsize = AtomicUsize::new(0);
+
+/// 有没有连接正在用同步记账（flush 的快速路径）。
+pub fn any_engaged() -> bool {
+    ENGAGED_CONNS.load(Ordering::SeqCst) != 0
+}
+
 /// 一个读写连接的钩子状态。
 #[derive(Default)]
 pub struct ConnHooks {
-    dirty: AtomicBool,
+    state: AtomicU8,
     /// 本事务里本连接插进 `sync_dirty` 的 rowid（按插入顺序）。
     marks: Mutex<Vec<i64>>,
     tx_state: Mutex<TxSlot>,
@@ -53,12 +73,34 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl ConnHooks {
     /// 本事务里触发器标过脏、且还没有 flush。
     pub fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::SeqCst)
+        self.state.load(Ordering::SeqCst) & DIRTY != 0
+    }
+
+    /// 本事务碰过同步记账（标过脏或建过本事务状态）。从未开启同步的库永远为假。
+    pub fn is_engaged(&self) -> bool {
+        self.state.load(Ordering::SeqCst) & ENGAGED != 0
+    }
+
+    /// 本事务的一次 flush 失败过（之后的 flush 报错、提交被否决，直到回滚）。
+    pub fn has_failed(&self) -> bool {
+        self.state.load(Ordering::SeqCst) & FAILED != 0
     }
 
     /// flush 把本事务的标脏落账之后调用（WI-03）。
     pub fn flushed(&self) {
-        self.dirty.store(false, Ordering::SeqCst);
+        self.state.fetch_and(!DIRTY, Ordering::SeqCst);
+    }
+
+    /// flush 失败时调用：锁存到本事务结束（评审 R2-P2-01）。
+    pub(crate) fn failed(&self) {
+        self.engage(FAILED);
+    }
+
+    fn engage(&self, bits: u8) {
+        let before = self.state.fetch_or(bits | ENGAGED, Ordering::SeqCst);
+        if before & ENGAGED == 0 {
+            ENGAGED_CONNS.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     /// 本事务里本连接插进 `sync_dirty`、还没取走的 rowid。
@@ -76,6 +118,7 @@ impl ConnHooks {
     where
         T: Any + Send + Default,
     {
+        self.engage(0);
         let mut slot = lock(&self.tx_state);
         if !slot.as_ref().is_some_and(|s| s.is::<T>()) {
             *slot = Some(Box::new(T::default()));
@@ -101,30 +144,45 @@ impl ConnHooks {
         lock(&self.tx_state).is_some()
     }
 
+    /// 事务结束：没碰过同步记账就什么都不做（不加锁）。
     fn end_tx(&self) {
-        *lock(&self.tx_state) = None;
-        lock(&self.marks).clear();
+        if self.state.swap(0, Ordering::SeqCst) & ENGAGED != 0 {
+            ENGAGED_CONNS.fetch_sub(1, Ordering::SeqCst);
+            *lock(&self.tx_state) = None;
+            lock(&self.marks).clear();
+        }
     }
 
     fn on_update(&self, action: Action, table: &str, rowid: i64) {
         if action == Action::SQLITE_INSERT && table == "sync_dirty" {
+            self.engage(DIRTY);
             lock(&self.marks).push(rowid);
-            self.dirty.store(true, Ordering::SeqCst);
         }
     }
 
-    /// 返回 `true` 否决提交。
+    /// 返回 `true` 否决提交。没碰过同步记账的事务只有一次原子读。
     fn on_commit(&self) -> bool {
-        if self.dirty.swap(false, Ordering::SeqCst) {
-            return true;
+        let state = self.state.load(Ordering::SeqCst);
+        if state == 0 {
+            return false;
         }
         self.end_tx();
-        false
+        state & (DIRTY | FAILED) != 0
     }
 
     fn on_rollback(&self) {
-        self.dirty.store(false, Ordering::SeqCst);
-        self.end_tx();
+        if self.state.load(Ordering::SeqCst) != 0 {
+            self.end_tx();
+        }
+    }
+}
+
+impl Drop for ConnHooks {
+    /// 连接带着没结束的事务关闭（SQLite 回滚，但不调 rollback_hook）：计数照样减掉。
+    fn drop(&mut self) {
+        if *self.state.get_mut() & ENGAGED != 0 {
+            ENGAGED_CONNS.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 

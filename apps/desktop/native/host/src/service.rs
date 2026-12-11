@@ -40,6 +40,9 @@ pub fn options(
     proxy: EventLoopProxy<UserEvent>,
 ) -> Options {
     let log_root = layout.v3_root.clone();
+    // 内部错误的子码（例如 SYNC_FLUSH_ORDER）只进宿主日志（规格 §7.1；WI-03 评审 R2-P2-03）。
+    let diag_root = layout.v3_root.clone();
+    atm_domain::diag::set_sink(Box::new(move |line| crate::log(&diag_root, line)));
     let observe: Arc<dyn Fn(Event) + Send + Sync> =
         Arc::new(move |e| crate::log(&log_root, &format!("runtime: {e:?}")));
     let legacy = layout.data_dir.clone();

@@ -10,10 +10,12 @@
 //! ```
 //!
 //! 没注册钩子的连接（外部工具、手工 SQL）写入时触发器也会标脏，但 flush 只认 update_hook 记下的本连接的行，
-//! 外部的标脏不发出（ADR §2.1「直接改库」不同步），留在表里由 [`foreign_marks`] 列出。
+//! 外部的标脏不发出（ADR §2.1「直接改库」不同步），留在表里由 [`withheld`] 列出。被外部改过的单元按单元暂扣：
+//! 本机之后对它的写入、闭包对它的补发都不发，依赖它的单元一起暂扣（`plan` 模块，评审 R2-P1-01）。
 //!
-//! 从未开启同步的库：`sync_scope` 是空的，触发器不写 `sync_dirty`，连接标志永远为假；[`flush`] / [`settle`]
-//! 看到标志为假就直接返回，不执行任何 SQL、不建本事务状态，所以行为、输出与性能路径都不变。
+//! 从未开启同步的库：`sync_scope` 是空的，触发器不写 `sync_dirty`，没有连接碰过同步记账；[`flush`] / [`settle`]
+//! 只做一次原子读就返回，提交钩子也只做一次原子读，不执行任何 SQL、不加锁、不建本事务状态，所以行为、输出与
+//! 性能路径都不变。
 //!
 //! 本事务的状态（[`state::TxState`]：ltx、hlc、各单元在事务开始时的头版本、累积的 op 与事件、各项目的首个 `q`）
 //! 放在连接钩子的槽里（`sync_hooks`），提交与回滚时清空。同一事务里 flush 可以调多次：每次把累积的 op 整体重新
@@ -22,9 +24,11 @@
 mod capture;
 pub mod clock;
 pub mod outbox;
+mod plan;
 mod records;
 mod state;
 pub mod units;
+mod withhold;
 
 use rusqlite::Connection;
 use serde_json::Value;
@@ -108,10 +112,23 @@ fn project(hooks: &ConnHooks, conn: &Connection, touched: &[Touched]) -> rusqlit
 }
 
 /// 把本事务标过的脏单元落账（§6.1.2）。可以在同一事务里调多次；没有标脏就什么都不做。
+///
+/// 没有任何连接在用同步记账时（从未开启同步的库永远如此）只做一次原子读就返回：不查连接注册表、不加锁
+/// （评审 R2-P2-04）。一次 flush 失败后，本事务之后的 flush 一律报 `SYNC_FLUSH_FAILED`、提交一律被否决，
+/// 直到回滚（评审 R2-P2-01：失败可能发生在删掉标脏之后、写完发件表之前，不能让下一次 flush 当成没事）。
 pub fn flush(conn: &Connection) -> rusqlite::Result<Flushed> {
+    if !sync_hooks::any_engaged() {
+        return Ok(Flushed::default());
+    }
     let Some(hooks) = sync_hooks::of(conn) else {
         return flush_unhooked(conn);
     };
+    if hooks.has_failed() {
+        return Err(internal(
+            "SYNC_FLUSH_FAILED",
+            "本事务的一次 flush 已经失败，只能回滚",
+        ));
+    }
     if !hooks.is_dirty() {
         return Ok(Flushed::default());
     }
@@ -121,18 +138,22 @@ pub fn flush(conn: &Connection) -> rusqlite::Result<Flushed> {
     let marks = hooks.take_marks();
     let mut st = state::take(&hooks);
     let out = capture::run(conn, &mut st, &marks);
+    state::put(&hooks, st);
     let touched = match out {
         Ok(touched) => touched,
         Err(e) => {
-            // 失败时标志保持为真：调用方若不回滚，提交会被否决，不会留下「业务行已提交、发件表里没有」。
-            state::put(&hooks, st);
+            hooks.failed();
             return Err(e);
         }
     };
-    state::put(&hooks, st);
     hooks.flushed();
-    let changed = project(&hooks, conn, &touched)?;
-    Ok(Flushed { changed })
+    match project(&hooks, conn, &touched) {
+        Ok(changed) => Ok(Flushed { changed }),
+        Err(e) => {
+            hooks.failed();
+            Err(e)
+        }
+    }
 }
 
 /// 读返回视图之前调用（§6.1.1）：`sync_dirty` 有本事务未落账的行就 flush，否则什么都不做。
@@ -141,16 +162,24 @@ pub fn settle(conn: &Connection) -> rusqlite::Result<Flushed> {
 }
 
 /// 没有注册钩子的连接（维护连接、外部工具）：认不出哪些标脏是自己的，什么都不落账（ADR §2.1「直接改库」
-/// 不同步）。它留下的标脏见 [`foreign_marks`]。
+/// 不同步）。它留下的标脏见 [`withheld`]。
 fn flush_unhooked(_conn: &Connection) -> rusqlite::Result<Flushed> {
     Ok(Flushed::default())
 }
 
-/// 不属于本连接本事务的标脏：没注册钩子的连接（外部工具、手工 SQL）改了同步中的复制列。这些修改不同步，
-/// 本机行与原始头版本从此不同（`sync_heads` 仍是上一次同步的值）；行留在 `sync_dirty` 里供状态页与诊断列出
-/// （WI-07 / WI-11 接「本机有未经 ATM 的直接修改」提示）。之后经 ATM 再写同一个单元时，镜像取整行当前值，
-/// 外部改动随那次本机写入一起发出。返回 `(project_id, unit_type, unit_id)`，同一单元只列一次。
-pub fn foreign_marks(conn: &Connection) -> rusqlite::Result<Vec<(String, String, String)>> {
+/// 暂扣的单元（评审 R2-P1-01）：`sync_dirty` 里不属于本连接本事务、还没落账的行。两种来源：
+///
+/// - 没注册钩子的连接（外部工具、手工 SQL）改了同步中的复制列。ADR §2.1：这类修改不同步。
+/// - 本机经 ATM 写了一个被外部改过的单元，或写了一个依赖暂扣单元的单元（闭包目标、同一业务行的另一组，规则见
+///   `withhold::withheld`）。镜像取整行当前值，发出去就会把外部修改一起带走，所以本机写入照常成功，但不发，
+///   留一行标脏在这里。
+///
+/// 暂扣的单元原始头版本不动（仍是上一次同步的值），之后的本机写入也一直暂扣，直到用户处理。
+/// TODO(WI-11)：设置页列出这些单元，让用户选「发布这些本机修改」（以当前行为新版本发出并删掉标脏）或
+/// 「丢弃、按云端恢复」（按头版本改回本机行并删掉标脏）；两个出口都在一个经 flush 的写事务里做。
+///
+/// 返回 `(project_id, unit_type, unit_id)`，按第一次标脏的顺序，同一单元只列一次。
+pub fn withheld(conn: &Connection) -> rusqlite::Result<Vec<(String, String, String)>> {
     if !has_table(conn, "sync_dirty")? {
         return Ok(Vec::new());
     }

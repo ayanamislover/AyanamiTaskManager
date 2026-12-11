@@ -232,6 +232,20 @@ pub(crate) fn write(
         .unwrap_or_default();
     let shell = len(&empty_record(&hlc, &ltx, space.level)?.to_json())?;
     let drafts = split(groups, events, shell)?;
+    if drafts.is_empty() {
+        // 重算后这个项目没有要发的了（全部暂扣，或改回了原值）：撤掉本事务先前写的记录，流的水位退回去。
+        conn.execute(
+            "DELETE FROM sync_outbox WHERE ltx = ?1 AND project_id = ?2",
+            [&ltx, project],
+        )?;
+        if let Some(q0) = st.q0.get(project) {
+            conn.execute(
+                "UPDATE sync_streams SET applied_q = ?3 WHERE project_id = ?1 AND stream = ?2",
+                params![project, stream, i64::try_from(q0 - 1).unwrap_or(i64::MAX)],
+            )?;
+        }
+        return Ok(());
+    }
     let q0 = match st.q0.get(project) {
         Some(q) => *q,
         None => {

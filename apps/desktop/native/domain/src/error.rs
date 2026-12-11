@@ -436,13 +436,23 @@ impl Envelope {
             .get("retryable")
             .and_then(Value::as_bool)
             .unwrap_or_else(|| error.code.retryable());
+        let committed = error.committed.unwrap_or(committed);
+        // 内部错误的子码只进日志（规格 §7.1），Agent 拿到的信封不变（评审 R2-P2-03）。
+        if error.code == ErrorCode::INTERNAL_ERROR
+            && let Some(reason) = error.reason
+        {
+            crate::diag::emit(&format!(
+                "request failed: {} reason={reason} committed={committed:?}",
+                error.code
+            ));
+        }
         Envelope {
             problems,
             ok: false,
             code: error.code,
             retryable,
             message: error.message,
-            committed: error.committed.unwrap_or(committed),
+            committed,
             state,
             fix,
             details,

@@ -15,6 +15,7 @@ use atm_domain::work::Operation;
 use atm_service::fp::JsValue;
 use atm_service::receipts::ReceiptScope;
 use atm_service::work::Target;
+use atm_service::work::{EditFields, PatchItem};
 use atm_service::write::{FpInput, Rebind, SessionRef, WriteRequest};
 use atm_store::sync::outbox;
 use atm_store::sync_hooks;
@@ -133,6 +134,42 @@ fn an_unsynced_project_writes_no_sync_state() {
     ] {
         assert_eq!(w.count(&format!("SELECT count(*) FROM {t}")), 0, "{t}");
     }
+}
+
+/// 评审 R2-P1-01（服务层）：外部工具改了任务标题，Agent 随后只改描述。写入照常成功，但这次写入连同它的事件都
+/// 暂扣：发件表不增加（`work.updated` 的载荷带着当前标题，发出去就泄露了外部修改），暂扣列表里有这个任务与事件。
+#[test]
+fn an_agent_edit_of_an_externally_changed_task_succeeds_but_is_withheld() {
+    let w = world("sync-capture-withheld");
+    sync_pa(&w);
+    let key = w.task("同步的任务");
+    let records = w.count("SELECT count(*) FROM sync_outbox");
+    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+    assert!(sync_hooks::of(&raw).is_none());
+    raw.execute(
+        "UPDATE work_items SET title = '外部标题' WHERE project_id = 'PA' AND title = '同步的任务'",
+        [],
+    )
+    .unwrap();
+    drop(raw);
+    let v = w.version(&key);
+    w.s1(PatchItem {
+        edit: EditFields {
+            description: Some("本机描述".into()),
+            ..EditFields::default()
+        },
+        ..p(&key, Operation::Edit).version(v)
+    })
+    .unwrap();
+    assert_eq!(w.col(&key, "description"), json!("本机描述"));
+    assert_eq!(w.count("SELECT count(*) FROM sync_outbox"), records);
+    let held = w
+        .svc
+        .store()
+        .read(|tx| atm_store::sync::withheld(tx))
+        .unwrap();
+    assert!(held.iter().any(|(_, t, _)| t == "wic"), "{held:?}");
+    assert!(held.iter().any(|(_, t, _)| t == "$ev"), "{held:?}");
 }
 
 /// 一次直接走 `Service::write` 的写入：action 改一个复制列，`settle_in_action` 决定它自己落不落账。
@@ -265,6 +302,66 @@ fn body<'a>(text: &'a str, signature: &str) -> &'a str {
     &text[start..end]
 }
 
+/// 文本里每一次 `hydrated(` 调用（不含 `fn hydrated(` 定义）：返回调用次数，和所在函数里调用之前没有
+/// `sync::settle(` 的那些（行号从 1 起）。
+fn unsettled_reads(code: &str) -> (usize, Vec<usize>) {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let (mut calls, mut problems) = (0, Vec::new());
+    let mut at = 0;
+    while let Some(found) = code[at..].find("hydrated") {
+        let pos = at + found;
+        at = pos + "hydrated".len();
+        let before = code[..pos].chars().next_back();
+        let after = code[at..].trim_start();
+        if before.is_some_and(ident) || !after.starts_with('(') {
+            continue;
+        }
+        let head = code[..pos].trim_end();
+        if head.ends_with("fn") {
+            continue;
+        }
+        calls += 1;
+        let start = fn_start(&code[..pos]);
+        if !code[start..pos].contains("sync::settle(") {
+            problems.push(code[..pos].matches('\n').count() + 1);
+        }
+    }
+    (calls, problems)
+}
+
+/// `text` 末尾所在函数的开始位置（最后一个 `fn 名字` 的位置）。
+fn fn_start(text: &str) -> usize {
+    let mut at = text.len();
+    while let Some(found) = text[..at].rfind("fn ") {
+        let ok = found == 0
+            || !text[..found]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if ok
+            && text[found + 3..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphabetic() || c == '_')
+        {
+            return found;
+        }
+        at = found;
+    }
+    0
+}
+
+/// 阳性对照：逐个调用检查认得出「后面又加了一条没 settle 的读取」与 settle 在读取之后。
+#[test]
+fn the_hydrated_guard_checks_every_call_in_its_own_function() {
+    let ok = "fn a(w: &W) {\n    atm_store::sync::settle(w.tx)?;\n    crate::ui::hydrated(w.tx, 1);\n    hydrated (w.tx, 2);\n}\n";
+    assert_eq!(unsettled_reads(ok), (2, vec![]));
+    let later = format!("{ok}fn b(w: &W) {{\n    crate::ui::hydrated(w.tx, 3);\n}}\n");
+    assert_eq!(unsettled_reads(&later), (3, vec![7]));
+    let after = "fn c(w: &W) {\n    hydrated(w.tx, 1);\n    atm_store::sync::settle(w.tx)?;\n}\npub(crate) fn hydrated(x: u8) {}\n";
+    assert_eq!(unsettled_reads(after), (1, vec![2]));
+}
+
 /// R6-P2-01 的顺序（规格 §6.1.1）：`Work::view` 一开头就 settle；写入流水线里 ④ 的 flush 在心跳之后、
 /// 回执之前。顺序被改动（或删掉）时变红；运行时的探针见上面的用例。
 #[test]
@@ -280,7 +377,8 @@ fn the_view_settles_first_and_the_pipeline_flushes_between_heartbeat_and_receipt
         "Work::view starts with settle: {first_statement}"
     );
     // 不经过 Work::view、直接读 hydrated 视图的回执（建任务、patch）：读之前同样先 settle。
-    // 生产代码里每一处 `crate::ui::hydrated(` 都要在登记的文件里，且前面有 settle。
+    // 生产代码里每一次 `hydrated(` 调用（不论写成 `crate::ui::hydrated(` 还是 `use` 之后的 `hydrated(`），
+    // 所在函数里调用之前都要有 settle（评审 R2-P2-02：逐个调用检查，不是每个文件比一次位置）。
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut hydrating = Vec::new();
     for entry in walk(&root.join("src")) {
@@ -290,14 +388,9 @@ fn the_view_settles_first_and_the_pipeline_flushes_between_heartbeat_and_receipt
             .to_string_lossy()
             .replace('\\', "/");
         let code = source(&rel);
-        if let Some(hydrate) = code.find("crate::ui::hydrated(") {
-            let settle = code
-                .find("atm_store::sync::settle(w.tx)")
-                .unwrap_or_else(|| panic!("{rel} reads hydrated views without settling"));
-            assert!(
-                settle < hydrate,
-                "{rel}: settle comes before the hydrated views"
-            );
+        let (calls, problems) = unsettled_reads(&code);
+        assert!(problems.is_empty(), "{rel}: {problems:?}");
+        if calls > 0 {
             hydrating.push(rel);
         }
     }

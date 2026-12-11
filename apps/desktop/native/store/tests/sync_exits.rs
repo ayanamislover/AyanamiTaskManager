@@ -202,7 +202,7 @@ impl Src {
                     s.push(b[i]);
                     i += 1;
                 }
-                strings.push((start_line, s));
+                strings.push((start_line, literal_value(&s)));
                 continue;
             }
             if b[i] == '\n' {
@@ -222,6 +222,74 @@ impl Src {
             .filter(move |(l, _)| *l >= from && *l <= to)
             .map(|(_, s)| s)
     }
+}
+
+/// 字符串字面量的值（评审 R2-P2-02）：去掉前缀（`b`、`c`、`r`、`br`、`cr`）、`#` 与引号；普通字符串按转义解码。
+/// 不解码时 `r#"COMMIT"#` 会被切成 `R COMMIT`，语句首词就认不出来了。
+fn literal_value(lit: &str) -> String {
+    let t = lit.trim_start_matches(['b', 'c']);
+    if let Some(raw) = t.strip_prefix('r') {
+        let body = raw.trim_start_matches('#');
+        let hashes = raw.len() - body.len();
+        let body = body.strip_prefix('"').unwrap_or(body);
+        let body = body.strip_suffix(&"#".repeat(hashes)).unwrap_or(body);
+        return body.strip_suffix('"').unwrap_or(body).to_owned();
+    }
+    let body = t
+        .strip_prefix('"')
+        .and_then(|b| b.strip_suffix('"'))
+        .unwrap_or(t);
+    unescape(body)
+}
+
+/// Rust 普通字符串的转义（`\n`、`\t`、`\x41`、`\u{41}`、行尾 `\` 续行……）。
+fn unescape(s: &str) -> String {
+    let backslash = char::from(92u8);
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != backslash {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => out.push(char::from(10u8)),
+            Some('t') => out.push(char::from(9u8)),
+            Some('r') => out.push(char::from(13u8)),
+            Some('0') => out.push(char::from(0u8)),
+            Some('x') => {
+                let hex: String = it.by_ref().take(2).collect();
+                if let Some(ch) = u8::from_str_radix(&hex, 16).ok().map(char::from) {
+                    out.push(ch);
+                }
+            }
+            Some('u') => {
+                let hex: String = it
+                    .by_ref()
+                    .skip_while(|c| *c == '{')
+                    .take_while(|c| *c != '}')
+                    .collect();
+                if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    out.push(ch);
+                }
+            }
+            // 续行：反斜杠、换行与下一行开头的空白都不算。
+            Some('\n') | Some('\r') => {
+                while it.peek().is_some_and(|c| c.is_whitespace()) {
+                    it.next();
+                }
+            }
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    out
+}
+
+/// 代码行去掉空白后有没有对 `name` 的方法或路径调用（`.name(`、`::name(`；`tx . commit ()` 也算）。
+fn calls(line: &str, name: &str) -> bool {
+    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains(&format!(".{name}(")) || compact.contains(&format!("::{name}("))
 }
 
 /// 生产代码：相对路径（`/` 分隔）→ [`Src`]。
@@ -288,13 +356,13 @@ fn sql_savepoint(s: &str) -> bool {
     })
 }
 
-/// 提交出口所在的行：代码里的 `.commit()`，字符串里的事务语句。
+/// 提交出口所在的行：代码里的 `.commit()`（含 `Transaction::commit(tx)`），字符串里的事务语句。
 fn commit_sites(src: &Src) -> Vec<usize> {
     let mut out: Vec<usize> = src
         .code
         .iter()
         .enumerate()
-        .filter(|(_, l)| l.contains(".commit()"))
+        .filter(|(_, l)| calls(l, "commit"))
         .map(|(i, _)| i)
         .collect();
     out.extend(
@@ -577,7 +645,7 @@ fn savepoints(src: &Src) -> Vec<usize> {
         .code
         .iter()
         .enumerate()
-        .filter(|(_, l)| l.contains(".savepoint(") || l.contains("savepoint_with_name("))
+        .filter(|(_, l)| calls(l, "savepoint") || calls(l, "savepoint_with_name"))
         .map(|(i, _)| i)
         .collect();
     out.extend(
@@ -586,6 +654,7 @@ fn savepoints(src: &Src) -> Vec<usize> {
             .filter(|(_, s)| sql_savepoint(s))
             .map(|(l, _)| *l),
     );
+    out.sort_unstable();
     out
 }
 
@@ -682,6 +751,14 @@ fn the_scanners_see_through_comments_strings_and_dead_branches() {
     );
     assert_eq!(commit_sites(&src), [1, 2]);
     assert_eq!(savepoints(&src), [5, 6]);
+    // 等价写法（评审 R2-P2-02）：原始字符串、转义开头的语句、路径调用、带空白的方法调用。
+    let src = Src::of(
+        "fn b(c: &C) {\n    c.execute_batch(r#\"COMMIT\"#)?;\n    c.execute_batch(r\"savepoint s\")?;\n    c.execute_batch(\"\\nEND TRANSACTION\")?;\n    Transaction::commit(tx)?;\n    tx . commit ()?;\n    c.execute_batch(br##\"Release s\"##)?;\n    let s = tx . savepoint ()?;\n}\n",
+    );
+    assert_eq!(commit_sites(&src), [1, 3, 4, 5]);
+    assert_eq!(savepoints(&src), [2, 6, 7]);
+    assert_eq!(literal_value("r#\"a\"b\"#"), "a\"b");
+    assert_eq!(literal_value("\"\\x41\\u{42}\\\n    C\""), "ABC");
     // 维护函数自己不写，经同文件的辅助函数写复制表：照样认出来。
     let src = Src::of(
         "fn finish(db: &Path) -> R {\n    let c = Connection::open(db)?;\n    let tx = c.transaction()?;\n    bump(&tx)?;\n    tx.commit()?;\n}\n\nfn bump(tx: &Tx) -> R {\n    tx.execute(\"UPDATE work_items SET title = title\", [])?;\n}\n",
