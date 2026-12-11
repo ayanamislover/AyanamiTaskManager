@@ -16,7 +16,6 @@ use super::{Ctx, db, too_large};
 use crate::write::{Service, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
-use atm_domain::keys;
 use atm_domain::principal::Principal;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
@@ -566,7 +565,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
         .query_map([pid], |r| {
             let kind: String = r.get(1)?;
             Ok(json!({
-                "key": keys::record_key(&cx.p.code, views::record_letter(&kind), r.get(0)?),
+                "key": cx.p.keys.record(views::record_letter(&kind), r.get(0)?),
                 "kind": kind,
                 "summary": r.get::<_, String>(2)?,
                 "importance": r.get::<_, String>(3)?,
@@ -757,11 +756,28 @@ fn short_key(code: &str, key: &str) -> String {
 }
 
 fn full_key(code: &str, short: &str) -> String {
-    let b = short.as_bytes();
+    // 同步过的项目另有机器段（`S2-T-0001`）与 `~` 后缀（`T-0001~K3`）：去掉它们之后是原来的短写法才补代码。
+    // 原来的短写法里没有 `~`、也不以 `S<数字>-` 开头，所以从未同步的项目照旧。
+    let (body, suffix) = match short.split_once('~') {
+        Some((body, suffix)) => (body, Some(suffix)),
+        None => (short, None),
+    };
+    let body = match body.split_once('-') {
+        Some((site, rest))
+            if site.len() > 1
+                && site.starts_with('S')
+                && site[1..].bytes().all(|c| c.is_ascii_digit()) =>
+        {
+            rest
+        }
+        _ => body,
+    };
+    let b = body.as_bytes();
     if b.len() >= 3
         && b[0].is_ascii_uppercase()
         && b[1] == b'-'
         && b[2..].iter().all(u8::is_ascii_digit)
+        && suffix.is_none_or(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric()))
     {
         format!("{code}-{short}")
     } else {
@@ -1424,5 +1440,29 @@ impl Service {
                 },
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod cursor_keys {
+    use super::{full_key, short_key};
+
+    #[test]
+    fn short_keys_round_trip_with_site_segments_and_suffixes() {
+        for key in [
+            "ATM-T-0007",
+            "ATM-D-012",
+            "ATM-S2-T-0007",
+            "ATM-T-0007~K3",
+            "ATM-S2-T-0007~K3",
+            "ATM~01J0000000000000000000ABCD",
+        ] {
+            assert_eq!(full_key("ATM", &short_key("ATM", key)), key, "{key}");
+        }
+        // 原来的短写法照旧；不是编号的原样。
+        assert_eq!(full_key("ATM", "T-0007"), "ATM-T-0007");
+        assert_eq!(full_key("ATM", "S-T-1"), "S-T-1");
+        assert_eq!(full_key("ATM", "T-0007~"), "T-0007~");
+        assert_eq!(full_key("ATM", "free text"), "free text");
     }
 }

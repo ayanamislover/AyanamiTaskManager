@@ -17,9 +17,9 @@ use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::Principal;
 use atm_domain::text::js_trim;
 use atm_store::search::{TermsError, fts_phrase, like_pattern, terms, uses_fts};
-use rusqlite::Transaction;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value as Sql;
+use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Debug)]
@@ -105,6 +105,60 @@ fn public_key(query: &str) -> Option<(&'static str, String)> {
     Some((kind, project.to_owned()))
 }
 
+impl Service {
+    /// 精确读取的公开 key 与它的项目（[`public_key`]）。同步过的项目另认机器段（`ATM-S2-T-0012`，项目代码按
+    /// ADR §4 去掉机器段）、`~` 后缀与 `CODE~<ULID>`；这些写法只在项目同步过时成立，从未同步的项目照原来的规则。
+    fn exact_key(
+        &self,
+        principal: &Principal,
+        query: &str,
+        project: Option<&str>,
+    ) -> Result<Option<(&'static str, String)>, DomainError> {
+        let legacy = public_key(query);
+        let kinds = [("T", "WORK_ITEM"), ("D", "RECORD"), ("R", "RECORD")];
+        let mut cands: Vec<(&'static str, String)> = Vec::new();
+        for (letter, kind) in kinds {
+            for code in atm_domain::keys::project_code_candidates(query, letter) {
+                cands.push((kind, code));
+            }
+        }
+        // 原来的写法、且没有去掉机器段的第二个代码：不用查库，与原来相同。
+        let shorter = cands
+            .iter()
+            .any(|(_, c)| legacy.as_ref().is_some_and(|(_, l)| l != c));
+        if cands.is_empty() || (legacy.is_some() && !shorter) {
+            return Ok(legacy);
+        }
+        atm_domain::capability::require(principal, Capability::SearchRead)?;
+        let project = project.map(str::to_owned);
+        self.store()
+            .read(move |tx| -> Result<_, DomainError> {
+                let synced = |code: &str| -> Result<Option<bool>, DomainError> {
+                    tx.query_row(
+                        "SELECT home_site IS NOT NULL FROM projects WHERE code = ?1",
+                        [code],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(db)
+                };
+                if let Some((kind, code)) = &legacy
+                    && synced(code)?.is_some()
+                {
+                    return Ok(Some((*kind, code.clone())));
+                }
+                for (kind, code) in cands {
+                    let target = project.clone().unwrap_or_else(|| code.clone());
+                    if synced(&target)? == Some(true) {
+                        return Ok(Some((kind, code)));
+                    }
+                }
+                Ok(legacy)
+            })
+            .map_err(crate::project::dom_read_error)
+    }
+}
+
 fn masked_exact(
     cx: &Ctx<'_>,
     value: Value,
@@ -155,7 +209,10 @@ fn masked_exact(
 
 struct Hit {
     entity_type: String,
+    /// 存下来的编号：只用于续读游标的位置。
     entity_key: String,
+    /// 对外的编号：同步过的项目按条目 ID 现算（§6.7.4），其余就是存下来的。
+    shown_key: String,
     title: String,
     snippet: String,
     updated_at: String,
@@ -167,7 +224,7 @@ impl Hit {
     fn compact(&self) -> Value {
         let mut m = Map::new();
         m.insert("entity_type".into(), json!(self.entity_type));
-        m.insert("entity_key".into(), json!(self.entity_key));
+        m.insert("entity_key".into(), json!(self.shown_key));
         m.insert("title".into(), json!(self.title));
         m.insert("snippet".into(), json!(self.snippet));
         m.insert("updated_at".into(), json!(self.updated_at));
@@ -347,7 +404,7 @@ fn run_search(
             let mut args = vec![Sql::Text(cx.p.id.clone()), Sql::Integer(pos.docs)];
             args.extend(doc_args);
             let mut sql = format!(
-                "SELECT d.entity_type, d.entity_key, d.title, d.body, d.updated_at, '' FROM search_docs d
+                "SELECT d.entity_type, d.entity_key, d.title, d.body, d.updated_at, '', d.project_id, d.entity_id FROM search_docs d
                  WHERE d.project_id = ? AND d.doc_id <= ? AND {}",
                 doc_where.join(" AND ")
             );
@@ -377,13 +434,13 @@ fn run_search(
             let mut sql = format!(
                 "WITH c AS (
                    SELECT d.entity_type AS t, d.entity_key AS k, d.title AS title, d.body AS body, d.updated_at AS u,
-                          p.code AS project
+                          p.code AS project, d.project_id AS pid, d.entity_id AS eid
                    FROM search_docs d JOIN projects p ON p.id = d.project_id
                    WHERE p.lifecycle IN ('ACTIVE', 'ARCHIVED') AND d.doc_id <= ? AND {}
                    UNION ALL
-                   SELECT 'QUICK_TASK', 'Q-' || printf('%04d', q.local_no), q.title, q.note, q.updated_at, NULL
+                   SELECT 'QUICK_TASK', 'Q-' || printf('%04d', q.local_no), q.title, q.note, q.updated_at, NULL, NULL, NULL
                    FROM quick_tasks q WHERE q.rowid <= ? AND {})
-                 SELECT t, k, title, body, u, project FROM c",
+                 SELECT t, k, title, body, u, project, pid, eid FROM c",
                 doc_where.join(" AND "),
                 quick_where.join(" AND ")
             );
@@ -404,7 +461,17 @@ fn run_search(
         }
     };
     args.push(Sql::Integer(bounded as i64 + 1));
-    let rows: Vec<(String, String, String, String, String, Option<String>)> = tx
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let rows: Vec<Row> = tx
         .prepare(&sql)
         .map_err(db)?
         .query_map(params_from_iter(args), |r| {
@@ -415,24 +482,40 @@ fn run_search(
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
             ))
         })
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db)?;
     let has_more = rows.len() > bounded;
-    let hits: Vec<Hit> = rows
-        .into_iter()
-        .take(bounded)
-        .map(|(t, k, title, body, u, project)| Hit {
+    let mut keys: std::collections::BTreeMap<String, atm_domain::project_keys::ProjectKeys> =
+        std::collections::BTreeMap::new();
+    let mut hits: Vec<Hit> = Vec::new();
+    for (t, k, title, body, u, project, pid, eid) in rows.into_iter().take(bounded) {
+        let mut shown = k.clone();
+        if let (Some(pid), Some(eid)) = (pid, eid) {
+            if !keys.contains_key(&pid) {
+                keys.insert(pid.clone(), crate::keyring::load(tx, &pid)?);
+            }
+            let pk = &keys[&pid];
+            if pk.synced()
+                && let Some(now) = crate::keyring::current_key(tx, pk, &pid, &t, &eid)?
+            {
+                shown = now;
+            }
+        }
+        hits.push(Hit {
             entity_type: t,
             entity_key: k,
+            shown_key: shown,
             title,
             snippet: utf16_prefix(&body, 240).to_owned(),
             updated_at: u,
             project: global.then_some(project),
-        })
-        .collect();
+        });
+    }
     let next_cursor = match (has_more, hits.last()) {
         (true, Some(h)) => Some(scope.seal(
             q,
@@ -663,7 +746,7 @@ impl Service {
                 masked_exact(cx, entity, r, max_chars, id.clone(), kind, "entity")
             });
         }
-        if let Some((kind, from_key)) = public_key(query) {
+        if let Some((kind, from_key)) = self.exact_key(principal, query, project)? {
             let exact_project = project.map_or(from_key, str::to_owned);
             return self.read_project(principal, Capability::SearchRead, &exact_project, |cx| {
                 let entity = if kind == "WORK_ITEM" {

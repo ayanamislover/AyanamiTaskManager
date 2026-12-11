@@ -898,6 +898,61 @@ fn g_ambiguous(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix>
     })
 }
 
+/// 编号有不止一种含义（规格 §6.7.3）：把原调用里等于 `details.input` 的编号换成第一个候选的可直接写的编号；
+/// 同一个对象里带 `expected_version` 的换成候选的当前版本。
+fn g_key_ambiguous(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    let input = e.details.get("input")?.as_str()?;
+    let first = e.details.get("candidates")?.as_array()?.first()?;
+    let key = first["key"].as_str()?;
+    let version = first.get("version").filter(|v| v.is_i64()).cloned();
+    /// 换掉子树里等于 `input` 的编号，返回换没换过。
+    fn swap(v: &mut Value, input: &str, key: &str, version: Option<&Value>) -> bool {
+        let same = |s: &str| s.trim().eq_ignore_ascii_case(input.trim());
+        match v {
+            Value::Object(m) => {
+                let (mut here, mut deeper) = (false, false);
+                for x in m.values_mut() {
+                    match x {
+                        Value::String(s) if same(s) => {
+                            *x = json!(key);
+                            here = true;
+                        }
+                        Value::Array(list) if list.iter().any(|i| i.as_str().is_some_and(same)) => {
+                            for i in list.iter_mut() {
+                                if i.as_str().is_some_and(same) {
+                                    *i = json!(key);
+                                }
+                            }
+                            here = true;
+                        }
+                        other => deeper |= swap(other, input, key, version),
+                    }
+                }
+                if here && let (Some(v), Some(slot)) = (version, m.get_mut("expected_version")) {
+                    *slot = v.clone();
+                }
+                here || deeper
+            }
+            Value::Array(list) => list.iter_mut().fold(false, |any, x| {
+                // 每一项都要换（不能短路）。
+                let here = swap(x, input, key, version);
+                any | here
+            }),
+            _ => false,
+        }
+    }
+    let mut args = Value::Object(ctx.args.clone());
+    if !swap(&mut args, input, key, version.as_ref()) {
+        return None;
+    }
+    Some(Fix::Call {
+        call: call(ctx, ctx.tool.name, obj(args)),
+        why: format!(
+            "编号 {input} 有不止一种含义：按 candidates 里的第一个（{key}）重试，不对就换另一个"
+        ),
+    })
+}
+
 fn g_identity_mismatch(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     let mut c = begin(ctx, obj(json!({"resume": false})))?;
     if let Some(m) = c.arguments.as_object_mut() {
@@ -1124,6 +1179,7 @@ pub static GENERATORS: &[(ErrorCode, Gen)] = {
         (C::WAITING_FOR_REQUIRED, g_waiting_for),
         (C::INVALID_PROJECT_CODE, g_project_param),
         (C::INVALID_WORK_ITEM_KEY, g_work_item_not_found),
+        (C::KEY_AMBIGUOUS, g_key_ambiguous),
         (C::INVALID_CURSOR, g_drop_cursor),
         (C::CONTINUATION_CONFLICT, g_drop_cursor),
         (C::OPERATION_ID_INVALID, g_drop_op_id),

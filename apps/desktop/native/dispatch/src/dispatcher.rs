@@ -1031,7 +1031,9 @@ impl Inner {
                     .into(),
             );
         };
-        if !input.key.starts_with(&format!("{}-", target.code)) {
+        if !input.key.starts_with(&format!("{}-", target.code))
+            && !input.key.starts_with(&format!("{}~", target.code))
+        {
             return Err(DispatchError::new(
                 Code::DISPATCH_TASK_NOT_FOUND,
                 format!("{} 不属于项目 {}", input.key, target.code),

@@ -18,6 +18,7 @@ pub mod jsjson;
 #[cfg(all(test, windows))]
 mod late_links;
 pub mod legacy;
+pub mod numbering;
 pub mod package;
 pub mod paths;
 mod pin;

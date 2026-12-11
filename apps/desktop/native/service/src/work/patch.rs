@@ -392,7 +392,7 @@ pub(crate) fn run(w: &mut Work<'_>, items: &[PatchItem]) -> Result<Value, Domain
     // 视图取事务提交时的最终状态：末尾的统一重算（C-21）也已反映在里面。形状是 2.0 回执的 hydrated 任务。
     let views = ids
         .iter()
-        .map(|id| crate::ui::hydrated(w.tx, &w.project, &w.code, id))
+        .map(|id| crate::ui::hydrated(w.tx, &w.project, &w.keys, id))
         .collect::<Result<Vec<_>, _>>()?;
     let mut result = json!({ "items": views, "sequence": w.sequence });
     if !merges.is_empty() {
@@ -740,7 +740,7 @@ fn complete_note(
     let evidence = match &item.evidence {
         Some(list) => {
             let list = checked_evidence("evidence", EvidenceSite::Progress, list)?;
-            crate::evidence::normalize(w.tx, &w.project, &w.code, "evidence", list)?
+            crate::evidence::normalize(w.tx, &w.project, &w.keys, "evidence", list)?
         }
         None => Vec::new(),
     };
@@ -1121,7 +1121,7 @@ pub(crate) fn gate_input(w: &Work<'_>, task: &Task) -> Result<GateInput, DomainE
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db)?
         .into_iter()
-        .map(|no| GateBlocker { key: keys::blocker_key(&w.code, no), active: true })
+        .map(|no| GateBlocker { key: w.keys.blocker(no), active: true })
         .collect();
     Ok(GateInput {
         state: task.state,

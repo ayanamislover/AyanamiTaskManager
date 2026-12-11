@@ -385,6 +385,14 @@ pub(crate) fn create_tx(
         Some(c) => c.clone(),
         None => allocate_code(&s.name, &existing)?,
     };
+    if atm_store::numbering::reserved_for_sync(tx, &code).map_err(db)? {
+        return Err(DomainError::new(
+            ErrorCode::INVALID_PROJECT_CODE,
+            format!("项目代码 {code} 是已同步项目的机器段写法，留给跨设备同步：换一个代码"),
+        )
+        .detail("code", code.as_str())
+        .reason("RESERVED_FOR_SYNC"));
+    }
     let id = store_events::ulid(tx).map_err(db)?;
     let (generation, epoch) =
         atm_store::restore::allocate_generation(tx).map_err(|e| internal(format!("{e:?}")))?;

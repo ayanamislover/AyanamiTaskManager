@@ -295,6 +295,7 @@ name = "atm-store"
 version = "0.0.0"
 dependencies = [
  "atm-damaged-state",
+ "atm-domain",
  "atm-install-state",
  "rusqlite",
  "serde_json",

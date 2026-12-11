@@ -13,6 +13,8 @@ export const DEFAULT_PROJECT_TASK_SORT: ProjectTaskSort = {
 type ProjectTaskSortTarget = {
   key?: string | null;
   localNo?: number | null;
+  /** 同步过的项目里不是原机器建的任务才有：段机器号（localNo 是机器内序号）。 */
+  site?: number | null;
   priority?: string | null;
   status?: string | null;
   updatedAt?: string | null;
@@ -66,7 +68,8 @@ function compareTaskField(
   right: ProjectTaskSortTarget,
   field: ProjectTaskSortField,
 ): number {
-  if (field === "task") return taskNumber(left) - taskNumber(right);
+  if (field === "task")
+    return taskSite(left) - taskSite(right) || taskNumber(left) - taskNumber(right);
   if (field === "updatedAt") {
     const leftTime = Date.parse(left.updatedAt ?? "");
     const rightTime = Date.parse(right.updatedAt ?? "");
@@ -78,6 +81,11 @@ function compareTaskField(
   }
   const ranks = field === "priority" ? priorityRank : statusRank;
   return (ranks[left[field] ?? ""] ?? -1) - (ranks[right[field] ?? ""] ?? -1);
+}
+
+/** 原机器的任务（没有 site）排在各机器的任务前面；从未同步的项目都没有 site，只按编号排。 */
+function taskSite(task: ProjectTaskSortTarget): number {
+  return typeof task.site === "number" && Number.isSafeInteger(task.site) ? task.site : -1;
 }
 
 function taskNumber(task: ProjectTaskSortTarget): number {

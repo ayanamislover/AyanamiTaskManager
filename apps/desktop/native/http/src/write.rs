@@ -962,6 +962,13 @@ impl Link<'_> {
         if self.refs.iter().any(|r| r == t) {
             return Linked::Ref(t.to_owned());
         }
+        // 同步过的项目的写法（机器段、`~` 后缀、`CODE~<ULID>`，规格 §2.11）：不是本批的引用名就当任务编号，由服务解析。
+        if atm_domain::keys::project_code_candidates(t, "T")
+            .iter()
+            .any(|c| c == self.code)
+        {
+            return Linked::Key(t.to_owned());
+        }
         match t.parse::<usize>() {
             Ok(n) if (1..=self.refs.len()).contains(&n) => Linked::Ref(self.refs[n - 1].clone()),
             _ => Linked::Ref(t.to_owned()),

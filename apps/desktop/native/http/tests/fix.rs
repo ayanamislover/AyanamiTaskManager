@@ -78,12 +78,64 @@ fn every_code_yields_an_executable_fix() {
         json!({"candidates": ["S1", "S2"], "resolution": "session"}),
         json!({"did_you_mean": [w.project]}),
         json!({"reasons": [{"code": "CHECKLIST_INCOMPLETE", "checklist_id": "C1", "status": "TODO"}]}),
+        json!({"input": w.task, "candidates": [{"key": "ATM-S1-T-0001", "site": 1, "siteName": null, "title": "t", "version": 4}]}),
     ];
     for details in &hints {
         sweep(&w, &agent, "atm_task_patch", patch.clone(), details.clone());
         sweep(&w, &agent, "atm_task_patch", bare.clone(), details.clone());
         sweep(&w, &agent, "atm_begin", begin.clone(), details.clone());
         sweep(&w, &agent, "atm_task_get", read.clone(), details.clone());
+    }
+}
+
+/// KEY_AMBIGUOUS（规格 §6.7.3）：fix 是原调用把输入的编号换成第一个候选；带 expected_version 的换成候选版本。
+#[test]
+fn an_ambiguous_key_is_retried_with_the_first_candidate() {
+    let w = world("fix-key-ambiguous");
+    let agent = Principal::authenticated_agent(None);
+    let tool = tools::find("atm_task_patch").unwrap();
+    let candidates = json!([
+        {"key": "ATM-S1-T-0001", "site": 1, "siteName": null, "title": "a", "version": 7},
+        {"key": "ATM-T-0002", "site": null, "siteName": null, "title": "b", "version": 3},
+    ]);
+    for (args, want) in [
+        (
+            json!({"session": w.session, "task_key": "atm-t-0001", "operation": "start"}),
+            json!({"session": w.session, "task_key": "ATM-S1-T-0001", "operation": "start"}),
+        ),
+        (
+            json!({"session": w.session, "items": [
+                {"task_key": "ATM-T-0001", "operation": "edit", "expected_version": 2, "title": "x"},
+                {"task_key": "ATM-T-0009", "operation": "start"},
+            ]}),
+            json!({"session": w.session, "items": [
+                {"task_key": "ATM-S1-T-0001", "operation": "edit", "expected_version": 7, "title": "x"},
+                {"task_key": "ATM-T-0009", "operation": "start"},
+            ]}),
+        ),
+    ] {
+        let args = args.as_object().unwrap().clone();
+        let ctx = Ctx {
+            svc: &w.svc,
+            principal: &agent,
+            tool,
+            args: &args,
+        };
+        let e = DomainError::new(ErrorCode::KEY_AMBIGUOUS, "两种含义")
+            .reason("RENUMBERED")
+            .detail("input", "ATM-T-0001")
+            .detail("candidates", candidates.clone());
+        let envelope = serde_json::to_value(fix::envelope(e, Committed::No, &ctx)).unwrap();
+        fix::check(&envelope).unwrap();
+        assert_eq!(envelope["fix"]["kind"], "call", "{envelope}");
+        assert_eq!(envelope["fix"]["call"]["name"], "atm_task_patch");
+        let mut got = envelope["fix"]["call"]["arguments"].clone();
+        // 调用另外补上的上下文（项目、op_id）不在比较之内。
+        if let Some(m) = got.as_object_mut() {
+            m.remove("op_id");
+            m.remove("project");
+        }
+        assert_eq!(got, want, "{envelope}");
     }
 }
 

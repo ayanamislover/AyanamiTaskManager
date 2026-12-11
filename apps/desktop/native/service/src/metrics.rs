@@ -15,7 +15,7 @@
 use crate::write::{Service, internal};
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::DomainError;
-use atm_domain::keys;
+use atm_domain::keys::KeyClass;
 use atm_domain::principal::Principal;
 use atm_domain::time::Timestamp;
 use rusqlite::{OptionalExtension, params};
@@ -135,23 +135,33 @@ impl Service {
     fn metrics_task(
         &self,
         project_id: &str,
-        code: &str,
+        _code: &str,
         reference: &str,
     ) -> Result<Option<String>, DomainError> {
-        let Some(no) = keys::parse_task_key(code, reference) else {
-            return Ok(None);
-        };
-        let project = project_id.to_owned();
+        let (project, reference) = (project_id.to_owned(), reference.to_owned());
         self.store()
-            .read(move |tx| {
+            .read(move |tx| -> Result<Option<String>, DomainError> {
+                let keys = crate::keyring::load(tx, &project)?;
+                let Some(no) = crate::keyring::resolve(
+                    tx,
+                    &keys,
+                    &project,
+                    KeyClass::Task,
+                    &reference,
+                    crate::keyring::Intent::Read,
+                )?
+                else {
+                    return Ok(None);
+                };
                 tx.query_row(
                     "SELECT id FROM work_items WHERE project_id = ?1 AND local_no = ?2",
                     params![project, no],
                     |r| r.get(0),
                 )
                 .optional()
+                .map_err(db)
             })
-            .map_err(db)
+            .map_err(crate::project::dom_read_error)
     }
 
     fn metrics_baseline_of(

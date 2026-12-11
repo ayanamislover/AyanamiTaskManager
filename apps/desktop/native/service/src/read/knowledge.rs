@@ -1232,7 +1232,7 @@ impl Service {
                 "bodyMarkdown": detail,
                 "sourceRef": {
                     "type": "project_record",
-                    "reference": atm_domain::keys::record_key(&cx.p.code, letter, no),
+                    "reference": cx.p.keys.record(letter, no),
                     "projectId": cx.p.id,
                     "recordId": id,
                     "sourceVersion": version,

@@ -9,15 +9,36 @@ use crate::config::{DispatchConfig, EFFORTS, PERMISSION_MODES, model_ok};
 use crate::errors::{DispatchError, invalid};
 
 /// `^[A-Z][A-Z0-9]*-T-\d{4,}$`：任务键会进命令行（`--name "ATM · <key>"`），入口处按它校验。
+/// 同步过的项目另有三种输出写法（规格 §2.11、§6.7.4）：机器段 `ATM-S2-T-0012`、后缀 `ATM-S2-T-0012~7RX4QD`
+/// （6～11 位 Crockford）、完整 ID `ATM~<26 位 ULID>`。字符仍只有大写字母、数字、`-`、`~`，进命令行没有可注入的字符。
 pub fn task_key_ok(key: &str) -> bool {
-    let Some((code, number)) = key.split_once("-T-") else {
-        return false;
+    let crockford = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_digit() || (b.is_ascii_uppercase() && !b"ILOU".contains(&b)))
     };
-    let mut c = code.bytes();
-    c.next().is_some_and(|b| b.is_ascii_uppercase())
-        && c.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    let code_ok = |code: &str| {
+        let mut c = code.bytes();
+        c.next().is_some_and(|b| b.is_ascii_uppercase())
+            && c.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    };
+    let (body, suffix) = match key.split_once('~') {
+        Some((body, suffix)) => (body, Some(suffix)),
+        None => (key, None),
+    };
+    let Some((code, number)) = body.split_once("-T-") else {
+        // `CODE~<ULID>`
+        return suffix.is_some_and(|id| id.len() == 26 && crockford(id)) && code_ok(body);
+    };
+    let code = match code.rsplit_once("-S") {
+        Some((short, site)) if !site.is_empty() && site.bytes().all(|b| b.is_ascii_digit()) => {
+            short
+        }
+        _ => code,
+    };
+    code_ok(code)
         && number.len() >= 4
         && number.bytes().all(|b| b.is_ascii_digit())
+        && suffix.is_none_or(|s| (6..=11).contains(&s.len()) && crockford(s))
 }
 
 /// `^[0-9a-z]{1,16}-[0-9a-f]{8}$`：毫秒时间的 base36 + 8 位随机 hex，按字典序大致就是时间序。
@@ -403,6 +424,27 @@ mod tests {
         assert!(claude_arguments("x", "A-T-0001", &config()).is_err());
         assert!(claude_arguments(&SESSION.to_uppercase(), "A-T-0001", &config()).is_err());
         assert!(task_key_ok("A1-T-00001"));
+        // 同步过的项目的三种写法（规格 §2.11）。
+        for key in [
+            "ATM-S2-T-0012",
+            "ATM-S2-T-0012~7RX4QD",
+            "ATM-T-0012~7RX4QD9ABCD",
+            "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+        ] {
+            assert!(task_key_ok(key), "{key}");
+        }
+        for key in [
+            "ATM-S-T-0012",
+            "ATM-T-0012~7RX4Q",
+            "ATM-T-0012~7RX4QD9ABCDE",
+            "ATM-T-0012~7RX4QU",
+            "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y",
+            "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2&",
+            "~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+            "ATM-T-0012~7RX4QD & calc",
+        ] {
+            assert!(!task_key_ok(key), "{key}");
+        }
     }
 
     #[test]

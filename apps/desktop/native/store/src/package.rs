@@ -114,6 +114,10 @@ pub enum PackageError {
     BadCode {
         code: String,
     },
+    /// 代码是已同步项目的机器段写法（`X-S<数字>`，ADR §4）：导入时另给一个代码。
+    ReservedCode {
+        code: String,
+    },
     /// 项目代码已被占用；`suggested` 是一个空着的代码。
     CodeTaken {
         code: String,
@@ -137,6 +141,9 @@ impl std::fmt::Display for PackageError {
             PackageError::Invalid(m) => write!(f, "invalid package: {m}"),
             PackageError::SchemaMismatch(m) => write!(f, "schema mismatch: {m}"),
             PackageError::BadCode { code } => write!(f, "project code {code:?} is not valid"),
+            PackageError::ReservedCode { code } => {
+                write!(f, "project code {code} is reserved by cross-device sync")
+            }
             PackageError::CodeTaken { code, suggested } => {
                 write!(f, "project code {code} is taken (try {suggested})")
             }
@@ -311,6 +318,8 @@ fn export_in(
     let recorded = crate::backup::artifacts_root(store.path()).join(project_id);
     let db = staging.join(DB_ENTRY);
     let (code, name) = extract_project(&snapshot, &db, project_id, &recorded)?;
+    // CSV 的任务编号按 ProjectKeys（§6.7.4）；对照表不进包，从快照里读。
+    let keys = crate::numbering::project_keys(&side_reader(&snapshot)?, project_id)?;
     remove_db(&snapshot);
     let stamp = opts.at.replace([':', '.'], "-");
     let stem = file_component(&code);
@@ -331,7 +340,7 @@ fn export_in(
             0
         }
         Format::Csv => {
-            fs::write(&out, csv_export(&db)?)?;
+            fs::write(&out, csv_export(&db, &keys)?)?;
             0
         }
     };
@@ -600,7 +609,7 @@ fn csv_cell(v: ValueRef<'_>) -> String {
 }
 
 /// CSV：2.0 的十二列（`manager.ts` 的 csv 分支），BOM 开头，CRLF 换行。
-fn csv_export(db: &Path) -> Result<Vec<u8>> {
+fn csv_export(db: &Path, keys: &atm_domain::project_keys::ProjectKeys) -> Result<Vec<u8>> {
     let c = side_reader(db)?;
     let mut st = c.prepare(
         "SELECT p.code, p.code || '-T-' || printf('%04d', i.local_no),
@@ -608,7 +617,8 @@ fn csv_export(db: &Path) -> Result<Vec<u8>> {
                 i.type, i.title, i.status, i.priority, coalesce(i.assignee_agent_id, ''), coalesce(i.target_date, ''),
                 i.computed_progress, coalesce(i.blocked_reason, ''),
                 coalesce((SELECT u.summary FROM progress_updates u WHERE u.project_id = i.project_id AND u.work_item_id = i.id
-                          ORDER BY u.created_at DESC LIMIT 1), '')
+                          ORDER BY u.created_at DESC LIMIT 1), ''),
+                i.local_no, parent.local_no
          FROM work_items i JOIN projects p ON p.id = i.project_id
          LEFT JOIN work_items parent ON parent.project_id = i.project_id AND parent.id = i.parent_id
          ORDER BY i.local_no",
@@ -616,9 +626,17 @@ fn csv_export(db: &Path) -> Result<Vec<u8>> {
     let mut lines = vec![CSV_COLUMNS.join(",")];
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {
-        let cells: Vec<String> = (0..CSV_COLUMNS.len())
+        let mut cells: Vec<String> = (0..CSV_COLUMNS.len())
             .map(|i| r.get_ref(i).map(csv_cell))
             .collect::<rusqlite::Result<_>>()?;
+        // 同步过的项目：编号由 ProjectKeys 现算（机器段等），其余与原来的 SQL 拼法逐字节相同。
+        if keys.synced() {
+            let n = CSV_COLUMNS.len();
+            cells[1] = keys.task(r.get(n)?);
+            cells[2] = r
+                .get::<_, Option<i64>>(n + 1)?
+                .map_or_else(String::new, |no| keys.task(no));
+        }
         lines.push(cells.join(","));
     }
     let mut out = "\u{FEFF}".as_bytes().to_vec();
@@ -1478,6 +1496,9 @@ fn import_tx(
     if !valid_project_code(&code) {
         return Err(PackageError::BadCode { code });
     }
+    if crate::numbering::reserved_for_sync(tx, &code)? {
+        return Err(PackageError::ReservedCode { code });
+    }
     let taken = |x: &str| -> bool {
         tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM main.projects WHERE code = ?1)",
@@ -1499,6 +1520,9 @@ fn import_tx(
          VALUES (?1, 'PROJECT', ?2, 'IMPORTED', ?3, ?4)",
         params![generation, id, epoch, c.at],
     )?;
+    // `home_site` 不带过来：导入的副本是一个新身份，从未同步。
+    // TODO(WI-09): 源项目同步过时，包里的编号可能带机器段（local_no ≥ NO_SEGMENT）；导入后按「从未同步」原样显示。
+    // 要不要在导入时保留 home_site、改写编号或拒绝，由 WI-09（发布、订阅与项目包）决定。
     tx.execute(
         "INSERT INTO main.projects (id, code, name, description, lifecycle, coordination_mode, health, creation_reason,
                                     creation_signals_json, version, meta_version, project_seq, scope_gen, epoch,

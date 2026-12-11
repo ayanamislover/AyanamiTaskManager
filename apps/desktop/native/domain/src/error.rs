@@ -179,6 +179,8 @@ catalog! {
     NOTIFICATION_MODE_INVALID => 422, false, None;
     MCP_CLIENT_UNSUPPORTED => 422, false, None;
     COMMAND_EXPIRED => 410, false, None;
+    // ADR-019 §5.3、规格 §7.1：编号有不止一种含义（对照表里的旧编号写入、项目代码与机器段、`~` 后缀多个候选）。
+    KEY_AMBIGUOUS => 409, false, Call;
 }
 
 impl fmt::Display for ErrorCode {

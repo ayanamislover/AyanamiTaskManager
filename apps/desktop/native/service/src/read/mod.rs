@@ -56,6 +56,8 @@ pub(crate) struct Proj {
     pub seq: i64,
     /// 范围世代：游标绑定它，按范围恢复之后旧游标失效（02 §9.5、A3）。
     pub generation: i64,
+    /// 对外编号一律经它输出（ADR-019 §5.3）。从未同步的项目与原来的写法相同。
+    pub keys: atm_domain::project_keys::ProjectKeys,
 }
 
 /// 读事务里的上下文。
@@ -64,6 +66,24 @@ pub(crate) struct Ctx<'a> {
     pub p: Proj,
     pub key: Vec<u8>,
     pub now: Timestamp,
+}
+
+impl Ctx<'_> {
+    /// 本项目某类条目的编号 → `local_no`（读取语境：对照表里的旧编号返回当前持有者，ADR-019 §5.3）。
+    pub(crate) fn resolve(
+        &self,
+        class: atm_domain::keys::KeyClass,
+        reference: &str,
+    ) -> Result<Option<i64>, DomainError> {
+        crate::keyring::resolve(
+            self.tx,
+            &self.p.keys,
+            &self.p.id,
+            class,
+            reference,
+            crate::keyring::Intent::Read,
+        )
+    }
 }
 
 pub(crate) fn db(e: rusqlite::Error) -> DomainError {
@@ -101,26 +121,39 @@ pub(crate) fn cursor_key(tx: &Transaction<'_>) -> Result<Vec<u8>, DomainError> {
 /// 按项目代码（不区分大小写）定位。TRASHED 的内容不可读（04 §1.3）。
 pub(crate) fn locate(tx: &Transaction<'_>, code: &str) -> Result<Proj, DomainError> {
     let code_in = keys::normalize(code);
-    let row: Option<(String, String, String, String, i64, i64)> = tx
+    type Row = (String, String, String, String, i64, i64, Option<i64>);
+    let row: Option<Row> = tx
         .query_row(
-            "SELECT id, code, name, lifecycle, project_seq, scope_gen FROM projects WHERE code = ?1",
+            "SELECT id, code, name, lifecycle, project_seq, scope_gen, home_site FROM projects WHERE code = ?1",
             [&code_in],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
         )
         .optional()
         .map_err(db)?;
-    let Some((id, code, name, lifecycle, seq, generation)) = row else {
+    let Some((id, code, name, lifecycle, seq, generation, home)) = row else {
         return Err(project_not_found(code.trim()));
     };
     if lifecycle == "TRASHED" {
         return Err(crate::project::trashed_error(&code));
     }
+    let keys = crate::keyring::with_home(tx, &id, code.clone(), home)?;
     Ok(Proj {
         id,
         code,
         name,
         seq,
         generation,
+        keys,
     })
 }
 

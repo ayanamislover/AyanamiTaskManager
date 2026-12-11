@@ -14,8 +14,9 @@ use super::{Ctx, db, too_large};
 use crate::write::Service;
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
-use atm_domain::keys;
+use atm_domain::keys::{self, KeyClass};
 use atm_domain::principal::Principal;
+use atm_domain::project_keys::ProjectKeys;
 use atm_domain::text::js_trim;
 use rusqlite::types::Value as Sql;
 use rusqlite::{OptionalExtension, params, params_from_iter};
@@ -333,7 +334,8 @@ fn task_filter(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<TaskFilter, DomainEr
     let mut by_keys = false;
     if let Some(q) = query {
         // ATM-T-1206：query 写的全是本项目的任务 key 时按 key 精确列出（一次取多个任务）。
-        match key_tokens(q, |t| keys::parse_task_key(&cx.p.code, t)) {
+        // 解析不了（含同步过的项目里多个候选）的就当文字查询。
+        match key_tokens(q, |t| cx.resolve(KeyClass::Task, t).ok().flatten()) {
             Some(nos) => {
                 by_keys = true;
                 clauses.push(format!(
@@ -578,7 +580,7 @@ impl Service {
                 }
                 let query = r.query.as_deref().map(js_trim).filter(|s| !s.is_empty());
                 if let Some(q) = query {
-                    match key_tokens(q, split_task_key) {
+                    match key_tokens(q, |t| split_task_key(tx, t)) {
                         Some(pairs) => {
                             clauses.push(format!(
                                 "({})",
@@ -650,14 +652,18 @@ impl Service {
                 let has_more = rows.len() > limit;
                 let mut items = Vec::new();
                 let mut item_cursors = Vec::new();
+                let mut keys = crate::keyring::KeysCache::default();
                 for (t, code) in rows.iter().take(limit) {
                     items.push(Value::Object(select(
-                        cross_core(t, code),
+                        cross_core(t, code, keys.get(tx, code)?),
                         &r.field_mask,
                     )));
                     item_cursors.push(seal(json!([t.updated_at, code, t.local_no])));
                 }
-                let shape = rows.first().map(|(t, code)| cross_core(t, code));
+                let shape = match rows.first() {
+                    Some((t, code)) => Some(cross_core(t, code, keys.get(tx, code)?)),
+                    None => None,
+                };
                 let ignored_fields =
                     shape.map_or_else(Vec::new, |s| ignored(&s, &r.field_mask));
                 let (echo, cost) = fit_ignored(&ignored_fields, max_chars);
@@ -684,9 +690,9 @@ impl Service {
 }
 
 /// 跨项目列表的一项：core 视图加项目代码（与单项目 core 同名字段，snake_case）。
-fn cross_core(t: &TaskRow, code: &str) -> Map<String, Value> {
+fn cross_core(t: &TaskRow, code: &str, keys: &ProjectKeys) -> Map<String, Value> {
     let v = json!({
-        "key": keys::task_key(code, t.local_no),
+        "key": keys.task(t.local_no),
         "project": code,
         "status": t.status,
         "phase": t.phase,
@@ -703,8 +709,12 @@ fn cross_core(t: &TaskRow, code: &str) -> Map<String, Value> {
     }
 }
 
-/// 跨项目的任务 key：`<项目代码>-T-<编号>`（项目代码自己也可能带连字符，按最后一个 `-T-` 切）。
-fn split_task_key(token: &str) -> Option<(String, i64)> {
+/// 跨项目的任务 key：`<项目代码>-T-<编号>`（项目代码自己也可能带连字符，按最后一个 `-T-` 切）。同步过的项目
+/// 另认机器段、`~` 后缀等写法（[`crate::keyring::resolve_cross`]）；本机没有这个代码的项目时照原来的规则切。
+fn split_task_key(tx: &rusqlite::Connection, token: &str) -> Option<(String, i64)> {
+    if let Ok(Some(hit)) = crate::keyring::resolve_cross(tx, KeyClass::Task, token) {
+        return Some(hit);
+    }
     let k = keys::normalize(token);
     let (code, _) = k.rsplit_once("-T-")?;
     let code = code.to_owned();
@@ -871,9 +881,7 @@ pub(crate) fn session_page(cx: &Ctx<'_>, r: &ListRequest) -> Result<Page, Domain
     }
     if let Some(k) = task_filter {
         sql.push_str(" AND t.local_no = ?");
-        args.push(Sql::Integer(
-            keys::parse_task_key(&cx.p.code, k).unwrap_or(-1),
-        ));
+        args.push(Sql::Integer(cx.resolve(KeyClass::Task, k)?.unwrap_or(-1)));
     }
     sql.push_str(&format!(
         " ORDER BY s.started_at DESC, s.id DESC LIMIT {}",
@@ -884,7 +892,7 @@ pub(crate) fn session_page(cx: &Ctx<'_>, r: &ListRequest) -> Result<Page, Domain
         .prepare(&sql)
         .map_err(db)?
         .query_map(params_from_iter(args), |row| {
-            views::session_from_row(&cx.p.code, row)
+            views::session_from_row(&cx.p.keys, row)
         })
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()

@@ -80,4 +80,19 @@ describe("项目任务单字段排序", () => {
       sortProjectTasks(tasks, { field: "updatedAt", direction: "desc" }).map((task) => task.id),
     ).toEqual(["high", "normal", "critical"]);
   });
+
+  it("同步过的项目先按机器、再按机器内编号排序", () => {
+    const synced = [
+      { id: "s2-1", key: "ATM-S2-T-0001", localNo: 1, site: 2 },
+      { id: "home-5", key: "ATM-T-0005", localNo: 5 },
+      { id: "s1-9", key: "ATM-S1-T-0009", localNo: 9, site: 1 },
+      { id: "home-2", key: "ATM-T-0002", localNo: 2 },
+    ];
+    expect(
+      sortProjectTasks(synced, { field: "task", direction: "asc" }).map((task) => task.id),
+    ).toEqual(["home-2", "home-5", "s1-9", "s2-1"]);
+    expect(
+      sortProjectTasks(synced, { field: "task", direction: "desc" }).map((task) => task.id),
+    ).toEqual(["s2-1", "s1-9", "home-5", "home-2"]);
+  });
 });

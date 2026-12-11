@@ -22,6 +22,8 @@ pub enum EventError {
     CounterNotFound(String),
     /// payload 必须是 JSON 对象：全局镜像要往里补项目字段。
     PayloadNotObject,
+    /// 编号段用尽（多台电脑同步，规格 §6.7.1）：计数器名。服务报 `VALIDATION_ERROR`（`NUMBER_RANGE_EXHAUSTED`）。
+    NumberRangeExhausted(String),
 }
 
 impl From<rusqlite::Error> for EventError {
@@ -38,6 +40,7 @@ impl std::fmt::Display for EventError {
             EventError::MetaMissing => write!(f, "app_meta is missing"),
             EventError::CounterNotFound(n) => write!(f, "counter not found: {n}"),
             EventError::PayloadNotObject => write!(f, "event payload must be a JSON object"),
+            EventError::NumberRangeExhausted(n) => write!(f, "number range exhausted: {n}"),
         }
     }
 }

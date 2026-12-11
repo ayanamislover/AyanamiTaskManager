@@ -11,6 +11,174 @@ use crate::text::js_trim;
 /// JS `Number.MAX_SAFE_INTEGER`。
 pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
+// ---- 多台电脑同步的编号段（ADR-019 §4；规格 §1、§2.10、§2.11）----
+// 与规格 §1 的常量总表一致（WI-06 在 `sync-protocol/src/desk/limits.rs` 定义同名常量）。
+
+/// 机器 `s` 的条目 `local_no = (s + 1) × NO_SEGMENT + n`。
+pub const NO_SEGMENT: i64 = 1_000_000;
+/// 一个编号段里最大的 `n`。
+pub const NO_MAX_IN_SEGMENT: i64 = 999_999;
+/// 最大机器号。
+pub const MAX_SITE: i64 = 9_999;
+/// `~` 后缀的最短、最长字符数。
+pub const SUFFIX_MIN: usize = 6;
+pub const SUFFIX_MAX: usize = 11;
+
+/// 有公开编号的几类条目。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeyClass {
+    Task,
+    Blocker,
+    ReviewRequest,
+    ReviewSubmission,
+    Record(RecordLetter),
+}
+
+impl KeyClass {
+    /// 编号里的类字母。
+    pub fn letter(self) -> &'static str {
+        match self {
+            KeyClass::Task => "T",
+            KeyClass::Blocker => "B",
+            KeyClass::ReviewRequest => "RR",
+            KeyClass::ReviewSubmission => "RS",
+            KeyClass::Record(RecordLetter::Decision) => "D",
+            KeyClass::Record(RecordLetter::Other) => "R",
+        }
+    }
+
+    /// 补零位数：记录 3 位，其余 4 位（超过位数时原样）。
+    fn width(self) -> usize {
+        match self {
+            KeyClass::Record(_) => 3,
+            _ => 4,
+        }
+    }
+
+    /// 解析时最少的数字位数（W-012：记录至少 3 位）。
+    fn min_digits(self) -> usize {
+        match self {
+            KeyClass::Record(_) => 3,
+            _ => 1,
+        }
+    }
+
+    /// 这类条目所在的表。
+    pub fn table(self) -> &'static str {
+        match self {
+            KeyClass::Task => "work_items",
+            KeyClass::Blocker => "blockers",
+            KeyClass::ReviewRequest => "review_requests",
+            KeyClass::ReviewSubmission => "review_submissions",
+            KeyClass::Record(_) => "records",
+        }
+    }
+}
+
+/// 原来的写法（从未同步的项目）：`local_no` 原样当编号。
+pub fn legacy_key(project_code: &str, class: KeyClass, local_no: i64) -> String {
+    match class {
+        KeyClass::Task => task_key(project_code, local_no),
+        KeyClass::Blocker => blocker_key(project_code, local_no),
+        KeyClass::ReviewRequest => review_request_key(project_code, local_no),
+        KeyClass::ReviewSubmission => review_submission_key(project_code, local_no),
+        KeyClass::Record(letter) => record_key(project_code, letter, local_no),
+    }
+}
+
+/// 规范写法 `canon`（§2.11）：原机器条目（`segment` 为 `None`）不带机器段，其余带 `S<s>`（十进制、无前导零）。
+pub fn canon_key(project_code: &str, class: KeyClass, segment: Option<i64>, n: i64) -> String {
+    let width = class.width();
+    match segment {
+        None => format!("{project_code}-{}-{n:0width$}", class.letter()),
+        Some(s) => format!("{project_code}-S{s}-{}-{n:0width$}", class.letter()),
+    }
+}
+
+/// `local_no` 拆成（段机器号，段内序号）（§2.10）：`< NO_SEGMENT` 是原机器条目，段机器号为 `None`。
+/// `n = 0`、机器号超过 `MAX_SITE`、`local_no < 1` 都是数据错误，返回 `None`。
+pub fn split_local_no(local_no: i64) -> Option<(Option<i64>, i64)> {
+    if local_no < 1 {
+        return None;
+    }
+    if local_no < NO_SEGMENT {
+        return Some((None, local_no));
+    }
+    let (s, n) = (local_no / NO_SEGMENT - 1, local_no % NO_SEGMENT);
+    (n != 0 && s <= MAX_SITE).then_some((Some(s), n))
+}
+
+/// 机器 `site` 的第 `n` 号条目的 `local_no`；越界为 `None`。
+pub fn encode_local_no(site: i64, n: i64) -> Option<i64> {
+    ((0..=MAX_SITE).contains(&site) && (1..=NO_MAX_IN_SEGMENT).contains(&n))
+        .then(|| (site + 1) * NO_SEGMENT + n)
+}
+
+/// 编号去掉项目代码后的两部分：机器段（写法里的 `S<s>`）与编号。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyParts {
+    pub site: Option<i64>,
+    pub n: i64,
+}
+
+/// 按「代码-[S<s>-]类-编号」拆一个**已规范化**（[`normalize`]）的编号；不判断机器号与编号的范围。
+pub fn parse_parts(project_code: &str, class: KeyClass, text: &str) -> Option<KeyParts> {
+    let rest = text.strip_prefix(project_code)?.strip_prefix('-')?;
+    let (site, rest) = match machine_segment(rest) {
+        Some((s, r)) => (Some(s), r),
+        None => (None, rest),
+    };
+    let digits = rest.strip_prefix(class.letter())?.strip_prefix('-')?;
+    Some(KeyParts {
+        site,
+        n: digits_value(digits, class.min_digits())?,
+    })
+}
+
+/// `S<数字>-…` → (机器号, 余下)。没有类字母是 `S`，所以不会和类混淆。
+fn machine_segment(rest: &str) -> Option<(i64, &str)> {
+    let after = rest.strip_prefix('S')?;
+    let (digits, tail) = after.split_once('-')?;
+    Some((digits_value(digits, 1)?, tail))
+}
+
+/// 从一个完整编号里拆出可能的项目代码（ADR §4「项目代码与机器段的歧义」）：先是按最后一个 `-<类>-` 切出的
+/// 代码（原来的规则），它以 `-S<数字>` 结尾时再给去掉机器段的代码。`~` 后缀先去掉；`CODE~<ULID>` 只有一个代码。
+/// 哪一个成立由服务按本机的项目决定（两个都成立时 `KEY_AMBIGUOUS`，`reason: "PROJECT_CODE"`）。
+pub fn project_code_candidates(input: &str, letter: &str) -> Vec<String> {
+    let text = normalize(input);
+    let body = match text.rsplit_once('~') {
+        Some((code, id)) if id.len() == 26 && !code.contains(&format!("-{letter}-")) => {
+            return if code.is_empty() {
+                Vec::new()
+            } else {
+                vec![code.to_owned()]
+            };
+        }
+        Some((body, _)) => body,
+        None => text.as_str(),
+    };
+    let marker = format!("-{letter}-");
+    let Some(at) = body.rfind(&marker) else {
+        return Vec::new();
+    };
+    let digits = &body[at + marker.len()..];
+    if at == 0 || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Vec::new();
+    }
+    let code = &body[..at];
+    let mut out = vec![code.to_owned()];
+    if let Some((short, segment)) = code.rsplit_once('-')
+        && !short.is_empty()
+        && segment.len() > 1
+        && segment.starts_with('S')
+        && segment[1..].bytes().all(|b| b.is_ascii_digit())
+    {
+        out.push(short.to_owned());
+    }
+    out
+}
+
 /// C-15：trim 后转大写。
 pub fn normalize(input: &str) -> String {
     js_trim(input).to_uppercase()
@@ -43,7 +211,7 @@ pub fn quick_key(local_no: i64) -> String {
     format!("Q-{local_no:04}")
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RecordLetter {
     /// `D`：DECISION。
     Decision,

@@ -1,0 +1,94 @@
+{
+  "source": "docs/multi-device-sync.md §10.5 (WI-01). The spec places this file under sync-protocol/tests/vectors/desk/; that crate belongs to WI-06, so the vectors live here until it can reference them.",
+  "split": [
+    { "localNo": 12, "segment": null, "n": 12 },
+    { "localNo": 2000012, "segment": 1, "n": 12 },
+    { "localNo": 10000999999, "segment": 9999, "n": 999999 }
+  ],
+  "invalid": [1000000, 10001000001, 0],
+  "format": [
+    { "home": 2, "class": "T", "localNo": 12, "ak": {}, "want": "ATM-T-0012" },
+    {
+      "home": 2,
+      "class": "T",
+      "localNo": 12,
+      "ak": { "ATM-T-0012": { "holder": "01JFZ8M2Q4G7R5T6Y8V9K2M9QF", "aliased": ["01JFZ8M2Q4G7R5T6Y8V97RX4QD"] } },
+      "want": "ATM-S2-T-0012"
+    },
+    {
+      "home": 2,
+      "class": "T",
+      "localNo": 2000012,
+      "ak": { "ATM-S1-T-0012": { "holder": "01JFZ8M2Q4G7R5T6Y8V97RX4QD", "aliased": ["01JFZ8M2Q4G7R5T6Y8V9K2M9QF"] } },
+      "want": "ATM-S1-T-0012~7RX4QD"
+    },
+    {
+      "home": 2,
+      "class": "T",
+      "localNo": 2000012,
+      "ak": { "ATM-S1-T-0012": { "holder": "01JFZ8M2Q4G7R5T6Y8VA7RX4QD", "aliased": ["01JFZ8M2Q4G7R5T6Y8VB7RX4QD"] } },
+      "want": "ATM-S1-T-0012~A7RX4QD"
+    },
+    {
+      "home": 2,
+      "class": "T",
+      "localNo": 2000012,
+      "ak": { "ATM-S1-T-0012": { "holder": "01JFZ8M2Q4G7R5T6Y8V9W0X1Y2", "aliased": ["01JFZ9AAAAG7R5T6Y8V9W0X1Y2"] } },
+      "want": "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2"
+    },
+    { "home": 0, "class": "D", "localNo": 7, "ak": {}, "want": "ATM-D-007" },
+    { "home": null, "class": "T", "localNo": 2000012, "ak": {}, "want": "ATM-T-2000012" }
+  ],
+  "parse": [
+    { "home": 2, "class": "T", "input": "ATM-S2-T-12", "ak": {}, "want": { "no": 12, "canon": "ATM-T-0012", "ambiguous": false } },
+    {
+      "home": 2,
+      "class": "T",
+      "input": "ATM-T-12",
+      "ak": { "ATM-T-0012": { "holder": "01JFZ8M2Q4G7R5T6Y8V9K2M9QF", "aliased": ["01JFZ8M2Q4G7R5T6Y8V97RX4QD"] } },
+      "want": { "no": 12, "canon": "ATM-T-0012", "ambiguous": true }
+    },
+    {
+      "home": 2,
+      "class": "T",
+      "input": "ATM-S1-T-0012~7rx4qd",
+      "ak": { "ATM-S1-T-0012": { "holder": "01JFZ8M2Q4G7R5T6Y8V97RX4QD", "aliased": ["01JFZ8M2Q4G7R5T6Y8V9K2M9QF"] } },
+      "want": { "suffix": "7RX4QD", "no": 2000012, "canon": "ATM-S1-T-0012", "pick": "01JFZ8M2Q4G7R5T6Y8V97RX4QD" }
+    },
+    {
+      "home": 2,
+      "class": "T",
+      "input": "ATM-S1-T-0012~ZZZZZZ",
+      "ak": { "ATM-S1-T-0012": { "holder": "01JFZ8M2Q4G7R5T6Y8V97RX4QD", "aliased": ["01JFZ8M2Q4G7R5T6Y8V9K2M9QF"] } },
+      "want": { "suffix": "ZZZZZZ", "no": 2000012, "canon": "ATM-S1-T-0012", "pick": null }
+    },
+    { "home": 2, "class": "T", "input": "atm-s01-t-12", "ak": {}, "want": { "no": 2000012, "canon": "ATM-S1-T-0012", "ambiguous": false } },
+    { "home": 2, "class": "T", "input": "ATM-S1-T-000012", "ak": {}, "want": { "no": 2000012, "canon": "ATM-S1-T-0012", "ambiguous": false } },
+    {
+      "home": 2,
+      "class": "T",
+      "input": "atm-s01-t-12",
+      "ak": { "ATM-S1-T-0012": { "holder": null, "aliased": ["01JFZ8M2Q4G7R5T6Y8V9K2M9QF"] } },
+      "want": { "no": 2000012, "canon": "ATM-S1-T-0012", "ambiguous": true }
+    },
+    {
+      "home": 2,
+      "class": "T",
+      "input": "ATM-S1-T-000012",
+      "ak": { "ATM-S1-T-0012": { "holder": null, "aliased": ["01JFZ8M2Q4G7R5T6Y8V9K2M9QF"] } },
+      "want": { "no": 2000012, "canon": "ATM-S1-T-0012", "ambiguous": true }
+    },
+    { "home": 2, "class": "T", "input": "ATM-T-12", "ak": {}, "want": { "no": 12, "canon": "ATM-T-0012", "ambiguous": false } },
+    { "home": 2, "class": "T", "input": "atm-t-00012", "ak": {}, "want": { "no": 12, "canon": "ATM-T-0012", "ambiguous": false } },
+    { "home": 2, "class": "T", "input": "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2", "ak": {}, "want": { "id": "01JFZ8M2Q4G7R5T6Y8V9W0X1Y2" } },
+    { "home": 2, "class": "T", "input": "ATM-T-2000012", "ak": {}, "want": null },
+    { "home": 2, "class": "T", "input": "ATM-S10000-T-12", "ak": {}, "want": null },
+    { "home": 2, "class": "T", "input": "ATM-S1-T-0", "ak": {}, "want": null },
+    { "home": 2, "class": "T", "input": "ATM-S1-T-12~ABC", "ak": {}, "want": null },
+    { "home": null, "class": "T", "input": "ATM-S1-T-12", "ak": {}, "want": null },
+    { "home": null, "class": "T", "input": "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2", "ak": {}, "want": null },
+    { "home": null, "class": "T", "input": "ATM-T-2000012", "ak": {}, "want": { "no": 2000012, "canon": "ATM-T-2000012", "ambiguous": false } },
+    { "home": 0, "class": "RR", "input": "atm-s3-rr-5", "ak": {}, "want": { "no": 4000005, "canon": "ATM-S3-RR-0005", "ambiguous": false } },
+    { "home": 0, "class": "D", "input": "ATM-S1-D-007", "ak": {}, "want": { "no": 2000007, "canon": "ATM-S1-D-007", "ambiguous": false } }
+  ]
+}
