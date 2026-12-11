@@ -2319,6 +2319,9 @@ fn a_synced_project_or_knowledge_base_cannot_be_restored_by_scope() {
         })
         .unwrap();
     restore_project(&w.store, &b, "PB", &opts(&w)).unwrap();
+    // 知识库还在捕获：恢复写的行留下的外部修改证据（`sync_touch`）在提交前收回，不暂停（评审 R7-P1-03）。
+    let paused = w.store.read(|tx| atm_store::sync::paused(tx)).unwrap();
+    assert!(!paused, "a restore is ATM's own write");
     restore_project(&w.store, &b, "PA", &opts(&w)).unwrap();
     let n: i64 = i(&w, "SELECT count(*) FROM sync_outbox", &[]);
     assert_eq!(n, 0, "a restore is never captured");
