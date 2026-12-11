@@ -593,3 +593,66 @@ fn synced_key_shapes_are_only_admitted_for_synced_projects() {
     let view = d.enqueue(&user(), &desktop("ATM-S1-T-0001")).unwrap();
     wait_state(&d, view["run"].as_str().unwrap(), "succeeded");
 }
+
+fn in_project(code: &str, key: &str) -> atm_dispatch::dispatcher::Enqueue {
+    let mut e = desktop(key);
+    e.project = code.into();
+    e
+}
+
+/// 评审第 3 轮 P1-01：从未同步的项目代码本身像机器段（`ATM-S2`）时，`ATM-S2-T-0001` 与原来一样在入口报
+/// 「任务键格式不合法」：派单关着也先报它，带 requestId 的不记账本。
+#[test]
+fn a_never_synced_project_with_a_site_like_code_keeps_the_old_gate() {
+    let w = world("never-synced-site-code");
+    w.sql_batch("UPDATE projects SET code = 'ATM-S2' WHERE id = 'P1'");
+    let key = w.seed_task("ATM-S2", "第一个");
+    assert_eq!(key, "ATM-S2-T-0001");
+    let d = w.dispatcher();
+    // 派单关着：仍是入口的格式错误，不是 DISPATCH_DISABLED。
+    let e = d.enqueue(&user(), &in_project("ATM-S2", &key)).unwrap_err();
+    assert_eq!(code(e.clone()), "DISPATCH_INVALID_ARGUMENT");
+    assert_eq!(e.message(), format!("任务键格式不合法：{key}"));
+    w.enable(&d, json!({}));
+    let e = d.enqueue(&user(), &in_project("ATM-S2", &key)).unwrap_err();
+    assert_eq!(code(e), "DISPATCH_INVALID_ARGUMENT");
+    let mut m = mobile(&key, &command_id(atm_sync::time::now_ms(), 300));
+    m.project = "ATM-S2".into();
+    let e = d.enqueue(&phone("c"), &m).unwrap_err();
+    assert_eq!(code(e), "DISPATCH_INVALID_ARGUMENT");
+    assert_eq!(w.count("SELECT COUNT(*) FROM dispatch_requests"), 0);
+    assert_eq!(w.count("SELECT COUNT(*) FROM dispatch_runs"), 0);
+    assert_eq!(w.spawns(), 0);
+}
+
+/// 评审第 3 轮 P1-02：同步过的项目，代码含连字符（`A-T-B`、`MY-APP`）时，服务输出的编号（机器段、完整 ID）
+/// 照样能派单：入口由公共查询判断，命令行只做字符安全校验。
+#[test]
+fn service_output_keys_of_hyphenated_synced_projects_can_be_dispatched() {
+    for code_name in ["A-T-B", "MY-APP"] {
+        let w = world(&format!("synced-hyphen-{}", code_name.to_lowercase()));
+        w.sql_batch(&format!(
+            "UPDATE projects SET code = '{code_name}', home_site = 1 WHERE id = 'P1';
+             INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+               VALUES (1, 'SP', 'DEV', 2, 'INC', 1, '0000000000000000', 'ACTIVE', '2026-10-07T00:00:00.000Z');"
+        ));
+        let key = w.seed_task(code_name, "第一个");
+        assert_eq!(key, format!("{code_name}-S2-T-0001"));
+        let d = w.dispatcher();
+        w.enable(&d, json!({}));
+        let view = d.enqueue(&user(), &in_project(code_name, &key)).unwrap();
+        wait_state(&d, view["run"].as_str().unwrap(), "succeeded");
+        let id: String = {
+            let c = rusqlite::Connection::open(&w.db).unwrap();
+            c.query_row(
+                "SELECT id FROM work_items WHERE project_id = 'P1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let full = format!("{code_name}~{id}");
+        let view = d.enqueue(&user(), &in_project(code_name, &full)).unwrap();
+        wait_state(&d, view["run"].as_str().unwrap(), "succeeded");
+    }
+}

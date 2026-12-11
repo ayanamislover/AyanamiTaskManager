@@ -210,6 +210,7 @@ pub(crate) fn lookup(
             }
             let mut hits: Vec<Found> = Vec::new();
             let mut miss = None;
+            let mut missing_legacy = None;
             for code in codes {
                 let row: Option<(String, Option<i64>)> = c
                     .query_row(
@@ -220,6 +221,19 @@ pub(crate) fn lookup(
                     .optional()
                     .map_err(db)?;
                 let Some((id, home)) = row else {
+                    // 本机没有这个代码的项目：原来的写法照原来按编号查（查不到任何条目），不退回文字查询。
+                    // 只认原来的写法（`ProjectKeys::legacy`），同步写法在不存在的项目里认不出。
+                    if missing_legacy.is_none() {
+                        let legacy = ProjectKeys::legacy(code.clone());
+                        missing_legacy = match lookup_in(c, "", &legacy, classes, input, intent)? {
+                            Lookup::Hit(f) => Some(Lookup::Miss {
+                                code,
+                                class: Some(f.class),
+                            }),
+                            m @ Lookup::Miss { .. } => Some(m),
+                            Lookup::NotAKey => None,
+                        };
+                    }
                     continue;
                 };
                 let keys = with_home(c, &id, code, home)?;
@@ -236,7 +250,7 @@ pub(crate) fn lookup(
             }
             Ok(match hits.pop() {
                 Some(f) => Lookup::Hit(f),
-                None => miss.unwrap_or(Lookup::NotAKey),
+                None => miss.or(missing_legacy).unwrap_or(Lookup::NotAKey),
             })
         }
     }
@@ -356,37 +370,53 @@ fn project_code_error(
     .detail("candidates", Value::Array(candidates)))
 }
 
+/// 工具层对一个任务编号的分类（[`crate::write::Service::task_key_kind`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskKeyKind {
+    /// 项目里认不出（或项目不存在、读不到）。
+    NotAKey,
+    /// 从未同步的项目认得出：只可能是原来的写法。
+    Legacy,
+    /// 同步过的项目认得出（任何写法；解析失败如 `~` 后缀匹配多条也算认出，由服务按编号报出）。
+    Synced,
+}
+
 impl crate::write::Service {
-    /// 工具层的分类（派单入口、`atm_task_create` 的引用）：`input` 是不是项目 `project_code`（ACTIVE）里认得出的
-    /// 任务编号（[`lookup`] 的显式项目作用域，只分类、不要求命中）。同步写法只在同步过的项目里认得出；
-    /// 项目不存在或读不到时按认不出。
-    pub fn recognises_task_key(&self, project_code: &str, input: &str) -> bool {
+    /// 派单入口与 `atm_task_create` 引用的分类：`input` 在项目 `project_code` 里是不是认得出的任务编号，以及项目
+    /// 是否同步过（[`lookup`] 的显式项目作用域，只分类、不要求命中）。调用方据此决定准入，不自己解析编号。
+    pub fn task_key_kind(&self, project_code: &str, input: &str) -> TaskKeyKind {
         let (code, input) = (atm_domain::keys::normalize(project_code), input.to_owned());
         self.store()
-            .read(move |tx| -> Result<bool, DomainError> {
+            .read(move |tx| -> Result<TaskKeyKind, DomainError> {
                 let row: Option<(String, Option<i64>)> = tx
                     .query_row(
-                        "SELECT id, home_site FROM projects WHERE code = ?1 AND lifecycle = 'ACTIVE'",
+                        "SELECT id, home_site FROM projects WHERE code = ?1",
                         [&code],
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()
                     .map_err(db)?;
                 let Some((id, home)) = row else {
-                    return Ok(false);
+                    return Ok(TaskKeyKind::NotAKey);
                 };
                 let keys = with_home(tx, &id, code, home)?;
                 let found = lookup(
                     tx,
-                    Scope::Project { id: &id, keys: &keys },
+                    Scope::Project {
+                        id: &id,
+                        keys: &keys,
+                    },
                     &[KeyClass::Task],
                     &input,
                     Intent::Read,
                 );
-                // 解析失败（例如 `~` 后缀匹配到多条）也是认出了编号：交给服务按编号处理并报出。
-                Ok(!matches!(found, Ok(Lookup::NotAKey)))
+                Ok(match found {
+                    Ok(Lookup::NotAKey) => TaskKeyKind::NotAKey,
+                    _ if keys.synced() => TaskKeyKind::Synced,
+                    _ => TaskKeyKind::Legacy,
+                })
             })
-            .unwrap_or(false)
+            .unwrap_or(TaskKeyKind::NotAKey)
     }
 }
 

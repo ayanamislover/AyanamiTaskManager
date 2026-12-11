@@ -20,6 +20,7 @@ use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::{JobId, Principal};
 use atm_domain::time::Timestamp;
+use atm_service::TaskKeyKind;
 use atm_service::dispatch_state::{ConfigRow, DispatchWrite, Target, TargetTask};
 use atm_service::write::Service;
 use atm_sync::host::Log;
@@ -31,7 +32,7 @@ use crate::errors::{
 };
 use crate::failure;
 use crate::launch::{
-    child_env, claude_arguments, launch_command, new_run_id, new_session_id, synced_task_key_ok,
+    child_env, claude_arguments, command_safe_key, launch_command, new_run_id, new_session_id,
     task_key_ok,
 };
 use crate::ledger::{Gate, Ledger, LedgerLog, Loaded, Reservation, request_id_ok};
@@ -523,8 +524,8 @@ impl Dispatcher {
         // 同步过的项目另认机器段、`~` 写法（规格 §2.11）；从未同步的项目（及不存在的项目）只认原来的写法，
         // 报错与原来相同，也不进账本。
         if !task_key_ok(&input.key)
-            && !(synced_task_key_ok(&input.key)
-                && i.service.recognises_task_key(&input.project, &input.key))
+            && !(command_safe_key(&input.key)
+                && i.service.task_key_kind(&input.project, &input.key) == TaskKeyKind::Synced)
         {
             return Err(invalid(format!("任务键格式不合法：{}", input.key)).into());
         }

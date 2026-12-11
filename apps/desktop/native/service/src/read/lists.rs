@@ -15,7 +15,7 @@ use crate::keyring::Lookup;
 use crate::write::Service;
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
-use atm_domain::keys::{self, KeyClass};
+use atm_domain::keys::KeyClass;
 use atm_domain::principal::Principal;
 use atm_domain::project_keys::ProjectKeys;
 use atm_domain::text::js_trim;
@@ -734,31 +734,26 @@ fn cross_core(t: &TaskRow, code: &str, keys: &ProjectKeys) -> Map<String, Value>
     }
 }
 
-/// 跨项目的任务 key：`<项目代码>-T-<编号>`（项目代码自己也可能带连字符，按最后一个 `-T-` 切）。同步过的项目
-/// 另认机器段、`~` 后缀等写法（[`crate::keyring::resolve_cross`]）；本机没有这个代码的项目时照原来的规则切。
+/// 跨项目的任务 key，全部交给编号查询的公共规则（[`crate::keyring::lookup`] 的跨项目作用域）：命中按编号查；
+/// 认得出但没命中（包括本机没有这个代码的项目时原来的写法）查不到任何任务；认不出的让整句按文字查。
+/// 同步过的项目拒绝的写法（例如按内部存储编号写的 `ATM-T-3000001`）不会在这里被旧规则重新解释。
 fn split_task_key(
     tx: &rusqlite::Connection,
     token: &str,
 ) -> Result<Option<(String, i64)>, DomainError> {
-    // 编号查询的公共规则（keyring::lookup）：命中按编号查；认得出但没命中查不到任何任务（不退回文字查询）；
-    // 不像同步写法的才照原来的规则切。
-    match crate::keyring::lookup(
-        tx,
-        crate::keyring::Scope::Cross,
-        &[KeyClass::Task],
-        token,
-        crate::keyring::Intent::Read,
-    )? {
-        Lookup::Hit(f) => return Ok(Some((f.code, f.local_no))),
-        Lookup::Miss { code, .. } => return Ok(Some((code, -1))),
-        Lookup::NotAKey => {}
-    }
-    let k = keys::normalize(token);
-    let Some((code, _)) = k.rsplit_once("-T-") else {
-        return Ok(None);
-    };
-    let code = code.to_owned();
-    Ok(keys::parse_task_key(&code, &k).map(|n| (code, n)))
+    Ok(
+        match crate::keyring::lookup(
+            tx,
+            crate::keyring::Scope::Cross,
+            &[KeyClass::Task],
+            token,
+            crate::keyring::Intent::Read,
+        )? {
+            Lookup::Hit(f) => Some((f.code, f.local_no)),
+            Lookup::Miss { code, .. } => Some((code, -1)),
+            Lookup::NotAKey => None,
+        },
+    )
 }
 
 fn with_echo(v: Value, echo: Map<String, Value>) -> Value {

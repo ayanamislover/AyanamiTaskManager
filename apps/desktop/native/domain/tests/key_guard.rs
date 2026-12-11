@@ -7,9 +7,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// 拼或切编号的写法：Rust 字符串里的 `"-T-"`、格式串里的 `-T-{`，SQL 里的 `'-T-'`（各类字母）。
-fn violations(text: &str) -> Vec<(usize, String)> {
-    const LETTERS: [&str; 6] = ["T", "D", "R", "B", "RR", "RS"];
+/// 生产代码的行：`(行号, 去掉 `//` 注释后的代码, 原行)`。`#[cfg(test)]` 后面的那一项（测试模块或函数）按花括号
+/// 配对整段跳过，后面的生产代码照扫。
+fn production_lines(text: &str) -> Vec<(usize, &str, &str)> {
     let mut out = Vec::new();
     // `#[cfg(test)]` 后面的那一项（测试模块或函数）按花括号配对整段跳过，后面的生产代码照扫。
     let (mut pending, mut depth) = (false, 0i64);
@@ -28,16 +28,25 @@ fn violations(text: &str) -> Vec<(usize, String)> {
             depth += opens - closes;
             continue;
         }
-        let hit = LETTERS.iter().any(|l| {
-            code.contains(&format!("\"-{l}-\""))
-                || code.contains(&format!("-{l}-{{"))
-                || code.contains(&format!("'-{l}-'"))
-        });
-        if hit {
-            out.push((i + 1, line.trim().to_owned()));
-        }
+        out.push((i + 1, code, line));
     }
     out
+}
+
+/// 拼或切编号的写法：Rust 字符串里的 `"-T-"`、格式串里的 `-T-{`，SQL 里的 `'-T-'`（各类字母）。
+fn violations(text: &str) -> Vec<(usize, String)> {
+    const LETTERS: [&str; 6] = ["T", "D", "R", "B", "RR", "RS"];
+    production_lines(text)
+        .into_iter()
+        .filter(|(_, code, _)| {
+            LETTERS.iter().any(|l| {
+                code.contains(&format!("\"-{l}-\""))
+                    || code.contains(&format!("-{l}-{{"))
+                    || code.contains(&format!("'-{l}-'"))
+            })
+        })
+        .map(|(n, _, line)| (n, line.trim().to_owned()))
+        .collect()
 }
 
 /// `(相对工作区根的路径, 该行里的片段, 理由)`：按**具体那一行**放行，同一个文件里新加的手拼手切照样变红
@@ -72,16 +81,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "dispatch/src/launch.rs",
         r#"key.split_once("-T-")"#,
         "派单键进命令行前的字符白名单（原写法），不解析编号",
-    ),
-    (
-        "dispatch/src/launch.rs",
-        r#"body.split_once("-T-")"#,
-        "派单键进命令行前的字符白名单（同步写法），不解析编号",
-    ),
-    (
-        "service/src/read/lists.rs",
-        r#"k.rsplit_once("-T-")"#,
-        "跨项目 key 查询的旧规则兜底：本机没有这个代码的项目时照原来切（resolve_cross 优先）",
     ),
     (
         "store/src/package.rs",
@@ -206,5 +205,128 @@ fn the_guard_recognises_each_form() {
         violations("#[cfg(test)]\nmod t {\n    fn x() {}\n}\nfn after(c: &str) -> String {\n    format!(\"{c}-T-{}\", 1)\n}")
             .len(),
         1
+    );
+}
+
+// ---------- 守卫②：编号解析只有一个入口（评审第 3 轮） ----------
+
+/// 自己判断键格式或解析编号的函数（`domain/src/keys.rs`、`domain/src/project_keys.rs` 定义的解析器，以及工具层
+/// 曾经各写一份的格式判断）。生产代码里调用它们只能在 `service/src/keyring.rs`（编号查询的公共入口 `lookup`）
+/// 与下面白名单的具体那一行；别处要判断编号，调用 `keyring::lookup` 或 `Service::task_key_kind`。
+const PARSERS: &[&str] = &[
+    "parse_task_key(",
+    "parse_record_key(",
+    "parse_blocker_key(",
+    "parse_review_request_key(",
+    "parse_review_submission_key(",
+    "parse_parts(",
+    "project_code_candidates(",
+    ".parse_record(",
+    "keys.parse(",
+    ".parse(KeyClass",
+    "parse_synced(",
+    "task_key_ok(",
+    "synced_task_key_ok(",
+    "public_key(",
+];
+
+/// 定义这些解析器的文件（它们自己互相调用不算第二个入口）。
+const PARSER_HOMES: &[&str] = &["domain/src/keys.rs", "domain/src/project_keys.rs"];
+
+/// `(路径, 该行里的片段, 理由)`，每条恰好命中一行。
+const PARSER_ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "dispatch/src/launch.rs",
+        "pub fn task_key_ok(key: &str) -> bool {",
+        "派单入口原写法校验的定义：从未同步的项目在入口报「任务键格式不合法」，必须与原来逐字节相同",
+    ),
+    (
+        "dispatch/src/dispatcher.rs",
+        "if !task_key_ok(&input.key)",
+        "派单入口：先按原写法校验，不满足时只有同步过的项目经 Service::task_key_kind（公共入口）放行",
+    ),
+    (
+        "dispatch/src/launch.rs",
+        "if !task_key_ok(key) && !command_safe_key(key) {",
+        "命令行参数的防御性校验：原写法或字符安全，不判断编号语义",
+    ),
+    (
+        "service/src/read/search.rs",
+        "fn public_key(query: &str) -> Option<(&'static str, String)> {",
+        "精确读取的路由（原写法 → 精确读取哪个项目）：实体定位仍经 lookup；保持从未同步时「像编号就精确读」的旧行为",
+    ),
+    (
+        "service/src/read/search.rs",
+        "let legacy = public_key(query);",
+        "同上",
+    ),
+];
+
+#[test]
+fn key_parsing_has_one_entry_point() {
+    let root = workspace();
+    let mut files = Vec::new();
+    for krate in fs::read_dir(&root).unwrap().flatten() {
+        let name = krate.file_name();
+        let name = name.to_string_lossy();
+        if name == "target" || name == "sync-protocol" || name.starts_with('.') {
+            continue;
+        }
+        rust_files(&krate.path().join("src"), &mut files);
+    }
+    let mut found = Vec::new();
+    let mut used = vec![0usize; PARSER_ALLOWED.len()];
+    for f in &files {
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "service/src/keyring.rs" || PARSER_HOMES.contains(&rel.as_str()) {
+            continue;
+        }
+        let text = fs::read_to_string(f).unwrap();
+        for (n, code, line) in production_lines(&text) {
+            if !PARSERS.iter().any(|p| code.contains(p)) {
+                continue;
+            }
+            match PARSER_ALLOWED
+                .iter()
+                .position(|(p, frag, _)| *p == rel && line.contains(frag))
+            {
+                Some(i) => used[i] += 1,
+                None => found.push(format!("{rel}:{n}: {}", line.trim())),
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "parse keys through keyring::lookup / Service::task_key_kind, not here:\n{}",
+        found.join("\n")
+    );
+    for ((p, frag, why), n) in PARSER_ALLOWED.iter().zip(&used) {
+        assert_eq!(
+            *n, 1,
+            "allow-list entry {p} / {frag} ({why}) matched {n} lines"
+        );
+    }
+}
+
+/// 阳性对照：每个解析器名的调用都认得出；注释与测试模块里的不算。
+#[test]
+fn the_parser_guard_recognises_each_call() {
+    for p in PARSERS {
+        let line = format!("    let x = foo{p}a, b);");
+        let hits = production_lines(&line)
+            .into_iter()
+            .filter(|(_, code, _)| PARSERS.iter().any(|q| code.contains(q)))
+            .count();
+        assert_eq!(hits, 1, "{p}");
+    }
+    let text = "// keys::parse_task_key(code, k)\n#[cfg(test)]\nmod t {\n    fn f() { parse_task_key(a, b); }\n}\n";
+    assert!(
+        production_lines(text)
+            .into_iter()
+            .all(|(_, code, _)| !PARSERS.iter().any(|q| code.contains(q)))
     );
 }

@@ -812,3 +812,54 @@ fn the_suffix_exit_round_trips_for_records() {
         assert!(found.to_string().contains("持有的决定"), "{found}");
     }
 }
+
+// ---------- 评审第 3 轮（output/peer-sync-code-wi0102-r3.md） ----------
+
+/// P1-03：同步过的项目拒绝按内部存储编号写的 `ATM-T-3000001`（S2 段第 1 号的 local_no）；跨项目列表不再用旧规则
+/// 把它重新解释成 local_no，和 `task_get`、单项目列表一样认不出。
+#[test]
+fn the_cross_project_list_never_resolves_a_stored_number_the_synced_rules_reject() {
+    let w = world("numbering-stored-number");
+    synced(&w, 1, 2);
+    let (key, id) = create(&w, "S2 的第一个");
+    assert_eq!(
+        (key.as_str(), local_no(&w, &id)),
+        ("ATM-S2-T-0001", 3_000_001)
+    );
+    let raw = "ATM-T-3000001";
+    assert_eq!(
+        get(&w, raw).unwrap_err().code,
+        ErrorCode::WORK_ITEM_NOT_FOUND
+    );
+    let all = list_all(&w, raw).unwrap();
+    assert_eq!(all["items"].as_array().unwrap().len(), 0, "{all}");
+    let one = w
+        .svc
+        .task_list(
+            &agent(),
+            "ATM",
+            &TaskListRequest {
+                query: Some(raw.into()),
+                ..TaskListRequest::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(one["items"].as_array().unwrap().len(), 0, "{one}");
+}
+
+/// 同一输入在从未同步的项目里保持原行为：大编号按原来的规则就是 local_no。
+#[test]
+fn a_large_number_in_a_never_synced_project_keeps_the_old_rule() {
+    let w = world("numbering-large-legacy");
+    w.exec(&format!(
+        "INSERT INTO work_items (project_id, id, local_no, objective_id, type, title, status, priority, created_at, updated_at)
+           VALUES ('PA', 'WBIG', 3000001, 'O1', 'TASK', '大编号', 'READY', 'NORMAL', '{T0}', '{T0}');"
+    ));
+    let all = list_all(&w, "ATM-T-3000001").unwrap();
+    assert_eq!(all["items"][0]["key"], "ATM-T-3000001", "{all}");
+    assert_eq!(key_of(&get(&w, "ATM-T-3000001").unwrap()), "ATM-T-3000001");
+    // 本机没有这个代码的项目：原来的写法照原来按编号查（查不到），不按文字查。
+    create(&w, "标题里写着 NOPE-T-0001");
+    let none = list_all(&w, "NOPE-T-0001").unwrap();
+    assert_eq!(none["items"].as_array().unwrap().len(), 0, "{none}");
+}

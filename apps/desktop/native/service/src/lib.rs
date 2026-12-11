@@ -7,6 +7,7 @@ pub(crate) mod evidence;
 pub mod exchange;
 pub mod fp;
 mod keyring;
+pub use keyring::TaskKeyKind;
 pub mod knowledge;
 pub mod lineage;
 pub mod listing;

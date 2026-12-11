@@ -20,39 +20,15 @@ pub fn task_key_ok(key: &str) -> bool {
         && number.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// 同步过的项目另有的三种输出写法（规格 §2.11、§6.7.4）：机器段 `ATM-S2-T-0012`、后缀 `ATM-S2-T-0012~7RX4QD`
-/// （6～11 位 Crockford）、完整 ID `ATM~<26 位 ULID>`。字符只有大写字母、数字、`-`、`~`，进命令行没有可注入的字符。
-///
-/// 只在目标项目同步过时才用（[`crate::dispatcher`] 入口先问项目）：从未同步的项目只认 [`task_key_ok`]，
-/// 报错与原来相同。
-pub fn synced_task_key_ok(key: &str) -> bool {
-    let crockford = |s: &str| {
-        s.bytes()
-            .all(|b| b.is_ascii_digit() || (b.is_ascii_uppercase() && !b"ILOU".contains(&b)))
-    };
-    let code_ok = |code: &str| {
-        let mut c = code.bytes();
-        c.next().is_some_and(|b| b.is_ascii_uppercase())
-            && c.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-    };
-    let (body, suffix) = match key.split_once('~') {
-        Some((body, suffix)) => (body, Some(suffix)),
-        None => (key, None),
-    };
-    let Some((code, number)) = body.split_once("-T-") else {
-        // `CODE~<ULID>`
-        return suffix.is_some_and(|id| id.len() == 26 && crockford(id)) && code_ok(body);
-    };
-    let code = match code.rsplit_once("-S") {
-        Some((short, site)) if !site.is_empty() && site.bytes().all(|b| b.is_ascii_digit()) => {
-            short
-        }
-        _ => code,
-    };
-    code_ok(code)
-        && number.len() >= 4
-        && number.bytes().all(|b| b.is_ascii_digit())
-        && suffix.is_none_or(|s| (6..=11).contains(&s.len()) && crockford(s))
+/// 进命令行的字符安全校验（不是编号语法）：大写字母开头，只有大写字母、数字、`-`、`~`，最长 64 个字符。
+/// 编号的语义一律由服务的公共查询判断（`Service::task_key_kind`）；这里只保证 `--name "ATM · <key>"` 经
+/// cmd.exe 转发时没有可注入的字符。同步过的项目的服务输出编号（机器段、`~` 后缀、`CODE~<ULID>`，项目代码
+/// 可以含连字符，例如 `A-T-B`、`MY-APP`）都满足。
+pub fn command_safe_key(key: &str) -> bool {
+    let mut b = key.bytes();
+    key.len() <= 64
+        && b.next().is_some_and(|c| c.is_ascii_uppercase())
+        && b.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-' || c == b'~')
 }
 
 /// `^[0-9a-z]{1,16}-[0-9a-f]{8}$`：毫秒时间的 base36 + 8 位随机 hex，按字典序大致就是时间序。
@@ -130,8 +106,9 @@ pub fn claude_arguments(
     key: &str,
     config: &DispatchConfig,
 ) -> Result<Vec<String>, DispatchError> {
-    // 到这里的键已经过入口校验（同步过的项目才可能是 synced 写法）。
-    if !task_key_ok(key) && !synced_task_key_ok(key) {
+    // 到这里的键是入口准入之后服务按 ProjectKeys 输出的编号：只做命令行的字符安全校验，不再判断编号语法
+    // （原来的写法本来就满足；入口的格式校验见 dispatcher 的 enqueue）。
+    if !task_key_ok(key) && !command_safe_key(key) {
         return Err(invalid(format!("任务键格式不合法：{key}")));
     }
     if !uuid_ok(session_id) {
@@ -421,16 +398,20 @@ mod tests {
 
     #[test]
     fn bad_keys_models_and_session_ids_never_reach_the_command_line() {
+        // 命令行这一层只做字符安全校验（编号语法由入口与服务判断，见 dispatcher 的 enqueue）。
         for key in [
             "atm-t-0001",
-            "ATM-T-01",
             "ATM-T-0001 & calc",
             "A-T-0001\"",
             "-T-0001",
-            "A-T-",
+            "ATM-T-0012~7RX4QD & calc",
+            "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2&",
+            "~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+            "",
         ] {
             assert!(claude_arguments(SESSION, key, &config()).is_err(), "{key}");
         }
+        assert!(claude_arguments(SESSION, &format!("A{}", "1".repeat(64)), &config()).is_err());
         let bad_model = DispatchConfig {
             model: Some("a b".into()),
             ..config()
@@ -438,27 +419,29 @@ mod tests {
         assert!(claude_arguments(SESSION, "A-T-0001", &bad_model).is_err());
         assert!(claude_arguments("x", "A-T-0001", &config()).is_err());
         assert!(claude_arguments(&SESSION.to_uppercase(), "A-T-0001", &config()).is_err());
+        // 入口的原写法校验与原来逐字节相同。
         assert!(task_key_ok("A1-T-00001"));
-        // 同步过的项目的三种写法（规格 §2.11）。
+        for key in [
+            "atm-t-0001",
+            "ATM-T-01",
+            "-T-0001",
+            "A-T-",
+            "ATM-S2-T-0001",
+            "MY-APP-T-0001",
+        ] {
+            assert!(!task_key_ok(key), "{key}");
+        }
+        // 同步过的项目的服务输出编号（项目代码可以含连字符）都能进命令行。
         for key in [
             "ATM-S2-T-0012",
             "ATM-S2-T-0012~7RX4QD",
-            "ATM-T-0012~7RX4QD9ABCD",
             "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+            "A-T-B-S2-T-0001",
+            "A-T-B~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+            "MY-APP~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
         ] {
-            assert!(!task_key_ok(key) && synced_task_key_ok(key), "{key}");
-        }
-        for key in [
-            "ATM-S-T-0012",
-            "ATM-T-0012~7RX4Q",
-            "ATM-T-0012~7RX4QD9ABCDE",
-            "ATM-T-0012~7RX4QU",
-            "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y",
-            "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2&",
-            "~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
-            "ATM-T-0012~7RX4QD & calc",
-        ] {
-            assert!(!task_key_ok(key) && !synced_task_key_ok(key), "{key}");
+            assert!(command_safe_key(key), "{key}");
+            assert!(claude_arguments(SESSION, key, &config()).is_ok(), "{key}");
         }
     }
 
