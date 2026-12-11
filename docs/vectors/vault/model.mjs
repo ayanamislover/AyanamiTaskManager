@@ -6,7 +6,7 @@
 //   node docs/vectors/vault/model.mjs --trace  变红时打印最短反例路径
 //   node docs/vectors/vault/model.mjs --deep   每个场景的崩溃与响应丢失各多 1 次（慢）
 //
-// 抽象（与规格 §II.1 一一对应）：
+// 抽象（与规格 §5.6 一一对应）：
 // - 钥匙是字符串名字；认证 = 手里有那把钥匙。成员封装的发送方由静态 DH 认证，所以封装的 from 不可伪造。
 // - 云端每个空间：v/m（单份可变文档）、v/w/<e>/<id>、v/r/<e>.<rv>、一个条目的指针 v/i、加入申请 v/j。
 // - CAS 有四种结果：成功、成功但响应丢失、409、网络失败（没写）。崩溃清掉内存状态，只留已提交的本机状态。
@@ -48,6 +48,9 @@ const OLD = {
   R6_P1_04: ["总表：ADVANCED 一律放弃本次并采用", "CHG1", "INV-1"],
   R6_P1_05: ["占位成功只记 step，不进高水位", "CHG1R", "INV-1"],
   R6_P1_06: ["rekey 重置：保留旧 vault_sync 走普通加入", "RKC", "INV-7"],
+  R7_P1_01: ["重建基准复用接收第 5 步：不大于旧 vault_sync 的基准被过滤掉", "RKC2", "INV-5"],
+  R7_P1_02: ["加入完成时先做采用的全量补发，旧空间状态进了新空间发件表", "RKC", "INV-7"],
+  R7_P1_03: ["批准遇到不同内容的封装就认定「已由另一台批准」，不合并", "SASR", "INV-5"],
   R6_P2_03: ["恢复加入：完成时按重读到的 v/r 记核对证据", "RECJ", "INV-8"],
 };
 // 方案 C 下结构上不可达的反例：用 RKC 里的可达性断言证明它不会出现
@@ -81,7 +84,7 @@ function writeVm(s, sp, vm) {
   c.vm = vm;
 }
 
-// observe：规格 §II.3「observe」。返回 {k:'absent'|'unknown'} 或 {k:'auth', vm, src, fresh}
+// observe：规格 §6.0.3。返回 {k:'absent'|'unknown'} 或 {k:'auth', vm, src, fresh}
 function classify(s, id, ctx, vm) {
   if (!vm) return { k: "absent" };
   if (vm.garbage) return { k: "unknown" };
@@ -114,7 +117,7 @@ function observeAll(s, id, ctx) {
   });
 }
 
-// 判定上下文：规格 §II.3 的表「ctx 由状态构造」
+// 判定上下文：规格 §6.0.1 的表
 function ctxOf(p) {
   if (p.ss === "ACTIVE")
     return {
@@ -194,7 +197,8 @@ function deadOp(s, sp, op) {
     return true;
   }
   if (vm.rk === op.rk) return false;
-  if (vm.e === op.e0 && vm.rv === 0 && !vm.rk) return false;
+  if (vm.e === op.e0 && !vm.rk && (op.kind === "CREATE" ? vm.rv === 0 : vm.rpk === op.rpk))
+    return false;
   return true;
 }
 function abandon(st, id) {
@@ -281,7 +285,14 @@ function lkRotate(st, id) {
 // 指针：接收与上传（含换纪元后的补发）
 function ptr(st, id) {
   const p = st.m[id].p;
-  if (!CFG.ptr || p.ss !== "ACTIVE" || !p.item) return [];
+  if (
+    !CFG.ptr ||
+    p.ss !== "ACTIVE" ||
+    !p.item ||
+    p.item.vs == null ||
+    (CFG.ptrSp && p.sp !== CFG.ptrSp)
+  )
+    return [];
   const vi = st.c[p.sp].vi;
   const mine = p.item.vs;
   const out = [];
@@ -306,13 +317,20 @@ function ptr(st, id) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 流程：更换恢复码（CHANGE）。规格 §II.4.7
+// 流程：更换恢复码（CHANGE）。规格 §6.6
 // ---------------------------------------------------------------------------------------------
 function change(st, id) {
   const m = st.m[id];
   const p = m.p;
   const out = [];
-  if (!p.op && p.ss === "ACTIVE" && CFG.chg?.includes(id) && !st.used["chg" + id]) {
+  if (
+    !p.op &&
+    !p.apv &&
+    p.ss === "ACTIVE" &&
+    CFG.chg?.includes(id) &&
+    (!CFG.chgSp || p.sp === CFG.chgSp) &&
+    !st.used["chg" + id]
+  ) {
     for (const r of observeAll(st, id, ctxOf(p))) {
       if (r.k !== "auth" || r.fresh !== "CURRENT" || r.vm.next || r.vm.rv < 1) continue;
       const s = clone(st);
@@ -491,7 +509,7 @@ function cancelClaim(st, id) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 流程：首次生成 / 补输入（CREATE / INPUT）。规格 §II.4.8
+// 流程：首次生成 / 补输入（CREATE / INPUT）。规格 §6.6
 // ---------------------------------------------------------------------------------------------
 function create(st, id) {
   const m = st.m[id];
@@ -518,8 +536,37 @@ function create(st, id) {
       out.push([`${id} 生成恢复码：登记`, s]);
     }
   }
+  if (!p.op && p.ss === "ACTIVE" && CFG.input?.includes(id) && !st.used["inp" + id]) {
+    for (const r of observeAll(st, id, ctxOf(p))) {
+      if (
+        r.k !== "auth" ||
+        r.fresh !== "CURRENT" ||
+        r.vm.next ||
+        r.vm.rv < 1 ||
+        r.vm.rk ||
+        r.vm.rpk !== CFG.code.rpk
+      )
+        continue;
+      const s = clone(st);
+      const q = s.m[id].p;
+      s.used["inp" + id] = 1;
+      acceptVm(q, r.vm);
+      q.op = {
+        kind: "INPUT",
+        cid: "i" + id,
+        step: "PREPARED",
+        e0: r.vm.e,
+        rk: CFG.code.rk,
+        rpk: r.vm.rpk,
+      };
+      q.keys = uniq([...q.keys, q.op.rk]);
+      s.m[id].v = { nx: "cas" };
+      out.push([`${id} 补输入恢复码：登记`, s]);
+    }
+  }
   const op = p.op;
-  if (!op || op.kind !== "CREATE") return out;
+  if (!op || (op.kind !== "CREATE" && op.kind !== "INPUT")) return out;
+  const notYet = (v) => (op.kind === "CREATE" ? v.rv === 0 && !v.rk : !v.rk && v.rpk === op.rpk);
   const vm = st.c[p.sp].vm;
   const nx = m.v.nx;
   const commit = (s, v) => {
@@ -530,8 +577,10 @@ function create(st, id) {
     s.m[id].v = { lk: s.m[id].v.lk };
   };
   if (nx === "cas") {
-    const ok = vm && !vm.garbage && vm.e === op.e0 && vm.rv === 0 && !vm.rk && !vm.next;
-    const nvm = ok ? { ...vm, ver: vm.ver + 1, rv: 1, rpk: op.rpk, rk: op.rk } : null;
+    const ok = vm && !vm.garbage && vm.e === op.e0 && notYet(vm) && !vm.next;
+    const nvm = ok
+      ? { ...vm, ver: vm.ver + 1, rv: op.kind === "CREATE" ? 1 : vm.rv, rpk: op.rpk, rk: op.rk }
+      : null;
     out.push(
       ...cas(
         st,
@@ -571,11 +620,11 @@ function create(st, id) {
         const s = clone(st);
         commit(s, v);
         out.push([`${id} 判定：本次已提交`, s]);
-      } else if (v.rv === 0 && !v.rk && !v.next) {
+      } else if (notYet(v) && !v.next) {
         const s = clone(st);
         s.m[id].v = { nx: "cas" };
         out.push([`${id} 判定：还没提交 → 重做`, s]);
-      } else if (v.rv === 0 && !v.rk && v.next)
+      } else if (notYet(v) && v.next)
         continue; // 有换纪元占位：等待
       else out.push([`${id} 判定：别人先生成 → 放弃`, abandon(st, id)]);
     }
@@ -592,7 +641,7 @@ function vrUpload(st, id) {
   const q = s.m[id].p;
   if (!cur || cur.doc === p.ob.doc) {
     s.c[p.sp].vr[key] = { key: p.vk, rpk: p.rpk, mac: p.ob.rk, doc: p.ob.doc };
-    q.checked = { sp: p.sp, e: p.ob.e, rv: 1, doc: p.ob.doc };
+    q.checked = { sp: p.sp, e: p.ob.e, rv: 1, doc: p.ob.doc, vk: p.vk };
     s.g.dec[id] = uniq([...(s.g.dec[id] || []), p.ob.doc]);
     q.ob = null;
     return [[`${id} 上传恢复封装`, s]];
@@ -617,7 +666,7 @@ function backfill(st, id) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 流程：重新打开同步（OFF + 停用引用）。规格 §II.4.9
+// 流程：重新打开同步（OFF + 停用引用）。规格 §5.5
 // ---------------------------------------------------------------------------------------------
 function reopen(st, id) {
   const p = st.m[id].p;
@@ -658,12 +707,26 @@ function reopen(st, id) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 加入：SAS / 恢复码 / 建锚（含换空间发起方）/ 交接（换空间保留方，方案 B）。规格 §II.4.2～4.6
+// 加入：建锚（含撤销发起方）/ 核对码 / 恢复码；撤销保留方经核对码重新加入。规格 §6.4、§6.5、§6.6
 // ---------------------------------------------------------------------------------------------
+// 重建基准（§6.5「读基准」）：只认本次判定用的清单所在的纪元；不与旧空间的 vault_sync 比较
+function readBase(s, q, sp, e) {
+  const vi = s.c[sp].vi;
+  if (!vi) return { ok: true, r: -1 };
+  if (vi.e !== e) return { ok: false }; // 还有旧纪元或更新纪元的指针：读不全，稍后再读
+  if (F.R7_P1_01 && q.item?.vs != null && vi.r <= q.item.vs) return { ok: true, r: -1 }; // 旧：被接收第 5 步过滤
+  return { ok: true, r: vi.r };
+}
 function complete(s, id, vm, key) {
   const q = s.m[id].p;
   const j = q.join;
   const fromSp = q.syncSp;
+  let base = null;
+  if (q.rekey) {
+    base = readBase(s, q, j.sp, vm.e);
+    if (!base.ok) return false;
+  }
+  if (F.R7_P1_02 && vm.e > j.e && q.item?.vs != null) q.pend = uniq([...(q.pend || []), q.item.vs]); // 旧：采用第 b 步的全量补发
   q.ss = "ACTIVE";
   q.sp = j.sp;
   q.e = -1;
@@ -672,16 +735,15 @@ function complete(s, id, vm, key) {
   q.keys = uniq([...q.keys, key]);
   if (j.via === "RECOVERY") {
     const doc = F.R6_P2_03 ? s.c[j.sp].vr[`${j.e}.${j.rv}`]?.doc : j.rdoc;
-    q.checked = { sp: j.sp, e: j.e, rv: j.rv, doc };
+    q.checked = { sp: j.sp, e: j.e, rv: j.rv, doc, vk: j.k };
   }
   if (q.rekey) {
-    if (q.rekey.role === "I") q.item = { vs: q.rekey.bv, own: null };
-    else {
-      const base = s.c[j.sp].vi?.r ?? -1;
-      const own = q.item.own;
-      const res = own != null && own > base ? own : base;
-      q.item = { vs: res, own: res === own ? own : null, up: res === own };
-    }
+    const own = q.item.own;
+    const res = own != null && own > base.r ? own : base.r;
+    q.item =
+      res < 0
+        ? { vs: null, own: null }
+        : { vs: res, own: res === own ? own : null, up: res === own };
     q.rekey = null;
     q.syncSp = j.sp;
   } else if (fromSp && fromSp !== j.sp && !F.R6_P1_06) {
@@ -692,6 +754,7 @@ function complete(s, id, vm, key) {
   if (vm.e > j.e) q.lkPend = true;
   gc(q);
   s.m[id].v = {};
+  return true;
 }
 function joinDecide(st, id) {
   const m = st.m[id];
@@ -721,7 +784,7 @@ function joinDecide(st, id) {
     }
     const s = clone(st);
     const key = r.src === "WRAP" ? s.c[j.sp].vw[`${vm.e}/${id}`].key : j.k;
-    complete(s, id, vm, key);
+    if (!complete(s, id, vm, key)) continue; // 基准读不全：等待
     out.push([`${id} 加入完成（${r.fresh}/${r.src}）`, s]);
   }
   return out;
@@ -809,53 +872,132 @@ function joinFlows(st, id) {
   }
   if (m.v.nx === "anchorAck") {
     const s = clone(st);
-    complete(s, id, m.v.vm, p.join.k);
-    out.push([`${id} 建锚成功 → ACTIVE`, s]);
+    if (complete(s, id, m.v.vm, p.join.k)) out.push([`${id} 建锚成功 → ACTIVE`, s]);
   }
-  // 保留方上传自有写入
-  if (p.ss === "ACTIVE" && p.item?.up) {
+  // 发起方冻结之后的本机写入（只记自有写入，不生成文档）
+  if (
+    CFG.iwrite === id &&
+    (p.ss === "REKEYING" || p.ss === "JOINING") &&
+    p.rekey &&
+    !st.used.iwrite
+  ) {
+    const s = clone(st);
+    s.used.iwrite = 1;
+    s.m[id].p.item = { ...s.m[id].p.item, own: CFG.iwriteR };
+    out.push([`${id} 冻结后本机写入 r${CFG.iwriteR}`, s]);
+  }
+  // 旧 R7-P1-02 留下的发件
+  if (p.ss === "ACTIVE" && p.pend?.length) {
     const s = clone(st);
     const vi = s.c[p.sp].vi;
-    if (!vi || vi.r < p.item.own) s.c[p.sp].vi = { e: p.e, r: p.item.own, s: "act" };
-    s.m[id].p.item.up = false;
-    out.push([`${id} 上传自有写入`, s]);
+    for (const r of p.pend)
+      if (!vi || (vi.e === p.e && vi.r < r)) s.c[p.sp].vi = { e: p.e, r, s: "act" };
+    s.m[id].p.pend = [];
+    out.push([`${id} 上传发件表里的补发`, s]);
   }
-  // SAS：申请、批准、收到封装后用户确认
+  // 重建结果是自有写入的条目：按 §6.3 上传（云端是较新纪元时不写，先采用）
+  if (p.ss === "ACTIVE" && p.item?.up) {
+    const vi = st.c[p.sp].vi;
+    if (!vi || vi.e < p.e || vi.e === p.e) {
+      const s = clone(st);
+      if (!vi || vi.e < p.e || vi.r < p.item.own)
+        s.c[p.sp].vi = { e: p.e, r: p.item.own, s: "act" };
+      s.m[id].p.item.up = false;
+      out.push([`${id} 上传自有写入`, s]);
+    }
+  }
+
+  // SAS：申请（带 jid）、批准分两步（写封装、合并清单）、收到封装后用户确认
+  const myJid = `j${id}${p.jn || 0}`;
   if (
     CFG.sas?.includes(id) &&
     (p.ss === "OFF" || (p.ss === "REKEYING" && p.rekey?.role === "T")) &&
-    !st.c[sp].vj[id]
+    st.c[sp].vj[id] !== myJid
   ) {
     const s = clone(st);
-    s.c[sp].vj[id] = 1;
-    out.push([`${id} 写加入申请`, s]);
+    s.c[sp].vj[id] = myJid;
+    out.push([`${id} 写加入申请 ${myJid}`, s]);
   }
-  if (CFG.approver === id && p.ss === "ACTIVE" && p.sp === sp && !p.op) {
-    for (const a of Object.keys(st.c[sp].vj)) {
+  const approvers = CFG.approvers || [CFG.approver];
+  if (approvers.includes(id) && p.ss === "ACTIVE" && p.sp === sp && !p.op && !p.apv) {
+    for (const [a, jid] of Object.entries(st.c[sp].vj)) {
       const vm = st.c[sp].vm;
-      if (st.used["ap" + a] || vm.next || vm.garbage || vm.key !== p.vk) continue;
+      if (st.used[`ap${id}${jid}`] || !vm || vm.next || vm.garbage || vm.key !== p.vk) continue;
+      const k = `${vm.e}/${a}`;
+      const cur = st.c[sp].vw[k];
       const s = clone(st);
-      s.used["ap" + a] = 1;
-      s.c[sp].vw[`${vm.e}/${a}`] ??= { from: id, key: p.vk };
-      writeVm(s, sp, { ...vm, ver: vm.ver + 1, mem: uniq([...vm.mem, a]) });
-      acceptVm(s.m[id].p, s.c[sp].vm);
-      out.push([`${id} 核对一致，批准 ${a}`, s]);
+      s.used[`ap${id}${jid}`] = 1;
+      const mine = { from: id, key: p.vk, jid };
+      let label = `${id} 核对一致，为 ${a}（${jid}）写封装`;
+      if (cur && !(cur.from === id && cur.jid === jid)) {
+        if (cur.jid === jid) {
+          out.push([`${id} 同一申请已由 ${cur.from} 批准，不再合并`, s]);
+          continue;
+        }
+        if (F.R7_P1_03) {
+          out.push([`${id} 旧 R7-P1-03：封装键被占，认定已批准，不合并`, s]);
+          continue;
+        }
+        label = `${id} 条件删除 ${cur.from} 的遗留封装（${cur.jid}），为 ${a}（${jid}）重写`;
+      }
+      s.c[sp].vw[k] = mine;
+      s.m[id].p.apv = { a, e: vm.e }; // 批准登记（vault_approvals）：先于发布，重启后续做合并
+      out.push([label, s]);
     }
+  }
+  if (p.apv && p.ss === "ACTIVE") {
+    const vm = st.c[sp].vm;
+    const s = clone(st);
+    const a = p.apv.a;
+    s.m[id].p.apv = null;
+    if (vm && !vm.garbage && !vm.next && vm.e === p.apv.e && vm.key === p.vk) {
+      if (!vm.mem.includes(a))
+        writeVm(s, sp, { ...vm, ver: vm.ver + 1, mem: uniq([...vm.mem, a]) });
+      acceptVm(s.m[id].p, s.c[sp].vm);
+      out.push([`${id} 合并清单加入 ${a}`, s]);
+    } else if (vm && !vm.garbage && (vm.next || vm.e !== p.apv.e))
+      out.push([`${id} 合并被换纪元抢先，放弃合并（申请方经重置重新申请）`, s]);
   }
   if (p.ss === "OFF" || (p.ss === "REKEYING" && p.rekey?.role === "T")) {
     for (const [k, w] of Object.entries(st.c[sp].vw)) {
       const [e, to] = k.split("/");
       if (to !== id) continue;
-      const sas = CFG.sas?.includes(id) && st.c[sp].vj[id] && w.from === CFG.approver; // 用户只对诚实批准方点「一致」
+      const sas =
+        CFG.sas?.includes(id) &&
+        st.c[sp].vj[id] === myJid &&
+        w.jid === myJid &&
+        approvers.includes(w.from); // 用户只对诚实批准方点「一致」
       const roster = F.R6_P1_02 && CFG.retainers?.includes(id) && p.dev.includes(w.from); // 旧：名册自动接受
       if (!(sas || roster)) continue;
       const s = clone(st);
       const q = s.m[id].p;
       q.ss = "JOINING";
-      q.join = { via: sas ? "SAS" : "ROSTER", sp, e: +e, ver: 0, k: w.key, T: [w.from] };
+      q.join = {
+        via: sas ? "SAS" : "ROSTER",
+        sp,
+        e: +e,
+        ver: 0,
+        k: w.key,
+        T: [w.from],
+        jid: myJid,
+      };
       q.keys = uniq([...q.keys, w.key]);
       s.m[id].v = { nx: "jdecide" };
       out.push([`${id} 收到 ${w.from} 的封装，登记（${q.join.via}）`, s]);
+    }
+  }
+  // 用户出口：重置 join 之后重新申请（新 jid）
+  if (CFG.jreset?.includes(id) && p.ss === "JOINING" && p.join.via === "SAS" && (p.jn || 0) < 1) {
+    const vm = st.c[sp].vm;
+    if (!vm?.mem.includes(id)) {
+      const s = clone(st);
+      const q = s.m[id].p;
+      q.ss = q.rekey ? "REKEYING" : "OFF";
+      q.join = null;
+      q.jn = (q.jn || 0) + 1;
+      gc(q);
+      s.m[id].v = {};
+      out.push([`${id} 用户重置 join，准备重新申请`, s]);
     }
   }
   // 恢复码加入
@@ -899,7 +1041,10 @@ function joinFlows(st, id) {
         `${id} 合并清单加入自己`,
         ok,
         (s) => writeVm(s, sp, { ...vm, ver: vm.ver + 1, mem: uniq([...vm.mem, id]) }),
-        setV(id, { nx: "jdecide" }),
+        (s) => {
+          s.m[id].v = { nx: "jdecide" };
+          s.m[id].p.join.ver = vm.ver + 1; // R-ACK：确认成功的合并进 JOINING 的高水位
+        },
         setV(id, { nx: "jdecide" }),
       ),
     );
@@ -983,10 +1128,23 @@ function verified(p) {
   const c = p.checked;
   if (!c) return false;
   if (F.R5_P2_01) return c.rv === p.rv;
-  return c.sp === p.sp && c.e === p.e && c.rv === p.rv;
+  return c.sp === p.sp && c.e === p.e && c.rv === p.rv && c.vk === p.vk;
 }
 function invState(s) {
   const v = [...s.g.v];
+  // 被撤销者知道的钥匙：自己的，加上任何空间里写给它的封装（知识随执行增长）
+  const known = uniq([
+    ...s.R.known,
+    ...Object.values(s.c).flatMap((c) =>
+      Object.entries(c.vw)
+        .filter(([k]) => k.endsWith("/R"))
+        .map(([, w]) => w.key),
+    ),
+  ]);
+  if (CFG.boundary && CFG.joinSp) {
+    const vi = s.c[CFG.joinSp].vi;
+    if (vi && !CFG.boundary.includes(vi.r)) v.push(`INV-7 新空间云端出现边界外的 r${vi.r}`);
+  }
   for (const id of HONEST(s)) {
     const p = s.m[id].p;
     for (const k of refs(p, true))
@@ -1005,7 +1163,7 @@ function invState(s) {
     }
     const kk = [p.ss === "ACTIVE" && p.sp === CFG.joinSp ? p.vk : null, p.join?.k];
     for (const k of kk)
-      if (k && s.R.known.includes(k)) v.push(`INV-2 ${id} 在新空间用了攻击者知道的 ${k}`);
+      if (k && known.includes(k)) v.push(`INV-2 ${id} 在新空间用了攻击者知道的 ${k}`);
     if (
       p.ss === "ACTIVE" &&
       p.sp === CFG.joinSp &&
@@ -1021,7 +1179,11 @@ function invState(s) {
     }
     if (p.checked && !(s.g.dec[id] || []).includes(p.checked.doc))
       v.push(`INV-8 ${id} 核对证据指向没解开过的 ${p.checked.doc}`);
-    if (verified(p) && p.ss === "ACTIVE" && (p.checked.sp !== p.sp || p.checked.e !== p.e))
+    if (
+      verified(p) &&
+      p.ss === "ACTIVE" &&
+      (p.checked.sp !== p.sp || p.checked.e !== p.e || p.checked.vk !== p.vk)
+    )
       v.push(
         `INV-8 ${id} 显示已核对，但核对证据属于 (${p.checked.sp}, ${p.checked.e})，不是在用的 (${p.sp}, ${p.e})`,
       );
@@ -1061,13 +1223,34 @@ function invStep(a, b, label) {
   }
   return v;
 }
-// 用户出口：每种等待态都有一个本机动作能离开（§II.3「用户出口」）
+// 用户出口：每种等待态都有一个本机动作能离开（§6.0.6）
 function exits(p) {
   if (p.op) return ["reset recovery_op"];
   if (p.ss === "JOINING") return ["reset join"];
   if (p.ss === "REKEYING") return ["加入新空间", "关闭同步"];
   if (p.ss === "OFF" && p.parked) return ["reset reopen"];
   return [];
+}
+// 执行用户出口（§6.0.6 的本机事务），返回出口之后的状态
+function applyExit(st, id) {
+  const s = clone(st);
+  const q = s.m[id].p;
+  s.g.reset[id] = 1;
+  if (q.op)
+    q.op = null; // 重置 recovery_op
+  else if (q.ss === "JOINING") {
+    q.ss = q.rekey ? "REKEYING" : "OFF"; // 重置 join：回到进入前的状态
+    q.join = null;
+  } else if (q.ss === "REKEYING") {
+    q.ss = "OFF"; // 关闭同步：不留停用引用，本机值保留为私有副本
+    q.rekey = null;
+    q.vk = null;
+    q.rk = null;
+    if (q.item) q.item = { vs: null, own: null, detached: true };
+  } else if (q.parked) q.parked = null; // 重置 reopen
+  gc(q);
+  s.m[id].v = {};
+  return s;
 }
 function settled(p) {
   return (p.ss === "ACTIVE" && !p.op && !p.ob && !p.lkPend) || (p.ss === "OFF" && !p.parked);
@@ -1080,6 +1263,12 @@ function successors(st) {
   const out = [];
   for (const id of HONEST(st)) {
     const m = st.m[id];
+    if (st.used["off" + id]) continue;
+    if (CFG.offline === id && st.m[id].p.apv && !st.used["off" + id]) {
+      const s = clone(st);
+      s.used["off" + id] = 1;
+      out.push([`${id} 永久离线（批准做了一半）`, s]);
+    }
     out.push(
       ...recv(st, id),
       ...lkRotate(st, id),
@@ -1118,6 +1307,7 @@ function run(sc, flags = {}) {
   const seen = new Map([[sk(init), null]]);
   const queue = [init];
   let n = 0;
+  let exitChecks = 0;
   const viol = [];
   const trace = (k) => {
     const path = [];
@@ -1135,6 +1325,13 @@ function run(sc, flags = {}) {
     n++;
     if (n > 3000000) throw new Error(`${sc.name}: 状态过多`);
     const succ = successors(st).filter(([, s]) => sk(s) !== key);
+    for (const id of HONEST(st)) {
+      const p = st.m[id].p;
+      if (settled(p) || exits(p).length === 0 || st.used["off" + id]) continue;
+      exitChecks++;
+      for (const x of invState(applyExit(st, id)))
+        viol.push({ x: `INV-6 ${id} 执行出口「${exits(p)[0]}」之后：${x}`, path: trace(key) });
+    }
     if (succ.length === 0) {
       if (!sc.cfg.attack && !sc.goal(st))
         viol.push({ x: `INV-5 终止状态没达到目标：${sc.goalText}`, path: trace(key), st });
@@ -1155,7 +1352,7 @@ function run(sc, flags = {}) {
       }
     }
   }
-  return { n, viol };
+  return { n, viol, exitChecks };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1387,17 +1584,23 @@ const SC = [
   },
   {
     name: "RKC",
-    text: "撤销换空间：A 发起（BV r10）；B 切面后经核对码重新加入新空间并重建（自有 r20、他人 r30）；含崩溃与响应丢失",
+    text: "撤销换空间：A 发起（BV r10）且冻结后本机写入 r40；B 切面后经核对码重新加入并重建（自有 r20、他人 r30）；A 在新空间更换恢复码；含崩溃与响应丢失",
     cfg: {
       joinSp: "S2",
       initiator: "A",
       retainers: ["B"],
       sas: ["B"],
       approver: "A",
-      boundary: [10, 20],
+      boundary: [10, 20, 40],
       keepRv: true,
       anchorAlone: true,
       recv: ["A", "B"],
+      chg: ["A"],
+      chgSp: "S2",
+      ptr: true,
+      ptrSp: "S2",
+      iwrite: "A",
+      iwriteR: 40,
     },
     init: () => ({
       c: { S1: space({ vm: vm0({ mem: ["A", "B", "R"] }) }), S2: space({}) },
@@ -1406,7 +1609,7 @@ const SC = [
           mk({
             dev: ["A", "B", "R"],
             item: { vs: 10, own: null },
-            checked: { sp: "S1", e: 0, rv: 1, doc: "dA0" },
+            checked: { sp: "S1", e: 0, rv: 1, doc: "dA0", vk: "KS1.0" },
           }),
         ),
         B: machine(mk({ dev: ["A", "B", "R"], item: { vs: 30, own: 20 } })),
@@ -1418,14 +1621,48 @@ const SC = [
       const vm = s.c.S2.vm;
       return (
         !!vm &&
+        !vm.next &&
         ["A", "B"].every(
-          (id) => s.m[id].p.ss === "ACTIVE" && s.m[id].p.sp === "S2" && s.m[id].p.vk === vm.key,
+          (id) =>
+            s.m[id].p.ss === "ACTIVE" &&
+            s.m[id].p.sp === "S2" &&
+            s.m[id].p.vk === vm.key &&
+            !s.m[id].p.op &&
+            s.m[id].p.item.vs === s.c.S2.vi.r,
         ) &&
-        s.m.B.p.item.vs === 20 &&
-        s.c.S2.vi.r === 20
+        s.c.S2.vi.r === (s.used.iwrite ? 40 : 20) &&
+        s.c.S2.vi.e === vm.e
       );
     },
-    goalText: "A、B 都在新空间、同一把 VK；B 的条目是自有 r20，云端也是 r20",
+    goalText:
+      "A、B 都在新空间、同一把 VK；云端与两台的条目都是最大的合法版本（BV r10 < B 自有 r20 < A 冻结后 r40，若发生），r30 从未进入",
+  },
+  {
+    name: "RKC2",
+    text: "撤销换空间：基准 r10，保留方本机接受过别人的 r30、没有自有写入；含崩溃与响应丢失",
+    cfg: {
+      joinSp: "S2",
+      initiator: "A",
+      retainers: ["B"],
+      sas: ["B"],
+      approver: "A",
+      boundary: [10],
+      recv: ["A", "B"],
+    },
+    init: () => ({
+      c: { S1: space({ vm: vm0({ mem: ["A", "B", "R"] }) }), S2: space({}) },
+      m: {
+        A: machine(mk({ dev: ["A", "B", "R"], item: { vs: 10, own: null } })),
+        B: machine(mk({ dev: ["A", "B", "R"], item: { vs: 30, own: null } })),
+      },
+      b: { crash: 1, lost: 1 },
+    }),
+    goal: (s) =>
+      s.m.B.p.ss === "ACTIVE" &&
+      s.m.B.p.sp === "S2" &&
+      s.m.B.p.item.vs === 10 &&
+      s.c.S2.vi.r === 10,
+    goalText: "B 重建为基准 r10（回退），云端仍是 r10",
   },
   {
     name: "RKX",
@@ -1446,6 +1683,68 @@ const SC = [
     }),
     goal: () => true,
     goalText: "（攻击场景只查安全不变量与出口）",
+  },
+  {
+    name: "SASR",
+    text: "J 申请加入；A 写了封装、合并之前永久离线；J 重置并重新申请，C 批准（封装键被 A 的遗留封装占着）；含崩溃",
+    cfg: {
+      joinSp: "S1",
+      sas: ["J"],
+      approvers: ["A", "C"],
+      offline: "A",
+      jreset: ["J"],
+      recv: ["C", "J"],
+    },
+    init: () => ({
+      c: { S1: space({ vm: vm0({ mem: ["A", "C"] }) }) },
+      m: {
+        A: machine(mk({ dev: ["A", "C"] })),
+        C: machine(mk({ dev: ["A", "C"] })),
+        J: machine(
+          mk({
+            ss: "OFF",
+            sp: null,
+            vk: null,
+            rk: null,
+            rpk: null,
+            rv: 0,
+            dev: [],
+            keys: [],
+            item: null,
+            syncSp: null,
+          }),
+        ),
+      },
+      b: { crash: 1, lost: 0 },
+    }),
+    goal: (s) => s.m.J.p.ss === "ACTIVE" && s.m.J.p.vk === s.c.S1.vm.key,
+    goalText: "J 进入 ACTIVE（A 在合并前离线时，经重置与 C 的批准）",
+  },
+  {
+    name: "INP",
+    text: "A、B 用同一个恢复码同时补输入（换空间后 rauth 为空）；后台补写；含崩溃与响应丢失",
+    cfg: {
+      input: ["A", "B"],
+      recv: ["A", "B"],
+      backfill: ["A", "B"],
+      code: { rk: "RAc", rpk: "rpkA" },
+    },
+    init: () => ({
+      c: { S1: space({ vm: vm0({ rk: null }) }) },
+      m: {
+        A: machine(mk({ rk: null, keys: ["KS1.0"] })),
+        B: machine(mk({ rk: null, keys: ["KS1.0"] })),
+      },
+      b: { crash: 1, lost: 1 },
+    }),
+    goal: (s) =>
+      ["A", "B"].every((id) => {
+        const p = s.m[id].p;
+        return p.ss === "ACTIVE" && !p.op && !p.ob && p.rk === "RAc";
+      }) &&
+      s.c.S1.vm.rk === "RAc" &&
+      !!s.c.S1.vr["0.1"],
+    goalText: "清单的恢复认证钥是这个恢复码的，两台都已吸收，云端有恢复封装",
   },
   {
     name: "TOMB",
@@ -1548,9 +1847,11 @@ if (args.has("--list")) {
 }
 let fail = 0;
 let total = 0;
+let exitTotal = 0;
 for (const sc of SC) {
   const r = run(sc, {});
   total += r.n;
+  exitTotal += r.exitChecks;
   if (r.viol.length) {
     fail++;
     console.log(`✗ ${sc.name}（新规则）${r.viol[0].x}`);
@@ -1585,6 +1886,6 @@ for (const k of Object.keys(UNREACH))
 console.log(
   fail
     ? `FAILED: ${fail}`
-    : `all passed: ${SC.length} 个场景（${total} 个状态）+ ${Object.keys(OLD).length} 条旧规则验红 + ${Object.keys(UNREACH).length} 条不可达 + ${DET.length} 个单步用例`,
+    : `all passed: ${SC.length} 个场景（${total} 个状态，执行用户出口 ${exitTotal} 次）+ ${Object.keys(OLD).length} 条旧规则验红 + ${Object.keys(UNREACH).length} 条不可达 + ${DET.length} 个单步用例`,
 );
 process.exit(fail ? 1 : 0);
