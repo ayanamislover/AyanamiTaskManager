@@ -412,6 +412,8 @@ impl Surface {
         let link = Link {
             code: &code,
             refs: &refs,
+            // 同步写法只在同步过的项目里当任务编号（从未同步的项目照原来的分类与报错）。
+            synced: self.svc.project_synced(&code),
         };
         let mut out = Vec::with_capacity(items.len());
         for m in items {
@@ -950,6 +952,7 @@ enum Linked {
 struct Link<'a> {
     code: &'a str,
     refs: &'a [String],
+    synced: bool,
 }
 
 impl Link<'_> {
@@ -963,9 +966,10 @@ impl Link<'_> {
             return Linked::Ref(t.to_owned());
         }
         // 同步过的项目的写法（机器段、`~` 后缀、`CODE~<ULID>`，规格 §2.11）：不是本批的引用名就当任务编号，由服务解析。
-        if atm_domain::keys::project_code_candidates(t, "T")
-            .iter()
-            .any(|c| c == self.code)
+        if self.synced
+            && atm_domain::keys::project_code_candidates(t, "T")
+                .iter()
+                .any(|c| c == self.code)
         {
             return Linked::Key(t.to_owned());
         }

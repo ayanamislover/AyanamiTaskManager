@@ -52,32 +52,103 @@ pub(crate) fn by_code(c: &Connection, code: &str) -> Result<ProjectKeys, DomainE
     }
 }
 
-/// 跨项目的编号（只带代码）：按 [`project_code_candidates`](atm_domain::keys::project_code_candidates) 给出的
-/// 代码依次找本机存在的项目，在第一个解析得了的项目里解析（读取）。返回 `(项目代码, local_no)`。
-/// 从未同步的项目只认原来的写法，所以结果与原来按最后一个 `-<类>-` 切的规则相同。
+/// 一个跨项目编号在本机的一种解释（ADR §4）：哪个项目、哪类条目、哪个 `local_no`。
+pub(crate) struct Interp {
+    pub code: String,
+    pub project_id: String,
+    pub keys: ProjectKeys,
+    pub class: KeyClass,
+    pub local_no: i64,
+}
+
+/// 跨项目的编号（只带代码）的全部解释：按 [`project_code_candidates`](atm_domain::keys::project_code_candidates)
+/// 给出的代码找本机存在的项目，在每个项目里按 `classes` 依次解析（读取），每个项目至多一种解释。
+/// 解析出错（`~` 后缀匹配到多条等）照样报出。从未同步的项目只认原来的写法，所以项目全都从未同步时至多
+/// 一种解释（与原来按最后一个 `-<类>-` 切的规则相同）。
+pub(crate) fn interpretations(
+    c: &Connection,
+    classes: &[KeyClass],
+    input: &str,
+) -> Result<Vec<Interp>, DomainError> {
+    let mut out: Vec<Interp> = Vec::new();
+    for &class in classes {
+        for code in atm_domain::keys::project_code_candidates(input, class.letter()) {
+            if out.iter().any(|h| h.code == code) {
+                continue;
+            }
+            let row: Option<(String, Option<i64>)> = c
+                .query_row(
+                    "SELECT id, home_site FROM projects WHERE code = ?1",
+                    [&code],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(db)?;
+            let Some((id, home)) = row else {
+                continue;
+            };
+            let keys = with_home(c, &id, code.clone(), home)?;
+            let hit = match class {
+                KeyClass::Record(_) => resolve_record(c, &keys, &id, input, Intent::Read)?
+                    .map(|(l, no)| (KeyClass::Record(l.unwrap_or(RecordLetter::Other)), no)),
+                _ => resolve(c, &keys, &id, class, input, Intent::Read)?.map(|no| (class, no)),
+            };
+            if let Some((class, local_no)) = hit {
+                out.push(Interp {
+                    code,
+                    project_id: id,
+                    keys,
+                    class,
+                    local_no,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 两种以上解释：`KEY_AMBIGUOUS`（`reason: "PROJECT_CODE"`，规格 §6.7.3），候选带项目代码，由调用方带上 `project` 重试。
+pub(crate) fn project_code_error(
+    c: &Connection,
+    input: &str,
+    hits: &[Interp],
+) -> Result<DomainError, DomainError> {
+    let mut candidates = Vec::new();
+    for h in hits {
+        let id = id_at(c, h.class, &h.project_id, h.local_no)?;
+        let (title, version) = match &id {
+            Some(id) => title_version(c, h.class, &h.project_id, id)?,
+            None => (Value::Null, Value::Null),
+        };
+        candidates.push(json!({
+            "key": h.keys.format(h.class, h.local_no),
+            "project": h.code,
+            "site": h.keys.site_of(h.local_no),
+            "siteName": Value::Null,
+            "title": title,
+            "version": version,
+        }));
+    }
+    Ok(DomainError::new(
+        ErrorCode::KEY_AMBIGUOUS,
+        format!("编号 {input} 可以是不止一个项目的：带上 project 重试"),
+    )
+    .reason("PROJECT_CODE")
+    .detail("input", input)
+    .detail("candidates", Value::Array(candidates)))
+}
+
+/// 跨项目的任务类编号：恰好一种解释时返回 `(项目代码, local_no)`；没有是 `None`；多于一种是 `PROJECT_CODE` 歧义。
 pub(crate) fn resolve_cross(
     c: &Connection,
     class: KeyClass,
     input: &str,
 ) -> Result<Option<(String, i64)>, DomainError> {
-    for code in atm_domain::keys::project_code_candidates(input, class.letter()) {
-        let row: Option<(String, Option<i64>)> = c
-            .query_row(
-                "SELECT id, home_site FROM projects WHERE code = ?1",
-                [&code],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(db)?;
-        let Some((id, home)) = row else {
-            continue;
-        };
-        let keys = with_home(c, &id, code.clone(), home)?;
-        if let Some(no) = resolve(c, &keys, &id, class, input, Intent::Read)? {
-            return Ok(Some((code, no)));
-        }
+    let mut hits = interpretations(c, &[class], input)?;
+    if hits.len() > 1 {
+        return Err(project_code_error(c, input, &hits)?);
     }
-    Ok(None)
+    Ok(hits.pop().map(|h| (h.code, h.local_no)))
 }
 
 /// 跨项目的行按代码取格式化器，同一个代码只装一次。

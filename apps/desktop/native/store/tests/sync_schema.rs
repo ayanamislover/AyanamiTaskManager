@@ -742,3 +742,274 @@ fn a_database_from_a_newer_build_is_refused_untouched() {
         "the database is not touched"
     );
 }
+
+/// 规格 §4 的逐列清单，**独立抄写、冻结**在这里（不从 `UNITS` 推出）：清单或生成器改了而规格没改时这里变红
+/// （评审第 1 轮 P2-02）。`pu` 是「全部列（`project_id` 除外）」，按表结构核对；`kb` 的镜像另行组成，不在这里。
+const SPEC_SECTION_4: &[(&str, &str, &[&str])] = &[
+    ("prj", "projects", &["name", "description"]),
+    (
+        "obj",
+        "objectives",
+        &[
+            "local_no",
+            "title",
+            "description",
+            "definition_of_done_json",
+            "status",
+            "weight",
+            "created_at",
+        ],
+    ),
+    (
+        "ms",
+        "milestones",
+        &[
+            "local_no",
+            "objective_id",
+            "title",
+            "description",
+            "planned_start_date",
+            "target_date",
+            "status",
+            "weight",
+            "sort_key",
+            "created_at",
+        ],
+    ),
+    (
+        "wic",
+        "work_items",
+        &[
+            "local_no",
+            "parent_id",
+            "objective_id",
+            "milestone_id",
+            "type",
+            "title",
+            "description",
+            "acceptance_json",
+            "priority",
+            "sort_key",
+            "target_date",
+            "weight",
+            "verification_required",
+            "created_by_agent_id",
+            "created_by_session_id",
+            "created_at",
+        ],
+    ),
+    (
+        "wis",
+        "work_items",
+        &[
+            "status",
+            "phase",
+            "waiting_on",
+            "started_at",
+            "completed_at",
+            "assignee_agent_id",
+            "claimed_by_session_id",
+            "claim_lease_until",
+            "reported_progress",
+            "blocked_reason",
+            "waiting_for",
+            "cancel_reason",
+            "duplicate_of_id",
+            "superseded_by_id",
+            "assigned_site",
+        ],
+    ),
+    (
+        "wia",
+        "work_items",
+        &[
+            "ever_claimed_at",
+            "last_started_at",
+            "last_session_closed_at",
+            "last_evidence_at",
+        ],
+    ),
+    (
+        "ck",
+        "checklist_items",
+        &[
+            "work_item_id",
+            "title",
+            "kind",
+            "status",
+            "weight",
+            "evidence_required",
+            "evidence_json",
+            "created_at",
+        ],
+    ),
+    ("rel", "work_item_relations", &["created_at"]),
+    (
+        "blk",
+        "blockers",
+        &[
+            "local_no",
+            "work_item_id",
+            "severity",
+            "title",
+            "detail",
+            "waiting_for",
+            "status",
+            "actor",
+            "created_at",
+            "resolved_at",
+        ],
+    ),
+    (
+        "rr",
+        "review_requests",
+        &[
+            "review_work_item_id",
+            "parent_work_item_id",
+            "parent_checklist_id",
+            "parent_checklist_digest",
+            "expected_candidate_hashes_json",
+            "created_by_agent_id",
+            "created_by_session_id",
+            "created_at",
+            "op_id",
+        ],
+    ),
+    ("rrn", "review_requests", &["local_no"]),
+    (
+        "rs",
+        "review_submissions",
+        &[
+            "request_id",
+            "verdict",
+            "reviewed_hashes_json",
+            "evidence_json",
+            "record_id",
+            "reviewer_agent_id",
+            "reviewer_session_id",
+            "created_at",
+            "op_id",
+        ],
+    ),
+    ("rsn", "review_submissions", &["local_no"]),
+    (
+        "rec",
+        "records",
+        &[
+            "local_no",
+            "kind",
+            "title",
+            "summary",
+            "detail",
+            "importance",
+            "status",
+            "supersedes_id",
+            "scope",
+            "work_item_id",
+            "actor",
+            "created_at",
+            "source_type",
+            "source_actor_id",
+            "source_session_id",
+            "source_ref",
+            "topic",
+            "subject_key",
+            "op_id",
+        ],
+    ),
+    (
+        "agt",
+        "agents",
+        &[
+            "display_name",
+            "client_kind",
+            "capabilities_json",
+            "created_at",
+        ],
+    ),
+    (
+        "ses",
+        "agent_sessions",
+        &["agent_id", "role", "origin_site", "started_at", "closed_at"],
+    ),
+    (
+        "sesx",
+        "agent_sessions",
+        &[
+            "parent_session_id",
+            "thread_id",
+            "cwd",
+            "git_branch",
+            "work_state",
+            "current_work_item_id",
+            "predecessor_session_id",
+            "retirement_reason",
+            "close_reason",
+        ],
+    ),
+    (
+        "ho",
+        "handoffs",
+        &[
+            "work_item_id",
+            "from_session_id",
+            "to_agent_id",
+            "to_session_id",
+            "summary",
+            "next_action",
+            "created_at",
+            "acknowledged_at",
+            "ack_by_session",
+        ],
+    ),
+    (
+        "pup",
+        "project_updates",
+        &[
+            "health",
+            "summary",
+            "completed_json",
+            "risks_json",
+            "next_json",
+            "status",
+            "actor",
+            "published_at",
+            "created_at",
+            "op_id",
+            "evidence_json",
+            "session_id",
+        ],
+    ),
+];
+
+#[test]
+fn the_unit_list_matches_the_frozen_spec_column_list() {
+    let d = dir("spec-columns");
+    let c = open(&d.join("atm.sqlite")).unwrap();
+    let set = |cols: &[&str]| cols.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+    for (code, table, columns) in SPEC_SECTION_4 {
+        let u = UNITS
+            .iter()
+            .find(|u| u.code == *code)
+            .unwrap_or_else(|| panic!("§4 的 {code} 没有单元"));
+        assert_eq!(u.table, *table, "{code}");
+        assert_eq!(
+            set(u.columns),
+            set(columns),
+            "{code} 的复制列与规格 §4 不同"
+        );
+    }
+    let pu = UNITS.iter().find(|u| u.code == "pu").unwrap();
+    let mut all: BTreeSet<String> = table_columns(&c, "progress_updates").into_iter().collect();
+    all.remove("project_id");
+    assert_eq!(set(pu.columns), all, "pu 是全部列（project_id 除外）");
+    // 清单里不多出规格没有的单元（kb 的镜像另行组成，$ev 是事件流，规格 §2.4）。
+    for u in UNITS {
+        assert!(
+            SPEC_SECTION_4.iter().any(|(c, _, _)| *c == u.code)
+                || ["pu", "kb", "$ev"].contains(&u.code),
+            "规格 §4 没有单元 {}",
+            u.code
+        );
+    }
+}

@@ -327,3 +327,295 @@ fn a_project_that_never_synced_keeps_the_old_rules() {
     let ui = w.svc.ui_work_item(&user(), "ATM", &key).unwrap();
     assert!(ui.get("site").is_none());
 }
+
+// ---------- 评审第 1 轮（output/peer-sync-code-wi0102-r1.md）补的通道 ----------
+
+/// P1-02：同步过的项目接受规格 §10.5 的短记录编号（`ATM-D-1` → `ATM-D-001`）；从未同步的项目仍要求 3 位。
+#[test]
+fn synced_projects_accept_short_record_numbers() {
+    let w = world("numbering-short-record");
+    let rec = |w: &World| {
+        w.svc
+            .create_record(
+                &agent(),
+                &w.target(Some("S1")),
+                RecordRequest::new("DECISION", "决定", "摘要"),
+            )
+            .unwrap()
+            .result["record"]["key"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let exact = |w: &World, q: &str| {
+        w.svc.search(
+            &agent(),
+            &SearchRequest {
+                project: Some("ATM".into()),
+                query: Some(q.into()),
+                ..SearchRequest::default()
+            },
+        )
+    };
+    assert_eq!(rec(&w), "ATM-D-001");
+    // 从未同步：与原来一样，记录编号至少 3 位，`ATM-D-1` 找不到。
+    assert_eq!(
+        exact(&w, "ATM-D-1").unwrap_err().code,
+        ErrorCode::RECORD_NOT_FOUND
+    );
+    synced(&w, 1, 1);
+    let got = exact(&w, "ATM-D-1").unwrap();
+    assert_eq!(
+        (got["exact"].clone(), got["entity_type"].clone()),
+        (true.into(), "RECORD".into()),
+        "{got}"
+    );
+}
+
+/// 同步过的项目 ATM 与项目 ATM-S2 同时存在时，`ATM-S2-T-0001` 有两种解释（P1-03）。
+fn two_interpretations(w: &World) {
+    w.exec(&format!(
+        "INSERT INTO scope_generations (gen, scope_kind, scope_id, reason, epoch, created_at)
+           VALUES (3, 'PROJECT', 'PS', 'CREATED', 'ES', '{T0}');
+         UPDATE app_meta SET scope_gen_counter = 3;
+         INSERT INTO projects (id, code, name, lifecycle, health, meta_version, scope_gen, epoch, created_at, updated_at)
+           VALUES ('PS', 'ATM-S2', '名字像机器段', 'ACTIVE', 'ON_TRACK', 0, 3, 'ES', '{T0}', '{T0}');
+         INSERT INTO objectives (project_id, id, local_no, title, status, created_at, updated_at)
+           VALUES ('PS', 'OS', 1, '目标', 'ACTIVE', '{T0}', '{T0}');
+         INSERT INTO work_items (project_id, id, local_no, objective_id, type, title, status, priority, created_at, updated_at)
+           VALUES ('PS', 'WS1', 1, 'OS', 'TASK', 'ATM-S2 的第一个', 'READY', 'NORMAL', '{T0}', '{T0}');"
+    ));
+}
+
+#[test]
+fn a_key_that_fits_two_project_codes_is_ambiguous_until_a_project_is_named() {
+    let w = world("numbering-project-code");
+    synced(&w, 1, 2);
+    let (key, _) = create(&w, "ATM 的 S2 段第一个");
+    assert_eq!(key, "ATM-S2-T-0001");
+    two_interpretations(&w);
+
+    // 跨项目列表：PROJECT_CODE 歧义，候选给出两个项目。
+    let e = w
+        .svc
+        .task_list_all(
+            &agent(),
+            &TaskListRequest {
+                query: Some(key.clone()),
+                sort: TaskSort::UpdatedDesc,
+                ..TaskListRequest::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(
+        (e.code, e.reason),
+        (ErrorCode::KEY_AMBIGUOUS, Some("PROJECT_CODE"))
+    );
+    let mut projects: Vec<&str> = e.details["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["project"].as_str().unwrap())
+        .collect();
+    projects.sort();
+    assert_eq!(projects, ["ATM", "ATM-S2"]);
+    // 精确搜索：没指定 project 时歧义；指定了就按那个项目。
+    let search = |project: Option<&str>| {
+        w.svc.search(
+            &agent(),
+            &SearchRequest {
+                project: project.map(str::to_owned),
+                query: Some(key.clone()),
+                ..SearchRequest::default()
+            },
+        )
+    };
+    let e = search(None).unwrap_err();
+    assert_eq!(e.reason, Some("PROJECT_CODE"), "{e:?}");
+    let atm = search(Some("ATM")).unwrap();
+    assert!(atm.to_string().contains("ATM 的 S2 段第一个"), "{atm}");
+    let other = search(Some("ATM-S2")).unwrap();
+    assert!(other.to_string().contains("ATM-S2 的第一个"), "{other}");
+}
+
+/// 只有从未同步的项目时，同样的写法照原来的规则：只有 ATM-S2 这一种解释。
+#[test]
+fn without_a_synced_project_the_old_split_rule_stands() {
+    let w = world("numbering-project-code-never");
+    two_interpretations(&w);
+    let all = w
+        .svc
+        .task_list_all(
+            &agent(),
+            &TaskListRequest {
+                query: Some("ATM-S2-T-0001".into()),
+                sort: TaskSort::UpdatedDesc,
+                ..TaskListRequest::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(all["items"][0]["project"], "ATM-S2", "{all}");
+}
+
+/// P1-04：任务列表里 `~` 后缀匹配到多条时报 `KEY_AMBIGUOUS(SUFFIX)`，不退回文字查询。
+#[test]
+fn a_suffix_matching_several_candidates_is_reported_by_task_lists() {
+    let w = world("numbering-list-suffix");
+    synced(&w, 1, 2);
+    let (key, a) = create(&w, "甲");
+    let (_, b) = create(&w, "乙");
+    // 让两个 ID 的末尾 6 位相同：后缀 `~<末 6 位>` 同时匹配两条。
+    let tail = &a[a.len() - 6..];
+    let b2 = format!("{}{tail}", &b[..b.len() - 6]);
+    w.exec(&format!(
+        "UPDATE work_items SET id = '{b2}' WHERE project_id = 'PA' AND id = '{b}'"
+    ));
+    alias(&w, &key, &b2);
+    let query = format!("{key}~{tail}");
+    let e = w
+        .svc
+        .task_list(
+            &agent(),
+            "ATM",
+            &TaskListRequest {
+                query: Some(query.clone()),
+                ..TaskListRequest::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(
+        (e.code, e.reason),
+        (ErrorCode::KEY_AMBIGUOUS, Some("SUFFIX"))
+    );
+    let e = w
+        .svc
+        .task_list_all(
+            &agent(),
+            &TaskListRequest {
+                query: Some(query),
+                sort: TaskSort::UpdatedDesc,
+                ..TaskListRequest::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(e.reason, Some("SUFFIX"));
+    // 后缀对不上任何候选：认得出是编号，列表为空（不按文字查）。
+    let none = w
+        .svc
+        .task_list(
+            &agent(),
+            "ATM",
+            &TaskListRequest {
+                query: Some(format!("{key}~ZZZZZZ")),
+                ..TaskListRequest::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(none["items"].as_array().unwrap().len(), 0, "{none}");
+}
+
+/// P1-05：完整 ID 写法按 ID 认实体类型：记录的 `ATM~<ULID>` 精确读到记录，不当成任务。
+#[test]
+fn a_full_id_key_of_a_record_is_read_as_the_record() {
+    let w = world("numbering-record-id");
+    synced(&w, 1, 2);
+    w.svc
+        .create_record(
+            &agent(),
+            &w.target(Some("S1")),
+            RecordRequest::new("DECISION", "按完整 ID 找", "摘要"),
+        )
+        .unwrap();
+    let id = w
+        .scalar("SELECT id FROM records WHERE project_id = 'PA'")
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for project in [None, Some("ATM".to_owned())] {
+        let got = w
+            .svc
+            .search(
+                &agent(),
+                &SearchRequest {
+                    project: project.clone(),
+                    query: Some(format!("ATM~{id}")),
+                    ..SearchRequest::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(got["entity_type"], "RECORD", "{project:?}: {got}");
+        assert!(got.to_string().contains("按完整 ID 找"));
+    }
+}
+
+/// P1-06：目标、里程碑的当前列表与新建回执一致：机器内序号，非原机器条目另给 `site`。
+#[test]
+fn objective_and_milestone_lists_show_the_same_numbers_as_their_receipts() {
+    use atm_service::work::{MilestoneRequest, ObjectiveRequest};
+    let w = world("numbering-planning");
+    synced(&w, 1, 2);
+    let o = w
+        .svc
+        .create_objective(
+            &user(),
+            &w.target(None),
+            ObjectiveRequest {
+                title: "第二台的目标".into(),
+                ..ObjectiveRequest::default()
+            },
+        )
+        .unwrap();
+    let oid = o.result["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (o.result["localNo"].clone(), o.result["site"].clone()),
+        (1.into(), 2.into()),
+        "{}",
+        o.result
+    );
+    let listed = w.svc.ui_objectives(&user(), "ATM").unwrap();
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == oid.as_str())
+        .unwrap();
+    assert_eq!(
+        (row["local_no"].clone(), row["site"].clone()),
+        (1.into(), 2.into())
+    );
+    // 原机器的目标：存的就是机器内序号，没有 site。
+    let home = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "O1")
+        .unwrap();
+    assert_eq!(home["local_no"], 1);
+    assert!(home.get("site").is_none());
+
+    let m = w
+        .svc
+        .create_milestone(
+            &user(),
+            &w.target(None),
+            MilestoneRequest {
+                objective_id: oid.clone(),
+                title: "里程碑".into(),
+                ..MilestoneRequest::default()
+            },
+        )
+        .unwrap();
+    let mid = m.result["id"].as_str().unwrap().to_owned();
+    let rows = w.svc.ui_milestones(&user(), "ATM", Some(&oid)).unwrap();
+    let row = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == mid.as_str())
+        .unwrap();
+    assert_eq!(
+        (row["local_no"].clone(), row["site"].clone()),
+        (m.result["localNo"].clone(), m.result["site"].clone())
+    );
+    assert_eq!(row["site"], 2);
+}

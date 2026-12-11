@@ -220,18 +220,35 @@ fn text_query(q: &str, clauses: &mut Vec<String>, args: &mut Vec<Sql>) {
 
 /// query 按空白、逗号、顿号切开后每一段都能解析成任务 key 时，返回解析结果（去重、保持顺序）；
 /// 只要有一段不是，就不是 key 列表，照旧按文字搜索（ATM-T-1206）。
-fn key_tokens<T: PartialEq>(query: &str, parse: impl Fn(&str) -> Option<T>) -> Option<Vec<T>> {
+///
+/// `parse` 区分「不像编号」（`Ok(None)`）与「认出是编号但解析失败」（`Err`，同步过的项目里 `~` 后缀匹配到多条、
+/// 项目代码有两种解释）：每一段都认出是编号时，解析失败照样报出，不退回文字搜索（规格 §2.11）。
+fn key_tokens<T: PartialEq>(
+    query: &str,
+    mut parse: impl FnMut(&str) -> Result<Option<T>, DomainError>,
+) -> Result<Option<Vec<T>>, DomainError> {
     let mut out = Vec::new();
+    let mut failed = None;
     for token in query
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、'))
         .filter(|t| !t.is_empty())
     {
-        let v = parse(token)?;
-        if !out.contains(&v) {
-            out.push(v);
+        match parse(token) {
+            Ok(None) => return Ok(None),
+            Ok(Some(v)) => {
+                if !out.contains(&v) {
+                    out.push(v);
+                }
+            }
+            Err(e) => {
+                failed.get_or_insert(e);
+            }
         }
     }
-    (!out.is_empty()).then_some(out)
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    Ok((!out.is_empty()).then_some(out))
 }
 
 struct TaskFilter {
@@ -334,8 +351,14 @@ fn task_filter(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<TaskFilter, DomainEr
     let mut by_keys = false;
     if let Some(q) = query {
         // ATM-T-1206：query 写的全是本项目的任务 key 时按 key 精确列出（一次取多个任务）。
-        // 解析不了（含同步过的项目里多个候选）的就当文字查询。
-        match key_tokens(q, |t| cx.resolve(KeyClass::Task, t).ok().flatten()) {
+        // 认得出是本项目的编号就按编号查（找不到的按 -1，查不到任何任务）；不像编号的段落让整句按文字查。
+        let parsed = key_tokens(q, |t| {
+            if cx.p.keys.parse(KeyClass::Task, t).is_none() {
+                return Ok(None);
+            }
+            Ok(Some(cx.resolve(KeyClass::Task, t)?.unwrap_or(-1)))
+        })?;
+        match parsed {
             Some(nos) => {
                 by_keys = true;
                 clauses.push(format!(
@@ -580,7 +603,7 @@ impl Service {
                 }
                 let query = r.query.as_deref().map(js_trim).filter(|s| !s.is_empty());
                 if let Some(q) = query {
-                    match key_tokens(q, |t| split_task_key(tx, t)) {
+                    match key_tokens(q, |t| split_task_key(tx, t))? {
                         Some(pairs) => {
                             clauses.push(format!(
                                 "({})",
@@ -711,14 +734,19 @@ fn cross_core(t: &TaskRow, code: &str, keys: &ProjectKeys) -> Map<String, Value>
 
 /// 跨项目的任务 key：`<项目代码>-T-<编号>`（项目代码自己也可能带连字符，按最后一个 `-T-` 切）。同步过的项目
 /// 另认机器段、`~` 后缀等写法（[`crate::keyring::resolve_cross`]）；本机没有这个代码的项目时照原来的规则切。
-fn split_task_key(tx: &rusqlite::Connection, token: &str) -> Option<(String, i64)> {
-    if let Ok(Some(hit)) = crate::keyring::resolve_cross(tx, KeyClass::Task, token) {
-        return Some(hit);
+fn split_task_key(
+    tx: &rusqlite::Connection,
+    token: &str,
+) -> Result<Option<(String, i64)>, DomainError> {
+    if let Some(hit) = crate::keyring::resolve_cross(tx, KeyClass::Task, token)? {
+        return Ok(Some(hit));
     }
     let k = keys::normalize(token);
-    let (code, _) = k.rsplit_once("-T-")?;
+    let Some((code, _)) = k.rsplit_once("-T-") else {
+        return Ok(None);
+    };
     let code = code.to_owned();
-    keys::parse_task_key(&code, &k).map(|n| (code, n))
+    Ok(keys::parse_task_key(&code, &k).map(|n| (code, n)))
 }
 
 fn with_echo(v: Value, echo: Map<String, Value>) -> Value {

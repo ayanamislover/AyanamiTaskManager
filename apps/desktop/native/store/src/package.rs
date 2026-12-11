@@ -1805,20 +1805,29 @@ impl ExportStaging {
 
 /// 一个暂存目录：`root` 下的 `.staging/<ULID>`，钉住、排他新建，用完 [`Scratch::remove`]。按范围恢复旧 schema 的
 /// 备份时，迁移过的副本放在备份根下的这里（调用方持有附件锁）。
-pub(crate) struct Scratch(ExportStaging);
+/// 任何返回路径（包括中途的 `?`）上都会删掉：`Drop` 里删。
+pub(crate) struct Scratch(Option<ExportStaging>);
 
 impl Scratch {
     pub(crate) fn dir(&self) -> &Path {
-        &self.0.dir
+        self.0.as_ref().map_or(Path::new(""), |s| s.dir.as_path())
     }
 
     pub(crate) fn remove(self) {
-        self.0.remove();
+        drop(self);
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Some(s) = self.0.take() {
+            s.remove();
+        }
     }
 }
 
 pub(crate) fn scratch_in(root: &Path) -> Result<Scratch> {
-    fresh_staging(root).map(Scratch)
+    fresh_staging(root).map(|s| Scratch(Some(s)))
 }
 
 /// 先清掉上一次中断留下的暂存（调用方持有附件锁，同一时间只有一个导出或导入），再排他新建本次的。

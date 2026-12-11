@@ -31,7 +31,8 @@ use crate::errors::{
 };
 use crate::failure;
 use crate::launch::{
-    child_env, claude_arguments, launch_command, new_run_id, new_session_id, task_key_ok,
+    child_env, claude_arguments, launch_command, new_run_id, new_session_id, synced_task_key_ok,
+    task_key_ok,
 };
 use crate::ledger::{Gate, Ledger, LedgerLog, Loaded, Reservation, request_id_ok};
 use crate::outcome::{self, Outcome, identity_lost_message, log_has_result};
@@ -519,7 +520,11 @@ impl Dispatcher {
         if i.is_closed() {
             return Err(closed().into());
         }
-        if !task_key_ok(&input.key) {
+        // 同步过的项目另认机器段、`~` 写法（规格 §2.11）；从未同步的项目（及不存在的项目）只认原来的写法，
+        // 报错与原来相同，也不进账本。
+        if !task_key_ok(&input.key)
+            && !(synced_task_key_ok(&input.key) && i.service.project_synced(&input.project))
+        {
             return Err(invalid(format!("任务键格式不合法：{}", input.key)).into());
         }
         let Some(request_id) = input.request_id.as_deref() else {

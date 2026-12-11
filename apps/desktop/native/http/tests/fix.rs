@@ -105,13 +105,25 @@ fn an_ambiguous_key_is_retried_with_the_first_candidate() {
         ),
         (
             json!({"session": w.session, "items": [
-                {"task_key": "ATM-T-0001", "operation": "edit", "expected_version": 2, "title": "x"},
+                {"task_key": "ATM-T-0001", "operation": "edit", "expected_version": 2, "title": "ATM-T-0001",
+                 "description": "ATM-T-0001", "acceptance": ["ATM-T-0001"]},
                 {"task_key": "ATM-T-0009", "operation": "start"},
             ]}),
+            // 只换装编号的参数：标题、正文、验收条件里同样的文字原样保留。
             json!({"session": w.session, "items": [
-                {"task_key": "ATM-S1-T-0001", "operation": "edit", "expected_version": 7, "title": "x"},
+                {"task_key": "ATM-S1-T-0001", "operation": "edit", "expected_version": 7, "title": "ATM-T-0001",
+                 "description": "ATM-T-0001", "acceptance": ["ATM-T-0001"]},
                 {"task_key": "ATM-T-0009", "operation": "start"},
             ]}),
+        ),
+        (
+            // 编号出现在引用参数里（不是操作目标）：只换引用，expected_version 不动。
+            json!({"session": w.session, "task_key": "ATM-T-0009", "operation": "edit", "expected_version": 2,
+                   "depends_on": ["ATM-T-0001"], "note": "ATM-T-0001",
+                   "evidence": [{"kind": "atm_task", "value": "ATM-T-0001"}, {"kind": "url", "value": "ATM-T-0001"}]}),
+            json!({"session": w.session, "task_key": "ATM-T-0009", "operation": "edit", "expected_version": 2,
+                   "depends_on": ["ATM-S1-T-0001"], "note": "ATM-T-0001",
+                   "evidence": [{"kind": "atm_task", "value": "ATM-S1-T-0001"}, {"kind": "url", "value": "ATM-T-0001"}]}),
         ),
     ] {
         let args = args.as_object().unwrap().clone();
@@ -137,6 +149,42 @@ fn an_ambiguous_key_is_retried_with_the_first_candidate() {
         }
         assert_eq!(got, want, "{envelope}");
     }
+}
+
+/// KEY_AMBIGUOUS（`PROJECT_CODE`）：编号本身不变，带上第一个候选的项目重试。
+#[test]
+fn a_project_code_ambiguity_is_retried_with_the_first_project() {
+    let w = world("fix-project-code");
+    let agent = Principal::authenticated_agent(None);
+    let tool = tools::find("atm_task_get").unwrap();
+    let args = json!({"task_key": "ATM-S2-T-0012", "max_chars": 300})
+        .as_object()
+        .unwrap()
+        .clone();
+    let ctx = Ctx {
+        svc: &w.svc,
+        principal: &agent,
+        tool,
+        args: &args,
+    };
+    let e = DomainError::new(ErrorCode::KEY_AMBIGUOUS, "两个项目")
+        .reason("PROJECT_CODE")
+        .detail("input", "ATM-S2-T-0012")
+        .detail(
+            "candidates",
+            json!([
+                {"key": "ATM-S2-T-0012", "project": "ATM", "site": 2, "siteName": null, "title": "a", "version": 1},
+                {"key": "ATM-S2-T-0012", "project": "ATM-S2", "site": null, "siteName": null, "title": "b", "version": 1},
+            ]),
+        );
+    let envelope = serde_json::to_value(fix::envelope(e, Committed::No, &ctx)).unwrap();
+    fix::check(&envelope).unwrap();
+    assert_eq!(envelope["fix"]["kind"], "call", "{envelope}");
+    assert_eq!(envelope["fix"]["call"]["arguments"]["project"], "ATM");
+    assert_eq!(
+        envelope["fix"]["call"]["arguments"]["task_key"],
+        "ATM-S2-T-0012"
+    );
 }
 
 /// 任务相关的错误带 state：当前版本、状态、领取者是不是自己、合法操作。

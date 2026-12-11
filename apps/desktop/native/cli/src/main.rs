@@ -684,15 +684,23 @@ fn group_usage(group: &str) -> Words {
     }
 }
 
-/// `ATM-T-0001` → `ATM`（与 2.0 一样按任务键拆出项目代码，按最后一个 `-T-` 切）。同步过的项目的
-/// `~` 写法（`ATM-T-0001~K3XXXX`、`ATM~<ULID>`）也认（规格 §2.11），解析由服务完成。
-/// 机器段写法 `ATM-S2-T-0001` 照原来的规则得到 `ATM-S2`：CLI 不读库，分不出两种解释（ADR §4），
-/// 由服务端按项目上下文处理（TODO(WI-13)：CLI 与手机入口的项目代码歧义）。
+/// `ATM-T-0001` → `ATM`（与 2.0 一样按任务键拆出项目代码）。
+///
+/// TODO(WI-13): 同步过的项目的 `~` 后缀、`CODE~<ULID>` 与机器段写法（规格 §2.11）。CLI 在本地拆项目代码，
+/// 不知道项目有没有同步过；放宽这里会改变从未同步项目的本地校验，所以留给 CLI 与手机入口的 WI-13
+/// （例如先问服务项目状态，或由服务按编号定位项目）。
 fn project_of(key: &str) -> Result<String, String> {
-    atm_domain::keys::project_code_candidates(key, "T")
-        .into_iter()
-        .next()
-        .ok_or_else(|| i18n::invalid_task_key(key))
+    let upper = key.to_ascii_uppercase();
+    match upper.rfind("-T-") {
+        Some(at)
+            if at > 0
+                && upper.len() > at + 3
+                && upper[at + 3..].bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            Ok(upper[..at].to_owned())
+        }
+        _ => Err(i18n::invalid_task_key(key)),
+    }
 }
 
 /// 路径段与 query 值的百分号编码：只留 RFC 3986 的非保留字符。
@@ -1226,13 +1234,14 @@ mod tests {
         for bad in ["ATM", "ATM-T-", "-T-1", "ATM-T-1a"] {
             assert!(project_of(bad).is_err(), "{bad}");
         }
-        // 同步过的项目的写法（规格 §2.11）。
-        assert_eq!(project_of("ATM-T-0012~K3XA9Q"), Ok("ATM".into()));
-        assert_eq!(
-            project_of("atm~01jfz8m2q4g7r5t6y8v9w0x1y2"),
-            Ok("ATM".into())
-        );
-        assert_eq!(project_of("ATM-S2-T-0012"), Ok("ATM-S2".into()));
+        // 本地校验与原来逐字节相同（同步写法留给 WI-13）。
+        for bad in [
+            "ATM-T-0001 ",
+            "ATM-T-0012~K3XA9Q",
+            "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+        ] {
+            assert!(project_of(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

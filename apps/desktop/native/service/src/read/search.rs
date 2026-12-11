@@ -17,9 +17,9 @@ use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::Principal;
 use atm_domain::text::js_trim;
 use atm_store::search::{TermsError, fts_phrase, like_pattern, terms, uses_fts};
+use rusqlite::Transaction;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value as Sql;
-use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Debug)]
@@ -107,7 +107,9 @@ fn public_key(query: &str) -> Option<(&'static str, String)> {
 
 impl Service {
     /// 精确读取的公开 key 与它的项目（[`public_key`]）。同步过的项目另认机器段（`ATM-S2-T-0012`，项目代码按
-    /// ADR §4 去掉机器段）、`~` 后缀与 `CODE~<ULID>`；这些写法只在项目同步过时成立，从未同步的项目照原来的规则。
+    /// ADR §4 去掉机器段）、`~` 后缀与 `CODE~<ULID>`（按 ID 认是任务还是记录）；这些写法只在项目同步过时成立，
+    /// 从未同步的项目照原来的规则。没指定 project 而两种项目代码的解释都成立时是 `KEY_AMBIGUOUS`
+    /// （`reason: "PROJECT_CODE"`）。
     fn exact_key(
         &self,
         principal: &Principal,
@@ -115,45 +117,49 @@ impl Service {
         project: Option<&str>,
     ) -> Result<Option<(&'static str, String)>, DomainError> {
         let legacy = public_key(query);
-        let kinds = [("T", "WORK_ITEM"), ("D", "RECORD"), ("R", "RECORD")];
-        let mut cands: Vec<(&'static str, String)> = Vec::new();
-        for (letter, kind) in kinds {
-            for code in atm_domain::keys::project_code_candidates(query, letter) {
-                cands.push((kind, code));
-            }
-        }
-        // 原来的写法、且没有去掉机器段的第二个代码：不用查库，与原来相同。
-        let shorter = cands
+        let codes: Vec<String> = ["T", "D", "R"]
             .iter()
-            .any(|(_, c)| legacy.as_ref().is_some_and(|(_, l)| l != c));
-        if cands.is_empty() || (legacy.is_some() && !shorter) {
+            .flat_map(|l| atm_domain::keys::project_code_candidates(query, l))
+            .collect();
+        // 原来的写法、且没有去掉机器段的第二个代码：不用查库，与原来相同。
+        let shorter = codes
+            .iter()
+            .any(|c| legacy.as_ref().is_some_and(|(_, l)| l != c));
+        if codes.is_empty() || (legacy.is_some() && !shorter) {
+            return Ok(legacy);
+        }
+        // 指定了 project 且是原来的写法：照原来按指定的项目读。
+        if project.is_some() && legacy.is_some() {
             return Ok(legacy);
         }
         atm_domain::capability::require(principal, Capability::SearchRead)?;
-        let project = project.map(str::to_owned);
+        let (project, query) = (project.map(str::to_owned), query.to_owned());
         self.store()
             .read(move |tx| -> Result<_, DomainError> {
-                let synced = |code: &str| -> Result<Option<bool>, DomainError> {
-                    tx.query_row(
-                        "SELECT home_site IS NOT NULL FROM projects WHERE code = ?1",
-                        [code],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(db)
+                use atm_domain::keys::{KeyClass, RecordLetter};
+                let classes = [
+                    KeyClass::Task,
+                    KeyClass::Record(RecordLetter::Decision),
+                    KeyClass::Record(RecordLetter::Other),
+                ];
+                let mut hits = crate::keyring::interpretations(tx, &classes, &query)?;
+                // 同步写法只在同步过的项目里成立；原来的写法在它自己的项目里照旧成立。
+                hits.retain(|h| {
+                    h.keys.synced() || legacy.as_ref().is_some_and(|(_, l)| *l == h.code)
+                });
+                if let Some(p) = &project {
+                    let p = atm_domain::keys::normalize(p);
+                    hits.retain(|h| h.code == p);
+                }
+                let kind = |h: &crate::keyring::Interp| match h.class {
+                    KeyClass::Task => "WORK_ITEM",
+                    _ => "RECORD",
                 };
-                if let Some((kind, code)) = &legacy
-                    && synced(code)?.is_some()
-                {
-                    return Ok(Some((*kind, code.clone())));
+                match hits.len() {
+                    0 => Ok(legacy),
+                    1 => Ok(Some((kind(&hits[0]), hits[0].code.clone()))),
+                    _ => Err(crate::keyring::project_code_error(tx, &query, &hits)?),
                 }
-                for (kind, code) in cands {
-                    let target = project.clone().unwrap_or_else(|| code.clone());
-                    if synced(&target)? == Some(true) {
-                        return Ok(Some((kind, code)));
-                    }
-                }
-                Ok(legacy)
             })
             .map_err(crate::project::dom_read_error)
     }

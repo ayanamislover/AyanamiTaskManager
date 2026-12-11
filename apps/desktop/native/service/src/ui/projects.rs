@@ -179,9 +179,11 @@ impl Service {
                 )
                 .map_err(db)?
                 .query_map([&cx.p.id], |r| {
-                    Ok(json!({
+                    let no: i64 = r.get(1)?;
+                    let mut row = json!({
                         "id": r.get::<_, String>(0)?,
-                        "local_no": r.get::<_, i64>(1)?,
+                        // 同步过的项目：机器内序号，非原机器条目另给 `site`（ADR §6）；从未同步的照旧是存的值。
+                        "local_no": cx.p.keys.display_no(no).0,
                         "title": r.get::<_, String>(2)?,
                         "description": r.get::<_, String>(3)?,
                         "definition_of_done_json": r.get::<_, String>(4)?,
@@ -190,7 +192,9 @@ impl Service {
                         "version": r.get::<_, i64>(7)?,
                         "created_at": r.get::<_, String>(8)?,
                         "updated_at": r.get::<_, String>(9)?,
-                    }))
+                    });
+                    crate::keyring::put_site(&mut row, &cx.p.keys, no);
+                    Ok(row)
                 })
                 .map_err(db)?
                 .collect::<rusqlite::Result<_>>()
@@ -217,9 +221,10 @@ impl Service {
                 )
                 .map_err(db)?
                 .query_map(params![cx.p.id, objective], |r| {
-                    Ok(json!({
+                    let no: i64 = r.get(1)?;
+                    let mut row = json!({
                         "id": r.get::<_, String>(0)?,
-                        "local_no": r.get::<_, i64>(1)?,
+                        "local_no": cx.p.keys.display_no(no).0,
                         "objective_id": r.get::<_, String>(2)?,
                         "title": r.get::<_, String>(3)?,
                         "description": r.get::<_, String>(4)?,
@@ -231,7 +236,9 @@ impl Service {
                         "version": r.get::<_, i64>(10)?,
                         "created_at": r.get::<_, String>(11)?,
                         "updated_at": r.get::<_, String>(12)?,
-                    }))
+                    });
+                    crate::keyring::put_site(&mut row, &cx.p.keys, no);
+                    Ok(row)
                 })
                 .map_err(db)?
                 .collect::<rusqlite::Result<_>>()

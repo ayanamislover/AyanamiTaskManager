@@ -55,14 +55,6 @@ impl KeyClass {
         }
     }
 
-    /// 解析时最少的数字位数（W-012：记录至少 3 位）。
-    fn min_digits(self) -> usize {
-        match self {
-            KeyClass::Record(_) => 3,
-            _ => 1,
-        }
-    }
-
     /// 这类条目所在的表。
     pub fn table(self) -> &'static str {
         match self {
@@ -122,6 +114,8 @@ pub struct KeyParts {
 }
 
 /// 按「代码-[S<s>-]类-编号」拆一个**已规范化**（[`normalize`]）的编号；不判断机器号与编号的范围。
+/// 只给同步过的项目用：编号至少一位（§10.5：`ATM-D-7` 的 canon 是 `ATM-D-007`）。从未同步的项目走原来的
+/// `parse_*_key`（记录仍要求至少 3 位，W-012）。
 pub fn parse_parts(project_code: &str, class: KeyClass, text: &str) -> Option<KeyParts> {
     let rest = text.strip_prefix(project_code)?.strip_prefix('-')?;
     let (site, rest) = match machine_segment(rest) {
@@ -131,7 +125,7 @@ pub fn parse_parts(project_code: &str, class: KeyClass, text: &str) -> Option<Ke
     let digits = rest.strip_prefix(class.letter())?.strip_prefix('-')?;
     Some(KeyParts {
         site,
-        n: digits_value(digits, class.min_digits())?,
+        n: digits_value(digits, 1)?,
     })
 }
 

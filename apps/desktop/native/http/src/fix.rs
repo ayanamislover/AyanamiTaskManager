@@ -898,51 +898,96 @@ fn g_ambiguous(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix>
     })
 }
 
-/// 编号有不止一种含义（规格 §6.7.3）：把原调用里等于 `details.input` 的编号换成第一个候选的可直接写的编号；
-/// 同一个对象里带 `expected_version` 的换成候选的当前版本。
+/// 装编号的参数（工具 schema 里引用任务、记录、评审的字段）。只换这些字段里的编号，标题、正文、备注等原样保留。
+const KEY_FIELDS: &[&str] = &[
+    "task_key",
+    "parent_key",
+    "parent",
+    "request_key",
+    "review_task_key",
+    "work_item_key",
+    "depends_on",
+    "discovered_from",
+    "duplicate_of",
+    "superseded_by",
+    "supersedes",
+];
+
+/// 编号有不止一种含义（规格 §6.7.3）：
+/// - `PROJECT_CODE`：原调用带上第一个候选的 `project` 重试；
+/// - 其余（`RENUMBERED`、`SUFFIX`）：把原调用里**装编号的参数**中等于 `details.input` 的编号换成第一个候选的
+///   可直接写的编号；被换的是操作目标（`task_key`）时，同一对象里的 `expected_version` 换成候选的当前版本。
+///   证据里指向任务、记录的那一项（`{kind: atm_task|atm_record, value}` 或整条就是这个编号的文本）一并换。
 fn g_key_ambiguous(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     let input = e.details.get("input")?.as_str()?;
     let first = e.details.get("candidates")?.as_array()?.first()?;
+    if e.reason == Some("PROJECT_CODE") {
+        let project = first["project"].as_str()?;
+        return Some(Fix::Call {
+            call: original(ctx, |m| {
+                m.insert("project".into(), json!(project));
+            }),
+            why: format!(
+                "编号 {input} 可以是不止一个项目的：按 candidates 里的第一个项目（{project}）重试"
+            ),
+        });
+    }
     let key = first["key"].as_str()?;
     let version = first.get("version").filter(|v| v.is_i64()).cloned();
-    /// 换掉子树里等于 `input` 的编号，返回换没换过。
-    fn swap(v: &mut Value, input: &str, key: &str, version: Option<&Value>) -> bool {
-        let same = |s: &str| s.trim().eq_ignore_ascii_case(input.trim());
+    let same = |s: &str| s.trim().eq_ignore_ascii_case(input.trim());
+    /// 换掉子树里装编号的参数中等于 `input` 的编号，返回换没换过。
+    fn swap(
+        v: &mut Value,
+        same: &dyn Fn(&str) -> bool,
+        key: &str,
+        version: Option<&Value>,
+    ) -> bool {
         match v {
             Value::Object(m) => {
-                let (mut here, mut deeper) = (false, false);
-                for x in m.values_mut() {
+                let mut any = false;
+                let mut target = false;
+                let evidence_ref = m
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| matches!(k, "atm_task" | "atm_record"));
+                for (name, x) in m.iter_mut() {
+                    let is_key =
+                        KEY_FIELDS.contains(&name.as_str()) || (evidence_ref && name == "value");
                     match x {
-                        Value::String(s) if same(s) => {
+                        Value::String(s) if is_key && same(s) => {
                             *x = json!(key);
-                            here = true;
+                            any = true;
+                            target |= name == "task_key";
                         }
-                        Value::Array(list) if list.iter().any(|i| i.as_str().is_some_and(same)) => {
+                        Value::Array(list) if is_key || name == "evidence" => {
                             for i in list.iter_mut() {
-                                if i.as_str().is_some_and(same) {
-                                    *i = json!(key);
+                                match i {
+                                    Value::String(s) if same(s) => {
+                                        *i = json!(key);
+                                        any = true;
+                                    }
+                                    other => any |= swap(other, same, key, version),
                                 }
                             }
-                            here = true;
                         }
-                        other => deeper |= swap(other, input, key, version),
+                        other => any |= swap(other, same, key, version),
                     }
                 }
-                if here && let (Some(v), Some(slot)) = (version, m.get_mut("expected_version")) {
+                if target && let (Some(v), Some(slot)) = (version, m.get_mut("expected_version")) {
                     *slot = v.clone();
                 }
-                here || deeper
+                any
             }
             Value::Array(list) => list.iter_mut().fold(false, |any, x| {
                 // 每一项都要换（不能短路）。
-                let here = swap(x, input, key, version);
+                let here = swap(x, same, key, version);
                 any | here
             }),
             _ => false,
         }
     }
     let mut args = Value::Object(ctx.args.clone());
-    if !swap(&mut args, input, key, version.as_ref()) {
+    if !swap(&mut args, &same, key, version.as_ref()) {
         return None;
     }
     Some(Fix::Call {

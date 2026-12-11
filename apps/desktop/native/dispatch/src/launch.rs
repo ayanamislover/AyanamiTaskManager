@@ -9,9 +9,23 @@ use crate::config::{DispatchConfig, EFFORTS, PERMISSION_MODES, model_ok};
 use crate::errors::{DispatchError, invalid};
 
 /// `^[A-Z][A-Z0-9]*-T-\d{4,}$`：任务键会进命令行（`--name "ATM · <key>"`），入口处按它校验。
-/// 同步过的项目另有三种输出写法（规格 §2.11、§6.7.4）：机器段 `ATM-S2-T-0012`、后缀 `ATM-S2-T-0012~7RX4QD`
-/// （6～11 位 Crockford）、完整 ID `ATM~<26 位 ULID>`。字符仍只有大写字母、数字、`-`、`~`，进命令行没有可注入的字符。
 pub fn task_key_ok(key: &str) -> bool {
+    let Some((code, number)) = key.split_once("-T-") else {
+        return false;
+    };
+    let mut c = code.bytes();
+    c.next().is_some_and(|b| b.is_ascii_uppercase())
+        && c.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && number.len() >= 4
+        && number.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// 同步过的项目另有的三种输出写法（规格 §2.11、§6.7.4）：机器段 `ATM-S2-T-0012`、后缀 `ATM-S2-T-0012~7RX4QD`
+/// （6～11 位 Crockford）、完整 ID `ATM~<26 位 ULID>`。字符只有大写字母、数字、`-`、`~`，进命令行没有可注入的字符。
+///
+/// 只在目标项目同步过时才用（[`crate::dispatcher`] 入口先问项目）：从未同步的项目只认 [`task_key_ok`]，
+/// 报错与原来相同。
+pub fn synced_task_key_ok(key: &str) -> bool {
     let crockford = |s: &str| {
         s.bytes()
             .all(|b| b.is_ascii_digit() || (b.is_ascii_uppercase() && !b"ILOU".contains(&b)))
@@ -116,7 +130,8 @@ pub fn claude_arguments(
     key: &str,
     config: &DispatchConfig,
 ) -> Result<Vec<String>, DispatchError> {
-    if !task_key_ok(key) {
+    // 到这里的键已经过入口校验（同步过的项目才可能是 synced 写法）。
+    if !task_key_ok(key) && !synced_task_key_ok(key) {
         return Err(invalid(format!("任务键格式不合法：{key}")));
     }
     if !uuid_ok(session_id) {
@@ -431,7 +446,7 @@ mod tests {
             "ATM-T-0012~7RX4QD9ABCD",
             "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
         ] {
-            assert!(task_key_ok(key), "{key}");
+            assert!(!task_key_ok(key) && synced_task_key_ok(key), "{key}");
         }
         for key in [
             "ATM-S-T-0012",
@@ -443,7 +458,7 @@ mod tests {
             "~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
             "ATM-T-0012~7RX4QD & calc",
         ] {
-            assert!(!task_key_ok(key), "{key}");
+            assert!(!task_key_ok(key) && !synced_task_key_ok(key), "{key}");
         }
     }
 

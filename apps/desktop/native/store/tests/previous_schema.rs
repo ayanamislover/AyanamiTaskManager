@@ -294,3 +294,26 @@ fn a_newer_schema_backup_is_still_refused() {
             .any(|r| r.contains("|changed|"))
     );
 }
+
+/// 迁移副本做好之后、业务恢复之前失败（附件暂存目录的位置被一个文件占着）：副本照样删掉，备份本身不动。
+#[test]
+fn the_migrated_copy_is_removed_when_the_restore_fails_early() {
+    let w = world("early-failure");
+    let bytes = fs::read(w.dir.join("backups").join(&w.backup).join("atm.sqlite")).unwrap();
+    let blocker = w
+        .dir
+        .join("data")
+        .join("artifacts")
+        .join(".restore-staging");
+    fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+    fs::write(&blocker, b"not a directory").unwrap();
+    restore_project(&w.store, &w.backup, "PA", &opts(&w)).unwrap_err();
+    backup_untouched(&w, &bytes);
+    // 知识库不碰附件：用零预算让恢复事务失败。
+    let short = RestoreOptions {
+        budget: Duration::ZERO,
+        ..opts(&w)
+    };
+    restore_knowledge(&w.store, &w.backup, &short).unwrap_err();
+    backup_untouched(&w, &bytes);
+}

@@ -89,6 +89,10 @@
     { "home": null, "class": "T", "input": "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2", "ak": {}, "want": null },
     { "home": null, "class": "T", "input": "ATM-T-2000012", "ak": {}, "want": { "no": 2000012, "canon": "ATM-T-2000012", "ambiguous": false } },
     { "home": 0, "class": "RR", "input": "atm-s3-rr-5", "ak": {}, "want": { "no": 4000005, "canon": "ATM-S3-RR-0005", "ambiguous": false } },
-    { "home": 0, "class": "D", "input": "ATM-S1-D-007", "ak": {}, "want": { "no": 2000007, "canon": "ATM-S1-D-007", "ambiguous": false } }
+    { "home": 0, "class": "D", "input": "ATM-S1-D-007", "ak": {}, "want": { "no": 2000007, "canon": "ATM-S1-D-007", "ambiguous": false } },
+    { "home": 0, "class": "D", "input": "ATM-D-7", "ak": {}, "want": { "no": 7, "canon": "ATM-D-007", "ambiguous": false } },
+    { "home": 0, "class": "R", "input": "atm-s1-r-7", "ak": {}, "want": { "no": 2000007, "canon": "ATM-S1-R-007", "ambiguous": false } },
+    { "home": null, "class": "D", "input": "ATM-D-7", "ak": {}, "want": null },
+    { "home": null, "class": "D", "input": "ATM-D-007", "ak": {}, "want": { "no": 7, "canon": "ATM-D-007", "ambiguous": false } }
   ]
 }

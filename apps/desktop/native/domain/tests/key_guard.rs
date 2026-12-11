@@ -40,29 +40,75 @@ fn violations(text: &str) -> Vec<(usize, String)> {
     out
 }
 
-/// `(相对工作区根的路径, 理由)`。
-const ALLOWED: &[(&str, &str)] = &[
+/// `(相对工作区根的路径, 该行里的片段, 理由)`：按**具体那一行**放行，同一个文件里新加的手拼手切照样变红
+/// （评审第 1 轮 P2-02）。每一条都必须还真的命中。
+const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "domain/src/keys.rs",
-        "旧写法的格式化与解析本身（只在 ProjectKeys 里用）",
+        r#"format!("{project_code}-T-{local_no:04}")"#,
+        "旧写法的格式化本身（只在 ProjectKeys 里用）",
+    ),
+    (
+        "domain/src/keys.rs",
+        r#"format!("{project_code}-B-{local_no:04}")"#,
+        "同上",
+    ),
+    (
+        "domain/src/keys.rs",
+        r#"format!("{project_code}-RR-{local_no:04}")"#,
+        "同上",
+    ),
+    (
+        "domain/src/keys.rs",
+        r#"format!("{project_code}-RS-{local_no:04}")"#,
+        "同上",
+    ),
+    (
+        "cli/src/main.rs",
+        r#"upper.rfind("-T-")"#,
+        "CLI 本地按原规则拆项目代码；同步写法留给 WI-13（TODO(WI-13)）",
     ),
     (
         "dispatch/src/launch.rs",
-        "派单键进命令行前的字符白名单校验，不解析编号",
+        r#"key.split_once("-T-")"#,
+        "派单键进命令行前的字符白名单（原写法），不解析编号",
+    ),
+    (
+        "dispatch/src/launch.rs",
+        r#"body.split_once("-T-")"#,
+        "派单键进命令行前的字符白名单（同步写法），不解析编号",
     ),
     (
         "service/src/read/lists.rs",
+        r#"k.rsplit_once("-T-")"#,
         "跨项目 key 查询的旧规则兜底：本机没有这个代码的项目时照原来切（resolve_cross 优先）",
     ),
     (
         "store/src/package.rs",
+        "\"SELECT p.code, p.code || '-T-'",
         "CSV 导出：从未同步的项目逐字节保持原来的 SQL 拼法，同步过的由 ProjectKeys 覆盖",
     ),
     (
+        "store/src/package.rs",
+        "ELSE p.code || '-T-'",
+        "同上（父任务列）",
+    ),
+    (
         "store/src/legacy.rs",
+        "promoted_work_item_key = p.code || '-T-'",
         "2.x 数据转换：转换来的项目从未同步，编号就是旧写法",
     ),
-    ("store/src/legacy/jsonfiles.rs", "2.x 数据转换：同上"),
+    ("store/src/legacy.rs", "meta.project_code || '-T-'", "同上"),
+    (
+        "store/src/legacy/jsonfiles.rs",
+        "dispatch_runs.task_key = p.code || '-T-'",
+        "同上",
+    ),
+    (
+        "store/src/legacy/jsonfiles.rs",
+        "d.task_key = p.code || '-T-'",
+        "同上",
+    ),
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -104,23 +150,21 @@ fn production_code_never_splices_or_splits_keys_by_hand() {
         files.len()
     );
     let mut found = Vec::new();
-    let mut allowed_seen = Vec::new();
+    let mut used = vec![0usize; ALLOWED.len()];
     for f in &files {
         let rel = f
             .strip_prefix(&root)
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        let hits = violations(&fs::read_to_string(f).unwrap());
-        if hits.is_empty() {
-            continue;
-        }
-        if ALLOWED.iter().any(|(p, _)| *p == rel) {
-            allowed_seen.push(rel);
-            continue;
-        }
-        for (line, text) in hits {
-            found.push(format!("{rel}:{line}: {text}"));
+        for (line, text) in violations(&fs::read_to_string(f).unwrap()) {
+            match ALLOWED
+                .iter()
+                .position(|(p, frag, _)| *p == rel && text.contains(frag))
+            {
+                Some(i) => used[i] += 1,
+                None => found.push(format!("{rel}:{line}: {text}")),
+            }
         }
     }
     assert!(
@@ -128,11 +172,11 @@ fn production_code_never_splices_or_splits_keys_by_hand() {
         "build keys through ProjectKeys (domain/src/project_keys.rs), not by hand:\n{}",
         found.join("\n")
     );
-    // 白名单不留死条目：每一条都还真的有命中。
-    for (p, why) in ALLOWED {
-        assert!(
-            allowed_seen.iter().any(|s| s == p),
-            "stale allow-list entry {p} ({why})"
+    // 白名单不留死条目、也不一条放行多行：每一条恰好命中一行。
+    for ((p, frag, why), n) in ALLOWED.iter().zip(&used) {
+        assert_eq!(
+            *n, 1,
+            "allow-list entry {p} / {frag} ({why}) matched {n} lines"
         );
     }
 }

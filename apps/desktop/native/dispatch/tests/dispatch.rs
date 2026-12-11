@@ -561,3 +561,35 @@ fn the_status_reports_the_claude_install_and_the_ledger() {
     );
     d.close();
 }
+
+/// WI-01（规格 §2.11）：同步写法的任务键只在项目同步过时才进入派单流程；从未同步的项目与原来一样在入口报
+/// 「任务键格式不合法」，带 requestId 的也不记账本、不排队、不起会话。
+#[test]
+fn synced_key_shapes_are_only_admitted_for_synced_projects() {
+    let w = world("synced-keys");
+    let key = w.seed_task("ATM", "第一个");
+    assert_eq!(key, "ATM-T-0001");
+    let d = w.dispatcher();
+    w.enable(&d, json!({}));
+    let shapes = [
+        "ATM-S1-T-0001",
+        "ATM-T-0001~ABCDEF",
+        "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+    ];
+    for (i, shape) in shapes.iter().enumerate() {
+        let e = d.enqueue(&user(), &desktop(shape)).unwrap_err();
+        assert_eq!(code(e.clone()), "DISPATCH_INVALID_ARGUMENT", "{shape}");
+        assert_eq!(e.message(), format!("任务键格式不合法：{shape}"));
+        let id = command_id(atm_sync::time::now_ms(), 100 + i as u32);
+        let e = d.enqueue(&phone("c"), &mobile(shape, &id)).unwrap_err();
+        assert_eq!(code(e), "DISPATCH_INVALID_ARGUMENT", "{shape}");
+    }
+    assert_eq!(w.count("SELECT COUNT(*) FROM dispatch_requests"), 0);
+    assert_eq!(w.count("SELECT COUNT(*) FROM dispatch_runs"), 0);
+    assert_eq!(w.spawns(), 0);
+
+    // 项目同步过（原机器是 1）：`S<home>` 写法直接定位原机器那条，照常派单。
+    w.sql_batch("UPDATE projects SET home_site = 1 WHERE code = 'ATM'");
+    let view = d.enqueue(&user(), &desktop("ATM-S1-T-0001")).unwrap();
+    wait_state(&d, view["run"].as_str().unwrap(), "succeeded");
+}
