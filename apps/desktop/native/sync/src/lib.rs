@@ -24,6 +24,7 @@ pub mod dpapi;
 pub mod errors;
 pub mod feed;
 pub mod host;
+pub mod outbound;
 pub mod relay;
 pub mod scheduler;
 pub mod secrets;

@@ -235,8 +235,9 @@ fn a_later_flush_drops_what_the_transaction_no_longer_needs() {
     assert!(held(&c).is_empty());
 }
 
-/// 评审 R4-P2-01：同一事务里既写暂扣的 P1，又写 P2 与知识库，两次 flush，提交后重开。P1 的单元与事件全部留标脏、
-/// 一点不发；P2 的单元、事件与知识库照常发出，第二次 flush 的重算不撤掉它们；流水位只有发出的项目才有。
+/// 评审 R4-P2-01：同一事务里既写暂扣的 P1，又写 P2 与知识库，两次 flush，提交后重开。P1 的单元与事件、知识库
+/// （共享范围，R5-P1-01）全部留标脏、一点不发；P2 的单元与事件照常发出，第二次 flush 的重算不撤掉它们；流水位
+/// 只有发出的项目才有。
 #[test]
 fn one_transaction_spanning_a_withheld_project_and_others_keeps_them_apart() {
     let (db, mut c) = setup("withhold-mixed");
@@ -284,8 +285,11 @@ fn one_transaction_spanning_a_withheld_project_and_others_keeps_them_apart() {
         assert!(op(&p2_ops, "wic", &json!(id)).is_some(), "P2 {id}");
     }
     assert!(p2.iter().any(|o| o.rec.ev.iter().any(|e| e["id"] == "E8")));
-    let kb: Vec<_> = new.iter().filter(|o| o.project.is_empty()).collect();
-    assert!(op(&kb[0].rec.ops, "kb", &json!("old")).is_some());
+    // 知识库是共享范围：有项目暂扣，它就一并暂扣（评审 R5-P1-01）。
+    assert!(
+        new.iter().all(|o| !o.project.is_empty()),
+        "the knowledge base is held too"
+    );
     for o in &new {
         let text = o.rec.to_json().to_string();
         assert!(!text.contains("external") && !text.contains("p1a") && !text.contains("p1b"));
@@ -295,7 +299,7 @@ fn one_transaction_spanning_a_withheld_project_and_others_keeps_them_apart() {
         .into_iter()
         .map(|u| u.0)
         .collect();
-    assert_eq!(projects.into_iter().collect::<Vec<_>>(), ["P1"]);
+    assert_eq!(projects.into_iter().collect::<Vec<_>>(), ["", "P1"]);
     let h = held(&c);
     for u in [
         unit("wic", "W2"),
@@ -322,29 +326,32 @@ fn one_transaction_spanning_a_withheld_project_and_others_keeps_them_apart() {
     assert_eq!(last_p2, p2.last().unwrap().q);
 }
 
-/// 评审 R4-P1-01：知识库修订的 `publishedBy` 带着作者会话所在的项目。作者来自暂扣的 P1 时，知识库一并暂扣
-/// （它的 `agentId` 可能正是外部改过的会话值）；之后即使作者换成 P2，知识库在用户处理前也继续暂扣，先前的作者
-/// 不会被带出去。作者来自正常项目时照常发布。
+/// 评审 R5-P1-01：知识库是共享范围（作者身份、从项目记录提炼的正文、手工复制都能把项目内容带进来），不追踪
+/// 来源：只要有任何项目暂扣，知识库的写入就一并暂扣，与作者是谁、有没有 `publishedBy` 无关；没有暂扣项目时照常
+/// 发布。暂扣时写过的知识留行，之后即使所有项目的外部行都清掉，知识库也要等用户处理（TODO(WI-11)）。
 #[test]
-fn knowledge_authored_from_a_withheld_project_is_withheld_with_the_knowledge_base() {
+fn any_withheld_project_withholds_the_knowledge_base() {
     let (db, mut c) = setup("withhold-kb");
     knowledge(&c);
     capture(&c, "", &["kb"]);
-    external(
-        &db,
-        "UPDATE work_items SET title = 'external' WHERE project_id = 'P1' AND id = 'W2'",
-    );
-    // 每次保存是一条新修订（修订不可改），头指向它；作者的项目写在 `publishedBy.projectId`。
+    // 每次保存是一条新修订（修订不可改），头指向它；`author` 为 None 时没有 `publishedBy`（用户保存）。
     let mut revision = 1;
-    let mut save = |c: &mut Connection, project: &str| {
+    let mut save = |c: &mut Connection, author: Option<&str>, body: &str| {
         revision += 1;
         let tx = c.transaction().unwrap();
+        let by = match author {
+            Some(p) => format!(
+                ", '$.publishedBy', json_object('type', 'AGENT', 'agentId', 'claude', 'sessionId', 'S1', 'projectId', '{p}')"
+            ),
+            None => String::new(),
+        };
         tx.execute(
-            "INSERT INTO knowledge_revisions (entry_id, revision, revision_id, snapshot)
-             SELECT 'K1', ?1, 'KR' || ?1, json_set(snapshot, '$.revision', ?1, '$.publishedBy',
-               json_object('type', 'AGENT', 'agentId', 'claude', 'sessionId', 'S1', 'projectId', ?2))
-             FROM knowledge_revisions WHERE entry_id = 'K1' AND revision = 1",
-            rusqlite::params![revision, project],
+            &format!(
+                "INSERT INTO knowledge_revisions (entry_id, revision, revision_id, snapshot)
+                 SELECT 'K1', ?1, 'KR' || ?1, json_set(snapshot, '$.revision', ?1, '$.bodyMarkdown', ?2{by})
+                 FROM knowledge_revisions WHERE entry_id = 'K1' AND revision = 1"
+            ),
+            rusqlite::params![revision, body],
         )
         .unwrap();
         tx.execute(
@@ -356,20 +363,94 @@ fn knowledge_authored_from_a_withheld_project_is_withheld_with_the_knowledge_bas
         sync::flush(&tx).unwrap();
         tx.commit().unwrap();
     };
-    save(&mut c, "P2");
+    save(&mut c, Some("P2"), "clean");
     let last = outbox(&c).pop().unwrap();
     assert_eq!(last.project, "");
     assert!(op(&last.rec.ops, "kb", &json!("old")).is_some());
+    external(
+        &db,
+        "UPDATE records SET summary = 'external' WHERE project_id = 'P1' AND id = 'RA'",
+    );
     let before = raw_state(&c);
-    save(&mut c, "P1");
+    // 用户保存（没有作者），正文来自暂扣项目的记录：照样暂扣。
+    save(&mut c, None, "external");
+    save(&mut c, Some("P2"), "p2 author");
     assert_eq!(raw_state(&c), before);
     assert!(sync::withheld(&c).unwrap().contains(&(
         String::new(),
         "kb".to_string(),
         "\"old\"".to_string()
     )));
-    save(&mut c, "P2");
-    assert_eq!(raw_state(&c), before, "the knowledge base stays withheld");
+    // 项目 P1 的外部行清掉之后，知识库自己的暂扣行还在，仍然暂扣（等用户处理）。
+    external(&db, "DELETE FROM sync_dirty WHERE project_id = 'P1'");
+    save(&mut c, Some("P2"), "later");
+    assert_eq!(raw_state(&c), before);
+}
+
+/// 共享范围只有知识库：复制单元里项目表达式不是本行项目 id 的只有 `kb`。新增别的共享范围时这里变红，提醒把它
+/// 加进 `capture::run` 的共享范围规则（评审 R5-P1-01）。
+#[test]
+fn the_knowledge_base_is_the_only_shared_scope() {
+    let shared: Vec<&str> = atm_store::sync_schema::UNITS
+        .iter()
+        .filter(|u| !(u.project.contains("project_id") || u.project == "{r}.id"))
+        .map(|u| u.code)
+        .collect();
+    assert_eq!(shared, ["kb"]);
+}
+
+/// 评审 R5-P2-01：事务稳定性保护的直接验证。正常生产路径里，一个项目在事务中不会从「已发布」变成「暂扣」；这里
+/// 用测试注入造出这个情形——事务里插一行 P1 的标脏，再从本连接的归属里拿掉它，让它看起来像外部行。flush 报
+/// `SYNC_QUARANTINE_CHANGED`，之后的 flush 报 `SYNC_FLUSH_FAILED`，提交被否决；回滚后业务行与同步状态都回到
+/// 事务开始时。
+#[test]
+fn a_project_turning_withheld_mid_transaction_fails_the_transaction() {
+    let (_db, mut c) = setup("withhold-changed");
+    write(
+        &mut c,
+        "UPDATE work_items SET title = 'synced' WHERE project_id = 'P1' AND id = 'W1'",
+    );
+    let before = raw_state(&c);
+    {
+        let tx = c.transaction().unwrap();
+        tx.execute(
+            "UPDATE work_items SET title = 't1' WHERE project_id = 'P1' AND id = 'W1'",
+            [],
+        )
+        .unwrap();
+        sync::flush(&tx).unwrap();
+        tx.execute(
+            "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('P1', 'wic', '\"W2\"')",
+            [],
+        )
+        .unwrap();
+        let hooks = sync_hooks::of(&tx).unwrap();
+        hooks.take_marks();
+        tx.execute(
+            "UPDATE work_items SET title = 't2' WHERE project_id = 'P1' AND id = 'W1'",
+            [],
+        )
+        .unwrap();
+        let e = sync::flush(&tx).unwrap_err();
+        assert_eq!(sync::internal_reason(&e), Some("SYNC_QUARANTINE_CHANGED"));
+        let e = sync::flush(&tx).unwrap_err();
+        assert_eq!(sync::internal_reason(&e), Some("SYNC_FLUSH_FAILED"));
+        let e = tx.commit().unwrap_err();
+        assert!(
+            matches!(&e, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation),
+            "{e:?}"
+        );
+    }
+    assert_eq!(raw_state(&c), before);
+    let title: String = c
+        .query_row(
+            "SELECT title FROM work_items WHERE project_id = 'P1' AND id = 'W1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(title, "synced");
+    assert_eq!(count(&c, "SELECT count(*) FROM sync_dirty"), 0);
 }
 
 /// R2-P2-01：一次 flush 失败后，之后的 flush 一律报错、提交被否决，直到回滚；回滚后一切照常。

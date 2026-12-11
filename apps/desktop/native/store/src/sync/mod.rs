@@ -183,6 +183,10 @@ fn flush_unhooked(_conn: &Connection) -> rusqlite::Result<Flushed> {
 ///   只能保留为本机历史。恢复写入本身不能再被当成外部修改。
 ///
 /// 返回 `(project_id, unit_type, unit_id)`，按第一次标脏的顺序，同一单元只列一次。
+///
+/// 知识库（项目 `""`）是共享范围：只要有任何项目暂扣，知识库就一并暂扣（`capture::run`，评审 R5-P1-01），
+/// 写过的知识条目也留行。TODO(WI-11)：知识库的行在**全部**项目都处理完之后才一起解除——先处理项目、最后处理
+/// 知识库；还有项目暂扣时不能单独解除知识库。解除（删掉暂扣行）的事务提交后调用 [`note_release`]。
 pub fn withheld(conn: &Connection) -> rusqlite::Result<Vec<(String, String, String)>> {
     if !has_table(conn, "sync_dirty")? {
         return Ok(Vec::new());
@@ -204,6 +208,20 @@ pub fn withheld(conn: &Connection) -> rusqlite::Result<Vec<(String, String, Stri
         }
     }
     Ok(out)
+}
+
+static RELEASES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 本进程里暂扣被解除过几次。外部直接改库只会**增加**暂扣行；删掉暂扣行只有本进程的用户出口（WI-11）会做。
+/// 读者在读内容之前记下它、发出之前再比一次，就知道中间有没有解除（手机回执用，`atm_sync::outbound`）：
+/// 增加由「发出前再查一次暂扣」挡住，解除由这个计数挡住。
+pub fn release_generation() -> u64 {
+    RELEASES.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// TODO(WI-11)：删掉暂扣行（「发布这些本机修改」或「丢弃、按云端恢复」）的事务提交之后调用。
+pub fn note_release() {
+    RELEASES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
 fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {

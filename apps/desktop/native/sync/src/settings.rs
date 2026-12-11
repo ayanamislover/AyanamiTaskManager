@@ -257,7 +257,10 @@ pub fn revoke_space(
         lifetime: None,
         sleep: None,
     })?;
-    store.write_revoked(&json!({ "v": 1, "at": at, "host": { "id": host.0, "name": host.1 } }))?;
+    crate::outbound::revoked(
+        &store,
+        &json!({ "v": 1, "at": at, "host": { "id": host.0, "name": host.1 } }),
+    )?;
     Ok(())
 }
 

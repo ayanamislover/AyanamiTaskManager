@@ -633,3 +633,57 @@ fn a_phone_cannot_do_anything_but_create_and_dispatch() {
     assert_eq!(w.task_keys("ALPHA").len(), 2);
     c.stop();
 }
+
+/// 评审 WI-03 R5-P1-03：命令所属项目在多台电脑同步里暂扣（库里有外部直接改库留下的标脏）时，建任务、派单都不
+/// 执行，回执由出口换成固定的「项目暂扣中」，只有命令 ID、时间与错误码，不带任何业务字段（任务状态、领取会话、
+/// key、项目名都没有）。另一个项目照常。
+#[test]
+fn commands_for_a_withheld_project_get_a_generic_ack_and_do_nothing() {
+    let w = world(
+        "cmd-withheld",
+        &[("PA", "ALPHA", true), ("PB", "BETA", true)],
+    );
+    let key = w.seed_task("ALPHA", "已有任务");
+    let dispatch = Arc::new(FakeDispatch::default());
+    let c = w.connector_with(Opts {
+        dispatch: Some(dispatch.clone() as Arc<dyn DispatchPort>),
+        ..Opts::default()
+    });
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+    raw.execute(
+        "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PA', 'wic', '\"X\"')",
+        [],
+    )
+    .unwrap();
+    let before = w.task_keys("ALPHA");
+    for input in [
+        json!({ "type": "task.create", "body": { "project": "ALPHA", "title": "不该建出来", "dispatch": true } }),
+        json!({ "type": "task.dispatch", "body": { "project": "ALPHA", "key": key } }),
+    ] {
+        let id = phone.send(input);
+        let ack = phone.await_ack(&id);
+        let mut fields: Vec<&str> = ack
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(fields, ["at", "error", "id", "ok", "v"], "{ack}");
+        assert_eq!(ack["ok"], json!(false));
+        assert_eq!(ack["error"]["code"], "PROJECT_WITHHELD");
+        let text = ack.to_string();
+        assert!(!text.contains("ALPHA") && !text.contains(&key) && !text.contains("已有任务"));
+    }
+    assert_eq!(w.task_keys("ALPHA"), before, "nothing created");
+    assert!(
+        dispatch.calls.lock().unwrap().is_empty(),
+        "nothing dispatched"
+    );
+    let id = phone
+        .send(json!({ "type": "task.create", "body": { "project": "BETA", "title": "照常" } }));
+    assert_eq!(phone.await_ack(&id)["ok"], json!(true));
+    c.stop();
+}

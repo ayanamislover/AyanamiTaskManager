@@ -13,7 +13,8 @@ use atm_domain::capability::Capability;
 use atm_domain::error::ErrorCode;
 use atm_domain::work::Operation;
 use atm_service::fp::JsValue;
-use atm_service::knowledge::{AgentSave, Content};
+use atm_service::knowledge::{AgentSave, Content, SourceRef, UserSave};
+use atm_service::memory::RecordRequest;
 use atm_service::receipts::ReceiptScope;
 use atm_service::work::Target;
 use atm_service::work::{EditFields, PatchItem};
@@ -278,6 +279,115 @@ fn a_knowledge_save_authored_from_a_withheld_project_is_withheld() {
         held.contains(&(String::new(), "kb".into(), "\"tainted\"".into())),
         "{held:?}"
     );
+}
+
+/// 评审 R5-P1-01（服务层），评审给的生产路径：PA 的一条记录被外部改了正文；用户把它预览成知识草稿、按原样保存
+/// （用户保存没有 `publishedBy`，只有来源引用）。知识库是共享范围，有项目暂扣就一并暂扣：本机照常保存，发件表
+/// 不增加，外部正文没有出去，暂扣列表里有这条知识。
+#[test]
+fn a_record_distilled_into_knowledge_while_its_project_is_withheld_is_withheld() {
+    let w = world("sync-capture-distill");
+    sync_pa(&w);
+    w.exec("INSERT INTO sync_scope VALUES ('PA', 'records'); INSERT INTO sync_scope VALUES ('', 'kb');");
+    let r = w
+        .svc
+        .create_record(
+            &agent(),
+            &w.target(Some("S1")),
+            RecordRequest {
+                detail: "正文".into(),
+                ..RecordRequest::new("DECISION", "用单库", "摘要")
+            },
+        )
+        .unwrap();
+    let key = r.result["record"]["key"].as_str().unwrap().to_owned();
+    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+    raw.execute(
+        "UPDATE records SET detail = '外部正文' WHERE project_id = 'PA' AND title = '用单库'",
+        [],
+    )
+    .unwrap();
+    drop(raw);
+    let draft = w.svc.preview_record(&user(), "ATM", &key).unwrap();
+    assert_eq!(draft["bodyMarkdown"], "外部正文");
+    let records = w.count("SELECT count(*) FROM sync_outbox");
+    w.svc
+        .knowledge_save(
+            &user(),
+            UserSave {
+                content: Content {
+                    slug: "distilled".into(),
+                    title: draft["title"].as_str().unwrap().into(),
+                    summary: draft["summary"].as_str().unwrap().into(),
+                    body_markdown: draft["bodyMarkdown"].as_str().unwrap().into(),
+                    source_refs: vec![SourceRef {
+                        kind: "project_record".into(),
+                        reference: key.clone(),
+                        source_version: draft["sourceRef"]["sourceVersion"].as_i64(),
+                        project_id: draft["sourceRef"]["projectId"].as_str().map(str::to_owned),
+                        record_id: draft["sourceRef"]["recordId"].as_str().map(str::to_owned),
+                    }],
+                    ..Content::default()
+                },
+                ..UserSave::default()
+            },
+            "u-distill",
+        )
+        .unwrap();
+    assert_eq!(w.count("SELECT count(*) FROM sync_outbox"), records);
+    let all: Vec<String> = w
+        .svc
+        .store()
+        .read(|tx| {
+            tx.prepare("SELECT tx_json FROM sync_outbox")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .unwrap();
+    assert!(all.iter().all(|j| !j.contains("外部正文")));
+    let held = w
+        .svc
+        .store()
+        .read(|tx| atm_store::sync::withheld(tx))
+        .unwrap();
+    assert!(
+        held.contains(&(String::new(), "kb".into(), "\"distilled\"".into())),
+        "{held:?}"
+    );
+}
+
+/// 评审 R5-P1-02：`read_consistent` 里的读都落在同一个快照上。确定性的同步点：在读暂扣集合之后、读任务内容
+/// 之前，用另一个连接提交一次外部改库（改标题并留下标脏）。快照里两者都看不到这次提交，暂扣集合与内容一致；
+/// 出了 `read_consistent` 再读，两者都看得到。
+#[test]
+fn a_consistent_read_sees_the_withheld_set_and_the_content_from_one_snapshot() {
+    let w = world("sync-consistent-read");
+    sync_pa(&w);
+    let key = w.task("原标题");
+    let (held, title) = w
+        .svc
+        .read_consistent(|| {
+            let held = w.svc.sync_withheld_projects(&user()).unwrap();
+            let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+            raw.execute(
+                "UPDATE work_items SET title = '外部标题' WHERE project_id = 'PA' AND title = '原标题'",
+                [],
+            )
+            .unwrap();
+            (held, w.col(&key, "title"))
+        })
+        .unwrap();
+    assert!(held.is_empty());
+    assert_eq!(title, json!("原标题"));
+    assert_eq!(
+        w.svc
+            .sync_withheld_projects(&user())
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        ["ATM"]
+    );
+    assert_eq!(w.col(&key, "title"), json!("外部标题"));
 }
 
 /// 一次直接走 `Service::write` 的写入：action 改一个复制列，`settle_in_action` 决定它自己落不落账。

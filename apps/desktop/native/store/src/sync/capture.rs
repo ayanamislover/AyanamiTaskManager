@@ -152,7 +152,10 @@ pub(crate) fn run(
     // 所以本事务在这个项目里什么都不发。这些行在事务里不会变（单写者；本连接插的行都是自己的），所以一个项目
     // 在整个事务里要么一直暂扣、要么一直不暂扣，后一次 flush 不会撤回前一次发出的内容。
     let mut held: BTreeSet<String> = foreign.iter().map(|u| u.0.clone()).collect();
-    if !held.is_empty() && kb_from_held(conn, st, &held)? {
+    // 共享范围（评审 R5-P1-01）：知识库（项目 `""`）不属于任何项目，却能吸收任何项目的内容（作者身份、从项目记录
+    // 提炼的正文、用户手工复制……），无法逐条追踪来源。所以只要有任何项目暂扣，知识库就一并暂扣。复制单元里只有
+    // 它一个共享范围（`sync_schema::UNITS` 里项目表达式不是本行项目 id 的只有 `kb`）。
+    if held.iter().any(|p| !p.is_empty()) {
         held.insert(String::new());
     }
     if let Some(p) = held.intersection(&st.published).next() {
@@ -186,40 +189,6 @@ pub(crate) fn run(
         records::write(conn, st, &space, &project)?;
     }
     Ok(touched)
-}
-
-/// 跨范围来源（评审 R4-P1-01）：知识库修订的 `publishedBy` 带着作者会话所在项目的 `projectId` 与会话的
-/// `agentId`（`service/src/knowledge.rs` 的 Agent 保存）。作者项目暂扣时，这个 `agentId` 可能正是外部改过的值，
-/// 所以本事务写到的知识条目只要有一条的作者来自暂扣项目，知识库（项目 `""`）就整体暂扣。暂扣留下的标脏让知识库
-/// 在以后的事务里继续暂扣，直到用户处理，所以之后再改这条知识也不会把这个作者带出去。
-/// 这是生产代码里唯一从别的项目复制值进复制单元的路径（核对见 WI-03 r4 回应的通道表）。
-fn kb_from_held(
-    conn: &Connection,
-    st: &TxState,
-    held: &BTreeSet<String>,
-) -> rusqlite::Result<bool> {
-    let Some(kb) = units::unit("kb") else {
-        return Ok(false);
-    };
-    for (project, code, id_text) in &st.units {
-        if !project.is_empty() || code != kb.code {
-            continue;
-        }
-        let id: Value = serde_json::from_str(id_text)
-            .map_err(|e| internal("SYNC_UNIT_ID", format!("{code} {id_text}：{e}")))?;
-        let Some(row) = units::read_row(conn, kb, project, &id, None)? else {
-            continue;
-        };
-        let source = row
-            .mirror
-            .get("snapshot")
-            .and_then(|s| s.pointer("/publishedBy/projectId"))
-            .and_then(Value::as_str);
-        if source.is_some_and(|p| held.contains(p)) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// 把本事务写过的原始状态恢复成事务开始时的样子（重算之前）。

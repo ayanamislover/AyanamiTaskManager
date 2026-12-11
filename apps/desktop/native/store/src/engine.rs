@@ -691,15 +691,52 @@ impl Store {
 
     /// 在一个只读事务里读。闭包里不要做网络、进程或文件 IO，也不要做长计算：快照在闭包返回前一直占着，
     /// 而预算只能当场中断 SQL（见 `Config::read_budget`）。
+    ///
+    /// 在 [`Store::read_pinned`] 里调用时（同一线程、同一个 Store），不另开事务，直接用钉住的那个读事务。
     pub fn read<R, E, F>(&self, f: F) -> Result<R, ReadError<E>>
     where
         F: FnOnce(&Transaction<'_>) -> Result<R, E>,
     {
+        if let Some(tx) = pinned(self.pin_key()) {
+            // SAFETY: 指针来自本线程正在执行的 `read_pinned` 栈帧里的事务，`read_pinned` 返回前一直有效；
+            // 它在返回（含展开）前清掉登记，所以这里拿到的指针不会悬空。
+            let tx = unsafe { &*tx };
+            return f(tx).map_err(ReadError::Rejected);
+        }
         let mut reader = self.take_reader()?;
         let result = run_read(&mut reader, self.config.read_budget, &self.stats, f);
         lock(&self.pool.idle).push(reader);
         self.pool.returned.notify_one();
         result
+    }
+
+    /// 在同一个只读事务里做一组读（评审 WI-03 R5-P1-02：手机快照的暂扣检查与内容读取要看到同一个快照）。
+    /// 闭包里本线程对这个 Store 的每一次 [`Store::read`]（包括经服务层的读接口）都落在同一个事务上；
+    /// 预算按整组计算。嵌套调用直接执行闭包。
+    pub fn read_pinned<R, F>(&self, f: F) -> Result<R, ReadError<std::convert::Infallible>>
+    where
+        F: FnOnce() -> R,
+    {
+        let key = self.pin_key();
+        if pinned(key).is_some() {
+            return Ok(f());
+        }
+        self.read(|tx| {
+            let ptr: *const Transaction<'static> = (tx as *const Transaction<'_>).cast();
+            PINNED.with(|p| p.set(Some((key, ptr))));
+            struct Unpin;
+            impl Drop for Unpin {
+                fn drop(&mut self) {
+                    PINNED.with(|p| p.set(None));
+                }
+            }
+            let _unpin = Unpin;
+            Ok(f())
+        })
+    }
+
+    fn pin_key(&self) -> usize {
+        Arc::as_ptr(&self.shared) as usize
     }
 
     fn take_reader<E>(&self) -> Result<Reader, ReadError<E>> {
@@ -825,6 +862,16 @@ fn detach_all(conn: &Connection) {
     for name in names {
         let _ = conn.execute("DETACH DATABASE ?1", [name]);
     }
+}
+
+thread_local! {
+    /// 本线程钉住的读事务：`(Store 的身份, 事务)`。只在 [`Store::read_pinned`] 执行期间有值。
+    static PINNED: std::cell::Cell<Option<(usize, *const Transaction<'static>)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn pinned(key: usize) -> Option<*const Transaction<'static>> {
+    PINNED.with(|p| p.get().filter(|(k, _)| *k == key).map(|(_, tx)| tx))
 }
 
 fn run_read<R, E, F>(

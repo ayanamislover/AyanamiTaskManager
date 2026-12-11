@@ -84,3 +84,78 @@ fn the_guard_recognises_every_forbidden_form() {
     assert!(hits("temporary.push(format!(\".{}.tmp\", std::process::id()));").is_empty());
     assert!(hits("let dir = home.join(\".codex\").join(\"config.toml\");").len() == 1);
 }
+
+/// 评审 WI-03 R5-P1-02/03：发往手机的内容只能经 `src/outbound.rs`（暂扣过滤的唯一出口）写进中继。别的源码文件
+/// 出现写中继的调用即红；`space.rs` 是这些方法的定义处，`relay.rs` 定义 `put_document`。注释里的同名文字不算。
+const RELAY_WRITES: &[&str] = &[
+    ".write_head(",
+    ".write_project(",
+    ".write_ack(",
+    ".write_device(",
+    ".write_revoked(",
+    ".write_object(",
+    ".put_document(",
+];
+
+fn code_lines(text: &str) -> Vec<(usize, String)> {
+    text.lines()
+        .enumerate()
+        .map(|(n, l)| (n + 1, l.split("//").next().unwrap_or("").to_owned()))
+        .collect()
+}
+
+/// 整个文件的代码（行尾注释去掉）去掉空白后再找，跨行、带空白的调用也认得出；行号取 `.` 所在的行。
+fn relay_writes(text: &str) -> Vec<String> {
+    let (mut compact, mut line_of) = (Vec::new(), Vec::new());
+    for (n, line) in code_lines(text) {
+        for c in line.chars().filter(|c| !c.is_whitespace()) {
+            compact.push(c);
+            line_of.push(n);
+        }
+    }
+    let text: String = compact.iter().collect();
+    let mut out = Vec::new();
+    for w in RELAY_WRITES {
+        let mut at = 0;
+        while let Some(found) = text[at..].find(w) {
+            let byte = at + found;
+            out.push(format!("{}: {w}", line_of[text[..byte].chars().count()]));
+            at = byte + w.len();
+        }
+    }
+    out
+}
+
+#[test]
+fn everything_sent_to_the_phone_goes_through_the_outbound_gate() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    sources(&root.join("src"), &mut files);
+    let mut found = Vec::new();
+    for f in &files {
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(f).unwrap();
+        let hits = relay_writes(&text);
+        match name.as_str() {
+            "outbound.rs" => assert!(!hits.is_empty(), "the gate itself writes"),
+            // 定义处：space.rs 里的 write_* 互相调用 write_object，write_object 调 put_document。
+            "space.rs" | "relay.rs" => {
+                for h in hits {
+                    assert!(
+                        h.ends_with(".write_object(") || h.ends_with(".put_document("),
+                        "{name}:{h}"
+                    );
+                }
+            }
+            _ => found.extend(hits.into_iter().map(|h| format!("{name}:{h}"))),
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+    // 阳性对照：换行、空白分开的调用也认得出，注释不算。
+    assert_eq!(
+        relay_writes("    store\n        .write_ack\n        (&ack)?;").len(),
+        1
+    );
+    assert_eq!(relay_writes("    store . write_ack (&ack)?;").len(), 1);
+    assert_eq!(relay_writes("    // store.write_ack(&ack)?;").len(), 0);
+}

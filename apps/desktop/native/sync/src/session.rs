@@ -17,6 +17,7 @@ use crate::config::remember_processed;
 use crate::errors::{Failure, ack_error, describe};
 use crate::feed::{ChangeFeed, ChangeFeedOptions};
 use crate::host::{Host, RETIRED};
+use crate::outbound;
 use crate::relay::{Change, ChangeOp, Probe, RelayClient, RelayClientOptions};
 use crate::snapshot::{build_head_body, build_project_snapshot, project_head_of, reader};
 use crate::space::{SpaceStore, SpaceStoreOptions, StoreError};
@@ -255,17 +256,13 @@ impl Session {
         let host = &self.host;
         let now = host.now_ms();
         let at = iso(now);
-        let service = host.service()?;
-        // 暂扣中的项目（多台电脑同步里有外部直接改库的本机修改）不上手机：当作不再活动，已发布的文档按下面的
-        // 陈旧处理删掉（撤回可能已经带出去的外部修改）；解除后按新项目重新发布。从未开启同步时这个集合是空的。
-        let withheld = service.sync_withheld_projects(&reader())?;
-        let projects: Vec<(String, String)> = service
+        let projects: Vec<(String, String)> = host
+            .service()?
             .ui_projects(&reader())?
             .as_array()
             .into_iter()
             .flatten()
             .filter(|p| p["lifecycle"] == "ACTIVE")
-            .filter(|p| p["id"].as_str().is_none_or(|id| !withheld.contains(id)))
             .filter_map(|p| {
                 Some((
                     p["code"].as_str()?.to_owned(),
@@ -284,18 +281,32 @@ impl Session {
             if !wanted {
                 continue;
             }
-            let snapshot = build_project_snapshot(host, code, name, now)?;
-            if !force && previous.as_ref().is_some_and(|p| p.d == snapshot.digest) {
-                continue;
-            }
+            // 内容与暂扣集合在同一个读快照里读；暂扣与否由出口决定（`outbound`）。
+            let read = outbound::read(host, || build_project_snapshot(host, code, name, now))?;
+            let snapshot = &read.value;
+            let unchanged = !force && previous.as_ref().is_some_and(|p| p.d == snapshot.digest);
             let hash = self.store.project_hash(code);
             let mut doc = snapshot.body.clone();
             doc["at"] = json!(at);
-            self.store.write_project(&hash, &doc)?;
+            match outbound::project(&self.store, code, &hash, &read, &doc, unchanged)? {
+                outbound::Sent::Written => {}
+                outbound::Sent::Unchanged => continue,
+                outbound::Sent::Withheld => {
+                    if previous.is_some() {
+                        host.commit(|c| {
+                            let mut next = c.clone();
+                            next.published.remove(code);
+                            Some(next)
+                        })?;
+                        out.removed.push(code.clone());
+                    }
+                    continue;
+                }
+            }
             let entry = atm_service::sync_state::Published {
                 h: hash.clone(),
                 d: snapshot.digest.clone(),
-                head: project_head_of(&snapshot, &hash, &at),
+                head: project_head_of(snapshot, &hash, &at),
             };
             host.commit(|c| {
                 let mut next = c.clone();
@@ -321,11 +332,11 @@ impl Session {
             })?;
             out.removed.push(code);
         }
-        out.head_written = self.write_head(&at, force)?;
+        out.head_written = self.publish_head(&at, force)?;
         Ok(out)
     }
 
-    fn write_head(&self, at: &str, force: bool) -> Result<bool, Failure> {
+    fn publish_head(&self, at: &str, force: bool) -> Result<bool, Failure> {
         let host = &self.host;
         let config = host.config();
         let dispatch = match host.dispatch()? {
@@ -340,10 +351,25 @@ impl Session {
             }
             None => json!({ "enabled": false, "mode": "auto", "running": 0 }),
         };
-        let heads: Vec<Value> = config
+        let published: Vec<(String, String, Value)> = config
             .published
-            .values()
-            .map(|p| p.head.clone())
+            .iter()
+            .map(|(code, p)| (code.clone(), p.h.clone(), p.head.clone()))
+            .collect();
+        // 此刻暂扣的项目由出口去掉并撤下文档（`outbound`）。
+        let (projects, retracted) = outbound::head_projects(host, &self.store, published)?;
+        if !retracted.is_empty() {
+            host.commit(|c| {
+                let mut next = c.clone();
+                for code in &retracted {
+                    next.published.remove(code);
+                }
+                Some(next)
+            })?;
+        }
+        let heads: Vec<Value> = projects
+            .entries()
+            .into_iter()
             .take(HEAD_PROJECT_LIMIT)
             .collect();
         let (body, digest) = build_head_body(
@@ -356,7 +382,7 @@ impl Session {
         }
         let mut doc = body;
         doc["at"] = json!(at);
-        self.store.write_head(&doc)?;
+        outbound::head(&self.store, &projects, &doc)?;
         host.commit(|c| {
             let mut next = c.clone();
             next.head_digest = Some(digest.clone());
@@ -431,13 +457,23 @@ impl Session {
                     "v": 1, "id": id, "at": iso(host.now_ms()), "ok": false,
                     "error": { "code": "COMMAND_UNREADABLE", "message": describe(&e.into()) },
                 });
-                self.finish(id, &ack)?;
+                self.finish(id, None, 0, &ack)?;
                 return Ok(Outcome::Done);
             }
         };
         let Some(doc) = doc else {
             return Ok(Outcome::Done);
         };
+        // 命令所属项目暂扣中：不执行，回执由出口换成「项目暂扣中」（`outbound`）。
+        let project = doc["body"]["project"].as_str().map(str::to_owned);
+        let generation = outbound::generation_now(host)?;
+        if validate_command(&doc, id, host.now_ms()).is_ok()
+            && !outbound::command_admitted(host, project.as_deref())?
+        {
+            let ack = outbound::withheld_ack(&json!(id), host.now_ms());
+            self.finish(id, project.as_deref(), generation, &ack)?;
+            return Ok(Outcome::Done);
+        }
         let executed = validate_command(&doc, id, host.now_ms()).and_then(|()| {
             let phone = phone_principal(&self.space_id, &doc);
             execute_command(host, &phone, &doc)
@@ -464,15 +500,21 @@ impl Session {
                 json!({ "v": 1, "id": id, "at": iso(host.now_ms()), "ok": false, "error": { "code": code, "message": message } })
             }
         };
-        self.finish(id, &ack)?;
+        self.finish(id, project.as_deref(), generation, &ack)?;
         Ok(Outcome::Done)
     }
 
     /// 先写回执、记下已处理，再删命令。回执写失败时命令留在待处理里、稍后整条重做：建任务靠 ATM 的
     /// op_id（`mobile:<命令 ID>`，回执与任务同一个事务提交）拿回同一个任务，派单靠派单层以命令 ID 为键的
     /// 请求账本拿回同一次派单，所以重做只会补写回执。
-    fn finish(&self, id: &str, ack: &Value) -> Result<(), Failure> {
-        self.store.write_ack(ack)?;
+    fn finish(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        generation: u64,
+        ack: &Value,
+    ) -> Result<(), Failure> {
+        outbound::ack(&self.host, &self.store, project, generation, ack)?;
         let now = self.host.now_ms().max(0) as u64;
         self.host.commit(|c| remember_processed(c, id, now))?;
         self.store.delete_command(id)?;
@@ -516,16 +558,19 @@ impl Session {
 
     pub fn write_presence(&self, state: &str) -> Result<(), Failure> {
         let config = self.host.config();
-        self.store.write_device(&json!({
-            "v": 1,
-            "id": config.device_id,
-            "name": config.device_name,
-            "kind": if cfg!(windows) { "windows" } else { "other" },
-            "role": "host",
-            "app": clip_text(&self.host.app_version, 32),
-            "at": iso(self.host.now_ms()),
-            "state": state,
-        }))?;
+        outbound::device(
+            &self.store,
+            &json!({
+                "v": 1,
+                "id": config.device_id,
+                "name": config.device_name,
+                "kind": if cfg!(windows) { "windows" } else { "other" },
+                "role": "host",
+                "app": clip_text(&self.host.app_version, 32),
+                "at": iso(self.host.now_ms()),
+                "state": state,
+            }),
+        )?;
         Ok(())
     }
 
