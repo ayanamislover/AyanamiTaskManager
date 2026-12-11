@@ -241,6 +241,19 @@ fn source(rel: &str) -> String {
     rust_lex::skeleton(&b, &kinds).into_iter().collect()
 }
 
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+    out
+}
+
 /// 函数 `name` 的正文（从签名到第一个与签名同缩进的 `}`）。
 fn body<'a>(text: &'a str, signature: &str) -> &'a str {
     let start = text
@@ -266,15 +279,30 @@ fn the_view_settles_first_and_the_pipeline_flushes_between_heartbeat_and_receipt
         first_statement.contains("sync::settle(self.tx)"),
         "Work::view starts with settle: {first_statement}"
     );
-    // patch 的 hydrate 不经过 Work::view：读视图之前同样先 settle。
-    let patch = source("src/work/patch.rs");
-    let settle = patch
-        .find("atm_store::sync::settle(w.tx)")
-        .expect("patch settles");
-    let hydrate = patch
-        .find("crate::ui::hydrated(w.tx")
-        .expect("patch hydrates");
-    assert!(settle < hydrate);
+    // 不经过 Work::view、直接读 hydrated 视图的回执（建任务、patch）：读之前同样先 settle。
+    // 生产代码里每一处 `crate::ui::hydrated(` 都要在登记的文件里，且前面有 settle。
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut hydrating = Vec::new();
+    for entry in walk(&root.join("src")) {
+        let rel = entry
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let code = source(&rel);
+        if let Some(hydrate) = code.find("crate::ui::hydrated(") {
+            let settle = code
+                .find("atm_store::sync::settle(w.tx)")
+                .unwrap_or_else(|| panic!("{rel} reads hydrated views without settling"));
+            assert!(
+                settle < hydrate,
+                "{rel}: settle comes before the hydrated views"
+            );
+            hydrating.push(rel);
+        }
+    }
+    hydrating.sort();
+    assert_eq!(hydrating, ["src/work/create.rs", "src/work/patch.rs"]);
     let write = source("src/write.rs");
     let run = body(&write, "fn run<A>(");
     let at = |needle: &str| {
