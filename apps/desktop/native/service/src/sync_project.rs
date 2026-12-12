@@ -6,7 +6,7 @@
 //!
 //! | 改动 | 重算 |
 //! | --- | --- |
-//! | `wis` T；`ck`、`blk` 所属的 T | 复核生效状态（§6.5 ②③）：原始头是 DONE、但检查项没满足或有 ACTIVE 阻塞 → 本机行 VERIFYING、清领取；终态清领取 |
+//! | `wis` T；`ck`、`blk` 所属的 T | 复核生效状态（§6.5 ②③）：**关着**（[`GATE_PROJECTION`]），接收方保持原始状态 |
 //! | `wic`、`wis`、`ck`，或上面改了状态 | 本项目的进度（`computed_progress`，W-110），只写值或来源变了的行 |
 //! | `wic` T、`DISCOVERED_FROM` 边的两端 | 任务的搜索文档（标题、描述、关系文字） |
 //! | `pu`（与 `wic` 改标题） | 任务进度的搜索文档（最近一条进度） |
@@ -15,6 +15,8 @@
 //! 知识库（`project_id = ""`）的搜索索引在物化时已经建好（`index_knowledge_entry`），这里不管。
 //!
 //! 推迟、留接口不实现（ATM-D-796）：
+//! - §6.5 ②③ 复核生效状态的投影整体关着（[`GATE_PROJECTION`]，协调方决定）：接力场景用不着，打开反而会让两台
+//!   机器看到不同的状态（发送方 DONE、接收方 VERIFYING，例如历史导入的 DONE 任务带着没做完的检查项）。代码保留。
 //! - §6.5 ①「批准针对旧版本」：服务层还不写 `review_requests.parent_checklist_digest`（恒为 NULL），照 §6.5 比较
 //!   会把每一个批准都判成过期。[`stale_approval`] 恒为 `false`，补齐摘要之后在那里实现。
 //! - 会话关闭释放领取（`ses.closed_at`，§6.5 ③ 第三支）、`MERGED_INCOMPLETE` 标记与 brief notice。
@@ -39,6 +41,10 @@ use serde_json::{Map, Value};
 use crate::work::core::{checklist_status, source_str};
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+
+/// 复核生效状态的投影（§6.5 ②③）。关着：接收方的任务状态保持原始头，与发送方看到的一致（ATM-D-796）。
+/// 打开前要先处理「历史数据里 DONE 但完成门不满足」的任务，否则两台机器会显示不同的状态。
+pub const GATE_PROJECTION: bool = false;
 
 /// 装上进程级的投影函数（服务构造时调用；已经装过时什么都不做）。
 pub fn install() {
@@ -150,8 +156,10 @@ fn affected(conn: &Connection, p: &str, units: &[&Touched]) -> rusqlite::Result<
 fn project_one(conn: &Connection, p: &str, units: &[&Touched]) -> rusqlite::Result<bool> {
     let a = affected(conn, p, units)?;
     let mut changed = false;
-    for t in &a.gate {
-        changed |= gate(conn, p, t)?;
+    if GATE_PROJECTION {
+        for t in &a.gate {
+            changed |= gate(conn, p, t)?;
+        }
     }
     if a.progress || changed {
         changed |= recompute(conn, p, &a.rows)?;

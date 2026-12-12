@@ -200,10 +200,11 @@ fn derived_data_on_the_receiving_machine_matches_the_sender_in_any_arrival_order
     assert_eq!(derived(&forward), expected);
 }
 
-/// 复核生效状态（§6.5 ③）：两台各自离线，A 把任务完成，B 同时在它上面记了一个阻塞。两边合并之后原始头都是
-/// A 的 DONE，但都有 ACTIVE 阻塞：两边的本机行一致地落在 VERIFYING、清掉领取，进度不到 100。
+/// 复核生效状态的投影关着（`GATE_PROJECTION`，ATM-D-796）：两台各自离线，A 把任务完成，B 同时在它上面记了一个
+/// 阻塞。合并之后两边的原始头都是 A 的 DONE：两边的本机行都保持原始状态 DONE（不投成 VERIFYING），彼此一致，
+/// 进度 100；B 记的阻塞照常到了 A。
 #[test]
-fn a_merged_done_with_an_active_blocker_is_verifying_on_both_machines() {
+fn a_merged_done_with_an_active_blocker_keeps_its_raw_state_on_both_machines() {
     let a = world("sync-derive-gate-a");
     let b = world("sync-derive-gate-b");
     join(&a, 1);
@@ -232,14 +233,14 @@ fn a_merged_done_with_an_active_blocker_is_verifying_on_both_machines() {
     let r = deliver(&a, &sent(&b, b0));
     assert_eq!(r.staged, 0, "{r:?}");
     for w in [&a, &b] {
-        assert_eq!(status(w, &key), "VERIFYING");
-        assert_eq!(w.col(&key, "phase"), "VERIFYING");
+        assert_eq!(status(w, &key), "DONE");
+        assert_eq!(w.col(&key, "phase"), "DONE");
+        assert_ne!(w.col(&key, "completed_at"), serde_json::Value::Null);
+        assert_eq!(w.col(&key, "computed_progress").as_f64(), Some(100.0));
         assert_eq!(
-            w.col(&key, "claimed_by_session_id"),
-            serde_json::Value::Null
+            w.count("SELECT count(*) FROM blockers WHERE project_id = 'PA' AND status = 'ACTIVE'"),
+            1
         );
-        assert_eq!(w.col(&key, "completed_at"), serde_json::Value::Null);
-        assert!(w.col(&key, "computed_progress").as_f64().unwrap() < 100.0);
     }
     assert_eq!(derived(&a).0, derived(&b).0);
 }
