@@ -224,7 +224,7 @@ fn approved_with_followups_spins_off_tasks() {
     for f in &followups {
         assert_eq!(w.col(f, "parent_id"), Value::Null, "not under {p}");
         assert_eq!(w.col(f, "priority"), "LOW");
-        assert_eq!(w.col(f, "status"), "READY");
+        assert_eq!(w.col(f, "status"), "BACKLOG", "not competing for next");
         assert_eq!(w.col(f, "milestone_id"), w.col(&p, "milestone_id"));
     }
     assert_eq!(w.col(&followups[1], "title"), "补一条空列表的用例");

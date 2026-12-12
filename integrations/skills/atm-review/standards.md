@@ -96,7 +96,7 @@
 ## 6. 结论怎么判
 
 - 有任何阻塞的 finding → `CHANGES_REQUESTED`。非阻塞的可以同时放进 `followups` 分流出去，不在下一轮修。
-- 没有阻塞、但有非阻塞的 finding → `APPROVED_WITH_FOLLOWUPS`，`followups` 每条一句话。ATM 给每条建一个跟进任务（LOW、READY、与父任务同 milestone、不挂在父任务下面、`discovered_from` 指向 REVIEW 任务），不挡完成门。
+- 没有阻塞、但有非阻塞的 finding → `APPROVED_WITH_FOLLOWUPS`，`followups` 每条一句话。ATM 给每条建一个跟进任务（LOW、BACKLOG、与父任务同 milestone、不挂在父任务下面、`discovered_from` 指向 REVIEW 任务），不挡完成门，也不进 `next`；key 列在回执的 `followups` 里。
 - 什么都没有 → `APPROVED`。
 - 候选跑不起来、环境不全、证据不足以判断 → `CHANGES_REQUESTED`，并写明缺什么。不猜。
 - 结论只用 `review_submit` 提交。文字评论、聊天里的「看起来没问题」都不算。

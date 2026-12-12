@@ -139,7 +139,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 - **阻塞的定义**：在声明场景下可达，并且会导致错误结果、数据丢失、无法回退或功能不可用（安全与数据丢失类 P1 不看场景）。其余都是非阻塞，进 `followups`。
 - **增量复核**：第 2 轮起只审增量与上一轮的阻塞项；没改动部分的新发现，除 P1 外一律进 `followups`。修复要新增机制（锁、版本号、后台确认、自动恢复）时，先考虑接受风险并写进文档。
 - **轮次预算**：同一任务连续 2 轮 `CHANGES_REQUESTED` 之后，下一次 `review_request` 必须带 `note` 写重新评估（缩范围、接受风险、换方案或请用户决定），否则 `REVIEW_REEVALUATION_REQUIRED`。brief 的 `currentTask.review` 显示轮数、连续 `CHANGES_REQUESTED` 数和要不要重新评估；复核方的 `currentTask.review` 显示场景、风险、轮次与判阻塞规则。
-- `APPROVED` / `APPROVED_WITH_FOLLOWUPS` 会把父任务那条检查项标成 DONE；`followups` 每条建一个跟进任务（LOW、不挂在父任务下、`discovered_from` 指向 REVIEW 任务，不挡完成）。三种结论都会把 REVIEW 任务标成 DONE，并写一条 VERIFICATION 记录。
+- `APPROVED` / `APPROVED_WITH_FOLLOWUPS` 会把父任务那条检查项标成 DONE；`followups` 每条建一个跟进任务（LOW、BACKLOG、不挂在父任务下、`discovered_from` 指向 REVIEW 任务，不挡完成）。三种结论都会把 REVIEW 任务标成 DONE，并写一条 VERIFICATION 记录。
 
 `review_request` / `review_submit` 绑定的是候选哈希与版本。提交者的 `agent_id` 不能和发起请求的 `agent_id` 相同（`REVIEW_SELF_NOT_ALLOWED`）。这条只防同名自审，不能证明审查独立：独立性靠用不同的 Agent。候选哈希失配时看错误里的 `missing` / `extra` / `mismatch`，不要反复猜键名或自动改绑。
 

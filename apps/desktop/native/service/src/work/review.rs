@@ -864,7 +864,8 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
     let evidence_json = crate::evidence::to_json(&evidence);
 
     // 0. ATM-T-1278：非阻塞的发现各建一个跟进任务。不挂在被审任务下面（子任务会挡它的完成门），
-    //    与它同 objective / milestone，discovered_from 指向这个 REVIEW 任务。
+    //    与它同 objective / milestone，discovered_from 指向这个 REVIEW 任务。建成 BACKLOG：非阻塞的发现
+    //    不和主线抢 next；key 列在回执的 followups 里。
     let followups = if req.followups.is_empty() {
         Vec::new()
     } else {
@@ -878,6 +879,7 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
                 )),
                 kind: Some("TASK".into()),
                 priority: Some("LOW".into()),
+                status: Some(Status::Backlog),
                 objective_id: Some(parent.objective_id.clone()),
                 milestone_id: Some(parent.milestone_id.clone()),
                 discovered_from: Some(review_key.clone()),
