@@ -18,10 +18,11 @@ atm-dispatch = { path = "../dispatch" }
 atm-domain = { path = "../domain" }
 atm-http = { path = "../http" }
 atm-service = { path = "../service" }
+# 多台电脑同步的设置页入口（#116–122，`atm_sync::desk_admin`）。
+atm-sync = { path = "../sync" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-atm-sync = { path = "../sync" }
 atm-store = { path = "../store" }
 rusqlite = { version = "0.39", features = ["bundled"] }
 sha2 = "0.10"

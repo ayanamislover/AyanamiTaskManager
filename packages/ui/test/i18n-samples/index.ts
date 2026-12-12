@@ -17,6 +17,7 @@ import { samples as agents } from "./agents.js";
 import { samples as settings } from "./settings.js";
 import { samples as data } from "./data.js";
 import { samples as mobileSync } from "./mobile-sync.js";
+import { samples as deskSync } from "./desk-sync.js";
 import { samples as dispatch } from "./dispatch.js";
 
 type Zh = typeof zhCN;
@@ -42,5 +43,6 @@ export const samples: {
   settings,
   data,
   mobileSync,
+  deskSync,
   dispatch,
 };

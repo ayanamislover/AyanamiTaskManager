@@ -63,6 +63,8 @@ pub struct Ui {
     pub(crate) started_at: String,
     /// 手机同步与 Claude 派单（W7e，#88–96）。`None`：这个宿主没有启用（2.0 的独立 daemon 也是这样）。
     pub(crate) mobile: Option<Arc<atm_dispatch::mobile::Features>>,
+    /// 多台电脑同步的管理入口（#116–122）。`None`：这个宿主没有起（界面按「功能不可用」安静处理）。
+    pub(crate) desk: Option<Arc<atm_sync::desk_admin::DeskAdmin>>,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -205,12 +207,19 @@ impl Ui {
             runtime,
             started_at: started_at.into(),
             mobile: None,
+            desk: None,
         }
     }
 
     /// 接上手机同步与派单（宿主在入口发布后起的那一份）。
     pub fn with_mobile(mut self, mobile: Arc<atm_dispatch::mobile::Features>) -> Ui {
         self.mobile = Some(mobile);
+        self
+    }
+
+    /// 接上多台电脑同步的管理入口（宿主在入口发布后起的那一份）。
+    pub fn with_desk(mut self, desk: Arc<atm_sync::desk_admin::DeskAdmin>) -> Ui {
+        self.desk = Some(desk);
         self
     }
 

@@ -174,6 +174,10 @@ fn main() {
         Some(m) => bridge.with_mobile(m),
         None => bridge,
     };
+    let bridge = match serving.desk() {
+        Some(d) => bridge.with_desk(d),
+        None => bridge,
+    };
     let adapter = Adapter {
         ui: Arc::new(bridge),
         host: format!("127.0.0.1:{}", c.port).into(),

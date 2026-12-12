@@ -10,6 +10,8 @@
 //!                                的项目本机没有就建出来；同 ID 非空、同代码不同 ID 的跳过并列出）→ 立即同步一轮 → 起轮询
 //! leave()                       停轮询 → 删范围、项目 LEFT、空间 PAUSED → 删本机的机器空间密钥。本机数据原样保留
 //! sync_now() / status()         立即同步一轮 / 状态（不含任何秘密；ACTIVE 却没有密钥时报 DESK_CREDENTIALS_MISSING）
+//! enable_with_saved_relay(名字)  设置页的开启：中继地址与 token 复用「手机同步」保存的那一份（WI-11 最小）
+//! resume()                      设置页的「继续同步」：解除出站整体暂停（ATM-D-794），按当前内容发布暂停期间的本机修改
 //! start() / stop()              宿主：开着同步就起轮询；退出时停
 //! ```
 //!
@@ -274,6 +276,46 @@ impl DeskAdmin {
         Ok(out)
     }
 
+    /// 设置页的「开启同步」：中继地址与 token 复用「手机同步」里保存的那一份（同一个中继、同一个应用 ID 下的
+    /// 不同空间），不另设一套配置。手机同步还没保存中继时报 `DESK_RELAY_MISSING`。
+    pub fn enable_with_saved_relay(
+        &self,
+        principal: &Principal,
+        name: Option<&str>,
+    ) -> Result<Value, Failure> {
+        capability::require(principal, Capability::SyncConfigure)?;
+        let (relay_url, token) = self.saved_relay(principal)?.ok_or_else(|| {
+            fail(
+                "DESK_RELAY_MISSING",
+                "先在「手机同步」里保存中继地址和 token，再开启多台电脑同步",
+            )
+        })?;
+        self.enable(principal, &relay_url, &token, name)
+    }
+
+    /// 「继续同步」：解除出站整体暂停（ATM-D-794），按当前内容发布暂停期间留下的本机修改，再立即同步一轮。
+    /// 本机不在空间里（退出之后）时只清掉暂停的记录。见 `atm_store::sync::lifecycle::release_paused`。
+    pub fn resume(&self, principal: &Principal) -> Result<Value, Failure> {
+        capability::require(principal, Capability::SyncConfigure)?;
+        let _admin = lock(&self.admin);
+        let member = matches!(self.membership()?, Some((_, _, state)) if state == "ACTIVE");
+        let released = self
+            .o
+            .service
+            .store()
+            .write(move |tx| lifecycle::release_paused(tx, member))
+            .map_err(local)?;
+        let round = match self.active() {
+            Ok(Some(c)) if member => Some(self.connector(&c)?.sync_now()),
+            _ => None,
+        };
+        Ok(json!({
+            "released": released,
+            "paused": self.o.service.sync_paused(&reader())?,
+            "round": round.as_ref().map(round_value),
+        }))
+    }
+
     /// 重新取一份配对码（旧的过期了）。
     pub fn pairing_code(
         &self,
@@ -429,10 +471,14 @@ impl DeskAdmin {
                 ))
             })
             .map_err(local)?;
-        let last = lock(&self.connector).as_ref().and_then(|c| c.last());
+        let (last, last_at) = lock(&self.connector)
+            .as_ref()
+            .map_or((None, None), |c| (c.last(), c.last_at()));
         Ok(json!({
             "enabled": enabled,
             "problem": problem,
+            "name": machine_name(self.o.device_name.as_deref()),
+            "relayReady": self.saved_relay(principal)?.is_some(),
             "spaceId": membership.as_ref().map(|m| &m.0),
             "site": membership.as_ref().map(|m| m.1),
             "state": membership.as_ref().map(|m| &m.2),
@@ -442,10 +488,22 @@ impl DeskAdmin {
             "paused": self.o.service.sync_paused(&reader())?,
             "polling": lock(&self.connector).is_some(),
             "last": last.map(|r| round_value(&r)),
+            "lastAt": last_at,
         }))
     }
 
     // ---------- 内部 ----------
+
+    /// 「手机同步」保存的中继地址与 token（都在时）。token 只在内存里经过，不进状态。
+    fn saved_relay(&self, principal: &Principal) -> Result<Option<(String, String)>, Failure> {
+        let url = self
+            .o
+            .service
+            .sync_ledger(principal)?
+            .and_then(|l| l.relay_url)
+            .filter(|u| !u.trim().is_empty());
+        Ok(url.zip(self.o.secrets.read(SecretName::RelayToken)))
+    }
 
     fn refuse_if_member(&self) -> Result<(), Failure> {
         match self.membership()? {
@@ -567,7 +625,8 @@ impl Drop for DeskAdmin {
     }
 }
 
-fn round_value(r: &Result<Round, Failure>) -> Value {
+/// 一轮的结果给设置页的形状（失败时带 `code` 与本地文案）。
+pub fn round_value(r: &Result<Round, Failure>) -> Value {
     match r {
         Ok(r) => json!({
             "ok": true,
@@ -578,6 +637,28 @@ fn round_value(r: &Result<Round, Failure>) -> Value {
             "failed": r.failed,
             "paused": r.paused,
         }),
-        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        Err(e) => {
+            let (_, code, message) = public_error(e);
+            json!({ "ok": false, "error": message, "code": code })
+        }
+    }
+}
+
+/// 设置页看到的 `(HTTP 状态, 码, 一句话)`。服务错误（能力不够等）由调用方按服务错误回，不经这里。
+///
+/// 码：连接器与入口自己的 `DESK_*`、协议层的（配对码无效、过期……）原样；中继的错误统一成 `DESK_RELAY_FAILED`
+/// （云端满了是 `DESK_QUOTA_FULL`），一句话只有本地文案（[`crate::errors::describe`]，不含中继原文与密钥）。
+pub fn public_error(f: &Failure) -> (u16, String, String) {
+    let f = crate::desk::explain(f.clone());
+    let message = f.to_string();
+    match &f {
+        Failure::Command { code, .. } if code == "DESK_QUOTA_FULL" => (507, code.clone(), message),
+        Failure::Command { code, .. } | Failure::Dispatch { code, .. } => {
+            (409, code.clone(), message)
+        }
+        Failure::Protocol(e) => (400, e.code.as_str().to_owned(), message),
+        Failure::Relay(_) => (502, "DESK_RELAY_FAILED".to_owned(), message),
+        Failure::Domain(e) => (e.code.http_status(), e.code.as_str().to_owned(), message),
+        Failure::Other(_) => (500, "DESK_FAILED".to_owned(), message),
     }
 }

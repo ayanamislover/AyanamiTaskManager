@@ -443,6 +443,45 @@ pub const ROUTES: &[Route] = &[
         "/api/v1/backups/:id/import-project",
         UStar(Cap(C::BackupRestoreScope)),
     ),
+    // 多台电脑同步的设置页入口（ADR-019 WI-11 最小，`atm_sync::desk_admin`）：状态只在 ui-bridge，其余只有 User，
+    // Agent HTTP 上是拒绝桩。能力与手机同步共用（开启、加入、退出、立即同步、继续同步是 `sync.configure`）。
+    r(116, "GET", "/api/v1/desk/status", U),
+    r(
+        117,
+        "POST",
+        "/api/v1/desk/enable",
+        UStar(Cap(C::SyncConfigure)),
+    ),
+    r(
+        118,
+        "POST",
+        "/api/v1/desk/join",
+        UStar(Cap(C::SyncConfigure)),
+    ),
+    r(
+        119,
+        "POST",
+        "/api/v1/desk/leave",
+        UStar(Cap(C::SyncConfigure)),
+    ),
+    r(
+        120,
+        "POST",
+        "/api/v1/desk/sync",
+        UStar(Cap(C::SyncConfigure)),
+    ),
+    r(
+        121,
+        "POST",
+        "/api/v1/desk/pairing",
+        UStar(Cap(C::SyncPairingCreate)),
+    ),
+    r(
+        122,
+        "POST",
+        "/api/v1/desk/resume",
+        UStar(Cap(C::SyncConfigure)),
+    ),
 ];
 
 /// 运行时补进 `/api/v1/system/status` 的部分（产品版本、启动时间、转换状态……）。服务层不知道这些。

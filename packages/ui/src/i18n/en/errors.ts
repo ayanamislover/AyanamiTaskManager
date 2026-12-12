@@ -382,6 +382,42 @@ const code: ErrorTexts = {
   ),
   DISPATCH_REQUEST_STATE_LOST: say("ATM lost track of this phone request, so it won't run."),
   DISPATCH_CLOSED: say("ATM is quitting. Try again after it restarts."),
+  DESK_UNAVAILABLE: say("Computer sync isn't available in this ATM host."),
+  DESK_RELAY_MISSING: say("Save a relay address and token under Phone sync first."),
+  DESK_NOT_ENABLED: say("Computer sync isn't on for this computer."),
+  DESK_ALREADY_JOINED: say("This computer is already syncing."),
+  DESK_REJOIN_UNSUPPORTED: say("This computer left sync before and can't rejoin yet."),
+  DESK_CREDENTIALS_MISSING: say(
+    "This computer is in a sync space, but its sync key is missing, so it can't sync.",
+  ),
+  DESK_QUOTA_FULL: say(
+    "Cloud storage is full. Clear old data on the relay or add space, then sync again.",
+  ),
+  DESK_SPACE_TAKEN: say("That sync space already exists on the relay. Try again."),
+  DESK_SPACE_NOT_FOUND: say(
+    "The relay has no such sync space. The pairing code may be out of date.",
+  ),
+  DESK_NAME_TAKEN: say(
+    "A computer with the same name is already in this sync space. Rename this computer, then join.",
+  ),
+  DESK_LEVEL_INCOMPATIBLE: say(
+    "The two computers run incompatible ATM versions. Update the older one first.",
+  ),
+  DESK_ROSTER_BUSY: say("The computer list on the relay kept changing. Try again later."),
+  DESK_ROSTER_INVALID: say("The computer list on the relay couldn't be read."),
+  DESK_MANIFEST_INVALID: say("The project list on the relay couldn't be read."),
+  DESK_STREAM_TAKEN: say(
+    "The sync records on the relay don't match this computer (was the data folder copied?). Uploads from it are paused.",
+  ),
+  DESK_RANDOM_UNAVAILABLE: say("The system random number source isn't available."),
+  DESK_RELAY_FAILED: say("The relay couldn't be reached or refused the request. Try again later."),
+  DESK_FAILED: say("Sync didn't finish. Try again later."),
+  PAIRING_CODE_INVALID: say("That isn't a valid pairing code. Copy it again in full."),
+  PAIRING_CODE_EXPIRED: say("This pairing code has expired. Get a new one."),
+  PAIRING_CODE_WRONG_PURPOSE: say(
+    "This pairing code is for something else (for example, a phone). Get a computer pairing code.",
+  ),
+  ROSTER_FULL: say("This sync space already has the maximum number of computers."),
 };
 
 export const errors: Messages<typeof zh> = {

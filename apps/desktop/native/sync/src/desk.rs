@@ -102,6 +102,8 @@ struct Inner {
     /// 同一时刻只有一轮；里面是本进程读过的批键 → 它的末尾 `q`（不用每轮重读已经收下的最后一批）。
     round: Mutex<HashMap<String, u64>>,
     last: Mutex<Option<Result<Round, Failure>>>,
+    /// 最近一轮结束的时间（ISO，设置页「最近同步」）。
+    last_at: Mutex<Option<String>>,
 }
 
 pub struct DeskConnector {
@@ -117,8 +119,8 @@ fn local<E: std::fmt::Debug>(e: E) -> Failure {
     Failure::Other(format!("本机库读写失败：{e:?}"))
 }
 
-/// 中继报的错里认出「云端满了」。
-fn explain(f: Failure) -> Failure {
+/// 中继报的错里认出「云端满了」（设置页的入口也经它，`desk_admin::public_error`）。
+pub fn explain(f: Failure) -> Failure {
     match &f {
         Failure::Relay(RelayError {
             code: RelayErrorCode::InsufficientStorage,
@@ -139,6 +141,7 @@ impl DeskConnector {
                 poll: o.poll.unwrap_or(POLL),
                 round: Mutex::new(HashMap::new()),
                 last: Mutex::new(None),
+                last_at: Mutex::new(None),
             }),
             poller: Mutex::new(None),
         }
@@ -152,6 +155,11 @@ impl DeskConnector {
     /// 最近一轮的结果（轮询或手动）；还没跑过是 `None`。
     pub fn last(&self) -> Option<Result<Round, Failure>> {
         lock(&self.inner.last).clone()
+    }
+
+    /// 最近一轮结束的时间（ISO）；还没跑过是 `None`。
+    pub fn last_at(&self) -> Option<String> {
+        lock(&self.inner.last_at).clone()
     }
 
     /// 起后台轮询：立即一轮，之后每隔 `poll` 一轮。已经在跑时什么都不做。
@@ -197,6 +205,7 @@ impl Inner {
         let mut seen = lock(&self.round);
         let result = self.round(&mut seen).map_err(explain);
         *lock(&self.last) = Some(result.clone());
+        *lock(&self.last_at) = Some(crate::time::iso(crate::time::now_ms()));
         result
     }
 

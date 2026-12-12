@@ -152,6 +152,39 @@ pub fn publish_existing(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
     Ok(n)
 }
 
+/// 解除出站整体暂停（用户决定 ATM-D-794；WI-11 最小的「继续同步」，只做「发布这些本机修改」一种）。
+///
+/// 暂停时留下的标脏（[`super::withheld`]）全部收归本事务：先删掉，再按单元各插一行，update_hook 把这些行记成本连接
+/// 本事务的，提交前的 flush（`run_write` 的 settle）按**当前行**重新捕获它们（含引用闭包），事件按原样发出。
+/// `sync_touch` 里只有表名的证据无从逐行恢复，一并删掉：受影响的行要等下一次被改时才会再发（WI-11 的取舍）。
+///
+/// `republish` 为假（本机不在空间里，例如退出之后）时只清掉，不重新捕获：范围已经关了，捕获没有去处。
+/// 范围已经关掉的项目（`sync_scope` 里没有）的单元同样只清不发。返回重新标脏的单元数。
+///
+/// 推迟（ATM-D-796）：「丢弃、按云端恢复」、列出单元让用户逐个看、手机连接器在解除后的强制全量重发。
+pub fn release_paused(tx: &Transaction<'_>, republish: bool) -> rusqlite::Result<usize> {
+    let units: Vec<(String, String, String)> = if republish {
+        tx.prepare(
+            "SELECT project_id, unit_type, unit_id FROM sync_dirty d
+              WHERE EXISTS (SELECT 1 FROM sync_scope s WHERE s.project_id = d.project_id)
+              GROUP BY project_id, unit_type, unit_id ORDER BY min(rowid)",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?
+    } else {
+        Vec::new()
+    };
+    tx.execute("DELETE FROM sync_dirty", [])?;
+    tx.execute("DELETE FROM sync_touch", [])?;
+    for (project, unit, id) in &units {
+        tx.execute(
+            "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES (?1, ?2, ?3)",
+            params![project, unit, id],
+        )?;
+    }
+    Ok(units.len())
+}
+
 /// 退出：删掉全部范围（之后的本机写入不再捕获），项目标 LEFT，空间标 PAUSED。本机业务数据、原始状态、
 /// 发件表与收件表原样保留。
 pub fn leave(tx: &Transaction<'_>) -> rusqlite::Result<()> {
