@@ -29,6 +29,13 @@ pub fn run_once(svc: &Service, at: Timestamp) -> Result<CleanupReport, String> {
         .map_err(|e| e.code.as_str().to_owned())
 }
 
+/// 宿主启动时的运行回收（规格 §6.7「宿主启动时的回收」；以 job `vault.cleanup` 的身份）：上一个宿主留下的运行改成
+/// `INTERRUPTED`、删掉私有目录。只在入口开放之前调用一次。
+pub fn recover_runs(svc: &Service) -> Result<atm_service::vault::run_views::RecoverReport, String> {
+    svc.vault_recover_runs(&Principal::system_job(JobId::VaultCleanup))
+        .map_err(|e| e.code.as_str().to_owned())
+}
+
 pub struct VaultCleanup {
     stop: mpsc::Sender<()>,
     thread: JoinHandle<()>,

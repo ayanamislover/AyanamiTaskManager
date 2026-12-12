@@ -88,3 +88,69 @@ fn a_changed_expectation_is_detected() {
     .unwrap();
     assert_ne!(to_hex(&sealed.cipher), ct);
 }
+
+/// §9.8：授权摘要（WI-03）。`D` 的每个字段从向量的 `inputs.grant` 取。
+#[test]
+fn grant_digest_vector_matches() {
+    use atm_vault::digest::{Binding, Definition};
+    let v = vectors();
+    let g = &v["inputs"]["grant"];
+    let s = |k: &str| g[k].as_str().map(str::to_owned);
+    let def = Definition {
+        project: s("project").unwrap(),
+        name: s("name").unwrap(),
+        program: s("program").unwrap(),
+        interpreter: s("interpreter"),
+        argv: g["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_owned())
+            .collect(),
+        cwd: s("cwd").unwrap(),
+        env: g["env"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
+            .collect(),
+        bindings: g["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| Binding {
+                item: b["item"].as_str().unwrap().to_owned(),
+                env: b["env"].as_str().unwrap().to_owned(),
+                as_: b["as"].as_str().unwrap().to_owned(),
+            })
+            .collect(),
+        allow_extra_args: g["allow_extra_args"].as_u64() == Some(1),
+        confirm: g["confirm"].as_u64() == Some(1),
+        session: s("session"),
+        expires_at: s("expires_at"),
+        timeout_s: u32::try_from(g["timeout_s"].as_u64().unwrap()).unwrap(),
+    };
+    assert_eq!(def.jcs(), v["expected"]["def_jcs"].as_str().unwrap());
+    assert_eq!(
+        def.def_digest(),
+        v["expected"]["def_digest"].as_str().unwrap()
+    );
+}
+
+/// §9.9：编码片段（WI-03 遮罩与 WI-04 防线共用）。
+#[test]
+fn encoding_pieces_vector_matches() {
+    let v = vectors();
+    let value = v["inputs"]["enc_value_utf8"].as_str().unwrap();
+    let got: Vec<String> = atm_vault::enc::enc(value.as_bytes())
+        .into_iter()
+        .map(|p| String::from_utf8(p).unwrap())
+        .collect();
+    let want: Vec<String> = v["expected"]["enc"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(got, want);
+}

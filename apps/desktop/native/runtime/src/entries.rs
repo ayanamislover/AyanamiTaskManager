@@ -153,6 +153,11 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
             // 加密密钥库（ADR-020）：DPAPI 自检与 keyring 在这里读；不可用时密钥库整体不可用，别的功能照常。
             .with_vault(crate::vault_keys::open(&p.layout.data())),
     );
+    // 密钥库运行器的启动回收（规格 §6.7）：上一个宿主留下的运行改成 INTERRUPTED（其中的进程已随它的 Job 句柄关闭而
+    // 结束），删掉私有目录。持有 service.lock 的只有本进程，入口还没开放，不会有本宿主的运行。
+    if let Err(code) = atm_jobs::vault::recover_runs(&svc) {
+        eprintln!("atm-runtime: vault run recovery failed: {code}");
+    }
     let token = crate::rng::hex(32);
     let instance_id = crate::rng::hex(16);
     let lease_generation = next_lease_generation(&runtime_dir);

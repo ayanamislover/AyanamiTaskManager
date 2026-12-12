@@ -11,14 +11,18 @@
 //!
 //! 子模块：[`items`] 条目，[`restore`] 历史恢复，[`views`] 状态、已删除条目与使用记录的读，[`keys`] LK 的初始化与
 //! 轮换，[`cleanup`] 保留与清理（系统任务 `vault.cleanup`），[`audit`] 使用记录，[`hooks`] 第 II 部分的接触点，[`allowed`] 允许字段（错误只经它构造）。
+//! 运行器（WI-03）：[`grants`] 授权命令，[`runs`] 起运行（§6.7 第 1～9 步），[`run_views`] 状态、输出、取消与回收。
 
 pub mod allowed;
 pub mod audit;
 pub mod cleanup;
+pub mod grants;
 pub mod hooks;
 pub mod items;
 pub mod keys;
 pub mod restore;
+pub mod run_views;
+pub mod runs;
 pub mod views;
 
 use std::path::Path;
@@ -87,6 +91,8 @@ pub struct Vault {
     /// 密钥库的写入一个接一个做：取钥匙快照、落盘新钥匙、库事务之间不让别的写入或轮换插进来。
     ops: Mutex<()>,
     hooks: Arc<dyn SyncHooks>,
+    /// 运行器（WI-03）：宿主环境、本宿主的运行（输出环、取消）、并发名额。
+    pub(crate) runs: runs::Runs,
 }
 
 impl Vault {
@@ -119,6 +125,7 @@ impl Vault {
             state: Mutex::new(state),
             ops: Mutex::new(()),
             hooks,
+            runs: runs::Runs::default(),
         }
     }
 
@@ -213,7 +220,7 @@ impl Keys {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -308,6 +315,12 @@ impl Service {
             return Err(u.error());
         }
         Ok(vault)
+    }
+
+    /// 测试用：接上的密钥库（换运行器的宿主环境、注入故障）。
+    #[doc(hidden)]
+    pub fn vault_handle(&self) -> Option<Arc<Vault>> {
+        self.vault.clone()
     }
 
     /// 宿主状态与界面用：密钥库现在可用吗（打开时的检查；库里引用的钥匙在用到时核对）。

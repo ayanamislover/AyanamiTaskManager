@@ -8,10 +8,10 @@
 //! | `vault_runs` | 终态且 `dir_state ∈ {NONE, REMOVED}` 满 30 天删除；项目已永久删除的，`dir_state` 是 `REMOVED`（或 `NONE`）就立即删除 |
 //! | `vault_audit` | 早于 `AUDIT_KEEP` 或超过 `AUDIT_KEEP_ROWS` 条的最旧部分删除 |
 //!
-//! 不在这里的：`REMOVE_FAILED` 的运行目录重试删除（运行器，WI-03）、匹配器旧值（写入防线，WI-04）、墓碑与云端旧正文
-//! （第 II 部分）。
+//! `vault_runs` 的 `REMOVE_FAILED` 目录每轮重试删除（运行器，WI-03，[`super::run_views`]）：只删明文文件、不需要
+//! 钥匙，所以放在「不可用就跳过」之前。不在这里的：匹配器旧值（写入防线，WI-04）、墓碑与云端旧正文（第 II 部分）。
 //!
-//! 密钥库不可用时整轮跳过（不在钥匙状态异常时删任何东西）；没有接上密钥库的宿主同样跳过。
+//! 除上面的目录重试，密钥库不可用时整轮跳过（不在钥匙状态异常时删任何东西）；没有接上密钥库的宿主同样跳过。
 
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::DomainError;
@@ -43,6 +43,9 @@ pub struct CleanupReport {
     pub audit_deleted: usize,
     /// `pinned = 1` 的历史总量超过 `HISTORY_BYTES_MAX`（不删，设置页提示）。
     pub pinned_over: bool,
+    /// 这一轮重试删掉的、仍删不掉的运行目录（`REMOVE_FAILED`）。
+    pub run_dirs_removed: usize,
+    pub run_dirs_failed: usize,
 }
 
 fn before(at: Timestamp, days: i64) -> String {
@@ -85,17 +88,23 @@ impl Service {
         at: Timestamp,
     ) -> Result<CleanupReport, DomainError> {
         capability::require(principal, Capability::VaultCleanup)?;
+        let (run_dirs_removed, run_dirs_failed) = self.vault_retry_run_dirs();
+        let dirs = CleanupReport {
+            run_dirs_removed,
+            run_dirs_failed,
+            ..CleanupReport::default()
+        };
         let Ok(vault) = self.vault().cloned() else {
             return Ok(CleanupReport {
                 skipped: true,
-                ..CleanupReport::default()
+                ..dirs
             });
         };
         let _serial = vault.serialize();
         let Ok(keys) = vault.snapshot() else {
             return Ok(CleanupReport {
                 skipped: true,
-                ..CleanupReport::default()
+                ..dirs
             });
         };
         let hooks = vault.hooks();
@@ -106,10 +115,10 @@ impl Service {
                 if require_keys(tx, &v, &keys).is_err() {
                     return Ok(CleanupReport {
                         skipped: true,
-                        ..CleanupReport::default()
+                        ..dirs
                     });
                 }
-                let mut report = CleanupReport::default();
+                let mut report = dirs;
                 // 历史：先过期，再总量；同一事务调用 E5。
                 let gone = history_to_delete(tx, at)?;
                 for id in &gone {

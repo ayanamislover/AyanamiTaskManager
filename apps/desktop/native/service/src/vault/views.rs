@@ -21,9 +21,9 @@ fn count(tx: &Transaction<'_>, sql: &str) -> Result<i64, DomainError> {
 }
 
 impl Service {
-    /// `GET /api/v1/vault/status`：§7.3 的状态数组与计数。阶段 A 的状态只有 `VAULT_OK`，或 `VAULT_UNAVAILABLE` 与
-    /// `VAULT_GUARD_OFF`（写入防线由 WI-04 接入后才有 `VAULT_GUARD_PARTIAL`；运行临时目录由 WI-03 报
-    /// `VAULT_RUN_DIRS_LEFT`）。同步部分经 E11（阶段 A 没有）。
+    /// `GET /api/v1/vault/status`：§7.3 的状态数组与计数。阶段 A 的状态：`VAULT_OK`，或 `VAULT_UNAVAILABLE` 与
+    /// `VAULT_GUARD_OFF`；有删不掉的运行临时目录时另加 `VAULT_RUN_DIRS_LEFT`（`runDirsLeft` 列出路径）。写入防线由
+    /// WI-04 接入后才有 `VAULT_GUARD_PARTIAL`。同步部分经 E11（阶段 A 没有）。
     pub fn vault_status(&self, principal: &Principal) -> Result<Value, DomainError> {
         capability::require(principal, Capability::VaultRead)?;
         let vault = self.vault().cloned();
@@ -45,6 +45,14 @@ impl Service {
                     Some(e) => return Err(e),
                     None => (vec!["VAULT_OK"], None),
                 };
+                // 删不掉的运行临时目录（§7.3 `VAULT_RUN_DIRS_LEFT`，列出路径）：不需要钥匙，不可用时也报。
+                let dirs_left: Vec<String> = tx
+                    .prepare("SELECT dir_path FROM vault_runs WHERE dir_state = 'REMOVE_FAILED' AND dir_path IS NOT NULL ORDER BY created_at")
+                    .and_then(|mut st| st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>())
+                    .map_err(store_failed)?;
+                if !dirs_left.is_empty() {
+                    states.push("VAULT_RUN_DIRS_LEFT");
+                }
                 if let Ok(v) = &vault {
                     states.extend(v.hooks().sync_status(tx)?);
                 }
@@ -55,6 +63,7 @@ impl Service {
                     "items": items,
                     "historyRows": history,
                     "lkVer": lk_ver,
+                    "runDirsLeft": dirs_left,
                 }))
             })
             .map_err(dom_read_error)

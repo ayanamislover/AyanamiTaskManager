@@ -23,6 +23,8 @@ serde_json = { workspace = true }
 zeroize = "1"
 # base64url 与系统随机源（同步规格 §2.7、密钥库规格 §4.1：取不到随机数就拒绝）。
 atm-sync-protocol = { path = "../sync-protocol" }
+# 遮罩器（规格 §6.8）：最左最长的 Aho–Corasick 自动机（WI-03）。规格 §10 指定的实现。
+aho-corasick = "1"
 
 # keyring 文件的受保护 ACL（当前用户 + SYSTEM）、写穿透改名。
 [target.'cfg(windows)'.dependencies]
@@ -32,7 +34,19 @@ windows-sys = { workspace = true, features = [
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
   "Win32_System_Threading",
+  # 运行器（WI-03）：Job、管道、取消同步读、系统目录。
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
+  "Win32_System_SystemInformation",
 ] }
+
+# 批处理验收用的 argv 打印器（规格 §6.11 验收）：把收到的参数逐项写到 stdout。只给 `tests/runner.rs` 用。
+[[bin]]
+name = "atm-vault-test-child"
+path = "src/bin/test_child.rs"
+test = false
+doc = false
 
 [dev-dependencies]
 # 会清零的 JSON 解析器与 serde_json 的差分属性测试（评审 r3 P2-01）：只在测试里用。

@@ -7,16 +7,29 @@
 //! - [`local`]：本机条目密文（§4.1、§4.3、§4.4）；
 //! - [`keyring`]、[`keyfile`]：`keyring.dpapi` 的格式与读写（§3.2）；[`acl`]：受保护 ACL。
 //!
+//! 运行器（WI-03）：
+//!
+//! - [`program`]：程序解析、批处理路径与裸参数、两种命令行、环境变量名、工作目录（§6.11）；
+//! - [`digest`]：授权摘要 `def_digest`（§6.10）；[`enc`]：编码片段（§6.9）；
+//! - [`mask`]：遮罩器（§6.8）；[`ring`]：输出环形缓冲（§6.7）；
+//! - [`runner`]：起进程、Job、等待、私有目录与工作目录钉住（§6.7 第 3～9 步，Windows）。
+//!
 //! 条目、授权、使用记录这些「服务」在 `atm-service` 的 `vault` 模块；本 crate 不碰库。
 
 pub mod acl;
 pub mod codec;
+pub mod digest;
+pub mod enc;
 pub mod json;
 pub mod keyfile;
 pub mod keyring;
 pub mod limits;
 pub mod local;
+pub mod mask;
 pub mod plain;
+pub mod program;
+pub mod ring;
+pub mod runner;
 pub mod secret;
 
 /// 密钥库基础层的错误。不带任何值或钥匙。
