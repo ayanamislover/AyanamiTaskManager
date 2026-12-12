@@ -180,6 +180,8 @@ pub fn after_commit_failure(e: DomainError, written: Value) -> DomainError {
 
 impl Service {
     pub fn new(store: Store) -> Self {
+        // 应用远端修改后的派生重算（WI-05）：进程里装一次，只在应用器运行时起作用。
+        crate::sync_project::install();
         Service {
             store,
             clock: None,

@@ -82,7 +82,8 @@ pub(crate) fn protocol(e: atm_sync_protocol::SyncError) -> rusqlite::Error {
 /// flush 的结果。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flushed {
-    /// 投影或派生进度改变了本机行（§6.1.2 的 `changed`；投影在 WI-05，之前恒为 `false`）。
+    /// 投影或派生进度改变了本机行（§6.1.2 的 `changed`）。服务层的投影（WI-05，`atm_service::sync_project`）只在
+    /// 应用远端时工作，本机 flush 时恒为 `false`（ATM-D-796）。
     pub changed: bool,
 }
 
@@ -116,7 +117,7 @@ pub(crate) fn run_projector(conn: &Connection, touched: &[Touched]) -> rusqlite:
 }
 
 fn project(hooks: &ConnHooks, conn: &Connection, touched: &[Touched]) -> rusqlite::Result<bool> {
-    // WI-05 之前没有投影：捕获只记原始版本，本机行就是原始值，不会被改。
+    // 本机写入：服务层的投影（WI-05）不改本机行（进度、完成门、搜索在服务层同一事务里已经算好，ATM-D-796）。
     match hooks.projector().or_else(|| PROJECTOR.get().copied()) {
         Some(p) if !touched.is_empty() => p(conn, touched),
         _ => Ok(false),
