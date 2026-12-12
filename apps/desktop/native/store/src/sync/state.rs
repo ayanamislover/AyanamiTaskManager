@@ -87,6 +87,26 @@ pub(crate) struct TxState {
     pub projects: BTreeSet<String>,
     /// 本事务里发出过 op 或事件的项目（暂扣与否在事务里不变，见 `capture::run` 的检查）。
     pub published: BTreeSet<String>,
+    /// 不经业务行、直接发出的 L 版本（改号让出的是还没物化的条目，§6.7.2）。写入方同时给这个单元插一行
+    /// 标脏，好让 flush 运行；计划时这个单元不读业务行，按这里的镜像与 base 发出。
+    pub inject: Vec<Inject>,
+    /// 必须原样补发（`fw`）的单元 `(project, 单元, 身份)`，即使接收方应该已经有了：改号事务带上编号单元的同行
+    /// 单元（`wic` 带 `wis`，`rrn` 带 `rr`，`rsn` 带 `rs`），好让任何机器都能独立落库（§6.7.2）。
+    pub force: Vec<(String, &'static str, Value)>,
+}
+
+/// 见 [`TxState::inject`]。
+#[derive(Clone, Debug)]
+pub(crate) struct Inject {
+    pub project: String,
+    pub code: &'static str,
+    pub id: Value,
+    pub mirror: serde_json::Map<String, Value>,
+    /// 被改写的那个版本（暂存事务里该单元 rev 最大的 op）。
+    pub base: String,
+    pub cr: Option<String>,
+    /// 同行单元的原样补发（取自暂存事务，`fw`，不写原始状态）。
+    pub forwards: Vec<Op>,
 }
 
 pub(crate) fn take(hooks: &ConnHooks) -> TxState {

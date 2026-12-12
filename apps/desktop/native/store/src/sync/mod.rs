@@ -22,6 +22,7 @@
 //! 放在连接钩子的槽里（`sync_hooks`），提交与回滚时清空。同一事务里 flush 可以调多次：每次把累积的 op 整体重新
 //! 拆分、重写本事务在发件表里的记录，`q` 从本事务第一次分到的 `q0` 起连续。
 
+pub mod apply;
 mod capture;
 pub mod clock;
 pub mod outbox;
@@ -101,6 +102,17 @@ static PROJECTOR: OnceLock<Projector> = OnceLock::new();
 /// 安装进程级的投影函数（WI-05 在服务启动时调用一次）。已经装过时返回 `false`，不替换。
 pub fn set_projector(p: Projector) -> bool {
     PROJECTOR.set(p).is_ok()
+}
+
+/// 应用器（WI-04）在物化之后调同一个投影注入点：连接上覆盖的优先，否则进程级默认值；都没有时不投影。
+pub(crate) fn run_projector(conn: &Connection, touched: &[Touched]) -> rusqlite::Result<bool> {
+    match sync_hooks::of(conn) {
+        Some(hooks) => project(&hooks, conn, touched),
+        None => match PROJECTOR.get() {
+            Some(p) if !touched.is_empty() => p(conn, touched),
+            _ => Ok(false),
+        },
+    }
 }
 
 fn project(hooks: &ConnHooks, conn: &Connection, touched: &[Touched]) -> rusqlite::Result<bool> {

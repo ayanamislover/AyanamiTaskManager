@@ -67,6 +67,13 @@ const EXITS: &[(&str, usize, How, Touch, &str)] = &[
         "知识导入、项目导入：提交前 flush / settle（用例 package.rs 的 sync 用例，含「导入后不暂停」）；导出见下一行",
     ),
     (
+        "store/src/sync/apply/mod.rs",
+        2,
+        How::Flush,
+        Touch::Settle,
+        "应用器的驱动 apply_ready（WI-04）：每条事务、每次改号各一个写事务，提交前 settle（收回写业务表留下的证据、发出改号）。用例 sync_apply.rs",
+    ),
+    (
         "store/src/restore.rs",
         2,
         How::Refuse,

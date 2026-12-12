@@ -77,6 +77,16 @@ pub struct Appended {
 /// 镜像沿用 2.0 投影的形状（`registry-projection-dispatcher.ts`）：payload 是事件 payload
 /// 再补上项目字段，`dedupe_key = project:<id>:event:<event_id>`，actor 取事件的 actor_id。
 pub fn append_event(tx: &Transaction<'_>, ev: &NewEvent<'_>) -> Result<Appended> {
+    append_event_as(tx, ev, None)
+}
+
+/// 同 [`append_event`]，事件 ID 由调用方给出（多台电脑同步的应用器沿用写入方首次提交时生成的 ULID，
+/// ADR-019 §2.3「本机事件」）；`None` 时新生成。`seq` 与全局序号照样取本机的下一个。
+pub fn append_event_as(
+    tx: &Transaction<'_>,
+    ev: &NewEvent<'_>,
+    id: Option<&str>,
+) -> Result<Appended> {
     if !is_object(tx, ev.payload_json)? {
         return Err(EventError::PayloadNotObject);
     }
@@ -88,7 +98,10 @@ pub fn append_event(tx: &Transaction<'_>, ev: &NewEvent<'_>) -> Result<Appended>
         )
         .optional()?
         .ok_or_else(|| EventError::ProjectNotFound(ev.project_id.to_string()))?;
-    let event_id = ulid(tx)?;
+    let event_id = match id {
+        Some(id) => id.to_owned(),
+        None => ulid(tx)?,
+    };
     tx.execute(
         "INSERT INTO events (project_id, seq, id, type, actor_type, actor_id, session_id, aggregate_type, aggregate_id,
                              causation_id, correlation_id, payload_json, created_at, op_id)

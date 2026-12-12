@@ -177,6 +177,10 @@ pub(crate) fn run(
     }
     let mut planner = Planner::new(conn, space.site, hlc, scopes);
     planner.run(st, &dirty)?;
+    if !paused {
+        planner.inject(st)?;
+        planner.force(st)?;
+    }
     let touched = apply(conn, st, planner.plan)?;
     st.published.extend(st.ops.keys().cloned());
     st.published.extend(st.ev.keys().cloned());
@@ -326,7 +330,12 @@ fn event(conn: &Connection, st: &mut TxState, project: &str, id: &Value) -> rusq
     Ok(())
 }
 
-fn write_head(conn: &Connection, project: &str, key: &str, h: &Head) -> rusqlite::Result<()> {
+pub(crate) fn write_head(
+    conn: &Connection,
+    project: &str,
+    key: &str,
+    h: &Head,
+) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO sync_heads (project_id, unit_key, rev, base, cr, deleted, mirror_json, o_ref)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",

@@ -96,9 +96,19 @@ impl<'c> Planner<'c> {
         dirty: &[(String, &'static Unit, Value)],
     ) -> rusqlite::Result<()> {
         let mut order = Vec::new();
+        let injected: HashSet<Slot> = st
+            .inject
+            .iter()
+            .map(|i| {
+                Ok((
+                    i.project.clone(),
+                    unit_key(i.code, &i.id).map_err(protocol)?,
+                ))
+            })
+            .collect::<rusqlite::Result<_>>()?;
         for (project, unit, id) in dirty {
             let slot = (project.clone(), unit_key(unit.code, id).map_err(protocol)?);
-            if self.own.contains_key(&slot) {
+            if self.own.contains_key(&slot) || injected.contains(&slot) {
                 continue;
             }
             let p = self.capture(st, project, unit, id)?;
@@ -107,6 +117,121 @@ impl<'c> Planner<'c> {
         }
         for slot in order {
             self.place(&slot)?;
+        }
+        Ok(())
+    }
+
+    /// 直接发出的 L 版本（[`TxState::inject`]，改号）：镜像与 base 由写入方给出，不读业务行。
+    pub fn inject(&mut self, st: &mut TxState) -> rusqlite::Result<()> {
+        for inj in st.inject.clone() {
+            let unit =
+                units::unit(inj.code).ok_or_else(|| internal("SYNC_UNKNOWN_UNIT", inj.code))?;
+            let key = unit_key(unit.code, &inj.id).map_err(protocol)?;
+            let slot = (inj.project.clone(), key.clone());
+            if self.plan.items.contains_key(&slot) {
+                continue;
+            }
+            let scope = match inj.mirror.get("scope").and_then(Value::as_str) {
+                Some("REVIEW_AUDIT") => "base".to_owned(),
+                _ => units::static_scope(unit),
+            };
+            if !self.open(&inj.project, &scope) {
+                continue;
+            }
+            if !st.base.contains_key(&slot) {
+                let head = read_head(self.conn, &inj.project, &key)?;
+                st.base.insert(slot.clone(), head);
+            }
+            let mv = Value::Object(inj.mirror.clone());
+            let rev = Rev {
+                hlc: self.hlc,
+                site: self.site,
+                digest: unit_digest(unit.code, &inj.id, Some(&mv)).map_err(protocol)?,
+            };
+            let base = parse_rev(&inj.base)?;
+            let cr = inj.cr.as_deref().map(parse_rev).transpose()?;
+            let head = Head {
+                rev: rev.to_string(),
+                base: Some(inj.base.clone()),
+                cr: inj.cr.clone(),
+                deleted: false,
+                mirror_json: Some(text(&mv)?),
+                o_ref: None,
+            };
+            let p = Pending {
+                unit,
+                id: inj.id.clone(),
+                op: Op {
+                    t: unit.code.to_owned(),
+                    id: inj.id.clone(),
+                    kind: OpKind::L {
+                        r: rev,
+                        b: Some(base),
+                        cr,
+                        body: Body::Mirror(inj.mirror.clone()),
+                    },
+                    fw: false,
+                    extra: Map::new(),
+                },
+                effect: Effect::Head(head),
+                known: false,
+                mirror: Some(inj.mirror),
+            };
+            self.insert(slot, p)?;
+            for op in inj.forwards {
+                let Some(u) = units::unit(&op.t) else {
+                    continue;
+                };
+                let slot = (
+                    inj.project.clone(),
+                    unit_key(u.code, &op.id).map_err(protocol)?,
+                );
+                if self.plan.items.contains_key(&slot) {
+                    continue;
+                }
+                let mirror = match &op.kind {
+                    OpKind::L {
+                        body: Body::Mirror(m),
+                        ..
+                    } => Some(m.clone()),
+                    OpKind::A {
+                        row: Row::Inline(a),
+                        ..
+                    } => Some(a.clone()),
+                    _ => None,
+                };
+                let id = op.id.clone();
+                self.insert(
+                    slot,
+                    Pending {
+                        unit: u,
+                        id,
+                        op: Op { fw: true, ..op },
+                        effect: Effect::Keep,
+                        known: false,
+                        mirror,
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 必须原样补发的单元（[`TxState::force`]，改号的同行单元）：有头版本或事实就带 `fw` 发出，不论接收方是否
+    /// 应该已有。
+    pub fn force(&mut self, st: &TxState) -> rusqlite::Result<()> {
+        for (project, code, id) in &st.force {
+            let unit = units::unit(code).ok_or_else(|| internal("SYNC_UNKNOWN_UNIT", *code))?;
+            let key = unit_key(unit.code, id).map_err(protocol)?;
+            let slot = (project.clone(), key.clone());
+            if self.plan.items.contains_key(&slot) {
+                continue;
+            }
+            if let Some(mut p) = self.forward(project, unit, id, &key)? {
+                p.op.fw = true;
+                p.effect = Effect::Keep;
+                self.insert(slot, p)?;
+            }
         }
         Ok(())
     }
@@ -306,6 +431,10 @@ impl<'c> Planner<'c> {
             None => (None, false),
         };
         let mirror = row.map(|r| r.mirror);
+        // 只有关系边会被硬删（§4）：别的 L 单元标了脏、行却不在，是内部不变量被破坏，不发墓碑（WI-03 交接，WI-04）。
+        if mirror.is_none() && unit.code != "rel" {
+            return Err(internal("SYNC_ROW_MISSING", key.to_owned()));
+        }
         let mv = mirror.clone().map(Value::Object);
         let dg = unit_digest(unit.code, id, mv.as_ref()).map_err(protocol)?;
         // 改了又改回原值：就当没改（头版本在重算前已恢复成事务开始时的样子）。
@@ -503,7 +632,7 @@ pub(crate) fn text(v: &Value) -> rusqlite::Result<String> {
 }
 
 /// 字符串按字典序，数字按数值，NULL 最小（§4「M」）。
-fn larger(a: &Value, b: &Value) -> bool {
+pub(crate) fn larger(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (_, Value::Null) => !a.is_null(),
         (Value::Null, _) => false,
