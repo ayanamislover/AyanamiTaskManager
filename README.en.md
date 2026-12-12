@@ -43,7 +43,7 @@ ATM keeps plans, tasks, progress, blockers, long-lived records, evidence and han
 
 ## Get started
 
-1. Download `atm-setup.exe` from the [latest release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest) and run it. Windows 10/11 x64; the UI renders in the WebView2 runtime that ships with Windows. Prefer no installer? Use `AyanamiTaskManager-*-win-x64-portable.zip`.
+1. From the [latest release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest), download `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` into the same folder and run `atm-setup.exe`. The installer reads the manifest and package from its own folder; with `atm-setup.exe` alone it stops with "No installer manifest was found". Windows 10/11 x64; the UI renders in the WebView2 runtime that ships with Windows. Prefer no installer? Use `AyanamiTaskManager-*-win-x64-portable.zip`.
 2. Open ATM, go to **Settings → Agent integration** and click **Install** for each client you use: Codex, Claude Desktop, Claude Code, Kimi Code. ATM merges only its own entries and backs up the original config first. Restart the client afterwards.
 3. Tell your agent once:
 
@@ -176,8 +176,9 @@ The totals matter less than the rhythm: 693 work sessions spread across 348 agen
 ## Upgrading
 
 - **Where your data lives**: `%LOCALAPPDATA%\AyanamiTaskManager3`, with projects, shared knowledge and settings in one `data\atm.sqlite`. `%LOCALAPPDATA%\AyanamiTaskManager` holds the guide, documents and skills ATM syncs for agents, plus read-only data left by 2.x.
-- **Within 3.x**: install the new version; your data carries over as is.
-- **From 2.x**: install directly. The first start converts 2.x data into the new folder and leaves the old one untouched; a failed conversion rolls back to 2.x.
+- **How**: same as a first install — put `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` in one folder and run `atm-setup.exe`. The in-app **Update now** does not go online; it only reads `updates\` under the local data folder.
+- **Within 3.x**: your data carries over as is; a failed upgrade rolls back to the previous version.
+- **From 2.x**: The first start converts 2.x data into the new folder and leaves the old one untouched; a failed conversion rolls back to 2.x.
 - **From 1.x**: install [v2.0.0](https://github.com/ayanamislover/AyanamiTaskManager/releases/tag/v2.0.0) first, then the latest release.
 - **Agent configs need no changes**: just restart the clients after upgrading.
 

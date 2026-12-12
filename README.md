@@ -47,7 +47,7 @@ ATM 把计划、任务、进度、阻塞、长期记录、证据和交接放进�
 
 ## 三步用起来
 
-1. 从 [Latest Release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest) 下载 `atm-setup.exe` 并运行。支持 Windows 10/11 x64；界面用系统自带的 WebView2 渲染，一般已经预装。不想安装就用 `AyanamiTaskManager-*-win-x64-portable.zip`。
+1. 从 [Latest Release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest) 把 `atm-setup.exe`、`atm-<版本>-win-x64.json`、`atm-<版本>-win-x64.zip` 下载到同一个文件夹，运行 `atm-setup.exe`。安装器从它所在的文件夹读取清单和安装包，只下载 `atm-setup.exe` 会报「没有找到安装包清单」。支持 Windows 10/11 x64；界面用系统自带的 WebView2 渲染，一般已经预装。不想安装就用 `AyanamiTaskManager-*-win-x64-portable.zip`。
 2. 打开 ATM，进入「设置 → Agent 接入」，给要用的客户端点「安装」：Codex、Claude Desktop、Claude Code、Kimi Code。ATM 只合并自己的条目，写入前先备份原配置。装完重启客户端。
 3. 对 Agent 说一句：
 
@@ -213,8 +213,9 @@ ATM 把计划、任务、进度、阻塞、长期记录、证据和交接放进�
 ## 升级
 
 - **数据在哪**：数据在 `%LOCALAPPDATA%\AyanamiTaskManager3`，项目、共享知识和设置都在 `data\atm.sqlite` 一个库里。`%LOCALAPPDATA%\AyanamiTaskManager` 放 ATM 同步给 Agent 的 Guide、文档与 Skills，以及 2.x 留下的旧数据（只读不写）。
-- **3.x 之间**：直接装新版，数据原样沿用。
-- **从 2.x**：直接装。第一次启动时把 2.x 的数据转换进新目录，旧目录不动；转换失败自动撤回到 2.x。开始菜单里的「ATM 修复」可以回到升级前的 2.x。
+- **怎么装**：和首次安装一样，把 `atm-setup.exe`、`atm-<版本>-win-x64.json`、`atm-<版本>-win-x64.zip` 下载到同一个文件夹，运行 `atm-setup.exe`。应用内的「立即更新」不联网，只读本机数据目录下的 `updates\`。
+- **3.x 之间**：数据原样沿用；升级失败会自动回到原来的版本。
+- **从 2.x**：第一次启动时把 2.x 的数据转换进新目录，旧目录不动；转换失败自动撤回到 2.x。开始菜单里的「ATM 修复」可以回到升级前的 2.x。
 - **从 1.x**：先装 [v2.0.0](https://github.com/ayanamislover/AyanamiTaskManager/releases/tag/v2.0.0)，再装最新版。
 - **Agent 配置不用改**：新版把 `atm-mcp.exe` 放在原来的位置，启动时也会修正指向旧版本的条目。升级后重启客户端即可。
 
