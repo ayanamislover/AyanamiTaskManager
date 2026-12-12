@@ -256,8 +256,9 @@ pub static TASK_LIST: Tool = Tool {
 static TASK_GET_FIELDS: [Field; 8] = [
     TASK_KEY.required(),
     PROJECT,
-    // 读时续租用（R11 P3），由桥补，只收不发布。
-    SESSION.hidden(),
+    // 读时续租用（R11 P3）。ATM-T-1280：发布出来，与其他读写工具一致——SESSION_REQUIRED 的 fix 让补 session，
+    // Agent 看不到这个参数就补不上。
+    SESSION,
     Field::new("view", Ty::Enum(&["core", "context", "full"])).default("\"core\""),
     Field::new("field_mask", FIELD_MASK),
     Field::new("last_progress", Ty::Int { min: 1, max: 10 }),

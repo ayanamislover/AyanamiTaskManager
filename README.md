@@ -110,7 +110,7 @@ ATM 把计划、任务、进度、阻塞、长期记录、证据和交接放进�
 
 | Profile | 工具数 | tools 字节 | 预算 | 余量 |
 | --- | ---: | ---: | ---: | ---: |
-| core | 9 | 16,059 bytes | 16,180 bytes | 121 bytes |
+| core | 9 | 16,103 bytes | 16,180 bytes | 77 bytes |
 | memory | 4 | 4,709 bytes | 9,728 bytes | 5,019 bytes |
 | actions | 1 | 4,135 bytes | 9,728 bytes | 5,593 bytes |
 

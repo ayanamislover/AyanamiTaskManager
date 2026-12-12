@@ -12,7 +12,7 @@
 
 | Profile | 发布 | 只收不发布 | 字节 | 预算 | 余量 | tools SHA-256 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `core` | 9 | 2 | 16,059 | 16,180 | 121 | `2948e3ed41215f66f6cf47fa8e61d99f0bcfa2735b3b9983a4771b1daa011b06` |
+| `core` | 9 | 2 | 16,103 | 16,180 | 77 | `57b8b51101e0c216085f63b3bc73c2d288b26630d4c996f044fa01b9d4978be7` |
 | `memory` | 4 | 2 | 4,709 | 9,728 | 5,019 | `80d598d19a36ae8343638f594331740de76f2bd4ee58e3569d7dc62ac647e702` |
 | `actions` | 1 | 10 | 4,135 | 9,728 | 5,593 | `78b5ed95cddc8fa24f08f187cf344002220858075f9ea3925bde28d381e4e051` |
 
@@ -37,7 +37,7 @@
 | `core` | `atm_begin` | false | false | `48b8ae933a32625b` |
 | `core` | `atm_brief` | true | false | `db1b77649b387460` |
 | `core` | `atm_task_list` | true | false | `9d674ccc0dd39a56` |
-| `core` | `atm_task_get` | true | false | `82c8e634a4e084a9` |
+| `core` | `atm_task_get` | true | false | `d93c8c56186a8ba5` |
 | `core` | `atm_task_create` | false | false | `2501824e6ed6fe88` |
 | `core` | `atm_task_patch` | false | true | `6fe63cd420fb3b6b` |
 | `core` | `atm_progress_add` | false | false | `ac2befed3341bdd8` |
@@ -75,7 +75,7 @@
 
 ### `atm_task_get`
 
-读单个任务。field_mask 只在 view 已有的字段内过滤，越界的回显在 ignored_fields；last_progress=N 附带最近 N 条进度。 必填：task_key。 参数：task_key≤40；project≤20；view=core|context|full，默认 core；field_mask 最多 30 项；field_mask[]≤64；last_progress=1–10；cursor≤2000；max_chars=300–50000，默认 12000。
+读单个任务。field_mask 只在 view 已有的字段内过滤，越界的回显在 ignored_fields；last_progress=N 附带最近 N 条进度。 必填：task_key。 参数：task_key≤40；project≤20；session≤128；view=core|context|full，默认 core；field_mask 最多 30 项；field_mask[]≤64；last_progress=1–10；cursor≤2000；max_chars=300–50000，默认 12000。
 
 ### `atm_task_create`
 

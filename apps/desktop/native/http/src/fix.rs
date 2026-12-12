@@ -99,8 +99,22 @@ pub fn check(envelope: &Value) -> Result<(), String> {
     if envelope["details"]["fix_degraded"] == true {
         return Err(format!("{code}: 生成的 fix 没通过 schema，退回了兜底"));
     }
-    if kind == "add_param" && fix["param"].as_str().is_none_or(str::is_empty) {
-        return Err(format!("{code}: add_param 没有 param"));
+    if kind == "add_param" {
+        let param = fix["param"].as_str().unwrap_or_default();
+        if param.is_empty() {
+            return Err(format!("{code}: add_param 没有 param"));
+        }
+        // ATM-T-1280：照 fix 补的参数必须是这个工具收的参数，否则照做必然失败。身份参数（session、
+        // project）还必须是发布了的：Agent 只会补它在 schema 里看得到的那个。只收不发布的旧形状字段
+        // （例如 checklist_single 的 status）只有已经在用旧形状的调用方才会碰到，照旧允许。
+        let name = fix["tool"].as_str().unwrap_or_default();
+        let tool = tool_named(name).ok_or_else(|| format!("{code}: 没有工具 {name}"))?;
+        let identity = matches!(param, "session" | "project");
+        if field(tool, param).is_none() || (identity && !publishes(tool, param)) {
+            return Err(format!(
+                "{code}: add_param 要补的 {param} 不在 {name} 的参数里"
+            ));
+        }
     }
     if let Some(call) = fix.get("call").filter(|c| !c.is_null()) {
         let name = call["name"].as_str().unwrap_or_default();
@@ -435,7 +449,29 @@ fn reread(e: &DomainError, ctx: &Ctx<'_>) -> Fix {
     }
 }
 
+fn field<'a>(tool: &'a Tool, path: &str) -> Option<&'a crate::schema::Field> {
+    let name = path.split(['.', '[']).next().unwrap_or(path);
+    tool.fields.iter().find(|f| f.name == name)
+}
+
+/// 一个参数在工具发布的 schema 里（只收不发布的不算：Agent 看不到，也就不会去补）。
+pub fn publishes(tool: &Tool, path: &str) -> bool {
+    field(tool, path).is_some_and(|f| !f.hidden)
+}
+
+/// 让调用方补一个参数。ATM-T-1280：只指向工具发布了的参数——工具不收 session 时改补 project。
 fn add_param(ctx: &Ctx<'_>, param: &str, why: &str) -> Fix {
+    let (param, why) = if param == "session"
+        && !publishes(ctx.tool, "session")
+        && publishes(ctx.tool, "project")
+    {
+        (
+            "project",
+            "这个工具不收 session：带上项目代码 project（atm_begin 回执里的 project）",
+        )
+    } else {
+        (param, why)
+    };
     Fix::AddParam {
         tool: ctx.tool.name.to_owned(),
         param: param.to_owned(),
@@ -1035,10 +1071,12 @@ fn g_record_not_found(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Opti
 }
 
 fn g_blocked_reason(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    field(ctx.tool, "blocked_reason")?;
     Some(add_param(ctx, "blocked_reason", "block 要写清阻塞原因"))
 }
 
 fn g_waiting_for(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    field(ctx.tool, "waiting_for")?;
     Some(add_param(ctx, "waiting_for", "wait_* 要写清在等什么"))
 }
 

@@ -402,7 +402,7 @@
   },
   {
     "name": "atm_task_get",
-    "description": "读单个任务。field_mask 只在 view 已有的字段内过滤，越界的回显在 ignored_fields；last_progress=N 附带最近 N 条进度。 必填：task_key。 参数：task_key≤40；project≤20；view=core|context|full，默认 core；field_mask 最多 30 项；field_mask[]≤64；last_progress=1–10；cursor≤2000；max_chars=300–50000，默认 12000。",
+    "description": "读单个任务。field_mask 只在 view 已有的字段内过滤，越界的回显在 ignored_fields；last_progress=N 附带最近 N 条进度。 必填：task_key。 参数：task_key≤40；project≤20；session≤128；view=core|context|full，默认 core；field_mask 最多 30 项；field_mask[]≤64；last_progress=1–10；cursor≤2000；max_chars=300–50000，默认 12000。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -410,6 +410,9 @@
           "type": "string"
         },
         "project": {
+          "type": "string"
+        },
+        "session": {
           "type": "string"
         },
         "view": {
@@ -446,7 +449,7 @@
     },
     "_meta": {
       "surface_version": "v6",
-      "schema_hash": "82c8e634a4e084a9"
+      "schema_hash": "d93c8c56186a8ba5"
     },
     "outputSchema": {
       "type": "object",
