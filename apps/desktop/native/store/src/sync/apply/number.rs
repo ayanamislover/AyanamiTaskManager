@@ -11,6 +11,13 @@
 //! 让号方本来就在本机业务表里时，改号就是一次普通的本机写入（改 `local_no`，触发器标脏、flush 发出）；让号方是
 //! 暂存事务带来的、本机还没有的条目时，改号版本直接发出（`TxState::inject`），之后重试暂存事务，该单元按取较新
 //! 落改号后的镜像。不是本段的相撞只暂存，等 owner 改号；「接手」是 USER 操作（WI-11）。
+//!
+//! **自动改号暂不启用**（[`AUTO_RENUMBER`] = false，用户决定收窄范围）：同步的用途是同一个人在另一台电脑上接着
+//! 干活，编号相撞只会来自恢复备份或克隆数据目录。相撞的事务一律稳定暂存 `NUMBER`（`missing_json` 记着相撞的
+//! 表、编号、持有者与来者），留给「等待中的数据」提示用户处理（WI-11）；不消耗计数器、不写改号事务、不算进展。
+//! 下面的 [`renumber`] 保留为接口。启用前要补的（WI-04 第 1 轮评审 R1-3～R1-8）：改号后需要重新物化的行单独
+//! 标记；取本机已知的最新镜像（含收件表）并复核仍相撞；新号避开本次规划里的号、允许计划内的让号方；范围关着不
+//! 改号；改号版本带外键引用闭包；改号与原事务同一个事务物化。
 
 use atm_domain::keys::{KeyClass, RecordLetter, split_local_no};
 use atm_sync_protocol::desk::record::{Body, OpKind, TxRecord};
@@ -25,6 +32,9 @@ use super::super::{clock, internal, protocol, units};
 use super::rows::Plan;
 use crate::numbering::{COUNTERS, next_local_no, project_keys};
 use crate::sync_hooks;
+
+/// 自动改号的开关（见模块说明）。关着时编号相撞只暂存。
+pub(super) const AUTO_RENUMBER: bool = false;
 
 /// 本机 site 与项目的原机器号。
 fn sites(conn: &Connection, project: &str) -> rusqlite::Result<(Option<i64>, Option<i64>)> {

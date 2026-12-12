@@ -156,12 +156,16 @@ fn numbered_of(
         })
 }
 
-/// 按本事务碰到的单元规划业务行（没变的行逐列比较后不动）（调用前 [`incomplete`] 已经为空）。`site` 是本机 site（会话的 `origin_site`）。
+/// 按本事务实际改动了原始状态的单元规划业务行（没胜出的版本、重复交付的版本不碰业务行，范围关闭期间的本机修改
+/// 因此保留；没变的列逐列比较后不动）（调用前 [`incomplete`] 已经为空）。`site` 是本机 site（会话的 `origin_site`）。
+///
+/// 自动改号（[`super::number::AUTO_RENUMBER`]）启用时要另外标记「改号后需要按头版本重新物化」的行：那时暂存事务
+/// 重试时它的编号 op 已经不会胜出，不在 `changed` 里（评审 R1-3）。
 pub(super) fn plan(view: &View<'_>, site: Option<u16>) -> rusqlite::Result<Plan> {
     let mut plan = Plan::default();
     let mut done: Vec<(String, String)> = Vec::new();
     let seq = project_seq(view.conn, &view.project)?;
-    for c in &view.all {
+    for c in &view.changed {
         let id = c.id.as_str().map(str::to_owned).unwrap_or_default();
         let row_key = match c.code.as_str() {
             "wic" | "wis" | "wia" => ("work_items".to_owned(), id.clone()),
@@ -614,7 +618,8 @@ fn knowledge(
         }
     };
     if head {
-        tx.execute(
+        ensure_knowledge_meta(tx)?;
+        let moved = tx.execute(
             "INSERT INTO knowledge_entries (id, slug, head_revision, version, archived) VALUES (?1, ?2, ?3, 1, ?4)
              ON CONFLICT (id) DO UPDATE SET head_revision = excluded.head_revision, archived = excluded.archived,
                  version = knowledge_entries.version + 1
@@ -622,6 +627,37 @@ fn knowledge(
             params![id, slug, revision, archived],
         )?;
         index_knowledge_entry(tx, &id)?;
+        // 目录可见的内容变了（新条目、换头、归档）：推进目录序号，旧的搜索游标随之失效；重复交付不推进。
+        if moved > 0 {
+            tx.execute("UPDATE knowledge_meta SET sequence = sequence + 1", [])?;
+        }
     }
+    Ok(())
+}
+
+/// 知识库身份（与第一次写知识、导入知识包同一语义）：本机还没有时，在这个事务里建（新世代，reason CREATED）。
+/// 没有身份时读侧不发续页游标，按范围恢复也认不出知识库。
+fn ensure_knowledge_meta(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let here: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM knowledge_meta)", [], |r| {
+        r.get(0)
+    })?;
+    if here {
+        return Ok(());
+    }
+    let id = crate::events::ulid(tx)?;
+    let generation_id = crate::events::ulid(tx)?;
+    let (generation, epoch) = crate::restore::allocate_generation(tx)
+        .map_err(|e| super::super::internal("SYNC_KNOWLEDGE_META", e.to_string()))?;
+    tx.execute(
+        &format!(
+            "INSERT INTO scope_generations (gen, scope_kind, scope_id, reason, epoch, created_at)
+             VALUES (?1, 'KNOWLEDGE', ?2, 'CREATED', ?3, {NOW})"
+        ),
+        params![generation, id, epoch],
+    )?;
+    tx.execute(
+        "INSERT INTO knowledge_meta (singleton, database_id, generation, sequence, scope_gen) VALUES (1, ?1, ?2, 0, ?3)",
+        params![id, generation_id, generation],
+    )?;
     Ok(())
 }

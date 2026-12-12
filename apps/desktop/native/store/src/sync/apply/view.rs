@@ -52,10 +52,6 @@ pub(super) struct View<'c> {
     /// 改动了原始状态的单元，按第一次改动的顺序。
     pub changed: Vec<Changed>,
     changed_keys: HashSet<String>,
-    /// 本事务碰到的全部单元（不论是否改动了原始状态）：物化按它们找业务行。改号让出的条目只改了原始状态
-    /// （改号版本已是头），它的业务行要等暂存事务应用时按头物化，而那时这个单元的 op 已经不会胜出。
-    pub all: Vec<Changed>,
-    all_keys: HashSet<String>,
     /// 比头版本旧、没有胜出的知识版本（作为非头修订追加，ADR D6）。
     pub older_kb: Vec<(Value, Map<String, Value>)>,
     known: Vec<String>,
@@ -87,8 +83,6 @@ impl<'c> View<'c> {
             conflicts: Vec::new(),
             changed: Vec::new(),
             changed_keys: HashSet::new(),
-            all: Vec::new(),
-            all_keys: HashSet::new(),
             older_kb: Vec::new(),
             known: Vec::new(),
         }
@@ -283,13 +277,6 @@ impl<'c> View<'c> {
                     self.mark(&key, &op.t, &op.id);
                 }
             }
-        }
-        if self.all_keys.insert(key.clone()) {
-            self.all.push(Changed {
-                key: key.clone(),
-                code: op.t.clone(),
-                id: op.id.clone(),
-            });
         }
         self.known.push(key);
         Ok(())

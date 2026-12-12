@@ -641,6 +641,7 @@ fn an_external_mirror_is_staged_until_its_block_arrives_unless_already_owned() {
 }
 
 #[test]
+#[ignore = "自动改号暂不启用（number::AUTO_RENUMBER = false，用户决定收窄范围）：编号相撞只暂存，见 a_collision_in_my_own_segment_stays_staged_while_auto_renumber_is_off"]
 fn a_remote_number_colliding_in_my_segment_is_renumbered_by_me_and_flows_back() {
     // S2 是这个编号段的 owner。A（S1）写了一条用 S2 段编号的任务（克隆或恢复造成），B（S2）先写了同号的另一条。
     let mut a = machine("number-a", 1);
@@ -683,6 +684,7 @@ fn a_remote_number_colliding_in_my_segment_is_renumbered_by_me_and_flows_back() 
 }
 
 #[test]
+#[ignore = "自动改号暂不启用（number::AUTO_RENUMBER = false，用户决定收窄范围）：编号相撞只暂存，见 a_collision_in_my_own_segment_stays_staged_while_auto_renumber_is_off"]
 fn when_my_own_row_is_the_later_one_i_give_up_its_number() {
     let mut a = machine("yield-a", 1);
     let mut b = machine("yield-b", 2);
@@ -785,6 +787,7 @@ fn concurrent_review_requests_materialize_only_the_effective_one_whatever_the_or
 }
 
 #[test]
+#[ignore = "自动改号暂不启用（number::AUTO_RENUMBER = false，用户决定收窄范围）：编号相撞只暂存，见 a_collision_in_my_own_segment_stays_staged_while_auto_renumber_is_off"]
 fn a_third_machine_that_saw_both_numbers_converges_after_the_renumber() {
     // C 不是段 owner，也从没见过 WA 这一行：WA 的原事务因相撞暂存，owner（B）的改号事务要能独立落库，
     // 所以它带着 WA 的状态组（`fw`），否则两条事务互相等。
@@ -811,6 +814,7 @@ fn a_third_machine_that_saw_both_numbers_converges_after_the_renumber() {
 }
 
 #[test]
+#[ignore = "自动改号暂不启用（number::AUTO_RENUMBER = false，用户决定收窄范围）：编号相撞只暂存，见 a_collision_in_my_own_segment_stays_staged_while_auto_renumber_is_off"]
 fn a_renumbered_row_is_rematerialized_even_when_the_staged_record_changes_nothing_else() {
     // 远端只改了 WA 的编号（只有 wic 一个 op），撞上本段的 WB；本机改号后 wic 头已是改号版本，暂存事务的 op
     // 不再胜出，但 WA 这一行仍要按头版本重新物化，否则本机行停在旧编号。
@@ -864,4 +868,105 @@ fn a_renumbered_row_is_rematerialized_even_when_the_staged_record_changes_nothin
     let head: Value = serde_json::from_str(&head).unwrap();
     assert_eq!(Some(row), head["local_no"].as_i64());
     assert_ne!(row, 3_000_001);
+}
+
+// ---------- 第 1 轮评审 ----------
+
+fn record_sql(id: &str, no: i64) -> String {
+    format!(
+        "INSERT INTO records (project_id, id, local_no, kind, title, summary, importance, status, actor, created_at, updated_at)
+           VALUES ('{P}', '{id}', {no}, 'FACT', 'r', 's', 'NORMAL', 'ACTIVE', 'claude', '{T}', '{T}')"
+    )
+}
+
+/// R1-3：同一版本换了 `(stream, q)` 再交付（另一化身重编、迟到的旧流）不改原始状态，也不碰业务行：范围关闭期间
+/// 本机对这一行的修改保留。
+#[test]
+fn a_version_delivered_again_leaves_a_local_change_made_while_the_scope_was_closed() {
+    let mut a = machine("closed-a", 1);
+    let mut b = machine("closed-b", 2);
+    write(&mut a, &record_sql("R1", 1));
+    sync(&a, &mut b);
+    write(
+        &mut b,
+        &format!("DELETE FROM sync_scope WHERE project_id = '{P}' AND scope = 'records'"),
+    );
+    write(
+        &mut b,
+        "UPDATE records SET status = 'SUPERSEDED' WHERE id = 'R1'",
+    );
+    let again = sent(&a).remove(0).1.rec;
+    assert_eq!(one(&mut b, again, &ctx()), Outcome::Applied);
+    let status: String = b
+        .query_row("SELECT status FROM records WHERE id = 'R1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(status, "SUPERSEDED");
+}
+
+/// 自动改号暂不启用：本机是编号段 owner 也不改号。相撞的事务稳定暂存 `NUMBER`（`missing_json` 记着相撞的两方，
+/// 留给界面提示），不消耗计数器、不写改号事务与对照、不算进展，再跑一次驱动结果不变。本机行先写、后写两种都一样。
+#[test]
+fn a_collision_in_my_own_segment_stays_staged_while_auto_renumber_is_off() {
+    for mine_first in [true, false] {
+        let name = if mine_first { "first" } else { "later" };
+        let mut a = machine(&format!("number-off-a-{name}"), 1);
+        let mut b = machine(&format!("number-off-b-{name}"), 2);
+        small_writes(&mut a);
+        sync(&a, &mut b);
+        let (first, second) = if mine_first {
+            (&mut b, &mut a)
+        } else {
+            (&mut a, &mut b)
+        };
+        write(
+            first,
+            &task_sql(if mine_first { "WB" } else { "WA" }, 3_000_001),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        write(
+            second,
+            &task_sql(if mine_first { "WA" } else { "WB" }, 3_000_001),
+        );
+        let counters = rows(&b, "counters", "name, next_value");
+        let outbox = count(&b, "SELECT count(*) FROM sync_outbox");
+        for _ in 0..2 {
+            let r = sync(&a, &mut b);
+            assert_eq!(
+                (r.applied, r.renumbered, r.staged),
+                (0, 0, 1),
+                "{:?}",
+                inbox(&b)
+            );
+        }
+        let (reason, missing): (String, String) = b
+            .query_row(
+                "SELECT stage_reason, missing_json FROM sync_inbox WHERE state = 'STAGED'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(reason, "NUMBER");
+        let missing: Value = serde_json::from_str(&missing).unwrap();
+        assert_eq!(
+            (
+                missing["holder"].as_str(),
+                missing["incoming"].as_str(),
+                missing["local_no"].as_i64()
+            ),
+            (Some("WB"), Some("WA"), Some(3_000_001))
+        );
+        assert_eq!(rows(&b, "counters", "name, next_value"), counters);
+        assert_eq!(count(&b, "SELECT count(*) FROM sync_outbox"), outbox);
+        assert_eq!(count(&b, "SELECT count(*) FROM sync_aliases"), 0);
+        assert_eq!(
+            count(&b, "SELECT count(*) FROM work_items WHERE id = 'WA'"),
+            0
+        );
+        assert_eq!(
+            count(&b, "SELECT local_no FROM work_items WHERE id = 'WB'"),
+            3_000_001
+        );
+    }
 }

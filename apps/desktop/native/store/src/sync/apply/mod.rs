@@ -506,8 +506,9 @@ pub fn try_apply(
     Ok(Outcome::Applied)
 }
 
-/// §6.2 `apply_ready`：逐条重试，直到一轮没有任何事务被应用。每条一个写事务；编号相撞且本机是 owner 时
-/// 另开一个本机写事务改号（§6.7.2），然后再重试。出站暂停时立即停下（[`Report::paused`]）。
+/// §6.2 `apply_ready`：逐条重试，直到一轮没有任何事务被应用。每条一个写事务。编号相撞一律稳定暂存（自动改号
+/// 暂不启用，[`number::AUTO_RENUMBER`]；启用时本机是 owner 就另开一个本机写事务改号，§6.7.2，然后再重试）。
+/// 出站暂停时立即停下（[`Report::paused`]）。
 ///
 /// 给连接器（WI-07）与测试用的驱动：连接要注册过钩子（`atm_store::open` 打开的读写连接）。
 pub fn apply_ready(conn: &mut Connection, ctx: &Ctx) -> rusqlite::Result<Report> {
@@ -528,7 +529,7 @@ pub fn apply_ready(conn: &mut Connection, ctx: &Ctx) -> rusqlite::Result<Report>
                     report.paused = true;
                     return Ok(report);
                 }
-                Outcome::Staged(Stage::Number) => {
+                Outcome::Staged(Stage::Number) if number::AUTO_RENUMBER => {
                     let tx = conn.transaction()?;
                     let done = number::renumber(&tx, &p, &s, q)?;
                     crate::sync::settle(&tx)?;
