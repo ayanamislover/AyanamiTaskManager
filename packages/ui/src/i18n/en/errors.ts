@@ -324,6 +324,9 @@ const code: ErrorTexts = {
   NOTIFICATION_MODE_INVALID: say("That notification setting isn't valid."),
   MCP_CLIENT_UNSUPPORTED: say("That MCP client isn't supported."),
   COMMAND_EXPIRED: say("This command has expired."),
+  REVIEW_REEVALUATION_REQUIRED: say(
+    "Two review rounds in a row asked for changes. Record a re-evaluation before requesting another review.",
+  ),
   // —— 界面专有码 ——
   SERVICE_BUSY: say("ATM is busy. Try again in a moment."),
   NETWORK_ERROR: say("Couldn't reach the ATM service. Make sure ATM is running, then try again."),

@@ -909,6 +909,9 @@ impl World {
                 parent_checklist_id: s.checklist.clone(),
                 expected_parent_checklist_version: cv,
                 candidate_hashes: hashes(&[("Source", " ABCDEF1 ")]),
+                scenario: None,
+                risk: None,
+                note: None,
             },
         )
     }
@@ -932,6 +935,7 @@ fn submission(s: &Review, version: i64, verdict: Verdict) -> ReviewSubmit {
         verdict,
         reviewed_hashes: hashes(&[("source", "abcdef1")]),
         evidence: vec![ev(EvidenceKind::TestResult, "评审通过")],
+        followups: vec![],
     }
 }
 
@@ -999,6 +1003,9 @@ fn w057_request_refusals() {
                 parent_checklist_id: s.checklist.clone(),
                 expected_parent_checklist_version: 0,
                 candidate_hashes: hashes(&[("source", "abcdef1")]),
+                scenario: None,
+                risk: None,
+                note: None,
             },
         )
     });
@@ -1013,6 +1020,9 @@ fn w057_request_refusals() {
                 parent_checklist_id: s.checklist.clone(),
                 expected_parent_checklist_version: 0,
                 candidate_hashes: hashes(&[("git", "abc"), ("Git", "abcdef1")]),
+                scenario: None,
+                risk: None,
+                note: None,
             },
         )
     });
@@ -1487,6 +1497,9 @@ fn r2_review_request_moves_the_claim_to_the_writing_session() {
         parent_checklist_id: s.checklist.clone(),
         expected_parent_checklist_version: 0,
         candidate_hashes: hashes(&[("Source", " ABCDEF1 ")]),
+        scenario: None,
+        risk: None,
+        note: None,
     };
     for (name, lease) in [("rv-r2-valid", None), ("rv-r2-expired", Some(PAST))] {
         let w = world(name);

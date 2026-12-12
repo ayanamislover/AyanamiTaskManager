@@ -199,6 +199,11 @@ fn descriptions_survive_a_stripped_schema() {
             path.push_str("[]");
             ty = of;
         }
+        if let (Some(c), Ty::Obj(_)) = (f.compact, ty) {
+            // 紧凑发布的对象：各项与顶层同名字段同形（compact_objects_mirror_top_level_fields 核对）。
+            assert!(d.contains(&format!("{path} {c}")), "{tool}: {path} compact");
+            return;
+        }
         match ty {
             Ty::Str { max } | Ty::Text { max } if *max > 0 => {
                 assert!(d.contains(&format!("{path}≤{max}")), "{tool}: {path}≤{max}")
@@ -239,6 +244,36 @@ fn descriptions_survive_a_stripped_schema() {
             }
         }
     }
+}
+
+/// 紧凑发布的对象说「各项同顶层同名字段」：每个子字段在顶层都有同名、同类型同上限的字段，说明才是真的。
+#[test]
+fn compact_objects_mirror_top_level_fields() {
+    let mut seen = 0;
+    for p in &PROFILES {
+        for t in p.tools.iter().chain(p.hidden) {
+            for f in t.fields.iter().filter(|f| f.compact.is_some()) {
+                let Ty::Obj(children) = f.ty else { continue };
+                seen += 1;
+                for c in children {
+                    let top = t
+                        .fields
+                        .iter()
+                        .find(|x| x.name == c.name)
+                        .unwrap_or_else(|| panic!("{}: {}.{} 顶层没有", t.name, f.name, c.name));
+                    assert_eq!(
+                        format!("{:?}", top.ty),
+                        format!("{:?}", c.ty),
+                        "{}: {}.{}",
+                        t.name,
+                        f.name,
+                        c.name
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen > 0, "expected_fields 是紧凑对象");
 }
 
 /// task_patch：单条写顶层、多条放 items，二者不能同时用；operation 的旧名照收不改写。

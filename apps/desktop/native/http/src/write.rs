@@ -541,6 +541,9 @@ impl Surface {
                         .int("expected_parent_checklist_version")
                         .unwrap_or_default(),
                     candidate_hashes: hashes(&first, &path(0, "candidate_hashes"))?,
+                    scenario: first.str("scenario"),
+                    risk: first.str("risk"),
+                    note: first.str("note"),
                 };
                 let written = self.svc.request_review(p, &place.target, req)?;
                 self.ack(&place, "review.request.create", &written)
@@ -550,12 +553,14 @@ impl Surface {
                     request_key: first.str("request_key").unwrap_or_default(),
                     review_task_key: first.str("review_task_key").or(first.str("task_key")),
                     expected_review_task_version: first.int("expected_version"),
-                    verdict: match first.str("verdict").as_deref() {
-                        Some("CHANGES_REQUESTED") => Verdict::ChangesRequested,
-                        _ => Verdict::Approved,
-                    },
+                    verdict: first
+                        .str("verdict")
+                        .as_deref()
+                        .and_then(Verdict::parse)
+                        .unwrap_or(Verdict::Approved),
                     reviewed_hashes: hashes(&first, &path(0, "candidate_hashes"))?,
                     evidence: evidence(first.get("evidence")).unwrap_or_default(),
+                    followups: first.strs("followups"),
                 };
                 let written = self.svc.submit_review(p, &place.target, req)?;
                 self.ack(&place, "review.submit", &written)
@@ -1017,6 +1022,9 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
                 "parent_checklist_id",
                 "expected_parent_checklist_version",
                 "candidate_hashes",
+                "scenario",
+                "risk",
+                "note",
             ],
             &[
                 "parent_checklist_id",
@@ -1031,6 +1039,7 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
                 "candidate_hashes",
                 "evidence",
                 "review_task_key",
+                "followups",
             ],
             &["request_key", "verdict", "candidate_hashes", "evidence"],
         ),

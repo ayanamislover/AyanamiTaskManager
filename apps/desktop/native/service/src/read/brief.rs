@@ -587,7 +587,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
                 Value::Null,
                 |s| json!({ "session": s, "leaseUntil": t.lease }),
             );
-            let task = json!({
+            let mut task = json!({
                 "key": views::task_key(cx, t.local_no),
                 "title": t.title,
                 "status": t.status,
@@ -598,6 +598,12 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
                 "dependencies": views::dependencies(cx, &t.id)?,
                 "claim": claim,
             });
+            // ATM-T-1278：复核的场景与轮次，只在有内容时出现。
+            if let Some(review) =
+                crate::review_rounds::brief_view(tx, pid, &cx.p.code, &t.id).map_err(db)?
+            {
+                task["review"] = review;
+            }
             let recent: Option<String> = tx
                 .query_row(
                     "SELECT summary FROM progress_updates WHERE project_id = ?1 AND work_item_id = ?2

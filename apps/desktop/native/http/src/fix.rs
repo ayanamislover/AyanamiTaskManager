@@ -1105,6 +1105,31 @@ fn g_target_changed(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option
     })
 }
 
+/// ATM-T-1278：review_request 的 `note` 就是重新评估。占位要换成真实的评估再调。
+pub const REEVALUATION_NOTE: &str =
+    "重新评估：<缩范围 / 接受风险并写进文档 / 换方案 / 请用户决定>，理由：<为什么>";
+
+fn g_reevaluate(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    if !ctx.is("atm_task_patch") {
+        return None;
+    }
+    let note = json!(REEVALUATION_NOTE);
+    Some(Fix::Call {
+        // review_request 是复合操作，只能单条：顶层或 items 里唯一的那条。
+        call: original(ctx, |m| match m.get_mut("items") {
+            Some(Value::Array(items)) => {
+                if let Some(Value::Object(first)) = items.first_mut() {
+                    first.insert("note".into(), note);
+                }
+            }
+            _ => {
+                m.insert("note".into(), note);
+            }
+        }),
+        why: "已连续两轮 CHANGES_REQUESTED：先想清楚这一轮怎么收（缩范围、接受风险、换方案或请用户决定），把结论写进 note 再发起".into(),
+    })
+}
+
 fn g_retry_same(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     ctx.args.get("op_id")?;
     Some(Fix::Call {
@@ -1173,6 +1198,7 @@ pub static GENERATORS: &[(ErrorCode, Gen)] = {
         (C::REVIEW_REQUEST_NOT_FOUND, g_reread),
         (C::REVIEW_REQUEST_REQUIRES_SESSION, g_session_required),
         (C::REVIEW_SELF_NOT_ALLOWED, g_ask_user),
+        (C::REVIEW_REEVALUATION_REQUIRED, g_reevaluate),
         // 会话
         (C::SESSION_REQUIRED, g_session_required),
         (C::SESSION_NOT_FOUND, g_session_not_found),

@@ -456,7 +456,7 @@ const CHECKLIST_CHANGES: Ty = Ty::List {
 };
 
 /// 一条 patch 的字段：所有 operation 共用一张表，哪个 operation 用哪些由 W4d 的映射层判。
-const PATCH_ITEM_LEN: usize = 30;
+const PATCH_ITEM_LEN: usize = 33;
 const fn patch_item() -> [Field; PATCH_ITEM_LEN] {
     [
         TASK_KEY.required(),
@@ -499,9 +499,23 @@ const fn patch_item() -> [Field; PATCH_ITEM_LEN] {
             },
         ),
         Field::new("discovered_from", Ty::Str { max: 100 }).nullable(),
-        Field::new("expected_fields", Ty::Obj(&EXPECTED_FIELDS)),
+        // 紧凑发布（ATM-T-1278 为新字段让出 U-7 预算）：子字段与顶层同名字段同形同限，照常逐项校验。
+        Field::new("expected_fields", Ty::Obj(&EXPECTED_FIELDS)).compact("各项同顶层同名字段"),
         Field::new("request_key", Ty::Text { max: 128 }),
-        Field::new("verdict", Ty::Enum(&["APPROVED", "CHANGES_REQUESTED"])),
+        Field::new(
+            "verdict",
+            Ty::Enum(&["APPROVED", "CHANGES_REQUESTED", "APPROVED_WITH_FOLLOWUPS"]),
+        ),
+        // ATM-T-1278：review_request 的使用场景与风险等级；review_submit 的非阻塞发现。
+        Field::new("scenario", Ty::Text { max: 200 }),
+        Field::new("risk", Ty::Enum(&["LOW", "NORMAL", "HIGH"])),
+        Field::new(
+            "followups",
+            Ty::List {
+                of: &Ty::Text { max: 400 },
+                max: 20,
+            },
+        ),
         Field::new("candidate_hashes", Ty::Map),
         Field::new("parent_checklist_id", Ty::Text { max: 128 }),
         Field::new(

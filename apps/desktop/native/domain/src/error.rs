@@ -179,6 +179,8 @@ catalog! {
     NOTIFICATION_MODE_INVALID => 422, false, None;
     MCP_CLIENT_UNSUPPORTED => 422, false, None;
     COMMAND_EXPIRED => 410, false, None;
+    // ATM-T-1278：同一任务连续两轮 CHANGES_REQUESTED 之后，重提前要先写一次重新评估（review_request 的 note）。
+    REVIEW_REEVALUATION_REQUIRED => 409, false, Call;
 }
 
 impl fmt::Display for ErrorCode {
