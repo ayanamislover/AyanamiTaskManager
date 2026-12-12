@@ -218,7 +218,11 @@ fn approved_with_followups_spins_off_tasks() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
+        .map(|v| {
+            assert_eq!(v["status"], "BACKLOG");
+            assert_eq!(v["version"], 1);
+            v["key"].as_str().unwrap().to_owned()
+        })
         .collect();
     assert_eq!(followups.len(), 2);
     for f in &followups {
@@ -242,6 +246,21 @@ fn approved_with_followups_spins_off_tasks() {
     assert_eq!(
         w.scalar("SELECT title FROM records WHERE project_id = 'PA' AND kind = 'VERIFICATION'"),
         format!("Review APPROVED_WITH_FOLLOWUPS: {review}")
+    );
+    // 被审任务完成前，发起方的 brief 一直列出仍在 BACKLOG 的跟进；转 ready 的就不再列。
+    assert_eq!(w.current("S1")["review"]["followups"], json!(followups));
+    w.patch_as(
+        &agent(),
+        Some("S1"),
+        vec![atm_service::work::PatchItem {
+            expected_version: Some(1),
+            ..support::p(&followups[0], Operation::Ready)
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        w.current("S1")["review"]["followups"],
+        json!([followups[1]])
     );
     // 跟进任务不挡被审任务的完成门。
     w.patch_as(

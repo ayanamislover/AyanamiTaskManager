@@ -293,6 +293,14 @@ impl Surface {
                     }
                 }
             }
+            // ATM-T-1278：带跟进的通过。新结论与跟进任务的 key 放在顶层；老结论的 ACK 不变。
+            if operation == "review.submit"
+                && let Some(Value::Array(followups)) = r.get("followups")
+            {
+                m.insert("verdict".into(), r["verdict"].clone());
+                let keys: Vec<Value> = followups.iter().map(|f| f["key"].clone()).collect();
+                m.insert("followups".into(), Value::Array(keys));
+            }
             if let Some(d) = r.get("deprecations").filter(|v| !v.is_null()) {
                 m.insert("deprecations".into(), d.clone());
             }

@@ -101,7 +101,8 @@ pub(crate) fn scope(
 }
 
 /// brief 的 `currentTask.review`：只在有内容时给（老数据、单轮复核的 brief 不变）。
-/// REVIEW 任务给复核方看场景与判阻塞的规则；被审任务给发起方看轮次与要不要重新评估。
+/// REVIEW 任务给复核方看场景与判阻塞的规则；被审任务给发起方看轮次、要不要重新评估，以及最近一轮
+/// 留下、仍在 BACKLOG 的跟进。
 pub(crate) fn brief_view(
     tx: &Transaction<'_>,
     project: &str,
@@ -135,7 +136,8 @@ pub(crate) fn brief_view(
     }
     let history = history(tx, project, task)?;
     let cr = changes_requested(tx, project, code, task, &history)?;
-    if history.len() < 2 && cr < BUDGET {
+    let followups = pending_followups(tx, project, code, task)?;
+    if history.len() < 2 && cr < BUDGET && followups.is_empty() {
         return Ok(None);
     }
     let mut v = json!({ "rounds": history.len(), "changesRequested": cr });
@@ -143,7 +145,34 @@ pub(crate) fn brief_view(
         v["reevaluationRequired"] = json!(true);
         v["next"] = json!(REEVALUATE);
     }
+    if !followups.is_empty() {
+        v["followups"] = json!(followups);
+    }
     Ok(Some(v))
+}
+
+/// 最近一轮已提交的复核留下、仍在 BACKLOG 的跟进任务 key（最多 20 个）：被审任务没完成前，
+/// 发起方每次 brief 都看得到，不会被忘掉。
+fn pending_followups(
+    tx: &Transaction<'_>,
+    project: &str,
+    code: &str,
+    parent: &str,
+) -> rusqlite::Result<Vec<String>> {
+    tx.prepare_cached(
+        "SELECT w.local_no FROM work_item_relations rel
+           JOIN work_items w ON w.project_id = rel.project_id AND w.id = rel.source_id
+         WHERE rel.project_id = ?1 AND rel.relation_type = 'DISCOVERED_FROM' AND w.status = 'BACKLOG'
+           AND rel.target_id = (
+             SELECT r.review_work_item_id FROM review_requests r
+               JOIN review_submissions s ON s.project_id = r.project_id AND s.request_id = r.id
+             WHERE r.project_id = ?1 AND r.parent_work_item_id = ?2 ORDER BY r.local_no DESC LIMIT 1)
+         ORDER BY w.local_no LIMIT 20",
+    )?
+    .query_map(params![project, parent], |r| {
+        Ok(keys::task_key(code, r.get(0)?))
+    })?
+    .collect()
 }
 
 /// 第 `request_no` 号请求是这个被审任务的第几轮：更早的请求里已经提交过的轮数 + 1。

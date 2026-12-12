@@ -17,7 +17,7 @@ metadata:
 4. **绑定**：`atm_task_patch(task_key: <REVIEW 任务>, operation: "review_request", expected_version, parent_checklist_id, expected_parent_checklist_version, candidate_hashes, scenario, risk)`。检查项的 `id` 与 `version` 从 `atm_task_get(<父任务>, view: "full")` 的 `checklist[]` 里取。`scenario` 一句话写使用场景（例如「本机单用户，可手工兜底」），`risk` 写 `LOW` / `NORMAL` / `HIGH`（标准 §1）；复核方只对这个场景下可达的问题判阻塞。后续轮次不写就沿用上一轮的。
 5. **交给复核方**：通知对方（CAH，或直接启动另一个 Agent），把 REVIEW 任务的 key 给它。父任务转 `wait_agent`。复核期间不动候选。
 6. **候选非改不可时，先关掉这一轮**：REVIEW 任务还没被领取，就自己 `cancel`（带 `expected_version`）。已经被复核方领取了，`cancel` 会被领取守卫拒绝（`CLAIM_NOT_OWNED`），这时请复核方把已有的发现按 `CHANGES_REQUESTED` 提交、报告里注明候选被取代；对方来不及写报告，就请它 `release`，你再 `cancel`。这一轮变成 DONE 或 CANCELLED 之后再改候选，然后从第 2 步重新发起。
-7. **收结论**：`APPROVED` / `APPROVED_WITH_FOLLOWUPS` 时父任务的那条检查项已经自动变成 DONE；后者附带的非阻塞发现已经各自成了跟进任务（LOW、BACKLOG、不挂在父任务下、不挡完成），key 在回执的 `followups` 里，不在这一轮修；要做时再把它们转 `ready`。`CHANGES_REQUESTED` 时只修阻塞项（标准 §8），修好后从第 2 步建新的 REVIEW 任务（一个 REVIEW 任务只能绑定一次请求）。
+7. **收结论**：`APPROVED` / `APPROVED_WITH_FOLLOWUPS` 时父任务的那条检查项已经自动变成 DONE；后者附带的非阻塞发现已经各自成了跟进任务（LOW、BACKLOG、不挂在父任务下、不挡完成），key 在回执的 `followups` 里，被审任务完成前 brief 的 `currentTask.review.followups` 也一直列着仍在 BACKLOG 的那些；不在这一轮修，要做时再把它们转 `ready`。`CHANGES_REQUESTED` 时只修阻塞项（标准 §8），修好后从第 2 步建新的 REVIEW 任务（一个 REVIEW 任务只能绑定一次请求）。
 8. **轮次预算**：同一任务连续 2 轮 `CHANGES_REQUESTED` 之后，第 3 次 `review_request` 必须带 `note`，写重新评估：缩范围、接受风险并写进文档、换方案，或者请用户决定。不带会被拒绝（`REVIEW_REEVALUATION_REQUIRED`，`fix` 是补上 `note` 的同一调用，占位要换成真实结论）。brief 的 `currentTask.review.reevaluationRequired` 会提前标出来。
 
 ## 领取并审查

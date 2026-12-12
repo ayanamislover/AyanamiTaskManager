@@ -895,13 +895,15 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
                 source_quick_id: None,
             }),
         )?;
+        // 回执里每条带 key、状态与版本，MCP ACK 按它把跟进任务列进实体（peer r1 P1-2）。
         created["items"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|t| t["key"].as_str().map(str::to_owned))
+            .map(|t| json!({ "key": t["key"], "status": t["status"], "version": t["version"] }))
             .collect::<Vec<_>>()
     };
+    let followup_keys: Vec<&Value> = followups.iter().map(|f| &f["key"]).collect();
 
     // 1. VERIFICATION 记录。
     let title = format!("Review {verdict}: {review_key}");
@@ -917,7 +919,7 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
         "reviewerSessionId": session,
     });
     if !followups.is_empty() {
-        detail["followups"] = json!(followups);
+        detail["followups"] = json!(followup_keys);
     }
     let detail = serde_json::to_string_pretty(&detail).map_err(internal)?;
     let (record_id, record_key) = audit_record(
