@@ -460,8 +460,17 @@ fn task_page(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<Page, DomainError> {
     let rows = &rows[..rows.len().min(limit)];
     let mut items = Vec::with_capacity(rows.len());
     let mut item_cursors = Vec::with_capacity(rows.len());
+    // ATM-T-1282：full 视图或 field_mask 点名时带上依赖（前置任务 key）；core 视图默认不带，输出不变。
+    let with_deps = r.view == TaskView::Full || r.field_mask.iter().any(|f| f == "depends_on");
     for t in rows {
-        items.push(jsify(views::snake(views::task_view(cx, t, r.view)?)));
+        let mut item = views::snake(views::task_view(cx, t, r.view)?);
+        if with_deps {
+            views::extend(
+                &mut item,
+                json!({ "depends_on": views::dependencies(cx, &t.id)? }),
+            );
+        }
+        items.push(jsify(item));
         item_cursors.push(task_cursor(cx, &selection, r.sort, Some(t)));
     }
     Ok(Page {

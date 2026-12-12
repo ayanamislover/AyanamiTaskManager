@@ -340,6 +340,10 @@ impl Service {
                         json!(fp_req.expected_parent_checklist_version),
                     );
                     m.insert("expected_candidate_hashes".into(), hashes);
+                    // ATM-T-1278 的新字段只在给了时进指纹：老调用的指纹不变。
+                    opt(&mut m, "scenario", fp_req.scenario.as_deref(), s);
+                    opt(&mut m, "risk", fp_req.risk.as_deref(), s);
+                    opt(&mut m, "note", fp_req.note.as_deref(), s);
                     Value::Object(m)
                 }
                 Family::KernelV1 => json!({
@@ -399,6 +403,9 @@ impl Service {
                     m.insert("verdict".into(), s(fp_req.verdict.as_str()));
                     m.insert("reviewed_hashes".into(), hashes);
                     m.insert("evidence".into(), evidence);
+                    if !fp_req.followups.is_empty() {
+                        m.insert("followups".into(), json!(fp_req.followups));
+                    }
                     Value::Object(m)
                 }
                 Family::KernelV1 => json!({

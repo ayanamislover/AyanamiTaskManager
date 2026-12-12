@@ -902,6 +902,9 @@ fn the_review_request_hint_resolves() {
                 parent_checklist_id: checklist.clone(),
                 expected_parent_checklist_version: 0,
                 candidate_hashes: vec![("source".into(), "abcdef1".into())],
+                scenario: None,
+                risk: None,
+                note: None,
             },
         )
         .unwrap();
@@ -939,6 +942,7 @@ fn the_review_request_hint_resolves() {
                     value: "评审通过".into(),
                     note: None,
                 }],
+                followups: vec![],
             },
         )
         .unwrap_err();

@@ -293,6 +293,14 @@ impl Surface {
                     }
                 }
             }
+            // ATM-T-1278：带跟进的通过。新结论与跟进任务的 key 放在顶层；老结论的 ACK 不变。
+            if operation == "review.submit"
+                && let Some(Value::Array(followups)) = r.get("followups")
+            {
+                m.insert("verdict".into(), r["verdict"].clone());
+                let keys: Vec<Value> = followups.iter().map(|f| f["key"].clone()).collect();
+                m.insert("followups".into(), Value::Array(keys));
+            }
             if let Some(d) = r.get("deprecations").filter(|v| !v.is_null()) {
                 m.insert("deprecations".into(), d.clone());
             }
@@ -541,6 +549,9 @@ impl Surface {
                         .int("expected_parent_checklist_version")
                         .unwrap_or_default(),
                     candidate_hashes: hashes(&first, &path(0, "candidate_hashes"))?,
+                    scenario: first.str("scenario"),
+                    risk: first.str("risk"),
+                    note: first.str("note"),
                 };
                 let written = self.svc.request_review(p, &place.target, req)?;
                 self.ack(&place, "review.request.create", &written)
@@ -550,12 +561,14 @@ impl Surface {
                     request_key: first.str("request_key").unwrap_or_default(),
                     review_task_key: first.str("review_task_key").or(first.str("task_key")),
                     expected_review_task_version: first.int("expected_version"),
-                    verdict: match first.str("verdict").as_deref() {
-                        Some("CHANGES_REQUESTED") => Verdict::ChangesRequested,
-                        _ => Verdict::Approved,
-                    },
+                    verdict: first
+                        .str("verdict")
+                        .as_deref()
+                        .and_then(Verdict::parse)
+                        .unwrap_or(Verdict::Approved),
                     reviewed_hashes: hashes(&first, &path(0, "candidate_hashes"))?,
                     evidence: evidence(first.get("evidence")).unwrap_or_default(),
+                    followups: first.strs("followups"),
                 };
                 let written = self.svc.submit_review(p, &place.target, req)?;
                 self.ack(&place, "review.submit", &written)
@@ -1017,6 +1030,9 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
                 "parent_checklist_id",
                 "expected_parent_checklist_version",
                 "candidate_hashes",
+                "scenario",
+                "risk",
+                "note",
             ],
             &[
                 "parent_checklist_id",
@@ -1031,6 +1047,7 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
                 "candidate_hashes",
                 "evidence",
                 "review_task_key",
+                "followups",
             ],
             &["request_key", "verdict", "candidate_hashes", "evidence"],
         ),

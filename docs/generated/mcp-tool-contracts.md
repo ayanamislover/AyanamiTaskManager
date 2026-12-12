@@ -12,9 +12,9 @@
 
 | Profile | 发布 | 只收不发布 | 字节 | 预算 | 余量 | tools SHA-256 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `core` | 9 | 2 | 16,167 | 16,180 | 13 | `ccd04ea9dacb5ccedb7d6dede1476c4331a1c4858d0f90c4713d89e511399806` |
+| `core` | 9 | 2 | 16,157 | 16,180 | 23 | `1ce419c399ed8ecb5813e05057229188f071cf8318d3607597e9c58243bc50a1` |
 | `memory` | 4 | 2 | 4,709 | 9,728 | 5,019 | `80d598d19a36ae8343638f594331740de76f2bd4ee58e3569d7dc62ac647e702` |
-| `actions` | 1 | 10 | 4,243 | 9,728 | 5,485 | `a3d3009e78589dde5bc3853c11ceb8c6fd83961fa1aa7b23ac218b0ae22fc596` |
+| `actions` | 1 | 10 | 4,189 | 9,728 | 5,539 | `2264d8c4ec11146a0d7fe8d46573ed671358990d4176c8fa65a2dbc5f4c13542` |
 
 ## instructions
 
@@ -37,9 +37,9 @@
 | `core` | `atm_begin` | false | false | `48b8ae933a32625b` |
 | `core` | `atm_brief` | true | false | `db1b77649b387460` |
 | `core` | `atm_task_list` | true | false | `9d674ccc0dd39a56` |
-| `core` | `atm_task_get` | true | false | `82c8e634a4e084a9` |
+| `core` | `atm_task_get` | true | false | `d93c8c56186a8ba5` |
 | `core` | `atm_task_create` | false | false | `2501824e6ed6fe88` |
-| `core` | `atm_task_patch` | false | true | `2090bcdc5e9ce40f` |
+| `core` | `atm_task_patch` | false | true | `6fe63cd420fb3b6b` |
 | `core` | `atm_progress_add` | false | false | `ac2befed3341bdd8` |
 | `core` | `atm_record` | false | false | `1ad851873902768d` |
 | `core` | `atm_end` | false | false | `cc6d57ee8dda65bc` |
@@ -47,7 +47,7 @@
 | `memory` | `atm_knowledge_search` | true | false | `7d2fd772085e1cb8` |
 | `memory` | `atm_knowledge_get` | true | false | `993fc40d68457c40` |
 | `memory` | `atm_knowledge_save` | false | false | `130abddab77956e3` |
-| `actions` | `atm_task_patch` | false | true | `2090bcdc5e9ce40f` |
+| `actions` | `atm_task_patch` | false | true | `6fe63cd420fb3b6b` |
 
 只收不发布：
 
@@ -75,7 +75,7 @@
 
 ### `atm_task_get`
 
-读单个任务。field_mask 只在 view 已有的字段内过滤，越界的回显在 ignored_fields；last_progress=N 附带最近 N 条进度。 必填：task_key。 参数：task_key≤40；project≤20；view=core|context|full，默认 core；field_mask 最多 30 项；field_mask[]≤64；last_progress=1–10；cursor≤2000；max_chars=300–50000，默认 12000。
+读单个任务。field_mask 只在 view 已有的字段内过滤，越界的回显在 ignored_fields；last_progress=N 附带最近 N 条进度。 必填：task_key。 参数：task_key≤40；project≤20；session≤128；view=core|context|full，默认 core；field_mask 最多 30 项；field_mask[]≤64；last_progress=1–10；cursor≤2000；max_chars=300–50000，默认 12000。
 
 ### `atm_task_create`
 
@@ -83,7 +83,7 @@
 
 ### `atm_task_patch`
 
-改任务状态。单条直接写 {task_key, operation, …}，多条放 items。complete、verify、block、wait_user、wait_agent 会自动先 start；本会话持有的任务不需要 expected_version，edit、cancel、reopen 和别人的任务需要。start、claim、release 可带 note（记一条进度）；complete 可带 note、evidence、checklist（item 写检查项 id、序号或标题）。block 填 blocked_reason，wait_* 填 waiting_for。例：{task_key:"ATM-T-1", operation:"complete", evidence:["cargo test 全绿"]} 参数：task_key≤40；operation=start|complete|verify|verify_and_complete|block|wait_user|wait_agent|ready|release|claim|cancel|reopen|edit|checklist|review_request|review_submit；takeover_stale 默认 false；note≤500；evidence 最多 100 项；evidence[] 是文本≤2000或对象；evidence[] 每项必填 kind、value；evidence[].kind=git_sha|atm_record|atm_task|test_result|url|file；evidence[].value≤2000；evidence[].note≤500；checklist 最多 100 项；checklist[] 每项必填 status；checklist[].item≤400；checklist[].status=TODO|DOING|DONE|SKIPPED；checklist[].evidence 最多 100 项；checklist[].evidence 每项同顶层 evidence；blocked_reason≤2000；waiting_for≤1000；cancel_reason≤2000；duplicate_of≤100；superseded_by≤100；title≤400；description≤50000；acceptance 最多 100 项；acceptance[]≤1000；target_date≤10；parent_key≤100；assignee_agent_id≤128；depends_on 最多 50 项；depends_on[]≤100；discovered_from≤100；expected_fields.title≤400；expected_fields.description≤50000；expected_fields.acceptance 最多 100 项；expected_fields.acceptance[]≤1000；expected_fields.target_date≤10；expected_fields.parent_key≤100；request_key≤128；verdict=APPROVED|CHANGES_REQUESTED；parent_checklist_id≤128；items 最多 50 项；items 每项字段与顶层相同，task_key、operation 必填；project≤20；session≤128；op_id≤128。
+改任务状态。单条直接写 {task_key, operation, …}，多条放 items。complete、verify、block、wait_user、wait_agent 会自动先 start；本会话持有的任务不需要 expected_version，edit、cancel、reopen 和别人的任务需要。start、claim、release 可带 note（记一条进度）；complete 可带 note、evidence、checklist（item 写检查项 id、序号或标题）。block 填 blocked_reason，wait_* 填 waiting_for。例：{task_key:"ATM-T-1", operation:"complete", evidence:["cargo test 全绿"]} 参数：task_key≤40；operation=start|complete|verify|verify_and_complete|block|wait_user|wait_agent|ready|release|claim|cancel|reopen|edit|checklist|review_request|review_submit；takeover_stale 默认 false；note≤500；evidence 最多 100 项；evidence[] 是文本≤2000或对象；evidence[] 每项必填 kind、value；evidence[].kind=git_sha|atm_record|atm_task|test_result|url|file；evidence[].value≤2000；evidence[].note≤500；checklist 最多 100 项；checklist[] 每项必填 status；checklist[].item≤400；checklist[].status=TODO|DOING|DONE|SKIPPED；checklist[].evidence 最多 100 项；checklist[].evidence 每项同顶层 evidence；blocked_reason≤2000；waiting_for≤1000；cancel_reason≤2000；duplicate_of≤100；superseded_by≤100；title≤400；description≤50000；acceptance 最多 100 项；acceptance[]≤1000；target_date≤10；parent_key≤100；assignee_agent_id≤128；depends_on 最多 50 项；depends_on[]≤100；discovered_from≤100；expected_fields 可含 title、description、acceptance、target_date、parent_key（同顶层）；request_key≤128；verdict=APPROVED|CHANGES_REQUESTED|APPROVED_WITH_FOLLOWUPS；scenario≤200；risk=LOW|NORMAL|HIGH；followups 最多 20 项；followups[]≤400；parent_checklist_id≤128；items 最多 50 项；items 每项字段与顶层相同，task_key、operation 必填；project≤20；session≤128；op_id≤128。
 
 ### `atm_progress_add`
 

@@ -61,8 +61,20 @@ const EVIDENCE_KINDS: &[&str] = &[
     "url",
     "file",
 ];
+/// ATM-T-1281：Agent 最顺手的几种写法，服务端改写成正式值（不发布）。
+const EVIDENCE_KIND_ALIASES: &[(&str, &str)] = &[
+    ("commit", "git_sha"),
+    ("sha", "git_sha"),
+    ("git", "git_sha"),
+    ("test", "test_result"),
+    ("tests", "test_result"),
+    ("path", "file"),
+    ("record", "atm_record"),
+    ("task", "atm_task"),
+    ("link", "url"),
+];
 static EVIDENCE_OBJ: [Field; 3] = [
-    Field::new("kind", Ty::Enum(EVIDENCE_KINDS)).required(),
+    Field::new("kind", Ty::EnumAlias(EVIDENCE_KINDS, EVIDENCE_KIND_ALIASES)).required(),
     Field::new("value", Ty::Text { max: 2000 }).required(),
     Field::new("note", Ty::Str { max: 500 }),
 ];
@@ -256,8 +268,9 @@ pub static TASK_LIST: Tool = Tool {
 static TASK_GET_FIELDS: [Field; 8] = [
     TASK_KEY.required(),
     PROJECT,
-    // 读时续租用（R11 P3），由桥补，只收不发布。
-    SESSION.hidden(),
+    // 读时续租用（R11 P3）。ATM-T-1280：发布出来，与其他读写工具一致——SESSION_REQUIRED 的 fix 让补 session，
+    // Agent 看不到这个参数就补不上。
+    SESSION,
     Field::new("view", Ty::Enum(&["core", "context", "full"])).default("\"core\""),
     Field::new("field_mask", FIELD_MASK),
     Field::new("last_progress", Ty::Int { min: 1, max: 10 }),
@@ -456,7 +469,7 @@ const CHECKLIST_CHANGES: Ty = Ty::List {
 };
 
 /// 一条 patch 的字段：所有 operation 共用一张表，哪个 operation 用哪些由 W4d 的映射层判。
-const PATCH_ITEM_LEN: usize = 30;
+const PATCH_ITEM_LEN: usize = 33;
 const fn patch_item() -> [Field; PATCH_ITEM_LEN] {
     [
         TASK_KEY.required(),
@@ -499,9 +512,24 @@ const fn patch_item() -> [Field; PATCH_ITEM_LEN] {
             },
         ),
         Field::new("discovered_from", Ty::Str { max: 100 }).nullable(),
-        Field::new("expected_fields", Ty::Obj(&EXPECTED_FIELDS)),
+        // 紧凑发布（ATM-T-1278 为新字段让出 U-7 预算）：子字段与顶层同名字段同形同限，照常逐项校验。
+        Field::new("expected_fields", Ty::Obj(&EXPECTED_FIELDS))
+            .compact("可含 title、description、acceptance、target_date、parent_key（同顶层）"),
         Field::new("request_key", Ty::Text { max: 128 }),
-        Field::new("verdict", Ty::Enum(&["APPROVED", "CHANGES_REQUESTED"])),
+        Field::new(
+            "verdict",
+            Ty::Enum(&["APPROVED", "CHANGES_REQUESTED", "APPROVED_WITH_FOLLOWUPS"]),
+        ),
+        // ATM-T-1278：review_request 的使用场景与风险等级；review_submit 的非阻塞发现。
+        Field::new("scenario", Ty::Text { max: 200 }),
+        Field::new("risk", Ty::Enum(&["LOW", "NORMAL", "HIGH"])),
+        Field::new(
+            "followups",
+            Ty::List {
+                of: &Ty::Text { max: 400 },
+                max: 20,
+            },
+        ),
         Field::new("candidate_hashes", Ty::Map),
         Field::new("parent_checklist_id", Ty::Text { max: 128 }),
         Field::new(

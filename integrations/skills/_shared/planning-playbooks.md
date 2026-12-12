@@ -16,7 +16,7 @@
 
 ## REVIEW
 
-发起方冻结候选、写材料包 → 复核方核哈希后独立验证 → 形成带证据的 findings → 发起方修复或回应 → 新一轮复核，直到 APPROVED。
+发起方冻结候选、写材料包 → 复核方核哈希后独立验证 → 形成带证据的 findings → 发起方只修阻塞项、回应其余 → 新一轮增量复核，直到 APPROVED 或 APPROVED_WITH_FOLLOWUPS（非阻塞发现转跟进任务）；连续 2 轮 CHANGES_REQUESTED 先重新评估再重提。
 
 - 被审的任务在规划时就带必证检查项「独立复核通过」：检查项只能在建任务时带，`review_request` 绑定的就是它。
 - 一轮复核 = 一个 `type: "REVIEW"` 的任务，只能绑定一次请求，结论用 `review_submit` 提交；再审另建 REVIEW 任务，不要预先建好几轮。

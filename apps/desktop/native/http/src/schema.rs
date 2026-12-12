@@ -36,6 +36,11 @@ pub enum Ty {
     Enum(&'static [&'static str]),
     /// 同 `Enum`，另外照收第二张表里的旧写法（不发布、不改写，交给映射层分派）。
     EnumPlus(&'static [&'static str], &'static [&'static str]),
+    /// 同 `Enum`，另外把第二张表里的常见别名改写成正式值（`(别名, 正式值)`；不发布，不占预算）。
+    EnumAlias(
+        &'static [&'static str],
+        &'static [(&'static str, &'static str)],
+    ),
     /// 布尔，或者表里的某个字符串（例如 `resume`：true / false / "auto"）。
     BoolOr(&'static [&'static str]),
     List {
@@ -67,7 +72,8 @@ pub struct Field {
     pub default: Option<&'static str>,
     /// 只收不发布：旧调用照常可用，但 schema 与说明里不出现（为 U-7 的字节预算让位）。
     pub hidden: bool,
-    /// 紧凑发布：列表只写「对象数组」，说明里用这句话代替逐字段展开（task_patch 的 `items` 与顶层同形）。
+    /// 紧凑发布：列表只写「对象数组」、对象只写 `object`，说明里用这句话代替逐字段展开（task_patch 的
+    /// `items` 与顶层同形；`expected_fields` 的各项与顶层同名字段同形）。
     pub compact: Option<&'static str>,
     /// 显式 `null` 有意义（edit 的「清空」）：保留在参数里，schema 写成 `[类型, "null"]`。其余字段的 `null` 视同省略。
     pub nullable: bool,
@@ -324,6 +330,11 @@ fn note(notes: &mut Vec<String>, path: &str, f: &Field) {
         path.push_str("[]");
         ty = of;
     }
+    // 紧凑发布的对象：子字段与别处同名字段同形，说明里一句话带过。
+    if let (Some(c), Ty::Obj(_)) = (f.compact, ty) {
+        notes.push(format!("{path} {c}"));
+        return;
+    }
     let text = match ty {
         Ty::Str { max } | Ty::Text { max } if *max > 0 => Some(format!("{path}≤{max}")),
         // 下限 0、没有上限的整数（版本号、seq）没有值得写的约束。
@@ -331,7 +342,9 @@ fn note(notes: &mut Vec<String>, path: &str, f: &Field) {
         Ty::Int { min, max } if *max == i64::MAX => Some(format!("{path}≥{min}")),
         Ty::Int { min, max } => Some(format!("{path}={min}–{max}")),
         Ty::Num { min, max } => Some(format!("{path}={min}–{max}")),
-        Ty::Enum(values) | Ty::EnumPlus(values, _) => Some(format!("{path}={}", values.join("|"))),
+        Ty::Enum(values) | Ty::EnumPlus(values, _) | Ty::EnumAlias(values, _) => {
+            Some(format!("{path}={}", values.join("|")))
+        }
         Ty::BoolOr(values) => Some(format!("{path}=true|false|{}", values.join("|"))),
         Ty::Obj(fields) | Ty::TextOr { obj: fields, .. } => {
             if let Ty::TextOr { max, .. } = ty {
@@ -373,6 +386,7 @@ fn object_schema(fields: &[Field]) -> Value {
     for f in fields.iter().filter(|f| !f.hidden) {
         let mut schema = match (f.compact, &f.ty) {
             (Some(_), Ty::List { .. }) => json!({"type": "array", "items": {"type": "object"}}),
+            (Some(_), Ty::Obj(_)) => json!({"type": "object"}),
             _ => type_schema(&f.ty),
         };
         if f.nullable
@@ -404,7 +418,9 @@ fn type_schema(ty: &Ty) -> Value {
         Ty::Int { .. } => json!({"type": "integer"}),
         Ty::Num { .. } => json!({"type": "number"}),
         Ty::Bool => json!({"type": "boolean"}),
-        Ty::Enum(values) | Ty::EnumPlus(values, _) => json!({"type": "string", "enum": values}),
+        Ty::Enum(values) | Ty::EnumPlus(values, _) | Ty::EnumAlias(values, _) => {
+            json!({"type": "string", "enum": values})
+        }
         Ty::TextOr { obj, .. } => json!({"anyOf": [{"type": "string"}, object_schema(obj)]}),
         // 一个 enum 里只放一种类型：Kimi 拒收混合类型的 enum（"Mixed JSON Schema enum or const
         // types are not supported"），整组工具都发不出去。
@@ -614,7 +630,10 @@ impl Validation {
                 Value::String(s) if s.eq_ignore_ascii_case("false") => json!(false),
                 _ => mismatch(self, "boolean"),
             },
-            Ty::Enum(values) | Ty::BoolOr(values) | Ty::EnumPlus(values, _) => {
+            Ty::Enum(values)
+            | Ty::BoolOr(values)
+            | Ty::EnumPlus(values, _)
+            | Ty::EnumAlias(values, _) => {
                 if let Value::Bool(_) = value
                     && matches!(ty, Ty::BoolOr(_))
                 {
@@ -631,6 +650,13 @@ impl Validation {
                     .iter()
                     .chain(old)
                     .find(|v| v.eq_ignore_ascii_case(s.trim()))
+                {
+                    return json!(v);
+                }
+                if let Ty::EnumAlias(_, aliases) = ty
+                    && let Some((_, v)) = aliases
+                        .iter()
+                        .find(|(a, _)| a.eq_ignore_ascii_case(s.trim()))
                 {
                     return json!(v);
                 }

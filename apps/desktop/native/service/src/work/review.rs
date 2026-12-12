@@ -10,17 +10,20 @@
 //! 任何一步失败都整事务回滚（W-062），计数器也不前进。
 
 use super::checklist::{self, checklist_conflict, status_str};
-use super::core::{Task, Work, db, with_next};
+use super::core::{Task, Work, db, invalid_argument, with_next};
+use super::create::{self, CreateItem, Internal};
 use super::patch::{
     check_gate, checked_evidence, claim_not_owned, complete_write, invalid_transition,
     version_required,
 };
+use crate::review_rounds;
 use crate::write::internal;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::evidence::{self, Evidence, EvidenceSite, diff_hashes};
 use atm_domain::gate::ChecklistStatus;
 use atm_domain::keys::{self, RecordLetter};
 use atm_domain::ownership;
+use atm_domain::text::{js_trim, utf16_len};
 use atm_domain::work::{Operation, Status, resolve};
 use atm_store::search::{self, Doc};
 use rusqlite::{OptionalExtension, params};
@@ -38,12 +41,21 @@ pub struct ReviewRequest {
     pub parent_checklist_id: String,
     pub expected_parent_checklist_version: i64,
     pub candidate_hashes: Hashes,
+    /// ATM-T-1278：使用场景（一句话），复核方只对这个场景下可达的问题判阻塞。省略时沿用更早一轮声明的。
+    pub scenario: Option<String>,
+    /// `LOW` / `NORMAL` / `HIGH`。
+    pub risk: Option<String>,
+    /// 重新评估：连续两轮 CHANGES_REQUESTED 之后重提必须带（缩范围、接受风险、换方案或请用户决定）。
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Approved,
     ChangesRequested,
+    /// ATM-T-1278：通过，非阻塞的发现转成跟进任务。提交列里记 `APPROVED`（列有 CHECK，不迁移），
+    /// 真实结论在 VERIFICATION 记录与回执里。
+    ApprovedWithFollowups,
 }
 
 impl Verdict {
@@ -51,7 +63,30 @@ impl Verdict {
         match self {
             Verdict::Approved => "APPROVED",
             Verdict::ChangesRequested => "CHANGES_REQUESTED",
+            Verdict::ApprovedWithFollowups => "APPROVED_WITH_FOLLOWUPS",
         }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [
+            Verdict::Approved,
+            Verdict::ChangesRequested,
+            Verdict::ApprovedWithFollowups,
+        ]
+        .into_iter()
+        .find(|v| v.as_str() == text)
+    }
+
+    /// `review_submissions.verdict` 列里的值。
+    fn column(self) -> &'static str {
+        match self {
+            Verdict::ChangesRequested => "CHANGES_REQUESTED",
+            Verdict::Approved | Verdict::ApprovedWithFollowups => "APPROVED",
+        }
+    }
+
+    fn approves(self) -> bool {
+        self != Verdict::ChangesRequested
     }
 }
 
@@ -66,16 +101,51 @@ pub struct ReviewSubmit {
     pub reviewed_hashes: Hashes,
     /// 只能是对象，1–100 条（W-011）。
     pub evidence: Vec<Evidence>,
+    /// ATM-T-1278：非阻塞的发现，每条建一个跟进任务。APPROVED_WITH_FOLLOWUPS 必带，CHANGES_REQUESTED 可带，
+    /// APPROVED 不收。
+    pub followups: Vec<String>,
 }
+
+pub const MAX_FOLLOWUPS: usize = 20;
 
 fn hashes(path: &str, h: &Hashes) -> Result<Hashes, DomainError> {
     evidence::normalize_hashes(path, h.clone()).map_err(DomainError::invalid_argument)
 }
 
+/// 可省略的短文本：去首尾空白后 1–`max` 个字符。
+fn short_text(field: &str, v: &Option<String>, max: usize) -> Result<Option<String>, DomainError> {
+    let Some(v) = v else { return Ok(None) };
+    let t = js_trim(v);
+    if t.is_empty() || utf16_len(t) > max {
+        return Err(invalid_argument(
+            field,
+            format!("{field} 去掉首尾空白后必须是 1 至 {max} 个字符"),
+        ));
+    }
+    Ok(Some(t.to_owned()))
+}
+
 /// 不碰存储的入参校验；返回哈希已规范化的请求（存储、比较与指纹都用它）。
 pub(crate) fn validate_request(req: &ReviewRequest) -> Result<ReviewRequest, DomainError> {
+    let risk = match &req.risk {
+        None => None,
+        Some(r) => {
+            let upper = js_trim(r).to_uppercase();
+            if !review_rounds::RISKS.contains(&upper.as_str()) {
+                return Err(invalid_argument(
+                    "risk",
+                    format!("risk 只能是 {}", review_rounds::RISKS.join(" / ")),
+                )
+                .detail("got", r.as_str()));
+            }
+            Some(upper)
+        }
+    };
     Ok(ReviewRequest {
         candidate_hashes: hashes("expected_candidate_hashes", &req.candidate_hashes)?,
+        scenario: short_text("scenario", &req.scenario, 200)?,
+        risk,
+        note: short_text("note", &req.note, 500)?,
         ..req.clone()
     })
 }
@@ -83,11 +153,122 @@ pub(crate) fn validate_request(req: &ReviewRequest) -> Result<ReviewRequest, Dom
 pub(crate) fn validate_submit(req: &ReviewSubmit) -> Result<ReviewSubmit, DomainError> {
     let reviewed_hashes = hashes("reviewed_hashes", &req.reviewed_hashes)?;
     let evidence = checked_evidence("evidence", EvidenceSite::ReviewSubmit, &req.evidence)?;
+    let followups = req
+        .followups
+        .iter()
+        .map(|f| short_text("followups", &Some(f.clone()), 400).map(Option::unwrap_or_default))
+        .collect::<Result<Vec<_>, _>>()?;
+    if followups.len() > MAX_FOLLOWUPS {
+        return Err(invalid_argument(
+            "followups",
+            format!("followups 最多 {MAX_FOLLOWUPS} 条"),
+        ));
+    }
+    match (req.verdict, followups.is_empty()) {
+        (Verdict::ApprovedWithFollowups, true) => {
+            return Err(invalid_argument(
+                "followups",
+                "APPROVED_WITH_FOLLOWUPS 要带 followups：每条非阻塞的发现一句话；没有就用 APPROVED",
+            ));
+        }
+        (Verdict::Approved, false) => {
+            return Err(invalid_argument(
+                "followups",
+                "APPROVED 不带 followups：有非阻塞的发现就用 APPROVED_WITH_FOLLOWUPS",
+            )
+            .detail("use_verdict", "APPROVED_WITH_FOLLOWUPS"));
+        }
+        _ => {}
+    }
     Ok(ReviewSubmit {
         reviewed_hashes,
         evidence,
+        followups,
         ..req.clone()
     })
+}
+
+/// REVIEW_AUDIT 记录（VERIFICATION、场景、重新评估）：审计记录不能被替代（memory 的 supersedes 拒绝）。
+struct Audit<'a> {
+    kind: &'a str,
+    importance: &'a str,
+    title: String,
+    summary: String,
+    detail: String,
+    work_item_id: &'a str,
+    topic: &'a str,
+    subject_key: &'a str,
+    source_ref: &'a str,
+}
+
+/// 写一条审计记录、发 record.created、进搜索。返回 `(id, key)`。
+fn audit_record(
+    w: &mut Work<'_>,
+    session: &str,
+    r: &Audit<'_>,
+) -> Result<(String, String), DomainError> {
+    let no = w.next_number("record")?;
+    let letter = if r.kind == "DECISION" {
+        RecordLetter::Decision
+    } else {
+        RecordLetter::Other
+    };
+    let key = keys::record_key(&w.code, letter, no);
+    let id = w.ulid()?;
+    let agent = w.actor().id.clone();
+    w.tx.execute(
+        "INSERT INTO records (project_id, id, local_no, kind, title, summary, detail, importance, status, scope,
+           work_item_id, actor, version, created_at, updated_at, source_type, source_actor_id, source_session_id,
+           source_ref, topic, subject_key, op_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'ACTIVE', 'REVIEW_AUDIT', ?9, ?10, 0, ?11, ?11,
+                 'AGENT', ?10, ?12, ?13, ?14, ?15, ?16)",
+        params![
+            w.project,
+            id,
+            no,
+            r.kind,
+            r.title,
+            r.summary,
+            r.detail,
+            r.importance,
+            r.work_item_id,
+            agent,
+            w.now_iso,
+            session,
+            r.source_ref,
+            r.topic,
+            r.subject_key,
+            w.ctx.op_id
+        ],
+    )
+    .map_err(db)?;
+    w.emit(
+        "record.created",
+        "RECORD",
+        &id,
+        &json!({
+            "key": key,
+            "kind": r.kind,
+            "title": r.title,
+            "summary": r.summary,
+            "topic": r.topic,
+            "subjectKey": r.subject_key,
+        }),
+    )?;
+    search::upsert_doc(
+        w.tx,
+        &Doc {
+            project_id: &w.project,
+            entity_type: "RECORD",
+            entity_id: &id,
+            entity_key: &key,
+            title: &r.title,
+            body: &format!("{}\n{}", r.summary, r.detail),
+            updated_at: &w.now_iso,
+        },
+    )
+    .map_err(db)?;
+    Ok((id, key))
 }
 
 pub(crate) fn hashes_json(h: &Hashes) -> Value {
@@ -317,6 +498,23 @@ pub(crate) fn request(w: &mut Work<'_>, req: &ReviewRequest) -> Result<Value, Do
         .detail("review_task_key", review_key.as_str())
         .detail("request_key", existing_key));
     }
+    // 8½. 轮次预算（ATM-T-1278）：连续两轮 CHANGES_REQUESTED 之后，重提要带重新评估（note）。
+    let history = review_rounds::history(w.tx, &w.project, &item.work_item_id).map_err(db)?;
+    let streak =
+        review_rounds::changes_requested(w.tx, &w.project, &w.code, &item.work_item_id, &history)
+            .map_err(db)?;
+    if streak >= review_rounds::BUDGET && req.note.is_none() {
+        return Err(DomainError::new(
+            ErrorCode::REVIEW_REEVALUATION_REQUIRED,
+            format!(
+                "{parent_key} 已连续 {streak} 轮 CHANGES_REQUESTED：重提前先重新评估（缩范围、接受风险、换方案或请用户决定），写进 note 再发起"
+            ),
+        )
+        .detail("task_key", parent_key.as_str())
+        .detail("review_task_key", review_key.as_str())
+        .detail("rounds", history.len())
+        .detail("changes_requested", streak));
+    }
 
     // 9. 写请求。
     let no = w.next_number("review_request")?;
@@ -370,10 +568,56 @@ pub(crate) fn request(w: &mut Work<'_>, req: &ReviewRequest) -> Result<Value, Do
             "expectedCandidateHashes": hashes_json(&req.candidate_hashes),
         }),
     )?;
+    // ATM-T-1278：场景与重新评估各记一条审计记录，挂在被审任务上，按请求 key 定位轮次。
+    let mut extra = serde_json::Map::new();
+    if req.scenario.is_some() || req.risk.is_some() {
+        let risk = req.risk.as_deref().unwrap_or("NORMAL");
+        let scenario = req.scenario.as_deref().unwrap_or("");
+        let (_, record) = audit_record(
+            w,
+            &session,
+            &Audit {
+                kind: "FACT",
+                importance: "NORMAL",
+                title: format!("复核场景：{parent_key}（{key}）"),
+                summary: format!("风险 {risk}；{scenario}"),
+                detail: json!({ "requestKey": key, "scenario": req.scenario, "risk": risk })
+                    .to_string(),
+                work_item_id: &item.work_item_id,
+                topic: review_rounds::SCOPE_TOPIC,
+                subject_key: &parent_key,
+                source_ref: &key,
+            },
+        )?;
+        extra.insert("scopeRecordKey".into(), json!(record));
+    }
+    if let Some(note) = &req.note {
+        let (_, record) = audit_record(
+            w,
+            &session,
+            &Audit {
+                kind: "DECISION",
+                importance: "NORMAL",
+                title: format!("复核重新评估：{parent_key}（{key}）"),
+                summary: note.clone(),
+                detail: json!({ "requestKey": key, "rounds": history.len(), "changesRequested": streak })
+                    .to_string(),
+                work_item_id: &item.work_item_id,
+                topic: review_rounds::REEVALUATION_TOPIC,
+                subject_key: &parent_key,
+                source_ref: &key,
+            },
+        )?;
+        extra.insert("reevaluationRecordKey".into(), json!(record));
+    }
     w.finish()?;
     let row =
         load_request(w, "id = ?2", &id)?.ok_or_else(|| internal("review request vanished"))?;
-    Ok(json!({ "request": request_view(w, &row, Value::Null)?, "sequence": w.sequence }))
+    let mut out = json!({ "request": request_view(w, &row, Value::Null)?, "sequence": w.sequence });
+    if let Some(m) = out.as_object_mut() {
+        m.extend(extra);
+    }
+    Ok(out)
 }
 
 // ---------- review_submit（W-058～W-060）----------
@@ -615,17 +859,56 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
 
     // ---------- 写入（W-060）----------
     let submission_no = w.next_number("review_submission")?;
-    let record_no = w.next_number("record")?;
     let submission_key = keys::review_submission_key(&w.code, submission_no);
-    let record_key = keys::record_key(&w.code, RecordLetter::Other, record_no);
     let verdict = req.verdict.as_str();
     let evidence_json = crate::evidence::to_json(&evidence);
 
+    // 0. ATM-T-1278：非阻塞的发现各建一个跟进任务。不挂在被审任务下面（子任务会挡它的完成门），
+    //    与它同 objective / milestone，discovered_from 指向这个 REVIEW 任务。建成 BACKLOG：非阻塞的发现
+    //    不和主线抢 next；key 列在回执的 followups 里。
+    let followups = if req.followups.is_empty() {
+        Vec::new()
+    } else {
+        let items: Vec<CreateItem> = req
+            .followups
+            .iter()
+            .map(|f| CreateItem {
+                title: f.clone(),
+                description: Some(format!(
+                    "复核 {request_key}（{review_key}）对 {parent_key} 的非阻塞发现，不挡 {parent_key} 的完成。"
+                )),
+                kind: Some("TASK".into()),
+                priority: Some("LOW".into()),
+                status: Some(Status::Backlog),
+                objective_id: Some(parent.objective_id.clone()),
+                milestone_id: Some(parent.milestone_id.clone()),
+                discovered_from: Some(review_key.clone()),
+                ..CreateItem::default()
+            })
+            .collect();
+        create::validate(&items, true)?;
+        let created = create::run(
+            w,
+            &items,
+            Some(&Internal {
+                source: "review-followup",
+                source_quick_id: None,
+            }),
+        )?;
+        // 回执里每条带 key、状态与版本，MCP ACK 按它把跟进任务列进实体（peer r1 P1-2）。
+        created["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| json!({ "key": t["key"], "status": t["status"], "version": t["version"] }))
+            .collect::<Vec<_>>()
+    };
+    let followup_keys: Vec<&Value> = followups.iter().map(|f| &f["key"]).collect();
+
     // 1. VERIFICATION 记录。
-    let record_id = w.ulid()?;
     let title = format!("Review {verdict}: {review_key}");
     let summary = format!("{verdict} review for {review_key}");
-    let detail = serde_json::to_string_pretty(&json!({
+    let mut detail = json!({
         "requestKey": request_key,
         "submissionKey": submission_key,
         "verdict": verdict,
@@ -634,61 +917,30 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
         "evidence": evidence_json,
         "reviewerAgentId": agent,
         "reviewerSessionId": session,
-    }))
-    .map_err(internal)?;
-    w.tx.execute(
-        "INSERT INTO records (project_id, id, local_no, kind, title, summary, detail, importance, status, scope,
-           work_item_id, actor, version, created_at, updated_at, source_type, source_actor_id, source_session_id,
-           source_ref, topic, subject_key, op_id)
-         VALUES (?1, ?2, ?3, 'VERIFICATION', ?4, ?5, ?6, 'HIGH', 'ACTIVE', 'REVIEW_AUDIT', ?7, ?8, 0, ?9, ?9,
-                 'AGENT', ?8, ?10, ?11, 'review-verdict', ?12, ?13)",
-        params![
-            w.project,
-            record_id,
-            record_no,
+    });
+    if !followups.is_empty() {
+        detail["followups"] = json!(followup_keys);
+    }
+    let detail = serde_json::to_string_pretty(&detail).map_err(internal)?;
+    let (record_id, record_key) = audit_record(
+        w,
+        &session,
+        &Audit {
+            kind: "VERIFICATION",
+            importance: "HIGH",
             title,
             summary,
             detail,
-            review.id,
-            agent,
-            w.now_iso,
-            session,
-            submission_key,
-            review_key,
-            w.ctx.op_id
-        ],
-    )
-    .map_err(db)?;
-    w.emit(
-        "record.created",
-        "RECORD",
-        &record_id,
-        &json!({
-            "key": record_key,
-            "kind": "VERIFICATION",
-            "title": title,
-            "summary": summary,
-            "topic": "review-verdict",
-            "subjectKey": review_key,
-        }),
-    )?;
-    search::upsert_doc(
-        w.tx,
-        &Doc {
-            project_id: &w.project,
-            entity_type: "RECORD",
-            entity_id: &record_id,
-            entity_key: &record_key,
-            title: &title,
-            body: &format!("{summary}\n{detail}"),
-            updated_at: &w.now_iso,
+            work_item_id: &review.id,
+            topic: "review-verdict",
+            subject_key: &review_key,
+            source_ref: &submission_key,
         },
-    )
-    .map_err(db)?;
+    )?;
 
     // 2. 只有 APPROVED：父检查项 DONE，证据换成提交的证据。父任务的领取不检查（R1 的唯一例外）。
     let mut item_after = item.clone();
-    if req.verdict == Verdict::Approved {
+    if req.verdict.approves() {
         item_after = checklist::write_row(w, &item, ChecklistStatus::Done, Some(&evidence))?;
         checklist::bump_task(w, &mut parent, true);
         w.save(&parent)?;
@@ -723,7 +975,8 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
         &review_key,
         Operation::Complete,
         &before,
-        json!({ "operation": "review_submit", "reviewRequestKey": request_key, "verdict": verdict }),
+        // 事件里的 verdict 与提交列同为两值（事件消费方不认识第三个）；真实结论在 VERIFICATION 记录与回执里。
+        json!({ "operation": "review_submit", "reviewRequestKey": request_key, "verdict": req.verdict.column() }),
     )?;
     // 4. 父任务链统一重算一次（C-21）。
     w.recompute_from(&parent.id);
@@ -744,7 +997,7 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
             submission_id,
             submission_no,
             request.id,
-            verdict,
+            req.verdict.column(),
             hashes_json(&req.reviewed_hashes).to_string(),
             evidence_json.to_string(),
             record_id,
@@ -770,11 +1023,11 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
             "parentTaskKey": parent_key,
             "parentChecklistId": item.id,
             "recordKey": record_key,
-            "verdict": verdict,
+            "verdict": req.verdict.column(),
             "reviewedHashes": hashes_json(&req.reviewed_hashes),
         }),
     )?;
-    Ok(json!({
+    let mut out = json!({
         "requestKey": request_key,
         "submissionKey": submission_key,
         "recordKey": record_key,
@@ -783,5 +1036,9 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
         "parentChecklist": { "id": item.id, "status": status_str(item_final.status), "version": item_final.version },
         "parentTask": { "key": parent_key, "status": parent_view["status"], "version": parent_view["version"] },
         "sequence": w.sequence,
-    }))
+    });
+    if !followups.is_empty() {
+        out["followups"] = json!(followups);
+    }
+    Ok(out)
 }
