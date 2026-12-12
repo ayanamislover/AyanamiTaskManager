@@ -249,7 +249,8 @@ fn descriptions_survive_a_stripped_schema() {
     }
 }
 
-/// 紧凑发布的对象说「各项同顶层同名字段」：每个子字段在顶层都有同名、同类型同上限的字段，说明才是真的。
+/// 紧凑发布的对象：说明里点名每个子字段（1278 r1 P2-2），并且每个子字段在顶层都有同名、同类型同上限的
+/// 字段，「同顶层」才是真的。
 #[test]
 fn compact_objects_mirror_top_level_fields() {
     let mut seen = 0;
@@ -258,7 +259,15 @@ fn compact_objects_mirror_top_level_fields() {
             for f in t.fields.iter().filter(|f| f.compact.is_some()) {
                 let Ty::Obj(children) = f.ty else { continue };
                 seen += 1;
+                let note = f.compact.unwrap();
                 for c in children {
+                    assert!(
+                        note.contains(c.name),
+                        "{}: {} 的说明没点名 {}",
+                        t.name,
+                        f.name,
+                        c.name
+                    );
                     let top = t
                         .fields
                         .iter()

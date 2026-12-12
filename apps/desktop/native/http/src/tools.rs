@@ -513,7 +513,8 @@ const fn patch_item() -> [Field; PATCH_ITEM_LEN] {
         ),
         Field::new("discovered_from", Ty::Str { max: 100 }).nullable(),
         // 紧凑发布（ATM-T-1278 为新字段让出 U-7 预算）：子字段与顶层同名字段同形同限，照常逐项校验。
-        Field::new("expected_fields", Ty::Obj(&EXPECTED_FIELDS)).compact("各项同顶层同名字段"),
+        Field::new("expected_fields", Ty::Obj(&EXPECTED_FIELDS))
+            .compact("可含 title、description、acceptance、target_date、parent_key（同顶层）"),
         Field::new("request_key", Ty::Text { max: 128 }),
         Field::new(
             "verdict",
