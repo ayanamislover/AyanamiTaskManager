@@ -810,6 +810,65 @@ fn task_list(w: &World, r: TaskListRequest) -> Result<Value, atm_domain::error::
     w.svc.task_list(&agent(), "ATM", &r)
 }
 
+/// ATM-T-1282：full 视图或 field_mask 点名时，每项带 depends_on（前置任务 key）；core 视图不带。
+#[test]
+fn task_list_shows_dependencies_when_asked() {
+    let w = world("rd-task-list-deps");
+    let r = w
+        .create_as(
+            &agent(),
+            Some("S1"),
+            vec![
+                item("前置"),
+                CreateItem {
+                    depends_on_refs: vec!["1".into()],
+                    ..item("后续")
+                },
+            ],
+        )
+        .unwrap();
+    let first = r.result["items"][0]["key"].as_str().unwrap().to_owned();
+    let second = r.result["items"][1]["key"].as_str().unwrap().to_owned();
+    let deps_of = |page: &Value, key: &str| -> Value {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["key"] == json!(key))
+            .unwrap()
+            .get("depends_on")
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let full = task_list(
+        &w,
+        TaskListRequest {
+            view: TaskView::Full,
+            ..TaskListRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(deps_of(&full, &second), json!([first]));
+    assert_eq!(deps_of(&full, &first), json!([]));
+    let masked = task_list(
+        &w,
+        TaskListRequest {
+            field_mask: vec!["key".into(), "depends_on".into()],
+            ..TaskListRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(deps_of(&masked, &second), json!([first]));
+    assert!(
+        masked
+            .get("ignored_fields")
+            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)),
+        "{masked}"
+    );
+    let core = task_list(&w, TaskListRequest::default()).unwrap();
+    assert_eq!(deps_of(&core, &second), Value::Null, "core view unchanged");
+}
+
 /// S-065 + R11 P2-5：keyset + 每项游标 —— 按预算截断续读不丢不重；换过滤条件 / 项目的游标无效；
 /// status=open|closed|all、mine。
 #[test]
