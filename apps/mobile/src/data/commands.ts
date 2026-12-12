@@ -134,7 +134,15 @@ export function reduceCommands(list: LocalCommand[], event: CommandEvent): Local
         if (!isOpen(command)) return command;
         if (event.now - Date.parse(command.doc.at) <= COMMAND_MAX_AGE_MS) return command;
         changed = true;
-        return { ...command, state: "failed" as const, error: EXPIRED, ackCleared: true };
+        // 结局时间记为作废的这一刻：保留期从这里算，不能按发送时间算——否则第 8 天打开时作废与清理在同一次加载里
+        // 先后发生，用户看不到这条失败（WI-03 评审 R10-P1-01）。
+        return {
+          ...command,
+          state: "failed" as const,
+          error: EXPIRED,
+          ackAt: new Date(event.now).toISOString(),
+          ackCleared: true,
+        };
       });
       return changed ? next : list;
     }
