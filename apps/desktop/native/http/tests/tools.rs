@@ -217,7 +217,10 @@ fn descriptions_survive_a_stripped_schema() {
                 };
                 assert!(d.contains(&want), "{tool}: {want}");
             }
-            Ty::Enum(values) | Ty::EnumPlus(values, _) | Ty::BoolOr(values) => {
+            Ty::Enum(values)
+            | Ty::EnumPlus(values, _)
+            | Ty::EnumAlias(values, _)
+            | Ty::BoolOr(values) => {
                 for v in *values {
                     assert!(d.contains(v), "{tool}: {path}={v}");
                 }

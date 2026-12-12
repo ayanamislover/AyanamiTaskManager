@@ -8,7 +8,7 @@
 
 use crate::schema::{Checked, Tool};
 use crate::{Agent, AppState, read_json};
-use atm_domain::error::{Committed, DomainError, Envelope, Fix, ToolCall};
+use atm_domain::error::{Committed, DomainError, Envelope, Fix, ProblemKind, ToolCall};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
@@ -261,12 +261,27 @@ pub fn invalid_argument(tool: &Tool, rejected: crate::schema::Rejected) -> Envel
             call: call(args),
             why: crate::fix::without_unknown_why(rejected.problems.iter().map(|p| p.path.as_str())),
         },
-        (None, None) => Fix::AddParam {
-            tool: tool.name.to_owned(),
-            param: crate::fix::param_to_fix(&rejected.problems)
-                .map_or_else(String::new, |p| p.path.clone()),
-            why: "按 problems 补上或改正这个参数，再调同一个工具".to_owned(),
-        },
+        (None, None) => {
+            let target = crate::fix::param_to_fix(&rejected.problems);
+            // ATM-T-1281：枚举写错时，出路里直接列出正式取值。
+            let allowed = target
+                .filter(|p| p.problem == ProblemKind::Enum)
+                .and_then(|p| p.allowed.as_ref()?.as_array().cloned())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" / ")
+                });
+            Fix::AddParam {
+                tool: tool.name.to_owned(),
+                param: target.map_or_else(String::new, |p| p.path.clone()),
+                why: match allowed {
+                    Some(values) => format!("这个参数只能是 {values}：改正后再调同一个工具"),
+                    None => "按 problems 补上或改正这个参数，再调同一个工具".to_owned(),
+                },
+            }
+        }
     };
     Envelope::new(
         DomainError::invalid_argument(rejected.problems),

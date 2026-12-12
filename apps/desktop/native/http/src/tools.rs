@@ -61,8 +61,20 @@ const EVIDENCE_KINDS: &[&str] = &[
     "url",
     "file",
 ];
+/// ATM-T-1281：Agent 最顺手的几种写法，服务端改写成正式值（不发布）。
+const EVIDENCE_KIND_ALIASES: &[(&str, &str)] = &[
+    ("commit", "git_sha"),
+    ("sha", "git_sha"),
+    ("git", "git_sha"),
+    ("test", "test_result"),
+    ("tests", "test_result"),
+    ("path", "file"),
+    ("record", "atm_record"),
+    ("task", "atm_task"),
+    ("link", "url"),
+];
 static EVIDENCE_OBJ: [Field; 3] = [
-    Field::new("kind", Ty::Enum(EVIDENCE_KINDS)).required(),
+    Field::new("kind", Ty::EnumAlias(EVIDENCE_KINDS, EVIDENCE_KIND_ALIASES)).required(),
     Field::new("value", Ty::Text { max: 2000 }).required(),
     Field::new("note", Ty::Str { max: 500 }),
 ];
