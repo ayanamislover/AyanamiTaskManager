@@ -50,6 +50,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: sync_schema::MIGRATION_NAME,
         sql: include_str!("../migrations/0002_multi_device_sync.sql"),
     },
+    // 远端会话只读（多台电脑同步评审 min-r3）。文本与 `sync_schema::REMOTE_SESSION_GUARD` 一致。
+    Migration {
+        version: 3,
+        name: sync_schema::REMOTE_SESSION_MIGRATION_NAME,
+        sql: include_str!("../migrations/0003_remote_session_guard.sql"),
+    },
 ];
 
 #[derive(Clone, Copy, Debug)]

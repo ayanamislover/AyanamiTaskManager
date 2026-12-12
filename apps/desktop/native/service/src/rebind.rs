@@ -69,16 +69,7 @@ pub(crate) fn effective_session(
         .map_err(internal)?;
     // 另一台电脑同步过来的 session 是只读历史：这台电脑不能拿它写、续租或关闭（多台电脑同步评审 min-r2 R2-5）。
     if remote {
-        return Err(DomainError::new(
-            ErrorCode::SESSION_NOT_FOUND,
-            format!("session {session} 是另一台电脑上的：在这台电脑上先调用 atm_begin 开一个新的 session（可带 predecessor_session_id 接续）"),
-        )
-        .detail("session_id", session)
-        .detail("reason", "REMOTE_SESSION")
-        .detail(
-            "next",
-            json!({ "operation": "begin", "predecessor_session_id": session, "resume": false }),
-        ));
+        return Err(crate::write::remote_session(Some(session)));
     }
     if state != "CLOSED" {
         return Ok((session.to_owned(), false));

@@ -696,18 +696,7 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
             return Err(identity_mismatch(&s, b));
         }
         if s.remote {
-            return Err(DomainError::new(
-                ErrorCode::SESSION_NOT_FOUND,
-                format!(
-                    "session {id} 是另一台电脑上的，这台电脑不能接回：开一个新的 session（可带 predecessor_session_id 接续）"
-                ),
-            )
-            .detail("session_id", id)
-            .detail("reason", "REMOTE_SESSION")
-            .detail(
-                "next",
-                json!({ "operation": "begin", "predecessor_session_id": id, "resume": false }),
-            ));
+            return Err(crate::write::remote_session(Some(id)));
         }
         if s.state == "CLOSED" {
             return Err(DomainError::new(
@@ -1637,6 +1626,23 @@ fn release(
     Ok(released)
 }
 
+/// 这个 session 是别的电脑同步过来的（`origin_site` 非空）。
+pub(crate) fn is_remote(
+    tx: &rusqlite::Connection,
+    project: &str,
+    session: &str,
+) -> Result<bool, DomainError> {
+    Ok(tx
+        .query_row(
+            "SELECT origin_site IS NOT NULL FROM agent_sessions WHERE project_id = ?1 AND id = ?2",
+            [project, session],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db)?
+        .unwrap_or(false))
+}
+
 /// 关闭 session 的公共部分：状态、关闭原因、它领过的任务的 `last_session_closed_at`。
 fn close(
     tx: &Transaction<'_>,
@@ -1646,19 +1652,19 @@ fn close(
     retirement: Option<&str>,
     at: &str,
 ) -> Result<(), DomainError> {
-    // 只关本机的 session：别的电脑同步过来的由它自己的电脑关（多台电脑同步评审 min-r2 R2-5）。
-    let closed = tx
-        .execute(
-            "UPDATE agent_sessions SET connection_state = 'CLOSED', work_state = 'IDLE', current_work_item_id = NULL,
-               heartbeat_at = ?3, updated_at = ?3, closed_at = COALESCE(closed_at, ?3), close_reason = ?4,
-               retirement_reason = ?5, version = version + 1
-             WHERE project_id = ?1 AND id = ?2 AND origin_site IS NULL",
-            params![project, session, at, reason, retirement],
-        )
-        .map_err(db)?;
-    if closed == 0 {
-        return Ok(());
+    // 只关本机的 session：别的电脑同步过来的由它自己的电脑关。先明确拒绝（第一道），不能装作关上了
+    // （评审 min-r2 R2-5、min-r3 R3-1）；新入口漏了这一步时，远端会话守卫让下面的 UPDATE 中止（最后一道）。
+    if is_remote(tx, project, session)? {
+        return Err(crate::write::remote_session(Some(session)));
     }
+    tx.execute(
+        "UPDATE agent_sessions SET connection_state = 'CLOSED', work_state = 'IDLE', current_work_item_id = NULL,
+           heartbeat_at = ?3, updated_at = ?3, closed_at = COALESCE(closed_at, ?3), close_reason = ?4,
+           retirement_reason = ?5, version = version + 1
+         WHERE project_id = ?1 AND id = ?2",
+        params![project, session, at, reason, retirement],
+    )
+    .map_err(db)?;
     tx.execute(
         "UPDATE work_items SET last_session_closed_at = ?3 WHERE project_id = ?1 AND claimed_by_session_id = ?2",
         params![project, session, at],
@@ -2229,6 +2235,10 @@ impl Service {
                     )
                     .detail("session_id", sid.as_str()));
                 };
+                // 别的电脑的会话：先拒绝，什么都不释放（评审 min-r3 R3-1；结构性的最后一道是远端会话守卫）。
+                if is_remote(tx, project, &sid)? {
+                    return Err(crate::write::remote_session(Some(&sid)));
+                }
                 project_code(tx, project)?;
                 let released = if release_claims {
                     release(tx, project, &sid, &at)?.len()
@@ -2336,6 +2346,10 @@ fn store_git(
         )
         .detail("session_id", s));
     };
+    // 别的电脑的会话不能用这台电脑的 git 上下文刷新（评审 min-r3 R3-3）。
+    if is_remote(tx, p, s)? {
+        return Err(crate::write::remote_session(Some(s)));
+    }
     if !apply_git(tx, p, s, git, &at)? {
         let seq: i64 = tx
             .query_row("SELECT project_seq FROM projects WHERE id = ?1", [p], |r| {

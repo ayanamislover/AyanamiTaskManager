@@ -73,13 +73,17 @@ fn clear(c: &Connection) {
 
 #[test]
 fn the_migration_is_the_next_number_and_its_triggers_are_generated() {
-    let m = MIGRATIONS.last().unwrap();
-    assert_eq!(m.name, MIGRATION_NAME);
-    assert_eq!(
-        m.version,
-        MIGRATIONS.len() as i64,
-        "migrations are numbered without gaps"
-    );
+    let m = MIGRATIONS
+        .iter()
+        .find(|m| m.name == MIGRATION_NAME)
+        .unwrap();
+    for (i, m) in MIGRATIONS.iter().enumerate() {
+        assert_eq!(
+            m.version,
+            i as i64 + 1,
+            "migrations are numbered without gaps"
+        );
+    }
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("migrations")
         .join(format!("{:04}_{MIGRATION_NAME}.sql", m.version));
@@ -105,7 +109,10 @@ fn the_migration_is_the_next_number_and_its_triggers_are_generated() {
 #[test]
 fn a_tampered_generated_section_is_detected() {
     // 阳性对照：改掉生成段里的一列，比对必须失败。
-    let m = MIGRATIONS.last().unwrap();
+    let m = MIGRATIONS
+        .iter()
+        .find(|m| m.name == MIGRATION_NAME)
+        .unwrap();
     let tampered = m.sql.replacen(
         "OLD.status IS NOT NEW.status",
         "OLD.status IS NOT OLD.status",
@@ -114,6 +121,74 @@ fn a_tampered_generated_section_is_detected() {
     assert_ne!(generated_section(&tampered), Some(triggers_sql().as_str()));
     let missing = m.sql.replacen(GENERATED_END, "", 1);
     assert_eq!(generated_section(&missing), None);
+}
+
+/// 远端会话守卫（评审 min-r3）：在多机同步迁移之后的那条迁移里，文本与 `REMOTE_SESSION_GUARD` 逐字一致，
+/// 除了它没有别的触发器。
+#[test]
+fn the_remote_session_guard_is_its_own_migration_after_the_sync_schema() {
+    let sync = MIGRATIONS
+        .iter()
+        .find(|m| m.name == MIGRATION_NAME)
+        .unwrap();
+    let m = MIGRATIONS
+        .iter()
+        .find(|m| m.name == sync_schema::REMOTE_SESSION_MIGRATION_NAME)
+        .unwrap();
+    assert_eq!(m.version, sync.version + 1);
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("migrations")
+        .join(format!("{:04}_{}.sql", m.version, m.name));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), m.sql);
+    assert!(!m.sql.contains('\r'), "LF only");
+    assert!(m.sql.ends_with(sync_schema::REMOTE_SESSION_GUARD));
+    assert_eq!(m.sql.matches("CREATE TRIGGER").count(), 2);
+    assert!(
+        sync_schema::REMOTE_SESSION_GUARD.contains(&format!("'{}'", sync_schema::REMOTE_SESSION))
+    );
+}
+
+/// 远端会话守卫的行为：同步中的项目里，远端会话行改不了、删不掉（本机会话照常）；应用器持有 `sync_applying`
+/// 时能改；项目不在同步里（退出之后、只留在本机）时整项目的管理操作照常能删。
+#[test]
+fn a_remote_session_is_read_only_outside_the_applier_while_its_project_syncs() {
+    let c = world_in_tx("remote-session");
+    c.execute_batch(
+        "INSERT INTO agent_sessions (project_id, id, agent_id, role, work_state, connection_state, started_at, updated_at, origin_site)
+           VALUES ('P1', 'REMOTE', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '2026-01-01', '2026-01-01', 1),
+                  ('P1', 'LOCAL', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '2026-01-01', '2026-01-01', NULL);
+         INSERT INTO sync_scope VALUES ('P1', 'base');",
+    )
+    .unwrap();
+    let refused = |sql: &str| {
+        let err = c.execute(sql, []).unwrap_err();
+        assert!(
+            err.to_string().contains(sync_schema::REMOTE_SESSION),
+            "{sql}: {err}"
+        );
+    };
+    refused("UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE id = 'REMOTE'");
+    refused("UPDATE agent_sessions SET git_branch = 'main' WHERE id = 'REMOTE'");
+    refused("DELETE FROM agent_sessions WHERE id = 'REMOTE'");
+    c.execute(
+        "UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE id = 'LOCAL'",
+        [],
+    )
+    .unwrap();
+    // 应用器照常能改。
+    c.execute("INSERT INTO sync_applying VALUES (1)", [])
+        .unwrap();
+    c.execute(
+        "UPDATE agent_sessions SET git_branch = 'feature-a' WHERE id = 'REMOTE'",
+        [],
+    )
+    .unwrap();
+    c.execute("DELETE FROM sync_applying", []).unwrap();
+    // 不再同步之后（范围删掉）：整项目的本机管理操作能删它。
+    clear(&c);
+    c.execute("DELETE FROM sync_scope", []).unwrap();
+    c.execute("DELETE FROM agent_sessions WHERE id = 'REMOTE'", [])
+        .unwrap();
 }
 
 // ---------- 触发器与清单一致（守卫②的 schema 侧） ----------
@@ -343,15 +418,18 @@ fn every_replicated_column_is_watched_and_no_other_column_is() {
             assert!(!cols.contains(never), "{table}.{never} is not replicated");
         }
     }
-    // 生成的触发器正好是清单里的这些，加 slug 守卫。
+    // 生成的触发器正好是清单里的这些，加 slug 守卫，再加迁移 0003 的两个远端会话守卫（评审 min-r3）。
     let expected: usize = UNITS
         .iter()
         .map(|u| 1 + usize::from(!u.watch.is_empty()) + usize::from(u.delete))
         .sum::<usize>()
         + 1
-        + 3 * atm_store::sync_schema::WATCHED.len();
+        + 3 * atm_store::sync_schema::WATCHED.len()
+        + 2;
     assert_eq!(triggers.len(), expected);
     assert!(triggers.contains_key("sync_kb_slug_bu"));
+    assert!(triggers.contains_key("sync_remote_session_bu"));
+    assert!(triggers.contains_key("sync_remote_session_bd"));
 }
 
 // ---------- 触发器行为（§10.0 已用 SQLite 验证过的写法） ----------

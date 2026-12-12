@@ -38,7 +38,7 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   PURGE_DISPATCH_ACTIVE: "This project still has running or queued dispatches. Stop them first.",
   PURGE_SYNC_ENABLED: "Turn off phone sync before deleting the project permanently.",
   PURGE_DESK_SYNCED:
-    "This project is still syncing between computers. Leave computer sync, or stop syncing this project, before deleting it permanently.",
+    "This project is still syncing between computers and can't be deleted permanently. To delete it, leave computer sync first (this version can't rejoin after leaving).",
   RENUMBERED:
     "This number was moved to another item when computers merged. Pick one of the listed items and use its number.",
   SUFFIX:

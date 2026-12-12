@@ -472,6 +472,7 @@ fn a_synced_project_cannot_be_purged_and_a_purged_one_is_not_rebuilt() {
     assert_eq!(e.code, ErrorCode::PROJECT_LIFECYCLE_CONFLICT);
     assert_eq!(e.reason, Some("PURGE_DESK_SYNCED"), "{e:?}");
     assert!(e.message.contains("先退出多台电脑同步"), "{e:?}");
+    assert!(!e.message.contains("停止同步这个项目"), "{e:?}");
     assert!(has_project(&b, "PA"));
 
     b.service

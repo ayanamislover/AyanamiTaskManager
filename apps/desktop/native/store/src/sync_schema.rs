@@ -414,6 +414,33 @@ BEGIN SELECT RAISE(ABORT, 'SLUG_SYNCED'); END;
 /// slug 守卫抛出的消息，服务层据此翻译成 `VALIDATION_ERROR`（`reason: "SLUG_SYNCED"`）。
 pub const SLUG_SYNCED: &str = "SLUG_SYNCED";
 
+/// 远端会话守卫（多台电脑同步评审 min-r3 R3-1、R3-3）抛出的消息。服务层在通用的错误转换里
+/// （`atm_service::write::internal`）把它翻译成 `SESSION_NOT_FOUND`（`details.reason = REMOTE_SESSION`）。
+pub const REMOTE_SESSION: &str = "SYNC_REMOTE_SESSION";
+
+/// 远端会话守卫所在迁移的名字（`NNNN_remote_session_guard.sql`）。
+pub const REMOTE_SESSION_MIGRATION_NAME: &str = "remote_session_guard";
+
+/// 远端会话守卫：别的电脑同步过来的会话（`origin_site` 非空）在还在同步的项目里是只读的，只有应用器（持有
+/// `sync_applying`）能改、能删；其他任何 UPDATE、DELETE 中止，整笔写入回滚。各入口另有 `origin_site IS NULL`
+/// 的判断作为第一道防线，这是结构性的最后一道：新入口忘了判断也写不进去。
+///
+/// 只在项目还有同步范围时生效：退出同步（范围删掉、项目 LEFT）或只留在本机（DETACHED）之后，这些行不再出站，
+/// 整项目的本机管理操作（永久删除、按范围恢复，二者都拒绝还在同步的项目）照常能删、能改它们。
+/// 迁移文本由 `tests/sync_schema.rs` 核对与这里逐字一致。
+pub const REMOTE_SESSION_GUARD: &str =
+    "CREATE TRIGGER sync_remote_session_bu BEFORE UPDATE ON agent_sessions
+WHEN OLD.origin_site IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM sync_applying)
+  AND EXISTS (SELECT 1 FROM sync_scope s WHERE s.project_id = OLD.project_id)
+BEGIN SELECT RAISE(ABORT, 'SYNC_REMOTE_SESSION'); END;
+CREATE TRIGGER sync_remote_session_bd BEFORE DELETE ON agent_sessions
+WHEN OLD.origin_site IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM sync_applying)
+  AND EXISTS (SELECT 1 FROM sync_scope s WHERE s.project_id = OLD.project_id)
+BEGIN SELECT RAISE(ABORT, 'SYNC_REMOTE_SESSION'); END;
+";
+
 /// 迁移里生成段的起止标记。
 pub const GENERATED_BEGIN: &str =
     "-- BEGIN GENERATED: sync capture triggers (atm_store::sync_schema; do not edit by hand)\n";

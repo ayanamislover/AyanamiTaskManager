@@ -465,3 +465,161 @@ fn a_session_from_the_other_computer_is_never_taken_over_here() {
     .map(|c| w.session("SX", c));
     assert_eq!(after, row);
 }
+
+/// 评审 min-r3 R3-2：A 的 Agent 领取并开工，B 同步到；用户在 B 上提交验收（IN_PROGRESS → VERIFYING，领取人不变）；
+/// A 这边 Agent 读一次（续租，不发新版本）。B 的状态组到了 A：状态照常变成 VERIFYING，领取人还是 A 本机的 S1，
+/// 本机刚续的更晚的租约不回退。改领取人的（远端完成清除领取）见上面的离线续租用例。
+#[test]
+fn a_verify_from_the_other_computer_keeps_the_later_local_lease() {
+    let a = world("sync-derive-verify-lease-a");
+    let b = world("sync-derive-verify-lease-b");
+    join(&a, 1);
+    join(&b, 2);
+    let key = a.task("提交验收之后的租约");
+    a.s1(p(&key, Operation::Claim)).unwrap();
+    a.s1(p(&key, Operation::Start)).unwrap();
+    assert_eq!(deliver(&b, &sent(&a, 0)).staged, 0);
+    let b0 = last_seq(&b);
+    let v = b.version(&key);
+    b.patch_as(&user(), None, vec![p(&key, Operation::Verify).version(v)])
+        .unwrap();
+    assert_eq!(status(&b, &key), "VERIFYING");
+    assert_eq!(b.col(&key, "claimed_by_session_id"), "S1");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let lease = a.col(&key, "claim_lease_until");
+    a.svc.touch_session(&agent(), "S1").unwrap();
+    let renewed = a.col(&key, "claim_lease_until");
+    assert_ne!(renewed, lease, "the read renewed the lease");
+
+    let r = deliver(&a, &sent(&b, b0));
+    assert_eq!(r.staged, 0, "{r:?}");
+    assert_eq!(status(&a, &key), "VERIFYING");
+    assert_eq!(a.col(&key, "claimed_by_session_id"), "S1");
+    assert_eq!(a.col(&key, "claim_lease_until"), renewed);
+}
+
+/// 本机能看见的、远端会话守卫要保护的一切：任务的领取、会话行、事件、发件表与标脏。
+fn untouched(w: &World) -> Vec<String> {
+    let q = |sql: &str| -> Vec<String> {
+        w.svc
+            .store()
+            .read(|tx| {
+                tx.prepare(sql)?
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap()
+    };
+    let mut out = q(
+        "SELECT id || '|' || status || '|' || ifnull(claimed_by_session_id, '-') || '|'
+                       || ifnull(claim_lease_until, '-') || '|' || version
+                     FROM work_items WHERE project_id = 'PA' ORDER BY id",
+    );
+    out.extend(q(
+        "SELECT id || '|' || connection_state || '|' || ifnull(closed_at, '-') || '|' || ifnull(close_reason, '-')
+           || '|' || ifnull(git_branch, '-') || '|' || ifnull(heartbeat_at, '-') || '|' || version
+         FROM agent_sessions WHERE project_id = 'PA' ORDER BY id",
+    ));
+    out.extend(q("SELECT 'events ' || count(*) FROM events"));
+    out.extend(q("SELECT 'outbox ' || count(*) FROM sync_outbox"));
+    out.extend(q("SELECT 'dirty ' || count(*) FROM sync_dirty"));
+    out
+}
+
+/// 评审 min-r3 R3-1、R3-3：项目在同步中，SX、RV、RC 是别的电脑同步过来的会话，SX 持有一个 CLAIMED 的任务，RV
+/// 持有一个 IN_PROGRESS 的任务，RC 什么都不持有。用户在这台电脑上强制关闭（带或不带释放）、刷新 Git 都被拒绝，
+/// 报 `REMOTE_SESSION`；任务、会话、事件、发件表一个字都不变。本机会话照常能刷新、能强制关闭（对照）。
+#[test]
+fn the_user_cannot_close_or_refresh_a_session_from_the_other_computer() {
+    use atm_domain::error::ErrorCode;
+    use atm_service::session::GitContext;
+    let w = world("sync-derive-remote-force-close");
+    let claimed = w.task("远端会话领着的任务");
+    let started = w.task("远端会话在做的任务");
+    w.s1(p(&claimed, Operation::Claim)).unwrap();
+    w.s1(p(&started, Operation::Claim)).unwrap();
+    w.s1(p(&started, Operation::Start)).unwrap();
+    w.exec(&format!(
+        "UPDATE work_items SET claimed_by_session_id = 'SX' WHERE local_no = {};
+         UPDATE work_items SET claimed_by_session_id = 'RV' WHERE local_no = {};
+         UPDATE agent_sessions SET origin_site = 1, cwd = 'R:/repo', git_branch = 'feature-a'
+          WHERE id IN ('SX', 'RV', 'RC');",
+        claimed.rsplit('-').next().unwrap(),
+        started.rsplit('-').next().unwrap(),
+    ));
+    join(&w, 2);
+    assert_eq!(status(&w, &claimed), "CLAIMED");
+    assert_eq!(status(&w, &started), "IN_PROGRESS");
+    let before = untouched(&w);
+    let refused = |e: atm_domain::error::DomainError| {
+        assert_eq!(e.code, ErrorCode::SESSION_NOT_FOUND, "{e:?}");
+        assert_eq!(e.details["reason"], "REMOTE_SESSION", "{e:?}");
+    };
+    for session in ["SX", "RV", "RC"] {
+        for release in [true, false] {
+            refused(
+                w.svc
+                    .force_close_session(&user(), &w.target(None), session, release)
+                    .unwrap_err(),
+            );
+        }
+        refused(
+            w.svc
+                .refresh_git_context(
+                    &user(),
+                    "PA",
+                    session,
+                    GitContext {
+                        available: true,
+                        branch: Some("main".into()),
+                        ..GitContext::default()
+                    },
+                )
+                .unwrap_err(),
+        );
+        refused(w.svc.ui_session_cwd(&user(), "ATM", session).unwrap_err());
+    }
+    assert_eq!(untouched(&w), before);
+
+    // 对照：本机会话照常。
+    let r = w
+        .svc
+        .refresh_git_context(
+            &user(),
+            "PA",
+            "S1",
+            GitContext {
+                available: true,
+                branch: Some("main".into()),
+                ..GitContext::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(r["updated"], true, "{r}");
+    w.svc
+        .force_close_session(&user(), &w.target(None), "S2", true)
+        .unwrap();
+    assert_eq!(w.session("S2", "connection_state"), "CLOSED");
+}
+
+/// 评审 min-r3：远端会话守卫只拦本机的写，应用器照常能更新远端会话。A 上 S1 被关掉，B 收到之后 B 上那一行
+/// （B 上是远端会话、项目在同步中）跟着关上。
+#[test]
+fn the_applier_still_updates_a_session_from_the_other_computer() {
+    let a = world("sync-derive-remote-apply-a");
+    let b = world("sync-derive-remote-apply-b");
+    join(&a, 1);
+    join(&b, 2);
+    a.task("让 S1 同步过去");
+    assert_eq!(deliver(&b, &sent(&a, 0)).staged, 0);
+    assert_eq!(b.session("S1", "origin_site"), 1);
+    let a0 = last_seq(&a);
+    a.svc
+        .force_close_session(&user(), &a.target(None), "S1", false)
+        .unwrap();
+    let r = deliver(&b, &sent(&a, a0));
+    assert_eq!(r.staged, 0, "{r:?}");
+    assert!(!r.paused && r.applied > 0, "{r:?}");
+    assert_ne!(b.session("S1", "closed_at"), serde_json::Value::Null);
+    assert_eq!(b.session("S1", "connection_state"), "CLOSED");
+}

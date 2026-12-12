@@ -45,7 +45,7 @@ impl std::fmt::Display for PurgeError {
             ),
             Self::DeskSynced => write!(
                 f,
-                "leave multi-computer sync, or stop syncing this project, before permanently deleting it"
+                "leave multi-computer sync before permanently deleting a project that is still syncing"
             ),
             Self::Storage(e) => write!(f, "project deletion storage error: {e}"),
             Self::CleanupPending(e) => write!(f, "project was deleted; cleanup pending: {e}"),
