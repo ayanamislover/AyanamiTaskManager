@@ -1,0 +1,599 @@
+//! 机器空间（同一个人的几台电脑接力）的连接器：上传、拉取、定时轮询与「立即同步」（ADR-019 WI-07 的最小实现，
+//! 用户决定 ATM-D-796）。线上格式在 `atm_sync_protocol::desk`（WI-06），应用在 `atm_store::sync::apply`（WI-04）。
+//!
+//! ```text
+//! sync_now()   一轮：上传 → 拉取 → 应用。轮询线程与手动入口共用一把锁，同一时刻只有一轮
+//!   上传       出站整体暂停（ATM-D-794，`outbound::desk_paused`）→ 本轮不上传。否则逐项目、逐流取 PENDING 的
+//!              发件记录：先写记录引用的外置块 `o/<stream>/<q>-<k>`，再按 q 组批写 `b/<stream>/<q0>`（都是 CAS 0
+//!              的不可变对象，§6.10）。写成功，或 409 且解密后与本机逐字节相同（上次写成了、没来得及记）→ UPLOADED
+//!   拉取       逐个在同步的项目列 `b/`，跳过本机 site 的流与已接收水位以内的批；读批与外置块，交给 `apply::receive`
+//!   应用       收件表里待应用的逐条 `try_apply`（与 `apply::apply_ready` 同一驱动，每条一个写事务）。一条出内部
+//!              错误不挡别的，留在收件表里下一轮再试
+//! start/stop   后台线程按间隔调 `sync_now`；stop 打断等待，等在途的这一轮做完
+//! ```
+//!
+//! 对中继的写只经 `crate::outbound`（出站暂停的唯一出口，`tests/guards.rs` 守着），这里只读。
+//!
+//! 推迟、留接口不实现（ATM-D-796）：检查点与回收（§6.8、§6.9；只读批，不读清单与分区，不做覆盖判断）、批合并成段、
+//! 流退休、满额自动清理（§6.11：云端满时本轮报 `DESK_QUOTA_FULL`）、410 与每日核对、变更流增量读（现在每轮列一次
+//! `b/`）、中继回滚补传（§6.16）、`MISSING_BLOCK` 的补读（批已收下就不再重读）、409 内容不同时换化身重编与克隆识别
+//! （§6.14.2、§6.14.3：现在报 `DESK_STREAM_TAKEN`，这条流停止上传）、中继时间校准（`atm_store::sync::set_clock`）、
+//! 读取重启。配对、加入空间、发布与订阅项目也不在这里（WI-09）：只认库里已经在同步的项目。
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use atm_service::write::Service;
+use atm_store::sync::apply::{self, Ctx, Incoming, Outcome};
+use atm_store::sync::outbox;
+use atm_sync_protocol::desk::DeskKeys;
+use atm_sync_protocol::desk::envelope::{self, Kind};
+use atm_sync_protocol::desk::ids::StreamId;
+use atm_sync_protocol::desk::keys::{
+    DeskKeyKind, Scope, batch_key, classify, log_prefix, record_block_key,
+};
+use atm_sync_protocol::desk::limits::{OBJECT_MAX_PLAINTEXT, POLL};
+use atm_sync_protocol::desk::record::{Body, Log, LogKind, OpKind, Row, TxRecord, pack};
+use atm_sync_protocol::{SyncError, SyncErrorCode};
+use rusqlite::OptionalExtension;
+use serde_json::Value;
+
+use crate::errors::Failure;
+use crate::outbound::{self, DeskPut};
+use crate::relay::{RelayClient, RelayError, RelayErrorCode};
+use crate::transport::Cancel;
+
+pub struct DeskOptions {
+    pub service: Arc<Service>,
+    /// 中继客户端（地址、应用、token 由调用方给；连接器不读任何凭据文件）。
+    pub client: RelayClient,
+    /// 机器空间 ID（24 位小写 hex）。
+    pub space_id: String,
+    pub keys: DeskKeys,
+    /// 轮询间隔；省略时 `POLL`（§1）。
+    pub poll: Option<Duration>,
+}
+
+/// 一轮的结果。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Round {
+    /// 本轮标成 UPLOADED 的发件记录。
+    pub uploaded: usize,
+    /// 本轮新进收件表的记录。
+    pub received: usize,
+    pub applied: usize,
+    /// 轮末收件表里暂存的条数。
+    pub staged: usize,
+    /// 本轮应用时出了内部错误的条数（留在收件表，下一轮再试）。
+    pub failed: usize,
+    /// 出站整体暂停（ATM-D-794）：本轮没有上传。
+    pub paused: bool,
+}
+
+/// 云端满时给人看的话（满额自动清理推迟，ATM-D-796）。
+pub const QUOTA_FULL: &str = "云端存储已满，本机的修改暂时传不上去：请在中继上清理旧数据或扩容，然后再同步（自动清理尚未实现）";
+
+/// 409 且内容不同时给人看的话（换化身重编推迟，ATM-D-796）。
+pub const STREAM_TAKEN: &str =
+    "云端的同步记录与本机对不上（可能复制过数据目录）：这条记录流暂停上传，请联系维护者处理";
+
+/// 写一个不可变对象的结果。
+enum Put {
+    /// 出站暂停中，一个请求都没发。
+    Paused,
+    /// 写好了，或云端这个键上已经是同样的内容。
+    Done,
+    /// 云端这个键上已有别的内容（明文）。
+    Other(Vec<u8>),
+}
+
+struct Inner {
+    service: Arc<Service>,
+    client: RelayClient,
+    space_id: String,
+    keys: DeskKeys,
+    poll: Duration,
+    /// 同一时刻只有一轮；里面是本进程读过的批键 → 它的末尾 `q`（不用每轮重读已经收下的最后一批）。
+    round: Mutex<HashMap<String, u64>>,
+    last: Mutex<Option<Result<Round, Failure>>>,
+}
+
+pub struct DeskConnector {
+    inner: Arc<Inner>,
+    poller: Mutex<Option<(Cancel, JoinHandle<()>)>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn local<E: std::fmt::Debug>(e: E) -> Failure {
+    Failure::Other(format!("本机库读写失败：{e:?}"))
+}
+
+/// 中继报的错里认出「云端满了」。
+fn explain(f: Failure) -> Failure {
+    match &f {
+        Failure::Relay(RelayError {
+            code: RelayErrorCode::InsufficientStorage,
+            ..
+        }) => Failure::command("DESK_QUOTA_FULL", QUOTA_FULL),
+        _ => f,
+    }
+}
+
+impl DeskConnector {
+    pub fn new(o: DeskOptions) -> DeskConnector {
+        DeskConnector {
+            inner: Arc::new(Inner {
+                service: o.service,
+                client: o.client,
+                space_id: o.space_id,
+                keys: o.keys,
+                poll: o.poll.unwrap_or(POLL),
+                round: Mutex::new(HashMap::new()),
+                last: Mutex::new(None),
+            }),
+            poller: Mutex::new(None),
+        }
+    }
+
+    /// 立即同步一轮（设置页「立即同步」的服务层入口）。轮询正在跑一轮时等它做完再做。
+    pub fn sync_now(&self) -> Result<Round, Failure> {
+        self.inner.run()
+    }
+
+    /// 最近一轮的结果（轮询或手动）；还没跑过是 `None`。
+    pub fn last(&self) -> Option<Result<Round, Failure>> {
+        lock(&self.inner.last).clone()
+    }
+
+    /// 起后台轮询：立即一轮，之后每隔 `poll` 一轮。已经在跑时什么都不做。
+    pub fn start(&self) {
+        let mut poller = lock(&self.poller);
+        if poller.is_some() {
+            return;
+        }
+        let cancel = Cancel::new();
+        let (inner, stop) = (self.inner.clone(), cancel.clone());
+        let handle = std::thread::spawn(move || {
+            loop {
+                if stop.is_cancelled() {
+                    break;
+                }
+                let _ = inner.run();
+                if !stop.sleep(inner.poll) {
+                    break;
+                }
+            }
+        });
+        *poller = Some((cancel, handle));
+    }
+
+    /// 停下轮询：打断等待；正在跑的一轮做完才返回。
+    pub fn stop(&self) {
+        let taken = lock(&self.poller).take();
+        if let Some((cancel, handle)) = taken {
+            cancel.cancel();
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for DeskConnector {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Inner {
+    fn run(&self) -> Result<Round, Failure> {
+        let mut seen = lock(&self.round);
+        let result = self.round(&mut seen).map_err(explain);
+        *lock(&self.last) = Some(result.clone());
+        result
+    }
+
+    fn round(&self, seen: &mut HashMap<String, u64>) -> Result<Round, Failure> {
+        let mut r = Round::default();
+        (r.uploaded, r.paused) = self.upload()?;
+        r.received = self.pull(seen)?;
+        let (applied, failed, paused) = self.apply()?;
+        (r.applied, r.failed) = (applied, failed);
+        r.paused |= paused;
+        r.staged = self
+            .service
+            .store()
+            .read(|tx| {
+                tx.query_row(
+                    "SELECT count(*) FROM sync_inbox WHERE state = 'STAGED'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+            })
+            .map_err(local)? as usize;
+        Ok(r)
+    }
+
+    fn scope(&self, project: &str) -> Result<Scope, Failure> {
+        if project.is_empty() {
+            return Ok(Scope::Kb);
+        }
+        Ok(Scope::project(&self.keys.project_hash(project))?)
+    }
+
+    // ---------- 对象 ----------
+
+    /// 读一个不可变对象的明文；不存在是 `None`。
+    fn read_object(&self, key: &str) -> Result<Option<Vec<u8>>, Failure> {
+        let Some(doc) = self.client.get_document(key, None)? else {
+            return Ok(None);
+        };
+        let head = envelope::parse_head(doc.data.as_ref().unwrap_or(&Value::Null))?;
+        let mut net: Option<RelayError> = None;
+        let opened = envelope::open(&self.keys, key, &head, Kind::Immutable, |k| {
+            match self.client.get_document(k, None) {
+                Ok(d) => Ok(d.and_then(|d| d.data)),
+                Err(e) => {
+                    net = Some(e);
+                    Err(SyncError::new(SyncErrorCode::ObjectIncomplete))
+                }
+            }
+        });
+        if let Some(e) = net {
+            return Err(e.into());
+        }
+        Ok(Some(opened?))
+    }
+
+    /// 写一个不可变对象（CAS 0）。
+    fn put_object(&self, key: &str, plain: &[u8]) -> Result<Put, Failure> {
+        let sealed = envelope::seal(&self.keys, key, plain, Kind::Immutable)?;
+        match outbound::desk_object(&self.service, &self.client, &sealed)? {
+            DeskPut::Paused => Ok(Put::Paused),
+            DeskPut::Written => Ok(Put::Done),
+            DeskPut::Exists => match self.read_object(key)? {
+                Some(theirs) if theirs == plain => Ok(Put::Done),
+                Some(theirs) => Ok(Put::Other(theirs)),
+                None => Err(SyncError::new(SyncErrorCode::ObjectIncomplete).into()),
+            },
+        }
+    }
+
+    // ---------- 上传 ----------
+
+    /// 返回 `(标成 UPLOADED 的条数, 是否因暂停停下)`。
+    fn upload(&self) -> Result<(usize, bool), Failure> {
+        if outbound::desk_paused(&self.service)? {
+            return Ok((0, true));
+        }
+        type Pending = BTreeMap<(String, String), Vec<String>>;
+        let pending: Pending = self
+            .service
+            .store()
+            .read(|tx| {
+                let mut out = Pending::new();
+                let mut st = tx.prepare(
+                    "SELECT project_id, stream, tx_json FROM sync_outbox WHERE state = 'PENDING'
+                      ORDER BY project_id, stream, q",
+                )?;
+                let mut rows = st.query([])?;
+                while let Some(r) = rows.next()? {
+                    out.entry((r.get(0)?, r.get(1)?))
+                        .or_default()
+                        .push(r.get(2)?);
+                }
+                Ok::<_, rusqlite::Error>(out)
+            })
+            .map_err(local)?;
+        let mut uploaded = 0;
+        for ((project, stream), rows) in pending {
+            match self.upload_stream(&project, &stream, &rows)? {
+                (n, false) => uploaded += n,
+                (n, true) => return Ok((uploaded + n, true)),
+            }
+        }
+        Ok((uploaded, false))
+    }
+
+    fn upload_stream(
+        &self,
+        project: &str,
+        stream: &str,
+        rows: &[String],
+    ) -> Result<(usize, bool), Failure> {
+        let s = StreamId::parse(stream)?;
+        let scope = self.scope(project)?;
+        let mut pending: Vec<TxRecord> = Vec::with_capacity(rows.len());
+        for j in rows {
+            let (rec, blocks) = outbox::wire(j).map_err(local)?;
+            for (k, b) in blocks.iter().enumerate() {
+                let k =
+                    u32::try_from(k).map_err(|_| SyncError::new(SyncErrorCode::ObjectTooLarge))?;
+                let key = record_block_key(&self.space_id, &scope, s, rec.q, k)?;
+                match self.put_object(&key, b)? {
+                    Put::Paused => return Ok((0, true)),
+                    Put::Done => {}
+                    Put::Other(_) => {
+                        return Err(Failure::command("DESK_STREAM_TAKEN", STREAM_TAKEN));
+                    }
+                }
+            }
+            pending.push(rec);
+        }
+        let mut uploaded = 0;
+        while let Some(first) = pending.first().map(|r| r.q) {
+            let (log, bytes) = pack(LogKind::Batch, s, pending.clone(), OBJECT_MAX_PLAINTEXT)?
+                .into_iter()
+                .next()
+                .ok_or_else(|| SyncError::new(SyncErrorCode::SchemaInvalid))?;
+            let key = batch_key(&self.space_id, &scope, s, first)?;
+            let to = match self.put_object(&key, &bytes)? {
+                Put::Paused => return Ok((uploaded, true)),
+                Put::Done => log.to,
+                Put::Other(theirs) => self.already_there(s, first, &pending, &theirs)?,
+            };
+            let n = self.mark_uploaded(project, stream, first, to)?;
+            uploaded += n;
+            pending.retain(|r| r.q > to);
+        }
+        Ok((uploaded, false))
+    }
+
+    /// 409 且内容不同：上一次把批写成了、没来得及标 UPLOADED，之后又有新记录，这次组的批更长。云端那一批只要
+    /// 是本机这条流从 `first` 起的一段、逐条与本机相同，就认下它覆盖的部分，返回它的末尾 `q`；否则这条流被别的
+    /// 进程写过（只可能是复制过数据目录，换化身重编推迟）。
+    fn already_there(
+        &self,
+        s: StreamId,
+        first: u64,
+        pending: &[TxRecord],
+        theirs: &[u8],
+    ) -> Result<u64, Failure> {
+        let taken = || Failure::command("DESK_STREAM_TAKEN", STREAM_TAKEN);
+        let value: Value = serde_json::from_slice(theirs).map_err(|_| taken())?;
+        let log = Log::parse(&value, LogKind::Batch).map_err(|_| taken())?;
+        let mine: HashMap<u64, &TxRecord> = pending.iter().map(|r| (r.q, r)).collect();
+        let same = log.stream == s
+            && log.from == first
+            && log
+                .txs
+                .iter()
+                .all(|t| mine.get(&t.q).is_none_or(|m| *m == t));
+        if !same {
+            return Err(taken());
+        }
+        Ok(log.to)
+    }
+
+    fn mark_uploaded(
+        &self,
+        project: &str,
+        stream: &str,
+        from: u64,
+        to: u64,
+    ) -> Result<usize, Failure> {
+        let (p, s) = (project.to_owned(), stream.to_owned());
+        let (from, to) = (
+            i64::try_from(from).unwrap_or(i64::MAX),
+            i64::try_from(to).unwrap_or(i64::MAX),
+        );
+        self.service
+            .store()
+            .write(move |tx| {
+                tx.execute(
+                    "UPDATE sync_outbox SET state = 'UPLOADED'
+                      WHERE project_id = ?1 AND stream = ?2 AND q BETWEEN ?3 AND ?4 AND state = 'PENDING'",
+                    rusqlite::params![p, s, from, to],
+                )
+            })
+            .map_err(local)
+    }
+
+    // ---------- 拉取 ----------
+
+    fn pull(&self, seen: &mut HashMap<String, u64>) -> Result<usize, Failure> {
+        let (site, projects) = self
+            .service
+            .store()
+            .read(|tx| {
+                let site: Option<i64> = tx
+                    .query_row("SELECT site FROM sync_space WHERE singleton = 1", [], |r| r.get(0))
+                    .ok();
+                let projects: Vec<String> = tx
+                    .prepare(
+                        "SELECT project_id FROM sync_scope
+                         UNION SELECT project_id FROM sync_projects WHERE state NOT IN ('LEFT', 'DETACHED')
+                         ORDER BY 1",
+                    )?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                Ok::<_, rusqlite::Error>((site, projects))
+            })
+            .map_err(local)?;
+        let Some(site) = site.and_then(|s| u16::try_from(s).ok()) else {
+            return Ok(0);
+        };
+        let mut received = 0;
+        for p in projects {
+            received += self.pull_project(&p, site, seen)?;
+        }
+        Ok(received)
+    }
+
+    fn pull_project(
+        &self,
+        project: &str,
+        site: u16,
+        seen: &mut HashMap<String, u64>,
+    ) -> Result<usize, Failure> {
+        let scope = self.scope(project)?;
+        let mut streams: BTreeMap<StreamId, Vec<(u64, String)>> = BTreeMap::new();
+        for meta in self
+            .client
+            .list_documents(&log_prefix(&self.space_id, &scope, false, None)?)?
+        {
+            if let Some(c) = classify(&self.space_id, &meta.key)
+                && c.shard.is_none()
+                && let DeskKeyKind::Batch(_, s, q0) = c.kind
+                && s.site != site
+            {
+                streams.entry(s).or_default().push((q0, c.logical_key));
+            }
+        }
+        let mut received = 0;
+        for (s, mut batches) in streams {
+            batches.sort();
+            let floor = self.received_q(project, s)?;
+            for (i, (q0, key)) in batches.iter().enumerate() {
+                let end = batches
+                    .get(i + 1)
+                    .map(|next| next.0.saturating_sub(1))
+                    .or_else(|| seen.get(key).copied());
+                if end.is_some_and(|e| e <= floor) {
+                    continue;
+                }
+                // 列出之后被删了（回收推迟，现在不会发生）：下一轮再说。
+                let Some(bytes) = self.read_object(key)? else {
+                    continue;
+                };
+                let value: Value = serde_json::from_slice(&bytes)
+                    .map_err(|_| SyncError::with(SyncErrorCode::SchemaInvalid, "批"))?;
+                let log = Log::parse(&value, LogKind::Batch)?;
+                if log.stream != s || log.from != *q0 {
+                    return Err(
+                        SyncError::with(SyncErrorCode::SchemaInvalid, "批与键对不上").into(),
+                    );
+                }
+                seen.insert(key.clone(), log.to);
+                let mut incoming = Vec::new();
+                for rec in log.txs.into_iter().filter(|r| r.q > floor) {
+                    let blocks = self.blocks(&scope, s, &rec)?;
+                    incoming.push(Incoming { rec, blocks });
+                }
+                received += self.receive(project, s, incoming)?;
+            }
+        }
+        Ok(received)
+    }
+
+    fn received_q(&self, project: &str, s: StreamId) -> Result<u64, Failure> {
+        let (p, s) = (project.to_owned(), s.to_string());
+        let q: Option<i64> = self
+            .service
+            .store()
+            .read(move |tx| {
+                tx.query_row(
+                    "SELECT received_q FROM sync_streams WHERE project_id = ?1 AND stream = ?2",
+                    [&p, &s],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .map_err(local)?;
+        Ok(q.and_then(|q| u64::try_from(q).ok()).unwrap_or(0))
+    }
+
+    /// 记录引用的外置块（下标 = 块序号 `k`；读不到是 `None`，由 `route` 决定去向）。
+    fn blocks(
+        &self,
+        scope: &Scope,
+        s: StreamId,
+        rec: &TxRecord,
+    ) -> Result<Vec<Option<Vec<u8>>>, Failure> {
+        let mut ks: Vec<u32> = Vec::new();
+        for op in &rec.ops {
+            match &op.kind {
+                OpKind::L {
+                    body: Body::External { blocks, .. },
+                    ..
+                }
+                | OpKind::A {
+                    row: Row::External { blocks, .. },
+                    ..
+                } => ks.extend(blocks),
+                _ => {}
+            }
+        }
+        for ev in &rec.ev {
+            if let Some(xs) = ev.get("po").and_then(Value::as_array) {
+                ks.extend(
+                    xs.iter()
+                        .filter_map(|k| k.as_u64().and_then(|k| u32::try_from(k).ok())),
+                );
+            }
+        }
+        let Some(max) = ks.iter().max().copied() else {
+            return Ok(Vec::new());
+        };
+        let wanted: HashSet<u32> = ks.into_iter().collect();
+        let mut out = Vec::with_capacity(max as usize + 1);
+        for k in 0..=max {
+            out.push(if wanted.contains(&k) {
+                self.read_object(&record_block_key(&self.space_id, scope, s, rec.q, k)?)?
+            } else {
+                None
+            });
+        }
+        Ok(out)
+    }
+
+    fn receive(
+        &self,
+        project: &str,
+        s: StreamId,
+        incoming: Vec<Incoming>,
+    ) -> Result<usize, Failure> {
+        if incoming.is_empty() {
+            return Ok(0);
+        }
+        let (p, s) = (project.to_owned(), s.to_string());
+        self.service
+            .store()
+            .write(move |tx| {
+                let ctx = Ctx::now();
+                let mut n = 0;
+                for inc in &incoming {
+                    if apply::receive(tx, &p, &s, inc, &ctx)? {
+                        n += 1;
+                    }
+                }
+                Ok::<_, rusqlite::Error>(n)
+            })
+            .map_err(local)
+    }
+
+    // ---------- 应用 ----------
+
+    /// 返回 `(应用了几条, 内部错误几条, 是否因暂停停下)`。
+    fn apply(&self) -> Result<(usize, usize, bool), Failure> {
+        let store = self.service.store();
+        let (mut applied, mut broken) = (0, HashSet::new());
+        loop {
+            let queue = store.read(|tx| apply::queue(tx)).map_err(local)?;
+            let mut progressed = false;
+            for (p, s, q) in queue {
+                if broken.contains(&(p.clone(), s.clone(), q)) {
+                    continue;
+                }
+                let (pp, ss) = (p.clone(), s.clone());
+                match store.write(move |tx| apply::try_apply(tx, &pp, &ss, q, &Ctx::now())) {
+                    Ok(Outcome::Applied) => {
+                        applied += 1;
+                        progressed = true;
+                    }
+                    Ok(Outcome::Paused) => return Ok((applied, broken.len(), true)),
+                    Ok(Outcome::Staged(_) | Outcome::Skipped) => {}
+                    Err(_) => {
+                        broken.insert((p, s, q));
+                    }
+                }
+            }
+            if !progressed {
+                return Ok((applied, broken.len(), false));
+            }
+        }
+    }
+}

@@ -11,6 +11,7 @@
 //! 清旧回执                     暂停 → 不删，不记清理时间
 //! 本机在场                     暂停 → 不写
 //! 重置配对：清空旧空间、写撤销   不查（用户发起的安全操作，只删数据或只写本机身份，不来自库内容）
+//! 机器空间（WI-07）的批与外置块  暂停 → 不写，发件记录留在 PENDING，解除后照常上传
 //! ```
 //!
 //! 一个逻辑操作通过检查之后完整做完：它的载荷在检查之前就定了，分片、409 重试、删多余旧分片都只是这一次写的
@@ -28,6 +29,8 @@
 //!
 //! 从未开启多机捕获的库标志永远为假，这里不改变任何输出。
 
+use atm_service::write::Service;
+use atm_sync_protocol::desk::envelope::SealedV2;
 use atm_sync_protocol::keys::space_prefix;
 use serde_json::Value;
 
@@ -118,4 +121,44 @@ pub fn purge_space(client: &RelayClient, space_id: &str) -> Result<u64, Failure>
         }
     }
     Ok(removed)
+}
+
+/// 机器空间（WI-07）：此刻出站是否整体暂停。判据与手机同步相同。
+pub fn desk_paused(service: &Service) -> Result<bool, Failure> {
+    Ok(service.sync_paused(&reader())?)
+}
+
+/// 机器空间写一个不可变对象的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum DeskPut {
+    Written,
+    /// 第 0 片 409：这个键上已经有对象，由调用方读回比较。
+    Exists,
+    /// 同步已暂停：一个请求都没发。
+    Paused,
+}
+
+/// 机器空间（WI-07）：写一个不可变对象（批、外置块；CAS 0）。先写 1..n-1 片、最后写第 0 片（提交点，§5.1）。
+/// 分片键带密文摘要，分片 409 就是同样的密文已经在了。
+pub fn desk_object(
+    service: &Service,
+    client: &RelayClient,
+    sealed: &SealedV2,
+) -> Result<DeskPut, Failure> {
+    if desk_paused(service)? {
+        return Ok(DeskPut::Paused);
+    }
+    for part in &sealed.shards {
+        match client.put_document(&part.key, 0.0, &part.data) {
+            Ok(_) => {}
+            Err(e) if e.status == 409 => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    match client.put_document(&sealed.head.key, 0.0, &sealed.head.data) {
+        Ok(_) => Ok(DeskPut::Written),
+        Err(e) if e.status == 409 => Ok(DeskPut::Exists),
+        Err(e) => Err(e.into()),
+    }
 }
