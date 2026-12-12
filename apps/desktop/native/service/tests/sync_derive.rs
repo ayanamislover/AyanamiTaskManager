@@ -215,10 +215,11 @@ fn a_merged_done_with_an_active_blocker_keeps_its_raw_state_on_both_machines() {
     let r = deliver(&b, &sent(&a, 0));
     assert_eq!(r.staged, 0, "{r:?}");
     let (a0, b0) = (last_seq(&a), last_seq(&b));
+    // S1 是 A 的 session，同步到 B 之后在 B 上只读（评审 min-r2 R2-5）；B 用自己的 S2 写。
     b.svc
         .add_progress(
             &agent(),
-            &b.target(Some("S1")),
+            &b.target(Some("S2")),
             ProgressRequest {
                 blocker: Some("等外部接口".into()),
                 ..ProgressRequest::task(&key, "卡住了")
@@ -351,4 +352,116 @@ fn renaming_a_task_refreshes_the_search_text_of_what_was_discovered_from_it() {
             found(w, "旧接口迁移")
         );
     }
+}
+
+/// 评审 min-r2 R2-4：A 的 Agent 领取并开工，B 同步到；用户在 B 上只改了标题；A 这边 Agent 读一次（续租，纯续租
+/// 不发新版本）。B 的改名到了 A：标题换成新的，领取还是 A 本机的同一个 session，A 刚续的租约不能被退回去。
+#[test]
+fn a_title_change_from_the_other_computer_keeps_the_lease_this_computer_just_renewed() {
+    let a = world("sync-derive-keep-lease-a");
+    let b = world("sync-derive-keep-lease-b");
+    join(&a, 1);
+    join(&b, 2);
+    let key = a.task("续租之后改标题");
+    a.s1(p(&key, Operation::Claim)).unwrap();
+    a.s1(p(&key, Operation::Start)).unwrap();
+    assert_eq!(deliver(&b, &sent(&a, 0)).staged, 0);
+    let b0 = last_seq(&b);
+    let v = b.version(&key);
+    b.patch_as(
+        &user(),
+        None,
+        vec![edit(
+            &key,
+            v,
+            atm_service::work::EditFields {
+                title: Some("另一台电脑改的标题".into()),
+                ..Default::default()
+            },
+        )],
+    )
+    .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let lease = a.col(&key, "claim_lease_until");
+    a.svc.touch_session(&agent(), "S1").unwrap();
+    let renewed = a.col(&key, "claim_lease_until");
+    assert_ne!(renewed, lease, "the read renewed the lease");
+
+    let r = deliver(&a, &sent(&b, b0));
+    assert_eq!(r.staged, 0, "{r:?}");
+    assert_eq!(a.col(&key, "title"), "另一台电脑改的标题");
+    assert_eq!(status(&a, &key), "IN_PROGRESS");
+    assert_eq!(a.col(&key, "claimed_by_session_id"), "S1");
+    assert_eq!(a.col(&key, "claim_lease_until"), renewed);
+}
+
+/// 评审 min-r2 R2-5：别的电脑同步过来的 session（`origin_site` 非空）在本机只是历史。同 agent、同目录的
+/// `resume:true` 不会接回它；指名接回报 `REMOTE_SESSION`；指名接续开一个本机的新 session；拿它写入被拒；
+/// 拿它读不续租。它的行一个字都不变（不写客户端身份、心跳、关闭），也就不会同步回它自己的电脑。
+#[test]
+fn a_session_from_the_other_computer_is_never_taken_over_here() {
+    use atm_domain::error::ErrorCode;
+    use atm_service::session::{BeginRequest, ProjectSelector, Resume};
+    let w = world("sync-derive-remote-session");
+    w.exec("UPDATE agent_sessions SET origin_site = 1 WHERE id = 'SX'");
+    let before = |c: &str| w.session("SX", c);
+    let row = [
+        "connection_state",
+        "heartbeat_at",
+        "client_identity",
+        "closed_at",
+        "version",
+    ]
+    .map(before);
+    let req = |edit: &dyn Fn(&mut BeginRequest)| {
+        let mut r = BeginRequest {
+            selector: ProjectSelector {
+                code: Some("ATM".into()),
+                ..ProjectSelector::default()
+            },
+            resume: Some(Resume::Yes),
+            ..BeginRequest::new("codex")
+        };
+        edit(&mut r);
+        r
+    };
+    let sid =
+        |r: &atm_service::write::Written| r.result["session"]["id"].as_str().unwrap().to_owned();
+
+    let resumed = w.svc.begin(&agent(), req(&|_| {})).unwrap();
+    assert_ne!(sid(&resumed), "SX", "{}", resumed.result);
+
+    let e = w
+        .svc
+        .begin(&agent(), req(&|r| r.session = Some("SX".into())))
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::SESSION_NOT_FOUND);
+    assert_eq!(e.details["reason"], "REMOTE_SESSION");
+
+    let next = w
+        .svc
+        .begin(
+            &agent(),
+            req(&|r| r.predecessor_session_id = Some("SX".into())),
+        )
+        .unwrap();
+    assert_ne!(sid(&next), "SX");
+    assert_eq!(w.session(&sid(&next), "predecessor_session_id"), "SX");
+
+    let e = w
+        .create_as(&agent(), Some("SX"), vec![item("拿远端 session 写")])
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::SESSION_NOT_FOUND);
+    assert_eq!(e.details["reason"], "REMOTE_SESSION");
+    w.svc.touch_session(&agent(), "SX").unwrap();
+
+    let after = [
+        "connection_state",
+        "heartbeat_at",
+        "client_identity",
+        "closed_at",
+        "version",
+    ]
+    .map(|c| w.session("SX", c));
+    assert_eq!(after, row);
 }

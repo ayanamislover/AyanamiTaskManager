@@ -59,13 +59,27 @@ pub(crate) fn effective_session(
     op_id: &str,
     now: Timestamp,
 ) -> Result<(String, bool), DomainError> {
-    let (state, reason): (String, Option<String>) = tx
+    let (state, reason, remote): (String, Option<String>, bool) = tx
         .query_row(
-            "SELECT connection_state, close_reason FROM agent_sessions WHERE project_id = ?1 AND id = ?2",
+            "SELECT connection_state, close_reason, origin_site IS NOT NULL FROM agent_sessions
+             WHERE project_id = ?1 AND id = ?2",
             [project, session],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map_err(internal)?;
+    // 另一台电脑同步过来的 session 是只读历史：这台电脑不能拿它写、续租或关闭（多台电脑同步评审 min-r2 R2-5）。
+    if remote {
+        return Err(DomainError::new(
+            ErrorCode::SESSION_NOT_FOUND,
+            format!("session {session} 是另一台电脑上的：在这台电脑上先调用 atm_begin 开一个新的 session（可带 predecessor_session_id 接续）"),
+        )
+        .detail("session_id", session)
+        .detail("reason", "REMOTE_SESSION")
+        .detail(
+            "next",
+            json!({ "operation": "begin", "predecessor_session_id": session, "resume": false }),
+        ));
+    }
     if state != "CLOSED" {
         return Ok((session.to_owned(), false));
     }
@@ -93,7 +107,7 @@ pub(crate) fn effective_session(
     let successors: Vec<String> = tx
         .prepare_cached(
             "SELECT id FROM agent_sessions WHERE project_id = ?1 AND predecessor_session_id = ?2
-               AND connection_state = 'ONLINE' ORDER BY started_at DESC, id DESC LIMIT 2",
+               AND connection_state = 'ONLINE' AND origin_site IS NULL ORDER BY started_at DESC, id DESC LIMIT 2",
         )
         .map_err(internal)?
         .query_map([project, session], |r| r.get(0))
@@ -240,7 +254,8 @@ pub(crate) fn heartbeat(
     let at = now.to_string();
     let online = tx
         .execute(
-            "UPDATE agent_sessions SET heartbeat_at = ?3 WHERE project_id = ?1 AND id = ?2 AND connection_state = 'ONLINE'",
+            "UPDATE agent_sessions SET heartbeat_at = ?3
+             WHERE project_id = ?1 AND id = ?2 AND connection_state = 'ONLINE' AND origin_site IS NULL",
             params![project, session, at],
         )
         .map_err(internal)?;

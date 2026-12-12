@@ -23,6 +23,9 @@ pub enum PurgeError {
     VersionChanged,
     ActiveDispatch,
     SyncEnabled,
+    /// 项目还在多台电脑同步里（[`crate::sync::is_synced`]）：删了它，别的电脑还会把它同步回来，
+    /// 这台的同步记账也跟着没了（评审 min-r2 R2-2）。
+    DeskSynced,
     Storage(String),
     /// The SQL commit succeeded. Startup will retry the remaining file cleanup before exposing
     /// the service. A caller must never describe this as a rolled-back deletion.
@@ -39,6 +42,10 @@ impl std::fmt::Display for PurgeError {
             Self::SyncEnabled => write!(
                 f,
                 "disable mobile sync before permanently deleting a project"
+            ),
+            Self::DeskSynced => write!(
+                f,
+                "leave multi-computer sync, or stop syncing this project, before permanently deleting it"
             ),
             Self::Storage(e) => write!(f, "project deletion storage error: {e}"),
             Self::CleanupPending(e) => write!(f, "project was deleted; cleanup pending: {e}"),
@@ -416,6 +423,9 @@ pub fn purge_project(
         let sync_enabled: Option<i64> = tx.query_row("SELECT enabled FROM sync_state WHERE singleton = 1", [], |r| r.get(0)).optional().map_err(storage)?;
         if sync_enabled == Some(1) {
             return Err(PurgeError::SyncEnabled);
+        }
+        if crate::sync::is_synced(tx, &id_owned).map_err(storage)? {
+            return Err(PurgeError::DeskSynced);
         }
         let active_run: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM dispatch_runs WHERE project_code = ?1 AND state IN ('queued','running'))",

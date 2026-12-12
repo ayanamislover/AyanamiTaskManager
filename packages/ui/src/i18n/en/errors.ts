@@ -37,6 +37,8 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   PURGE_NOT_IN_TRASH: "Only projects in the Trash can be deleted permanently.",
   PURGE_DISPATCH_ACTIVE: "This project still has running or queued dispatches. Stop them first.",
   PURGE_SYNC_ENABLED: "Turn off phone sync before deleting the project permanently.",
+  PURGE_DESK_SYNCED:
+    "This project is still syncing between computers. Leave computer sync, or stop syncing this project, before deleting it permanently.",
   RENUMBERED:
     "This number was moved to another item when computers merged. Pick one of the listed items and use its number.",
   SUFFIX:

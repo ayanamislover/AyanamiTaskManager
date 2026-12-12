@@ -1,22 +1,29 @@
-//! 每一轮同步开头的「补齐」：哪些项目在同步、云端有没有它们的清单（多台电脑同步评审 min-r1 R1-2～R1-4，
-//! ATM-D-796 的最小做法）。
+//! 每一轮同步开头的「补齐」：哪些项目在同步、云端有没有它们的清单（多台电脑同步评审 min-r1 R1-3、R1-4，
+//! min-r2 的重新评估，ATM-D-796 的最小做法）。
+//!
+//! 参与同步的项目只有三种：开启同步那台电脑上的项目；加入的电脑从云端拉下来、本机原本没有的项目；加入之后在
+//! 本机新建的项目。加入的电脑上原有的项目在加入的那个事务里一律记为只留在本机（DETACHED，[`detach_existing`]），
+//! 不论有没有内容、云端此刻有没有同 ID 的清单：清单可能还没写上去（评审 min-r2 R2-1），「云端没有」证明不了
+//! 「可以由我发布」。
 //!
 //! ```text
 //! 出站整体暂停（ATM-D-794）→ 一个请求都不发，什么都不改，恢复后由下一轮补齐
 //! 列云端的项目清单（一次 list，读未见过的清单）
 //! 一个写事务：
 //!   云端有、本机没有记账的项目  本机没有同 ID 的项目 → 按同 ID、同代码建出并订阅
-//!                               本机有同 ID 的空项目 → 订阅
-//!                               本机有同 ID 的非空项目 → 跳过（SAME_ID_NOT_EMPTY）：首次拉取会盖掉本机没同步过的修改
+//!                               本机有同 ID 的项目 → 跳过（SAME_ID_LOCAL），两边数据都不动
 //!                               本机有同代码、不同 ID 的项目 → 跳过（SAME_CODE_OTHER_ID，合并改号推迟）
-//!   本机 ACTIVE、没有记账的项目  云端有同代码、不同 ID 的清单 → 跳过（SAME_CODE_OTHER_ID）
-//!                               否则订阅、把现有条目作为初始事务写进发件表（开启之后新建的项目就这样过去）
-//!   跳过的项目在 sync_projects 里记 DETACHED，之后各轮不再碰它，本机内容原样保留
+//!   云端有、本机已记 DETACHED 的同 ID 项目 → 不动；加入时那一轮报 SAME_ID_LOCAL
+//!   本机 ACTIVE、没有记账的项目（只可能是开启那台的，或加入之后新建的）
+//!                               云端有同代码、不同 ID 的清单 → 跳过（SAME_CODE_OTHER_ID）
+//!                               否则订阅、把现有条目作为初始事务写进发件表
+//!   跳过的项目在 sync_projects 里记 DETACHED，之后各轮不再碰它，本机内容原样保留，永远不会被自动发布
+//!   本机永久删除过的项目（墓碑 internal.purged-project.<id>）不从云端建回来
 //! 本机在同步、云端没有清单的项目：补写代码占位与清单（CAS 0，409 当作已经在了，幂等）
 //! ```
 //!
 //! 开启中途失败（清单没写成、中继断了）由下一轮自愈；开启之后新建的项目在下一轮自动发布，另一台在它的下一轮
-//! 拿到。知识库不在这里：开启、加入时就定了（加入时本机知识库非空同样跳过）。
+//! 拿到。知识库不在这里：开启、加入时就定了（加入时本机知识库非空就不订阅）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,8 +43,8 @@ use crate::errors::Failure;
 use crate::outbound::{self, DeskPut};
 use crate::relay::RelayClient;
 
-/// 跳过一个项目的原因。
-pub const SAME_ID_NOT_EMPTY: &str = "SAME_ID_NOT_EMPTY";
+/// 跳过一个项目的原因：本机加入之前就有同 ID 的项目，两边都不动。
+pub const SAME_ID_LOCAL: &str = "SAME_ID_LOCAL";
 pub const SAME_CODE_OTHER_ID: &str = "SAME_CODE_OTHER_ID";
 /// 加入时本机知识库已有条目：知识库不订阅。
 pub const KB_NOT_EMPTY: &str = "KB_NOT_EMPTY";
@@ -62,16 +69,17 @@ fn invalid(what: &str) -> Failure {
     Failure::command("DESK_MANIFEST_INVALID", format!("云端的{what}读不懂"))
 }
 
-/// 项目在本机有没有内容（任务、目标、里程碑、记录任何一种）。
-pub(crate) fn has_content(tx: &Transaction<'_>, project: &str) -> rusqlite::Result<bool> {
-    tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM work_items WHERE project_id = ?1)
-             OR EXISTS (SELECT 1 FROM objectives WHERE project_id = ?1)
-             OR EXISTS (SELECT 1 FROM milestones WHERE project_id = ?1)
-             OR EXISTS (SELECT 1 FROM records WHERE project_id = ?1)",
-        [project],
-        |r| r.get(0),
-    )
+/// 加入时：本机已有的项目（不论生命周期、有没有内容）一律记为只留在本机。与加入空间在同一个事务里，
+/// 之后的任何一轮都看不到「本机 ACTIVE、没有记账」的旧项目，也就不会发布它（评审 min-r2 重新评估）。
+pub(crate) fn detach_existing(tx: &Transaction<'_>, keys: &DeskKeys) -> rusqlite::Result<usize> {
+    let ids: Vec<String> = tx
+        .prepare("SELECT id FROM projects WHERE id NOT IN (SELECT project_id FROM sync_projects)")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in &ids {
+        detach(tx, id, &keys.project_hash(id))?;
+    }
+    Ok(ids.len())
 }
 
 /// 记下跳过（之后各轮不再碰）。
@@ -90,6 +98,26 @@ pub fn reconcile(
     client: &RelayClient,
     keys: &DeskKeys,
     space_id: &str,
+) -> Result<Reconciled, Failure> {
+    reconcile_with(service, client, keys, space_id, false)
+}
+
+/// 加入时的那一轮补齐：另外把云端有、本机加入前就有的同 ID 项目报成 `SAME_ID_LOCAL`。
+pub fn reconcile_joined(
+    service: &Service,
+    client: &RelayClient,
+    keys: &DeskKeys,
+    space_id: &str,
+) -> Result<Reconciled, Failure> {
+    reconcile_with(service, client, keys, space_id, true)
+}
+
+fn reconcile_with(
+    service: &Service,
+    client: &RelayClient,
+    keys: &DeskKeys,
+    space_id: &str,
+    joining: bool,
 ) -> Result<Reconciled, Failure> {
     if outbound::desk_paused(service)? {
         return Ok(Reconciled {
@@ -116,7 +144,7 @@ pub fn reconcile(
     let mut out = service
         .store()
         .submit_with(std::time::Duration::from_secs(120), move |tx| {
-            settle(tx, &listed, &hashes)
+            settle(tx, &listed, &hashes, joining)
         })
         .map_err(local)?
         .wait()
@@ -156,6 +184,7 @@ fn settle(
     tx: &Transaction<'_>,
     cloud: &[(ProjectManifest, String)],
     hashes: &BTreeMap<String, String>,
+    joining: bool,
 ) -> rusqlite::Result<Reconciled> {
     let mut out = Reconciled::default();
     let site: Option<i64> = tx
@@ -168,12 +197,13 @@ fn settle(
     let Some(site) = site.and_then(|s| u16::try_from(s).ok()) else {
         return Ok(out);
     };
-    let known = |tx: &Transaction<'_>, id: &str| -> rusqlite::Result<bool> {
+    let known = |tx: &Transaction<'_>, id: &str| -> rusqlite::Result<Option<String>> {
         tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sync_projects WHERE project_id = ?1)",
+            "SELECT state FROM sync_projects WHERE project_id = ?1",
             [id],
             |r| r.get(0),
         )
+        .optional()
     };
     let local_by_code = |tx: &Transaction<'_>, code: &str| -> rusqlite::Result<Option<String>> {
         tx.query_row("SELECT id FROM projects WHERE code = ?1", [code], |r| {
@@ -183,16 +213,28 @@ fn settle(
     };
     // 云端来的。
     for (m, p) in cloud.iter().filter(|(m, _)| !m.deleted) {
-        if known(tx, &m.id)? {
-            continue;
-        }
         let by_id: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1)",
             [&m.id],
             |r| r.get(0),
         )?;
+        if let Some(state) = known(tx, &m.id)? {
+            if joining && by_id && state == "DETACHED" {
+                out.skipped.push((m.code.clone(), SAME_ID_LOCAL));
+            }
+            continue;
+        }
+        // 本机永久删除过的项目：不从云端建回来（评审 min-r2 R2-2）。
+        let purged: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM settings WHERE key = 'internal.purged-project.' || ?1)",
+            [&m.id],
+            |r| r.get(0),
+        )?;
+        if purged {
+            continue;
+        }
         let why = if by_id {
-            has_content(tx, &m.id)?.then_some(SAME_ID_NOT_EMPTY)
+            Some(SAME_ID_LOCAL)
         } else {
             local_by_code(tx, &m.code)?.map(|_| SAME_CODE_OTHER_ID)
         };
@@ -201,13 +243,11 @@ fn settle(
             out.skipped.push((m.code.clone(), why));
             continue;
         }
-        if !by_id {
-            lifecycle::create_project(tx, &m.id, &m.code)?;
-        }
+        lifecycle::create_project(tx, &m.id, &m.code)?;
         lifecycle::subscribe(tx, &m.id, p, Some(m.home))?;
         out.subscribed.push(m.code.clone());
     }
-    // 本机的。
+    // 本机的：加入时原有的都已记 DETACHED，这里只剩开启那台的项目和加入之后新建的。
     let codes_in_cloud: BTreeMap<&str, &str> = cloud
         .iter()
         .map(|(m, _)| (m.code.as_str(), m.id.as_str()))

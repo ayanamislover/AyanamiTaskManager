@@ -511,6 +511,8 @@ struct SessionRow {
     role: String,
     state: String,
     retirement: Option<String>,
+    /// 别的电脑同步过来的 session（`origin_site` 非空）：只读的历史，本机不能接回、不能写（评审 min-r2 R2-5）。
+    remote: bool,
 }
 
 fn session_row(
@@ -519,8 +521,8 @@ fn session_row(
     id: &str,
 ) -> Result<Option<SessionRow>, DomainError> {
     tx.query_row(
-        "SELECT id, agent_id, cwd, thread_id, role, connection_state, retirement_reason FROM agent_sessions
-         WHERE project_id = ?1 AND id = ?2",
+        "SELECT id, agent_id, cwd, thread_id, role, connection_state, retirement_reason, origin_site IS NOT NULL
+         FROM agent_sessions WHERE project_id = ?1 AND id = ?2",
         [project, id],
         |r| {
             Ok(SessionRow {
@@ -531,6 +533,7 @@ fn session_row(
                 role: r.get(4)?,
                 state: r.get(5)?,
                 retirement: r.get(6)?,
+                remote: r.get(7)?,
             })
         },
     )
@@ -692,6 +695,20 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
         if s.role != b.role {
             return Err(identity_mismatch(&s, b));
         }
+        if s.remote {
+            return Err(DomainError::new(
+                ErrorCode::SESSION_NOT_FOUND,
+                format!(
+                    "session {id} 是另一台电脑上的，这台电脑不能接回：开一个新的 session（可带 predecessor_session_id 接续）"
+                ),
+            )
+            .detail("session_id", id)
+            .detail("reason", "REMOTE_SESSION")
+            .detail(
+                "next",
+                json!({ "operation": "begin", "predecessor_session_id": id, "resume": false }),
+            ));
+        }
         if s.state == "CLOSED" {
             return Err(DomainError::new(
                 ErrorCode::SESSION_CLOSED,
@@ -717,7 +734,8 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
         let ids: Vec<String> = tx
             .prepare(
                 "SELECT id FROM agent_sessions WHERE project_id = ?1 AND client_identity = ?2 AND agent_id = ?3
-                   AND role = 'PRIMARY' AND cwd IS ?4 AND connection_state = 'ONLINE' ORDER BY started_at DESC, id DESC",
+                   AND role = 'PRIMARY' AND cwd IS ?4 AND connection_state = 'ONLINE' AND origin_site IS NULL
+                 ORDER BY started_at DESC, id DESC",
             )
             .map_err(db)?
             .query_map(params![project, identity, b.agent, b.req.cwd], |r| r.get(0))
@@ -758,6 +776,13 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
             }
             return Ok(fresh(Some(pred.id), false));
         }
+        // 另一台电脑上还开着的 session 不接回：新建本机 session 接续它（评审 min-r2 R2-5）。
+        if pred.remote && pred.state != "CLOSED" {
+            if pred.role != b.role {
+                return Err(identity_mismatch(&pred, b));
+            }
+            return Ok(fresh(Some(pred.id), false));
+        }
         if pred.state != "CLOSED" {
             if !same_quad(&pred, b) {
                 return Err(identity_mismatch(&pred, b));
@@ -792,7 +817,8 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
                 tx
                 .prepare(
                     "SELECT id FROM agent_sessions WHERE project_id = ?1 AND agent_id = ?2 AND cwd IS ?3 AND thread_id IS ?4
-                       AND role = ?5 AND connection_state <> 'CLOSED' ORDER BY started_at DESC, id DESC LIMIT 2",
+                       AND role = ?5 AND connection_state <> 'CLOSED' AND origin_site IS NULL
+                     ORDER BY started_at DESC, id DESC LIMIT 2",
                 )
                 .map_err(db)?
                 .query_map(
@@ -993,10 +1019,13 @@ fn create(c: &mut Ctx<'_>, b: &Begin, predecessor: Option<&str>) -> Result<Strin
 
 /// 2.x 的 C：接回同一条。刷新心跳、置 ONLINE，不加 session version；发 `agent.resumed`。
 fn reattach(c: &mut Ctx<'_>, b: &Begin, s: &SessionRow) -> Result<(), DomainError> {
+    if s.remote {
+        return Err(internal("不能接回另一台电脑上的 session"));
+    }
     c.tx.execute(
         "UPDATE agent_sessions SET heartbeat_at = ?3, updated_at = ?3, connection_state = 'ONLINE',
            client_identity = COALESCE(?4, client_identity)
-         WHERE project_id = ?1 AND id = ?2",
+         WHERE project_id = ?1 AND id = ?2 AND origin_site IS NULL",
         params![c.project, s.id, c.at, b.client_identity],
     )
     .map_err(db)?;
@@ -1617,14 +1646,19 @@ fn close(
     retirement: Option<&str>,
     at: &str,
 ) -> Result<(), DomainError> {
-    tx.execute(
-        "UPDATE agent_sessions SET connection_state = 'CLOSED', work_state = 'IDLE', current_work_item_id = NULL,
-           heartbeat_at = ?3, updated_at = ?3, closed_at = COALESCE(closed_at, ?3), close_reason = ?4,
-           retirement_reason = ?5, version = version + 1
-         WHERE project_id = ?1 AND id = ?2",
-        params![project, session, at, reason, retirement],
-    )
-    .map_err(db)?;
+    // 只关本机的 session：别的电脑同步过来的由它自己的电脑关（多台电脑同步评审 min-r2 R2-5）。
+    let closed = tx
+        .execute(
+            "UPDATE agent_sessions SET connection_state = 'CLOSED', work_state = 'IDLE', current_work_item_id = NULL,
+               heartbeat_at = ?3, updated_at = ?3, closed_at = COALESCE(closed_at, ?3), close_reason = ?4,
+               retirement_reason = ?5, version = version + 1
+             WHERE project_id = ?1 AND id = ?2 AND origin_site IS NULL",
+            params![project, session, at, reason, retirement],
+        )
+        .map_err(db)?;
+    if closed == 0 {
+        return Ok(());
+    }
     tx.execute(
         "UPDATE work_items SET last_session_closed_at = ?3 WHERE project_id = ?1 AND claimed_by_session_id = ?2",
         params![project, session, at],

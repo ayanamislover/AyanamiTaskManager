@@ -286,13 +286,60 @@ fn a_manifest_that_failed_once_is_written_by_the_next_round() {
     assert!(has_project(&b, "LATE"));
 }
 
-/// 评审 min-r1 R1-2：B 已有同 ID 的非空项目（例如两台从同一份旧数据迁移来），本机知识库也有条目：加入时都跳过并
-/// 写明原因，本机内容原样保留，之后各轮也不发布、不拉取它们。
+/// 跳过的 `代码 原因`，排好序（云端清单的列出顺序不固定）。
+fn skipped(joined: &Value) -> Vec<String> {
+    let mut out: Vec<String> = joined["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            format!(
+                "{} {}",
+                s["code"].as_str().unwrap(),
+                s["reason"].as_str().unwrap()
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn sync_state(w: &World, project: &str) -> Option<String> {
+    w.service
+        .store()
+        .read(|tx| {
+            use rusqlite::OptionalExtension;
+            tx.query_row(
+                "SELECT state FROM sync_projects WHERE project_id = ?1",
+                [project],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .unwrap()
+}
+
+fn home_site(w: &World, project: &str) -> Option<i64> {
+    w.service
+        .store()
+        .read(|tx| {
+            tx.query_row(
+                "SELECT home_site FROM projects WHERE id = ?1",
+                [project],
+                |r| r.get(0),
+            )
+        })
+        .unwrap()
+}
+
+/// 评审 min-r2 重新评估：B 加入之前就有的项目一律只留在本机——同 ID 的非空项目、同 ID 的空项目都一样，原因记
+/// `SAME_ID_LOCAL`；本机知识库非空同样不订阅。两边内容原样保留，之后各轮也不发布、不拉取它们。加入之后在 B 上
+/// 新建的项目照常到 A。
 #[test]
-fn joining_skips_a_same_id_project_and_knowledge_that_already_have_content() {
+fn joining_keeps_every_project_the_computer_already_had_local() {
     let relay = MemoryRelay::new(false);
-    let a = world("desk-same-id-a", &[("PA", "PA", true)]);
-    let b = world("desk-same-id-b", &[("PA", "PA", true)]);
+    let a = world("desk-same-id-a", &[("PA", "PA", true), ("PE", "PE", true)]);
+    let b = world("desk-same-id-b", &[("PA", "PA", true), ("PE", "PE", false)]);
     let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
     a.seed_task("PA", "A 的任务");
     b.seed_task("PA", "B 本机改过的任务");
@@ -308,24 +355,135 @@ fn joining_skips_a_same_id_project_and_knowledge_that_already_have_content() {
         .to_owned();
     let joined = db.join(&user(), &code, None).unwrap();
     assert_eq!(
-        joined["skipped"],
-        serde_json::json!([
-            { "code": "PA", "reason": "SAME_ID_NOT_EMPTY" },
-            { "code": "", "reason": "KB_NOT_EMPTY" }
-        ]),
+        skipped(&joined),
+        [" KB_NOT_EMPTY", "PA SAME_ID_LOCAL", "PE SAME_ID_LOCAL"],
         "{joined}"
     );
+    assert_eq!(joined["projects"], serde_json::json!([]), "{joined}");
     db.sync_now(&user()).unwrap();
     da.sync_now(&user()).unwrap();
     assert_eq!(titles(&b), ["B 本机改过的任务"]);
     assert_eq!(titles(&a), ["A 的任务"]);
     assert_eq!(scalar(&b, "SELECT count(*) FROM sync_outbox"), 0);
+    assert_eq!(scalar(&b, "SELECT count(*) FROM sync_scope"), 0);
+    for p in ["PA", "PE"] {
+        assert_eq!(sync_state(&b, p).as_deref(), Some("DETACHED"));
+        assert_eq!(home_site(&b, p), None);
+    }
     // 知识库没订阅：A 的笔记没过来，B 的笔记还是那一条。
+    assert_eq!(scalar(&b, "SELECT count(*) FROM knowledge_entries"), 1);
+    // 加入之后在 B 上新建的项目照常参与同步。
+    new_project(&b, "NEWB", "加入之后 B 建的项目");
+    db.sync_now(&user()).unwrap();
+    da.sync_now(&user()).unwrap();
     assert_eq!(
-        scalar(&b, "SELECT count(*) FROM sync_scope WHERE project_id = ''"),
+        a.service.ui_project(&user(), "NEWB").unwrap()["name"],
+        "加入之后 B 建的项目"
+    );
+}
+
+/// 评审 min-r2 R2-1 的完整顺序：A、B 有同 ID 的项目，A 上的任务做完了、B 上的还在做。A 开启同步，项目清单一直
+/// 写不上去，A 随后离线；B 这时加入——云端没有这个项目的清单，B 也不能把自己的旧项目当作新项目发布；A 恢复之后
+/// 补写清单、上传。两边原有的数据都没有被对方覆盖，也只有 A 是这个项目的原机器。
+#[test]
+fn a_computer_joining_while_the_manifest_is_missing_still_keeps_its_project_local() {
+    let relay = MemoryRelay::new(false);
+    let a = world("desk-r2-1-a", &[("PA", "PA", true)]);
+    let b = world("desk-r2-1-b", &[("PA", "PA", true)]);
+    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
+    let done = a.seed_task("PA", "A 做完的任务");
+    patch(&a, &done, Operation::Complete);
+    let open = b.seed_task("PA", "B 还在做的任务");
+    patch(&b, &open, Operation::Start);
+    for _ in 0..20 {
+        relay
+            .state()
+            .faults
+            .push(("PUT", "/m".into(), 503, "INTERNAL".into()));
+    }
+    let on = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap();
+    assert_eq!(on["round"]["ok"], false, "{on}");
+    da.stop();
+    assert!(
+        !relay.state().faults.is_empty(),
+        "every manifest write of A failed"
+    );
+    relay.state().faults.clear();
+
+    let joined = db
+        .join(&user(), on["pairingCode"].as_str().unwrap(), None)
+        .unwrap();
+    assert_eq!(joined["projects"], serde_json::json!([]), "{joined}");
+    assert_eq!(sync_state(&b, "PA").as_deref(), Some("DETACHED"));
+
+    // A 恢复：补写清单、上传；之后两边各再同步几轮。
+    for _ in 0..2 {
+        da.sync_now(&user()).unwrap();
+        db.sync_now(&user()).unwrap();
+    }
+    assert_eq!(titles(&a), ["A 做完的任务"]);
+    assert_eq!(status_of(&a, "A 做完的任务"), "DONE");
+    assert_eq!(titles(&b), ["B 还在做的任务"]);
+    assert_eq!(status_of(&b, "B 还在做的任务"), "IN_PROGRESS");
+    assert_eq!(
+        scalar(
+            &b,
+            "SELECT count(*) FROM sync_outbox WHERE project_id = 'PA'"
+        ),
         0
     );
-    assert_eq!(scalar(&b, "SELECT count(*) FROM knowledge_entries"), 1);
+    assert_eq!(sync_state(&b, "PA").as_deref(), Some("DETACHED"));
+    assert_eq!(home_site(&b, "PA"), None, "B never became a home of PA");
+    assert!(home_site(&a, "PA").is_some());
+}
+
+/// 评审 min-r2 R2-2：还在多台电脑同步里的项目不能永久删除（删了，别的电脑还会把它同步回来）；只留在本机的项目
+/// 可以删，删掉之后云端那份同 ID 的项目也不会被补齐重新建出来（墓碑 `internal.purged-project.<id>`）。
+#[test]
+fn a_synced_project_cannot_be_purged_and_a_purged_one_is_not_rebuilt() {
+    let relay = MemoryRelay::new(false);
+    let a = world("desk-purge-a", &[("PA", "PA", true), ("PB", "PB", true)]);
+    let b = world("desk-purge-b", &[("PB", "PB", true)]);
+    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
+    let code = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap()["pairingCode"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let joined = db.join(&user(), &code, None).unwrap();
+    assert_eq!(joined["projects"], serde_json::json!(["PA"]), "{joined}");
+    assert_eq!(skipped(&joined), ["PB SAME_ID_LOCAL"]);
+    // 移入垃圾箱（测试世界没有备份目录，走不了生命周期入口，直接改库）。库外的修改留下的标脏与触碰记录会让出站
+    // 整体暂停，一并清掉，后面的同步轮次才是真的在跑（下面每轮都断言没暂停）。
+    rusqlite::Connection::open(b.dir.join("atm.sqlite"))
+        .unwrap()
+        .execute_batch("UPDATE projects SET lifecycle = 'TRASHED'; DELETE FROM sync_dirty; DELETE FROM sync_touch;")
+        .unwrap();
+    let version = |p: &str| {
+        scalar(
+            &b,
+            &format!("SELECT version FROM projects WHERE id = '{p}'"),
+        )
+    };
+
+    let e = b
+        .service
+        .purge_project(&user(), "PA", "PA", version("PA"))
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::PROJECT_LIFECYCLE_CONFLICT);
+    assert_eq!(e.reason, Some("PURGE_DESK_SYNCED"), "{e:?}");
+    assert!(e.message.contains("先退出多台电脑同步"), "{e:?}");
+    assert!(has_project(&b, "PA"));
+
+    b.service
+        .purge_project(&user(), "PB", "PB", version("PB"))
+        .unwrap();
+    assert!(!has_project(&b, "PB"));
+    for _ in 0..2 {
+        da.sync_now(&user()).unwrap();
+        let r = db.sync_now(&user()).unwrap();
+        assert!(!r.paused, "{r:?}");
+    }
+    assert!(!has_project(&b, "PB"), "the purged project is not rebuilt");
 }
 
 /// 评审 min-r1 R1-7（降级）：在同步空间里、本机却没有同步密钥（恢复过整库备份）时，状态与入口报明确的原因，

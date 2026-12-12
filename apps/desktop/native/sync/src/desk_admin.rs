@@ -317,12 +317,15 @@ impl DeskAdmin {
             site,
             inc: me.inc.to_string(),
         };
+        let held = keys.clone();
         let kb_skipped: bool = self
             .o
             .service
             .store()
             .write(move |tx| {
                 lifecycle::join_space(tx, &membership)?;
+                // 本机原有的项目一律只留在本机（评审 min-r2 重新评估）：同一个事务，之后任何一轮都不会发布它们。
+                crate::desk_scope::detach_existing(tx, &held)?;
                 // 本机知识库已有条目：不订阅，免得首次拉取盖掉本机没同步过的修改（评审 min-r1 R1-2）。
                 let here: bool =
                     tx.query_row("SELECT EXISTS (SELECT 1 FROM knowledge_entries)", [], |r| {
@@ -336,7 +339,8 @@ impl DeskAdmin {
                 Ok::<_, rusqlite::Error>(here)
             })
             .map_err(local)?;
-        let settled = crate::desk_scope::reconcile(&self.o.service, &client, &keys, &p.space_id);
+        let settled =
+            crate::desk_scope::reconcile_joined(&self.o.service, &client, &keys, &p.space_id);
         let connector = self.connector(&creds)?;
         let round = connector.sync_now();
         connector.start();

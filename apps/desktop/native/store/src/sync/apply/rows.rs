@@ -294,6 +294,12 @@ fn work_item(view: &View<'_>, id: &str, plan: &mut Plan) -> rusqlite::Result<()>
         .unwrap_or_default();
     let mut cols = columns("wic", &wic);
     cols.extend(columns("wis", &wis));
+    // 状态组这次没变、领取仍是本机同一个 session：保留本机续过的租约。纯续租不发新版本（评审 min-r1 R1-1），
+    // 本机租约可能比头版本新，只改了标题之类的远端修改不能把它退回去（评审 min-r2 R2-4）。
+    let wis_changed = view.changed.iter().any(|c| c.code == "wis" && c.id == v);
+    if !wis_changed && same_local_claim(view, id, &wis)? {
+        cols.retain(|(c, _)| c != "claim_lease_until");
+    }
     if let Some(n) = numbered_of("wic", "work_items", id, &wic) {
         plan.numbered.push(n);
     }
@@ -306,6 +312,25 @@ fn work_item(view: &View<'_>, id: &str, plan: &mut Plan) -> rusqlite::Result<()>
         on_update: Vec::new(),
     }));
     Ok(())
+}
+
+/// 本机行的领取与头版本里的是同一个 session，而且是本机的 session（`origin_site IS NULL`）。
+fn same_local_claim(view: &View<'_>, id: &str, wis: &Map<String, Value>) -> rusqlite::Result<bool> {
+    let Some(claim) = wis.get("claimed_by_session_id").and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    Ok(view
+        .conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM work_items w JOIN agent_sessions s
+                              ON s.project_id = w.project_id AND s.id = w.claimed_by_session_id
+                             WHERE w.project_id = ?1 AND w.id = ?2 AND w.claimed_by_session_id = ?3
+                               AND s.origin_site IS NULL)",
+            params![view.project, id, claim],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
 }
 
 /// §4「会话」：`origin_site` 等于本机 site 存 NULL；新建时 `work_state` 取 `sesx` 或 `IDLE`，`connection_state`
