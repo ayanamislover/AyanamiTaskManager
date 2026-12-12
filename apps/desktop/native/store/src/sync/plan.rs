@@ -444,6 +444,12 @@ impl<'c> Planner<'c> {
         {
             return Ok(None);
         }
+        if let Some(b0) = &b0
+            && !forced
+            && lease_only(unit.code, b0, mirror.as_ref())
+        {
+            return Ok(None);
+        }
         let rev = Rev {
             hlc: self.hlc,
             site: self.site,
@@ -599,6 +605,32 @@ impl<'c> Planner<'c> {
             mirror: Some(a),
         })
     }
+}
+
+/// 只续租、不改状态的列（评审 min-r1 R1-1）。
+const LEASE_ONLY: &[&str] = &["claim_lease_until"];
+
+/// `wis` 相对事务开始时的头版本只改了租约（纯续租）：不发新版本。续租是本机持有领取的心跳，不是状态的变化；
+/// 发出去的话，离线期间的一次读取会让旧状态拿到更新的版本，覆盖另一台电脑上已经做完的任务（R1-1）。新租约
+/// 随下一次真正改状态组时一起带出去。
+fn lease_only(code: &str, head: &Head, mirror: Option<&Map<String, Value>>) -> bool {
+    if code != "wis" {
+        return false;
+    }
+    let (Some(text), Some(now)) = (head.mirror_json.as_deref(), mirror) else {
+        return false;
+    };
+    let Ok(mut before) = serde_json::from_str::<Map<String, Value>>(text) else {
+        return false;
+    };
+    let mut now = now.clone();
+    for c in LEASE_ONLY {
+        before.remove(*c);
+        now.remove(*c);
+    }
+    // 按 JCS 文本比较：库里的 REAL 与头版本里解析出的整数在 JCS 里写法相同。
+    let canon = |m: Map<String, Value>| jcs::to_string(&Value::Object(m)).ok();
+    matches!((canon(before), canon(now)), (Some(a), Some(b)) if a == b)
 }
 
 pub(crate) fn read_head(

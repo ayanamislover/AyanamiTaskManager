@@ -1942,7 +1942,8 @@ impl Service {
         })
     }
 
-    /// 常驻周期扫描（每分钟一次）。只扫 ACTIVE 项目（S-012）。不释放领取。
+    /// 常驻周期扫描（每分钟一次）。只扫 ACTIVE 项目（S-012）。不释放领取。只看本机的 session（`origin_site IS NULL`）：
+    /// 别的电脑同步过来的 session 没有本机心跳，由它自己的电脑判定（多台电脑同步评审 min-r1 R1-5）。
     pub fn sweep_sessions(
         &self,
         principal: &Principal,
@@ -1957,7 +1958,7 @@ impl Service {
                 tx.prepare(
                     "SELECT s.project_id, s.id, s.agent_id, s.client_identity, COALESCE(s.heartbeat_at, s.updated_at)
                      FROM agent_sessions s JOIN projects p ON p.id = s.project_id
-                     WHERE p.lifecycle = 'ACTIVE' AND s.connection_state = 'ONLINE'",
+                     WHERE p.lifecycle = 'ACTIVE' AND s.connection_state = 'ONLINE' AND s.origin_site IS NULL",
                 )?
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()
@@ -2005,7 +2006,7 @@ impl Service {
                     let still: Option<String> = tx
                         .query_row(
                             "SELECT COALESCE(heartbeat_at, updated_at) FROM agent_sessions
-                             WHERE project_id = ?1 AND id = ?2 AND connection_state = 'ONLINE'",
+                             WHERE project_id = ?1 AND id = ?2 AND connection_state = 'ONLINE' AND origin_site IS NULL",
                             [&project, &id],
                             |r| r.get(0),
                         )
@@ -2022,7 +2023,7 @@ impl Service {
                     tx.execute(
                         "UPDATE agent_sessions SET connection_state = 'CLOSED', work_state = 'IDLE', updated_at = ?3,
                            closed_at = COALESCE(closed_at, ?3), close_reason = ?4, retirement_reason = ?5, version = version + 1
-                         WHERE project_id = ?1 AND id = ?2",
+                         WHERE project_id = ?1 AND id = ?2 AND origin_site IS NULL",
                         params![project, id, at_iso, reason, retirement],
                     )
                     .map_err(db)?;
@@ -2074,7 +2075,7 @@ impl Service {
                 tx.prepare(
                     "SELECT s.project_id, s.id, s.client_identity, COALESCE(s.heartbeat_at, s.updated_at)
                      FROM agent_sessions s JOIN projects p ON p.id = s.project_id
-                     WHERE p.lifecycle = 'ACTIVE' AND s.connection_state = 'ONLINE'
+                     WHERE p.lifecycle = 'ACTIVE' AND s.connection_state = 'ONLINE' AND s.origin_site IS NULL
                        AND s.agent_id = ?1 AND s.role = ?2 AND s.cwd IS ?3
                        AND s.client_identity IS NOT NULL AND s.client_identity IS NOT ?4",
                 )?

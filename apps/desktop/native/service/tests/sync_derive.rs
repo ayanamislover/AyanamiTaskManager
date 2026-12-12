@@ -168,13 +168,14 @@ fn derived_data_on_the_receiving_machine_matches_the_sender_in_any_arrival_order
     let r = deliver(&forward, &records);
     assert_eq!((r.staged, r.paused), (0, false), "{r:?}");
     let mut backwards: Vec<_> = records.iter().rev().cloned().collect();
-    // 倒序到达：后面的事务先因外键暂存，前面的到了再应用。
-    let r = deliver(&reverse, &backwards[..1]);
-    assert_eq!(
-        r.applied, 0,
-        "a later transaction waits for what it refers to"
+    // 倒序到达：建父任务的第一个事务最后到，在它之前到的、引用它的事务先因外键暂存，它到了再一起应用。
+    let first = backwards.split_off(backwards.len() - 1);
+    let r = deliver(&reverse, &backwards);
+    assert!(
+        r.staged > 0,
+        "later transactions wait for what they refer to: {r:?}"
     );
-    let r = deliver(&reverse, &backwards.split_off(1));
+    let r = deliver(&reverse, &first);
     assert_eq!(r.staged, 0, "{r:?}");
 
     let expected = derived(&a);
@@ -243,4 +244,111 @@ fn a_merged_done_with_an_active_blocker_keeps_its_raw_state_on_both_machines() {
         );
     }
     assert_eq!(derived(&a).0, derived(&b).0);
+}
+
+/// 评审 min-r1 R1-1：A 的 Agent 领取并开工、B 同步到；A 离线期间用户在 B 上把任务做完；回到 A，Agent 读一次
+/// （读也续租）。纯续租不发新版本，所以合并之后两边都是 B 的 DONE、进度 100、领取已清除。
+#[test]
+fn a_lease_renewed_by_a_read_while_offline_does_not_undo_the_other_computers_done() {
+    let a = world("sync-derive-lease-a");
+    let b = world("sync-derive-lease-b");
+    join(&a, 1);
+    join(&b, 2);
+    let key = a.task("离线续租的任务");
+    a.s1(p(&key, Operation::Claim)).unwrap();
+    a.s1(p(&key, Operation::Start)).unwrap();
+    assert_eq!(deliver(&b, &sent(&a, 0)).staged, 0);
+    let (a0, b0) = (last_seq(&a), last_seq(&b));
+    let v = b.version(&key);
+    b.patch_as(&user(), None, vec![p(&key, Operation::Complete).version(v)])
+        .unwrap();
+    assert_eq!(status(&b, &key), "DONE");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let lease = a.col(&key, "claim_lease_until");
+    a.svc.touch_session(&agent(), "S1").unwrap();
+    assert_ne!(
+        a.col(&key, "claim_lease_until"),
+        lease,
+        "the read renewed the lease"
+    );
+    assert_eq!(last_seq(&a), a0, "a pure renewal is not published");
+
+    deliver(&a, &sent(&b, b0));
+    deliver(&b, &sent(&a, a0));
+    for w in [&a, &b] {
+        assert_eq!(status(w, &key), "DONE");
+        assert_eq!(w.col(&key, "computed_progress").as_f64(), Some(100.0));
+        assert_eq!(
+            w.col(&key, "claimed_by_session_id"),
+            serde_json::Value::Null
+        );
+    }
+}
+
+/// 评审 min-r1 R1-5：超时扫描只关本机的 session。别的电脑同步过来的 session（`origin_site` 非空）没有本机心跳，
+/// 本机不能判它超时、写关闭再同步回去。夹具里的 session 心跳都早就旧了：本机的照常关掉（对照），远端的不动。
+#[test]
+fn the_stale_session_sweep_leaves_sessions_from_other_computers_alone() {
+    use atm_domain::principal::{JobId, Principal};
+    let w = world("sync-derive-sweep");
+    w.exec("UPDATE agent_sessions SET origin_site = 1 WHERE id = 'SX'");
+    let report = w
+        .svc
+        .sweep_sessions(
+            &Principal::system_job(JobId::StartupRecover),
+            atm_service::session::SweepPolicy::default(),
+            &|_: &str| None,
+        )
+        .unwrap();
+    let closed: Vec<&str> = report.closed.iter().map(|c| c.1.as_str()).collect();
+    assert!(closed.contains(&"S1"), "{closed:?}");
+    assert!(!closed.contains(&"SX"), "{closed:?}");
+    assert_eq!(w.session("SX", "connection_state"), "ONLINE");
+    assert_eq!(w.session("SX", "closed_at"), serde_json::Value::Null);
+}
+
+/// 评审 min-r1 R1-6：Y 是在 X 的工作中发现的，Y 的搜索正文里写着 X 的标题。A 把 X 改名，B 收到之后 Y 的文档
+/// 也要换成新标题：两台电脑用新、旧关键词搜到的结果相同。
+#[test]
+fn renaming_a_task_refreshes_the_search_text_of_what_was_discovered_from_it() {
+    let a = world("sync-derive-rename-a");
+    let b = world("sync-derive-rename-b");
+    join(&a, 1);
+    join(&b, 2);
+    let x = a.task("旧接口迁移");
+    let r = a
+        .create_as(
+            &agent(),
+            Some("S1"),
+            vec![CreateItem {
+                discovered_from: Some(x.clone()),
+                ..item("顺手发现的问题")
+            }],
+        )
+        .unwrap();
+    let y = r.result["items"][0]["key"].as_str().unwrap().to_owned();
+    assert_eq!(deliver(&b, &sent(&a, 0)).staged, 0);
+    let a0 = last_seq(&a);
+    let v = a.version(&x);
+    a.s1(edit(
+        &x,
+        v,
+        atm_service::work::EditFields {
+            title: Some("新协议迁移".into()),
+            ..Default::default()
+        },
+    ))
+    .unwrap();
+    assert_eq!(deliver(&b, &sent(&a, a0)).staged, 0);
+    for w in [&a, &b] {
+        assert_eq!(
+            found(w, "新协议迁移"),
+            [format!("WORK_ITEM {x}"), format!("WORK_ITEM {y}")]
+        );
+        assert!(
+            found(w, "旧接口迁移").is_empty(),
+            "{:?}",
+            found(w, "旧接口迁移")
+        );
+    }
 }

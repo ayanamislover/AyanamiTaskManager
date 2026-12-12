@@ -2,7 +2,7 @@
 //! 用户决定 ATM-D-796）。线上格式在 `atm_sync_protocol::desk`（WI-06），应用在 `atm_store::sync::apply`（WI-04）。
 //!
 //! ```text
-//! sync_now()   一轮：上传 → 拉取 → 应用。轮询线程与手动入口共用一把锁，同一时刻只有一轮
+//! sync_now()   一轮：补齐（`desk_scope`）→ 上传 → 拉取 → 应用。轮询线程与手动入口共用一把锁，同一时刻只有一轮
 //!   上传       出站整体暂停（ATM-D-794，`outbound::desk_paused`）→ 本轮不上传。否则逐项目、逐流取 PENDING 的
 //!              发件记录：先写记录引用的外置块 `o/<stream>/<q>-<k>`，再按 q 组批写 `b/<stream>/<q0>`（都是 CAS 0
 //!              的不可变对象，§6.10）。写成功，或 409 且解密后与本机逐字节相同（上次写成了、没来得及记）→ UPLOADED
@@ -59,6 +59,10 @@ pub struct DeskOptions {
 /// 一轮的结果。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Round {
+    /// 本轮补齐时新订阅的项目数（开启之后新建的、另一台新发布的）。
+    pub subscribed: usize,
+    /// 本轮补齐时跳过的项目数（见 `desk_scope`）。
+    pub skipped: usize,
     /// 本轮标成 UPLOADED 的发件记录。
     pub uploaded: usize,
     /// 本轮新进收件表的记录。
@@ -198,7 +202,12 @@ impl Inner {
 
     fn round(&self, seen: &mut HashMap<String, u64>) -> Result<Round, Failure> {
         let mut r = Round::default();
+        // 先补齐在同步的项目与云端清单（评审 min-r1 R1-3、R1-4）。
+        let settled =
+            crate::desk_scope::reconcile(&self.service, &self.client, &self.keys, &self.space_id)?;
+        (r.subscribed, r.skipped) = (settled.subscribed.len(), settled.skipped.len());
         (r.uploaded, r.paused) = self.upload()?;
+        r.paused |= settled.paused;
         r.received = self.pull(seen)?;
         let (applied, failed, paused) = self.apply()?;
         (r.applied, r.failed) = (applied, failed);

@@ -8,7 +8,7 @@
 //! | --- | --- |
 //! | `wis` T；`ck`、`blk` 所属的 T | 复核生效状态（§6.5 ②③）：**关着**（[`GATE_PROJECTION`]），接收方保持原始状态 |
 //! | `wic`、`wis`、`ck`，或上面改了状态 | 本项目的进度（`computed_progress`，W-110），只写值或来源变了的行 |
-//! | `wic` T、`DISCOVERED_FROM` 边的两端 | 任务的搜索文档（标题、描述、关系文字） |
+//! | `wic` T（连同它 `DISCOVERED_FROM` 关系的另一端）、`DISCOVERED_FROM` 边的两端 | 任务的搜索文档（标题、描述、关系文字） |
 //! | `pu`（与 `wic` 改标题） | 任务进度的搜索文档（最近一条进度） |
 //! | `rec` | 记录的搜索文档 |
 //!
@@ -110,6 +110,8 @@ fn affected(conn: &Connection, p: &str, units: &[&Touched]) -> rusqlite::Result<
             "wic" => {
                 a.rows.insert(id.clone());
                 a.task_docs.insert(id.clone());
+                // 标题改了：「工作中发现（于）…」关系另一端的文档里写着这个标题，一起刷新（评审 min-r1 R1-6）。
+                a.task_docs.extend(discovered_neighbours(conn, p, &id)?);
                 a.progress_docs.insert(id);
                 a.progress = true;
             }
@@ -151,6 +153,16 @@ fn affected(conn: &Connection, p: &str, units: &[&Touched]) -> rusqlite::Result<
         }
     }
     Ok(a)
+}
+
+/// `DISCOVERED_FROM` 关系另一端的任务（与服务层改标题时刷新的范围相同）。
+fn discovered_neighbours(conn: &Connection, p: &str, id: &str) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(
+        "SELECT CASE WHEN source_id = ?2 THEN target_id ELSE source_id END FROM work_item_relations
+          WHERE project_id = ?1 AND relation_type = 'DISCOVERED_FROM' AND (source_id = ?2 OR target_id = ?2)",
+    )?
+    .query_map([p, id], |r| r.get(0))?
+    .collect()
 }
 
 fn project_one(conn: &Connection, p: &str, units: &[&Touched]) -> rusqlite::Result<bool> {

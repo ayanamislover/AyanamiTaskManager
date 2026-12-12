@@ -23,6 +23,7 @@ pub mod config;
 pub mod connector;
 pub mod desk;
 pub mod desk_admin;
+pub mod desk_scope;
 pub mod dispatch;
 pub mod dpapi;
 pub mod errors;

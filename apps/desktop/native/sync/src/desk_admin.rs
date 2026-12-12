@@ -4,12 +4,12 @@
 //!
 //! ```text
 //! enable(中继地址, token, 名字)   本机生成空间与密钥 → 建名册（本机 S0）→ 密钥用 DPAPI 存本机 → 一个写事务里加入空间、
-//!                                订阅全部 ACTIVE 项目与知识库、把现有条目作为初始事务写进发件表 → 写代码占位与项目
-//!                                清单 → 上传 → 起轮询 → 返回配对码（atmd1:）
-//! join(配对码, 名字)             解码 → 名册里 CAS 登记本机 → 存密钥 → 读项目清单，本机没有的项目按同 ID、同代码建出
-//!                                → 订阅 → 立即同步一轮（拉到首次完整数据）→ 起轮询
+//!                                订阅知识库并把现有条目作为初始事务写进发件表 → 立即同步一轮 → 起轮询 → 返回配对码
+//!                                （atmd1:）。项目的订阅、初始事务与云端清单由每一轮开头的补齐做（`desk_scope`）
+//! join(配对码, 名字)             解码 → 名册里 CAS 登记本机 → 存密钥 → 加入空间（本机知识库非空就不订阅）→ 补齐（云端
+//!                                的项目本机没有就建出来；同 ID 非空、同代码不同 ID 的跳过并列出）→ 立即同步一轮 → 起轮询
 //! leave()                       停轮询 → 删范围、项目 LEFT、空间 PAUSED → 删本机的机器空间密钥。本机数据原样保留
-//! sync_now() / status()         立即同步一轮 / 状态（不含任何秘密）
+//! sync_now() / status()         立即同步一轮 / 状态（不含任何秘密；ACTIVE 却没有密钥时报 DESK_CREDENTIALS_MISSING）
 //! start() / stop()              宿主：开着同步就起轮询；退出时停
 //! ```
 //!
@@ -20,7 +20,7 @@
 //!
 //! 推迟、留接口不实现（ATM-D-796）：同代码不同 ID 的项目合并改号（加入时跳过、在结果里列出）、退出后重新加入的
 //! 对账（现在拒绝：`DESK_REJOIN_UNSUPPORTED`）、每次启动的化身与重编、克隆识别、换钥与撤销（退出时名册里的本机
-//! 条目不标撤销）、开启之后新建的项目自动发布、设备文档与在线状态。
+//! 条目不标撤销）、设备文档与在线状态、恢复整库备份后找回密钥（现在报 `DESK_CREDENTIALS_MISSING`）。
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -30,12 +30,9 @@ use atm_domain::principal::Principal;
 use atm_service::write::Service;
 use atm_store::sync::lifecycle::{self, Membership};
 use atm_sync_protocol::desk::DeskKeys;
-use atm_sync_protocol::desk::docs::{CodeDoc, ProjectManifest};
 use atm_sync_protocol::desk::envelope::{self, Kind};
 use atm_sync_protocol::desk::ids::Inc;
-use atm_sync_protocol::desk::keys::{
-    DeskKeyKind, Scope, classify, code_key, project_manifest_key, roster_key, space_prefix,
-};
+use atm_sync_protocol::desk::keys::roster_key;
 use atm_sync_protocol::desk::limits::PROTOCOL_LEVEL;
 use atm_sync_protocol::desk::pairing::{self, DeskPairing};
 use atm_sync_protocol::desk::roster::{JoinOutcome, JoinRequest, Range, Roster};
@@ -45,7 +42,7 @@ use serde_json::{Value, json};
 use crate::config::{DEFAULT_APP_ID, default_device_name, hostname};
 use crate::desk::{DeskConnector, DeskOptions, Round, read_doc};
 use crate::errors::Failure;
-use crate::outbound::{self, DeskPut};
+use crate::outbound;
 use crate::relay::{RelayClient, RelayClientOptions};
 use crate::secrets::{
     Dpapi, DpapiSecretStore, SecretName, decode_space_secret, encode_space_secret,
@@ -160,12 +157,18 @@ impl DeskAdmin {
             .map_err(local)
     }
 
-    /// 开着同步：本机在空间里（ACTIVE）且密钥读得出来。
+    /// 开着同步：本机在空间里（ACTIVE）且密钥读得出来。ACTIVE 却读不出密钥（例如恢复了一份开着同步的整库备份，
+    /// 密钥文件没跟着回来）报 `DESK_CREDENTIALS_MISSING`，不当作没开（评审 min-r1 R1-7；恢复路径归以后的重新加入）。
     fn active(&self) -> Result<Option<Creds>, Failure> {
-        Ok(match self.membership()? {
-            Some((_, _, state)) if state == "ACTIVE" => self.creds(),
-            _ => None,
-        })
+        match self.membership()? {
+            Some((_, _, state)) if state == "ACTIVE" => self.creds().map(Some).ok_or_else(|| {
+                fail(
+                    "DESK_CREDENTIALS_MISSING",
+                    "这台电脑在同步空间里，但本机找不到同步密钥（可能恢复过整库备份）：暂时无法同步",
+                )
+            }),
+            _ => Ok(None),
+        }
     }
 
     fn connector(&self, c: &Creds) -> Result<Arc<DeskConnector>, Failure> {
@@ -247,41 +250,26 @@ impl DeskAdmin {
             site,
             inc: me.inc.to_string(),
         };
-        let hashes: Vec<(String, String, String)> = self
-            .active_projects()?
-            .into_iter()
-            .map(|(id, code)| {
-                let p = keys.project_hash(&id);
-                (id, code, p)
-            })
-            .collect();
-        let rows = hashes.clone();
         self.o
             .service
             .store()
             .submit_with(Duration::from_secs(120), move |tx| {
                 lifecycle::join_space(tx, &membership)?;
-                for (id, _, p) in &rows {
-                    lifecycle::subscribe(tx, id, p, Some(site))?;
-                }
                 lifecycle::subscribe(tx, "", "kb", None)?;
-                for (id, _, _) in &rows {
-                    lifecycle::publish_existing(tx, id)?;
-                }
                 lifecycle::publish_existing(tx, "")?;
                 Ok::<_, rusqlite::Error>(())
             })
             .map_err(local)?
             .wait()
             .map_err(local)?;
-        for (id, code, p) in &hashes {
-            self.publish_manifest(&client, &keys, &space_id, id, code, p, site)?;
-        }
-        let round = self.connector(&creds)?.sync_now();
-        self.connector(&creds)?.start();
+        // 项目的订阅、初始事务与云端清单都由每一轮开头的补齐做（`desk_scope`）：这里失败了，下一轮接着补。
+        let connector = self.connector(&creds)?;
+        let round = connector.sync_now();
+        connector.start();
+        let projects = self.subscribed()?;
         let mut out = self.pairing_value(&creds, &me.name)?;
         out["site"] = json!(site);
-        out["projects"] = json!(hashes.iter().map(|h| &h.1).collect::<Vec<_>>());
+        out["projects"] = json!(projects);
         out["round"] = round_value(&round);
         Ok(out)
     }
@@ -316,7 +304,6 @@ impl DeskAdmin {
         let keys = DeskKeys::derive(&p.space_secret)?;
         let me = self.new_member(name)?;
         let site = self.register(&client, &keys, &p.space_id, me.clone())?;
-        let manifests = self.manifests(&client, &keys, &p.space_id)?;
         let creds = Creds {
             relay_url: client.base_url().to_owned(),
             token: p.relay_token.clone(),
@@ -330,47 +317,43 @@ impl DeskAdmin {
             site,
             inc: me.inc.to_string(),
         };
-        let subscribed: (Vec<String>, Vec<String>) = self
+        let kb_skipped: bool = self
             .o
             .service
             .store()
             .write(move |tx| {
                 lifecycle::join_space(tx, &membership)?;
-                let (mut taken, mut skipped) = (Vec::new(), Vec::new());
-                for (m, hash) in &manifests {
-                    let by_id: bool = tx.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1)",
-                        [&m.id],
-                        |r| r.get(0),
-                    )?;
-                    if !by_id {
-                        let by_code: bool = tx.query_row(
-                            "SELECT EXISTS (SELECT 1 FROM projects WHERE code = ?1)",
-                            [&m.code],
-                            |r| r.get(0),
-                        )?;
-                        if by_code {
-                            // 同代码不同 ID 的合并改号推迟（ATM-D-796）。
-                            skipped.push(m.code.clone());
-                            continue;
-                        }
-                        lifecycle::create_project(tx, &m.id, &m.code)?;
-                    }
-                    lifecycle::subscribe(tx, &m.id, hash, Some(m.home))?;
-                    taken.push(m.code.clone());
+                // 本机知识库已有条目：不订阅，免得首次拉取盖掉本机没同步过的修改（评审 min-r1 R1-2）。
+                let here: bool =
+                    tx.query_row("SELECT EXISTS (SELECT 1 FROM knowledge_entries)", [], |r| {
+                        r.get(0)
+                    })?;
+                if here {
+                    crate::desk_scope::detach(tx, "", "kb")?;
+                } else {
+                    lifecycle::subscribe(tx, "", "kb", None)?;
                 }
-                lifecycle::subscribe(tx, "", "kb", None)?;
-                Ok::<_, rusqlite::Error>((taken, skipped))
+                Ok::<_, rusqlite::Error>(here)
             })
             .map_err(local)?;
+        let settled = crate::desk_scope::reconcile(&self.o.service, &client, &keys, &p.space_id);
         let connector = self.connector(&creds)?;
         let round = connector.sync_now();
         connector.start();
+        let settled = settled?;
+        let mut skipped: Vec<Value> = settled
+            .skipped
+            .iter()
+            .map(|(code, why)| json!({ "code": code, "reason": why }))
+            .collect();
+        if kb_skipped {
+            skipped.push(json!({ "code": "", "reason": crate::desk_scope::KB_NOT_EMPTY }));
+        }
         Ok(json!({
             "spaceId": p.space_id,
             "site": site,
-            "projects": subscribed.0,
-            "skipped": subscribed.1,
+            "projects": self.subscribed()?,
+            "skipped": skipped,
             "round": round_value(&round),
         }))
     }
@@ -413,7 +396,13 @@ impl DeskAdmin {
     pub fn status(&self, principal: &Principal) -> Result<Value, Failure> {
         capability::require(principal, Capability::SyncStatus)?;
         let membership = self.membership()?;
-        let enabled = self.active()?.is_some();
+        let (enabled, problem) = match self.active() {
+            Ok(c) => (c.is_some(), None),
+            Err(Failure::Command { code, message }) => {
+                (false, Some(json!({ "code": code, "message": message })))
+            }
+            Err(e) => return Err(e),
+        };
         let (projects, pending, staged): (Vec<Value>, i64, i64) = self
             .o
             .service
@@ -439,6 +428,7 @@ impl DeskAdmin {
         let last = lock(&self.connector).as_ref().and_then(|c| c.last());
         Ok(json!({
             "enabled": enabled,
+            "problem": problem,
             "spaceId": membership.as_ref().map(|m| &m.0),
             "site": membership.as_ref().map(|m| m.1),
             "state": membership.as_ref().map(|m| &m.2),
@@ -489,63 +479,6 @@ impl DeskAdmin {
         })
     }
 
-    fn active_projects(&self) -> Result<Vec<(String, String)>, Failure> {
-        self.o
-            .service
-            .store()
-            .read(|tx| {
-                tx.prepare(
-                    "SELECT id, code FROM projects WHERE lifecycle = 'ACTIVE' ORDER BY code",
-                )?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<Vec<(String, String)>>>()
-            })
-            .map_err(local)
-    }
-
-    /// 写代码占位与项目清单（CAS 0，经出站出口）。
-    #[allow(clippy::too_many_arguments)]
-    fn publish_manifest(
-        &self,
-        client: &RelayClient,
-        keys: &DeskKeys,
-        space_id: &str,
-        id: &str,
-        code: &str,
-        p_hash: &str,
-        site: u16,
-    ) -> Result<(), Failure> {
-        let code_doc = CodeDoc {
-            project: id.to_owned(),
-            code: code.to_owned(),
-        };
-        let manifest = ProjectManifest {
-            id: id.to_owned(),
-            code: code.to_owned(),
-            home: site,
-            deleted: false,
-            extra: Default::default(),
-        };
-        let docs = [
-            (
-                code_key(space_id, &keys.code_hash(code))?,
-                serde_json::to_vec(&code_doc.to_json()).unwrap_or_default(),
-            ),
-            (
-                project_manifest_key(space_id, &Scope::project(p_hash)?)?,
-                manifest.to_plaintext()?,
-            ),
-        ];
-        for (key, plain) in docs {
-            let sealed = envelope::seal(keys, &key, &plain, Kind::Mutable)?;
-            match outbound::desk_object(&self.o.service, client, &sealed)? {
-                DeskPut::Written | DeskPut::Exists => {}
-                DeskPut::Paused => return Ok(()),
-            }
-        }
-        Ok(())
-    }
-
     /// 名册里 CAS 登记本机，返回分到的机器号。
     fn register(
         &self,
@@ -589,35 +522,20 @@ impl DeskAdmin {
         Err(fail("DESK_ROSTER_BUSY", "云端的机器名册一直在变：稍后再试"))
     }
 
-    /// 云端的项目清单（未删除的），连同它的 `P`。
-    fn manifests(
-        &self,
-        client: &RelayClient,
-        keys: &DeskKeys,
-        space_id: &str,
-    ) -> Result<Vec<(ProjectManifest, String)>, Failure> {
-        let mut out = Vec::new();
-        for meta in client.list_documents(&format!("{}p/", space_prefix(space_id)?))? {
-            let Some(c) = classify(space_id, &meta.key) else {
-                continue;
-            };
-            let DeskKeyKind::ProjectManifest(Scope::Project(p)) = c.kind else {
-                continue;
-            };
-            if c.shard.is_some() {
-                continue;
-            }
-            let Some((plain, _)) = read_doc(client, keys, space_id, &c.logical_key)? else {
-                continue;
-            };
-            let value: Value = serde_json::from_slice(&plain)
-                .map_err(|_| fail("DESK_MANIFEST_INVALID", "云端的项目清单读不懂"))?;
-            let m = ProjectManifest::parse(&value)?;
-            if !m.deleted && keys.project_hash(&m.id) == p {
-                out.push((m, p));
-            }
-        }
-        Ok(out)
+    /// 本机在同步的项目代码。
+    fn subscribed(&self) -> Result<Vec<String>, Failure> {
+        self.o
+            .service
+            .store()
+            .read(|tx| {
+                tx.prepare(
+                    "SELECT p.code FROM sync_projects s JOIN projects p ON p.id = s.project_id
+                      WHERE s.state = 'ACTIVE' ORDER BY p.code",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()
+            })
+            .map_err(local)
     }
 
     fn pairing_value(&self, c: &Creds, host_name: &str) -> Result<Value, Failure> {
