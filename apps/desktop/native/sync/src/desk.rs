@@ -228,24 +228,7 @@ impl Inner {
 
     /// 读一个不可变对象的明文；不存在是 `None`。
     fn read_object(&self, key: &str) -> Result<Option<Vec<u8>>, Failure> {
-        let Some(doc) = self.client.get_document(key, None)? else {
-            return Ok(None);
-        };
-        let head = envelope::parse_head(doc.data.as_ref().unwrap_or(&Value::Null))?;
-        let mut net: Option<RelayError> = None;
-        let opened = envelope::open(&self.keys, key, &head, Kind::Immutable, |k| {
-            match self.client.get_document(k, None) {
-                Ok(d) => Ok(d.and_then(|d| d.data)),
-                Err(e) => {
-                    net = Some(e);
-                    Err(SyncError::new(SyncErrorCode::ObjectIncomplete))
-                }
-            }
-        });
-        if let Some(e) = net {
-            return Err(e.into());
-        }
-        Ok(Some(opened?))
+        Ok(read_doc(&self.client, &self.keys, &self.space_id, key)?.map(|(plain, _)| plain))
     }
 
     /// 写一个不可变对象（CAS 0）。
@@ -596,4 +579,33 @@ impl Inner {
             }
         }
     }
+}
+
+/// 读机器空间里一个对象的明文与第 0 片的修订号；不存在是 `None`。大小类别按逻辑键判定（[`Kind::of_key`]），
+/// 不看对方写的内容。
+pub(crate) fn read_doc(
+    client: &RelayClient,
+    keys: &DeskKeys,
+    space_id: &str,
+    key: &str,
+) -> Result<Option<(Vec<u8>, f64)>, Failure> {
+    let Some(doc) = client.get_document(key, None)? else {
+        return Ok(None);
+    };
+    let kind = Kind::of_key(space_id, key)?;
+    let head = envelope::parse_head(doc.data.as_ref().unwrap_or(&Value::Null))?;
+    let mut net: Option<RelayError> = None;
+    let opened = envelope::open(keys, key, &head, kind, |k| {
+        match client.get_document(k, None) {
+            Ok(d) => Ok(d.and_then(|d| d.data)),
+            Err(e) => {
+                net = Some(e);
+                Err(SyncError::new(SyncErrorCode::ObjectIncomplete))
+            }
+        }
+    });
+    if let Some(e) = net {
+        return Err(e.into());
+    }
+    Ok(Some((opened?, doc.meta.revision)))
 }

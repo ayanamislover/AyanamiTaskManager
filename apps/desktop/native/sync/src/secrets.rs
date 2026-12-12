@@ -32,6 +32,12 @@ pub enum SecretName {
     RelayToken,
     /// 空间密钥，存成 `<spaceId>:<secret>`（[`encode_space_secret`]）。
     SpaceSecret,
+    /// 机器空间（多台电脑，WI-09）的中继地址。不是秘密，与 token 放在一起好整体清除。
+    DeskRelayUrl,
+    /// 机器空间的中继 token。
+    DeskRelayToken,
+    /// 机器空间的空间密钥，同样存成 `<spaceId>:<secret>`。
+    DeskSpaceSecret,
 }
 
 impl SecretName {
@@ -39,6 +45,9 @@ impl SecretName {
         match self {
             Self::RelayToken => "relay-token",
             Self::SpaceSecret => "space-secret",
+            Self::DeskRelayUrl => "desk-relay-url",
+            Self::DeskRelayToken => "desk-relay-token",
+            Self::DeskSpaceSecret => "desk-space-secret",
         }
     }
 }

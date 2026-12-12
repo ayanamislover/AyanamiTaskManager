@@ -12,6 +12,8 @@
 //! 本机在场                     暂停 → 不写
 //! 重置配对：清空旧空间、写撤销   不查（用户发起的安全操作，只删数据或只写本机身份，不来自库内容）
 //! 机器空间（WI-07）的批与外置块  暂停 → 不写，发件记录留在 PENDING，解除后照常上传
+//! 机器空间的代码占位与项目清单   暂停 → 不写（WI-09 开启同步时写；内容是项目 ID 与代码）
+//! 机器空间的名册                 不查（加入、开启时登记本机身份，只有机器号、设备 ID、名字与版本）
 //! ```
 //!
 //! 一个逻辑操作通过检查之后完整做完：它的载荷在检查之前就定了，分片、409 重试、删多余旧分片都只是这一次写的
@@ -159,6 +161,20 @@ pub fn desk_object(
     match client.put_document(&sealed.head.key, 0.0, &sealed.head.data) {
         Ok(_) => Ok(DeskPut::Written),
         Err(e) if e.status == 409 => Ok(DeskPut::Exists),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// 机器空间（WI-09）：按修订号 CAS 写名册（`expected_revision` 为 0 是新建）。返回 `false` 表示 409（名册被别人
+/// 改过，调用方重读再试）。不查暂停：名册里只有本机身份，不来自库内容。
+pub fn desk_roster(
+    client: &RelayClient,
+    sealed: &SealedV2,
+    expected_revision: f64,
+) -> Result<bool, Failure> {
+    match client.put_document(&sealed.head.key, expected_revision, &sealed.head.data) {
+        Ok(_) => Ok(true),
+        Err(e) if e.status == 409 => Ok(false),
         Err(e) => Err(e.into()),
     }
 }

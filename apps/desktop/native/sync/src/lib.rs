@@ -13,7 +13,7 @@
 //!   [`commands`] 以手机（Phone）的身份执行命令，[`scheduler`] 去抖发布，[`settings`] 是设置页的纯逻辑。
 //!   配置存在库里（`atm_service::sync_state`），见 [`config`]。
 //! - [`desk`]：机器空间（同一个人的几台电脑接力）的连接器——上传发件表、拉取别机事务交给应用器、轮询与立即同步
-//!   （ADR-019 WI-07 的最小实现，ATM-D-796）。
+//!   （ADR-019 WI-07 的最小实现，ATM-D-796）；[`desk_admin`]：开启、加入、退出与宿主接线（WI-09 最小）。
 //!
 //! 2.x 的独立 daemon 用过明文 `sync/secrets.json`（开发 / e2e）；3.0 只有桌面宿主一种形态，Windows 上
 //! 总有 DPAPI，所以不再有明文存储。DPAPI 不可用时拒绝保存，绝不退回明文。
@@ -22,6 +22,7 @@ pub mod commands;
 pub mod config;
 pub mod connector;
 pub mod desk;
+pub mod desk_admin;
 pub mod dispatch;
 pub mod dpapi;
 pub mod errors;

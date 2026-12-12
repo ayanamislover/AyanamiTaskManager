@@ -25,6 +25,7 @@
 pub mod apply;
 mod capture;
 pub mod clock;
+pub mod lifecycle;
 pub mod outbox;
 mod plan;
 mod records;
