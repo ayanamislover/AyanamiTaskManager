@@ -65,6 +65,16 @@ pub fn validate_command(doc: &Value, key_command_id: &str, now_ms: i64) -> Resul
     Ok(())
 }
 
+const EXPIRED_DISPATCH: &str = "命令发出已超过 7 天，派单结果已无法确认，电脑不再派单";
+
+/// 命令发出（`at`）已超过有效期。时间看不懂的按没过期：那种命令在 [`validate_command`] 里就被拒了，不会执行过。
+fn past_validity(doc: &Value, now_ms: i64) -> bool {
+    doc["at"]
+        .as_str()
+        .and_then(js_date_parse)
+        .is_some_and(|at| i128::from(now_ms) - i128::from(at) > i128::from(COMMAND_MAX_AGE_MS))
+}
+
 /// 命令的发送方：命令已解密、核对过键名与发送设备（[`validate_identity`]），才构造手机主体（03 §2.3）。新命令
 /// 执行前还要过 [`validate_command`]。
 pub fn phone_principal(space_id: &str, doc: &Value) -> Principal {
@@ -203,8 +213,8 @@ fn dispatch_task(host: &Host, phone: &Principal, doc: &Value) -> Result<Value, F
 /// 评审 R8-P1-01：回执因暂停、写失败或重启没发出去，之后项目归档了、命令过了七天，结果也不能变成失败）。
 ///
 /// 「执行过」只认与执行一起持久化的幂等账本：建任务看 op_id `mobile:<命令 ID>` 的回执（与任务同一个事务），派单看
-/// 派单器以命令 ID 为键的请求账本（与派单记录同一次落盘；再 `enqueue` 只回放当初的派单或拒绝）。建任务并派单、建好了却没来得及派单的，补派一次
-/// （由派单器自己判断能不能派）。没执行过是 `None`，按新命令走 [`validate_command`] 与 [`execute_command`]。
+/// 派单器以命令 ID 为键的请求账本（与派单记录同一次落盘；再 `enqueue` 只回放当初的派单或拒绝）。建任务并派单、建好了却没来得及派单的，命令还在有效期内
+/// 就补派一次（由派单器自己判断能不能派），过了有效期不补派。没执行过是 `None`，按新命令走 [`validate_command`] 与 [`execute_command`]。
 /// 调用前要过 [`validate_identity`]。
 pub fn recorded(host: &Host, phone: &Principal, doc: &Value) -> Result<Option<Value>, Failure> {
     let id = doc["id"].as_str().unwrap_or_default();
@@ -221,17 +231,27 @@ pub fn recorded(host: &Host, phone: &Principal, doc: &Value) -> Result<Option<Va
             result.insert("project".into(), json!(project));
             result.insert("key".into(), json!(key));
             if body["dispatch"] == Value::Bool(true) {
-                let outcome = dispatch_outcome(
-                    host,
-                    phone,
-                    EnqueueInput {
-                        project,
-                        key,
-                        requested_by: doc["device"]["name"].as_str().map(str::to_owned),
-                        request_id: Some(id.to_owned()),
-                    },
-                )?;
-                result.extend(outcome);
+                // 派单账本只保留九天：命令过了七天有效期、账本里又查不到，就分不清「没派过」和「派过、记录已清」，
+                // 不补派，免得同一条命令派两次（评审 R9-P1-01）。有效期内账本一定还在，查不到就是真没派过。
+                let unseen = host.dispatch()?.is_some_and(|d| !d.requested(id));
+                if unseen && past_validity(doc, host.now_ms()) {
+                    result.insert(
+                        "dispatchError".into(),
+                        json!({ "code": "COMMAND_EXPIRED", "message": EXPIRED_DISPATCH }),
+                    );
+                } else {
+                    let outcome = dispatch_outcome(
+                        host,
+                        phone,
+                        EnqueueInput {
+                            project,
+                            key,
+                            requested_by: doc["device"]["name"].as_str().map(str::to_owned),
+                            request_id: Some(id.to_owned()),
+                        },
+                    )?;
+                    result.extend(outcome);
+                }
             }
             Ok(Some(Value::Object(result)))
         }

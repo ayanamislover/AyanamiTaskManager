@@ -200,6 +200,74 @@ fn a_dispatch_keeps_its_result_through_a_pause_an_archive_and_expiry() {
     c.stop();
 }
 
+/// 评审 R9-P1-01：派单成功后暂停，十天后才解除，派单账本（保留九天）已经清掉了。建任务并派单的命令照当初的结果
+/// 回报建好的任务，派单不再补做，明确报过期；纯派单命令按过期失败回报。两条命令的派单都只做了一次。
+#[test]
+fn past_the_ledger_retention_an_executed_dispatch_is_never_run_again() {
+    let ack = past_the_ledger(
+        "ack-past-ledger-create",
+        json!({ "type": "task.create", "body": { "project": "ALPHA", "title": "建并派", "dispatch": true } }),
+    );
+    assert_eq!(ack["ok"], json!(true), "{ack}");
+    assert_eq!(
+        ack["result"]["dispatchError"]["code"],
+        json!("COMMAND_EXPIRED"),
+        "{ack}"
+    );
+    let ack = past_the_ledger(
+        "ack-past-ledger-dispatch",
+        json!({ "type": "task.dispatch", "body": { "project": "ALPHA", "key": "SEEDED" } }),
+    );
+    assert_eq!(ack["ok"], json!(false), "{ack}");
+    assert_eq!(ack["error"]["code"], json!("COMMAND_EXPIRED"), "{ack}");
+}
+
+/// 发出命令，第一次派单执行中暂停；清掉派单账本、时钟拨后十天再解除。返回回执，并断言派单只做了一次。
+/// `"SEEDED"` 换成事先建好的任务键。
+fn past_the_ledger(name: &str, mut command: serde_json::Value) -> serde_json::Value {
+    let w = world(name, &[("PA", "ALPHA", true)]);
+    let key = w.seed_task("ALPHA", "已有任务");
+    if command["body"]["key"] == json!("SEEDED") {
+        command["body"]["key"] = json!(key);
+    }
+    let db = w.dir.join("atm.sqlite");
+    let offset = Arc::new(AtomicI64::new(0));
+    let at = db.clone();
+    let armed = AtomicBool::new(true);
+    let dispatch = Arc::new(FakeDispatch {
+        during: Some(Box::new(move || {
+            if armed.swap(false, Ordering::SeqCst) {
+                pause(&at);
+            }
+        })),
+        ..FakeDispatch::default()
+    });
+    let c = w.connector_with(Opts {
+        dispatch: Some(dispatch.clone() as Arc<dyn DispatchPort>),
+        now: Some(clock(offset.clone(), db.clone(), None)),
+        ..Opts::default()
+    });
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    let since = request_count(&w.relay);
+    let id = phone.send(command);
+    wait_for(|| !dispatch.calls.lock().unwrap().is_empty(), "派过单");
+    pending_for(&w, &c, &id, since);
+    wait_for(|| !dispatch.ledger.lock().unwrap().is_empty(), "记进账本");
+    dispatch.ledger.lock().unwrap().clear();
+    offset.store(10 * DAY, Ordering::SeqCst);
+    release(&db);
+    c.sync_now();
+    let ack = phone.await_ack(&id);
+    assert_eq!(
+        dispatch.calls.lock().unwrap().len(),
+        1,
+        "dispatched once: {ack}"
+    );
+    c.stop();
+    ack
+}
+
 /// 执行前没暂停；派单执行中，别的连接提交了外部改库（留下标脏），派单器据此拒绝，原因里带着外部值。写回执前
 /// 再查一次，看得到暂停：电脑对中继一个写、删请求都不发。解除后再处理一次，回执照常写出。
 #[test]
