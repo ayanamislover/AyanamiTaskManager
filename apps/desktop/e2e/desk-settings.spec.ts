@@ -1,5 +1,5 @@
-import { mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { resolve } from "node:path";
 import Database from "better-sqlite3";
 import { expect, request as createRequest, test, type Locator, type Page } from "@playwright/test";
 import { startRelay, type RunningRelay } from "../../relay/src/server.js";
@@ -73,6 +73,9 @@ test.beforeAll(async () => {
     });
     expect(created.ok()).toBeTruthy();
   }
+  // 不依赖前面的用例：手机同步的用例会留下已保存的 token，这里先清掉，从「中继没保存」开始。
+  const cleared = await api.put(`${apiUrl}/sync/config`, { data: { token: "" } });
+  expect(cleared.ok(), await cleared.text()).toBeTruthy();
   await api.dispose();
 });
 
@@ -100,19 +103,11 @@ async function shoot(section: Locator, name: string, mask: Locator[] = []): Prom
   await section.screenshot({ path: resolve(shots, name), animations: "disabled", mask });
 }
 
-/** e2e 宿主的库（`output/e2e/data` 下唯一的 atm.sqlite）。 */
+/** e2e 宿主的库：数据根是 `output/e2e/data/v3`（scripts/start-e2e.ts 的 `--n`），库在它的 `data` 下（旁边的备份不算）。 */
 function e2eDatabase(): string {
-  const found: string[] = [];
-  const walk = (dir: string) => {
-    for (const name of readdirSync(dir)) {
-      const path = join(dir, name);
-      if (statSync(path).isDirectory()) walk(path);
-      else if (name === "atm.sqlite") found.push(path);
-    }
-  };
-  walk(resolve("output", "e2e", "data"));
-  expect(found, found.join("\n")).toHaveLength(1);
-  return found[0]!;
+  const path = resolve("output", "e2e", "data", "v3", "data", "atm.sqlite");
+  expect(existsSync(path), path).toBe(true);
+  return path;
 }
 
 test("设置页的多台电脑：加入出错、开启后显示配对码、立即同步、继续同步与二次确认的退出", async ({
