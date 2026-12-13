@@ -38,6 +38,8 @@ pub enum SecretName {
     DeskRelayToken,
     /// 机器空间的空间密钥，同样存成 `<spaceId>:<secret>`。
     DeskSpaceSecret,
+    /// 加入机器空间时还没完成的登记身份（空间、设备号、化身、名字；不是秘密）：名册写成了、应答丢了时重试沿用。
+    DeskPendingJoin,
 }
 
 impl SecretName {
@@ -48,6 +50,7 @@ impl SecretName {
             Self::DeskRelayUrl => "desk-relay-url",
             Self::DeskRelayToken => "desk-relay-token",
             Self::DeskSpaceSecret => "desk-space-secret",
+            Self::DeskPendingJoin => "desk-pending-join",
         }
     }
 }

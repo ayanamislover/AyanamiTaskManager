@@ -1,3 +1,4 @@
+import { plural } from "../plural.js";
 import type { Messages } from "../types.js";
 import type { deskSync as zh } from "../zh-CN/desk-sync.js";
 
@@ -54,7 +55,7 @@ export const deskSync: Messages<typeof zh> = {
     "Usually a full backup taken while sync was on was restored without its key file. You can leave sync; local data stays as it is.",
   paused: "The database was changed outside ATM, so uploads are paused",
   pausedTip:
-    'Something changed the database directly, bypassing ATM. "Resume sync" uploads what this computer has now (including those outside changes) and turns uploads back on.',
+    'Something changed the database directly, bypassing ATM. "Resume sync" uploads what this computer has now (including those outside changes) and turns uploads back on. Where the other computer changed the same item meanwhile, its version is kept and this computer\'s version is saved locally as a conflict.',
   projects: {
     title: "Synced projects",
     empty: "No projects are syncing yet",
@@ -89,6 +90,12 @@ export const deskSync: Messages<typeof zh> = {
     left: "Left sync",
     synced: "Sync finished",
     resumed: "Sync resumed",
+    resumedKept: (count) =>
+      plural(count, {
+        one: "Sync resumed. The other computer also changed # item, so its version was kept; this computer's version is saved locally as a conflict",
+        other:
+          "Sync resumed. The other computer also changed # items, so its versions were kept; this computer's versions are saved locally as conflicts",
+      }),
   },
   copyFailed: (message) => `Couldn't copy: ${message}`,
 };

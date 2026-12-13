@@ -412,7 +412,9 @@ const code: ErrorTexts = {
   DESK_RANDOM_UNAVAILABLE: say("The system random number source isn't available."),
   DESK_RELAY_FAILED: say("The relay couldn't be reached or refused the request. Try again later."),
   DESK_FAILED: say("Sync didn't finish. Try again later."),
-  PAIRING_CODE_INVALID: say("That isn't a valid pairing code. Copy it again in full."),
+  PAIRING_CODE_INVALID: say(
+    "That pairing code isn't valid. Paste the full code from your other computer.",
+  ),
   PAIRING_CODE_EXPIRED: say("This pairing code has expired. Get a new one."),
   PAIRING_CODE_WRONG_PURPOSE: say(
     "This pairing code is for something else (for example, a phone). Get a computer pairing code.",

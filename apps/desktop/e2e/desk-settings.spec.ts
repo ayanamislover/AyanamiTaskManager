@@ -12,13 +12,28 @@ import {
 
 // 设置页「多台电脑」（ADR-019 WI-11 最小）：界面经 ui-bridge 走真实的管理入口与连接器，没有任何替身。
 // 中继是仓库里的 atm-relay，起在 127.0.0.1 上；中继地址与 token 经「手机同步」的配置接口保存（开启同步复用它）。
-// 全部交互都是真实点击。配对码含 token 与同步密钥：只在断言里读，截图时遮住，不打日志。
+// 全部交互都是真实点击。配对码含 token 与同步密钥：断言只比较出布尔值（失败信息里不会出现码本身），截图时遮住，
+// 不打日志；这个文件关掉失败时自动留的 trace、截图与录像，失败时先把屏幕上的码清掉再留页面快照（评审 R1-7）。
 // 用例最后退出同步：之后的用例不再捕获（退出后暂时不能重新加入，所以整个 e2e 里只开这一次）。
 const apiUrl = "http://127.0.0.1:4394/api/v1";
 const baseURL = "http://127.0.0.1:9999";
 const headers = { authorization: "Bearer e2e-user-token" };
 const project = "DESKE2E";
 const shots = resolve("output", "playwright");
+
+test.use({ trace: "off", screenshot: "off", video: "off" });
+
+test.afterEach(async ({ page }, info) => {
+  if (info.status === info.expectedStatus) return;
+  await page
+    .evaluate(() => {
+      for (const code of document.querySelectorAll(".atm-pairing-code code")) code.textContent = "";
+      for (const input of document.querySelectorAll<HTMLInputElement>("#desk-pairing-code")) {
+        input.value = "";
+      }
+    })
+    .catch(() => undefined);
+});
 
 let relay: RunningRelay | null = null;
 let relayToken = "";
@@ -118,7 +133,9 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   await expect(desk.getByRole("alert")).toHaveText("先粘贴配对码");
   await desk.getByRole("textbox", { name: "配对码" }).fill("atmd1:not-a-pairing-code");
   await desk.getByRole("button", { name: "加入", exact: true }).click();
-  await expect(desk.getByRole("alert")).toContainText("配对码无法识别");
+  await expect(desk.getByRole("alert")).toHaveText(
+    "配对码无法识别，请完整粘贴另一台电脑上的配对码",
+  );
   await desk.getByRole("textbox", { name: "配对码" }).fill("");
   await shoot(desk, "wi11-desk-setup-zh.png");
 
@@ -145,10 +162,15 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   expect(first.startsWith("atmd1:")).toBe(true);
   await codeBox.getByRole("button", { name: "复制" }).click();
   await expect(page.getByText("配对码已复制").first()).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(first);
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied === first, "the clipboard holds the code on screen").toBe(true);
   await page.evaluate(() => navigator.clipboard.writeText(""));
   await codeBox.getByRole("button", { name: "重新获取" }).click();
-  await expect(codeBox.locator("code")).not.toHaveText(first);
+  await expect
+    .poll(async () => (await codeBox.locator("code").textContent())?.trim() !== first, {
+      message: "a new code replaces the old one",
+    })
+    .toBe(true);
   await expect(desk.locator(".atm-sync-lamp")).toHaveText("正常", { timeout: 30_000 });
   await expect(desk.locator(".atm-sync-devices")).toContainText(project);
 

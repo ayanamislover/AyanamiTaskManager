@@ -60,7 +60,16 @@ export type DeskJoinResult = {
   round: DeskRound;
 };
 
-export type DeskResumeResult = { released: number; paused: boolean; round: DeskRound | null };
+/**
+ * 「继续同步」：`republished` 个单元按本机当前内容发布；`keptRemote` 个单元另一台电脑暂停期间也改过，保留了对方的
+ * 版本，本机那一版只在本机存成冲突。
+ */
+export type DeskResumeResult = {
+  republished: number;
+  keptRemote: number;
+  paused: boolean;
+  round: DeskRound | null;
+};
 
 export function createDeskSurface(request: ClientRequest) {
   return {

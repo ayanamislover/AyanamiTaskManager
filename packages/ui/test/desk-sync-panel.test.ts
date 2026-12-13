@@ -13,6 +13,8 @@ import {
   deskRoundLabel,
   deskRoundProblem,
 } from "../src/features/desk-sync-support.js";
+import { copyToClipboard } from "../src/features/mobile-sync-support.js";
+import type { DesktopBridge } from "../src/contracts.js";
 import { i18nFor, LanguageProvider, type LanguageState } from "../src/i18n/index.js";
 import { CJK } from "./i18n-guard.js";
 
@@ -228,5 +230,27 @@ describe("多台电脑的纯逻辑", () => {
     expect(deskLeftBefore({ enabled: false, state: "PAUSED" })).toBe(true);
     expect(deskLeftBefore({ enabled: false, state: null })).toBe(false);
     expect(deskLeftBefore({ enabled: true, state: "ACTIVE" })).toBe(false);
+  });
+});
+
+describe("复制配对码（评审 R1-6）", () => {
+  it("宿主回 false（剪贴板被占用）当成失败，调用方给出复制失败而不是已复制", async () => {
+    const refused = { copyText: vi.fn().mockResolvedValue(false) } as unknown as DesktopBridge;
+    const error = await copyToClipboard(refused, "atmd1:x").then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(error).not.toBeNull();
+    expect(zh.errorText(error)).toBe(zh.t.errors.override.ATM_BRIDGE_FAILED);
+    const ok = { copyText: vi.fn().mockResolvedValue(true) } as unknown as DesktopBridge;
+    await expect(copyToClipboard(ok, "atmd1:x")).resolves.toBeUndefined();
+  });
+
+  it("面板在复制失败时走 copyFailed，不提示已复制", () => {
+    const copyBlock = /const copy = async[\s\S]*?\n {2}\};/u.exec(source)?.[0] ?? "";
+    expect(copyBlock).toMatch(
+      /try \{\s*await copyToClipboard\(desktop, code\);\s*notify\(t\.pairing\.copied\);/u,
+    );
+    expect(copyBlock).toContain("notify(t.copyFailed(i18n.errorText(error)))");
   });
 });

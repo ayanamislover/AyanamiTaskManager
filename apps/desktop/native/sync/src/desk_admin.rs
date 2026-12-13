@@ -31,6 +31,7 @@ use atm_domain::capability::{self, Capability};
 use atm_domain::principal::Principal;
 use atm_service::write::Service;
 use atm_store::sync::lifecycle::{self, Membership};
+use atm_sync_protocol::SyncErrorCode;
 use atm_sync_protocol::desk::DeskKeys;
 use atm_sync_protocol::desk::envelope::{self, Kind};
 use atm_sync_protocol::desk::ids::Inc;
@@ -293,24 +294,34 @@ impl DeskAdmin {
         self.enable(principal, &relay_url, &token, name)
     }
 
-    /// 「继续同步」：解除出站整体暂停（ATM-D-794），按当前内容发布暂停期间留下的本机修改，再立即同步一轮。
-    /// 本机不在空间里（退出之后）时只清掉暂停的记录。见 `atm_store::sync::lifecycle::release_paused`。
+    /// 「继续同步」：解除出站整体暂停（ATM-D-794），再立即同步一轮。本机不在空间里（退出之后）时只清掉暂停的记录。
+    ///
+    /// 先拉取一轮（暂停中只收不应用、不上传），让另一台电脑暂停期间发出的版本都进收件表；拉取失败就不解除（宁可
+    /// 继续暂停，也不在不知道对方改了什么的时候发布）。然后在一个写事务里解除：对方也改过的单元保留对方的版本、
+    /// 本机这一版存成冲突，只有本机改过的按当前内容发布（`atm_store::sync::lifecycle::release_paused`，评审
+    /// min-WI11-r1 R1-1）。
     pub fn resume(&self, principal: &Principal) -> Result<Value, Failure> {
         capability::require(principal, Capability::SyncConfigure)?;
         let _admin = lock(&self.admin);
         let member = matches!(self.membership()?, Some((_, _, state)) if state == "ACTIVE");
+        let connector = match self.active() {
+            Ok(Some(c)) if member => Some(self.connector(&c)?),
+            _ => None,
+        };
+        if let Some(c) = &connector {
+            c.sync_now()?;
+        }
+        let now = now_ms();
         let released = self
             .o
             .service
             .store()
-            .write(move |tx| lifecycle::release_paused(tx, member))
+            .write(move |tx| lifecycle::release_paused(tx, member, now))
             .map_err(local)?;
-        let round = match self.active() {
-            Ok(Some(c)) if member => Some(self.connector(&c)?.sync_now()),
-            _ => None,
-        };
+        let round = connector.map(|c| c.sync_now());
         Ok(json!({
-            "released": released,
+            "republished": released.republished,
+            "keptRemote": released.kept_remote,
             "paused": self.o.service.sync_paused(&reader())?,
             "round": round.as_ref().map(round_value),
         }))
@@ -344,7 +355,9 @@ impl DeskAdmin {
         self.secrets_writable()?;
         let client = self.client(&p.relay_url, &p.relay_token)?;
         let keys = DeskKeys::derive(&p.space_secret)?;
-        let me = self.new_member(name)?;
+        // 登记之前先把这次加入的身份存下来：名册写成了、应答却丢了时，重试用同一个身份，名册认出是同一台
+        // （评审 min-WI11-r1 R1-2）。加入完成后清掉。
+        let me = self.pending_member(&p.space_id, name)?;
         let site = self.register(&client, &keys, &p.space_id, me.clone())?;
         let creds = Creds {
             relay_url: client.base_url().to_owned(),
@@ -381,6 +394,8 @@ impl DeskAdmin {
                 Ok::<_, rusqlite::Error>(here)
             })
             .map_err(local)?;
+        // 本机已经记下自己在空间里：未完成的登记身份用不着了（清不掉也不影响，下次加入会被「已加入」挡住）。
+        let _ = self.o.secrets.remove(SecretName::DeskPendingJoin);
         let settled =
             crate::desk_scope::reconcile_joined(&self.o.service, &client, &keys, &p.space_id);
         let connector = self.connector(&creds)?;
@@ -422,6 +437,7 @@ impl DeskAdmin {
             SecretName::DeskRelayUrl,
             SecretName::DeskRelayToken,
             SecretName::DeskSpaceSecret,
+            SecretName::DeskPendingJoin,
         ] {
             s.remove(name)
                 .map_err(|e| fail(e.reason(), &e.to_string()))?;
@@ -429,9 +445,11 @@ impl DeskAdmin {
         Ok(json!({ "left": true }))
     }
 
-    /// 立即同步一轮（设置页「立即同步」）。
+    /// 立即同步一轮（设置页「立即同步」）。与开启、加入、退出用同一把管理锁：退出返回时，界面发起的同步都已
+    /// 结束（后台轮询由退出自己停下并等完，评审 min-WI11-r1 R1-3）。
     pub fn sync_now(&self, principal: &Principal) -> Result<Round, Failure> {
         capability::require(principal, Capability::SyncConfigure)?;
+        let _admin = lock(&self.admin);
         let c = self
             .active()?
             .ok_or_else(|| fail("DESK_NOT_ENABLED", "这台电脑还没有开启多台电脑同步"))?;
@@ -524,6 +542,38 @@ impl DeskAdmin {
             Some(reason) => Err(fail("SECRET_STORE_UNAVAILABLE", reason)),
             None => Ok(()),
         }
+    }
+
+    /// 加入同一个空间的未完成登记：有就沿用（同一个设备号、化身、名字），没有（或是别的空间的）就新建并先存下来。
+    fn pending_member(&self, space_id: &str, name: Option<&str>) -> Result<JoinRequest, Failure> {
+        let s = &self.o.secrets;
+        if let Some(saved) = s.read(SecretName::DeskPendingJoin)
+            && let Ok(v) = serde_json::from_str::<Value>(&saved)
+            && v["space"] == space_id
+            && let (Some(dev), Some(inc), Some(joined), Some(saved_name)) = (
+                v["dev"].as_str(),
+                v["inc"].as_str().and_then(|i| Inc::parse(i).ok()),
+                v["joined"].as_str(),
+                v["name"].as_str(),
+            )
+        {
+            let mut me = self.new_member(Some(saved_name))?;
+            me.dev = dev.to_owned();
+            me.inc = inc;
+            me.joined = joined.to_owned();
+            return Ok(me);
+        }
+        let me = self.new_member(name)?;
+        let saved = json!({
+            "space": space_id,
+            "dev": me.dev,
+            "inc": me.inc.to_string(),
+            "joined": me.joined,
+            "name": me.name,
+        });
+        s.write(SecretName::DeskPendingJoin, &saved.to_string())
+            .map_err(|e| fail(e.reason(), &e.to_string()))?;
+        Ok(me)
     }
 
     fn new_member(&self, name: Option<&str>) -> Result<JoinRequest, Failure> {
@@ -644,6 +694,9 @@ pub fn round_value(r: &Result<Round, Failure>) -> Value {
     }
 }
 
+/// 电脑之间的配对码认不出时给人看的话。
+pub const DESK_PAIRING_INVALID: &str = "配对码无法识别，请完整粘贴另一台电脑上的配对码";
+
 /// 设置页看到的 `(HTTP 状态, 码, 一句话)`。服务错误（能力不够等）由调用方按服务错误回，不经这里。
 ///
 /// 码：连接器与入口自己的 `DESK_*`、协议层的（配对码无效、过期……）原样；中继的错误统一成 `DESK_RELAY_FAILED`
@@ -656,6 +709,12 @@ pub fn public_error(f: &Failure) -> (u16, String, String) {
         Failure::Command { code, .. } | Failure::Dispatch { code, .. } => {
             (409, code.clone(), message)
         }
+        // 协议层的「配对码无法识别」是手机上的说法（扫码）；电脑上是粘贴另一台电脑的码。
+        Failure::Protocol(e) if e.code == SyncErrorCode::PairingCodeInvalid => (
+            400,
+            e.code.as_str().to_owned(),
+            DESK_PAIRING_INVALID.to_owned(),
+        ),
         Failure::Protocol(e) => (400, e.code.as_str().to_owned(), message),
         Failure::Relay(_) => (502, "DESK_RELAY_FAILED".to_owned(), message),
         Failure::Domain(e) => (e.code.http_status(), e.code.as_str().to_owned(), message),

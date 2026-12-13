@@ -443,9 +443,10 @@ pub const ROUTES: &[Route] = &[
         "/api/v1/backups/:id/import-project",
         UStar(Cap(C::BackupRestoreScope)),
     ),
-    // 多台电脑同步的设置页入口（ADR-019 WI-11 最小，`atm_sync::desk_admin`）：状态只在 ui-bridge，其余只有 User，
-    // Agent HTTP 上是拒绝桩。能力与手机同步共用（开启、加入、退出、立即同步、继续同步是 `sync.configure`）。
-    r(116, "GET", "/api/v1/desk/status", U),
+    // 多台电脑同步的设置页入口（ADR-019 WI-11 最小，`atm_sync::desk_admin`）：七条都只有 User，Agent HTTP 上一律是
+    // 403 拒绝桩（状态也是，评审 min-WI11-r1 R1-8）。能力与手机同步共用（开启、加入、退出、立即同步、继续同步是
+    // `sync.configure`）。
+    r(116, "GET", "/api/v1/desk/status", UStar(Cap(C::SyncStatus))),
     r(
         117,
         "POST",
