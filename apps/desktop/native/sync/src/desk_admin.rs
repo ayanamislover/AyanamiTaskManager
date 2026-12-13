@@ -294,23 +294,20 @@ impl DeskAdmin {
         self.enable(principal, &relay_url, &token, name)
     }
 
-    /// 「继续同步」：解除出站整体暂停（ATM-D-794），再立即同步一轮。本机不在空间里（退出之后）时只清掉暂停的记录。
+    /// 「继续同步」：解除出站整体暂停（ATM-D-794）。暂停期间没发出去的本机内容一律不发出去：改过的条目按同步版本
+    /// 恢复，当前内容存进本机冲突记录（`atm_store::sync::lifecycle::release_paused`，评审 min-WI11-r2 重新评估）。
+    /// 解除之后立即同步一轮，结果照实给出。
     ///
-    /// 先拉取一轮（暂停中只收不应用、不上传），让另一台电脑暂停期间发出的版本都进收件表；拉取失败就不解除（宁可
-    /// 继续暂停，也不在不知道对方改了什么的时候发布）。然后在一个写事务里解除：对方也改过的单元保留对方的版本、
-    /// 本机这一版存成冲突，只有本机改过的按当前内容发布（`atm_store::sync::lifecycle::release_paused`，评审
-    /// min-WI11-r1 R1-1）。
+    /// 本机在空间里却读不出同步密钥时直接拒绝（`DESK_CREDENTIALS_MISSING`），暂停原样保留（评审 R2-3）。已经退出的
+    /// 只清掉暂停记录。
     pub fn resume(&self, principal: &Principal) -> Result<Value, Failure> {
         capability::require(principal, Capability::SyncConfigure)?;
         let _admin = lock(&self.admin);
-        let member = matches!(self.membership()?, Some((_, _, state)) if state == "ACTIVE");
-        let connector = match self.active() {
-            Ok(Some(c)) if member => Some(self.connector(&c)?),
-            _ => None,
+        let connector = match self.active()? {
+            Some(c) => Some(self.connector(&c)?),
+            None => None,
         };
-        if let Some(c) = &connector {
-            c.sync_now()?;
-        }
+        let member = connector.is_some();
         let now = now_ms();
         let released = self
             .o
@@ -320,8 +317,8 @@ impl DeskAdmin {
             .map_err(local)?;
         let round = connector.map(|c| c.sync_now());
         Ok(json!({
-            "republished": released.republished,
-            "keptRemote": released.kept_remote,
+            "restored": released.restored,
+            "conflicts": released.conflicts,
             "paused": self.o.service.sync_paused(&reader())?,
             "round": round.as_ref().map(round_value),
         }))
@@ -544,20 +541,22 @@ impl DeskAdmin {
         }
     }
 
-    /// 加入同一个空间的未完成登记：有就沿用（同一个设备号、化身、名字），没有（或是别的空间的）就新建并先存下来。
+    /// 加入同一个空间的未完成登记：有就沿用设备号、化身与加入时间（名字取这一次的），没有（或是别的空间的）就新建并
+    /// 先存下来。
     fn pending_member(&self, space_id: &str, name: Option<&str>) -> Result<JoinRequest, Failure> {
         let s = &self.o.secrets;
         if let Some(saved) = s.read(SecretName::DeskPendingJoin)
             && let Ok(v) = serde_json::from_str::<Value>(&saved)
             && v["space"] == space_id
-            && let (Some(dev), Some(inc), Some(joined), Some(saved_name)) = (
+            && let (Some(dev), Some(inc), Some(joined)) = (
                 v["dev"].as_str(),
                 v["inc"].as_str().and_then(|i| Inc::parse(i).ok()),
                 v["joined"].as_str(),
-                v["name"].as_str(),
             )
         {
-            let mut me = self.new_member(Some(saved_name))?;
+            // 名字取这一次的：上次若被明确拒绝为重名，用户改了电脑名再加入就该用新名字（评审 R2-4）。应答丢失的
+            // 那种重试，名册按设备号认出是同一台，名字不参与判断。
+            let mut me = self.new_member(name)?;
             me.dev = dev.to_owned();
             me.inc = inc;
             me.joined = joined.to_owned();
@@ -569,7 +568,6 @@ impl DeskAdmin {
             "dev": me.dev,
             "inc": me.inc.to_string(),
             "joined": me.joined,
-            "name": me.name,
         });
         s.write(SecretName::DeskPendingJoin, &saved.to_string())
             .map_err(|e| fail(e.reason(), &e.to_string()))?;

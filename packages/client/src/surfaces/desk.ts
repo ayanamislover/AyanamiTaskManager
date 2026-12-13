@@ -61,12 +61,12 @@ export type DeskJoinResult = {
 };
 
 /**
- * 「继续同步」：`republished` 个单元按本机当前内容发布；`keptRemote` 个单元另一台电脑暂停期间也改过，保留了对方的
- * 版本，本机那一版只在本机存成冲突。
+ * 「继续同步」：暂停期间没发出去的本机内容不发出去。`restored` 个单元按同步版本恢复，其中 `conflicts` 个的本机内容
+ * 与同步版本不同，存进了本机冲突记录（可找回）。
  */
 export type DeskResumeResult = {
-  republished: number;
-  keptRemote: number;
+  restored: number;
+  conflicts: number;
   paused: boolean;
   round: DeskRound | null;
 };

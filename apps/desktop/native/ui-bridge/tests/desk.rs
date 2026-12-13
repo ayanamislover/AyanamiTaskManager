@@ -146,7 +146,7 @@ fn the_routes_reach_the_admin_and_answer_with_desk_codes() {
     }
     let resumed = call(&ui, &user(), "POST", "/api/v1/desk/resume", Some(json!({})));
     assert_eq!(resumed.status, 200, "{}", resumed.body);
-    assert_eq!(resumed.body["republished"], 0);
+    assert_eq!(resumed.body["restored"], 0);
 }
 
 #[test]

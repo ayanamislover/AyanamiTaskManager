@@ -554,6 +554,50 @@ pub fn apply_ready(conn: &mut Connection, ctx: &Ctx) -> rusqlite::Result<Report>
     Ok(report)
 }
 
+/// 「继续同步」（WI-11 最小，ATM-D-794）：把一个项目里暂停期间改过的单元所在的业务行，按**原始状态**（头版本、
+/// 各列的最大值、事实）重新物化。与应用远端事务同一套规划与写法（[`rows::plan`]、[`rows::execute`]），在
+/// `sync_applying` 下写，触发器不标脏：不写发件表、不分配新版本。没有头版本的单元（暂停期间新建、从没发出过的行）
+/// 规划时自然跳过，行原样留在本机。编号会与本机别的行相撞时报 `SYNC_RESTORE_NUMBER`，调用方回滚，暂停保持。
+/// 返回规划里写到的业务行数。
+pub fn restore_units(
+    tx: &Transaction<'_>,
+    project: &str,
+    units: &[(String, Value)],
+) -> rusqlite::Result<usize> {
+    let mut view = View::new(tx, project);
+    for (code, id) in units {
+        view.restore(code, id)?;
+    }
+    let me: Option<i64> = tx
+        .query_row("SELECT site FROM sync_space WHERE singleton = 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let plan = rows::plan(&view, me.and_then(|s| u16::try_from(s).ok()))?;
+    if number::collision(tx, project, &plan)?.is_some() {
+        return Err(internal(
+            "SYNC_RESTORE_NUMBER",
+            format!("{project}：按同步版本恢复会与本机别的行编号相撞"),
+        ));
+    }
+    let guard = applying_guard(tx)?;
+    rows::execute(tx, project, &plan)?;
+    let touched: Vec<Touched> = view
+        .changed
+        .iter()
+        .filter_map(|c| {
+            units::unit(&c.code).map(|u| Touched {
+                project_id: project.to_owned(),
+                unit_type: u.code,
+                id: c.id.clone(),
+            })
+        })
+        .collect();
+    super::run_projector(tx, &touched)?;
+    guard.release()?;
+    Ok(plan.writes.len())
+}
+
 /// USER「知道了」（§6.4「确认」）：写一条 `ack` 事实。在一个写事务里调用；调用方提交前 flush（`run_write` 会做），
 /// 事实随之发出。`base` 范围没在捕获时只记在本机。服务层的 USER_ONLY 入口归 WI-08 / WI-10。
 pub fn ack_conflict(conn: &Connection, project: &str, conflict_id: &str) -> rusqlite::Result<()> {

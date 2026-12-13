@@ -1,10 +1,11 @@
 //! 设置页「多台电脑」用到的入口（ADR-019 WI-11 最小，ATM-D-796）：开启时复用手机同步保存的中继、状态里给界面的
-//! 字段（本机名、中继是否就绪、最近一轮的时间与结果）、出站整体暂停（ATM-D-794）后的「继续同步」；评审 min-WI11-r1
-//! 的三条：继续同步不盖掉另一台暂停期间的修改（R1-1）、加入的应答丢了能重试（R1-2）、退出等界面发起的同步结束（R1-3）。
+//! 字段（本机名、中继是否就绪、最近一轮的时间与结果）、出站整体暂停（ATM-D-794）后的「继续同步」（第 2 轮评审重新评估：
+//! 暂停期间没发出去的本机内容一律不发出去，按同步版本恢复，原内容进本机冲突记录）；加入的应答丢了能重试、改名后能
+//! 重新加入（R1-2、R2-4）；退出等界面发起的同步结束（R1-3）。
 
 mod support;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -123,54 +124,104 @@ fn public_errors_keep_the_codes_the_settings_page_reads() {
     assert!(!message.contains(TOKEN), "{message}");
 }
 
-/// 「继续同步」（ATM-D-794）：库外改了一个同步中的任务，出站整体暂停、另一台收不到；用户点「继续同步」后按当前
-/// 内容发出，另一台拿到库外改的标题，暂停解除。之后照常双向同步。
+fn sent_text(w: &World, needle: &str) -> i64 {
+    w.service
+        .store()
+        .read(move |tx| {
+            tx.query_row(
+                "SELECT count(*) FROM sync_outbox WHERE instr(tx_json, ?1) > 0",
+                [needle],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .unwrap()
+}
+
+fn quarantined(w: &World) -> Vec<String> {
+    w.service
+        .store()
+        .read(|tx| {
+            tx.prepare(
+                "SELECT coalesce(lost_json, '') FROM sync_conflicts
+                  WHERE source = 'QUARANTINE' AND publishable = 0 ORDER BY unit_key",
+            )?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap()
+}
+
+/// 「继续同步」（ATM-D-794，第 2 轮重新评估）：库外改了一个同步中的任务的标题，出站整体暂停；暂停期间 ATM 又改了
+/// 另一个任务的描述、新建了一个任务。点「继续同步」后：两处改动都按同步版本恢复、原内容进本机冲突记录，一个字都没
+/// 发出去；新建的任务从没发出过，原样留在本机。另一台什么都没收到，之后照常双向同步。
 #[test]
-fn resuming_publishes_what_was_held_and_lifts_the_pause() {
+fn resuming_restores_what_was_held_and_keeps_it_as_conflicts() {
     let relay = MemoryRelay::new(false);
     let a = world("desk-settings-resume-a", &[("PA", "PA", true)]);
     let b = world("desk-settings-resume-b", &[]);
     let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
     let key = a.seed_task("PA", "原来的标题");
+    let other = a.seed_task("PA", "另一个任务");
     let code = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap()["pairingCode"]
         .as_str()
         .unwrap()
         .to_owned();
     db.join(&user(), &code, None).unwrap();
-    assert_eq!(title_of(&b, &key), "原来的标题");
 
     // 没有暂停时点「继续同步」什么都不改。
     let idle = da.resume(&user()).unwrap();
     assert_eq!(
-        (idle["republished"].clone(), idle["paused"].clone()),
-        (0.into(), false.into())
+        (
+            idle["restored"].clone(),
+            idle["conflicts"].clone(),
+            idle["paused"].clone()
+        ),
+        (0.into(), 0.into(), false.into())
     );
 
     rusqlite::Connection::open(a.dir.join("atm.sqlite"))
         .unwrap()
         .execute(
-            "UPDATE work_items SET title = '库外改的标题' WHERE project_id = 'PA'",
-            [],
+            "UPDATE work_items SET title = '库外改的标题' WHERE id = ?1",
+            [a.task("PA", &key)["id"].as_str().unwrap()],
         )
         .unwrap();
+    describe(&a, &other, "暂停期间 ATM 写的描述");
+    let fresh = a.seed_task("PA", "暂停期间新建的任务");
     let held = da.sync_now(&user()).unwrap();
     assert!(held.paused && held.uploaded == 0, "{held:?}");
-    assert_eq!(da.status(&user()).unwrap()["paused"], true);
-    db.sync_now(&user()).unwrap();
-    assert_eq!(
-        title_of(&b, &key),
-        "原来的标题",
-        "nothing left while paused"
-    );
 
     let resumed = da.resume(&user()).unwrap();
-    assert!(resumed["republished"].as_u64().unwrap() >= 1, "{resumed}");
-    assert_eq!(resumed["keptRemote"], 0, "{resumed}");
+    assert_eq!(resumed["conflicts"], 2, "{resumed}");
     assert_eq!(resumed["paused"], false, "{resumed}");
     assert_eq!(resumed["round"]["ok"], true, "{resumed}");
-    assert_eq!(da.status(&user()).unwrap()["paused"], false);
+    assert_eq!(
+        title_of(&a, &key),
+        "原来的标题",
+        "restored to the synced version"
+    );
+    assert_eq!(description_of(&a, &other), "");
+    assert_eq!(
+        title_of(&a, &fresh),
+        "暂停期间新建的任务",
+        "never sent, stays local"
+    );
+    let kept = quarantined(&a);
+    assert!(kept.iter().any(|k| k.contains("库外改的标题")), "{kept:?}");
+    assert!(
+        kept.iter().any(|k| k.contains("暂停期间 ATM 写的描述")),
+        "{kept:?}"
+    );
+    for text in [
+        "库外改的标题",
+        "暂停期间 ATM 写的描述",
+        "暂停期间新建的任务",
+    ] {
+        assert_eq!(sent_text(&a, text), 0, "{text} never reached the outbox");
+    }
     db.sync_now(&user()).unwrap();
-    assert_eq!(title_of(&b, &key), "库外改的标题");
+    assert_eq!(title_of(&b, &key), "原来的标题");
+    assert!(!b.task_keys("PA").contains(&fresh));
 
     let later = a.seed_task("PA", "继续同步之后建的任务");
     da.sync_now(&user()).unwrap();
@@ -178,7 +229,7 @@ fn resuming_publishes_what_was_held_and_lifts_the_pause() {
     assert_eq!(title_of(&b, &later), "继续同步之后建的任务");
 }
 
-/// 退出之后（范围已关）库外又改了库：「继续同步」只清掉暂停记录，不重新捕获，手机同步的出口不再被挡住。
+/// 退出之后（范围已关）库外又改了库：「继续同步」只清掉暂停记录，不恢复、不捕获，手机同步的出口不再被挡住。
 #[test]
 fn resuming_after_leaving_only_clears_the_pause() {
     let relay = MemoryRelay::new(false);
@@ -197,11 +248,47 @@ fn resuming_after_leaving_only_clears_the_pause() {
     let outbox = |sql: &str| raw.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
     let sent = outbox("SELECT count(*) FROM sync_outbox");
     let resumed = da.resume(&user()).unwrap();
-    assert_eq!(resumed["republished"], 0, "{resumed}");
+    assert_eq!(resumed["restored"], 0, "{resumed}");
     assert_eq!(resumed["paused"], false, "{resumed}");
     assert_eq!(resumed["round"], Value::Null, "{resumed}");
     assert_eq!(outbox("SELECT count(*) FROM sync_outbox"), sent);
     assert_eq!(outbox("SELECT count(*) FROM sync_dirty"), 0);
+}
+
+/// R2-3：在空间里、却读不出同步密钥时，「继续同步」直接拒绝（`DESK_CREDENTIALS_MISSING`），暂停原样保留：
+/// 标脏、外部修改证据、发件表、头版本、业务行都不动。
+#[test]
+fn resuming_without_the_keys_is_refused_and_keeps_the_pause() {
+    let relay = MemoryRelay::new(false);
+    let a = world("desk-settings-resume-nokeys", &[("PA", "PA", true)]);
+    let da = manual(&a, &relay, "台式机");
+    let key = a.seed_task("PA", "原来的标题");
+    da.enable(&user(), RELAY_URL, TOKEN, None).unwrap();
+    rusqlite::Connection::open(a.dir.join("atm.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE work_items SET title = '库外' WHERE project_id = 'PA'",
+            [],
+        )
+        .unwrap();
+    da.stop();
+    std::fs::remove_file(a.dir.join("sync").join("secrets.dpapi.json")).unwrap();
+    let state = |w: &World| {
+        [
+            "SELECT count(*) FROM sync_dirty",
+            "SELECT count(*) FROM sync_touch",
+            "SELECT count(*) FROM sync_outbox",
+            "SELECT count(*) FROM sync_conflicts",
+            "SELECT count(*) FROM sync_heads",
+        ]
+        .map(|sql| scalar(w, sql))
+    };
+    let before = state(&a);
+    assert!(before[0] > 0 && before[1] > 0, "{before:?}");
+    assert_eq!(command_code(da.resume(&user())), "DESK_CREDENTIALS_MISSING");
+    assert_eq!(state(&a), before);
+    assert_eq!(da.status(&user()).unwrap()["paused"], true);
+    assert_eq!(title_of(&a, &key), "库外");
 }
 
 // ---------- 评审 min-WI11-r1 ----------
@@ -299,8 +386,8 @@ fn scalar(w: &World, sql: &str) -> i64 {
         .unwrap()
 }
 
-/// R1-1：A 暂停（库外改了标题）→ B 改了同一个任务的描述（标题与描述同在 `wic` 单元）并上传 → A 收到但暂停中不应用 → A 继续同步 → 双方再同步。
-/// B 的描述两边都在；A 库外改的那一版（同一单元）没有盖掉它，而是存成只在本机的冲突（可找回）。
+/// 评审给的顺序：A 暂停（库外改了标题）→ B 改了同一个任务的描述（标题与描述同在 `wic` 单元）并上传 → A 继续同步
+/// → 双方再同步。B 的描述两边都在；A 的标题恢复为同步版本，库外的标题在 A 的冲突记录里、从没发出去过。
 #[test]
 fn resuming_keeps_what_the_other_computer_changed_meanwhile() {
     let relay = MemoryRelay::new(false);
@@ -313,7 +400,6 @@ fn resuming_keeps_what_the_other_computer_changed_meanwhile() {
         .unwrap()
         .to_owned();
     db.join(&user(), &code, None).unwrap();
-    assert_eq!(description_of(&b, &key), "");
 
     rusqlite::Connection::open(a.dir.join("atm.sqlite"))
         .unwrap()
@@ -324,13 +410,6 @@ fn resuming_keeps_what_the_other_computer_changed_meanwhile() {
         .unwrap();
     describe(&b, &key, "B 写的描述");
     db.sync_now(&user()).unwrap();
-    let held = da.sync_now(&user()).unwrap();
-    assert!(held.paused && held.received >= 1, "{held:?}");
-    assert_eq!(
-        description_of(&a, &key),
-        "",
-        "received but not applied while paused"
-    );
 
     let resumed = da.resume(&user()).unwrap();
     assert_eq!(resumed["paused"], false, "{resumed}");
@@ -345,26 +424,10 @@ fn resuming_keeps_what_the_other_computer_changed_meanwhile() {
         );
         assert_eq!(title_of(w, &key), "原来的标题", "{who}");
     }
-    let kept: String = a
-        .service
-        .store()
-        .read(|tx| {
-            tx.query_row(
-                "SELECT lost_json FROM sync_conflicts WHERE source = 'QUARANTINE' AND publishable = 0",
-                [],
-                |r| r.get(0),
-            )
-        })
-        .unwrap();
-    assert!(kept.contains("库外改的标题"), "{kept}");
-    assert_eq!(resumed["keptRemote"], 1, "{resumed}");
-    assert_eq!(
-        scalar(
-            &b,
-            "SELECT count(*) FROM sync_conflicts WHERE source = 'QUARANTINE'"
-        ),
-        0
-    );
+    let kept = quarantined(&a);
+    assert!(kept.iter().any(|k| k.contains("库外改的标题")), "{kept:?}");
+    assert_eq!(sent_text(&a, "库外改的标题"), 0, "never sent");
+    assert!(quarantined(&b).is_empty());
 }
 
 /// R1-2：名册写成了、应答丢了；再用同一个配对码加入，沿用上一次的身份，名册认出是同一台，不报同名。
@@ -406,7 +469,29 @@ fn a_join_whose_roster_reply_was_lost_can_be_retried() {
     assert_eq!(dc.join(&user(), &code, None).unwrap()["site"], 2);
 }
 
+/// R2-4：两台电脑的名字相同，第一次加入被名册明确拒绝（同名）；用户改了电脑名再加入，用新名字成功。
+#[test]
+fn a_join_refused_for_a_taken_name_works_after_renaming() {
+    let relay = MemoryRelay::new(false);
+    let a = world("desk-settings-r2-4-a", &[("PA", "PA", true)]);
+    let b = world("desk-settings-r2-4-b", &[]);
+    let da = manual(&a, &relay, "同名电脑");
+    let code = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap()["pairingCode"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        command_code(manual(&b, &relay, "同名电脑").join(&user(), &code, None)),
+        "DESK_NAME_TAKEN"
+    );
+    let renamed = manual(&b, &relay, "改过名的电脑");
+    let joined = renamed.join(&user(), &code, None).unwrap();
+    assert_eq!(joined["site"], 1, "{joined}");
+    assert_eq!(renamed.status(&user()).unwrap()["enabled"], true);
+}
+
 /// R1-3：界面点了「立即同步」、网络很慢；这时确认退出，退出要等这一轮结束才返回，返回之后不再有任何请求。
+/// 每一处等待都有上限（R2-5）：回归时报红，不会一直挂着。
 #[test]
 fn leaving_waits_for_a_manual_sync_in_flight() {
     let relay = MemoryRelay::new(false);
@@ -417,37 +502,37 @@ fn leaving_waits_for_a_manual_sync_in_flight() {
     da.sync_now(&user()).unwrap();
 
     faulty.hold.armed.store(true, Ordering::SeqCst);
-    let order = Arc::new(AtomicUsize::new(0));
-    let (synced, left) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let syncing = {
-        let (da, order, synced) = (da.clone(), order.clone(), synced.clone());
-        std::thread::spawn(move || {
-            let r = da.sync_now(&user());
-            synced.store(order.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-            r
-        })
+        let da = da.clone();
+        std::thread::spawn(move || da.sync_now(&user()))
     };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !faulty.hold.entered.load(Ordering::SeqCst) {
+        if std::time::Instant::now() > deadline {
+            faulty.hold.release();
+            panic!("the manual sync never reached the relay");
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
+    let (done, left) = std::sync::mpsc::channel();
     let leaving = {
-        let (da, order, left) = (da.clone(), order.clone(), left.clone());
+        let da = da.clone();
         std::thread::spawn(move || {
             let r = da.leave(&user());
-            left.store(order.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            let _ = done.send(());
             r
         })
     };
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(
-        left.load(Ordering::SeqCst),
-        0,
-        "leave waits for the manual sync"
-    );
+    let early = left.recv_timeout(Duration::from_millis(300));
     faulty.hold.release();
+    assert!(
+        early.is_err(),
+        "leave returned while the manual sync was still on the wire"
+    );
+    left.recv_timeout(Duration::from_secs(10))
+        .expect("leave finishes once the sync is done");
     syncing.join().unwrap().unwrap();
     leaving.join().unwrap().unwrap();
-    assert!(synced.load(Ordering::SeqCst) < left.load(Ordering::SeqCst));
     let after = relay.state().requests.len();
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(relay.state().requests.len(), after, "nothing after leaving");

@@ -177,6 +177,13 @@ impl<'c> View<'c> {
         Ok(v)
     }
 
+    /// 按原始状态重新物化这个单元所在的业务行（「继续同步」恢复暂停期间改过的行用，[`super::restore_units`]）。
+    pub fn restore(&mut self, code: &str, id: &Value) -> rusqlite::Result<()> {
+        let key = unit_key(code, id).map_err(protocol)?;
+        self.mark(&key, code, id);
+        Ok(())
+    }
+
     fn mark(&mut self, key: &str, code: &str, id: &Value) {
         if self.changed_keys.insert(key.to_owned()) {
             self.changed.push(Changed {

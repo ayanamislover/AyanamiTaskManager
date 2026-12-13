@@ -16,6 +16,6 @@ export const samples: SamplesOf<typeof zh> = {
   },
   copyFailed: [["Access denied"]],
   notify: {
-    resumedKept: [[1], [3]],
+    resumedRestored: [[1], [3]],
   },
 };

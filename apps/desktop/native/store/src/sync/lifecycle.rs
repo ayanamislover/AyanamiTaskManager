@@ -14,9 +14,6 @@
 //! 的切面对账（§6.14.4，现在拒绝重新加入）、每次启动的化身与待发记录重编（§6.14.2）、克隆识别（§6.14.3）、换钥
 //! （§6.15）、按单元分批的小事务（初始发布现在一个项目一个事务）、给迁移前的评审请求补摘要。
 
-use std::collections::HashMap;
-
-use atm_sync_protocol::desk::record::{OpKind, TxRecord};
 use atm_sync_protocol::desk::units::unit_key;
 use atm_sync_protocol::encoding::to_hex;
 use atm_sync_protocol::jcs;
@@ -162,34 +159,34 @@ pub fn publish_existing(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
 /// 「继续同步」的结果（[`release_paused`]）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Released {
-    /// 按当前内容重新标脏、提交前发布的单元数。
-    pub republished: usize,
-    /// 另一台电脑在暂停期间也改过（收件表里有它没应用的新版本）、本机这一版没有发布、存成冲突的单元数。
-    pub kept_remote: usize,
+    /// 按原始状态恢复的单元数。
+    pub restored: usize,
+    /// 本机当前内容与同步版本不同、存成本机冲突的单元数。
+    pub conflicts: usize,
 }
 
-/// 解除出站整体暂停（用户决定 ATM-D-794；WI-11 最小的「继续同步」）。调用方先拉取一轮（暂停中只收不应用），
-/// 让另一台电脑暂停期间发出的版本都已在收件表里，再在一个写事务里调这里。
+/// 解除出站整体暂停（用户决定 ATM-D-794；WI-11 最小的「继续同步」，第 2 轮评审重新评估后的语义）：
+/// **暂停期间没发出去的本机内容一律不发出去。**
 ///
-/// 暂停时留下的标脏（[`super::withheld`]）按单元分两种：
-/// - **另一台也改过**：收件表里有这个单元尚未应用的整行版本（L 单元）。本机这一版**不发布**，当前行的镜像存进
-///   `sync_conflicts`（`source = 'QUARANTINE'`，只在本机，不进检查点），之后正常应用对方的版本。这样另一台电脑在
-///   暂停期间的修改不会被恢复时新分配的、更大的版本悄悄盖掉（评审 min-WI11-r1 R1-1）；本机那一版仍可找回。
-/// - **只有本机改过**：先删掉标脏，再按单元各插一行，update_hook 把这些行记成本连接本事务的，提交前的 flush
-///   （`run_write` 的 settle）按**当前行**重新捕获它们（含引用闭包），事件按原样发出。M、A 单元按列取大、只增，
-///   不会盖掉对方，一律走这一种。
+/// 暂停时留下的标脏（[`super::withheld`]）分不出哪些是库外直接改的、哪些是暂停期间经 ATM 写的：两种都只是
+/// `sync_dirty` 里的一行（暂停中 ATM 的写入什么都不捕获，只留标脏，见 `capture::keep_marks`），而且 ATM 在暂停
+/// 期间写出的内容本身就可能取自库外改过的行。所以一视同仁：
+/// - 每个单元先把本机当前内容与同步的头版本比较，不同就把当前内容存进 `sync_conflicts`（`source = 'QUARANTINE'`，
+///   只在本机、不进检查点），用户还能找回；
+/// - 再按原始状态重新物化这些业务行（[`super::apply::restore_units`]，在 `sync_applying` 下写：不写发件表、不分配
+///   新版本，也不用先拉取或比较远端版本——之后收到的远端事务照常在头版本上应用）；
+/// - 没有头版本的单元（暂停期间新建、从没发出过的行）原样留在本机，不发出；事件（`$ev`）只留在本机历史里。
 ///
-/// `sync_touch` 里只有表名的证据无从逐行恢复，一并删掉：受影响的行要等下一次被改时才会再发（WI-11 的取舍）。
-/// `republish` 为假（本机不在空间里，例如退出之后）时只清掉，不重新捕获：范围已经关了，捕获没有去处。
-/// 范围已经关掉的项目（`sync_scope` 里没有）的单元同样只清不发。
+/// `sync_touch` 里只有表名的证据一并删掉。`member` 为假（本机不在空间里，例如退出之后）时只清掉标记，不恢复：
+/// 范围已经关了，什么都不会发出。范围已经关掉的项目（`sync_scope` 里没有）同样只清不恢复。
 ///
-/// 推迟（ATM-D-796）：「丢弃、按云端恢复」、列出单元让用户逐个看、冲突的界面入口、手机连接器在解除后的强制全量重发。
+/// 推迟（ATM-D-796）：冲突记录的界面入口、「发布这些本机修改」、手机连接器在解除后的强制全量重发。
 pub fn release_paused(
     tx: &Transaction<'_>,
-    republish: bool,
+    member: bool,
     now_ms: i64,
 ) -> rusqlite::Result<Released> {
-    let units: Vec<(String, String, String)> = if republish {
+    let units: Vec<(String, String, String)> = if member {
         tx.prepare(
             "SELECT project_id, unit_type, unit_id FROM sync_dirty d
               WHERE EXISTS (SELECT 1 FROM sync_scope s WHERE s.project_id = d.project_id)
@@ -200,70 +197,56 @@ pub fn release_paused(
     } else {
         Vec::new()
     };
-    let remote = if units.is_empty() {
-        HashMap::new()
-    } else {
-        unapplied_versions(tx)?
-    };
+    tx.execute("DELETE FROM sync_dirty", [])?;
+    tx.execute("DELETE FROM sync_touch", [])?;
     let site: Option<u16> = tx
         .query_row("SELECT site FROM sync_space WHERE singleton = 1", [], |r| {
             r.get::<_, i64>(0)
         })
         .optional()?
         .and_then(|s| u16::try_from(s).ok());
-    tx.execute("DELETE FROM sync_dirty", [])?;
-    tx.execute("DELETE FROM sync_touch", [])?;
     let mut out = Released::default();
+    let mut by_project: Vec<(String, Vec<(String, Value)>)> = Vec::new();
     for (project, code, id_text) in &units {
         let unit =
             super::units::unit(code).ok_or_else(|| internal("SYNC_UNKNOWN_UNIT", code.clone()))?;
-        if unit.merge == Merge::L {
-            let id: Value = serde_json::from_str(id_text)
-                .map_err(|e| internal("SYNC_UNIT_ID", format!("{code} {id_text}：{e}")))?;
-            let key = unit_key(code, &id).map_err(super::protocol)?;
-            if let Some(won) = remote.get(&(project.clone(), key.clone())) {
-                let mine = super::units::read_row(tx, unit, project, &id, site)?;
-                keep_as_conflict(tx, project, &key, won, mine.map(|c| c.mirror), now_ms)?;
-                out.kept_remote += 1;
-                continue;
+        if unit.merge == Merge::Event {
+            continue;
+        }
+        let id: Value = serde_json::from_str(id_text)
+            .map_err(|e| internal("SYNC_UNIT_ID", format!("{code} {id_text}：{e}")))?;
+        let key = unit_key(code, &id).map_err(super::protocol)?;
+        if unit.merge == Merge::L
+            && let Some(head) = super::plan::read_head(tx, project, &key)?
+        {
+            let synced: Option<Value> = head
+                .mirror_json
+                .as_deref()
+                .filter(|_| !head.deleted)
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|e| internal("SYNC_STATE", format!("{key}：{e}")))?;
+            let mine = super::units::read_row(tx, unit, project, &id, site)?.map(|c| c.mirror);
+            if mine.clone().map(Value::Object) != synced {
+                keep_as_conflict(tx, project, &key, &head.rev, mine, now_ms)?;
+                out.conflicts += 1;
             }
         }
-        tx.execute(
-            "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES (?1, ?2, ?3)",
-            params![project, code, id_text],
-        )?;
-        out.republished += 1;
+        match by_project.iter_mut().find(|(p, _)| p == project) {
+            Some((_, list)) => list.push((code.clone(), id)),
+            None => by_project.push((project.clone(), vec![(code.clone(), id)])),
+        }
+        out.restored += 1;
+    }
+    for (project, list) in &by_project {
+        super::apply::restore_units(tx, project, list)?;
     }
     Ok(out)
 }
 
-/// 收件表里还没应用的整行版本：`(项目, 单元键)` → 其中最大的 rev。
-fn unapplied_versions(tx: &Transaction<'_>) -> rusqlite::Result<HashMap<(String, String), String>> {
-    let mut out: HashMap<(String, String), String> = HashMap::new();
-    let mut st =
-        tx.prepare("SELECT project_id, tx_json FROM sync_inbox WHERE state <> 'APPLIED'")?;
-    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-    for row in rows {
-        let (project, text) = row?;
-        let value: Value =
-            serde_json::from_str(&text).map_err(|e| internal("SYNC_INBOX", e.to_string()))?;
-        let rec = TxRecord::parse(&value).map_err(super::protocol)?;
-        for op in &rec.ops {
-            if let OpKind::L { r, .. } = &op.kind {
-                let key = unit_key(&op.t, &op.id).map_err(super::protocol)?;
-                let rev = r.to_string();
-                let slot = out.entry((project.clone(), key)).or_default();
-                if rev > *slot {
-                    *slot = rev;
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// 本机这一版存成只在本机的冲突（`QUARANTINE`）。没有真正的版本号：`lost_rev` 用 `local:<发现时间>` 标出来源，
-/// 冲突 ID 与合并冲突同一算法（§6.4），同一次恢复重复执行不会多存。行已删除时 `lost_json` 为空（本机删掉了它）。
+/// 本机这一版存成只在本机的冲突（`QUARANTINE`），`won_rev` 是恢复到的同步版本。本机这一版没有真正的版本号：
+/// `lost_rev` 用 `local:<发现时间>` 标出来源，冲突 ID 与合并冲突同一算法（§6.4）。行已删除时 `lost_json` 为空
+/// （本机删掉了它）。
 fn keep_as_conflict(
     tx: &Transaction<'_>,
     project: &str,

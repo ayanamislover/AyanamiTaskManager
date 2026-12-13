@@ -192,9 +192,28 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   await expect(desk.getByText("检测到库被外部修改，已暂停上传")).toBeVisible();
   await shoot(desk, "wi11-desk-paused-zh.png", [codeBox.locator(".atm-pairing-code")]);
   await desk.getByRole("button", { name: "继续同步" }).click();
+  // 外部内容不同步：按同步版本恢复，原内容进本机冲突记录（评审 min-WI11-r2 重新评估）。
   await expect(page.getByText("已继续同步").first()).toBeVisible({ timeout: 30_000 });
   await expect(desk.getByText("检测到库被外部修改，已暂停上传")).toHaveCount(0);
   await expect(desk.locator(".atm-sync-lamp")).toHaveText("正常", { timeout: 30_000 });
+  const check = new Database(e2eDatabase(), { readonly: true });
+  const after = check.prepare("SELECT description FROM projects WHERE code = ?").get(project) as {
+    description: string;
+  };
+  const kept = check
+    .prepare(
+      "SELECT count(*) AS n FROM sync_conflicts WHERE source = 'QUARANTINE' AND instr(lost_json, 'changed outside ATM') > 0",
+    )
+    .get() as { n: number };
+  const sent = check
+    .prepare(
+      "SELECT count(*) AS n FROM sync_outbox WHERE instr(tx_json, 'changed outside ATM') > 0",
+    )
+    .get() as { n: number };
+  check.close();
+  expect(after.description).toBe("desk e2e");
+  expect(kept.n).toBe(1);
+  expect(sent.n).toBe(0);
 
   // 退出要二次确认，并说明退出后暂时不能重新加入。先取消，再确认。
   await desk.getByRole("button", { name: "退出同步" }).click();
