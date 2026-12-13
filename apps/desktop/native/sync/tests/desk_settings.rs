@@ -1,7 +1,7 @@
 //! 设置页「多台电脑」用到的入口（ADR-019 WI-11 最小，ATM-D-796）：开启时复用手机同步保存的中继、状态里给界面的
-//! 字段（本机名、中继是否就绪、最近一轮的时间与结果）、出站整体暂停（ATM-D-794）后的「继续同步」（第 2 轮评审重新评估：
-//! 暂停期间没发出去的本机内容一律不发出去，按同步版本恢复，原内容进本机冲突记录）；加入的应答丢了能重试、改名后能
-//! 重新加入（R1-2、R2-4）；退出等界面发起的同步结束（R1-3）。
+//! 字段（本机名、中继是否就绪、最近一轮的时间与结果）、出站整体暂停（ATM-D-794）后的「继续同步」（按当前内容作为新
+//! 修改发出，重叠的修改按合并规则取较新、另一版进冲突记录，ATM-D-796）；加入的应答丢了能重试、改名后能重新加入
+//! （R1-2、R2-4）；退出等界面发起的同步结束（R1-3）。
 
 mod support;
 
@@ -124,104 +124,69 @@ fn public_errors_keep_the_codes_the_settings_page_reads() {
     assert!(!message.contains(TOKEN), "{message}");
 }
 
-fn sent_text(w: &World, needle: &str) -> i64 {
+fn conflicts_holding(w: &World, needle: &str) -> Vec<String> {
+    let needle = needle.to_owned();
     w.service
         .store()
         .read(move |tx| {
-            tx.query_row(
-                "SELECT count(*) FROM sync_outbox WHERE instr(tx_json, ?1) > 0",
-                [needle],
-                |r| r.get::<_, i64>(0),
-            )
-        })
-        .unwrap()
-}
-
-fn quarantined(w: &World) -> Vec<String> {
-    w.service
-        .store()
-        .read(|tx| {
             tx.prepare(
-                "SELECT coalesce(lost_json, '') FROM sync_conflicts
-                  WHERE source = 'QUARANTINE' AND publishable = 0 ORDER BY unit_key",
+                "SELECT source FROM sync_conflicts WHERE instr(coalesce(lost_json, ''), ?1) > 0",
             )?
-            .query_map([], |r| r.get::<_, String>(0))?
+            .query_map([needle], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()
         })
         .unwrap()
 }
 
-/// 「继续同步」（ATM-D-794，第 2 轮重新评估）：库外改了一个同步中的任务的标题，出站整体暂停；暂停期间 ATM 又改了
-/// 另一个任务的描述、新建了一个任务。点「继续同步」后：两处改动都按同步版本恢复、原内容进本机冲突记录，一个字都没
-/// 发出去；新建的任务从没发出过，原样留在本机。另一台什么都没收到，之后照常双向同步。
+/// 「继续同步」（ATM-D-794）：库外改了一个同步中的任务，出站整体暂停、另一台收不到；暂停期间 ATM 又新建了一个任务。
+/// 用户点「继续同步」后按当前内容发出：另一台拿到库外改的标题和新建的任务，暂停解除。之后照常双向同步。
 #[test]
-fn resuming_restores_what_was_held_and_keeps_it_as_conflicts() {
+fn resuming_publishes_what_was_held_and_lifts_the_pause() {
     let relay = MemoryRelay::new(false);
     let a = world("desk-settings-resume-a", &[("PA", "PA", true)]);
     let b = world("desk-settings-resume-b", &[]);
     let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
     let key = a.seed_task("PA", "原来的标题");
-    let other = a.seed_task("PA", "另一个任务");
     let code = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap()["pairingCode"]
         .as_str()
         .unwrap()
         .to_owned();
     db.join(&user(), &code, None).unwrap();
+    assert_eq!(title_of(&b, &key), "原来的标题");
 
     // 没有暂停时点「继续同步」什么都不改。
     let idle = da.resume(&user()).unwrap();
     assert_eq!(
-        (
-            idle["restored"].clone(),
-            idle["conflicts"].clone(),
-            idle["paused"].clone()
-        ),
-        (0.into(), 0.into(), false.into())
+        (idle["republished"].clone(), idle["paused"].clone()),
+        (0.into(), false.into())
     );
 
     rusqlite::Connection::open(a.dir.join("atm.sqlite"))
         .unwrap()
         .execute(
-            "UPDATE work_items SET title = '库外改的标题' WHERE id = ?1",
-            [a.task("PA", &key)["id"].as_str().unwrap()],
+            "UPDATE work_items SET title = '库外改的标题' WHERE project_id = 'PA'",
+            [],
         )
         .unwrap();
-    describe(&a, &other, "暂停期间 ATM 写的描述");
     let fresh = a.seed_task("PA", "暂停期间新建的任务");
     let held = da.sync_now(&user()).unwrap();
     assert!(held.paused && held.uploaded == 0, "{held:?}");
+    assert_eq!(da.status(&user()).unwrap()["paused"], true);
+    db.sync_now(&user()).unwrap();
+    assert_eq!(
+        title_of(&b, &key),
+        "原来的标题",
+        "nothing left while paused"
+    );
 
     let resumed = da.resume(&user()).unwrap();
-    assert_eq!(resumed["conflicts"], 2, "{resumed}");
+    assert!(resumed["republished"].as_u64().unwrap() >= 2, "{resumed}");
     assert_eq!(resumed["paused"], false, "{resumed}");
     assert_eq!(resumed["round"]["ok"], true, "{resumed}");
-    assert_eq!(
-        title_of(&a, &key),
-        "原来的标题",
-        "restored to the synced version"
-    );
-    assert_eq!(description_of(&a, &other), "");
-    assert_eq!(
-        title_of(&a, &fresh),
-        "暂停期间新建的任务",
-        "never sent, stays local"
-    );
-    let kept = quarantined(&a);
-    assert!(kept.iter().any(|k| k.contains("库外改的标题")), "{kept:?}");
-    assert!(
-        kept.iter().any(|k| k.contains("暂停期间 ATM 写的描述")),
-        "{kept:?}"
-    );
-    for text in [
-        "库外改的标题",
-        "暂停期间 ATM 写的描述",
-        "暂停期间新建的任务",
-    ] {
-        assert_eq!(sent_text(&a, text), 0, "{text} never reached the outbox");
-    }
+    assert_eq!(da.status(&user()).unwrap()["paused"], false);
     db.sync_now(&user()).unwrap();
-    assert_eq!(title_of(&b, &key), "原来的标题");
-    assert!(!b.task_keys("PA").contains(&fresh));
+    assert_eq!(title_of(&b, &key), "库外改的标题");
+    assert_eq!(title_of(&b, &fresh), "暂停期间新建的任务");
 
     let later = a.seed_task("PA", "继续同步之后建的任务");
     da.sync_now(&user()).unwrap();
@@ -229,7 +194,7 @@ fn resuming_restores_what_was_held_and_keeps_it_as_conflicts() {
     assert_eq!(title_of(&b, &later), "继续同步之后建的任务");
 }
 
-/// 退出之后（范围已关）库外又改了库：「继续同步」只清掉暂停记录，不恢复、不捕获，手机同步的出口不再被挡住。
+/// 退出之后（范围已关）库外又改了库：「继续同步」只清掉暂停记录，不重新捕获，手机同步的出口不再被挡住。
 #[test]
 fn resuming_after_leaving_only_clears_the_pause() {
     let relay = MemoryRelay::new(false);
@@ -248,7 +213,7 @@ fn resuming_after_leaving_only_clears_the_pause() {
     let outbox = |sql: &str| raw.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
     let sent = outbox("SELECT count(*) FROM sync_outbox");
     let resumed = da.resume(&user()).unwrap();
-    assert_eq!(resumed["restored"], 0, "{resumed}");
+    assert_eq!(resumed["republished"], 0, "{resumed}");
     assert_eq!(resumed["paused"], false, "{resumed}");
     assert_eq!(resumed["round"], Value::Null, "{resumed}");
     assert_eq!(outbox("SELECT count(*) FROM sync_outbox"), sent);
@@ -386,10 +351,11 @@ fn scalar(w: &World, sql: &str) -> i64 {
         .unwrap()
 }
 
-/// 评审给的顺序：A 暂停（库外改了标题）→ B 改了同一个任务的描述（标题与描述同在 `wic` 单元）并上传 → A 继续同步
-/// → 双方再同步。B 的描述两边都在；A 的标题恢复为同步版本，库外的标题在 A 的冲突记录里、从没发出去过。
+/// R1-1 的完整顺序（按 ATM-D-796 重新判定为非阻塞，这里核对合并规则确实兜住）：A 暂停（库外改了标题）→ B 改了
+/// 同一个任务的描述（标题与描述同在 `wic` 单元）并上传 → A 继续同步（按当前内容作为新修改发出）→ 双方再同步。
+/// 两边最终一致，取较新的那一版（A 继续同步时发出的）；被盖掉的 B 那一版在两边的 `sync_conflicts` 里，没有静默丢失。
 #[test]
-fn resuming_keeps_what_the_other_computer_changed_meanwhile() {
+fn overlapping_edits_keep_the_newer_and_record_the_other_as_a_conflict() {
     let relay = MemoryRelay::new(false);
     let a = world("desk-settings-r1-1-a", &[("PA", "PA", true)]);
     let b = world("desk-settings-r1-1-b", &[]);
@@ -416,18 +382,20 @@ fn resuming_keeps_what_the_other_computer_changed_meanwhile() {
     db.sync_now(&user()).unwrap();
     da.sync_now(&user()).unwrap();
 
+    let final_of = |w: &World| (title_of(w, &key), description_of(w, &key));
+    assert_eq!(final_of(&a), final_of(&b), "both computers agree");
+    assert_eq!(
+        final_of(&a),
+        ("库外改的标题".to_owned(), String::new()),
+        "the newer version (sent by resume) wins"
+    );
     for (w, who) in [(&a, "A"), (&b, "B")] {
         assert_eq!(
-            description_of(w, &key),
-            "B 写的描述",
-            "{who} keeps B's change"
+            conflicts_holding(w, "B 写的描述"),
+            ["MERGE"],
+            "{who} keeps B's overwritten version as a merge conflict"
         );
-        assert_eq!(title_of(w, &key), "原来的标题", "{who}");
     }
-    let kept = quarantined(&a);
-    assert!(kept.iter().any(|k| k.contains("库外改的标题")), "{kept:?}");
-    assert_eq!(sent_text(&a, "库外改的标题"), 0, "never sent");
-    assert!(quarantined(&b).is_empty());
 }
 
 /// R1-2：名册写成了、应答丢了；再用同一个配对码加入，沿用上一次的身份，名册认出是同一台，不报同名。

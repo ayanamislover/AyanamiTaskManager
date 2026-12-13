@@ -11,7 +11,8 @@
 //! leave()                       停轮询 → 删范围、项目 LEFT、空间 PAUSED → 删本机的机器空间密钥。本机数据原样保留
 //! sync_now() / status()         立即同步一轮 / 状态（不含任何秘密；ACTIVE 却没有密钥时报 DESK_CREDENTIALS_MISSING）
 //! enable_with_saved_relay(名字)  设置页的开启：中继地址与 token 复用「手机同步」保存的那一份（WI-11 最小）
-//! resume()                      设置页的「继续同步」：解除出站整体暂停（ATM-D-794），按当前内容发布暂停期间的本机修改
+//! resume()                      设置页的「继续同步」：解除出站整体暂停（ATM-D-794），按当前内容发布暂停期间的本机修改，
+//!                                重叠的修改按合并规则取较新、另一版进冲突记录
 //! start() / stop()              宿主：开着同步就起轮询；退出时停
 //! ```
 //!
@@ -294,9 +295,10 @@ impl DeskAdmin {
         self.enable(principal, &relay_url, &token, name)
     }
 
-    /// 「继续同步」：解除出站整体暂停（ATM-D-794）。暂停期间没发出去的本机内容一律不发出去：改过的条目按同步版本
-    /// 恢复，当前内容存进本机冲突记录（`atm_store::sync::lifecycle::release_paused`，评审 min-WI11-r2 重新评估）。
-    /// 解除之后立即同步一轮，结果照实给出。
+    /// 「继续同步」：解除出站整体暂停（ATM-D-794），把暂停期间积下的本机修改按当前内容作为新修改发出，再立即同步
+    /// 一轮（`atm_store::sync::lifecycle::release_paused`）。与另一台电脑重叠的修改交给现有的合并规则：取较新的
+    /// 那一版，另一版进 `sync_conflicts`（ATM-D-796「冲突罕见，按已实现的取较新加冲突记录即可」；第 3 轮评审后重新
+    /// 评估，取代之前的预拉取与恢复）。
     ///
     /// 本机在空间里却读不出同步密钥时直接拒绝（`DESK_CREDENTIALS_MISSING`），暂停原样保留（评审 R2-3）。已经退出的
     /// 只清掉暂停记录。
@@ -308,17 +310,15 @@ impl DeskAdmin {
             None => None,
         };
         let member = connector.is_some();
-        let now = now_ms();
-        let released = self
+        let republished = self
             .o
             .service
             .store()
-            .write(move |tx| lifecycle::release_paused(tx, member, now))
+            .write(move |tx| lifecycle::release_paused(tx, member))
             .map_err(local)?;
         let round = connector.map(|c| c.sync_now());
         Ok(json!({
-            "restored": released.restored,
-            "conflicts": released.conflicts,
+            "republished": republished,
             "paused": self.o.service.sync_paused(&reader())?,
             "round": round.as_ref().map(round_value),
         }))

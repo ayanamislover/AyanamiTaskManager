@@ -61,12 +61,11 @@ export type DeskJoinResult = {
 };
 
 /**
- * 「继续同步」：暂停期间没发出去的本机内容不发出去。`restored` 个单元按同步版本恢复，其中 `conflicts` 个的本机内容
- * 与同步版本不同，存进了本机冲突记录（可找回）。
+ * 「继续同步」：暂停期间积下的 `republished` 个本机修改按当前内容作为新修改发出。与另一台电脑重叠的修改按较新的为准，
+ * 另一版进冲突记录（同步的合并规则，ATM-D-796）。
  */
 export type DeskResumeResult = {
-  restored: number;
-  conflicts: number;
+  republished: number;
   paused: boolean;
   round: DeskRound | null;
 };

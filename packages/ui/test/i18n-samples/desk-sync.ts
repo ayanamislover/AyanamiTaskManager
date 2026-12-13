@@ -15,7 +15,4 @@ export const samples: SamplesOf<typeof zh> = {
     countdown: [["1:59"]],
   },
   copyFailed: [["Access denied"]],
-  notify: {
-    resumedRestored: [[1], [3]],
-  },
 };

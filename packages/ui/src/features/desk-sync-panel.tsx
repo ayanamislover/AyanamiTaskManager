@@ -102,9 +102,9 @@ export function DeskSyncPanel({
     });
   const resume = () =>
     actions.run("resume", async () => {
-      const resumed = await client.resumeDesk();
+      await client.resumeDesk();
       await refresh();
-      notify(resumed.conflicts ? t.notify.resumedRestored(resumed.conflicts) : t.notify.resumed);
+      notify(t.notify.resumed);
     });
   const leave = async () => {
     const confirmed = await dialogs.confirm({
