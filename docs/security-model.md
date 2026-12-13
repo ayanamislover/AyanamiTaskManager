@@ -41,7 +41,7 @@ Bearer token 是本地调用认证凭据。不要把它写入仓库、日志、A
 
 ### 多台电脑同步（可选，默认关闭）
 
-用途是同一个人在自己的两台电脑之间接力（ATM-D-796）。协议见 [multi-device-sync.md](multi-device-sync.md)，决策见 [ADR-019](adr/ADR-019-cross-device-sync.md)。
+用途是同一个人在自己的两台电脑之间接力（ATM-D-796）。协议见 [multi-device-sync.md](multi-device-sync.md)，决策见 [ADR-019](adr/ADR-019-cross-device-sync.md)，操作步骤见 [multi-device-setup.md](multi-device-setup.md)。
 
 - **密钥存在哪里。** 中继地址、中继 token 与机器空间密钥由宿主进程内的 `atm-sync` 用 DPAPI（当前用户）加密，和手机同步放在同一个文件 `<数据目录>\sync\secrets.dpapi.json` 里，条目名是 `desk-relay-url`、`desk-relay-token`、`desk-space-secret`。另有一项 `desk-pending-join`，记的是加入到一半时的登记身份，不是秘密。DPAPI 自检不通过时，开启和加入在发出第一个请求之前就会拒绝（`SECRET_STORE_UNAVAILABLE`），不会退回明文。这些秘密不进库：任何表里都没有，包括事件、全局流、发件表、收件表和冲突记录。它们也不进整库备份（备份只含 `atm.sqlite` 与附件）、项目导出包、日志、`/desk/status` 和同步结果。错误文字只用本地文案，不带中继原文。恢复一份开着同步的整库备份后，库里记着「在空间里」，但这台机器上已经没有对应密钥，此时状态报 `DESK_CREDENTIALS_MISSING`，不会把数据传到别处。退出同步会删掉全部 `desk-*` 条目，手机同步的条目原样保留。
 - **云端只看到密文。** 机器空间有自己的 32 字节密钥。它经 HKDF（salt 为 `atm-desk/v1`，与手机的 `atm-sync/v1` 分开）派生出 AES-256-GCM 子密钥，AAD 绑定文档键。所有文档都在 `atm2/<空间>/` 下，与手机的 `atm1/` 互不重叠，项目 ID 和项目代码只以 HMAC 的形式出现在键名里。中继和拿到 token 的人能看到这些：键名、大小、时间，以及每台机器各自写了多少批。他们能扣住、删除、回放或回滚密文，但读不到内容，也伪造不出能通过校验的事务。
