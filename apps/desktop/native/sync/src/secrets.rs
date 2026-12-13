@@ -112,8 +112,15 @@ pub struct DpapiSecretStore<C: Cipher = Dpapi> {
     path: PathBuf,
     cipher: Option<C>,
     available: bool,
-    /// 读改写之间不让别的写插进来（2.x 靠「先加密，读和写之间没有 await」）。
-    lock: Mutex<()>,
+}
+
+/// 读改写之间不让别的写插进来（2.x 靠「先加密，读和写之间没有 await」）。整个进程一把：宿主里手机同步的连接器与
+/// 多台电脑的管理入口各开一个实例、读改写同一个文件，锁放在实例里就互相挡不住，一边的写会被另一边整份盖掉；
+/// 临时文件名 `<文件>.<pid>.tmp` 在同一进程里也是同一个（评审 min-r1 R1-12）。
+static FILE_LOCK: Mutex<()> = Mutex::new(());
+
+fn file_lock() -> std::sync::MutexGuard<'static, ()> {
+    FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl<C: Cipher> DpapiSecretStore<C> {
@@ -124,7 +131,6 @@ impl<C: Cipher> DpapiSecretStore<C> {
             path: directory.join(FILE_NAME),
             cipher,
             available,
-            lock: Mutex::new(()),
         }
     }
 
@@ -164,7 +170,7 @@ impl<C: Cipher> DpapiSecretStore<C> {
                 .protect(value.as_bytes())
                 .ok_or(SecretError::Protect)?,
         );
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = file_lock();
         let mut values = load(&self.path);
         match values.iter_mut().find(|(k, _)| k == name.as_str()) {
             Some(entry) => entry.1 = sealed,
@@ -175,7 +181,7 @@ impl<C: Cipher> DpapiSecretStore<C> {
 
     /// 不可用时也能删（清除不会让明文落盘）。本来就没有就不碰文件。
     pub fn remove(&self, name: SecretName) -> Result<(), SecretError> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = file_lock();
         let mut values = load(&self.path);
         let before = values.len();
         values.retain(|(k, _)| k != name.as_str());

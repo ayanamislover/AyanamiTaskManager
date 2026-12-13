@@ -20,7 +20,7 @@
 //! （§6.14.2、§6.14.3：现在报 `DESK_STREAM_TAKEN`，这条流停止上传）、中继时间校准（`atm_store::sync::set_clock`）、
 //! 读取重启。配对、加入空间、发布与订阅项目也不在这里（WI-09）：只认库里已经在同步的项目。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -54,7 +54,13 @@ pub struct DeskOptions {
     pub keys: DeskKeys,
     /// 轮询间隔；省略时 `POLL`（§1）。
     pub poll: Option<Duration>,
+    /// 一轮里应用了远端修改、或新订阅了项目时，逐个项目代码通知一次（[`Changed`]）。
+    pub changed: Option<Changed>,
 }
+
+/// 「这个项目的内容被同步改过了」的通知（项目代码）。宿主把它接到手机同步的快照去抖上：远端事务里不一定带事件
+/// （加入时拉下来的初始事务就不带），手机同步按全局流标脏的观察线程看不到这些修改（评审 min-r1 R1-13）。
+pub type Changed = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// 一轮的结果。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -99,6 +105,7 @@ struct Inner {
     space_id: String,
     keys: DeskKeys,
     poll: Duration,
+    changed: Option<Changed>,
     /// 同一时刻只有一轮；里面是本进程读过的批键 → 它的末尾 `q`（不用每轮重读已经收下的最后一批）。
     round: Mutex<HashMap<String, u64>>,
     last: Mutex<Option<Result<Round, Failure>>>,
@@ -139,6 +146,7 @@ impl DeskConnector {
                 space_id: o.space_id,
                 keys: o.keys,
                 poll: o.poll.unwrap_or(POLL),
+                changed: o.changed,
                 round: Mutex::new(HashMap::new()),
                 last: Mutex::new(None),
                 last_at: Mutex::new(None),
@@ -218,9 +226,10 @@ impl Inner {
         (r.uploaded, r.paused) = self.upload()?;
         r.paused |= settled.paused;
         r.received = self.pull(seen)?;
-        let (applied, failed, paused) = self.apply()?;
+        let (applied, failed, paused, touched) = self.apply()?;
         (r.applied, r.failed) = (applied, failed);
         r.paused |= paused;
+        self.notify(&settled.subscribed, &touched)?;
         r.staged = self
             .service
             .store()
@@ -233,6 +242,35 @@ impl Inner {
             })
             .map_err(local)? as usize;
         Ok(r)
+    }
+
+    /// 新订阅的（代码）与应用了远端修改的（项目 ID）项目逐个通知一次；知识库不算。
+    fn notify(&self, subscribed: &[String], applied: &BTreeSet<String>) -> Result<(), Failure> {
+        let Some(changed) = &self.changed else {
+            return Ok(());
+        };
+        let ids: Vec<String> = applied.iter().filter(|p| !p.is_empty()).cloned().collect();
+        let mut codes: BTreeSet<String> = self
+            .service
+            .store()
+            .read(move |tx| {
+                let mut st = tx.prepare("SELECT code FROM projects WHERE id = ?1")?;
+                let mut out = Vec::new();
+                for id in &ids {
+                    if let Some(code) = st.query_row([id], |r| r.get::<_, String>(0)).optional()? {
+                        out.push(code);
+                    }
+                }
+                Ok::<_, rusqlite::Error>(out)
+            })
+            .map_err(local)?
+            .into_iter()
+            .collect();
+        codes.extend(subscribed.iter().cloned());
+        for code in &codes {
+            changed(code);
+        }
+        Ok(())
     }
 
     fn scope(&self, project: &str) -> Result<Scope, Failure> {
@@ -569,9 +607,11 @@ impl Inner {
     // ---------- 应用 ----------
 
     /// 返回 `(应用了几条, 内部错误几条, 是否因暂停停下)`。
-    fn apply(&self) -> Result<(usize, usize, bool), Failure> {
+    /// `(应用的条数, 出内部错误的条数, 是否因暂停停下, 应用过的项目 ID)`。
+    fn apply(&self) -> Result<(usize, usize, bool, BTreeSet<String>), Failure> {
         let store = self.service.store();
         let (mut applied, mut broken) = (0, HashSet::new());
+        let mut touched = BTreeSet::new();
         loop {
             let queue = store.read(|tx| apply::queue(tx)).map_err(local)?;
             let mut progressed = false;
@@ -584,8 +624,9 @@ impl Inner {
                     Ok(Outcome::Applied) => {
                         applied += 1;
                         progressed = true;
+                        touched.insert(p);
                     }
-                    Ok(Outcome::Paused) => return Ok((applied, broken.len(), true)),
+                    Ok(Outcome::Paused) => return Ok((applied, broken.len(), true, touched)),
                     Ok(Outcome::Staged(_) | Outcome::Skipped) => {}
                     Err(_) => {
                         broken.insert((p, s, q));
@@ -593,7 +634,7 @@ impl Inner {
                 }
             }
             if !progressed {
-                return Ok((applied, broken.len(), false));
+                return Ok((applied, broken.len(), false, touched));
             }
         }
     }

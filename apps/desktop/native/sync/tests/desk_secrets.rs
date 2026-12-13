@@ -242,6 +242,8 @@ fn without_os_encryption_nothing_is_sent_and_nothing_is_saved() {
         .as_str()
         .unwrap()
         .to_owned();
+    // 开启之后后台轮询立刻跑一轮：停下等它做完，下面的计数只算加入的请求。
+    good.stop();
     let sent = relay.request_count();
     refused(da.join(&user(), &code, None));
     assert_eq!(relay.request_count(), sent, "the join sent nothing");

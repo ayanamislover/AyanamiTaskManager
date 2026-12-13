@@ -260,6 +260,10 @@ mod tests {
         assert!(is_task_key("ATM-T-0001"));
         assert!(is_task_key("A-T-1234-T-5678"));
         assert!(is_task_key("A-T--T-1234"));
+        // 多台电脑同步的机器段（WI-01 的 `S<home>`）：手机卡片、派单与回执里的编号照样认得（WI-13）。
+        assert!(is_task_key("ATM-S1-T-0001"));
+        assert!(is_task_key("MY-APP-S12-T-0042"));
+        assert!(!is_task_key("ATM-S2-T-0001~7RX4QD"));
         assert!(!is_task_key("ATM-T-001"));
         assert!(!is_task_key("atm-T-0001"));
         assert!(!is_task_key("-T-0001"));

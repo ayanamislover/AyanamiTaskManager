@@ -316,7 +316,8 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
     if let Some(m) = p.mobile {
         entries.mobile = Some(start_mobile(m, &entries.svc, p.layout, p.legacy, p.version));
         // 10. 多台电脑同步（ADR-019 WI-09 最小）：开着同步就起轮询；没开就只建出管理入口（界面在 WI-11 接）。
-        entries.desk = Some(start_desk(m, &entries.svc, p.layout, p.version));
+        let features = entries.mobile.clone();
+        entries.desk = Some(start_desk(m, &entries.svc, p.layout, p.version, features));
     }
 
     Ok(entries)
@@ -393,6 +394,7 @@ fn start_desk(
     svc: &Arc<Service>,
     layout: &Layout,
     version: &str,
+    mobile: Option<Arc<atm_dispatch::mobile::Features>>,
 ) -> Arc<atm_sync::desk_admin::DeskAdmin> {
     let desk = Arc::new(atm_sync::desk_admin::DeskAdmin::new(
         atm_sync::desk_admin::DeskAdminOptions {
@@ -404,6 +406,14 @@ fn start_desk(
             poll: None,
         },
     ));
+    // 同步改了哪个项目，手机快照就重建哪个（远端事务不一定带事件，手机同步的观察线程看不到，评审 min-r1 R1-13）。
+    if let Some(features) = mobile {
+        desk.on_change(Arc::new(move |code: &str| {
+            if let Some(sync) = features.sync_if_ready() {
+                sync.mark_dirty(Some(code));
+            }
+        }));
+    }
     if let Err(e) = desk.start() {
         m.log
             .warn("多台电脑同步没有起来", &json!({ "error": e.to_string() }));

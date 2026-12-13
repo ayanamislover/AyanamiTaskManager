@@ -43,6 +43,7 @@ fn connector(w: &World, relay: &MemoryRelay, poll: Duration) -> DeskConnector {
         space_id: SPACE.into(),
         keys: DeskKeys::derive(SECRET).unwrap(),
         poll: Some(poll),
+        changed: None,
     })
 }
 

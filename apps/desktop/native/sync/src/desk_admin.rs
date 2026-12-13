@@ -44,7 +44,7 @@ use atm_sync_protocol::encoding::{random_bytes, to_hex};
 use serde_json::{Value, json};
 
 use crate::config::{DEFAULT_APP_ID, default_device_name, hostname};
-use crate::desk::{DeskConnector, DeskOptions, Round, read_doc};
+use crate::desk::{Changed, DeskConnector, DeskOptions, Round, read_doc};
 use crate::errors::Failure;
 use crate::outbound;
 use crate::relay::{RelayClient, RelayClientOptions};
@@ -80,6 +80,8 @@ pub struct DeskAdmin {
     /// 设置页的操作串行。
     admin: Mutex<()>,
     connector: Mutex<Option<Arc<DeskConnector>>>,
+    /// 交给连接器的「项目被同步改过了」通知（[`DeskAdmin::on_change`]）。
+    changed: Mutex<Option<Changed>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -107,7 +109,14 @@ impl DeskAdmin {
             o,
             admin: Mutex::new(()),
             connector: Mutex::new(None),
+            changed: Mutex::new(None),
         }
+    }
+
+    /// 宿主接线：同步改了哪个项目就告诉谁（手机同步的快照去抖，评审 min-r1 R1-13）。在 [`start`](Self::start)
+    /// 之前调用；之后才建出的连接器（开启、加入）同样带上。
+    pub fn on_change(&self, changed: Changed) {
+        *lock(&self.changed) = Some(changed);
     }
 
     fn client(&self, relay_url: &str, token: &str) -> Result<RelayClient, Failure> {
@@ -186,6 +195,7 @@ impl DeskAdmin {
             space_id: c.space_id.clone(),
             keys: DeskKeys::derive(&c.secret)?,
             poll: self.o.poll,
+            changed: lock(&self.changed).clone(),
         }));
         *slot = Some(made.clone());
         Ok(made)
