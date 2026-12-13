@@ -39,6 +39,17 @@ Bearer token 是本地调用认证凭据。不要把它写入仓库、日志、A
 - **手机只能发白名单命令。** 仅「建任务」与「对已有任务派单」两种；命令 ID 同时是幂等键（`op_id = mobile:<命令 ID>`），重放不会建第二个任务；早于 7 天的命令被拒。建出的任务以 USER 身份落账，与在桌面端点「新建任务」等价。
 - **撤销。** 「重置配对」轮换空间 ID 与密钥并删除旧空间里的全部文档，旧手机随即无法解密新数据；吊销中继 token 属于中继自身的管理动作。
 
+### 多台电脑同步（可选，默认关闭）
+
+用途是同一个人在自己的两台电脑之间接力（ATM-D-796）。协议见 [multi-device-sync.md](multi-device-sync.md)，决策见 [ADR-019](adr/ADR-019-cross-device-sync.md)。
+
+- **密钥存在哪里。** 中继地址、中继 token 与机器空间密钥由宿主进程内的 `atm-sync` 用 DPAPI（当前用户）加密，和手机同步放在同一个文件 `<数据目录>\sync\secrets.dpapi.json` 里，条目名是 `desk-relay-url`、`desk-relay-token`、`desk-space-secret`。另有一项 `desk-pending-join`，记的是加入到一半时的登记身份，不是秘密。DPAPI 自检不通过时，开启和加入在发出第一个请求之前就会拒绝（`SECRET_STORE_UNAVAILABLE`），不会退回明文。这些秘密不进库：任何表里都没有，包括事件、全局流、发件表、收件表和冲突记录。它们也不进整库备份（备份只含 `atm.sqlite` 与附件）、项目导出包、日志、`/desk/status` 和同步结果。错误文字只用本地文案，不带中继原文。恢复一份开着同步的整库备份后，库里记着「在空间里」，但这台机器上已经没有对应密钥，此时状态报 `DESK_CREDENTIALS_MISSING`，不会把数据传到别处。退出同步会删掉全部 `desk-*` 条目，手机同步的条目原样保留。
+- **云端只看到密文。** 机器空间有自己的 32 字节密钥。它经 HKDF（salt 为 `atm-desk/v1`，与手机的 `atm-sync/v1` 分开）派生出 AES-256-GCM 子密钥，AAD 绑定文档键。所有文档都在 `atm2/<空间>/` 下，与手机的 `atm1/` 互不重叠，项目 ID 和项目代码只以 HMAC 的形式出现在键名里。中继和拿到 token 的人能看到这些：键名、大小、时间，以及每台机器各自写了多少批。他们能扣住、删除、回放或回滚密文，但读不到内容，也伪造不出能通过校验的事务。
+- **配对码 `atmd1:` 是完整凭据。** 码里带着中继地址、中继 token 和空间密钥。拿到它的人能读出空间里的全部数据，也能冒充任意机器号写入。码只在设置页由用户点「开启同步」或「重新获取」后显示，不进日志。码里的 24 小时有效期只是防止误用旧码，不是安全边界。手机入口收到 `atmd1:` 会报用途不对（`PAIRING_CODE_WRONG_PURPOSE`）。目前开启同步复用「手机同步」保存的中继 token，所以同一空间里所有电脑和手机用的是同一枚 token。
+- **只有用户能调。** 七个入口是状态、开启、加入、退出、立即同步、重新获取配对码和继续同步，即 `/api/v1/desk/*`，只走 ui-bridge 的 User 主体，与手机同步共用能力 `sync.status`、`sync.configure`、`sync.pairing_create`。Agent HTTP 上同名路由是统一的拒绝桩，直接返回 `403 USER_AUTHORIZATION_REQUIRED`，不读请求体，也不碰服务。状态同样只给用户看。每个入口的第一句都是能力检查，由守卫用例逐个核对。
+- **机器之间互相信任。** 持有空间密钥的电脑可以用任何机器号写入，没有办法单独排除其中一台。
+- **推迟（ATM-D-796）。** 换钥和撤销某台机器都还没做，退出时名册里本机那一条也不会标成撤销。所以现在配对码泄露或一台电脑丢失后，ATM 内部没有补救手段，只能在中继上吊销 token 并删掉 `atm2/<空间>/` 下的文档。这会同时断开用同一枚 token 的手机，而且退出后暂时不能重新加入（`DESK_REJOIN_UNSUPPORTED`）。下面这些也都推迟了：名册里出现陌生机器时的提示、每台电脑各用一枚中继 token、恢复整库备份后找回密钥、中继回滚后的补传。
+
 ### Claude 自动派单（可选，默认关闭）
 
 - 只处理用户明确点名的任务：手机新建任务时勾选「交给 Claude」、对已有任务点「交给 Claude」，或桌面端任务抽屉里的同名按钮。ATM 不会自己挑任务派出。
@@ -86,4 +97,4 @@ ATM 不试图防御以下主体或场景：
 
 ## 自动化守卫
 
-仓库测试绑定以下事实：loopback runtime descriptor schema 与 token 轮换、foreign Origin/错误 Bearer、写入失败整体回滚、随包 Guide/docs 的精确 manifest，2.x 实现上的 WebSocket 认证超时与认证前零业务帧、迁移根 containment 与生产 SQL 无 `ATTACH DATABASE`，以及同步协议的 AAD 绑定、篡改检测、分片提交顺序、命令幂等、同步状态不含密钥、生产代码不含默认中继地址。安装态发布验收还会检查发现文件、旧 token 失效、stdio bridge 和 `%LOCALAPPDATA%\AyanamiTaskManager\docs`。
+仓库测试绑定以下事实：loopback runtime descriptor schema 与 token 轮换、foreign Origin/错误 Bearer、写入失败整体回滚、随包 Guide/docs 的精确 manifest，2.x 实现上的 WebSocket 认证超时与认证前零业务帧、迁移根 containment 与生产 SQL 无 `ATTACH DATABASE`，以及同步协议的 AAD 绑定、篡改检测、分片提交顺序、命令幂等、同步状态不含密钥、生产代码不含默认中继地址；多台电脑同步的秘密不出现在库（含库文件与 WAL 的原始字节）、状态、同步结果、错误文字与云端明文里，系统加密不可用时开启与加入什么都不发也不写，`desk_admin.rs` 的每个入口先查能力（`atm-sync` 的 `tests/desk_secrets.rs`）。安装态发布验收还会检查发现文件、旧 token 失效、stdio bridge 和 `%LOCALAPPDATA%\AyanamiTaskManager\docs`。
