@@ -53,6 +53,8 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   VAULT_STORE_FAILED: "The secret vault couldn't be saved. Nothing was changed.",
   VAULT_DECRYPT_FAILED: "A stored secret couldn't be decrypted. Nothing was changed.",
   VAULT_INVARIANT: "The secret vault failed an internal check, so the change was undone.",
+  PURGE_DESK_SYNCED:
+    "This project is still syncing between computers and can't be deleted permanently. To delete it, leave computer sync first (this version can't rejoin after leaving).",
   RENUMBERED:
     "This number was moved to another item when computers merged. Pick one of the listed items and use its number.",
   SUFFIX:
@@ -89,6 +91,8 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   DPAPI_FAILED:
     "Windows Data Protection (DPAPI) couldn't encrypt the sync key, so it wasn't saved.",
   SECRET_STORE_WRITE_FAILED: "The sync key couldn't be saved.",
+  SECRET_STORE_UNREADABLE:
+    "The sync key file couldn't be read, so it was left untouched to keep the keys already in it (including the other sync's). Check sync\\secrets.dpapi.json in the data folder.",
   RELAY_URL_INSECURE:
     "The relay address must use https. Only local debugging addresses (127.0.0.1 / localhost) may use http.",
   APP_ID_FORMAT: "The app ID can only use lowercase letters, digits, - and _ (2–32 characters).",
@@ -417,6 +421,50 @@ const code: ErrorTexts = {
   ),
   DISPATCH_REQUEST_STATE_LOST: say("ATM lost track of this phone request, so it won't run."),
   DISPATCH_CLOSED: say("ATM is quitting. Try again after it restarts."),
+  DESK_UNAVAILABLE: say("Computer sync isn't available in this ATM host."),
+  DESK_RELAY_MISSING: say("Save a relay address and token under Phone sync first."),
+  DESK_NOT_ENABLED: say("Computer sync isn't on for this computer."),
+  DESK_ALREADY_JOINED: say("This computer is already syncing."),
+  DESK_REJOIN_UNSUPPORTED: say("This computer left sync before and can't rejoin yet."),
+  DESK_CREDENTIALS_MISSING: say(
+    "This computer is in a sync space, but its sync key is missing, so it can't sync.",
+  ),
+  DESK_QUOTA_FULL: say(
+    "Cloud storage is full. Clear old data on the relay or add space, then sync again.",
+  ),
+  DESK_SPACE_TAKEN: say("That sync space already exists on the relay. Try again."),
+  DESK_SPACE_NOT_FOUND: say(
+    "The relay has no such sync space. The pairing code may be out of date.",
+  ),
+  DESK_NAME_TAKEN: say(
+    "A computer with the same name is already in this sync space. Rename this computer, then join.",
+  ),
+  DESK_LEVEL_INCOMPATIBLE: say(
+    "The two computers run incompatible ATM versions. Update the older one first.",
+  ),
+  DESK_ROSTER_BUSY: say("The computer list on the relay kept changing. Try again later."),
+  DESK_ROSTER_INVALID: say("The computer list on the relay couldn't be read."),
+  DESK_MANIFEST_INVALID: say("The project list on the relay couldn't be read."),
+  DESK_STREAM_TAKEN: say(
+    "The sync records on the relay don't match this computer (was the data folder copied?). Uploads from it are paused.",
+  ),
+  DESK_RANDOM_UNAVAILABLE: say("The system random number source isn't available."),
+  DESK_RELAY_FAILED: say("The relay couldn't be reached or refused the request. Try again later."),
+  DESK_FAILED: say("Sync didn't finish. Try again later."),
+  // 电脑同步把密钥存储的子码直接当顶层码回（`desk_admin` 的 `fail(e.reason(), …)`），与手机同步的子码同一句
+  // （评审 sync-tail R2-6）。
+  SECRET_STORE_UNAVAILABLE: say(reasonTexts.SECRET_STORE_UNAVAILABLE as string),
+  SECRET_STORE_UNREADABLE: say(reasonTexts.SECRET_STORE_UNREADABLE as string),
+  SECRET_STORE_WRITE_FAILED: say(reasonTexts.SECRET_STORE_WRITE_FAILED as string),
+  DPAPI_FAILED: say(reasonTexts.DPAPI_FAILED as string),
+  PAIRING_CODE_INVALID: say(
+    "That pairing code isn't valid. Paste the full code from your other computer.",
+  ),
+  PAIRING_CODE_EXPIRED: say("This pairing code has expired. Get a new one."),
+  PAIRING_CODE_WRONG_PURPOSE: say(
+    "This pairing code is for something else (for example, a phone). Get a computer pairing code.",
+  ),
+  ROSTER_FULL: say("This sync space already has the maximum number of computers."),
 };
 
 export const errors: Messages<typeof zh> = {

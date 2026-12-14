@@ -40,6 +40,10 @@ CREATE TABLE sync_applying (singleton INTEGER PRIMARY KEY CHECK (singleton = 1))
 -- 触发器标脏。普通 rowid 表（update_hook 只对 rowid 表触发），不设唯一约束（触发器里不用 UPSERT），flush 自己去重。
 CREATE TABLE sync_dirty (project_id TEXT NOT NULL, unit_type TEXT NOT NULL, unit_id TEXT NOT NULL);
 
+-- 外部修改的证据（WI-03 评审 R7-P1-03）：有范围在捕获时，`sync_schema::WATCHED` 里任何一张表被改，这里至多留
+-- 一行（已有就不加）。本连接留下的由 flush 收回；别的连接留下的让出站整体暂停，直到用户处理（WI-11）。
+CREATE TABLE sync_touch (tbl TEXT NOT NULL);
+
 -- 本机发布过或收到过的单元（引用闭包用）。
 CREATE TABLE sync_known (project_id TEXT NOT NULL, unit_key TEXT NOT NULL, PRIMARY KEY (project_id, unit_key)) WITHOUT ROWID;
 
@@ -359,6 +363,384 @@ CREATE TRIGGER sync_ev_ai AFTER INSERT ON events
 WHEN NOT EXISTS (SELECT 1 FROM sync_applying)
   AND EXISTS (SELECT 1 FROM sync_scope s WHERE s.project_id = NEW.project_id AND s.scope = 'base')
 BEGIN INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES (NEW.project_id, '$ev', json_quote(NEW.id)); END;
+CREATE TRIGGER sync_touch_app_meta_ai AFTER INSERT ON app_meta
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('app_meta'); END;
+CREATE TRIGGER sync_touch_app_meta_au AFTER UPDATE ON app_meta
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('app_meta'); END;
+CREATE TRIGGER sync_touch_app_meta_ad AFTER DELETE ON app_meta
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('app_meta'); END;
+CREATE TRIGGER sync_touch_scope_generations_ai AFTER INSERT ON scope_generations
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('scope_generations'); END;
+CREATE TRIGGER sync_touch_scope_generations_au AFTER UPDATE ON scope_generations
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('scope_generations'); END;
+CREATE TRIGGER sync_touch_scope_generations_ad AFTER DELETE ON scope_generations
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('scope_generations'); END;
+CREATE TRIGGER sync_touch_restore_guard_ai AFTER INSERT ON restore_guard
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('restore_guard'); END;
+CREATE TRIGGER sync_touch_restore_guard_au AFTER UPDATE ON restore_guard
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('restore_guard'); END;
+CREATE TRIGGER sync_touch_restore_guard_ad AFTER DELETE ON restore_guard
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('restore_guard'); END;
+CREATE TRIGGER sync_touch_projects_ai AFTER INSERT ON projects
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('projects'); END;
+CREATE TRIGGER sync_touch_projects_au AFTER UPDATE ON projects
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('projects'); END;
+CREATE TRIGGER sync_touch_projects_ad AFTER DELETE ON projects
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('projects'); END;
+CREATE TRIGGER sync_touch_project_paths_ai AFTER INSERT ON project_paths
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('project_paths'); END;
+CREATE TRIGGER sync_touch_project_paths_au AFTER UPDATE ON project_paths
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('project_paths'); END;
+CREATE TRIGGER sync_touch_project_paths_ad AFTER DELETE ON project_paths
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('project_paths'); END;
+CREATE TRIGGER sync_touch_quick_tasks_ai AFTER INSERT ON quick_tasks
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('quick_tasks'); END;
+CREATE TRIGGER sync_touch_quick_tasks_au AFTER UPDATE ON quick_tasks
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('quick_tasks'); END;
+CREATE TRIGGER sync_touch_quick_tasks_ad AFTER DELETE ON quick_tasks
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('quick_tasks'); END;
+CREATE TRIGGER sync_touch_quick_task_updates_ai AFTER INSERT ON quick_task_updates
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('quick_task_updates'); END;
+CREATE TRIGGER sync_touch_quick_task_updates_au AFTER UPDATE ON quick_task_updates
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('quick_task_updates'); END;
+CREATE TRIGGER sync_touch_quick_task_updates_ad AFTER DELETE ON quick_task_updates
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('quick_task_updates'); END;
+CREATE TRIGGER sync_touch_saved_views_ai AFTER INSERT ON saved_views
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('saved_views'); END;
+CREATE TRIGGER sync_touch_saved_views_au AFTER UPDATE ON saved_views
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('saved_views'); END;
+CREATE TRIGGER sync_touch_saved_views_ad AFTER DELETE ON saved_views
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('saved_views'); END;
+CREATE TRIGGER sync_touch_settings_ai AFTER INSERT ON settings
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('settings'); END;
+CREATE TRIGGER sync_touch_settings_au AFTER UPDATE ON settings
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('settings'); END;
+CREATE TRIGGER sync_touch_settings_ad AFTER DELETE ON settings
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('settings'); END;
+CREATE TRIGGER sync_touch_import_history_ai AFTER INSERT ON import_history
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('import_history'); END;
+CREATE TRIGGER sync_touch_import_history_au AFTER UPDATE ON import_history
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('import_history'); END;
+CREATE TRIGGER sync_touch_import_history_ad AFTER DELETE ON import_history
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('import_history'); END;
+CREATE TRIGGER sync_touch_project_restore_requests_ai AFTER INSERT ON project_restore_requests
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('project_restore_requests'); END;
+CREATE TRIGGER sync_touch_project_restore_requests_au AFTER UPDATE ON project_restore_requests
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('project_restore_requests'); END;
+CREATE TRIGGER sync_touch_project_restore_requests_ad AFTER DELETE ON project_restore_requests
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('project_restore_requests'); END;
+CREATE TRIGGER sync_touch_global_feed_ai AFTER INSERT ON global_feed
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('global_feed'); END;
+CREATE TRIGGER sync_touch_global_feed_au AFTER UPDATE ON global_feed
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('global_feed'); END;
+CREATE TRIGGER sync_touch_global_feed_ad AFTER DELETE ON global_feed
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('global_feed'); END;
+CREATE TRIGGER sync_touch_knowledge_meta_ai AFTER INSERT ON knowledge_meta
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('knowledge_meta'); END;
+CREATE TRIGGER sync_touch_knowledge_meta_au AFTER UPDATE ON knowledge_meta
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('knowledge_meta'); END;
+CREATE TRIGGER sync_touch_knowledge_meta_ad AFTER DELETE ON knowledge_meta
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('knowledge_meta'); END;
+CREATE TRIGGER sync_touch_knowledge_entries_ai AFTER INSERT ON knowledge_entries
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('knowledge_entries'); END;
+CREATE TRIGGER sync_touch_knowledge_entries_au AFTER UPDATE ON knowledge_entries
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('knowledge_entries'); END;
+CREATE TRIGGER sync_touch_knowledge_entries_ad AFTER DELETE ON knowledge_entries
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('knowledge_entries'); END;
+CREATE TRIGGER sync_touch_knowledge_revisions_ai AFTER INSERT ON knowledge_revisions
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('knowledge_revisions'); END;
+CREATE TRIGGER sync_touch_knowledge_revisions_au AFTER UPDATE ON knowledge_revisions
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('knowledge_revisions'); END;
+CREATE TRIGGER sync_touch_knowledge_revisions_ad AFTER DELETE ON knowledge_revisions
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('knowledge_revisions'); END;
+CREATE TRIGGER sync_touch_counters_ai AFTER INSERT ON counters
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('counters'); END;
+CREATE TRIGGER sync_touch_counters_au AFTER UPDATE ON counters
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('counters'); END;
+CREATE TRIGGER sync_touch_counters_ad AFTER DELETE ON counters
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('counters'); END;
+CREATE TRIGGER sync_touch_objectives_ai AFTER INSERT ON objectives
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('objectives'); END;
+CREATE TRIGGER sync_touch_objectives_au AFTER UPDATE ON objectives
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('objectives'); END;
+CREATE TRIGGER sync_touch_objectives_ad AFTER DELETE ON objectives
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('objectives'); END;
+CREATE TRIGGER sync_touch_milestones_ai AFTER INSERT ON milestones
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('milestones'); END;
+CREATE TRIGGER sync_touch_milestones_au AFTER UPDATE ON milestones
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('milestones'); END;
+CREATE TRIGGER sync_touch_milestones_ad AFTER DELETE ON milestones
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('milestones'); END;
+CREATE TRIGGER sync_touch_work_items_ai AFTER INSERT ON work_items
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('work_items'); END;
+CREATE TRIGGER sync_touch_work_items_au AFTER UPDATE ON work_items
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('work_items'); END;
+CREATE TRIGGER sync_touch_work_items_ad AFTER DELETE ON work_items
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('work_items'); END;
+CREATE TRIGGER sync_touch_work_item_relations_ai AFTER INSERT ON work_item_relations
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('work_item_relations'); END;
+CREATE TRIGGER sync_touch_work_item_relations_au AFTER UPDATE ON work_item_relations
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('work_item_relations'); END;
+CREATE TRIGGER sync_touch_work_item_relations_ad AFTER DELETE ON work_item_relations
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('work_item_relations'); END;
+CREATE TRIGGER sync_touch_checklist_items_ai AFTER INSERT ON checklist_items
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('checklist_items'); END;
+CREATE TRIGGER sync_touch_checklist_items_au AFTER UPDATE ON checklist_items
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('checklist_items'); END;
+CREATE TRIGGER sync_touch_checklist_items_ad AFTER DELETE ON checklist_items
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('checklist_items'); END;
+CREATE TRIGGER sync_touch_progress_updates_ai AFTER INSERT ON progress_updates
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('progress_updates'); END;
+CREATE TRIGGER sync_touch_progress_updates_au AFTER UPDATE ON progress_updates
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('progress_updates'); END;
+CREATE TRIGGER sync_touch_progress_updates_ad AFTER DELETE ON progress_updates
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('progress_updates'); END;
+CREATE TRIGGER sync_touch_project_updates_ai AFTER INSERT ON project_updates
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('project_updates'); END;
+CREATE TRIGGER sync_touch_project_updates_au AFTER UPDATE ON project_updates
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('project_updates'); END;
+CREATE TRIGGER sync_touch_project_updates_ad AFTER DELETE ON project_updates
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('project_updates'); END;
+CREATE TRIGGER sync_touch_blockers_ai AFTER INSERT ON blockers
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('blockers'); END;
+CREATE TRIGGER sync_touch_blockers_au AFTER UPDATE ON blockers
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('blockers'); END;
+CREATE TRIGGER sync_touch_blockers_ad AFTER DELETE ON blockers
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('blockers'); END;
+CREATE TRIGGER sync_touch_records_ai AFTER INSERT ON records
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('records'); END;
+CREATE TRIGGER sync_touch_records_au AFTER UPDATE ON records
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('records'); END;
+CREATE TRIGGER sync_touch_records_ad AFTER DELETE ON records
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('records'); END;
+CREATE TRIGGER sync_touch_artifacts_ai AFTER INSERT ON artifacts
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('artifacts'); END;
+CREATE TRIGGER sync_touch_artifacts_au AFTER UPDATE ON artifacts
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('artifacts'); END;
+CREATE TRIGGER sync_touch_artifacts_ad AFTER DELETE ON artifacts
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('artifacts'); END;
+CREATE TRIGGER sync_touch_agents_ai AFTER INSERT ON agents
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('agents'); END;
+CREATE TRIGGER sync_touch_agents_au AFTER UPDATE ON agents
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('agents'); END;
+CREATE TRIGGER sync_touch_agents_ad AFTER DELETE ON agents
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('agents'); END;
+CREATE TRIGGER sync_touch_agent_sessions_ai AFTER INSERT ON agent_sessions
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('agent_sessions'); END;
+CREATE TRIGGER sync_touch_agent_sessions_au AFTER UPDATE ON agent_sessions
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('agent_sessions'); END;
+CREATE TRIGGER sync_touch_agent_sessions_ad AFTER DELETE ON agent_sessions
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('agent_sessions'); END;
+CREATE TRIGGER sync_touch_handoffs_ai AFTER INSERT ON handoffs
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('handoffs'); END;
+CREATE TRIGGER sync_touch_handoffs_au AFTER UPDATE ON handoffs
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('handoffs'); END;
+CREATE TRIGGER sync_touch_handoffs_ad AFTER DELETE ON handoffs
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('handoffs'); END;
+CREATE TRIGGER sync_touch_events_ai AFTER INSERT ON events
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('events'); END;
+CREATE TRIGGER sync_touch_events_au AFTER UPDATE ON events
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('events'); END;
+CREATE TRIGGER sync_touch_events_ad AFTER DELETE ON events
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('events'); END;
+CREATE TRIGGER sync_touch_review_requests_ai AFTER INSERT ON review_requests
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('review_requests'); END;
+CREATE TRIGGER sync_touch_review_requests_au AFTER UPDATE ON review_requests
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('review_requests'); END;
+CREATE TRIGGER sync_touch_review_requests_ad AFTER DELETE ON review_requests
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('review_requests'); END;
+CREATE TRIGGER sync_touch_review_submissions_ai AFTER INSERT ON review_submissions
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('review_submissions'); END;
+CREATE TRIGGER sync_touch_review_submissions_au AFTER UPDATE ON review_submissions
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('review_submissions'); END;
+CREATE TRIGGER sync_touch_review_submissions_ad AFTER DELETE ON review_submissions
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('review_submissions'); END;
+CREATE TRIGGER sync_touch_engineering_project_metrics_ai AFTER INSERT ON engineering_project_metrics
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('engineering_project_metrics'); END;
+CREATE TRIGGER sync_touch_engineering_project_metrics_au AFTER UPDATE ON engineering_project_metrics
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('engineering_project_metrics'); END;
+CREATE TRIGGER sync_touch_engineering_project_metrics_ad AFTER DELETE ON engineering_project_metrics
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('engineering_project_metrics'); END;
+CREATE TRIGGER sync_touch_engineering_work_item_metrics_ai AFTER INSERT ON engineering_work_item_metrics
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('engineering_work_item_metrics'); END;
+CREATE TRIGGER sync_touch_engineering_work_item_metrics_au AFTER UPDATE ON engineering_work_item_metrics
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('engineering_work_item_metrics'); END;
+CREATE TRIGGER sync_touch_engineering_work_item_metrics_ad AFTER DELETE ON engineering_work_item_metrics
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('engineering_work_item_metrics'); END;
+CREATE TRIGGER sync_touch_idempotency_receipts_ai AFTER INSERT ON idempotency_receipts
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('idempotency_receipts'); END;
+CREATE TRIGGER sync_touch_idempotency_receipts_au AFTER UPDATE ON idempotency_receipts
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('idempotency_receipts'); END;
+CREATE TRIGGER sync_touch_idempotency_receipts_ad AFTER DELETE ON idempotency_receipts
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('idempotency_receipts'); END;
+CREATE TRIGGER sync_touch_search_docs_ai AFTER INSERT ON search_docs
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('search_docs'); END;
+CREATE TRIGGER sync_touch_search_docs_au AFTER UPDATE ON search_docs
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('search_docs'); END;
+CREATE TRIGGER sync_touch_search_docs_ad AFTER DELETE ON search_docs
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('search_docs'); END;
+CREATE TRIGGER sync_touch_dispatch_config_ai AFTER INSERT ON dispatch_config
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('dispatch_config'); END;
+CREATE TRIGGER sync_touch_dispatch_config_au AFTER UPDATE ON dispatch_config
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('dispatch_config'); END;
+CREATE TRIGGER sync_touch_dispatch_config_ad AFTER DELETE ON dispatch_config
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('dispatch_config'); END;
+CREATE TRIGGER sync_touch_dispatch_meta_ai AFTER INSERT ON dispatch_meta
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('dispatch_meta'); END;
+CREATE TRIGGER sync_touch_dispatch_meta_au AFTER UPDATE ON dispatch_meta
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('dispatch_meta'); END;
+CREATE TRIGGER sync_touch_dispatch_meta_ad AFTER DELETE ON dispatch_meta
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('dispatch_meta'); END;
+CREATE TRIGGER sync_touch_dispatch_runs_ai AFTER INSERT ON dispatch_runs
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('dispatch_runs'); END;
+CREATE TRIGGER sync_touch_dispatch_runs_au AFTER UPDATE ON dispatch_runs
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('dispatch_runs'); END;
+CREATE TRIGGER sync_touch_dispatch_runs_ad AFTER DELETE ON dispatch_runs
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('dispatch_runs'); END;
+CREATE TRIGGER sync_touch_dispatch_requests_ai AFTER INSERT ON dispatch_requests
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('dispatch_requests'); END;
+CREATE TRIGGER sync_touch_dispatch_requests_au AFTER UPDATE ON dispatch_requests
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('dispatch_requests'); END;
+CREATE TRIGGER sync_touch_dispatch_requests_ad AFTER DELETE ON dispatch_requests
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('dispatch_requests'); END;
+CREATE TRIGGER sync_touch_backups_ai AFTER INSERT ON backups
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('backups'); END;
+CREATE TRIGGER sync_touch_backups_au AFTER UPDATE ON backups
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('backups'); END;
+CREATE TRIGGER sync_touch_backups_ad AFTER DELETE ON backups
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('backups'); END;
+CREATE TRIGGER sync_touch_legacy_backups_ai AFTER INSERT ON legacy_backups
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('legacy_backups'); END;
+CREATE TRIGGER sync_touch_legacy_backups_au AFTER UPDATE ON legacy_backups
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('legacy_backups'); END;
+CREATE TRIGGER sync_touch_legacy_backups_ad AFTER DELETE ON legacy_backups
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('legacy_backups'); END;
 CREATE TRIGGER sync_kb_slug_bu BEFORE UPDATE OF slug ON knowledge_entries
 WHEN OLD.slug IS NOT NEW.slug
   AND NOT EXISTS (SELECT 1 FROM sync_applying)

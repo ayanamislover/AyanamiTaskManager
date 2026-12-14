@@ -92,6 +92,48 @@ impl Service {
             .map_err(dom_read_error)
     }
 
+    /// 手机建任务命令（op_id `mobile:<命令 ID>`）当初建出的任务：`(项目码, 任务 key)`；没建过是 `None`。读的是
+    /// 与建任务同一个事务提交的幂等回执，不看项目此刻的状态。手机命令的恢复据此按当初的结果补回执，不再重新判断
+    /// （WI-03 评审 R8-P1-01）。
+    pub fn mobile_created(
+        &self,
+        principal: &Principal,
+        op_id: &str,
+    ) -> Result<Option<(String, String)>, DomainError> {
+        capability::require(principal, Capability::ProjectRead)?;
+        let op_id = op_id.to_owned();
+        let row: Option<(String, String)> = self
+            .store()
+            .read(move |tx| {
+                tx.query_row(
+                    "SELECT p.code, r.receipt_json FROM idempotency_receipts r
+                     JOIN projects p ON p.id = r.scope_id
+                     WHERE r.scope_kind = 'PROJECT' AND r.op_id = ?1 AND r.state = 'VALID'
+                     ORDER BY r.receipt_id LIMIT 1",
+                    [&op_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(db)
+            })
+            .map_err(dom_read_error)?;
+        Ok(row.and_then(|(code, json)| {
+            let v: serde_json::Value = serde_json::from_str(&json).ok()?;
+            let key = v["items"][0]["key"].as_str()?.to_owned();
+            Some((code, key))
+        }))
+    }
+
+    /// 同步出站是否整体暂停（用户决定 ATM-D-794）：库里有外部直接改库留下的、或暂停期间留下的标脏
+    /// （`atm_store::sync::paused`）。手机同步的唯一出口（`atm_sync::outbound`）在每次发出前查它。从未开启多机捕获
+    /// 的库永远为 `false`。
+    pub fn sync_paused(&self, principal: &Principal) -> Result<bool, DomainError> {
+        capability::require(principal, Capability::ProjectRead)?;
+        self.store()
+            .read(|tx| atm_store::sync::paused(tx).map_err(db))
+            .map_err(dom_read_error)
+    }
+
     /// 一个项目的界面形状（写入回执、`GET /projects/:code`）。按代码或 id 找，不看生命周期。
     pub fn ui_project(&self, principal: &Principal, project: &str) -> Result<Value, DomainError> {
         capability::require(principal, Capability::ProjectRead)?;

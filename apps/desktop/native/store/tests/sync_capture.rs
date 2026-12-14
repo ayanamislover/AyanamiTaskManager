@@ -705,7 +705,15 @@ fn a_write_through_a_connection_without_hooks_is_never_sent() {
     );
     tx.commit().unwrap();
     drop(raw);
-    let foreign = vec![("P1".to_string(), "wic".to_string(), "\"W2\"".to_string())];
+    // 复制列的外部修改标了单元；任何表的外部修改另有一行证据（`sync_touch`，评审 R7-P1-03）。
+    let foreign = vec![
+        ("P1".to_string(), "wic".to_string(), "\"W2\"".to_string()),
+        (
+            String::new(),
+            "$touch".to_string(),
+            "\"work_items\"".to_string(),
+        ),
+    ];
     assert_eq!(sync::withheld(&c).unwrap(), foreign);
     let n = outbox(&c).len();
     // 有钩子的事务：没标脏的照常提交；标了脏的照常提交，但 P1 有外部修改，整个项目暂扣（评审 R3），重开连接也一样。
@@ -724,8 +732,12 @@ fn a_write_through_a_connection_without_hooks_is_never_sent() {
     );
     assert_eq!(outbox(&c).len(), n, "the external change is not published");
     assert_eq!(head_rev(&c, "P1", "wic|\"W2\"").unwrap(), w2_head);
+    // 标脏的行在前（按 rowid），证据的行在后。
     let mut held = foreign.clone();
-    held.push(("P1".to_string(), "wic".to_string(), "\"W1\"".to_string()));
+    held.insert(
+        1,
+        ("P1".to_string(), "wic".to_string(), "\"W1\"".to_string()),
+    );
     assert_eq!(sync::withheld(&c).unwrap(), held, "kept as evidence");
 }
 

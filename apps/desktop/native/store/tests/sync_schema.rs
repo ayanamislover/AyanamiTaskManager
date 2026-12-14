@@ -73,7 +73,7 @@ fn clear(c: &Connection) {
 
 #[test]
 fn the_migration_is_the_next_number_and_its_triggers_are_generated() {
-    // 同步迁移之后可以再有别的迁移（密钥库阶段 A 是 3）：按名字找，编号整体不留空。
+    // 同步迁移之后可以再有别的迁移（远端会话只读是 3，密钥库阶段 A 是 4）：按名字找，编号整体不留空。
     let m = MIGRATIONS
         .iter()
         .find(|m| m.name == MIGRATION_NAME)
@@ -111,7 +111,10 @@ fn the_migration_is_the_next_number_and_its_triggers_are_generated() {
 #[test]
 fn a_tampered_generated_section_is_detected() {
     // 阳性对照：改掉生成段里的一列，比对必须失败。
-    let m = MIGRATIONS.last().unwrap();
+    let m = MIGRATIONS
+        .iter()
+        .find(|m| m.name == MIGRATION_NAME)
+        .unwrap();
     let tampered = m.sql.replacen(
         "OLD.status IS NOT NEW.status",
         "OLD.status IS NOT OLD.status",
@@ -120,6 +123,74 @@ fn a_tampered_generated_section_is_detected() {
     assert_ne!(generated_section(&tampered), Some(triggers_sql().as_str()));
     let missing = m.sql.replacen(GENERATED_END, "", 1);
     assert_eq!(generated_section(&missing), None);
+}
+
+/// 远端会话守卫（评审 min-r3）：在多机同步迁移之后的那条迁移里，文本与 `REMOTE_SESSION_GUARD` 逐字一致，
+/// 除了它没有别的触发器。
+#[test]
+fn the_remote_session_guard_is_its_own_migration_after_the_sync_schema() {
+    let sync = MIGRATIONS
+        .iter()
+        .find(|m| m.name == MIGRATION_NAME)
+        .unwrap();
+    let m = MIGRATIONS
+        .iter()
+        .find(|m| m.name == sync_schema::REMOTE_SESSION_MIGRATION_NAME)
+        .unwrap();
+    assert_eq!(m.version, sync.version + 1);
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("migrations")
+        .join(format!("{:04}_{}.sql", m.version, m.name));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), m.sql);
+    assert!(!m.sql.contains('\r'), "LF only");
+    assert!(m.sql.ends_with(sync_schema::REMOTE_SESSION_GUARD));
+    assert_eq!(m.sql.matches("CREATE TRIGGER").count(), 2);
+    assert!(
+        sync_schema::REMOTE_SESSION_GUARD.contains(&format!("'{}'", sync_schema::REMOTE_SESSION))
+    );
+}
+
+/// 远端会话守卫的行为：同步中的项目里，远端会话行改不了、删不掉（本机会话照常）；应用器持有 `sync_applying`
+/// 时能改；项目不在同步里（退出之后、只留在本机）时整项目的管理操作照常能删。
+#[test]
+fn a_remote_session_is_read_only_outside_the_applier_while_its_project_syncs() {
+    let c = world_in_tx("remote-session");
+    c.execute_batch(
+        "INSERT INTO agent_sessions (project_id, id, agent_id, role, work_state, connection_state, started_at, updated_at, origin_site)
+           VALUES ('P1', 'REMOTE', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '2026-01-01', '2026-01-01', 1),
+                  ('P1', 'LOCAL', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '2026-01-01', '2026-01-01', NULL);
+         INSERT INTO sync_scope VALUES ('P1', 'base');",
+    )
+    .unwrap();
+    let refused = |sql: &str| {
+        let err = c.execute(sql, []).unwrap_err();
+        assert!(
+            err.to_string().contains(sync_schema::REMOTE_SESSION),
+            "{sql}: {err}"
+        );
+    };
+    refused("UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE id = 'REMOTE'");
+    refused("UPDATE agent_sessions SET git_branch = 'main' WHERE id = 'REMOTE'");
+    refused("DELETE FROM agent_sessions WHERE id = 'REMOTE'");
+    c.execute(
+        "UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE id = 'LOCAL'",
+        [],
+    )
+    .unwrap();
+    // 应用器照常能改。
+    c.execute("INSERT INTO sync_applying VALUES (1)", [])
+        .unwrap();
+    c.execute(
+        "UPDATE agent_sessions SET git_branch = 'feature-a' WHERE id = 'REMOTE'",
+        [],
+    )
+    .unwrap();
+    c.execute("DELETE FROM sync_applying", []).unwrap();
+    // 不再同步之后（范围删掉）：整项目的本机管理操作能删它。
+    clear(&c);
+    c.execute("DELETE FROM sync_scope", []).unwrap();
+    c.execute("DELETE FROM agent_sessions WHERE id = 'REMOTE'", [])
+        .unwrap();
 }
 
 // ---------- 触发器与清单一致（守卫②的 schema 侧） ----------
@@ -147,6 +218,133 @@ fn update_of(sql: &str) -> BTreeSet<String> {
     let start = sql.find("AFTER UPDATE OF ").unwrap() + "AFTER UPDATE OF ".len();
     let end = start + sql[start..].find(" ON ").unwrap();
     sql[start..end].split(", ").map(str::to_string).collect()
+}
+
+/// 一张表属于哪一类（评审 R7-P1-03 的前提守卫）：`Watched` 的表被外部修改的证据触发器整表覆盖；`Machinery` 是同步
+/// 机制自身的表（外部改它们不在支持范围）；`Fts` 是全文索引（虚表上不能建触发器，内容由被覆盖的表派生，发件与
+/// 手机快照不读它）。都不是就是 `None`：新加的表必须先归类。
+#[derive(Debug, PartialEq, Eq)]
+enum Class {
+    Watched,
+    Machinery,
+    Fts,
+    /// 本机专用、不出站（`sync_schema::LOCAL_ONLY`，例如密钥库）。
+    LocalOnly,
+}
+
+fn classify(table: &str) -> Option<Class> {
+    if atm_store::sync_schema::WATCHED.contains(&table) {
+        Some(Class::Watched)
+    } else if atm_store::sync_schema::LOCAL_ONLY.contains(&table) {
+        Some(Class::LocalOnly)
+    } else if table.starts_with("sync_")
+        || table == "schema_migrations"
+        || table.starts_with("sqlite_")
+    {
+        Some(Class::Machinery)
+    } else if table.ends_with("_fts") || table.contains("_fts_") {
+        Some(Class::Fts)
+    } else {
+        None
+    }
+}
+
+/// 评审 R7-P1-03：「没有证据就没有外部修改」这条前提的守卫。发件（镜像、闭包、事件、派生值）与手机快照、回执读的
+/// 任何表、任何列，都在库里某张表上；库里每一张表要么被证据触发器整表覆盖（插入、任何列的更新、删除各一个，
+/// 且真的建在库里），要么是同步机制自身或全文索引。新加一张表不归类即红。
+#[test]
+fn every_table_is_covered_by_the_external_change_evidence() {
+    let d = dir("touch-cover");
+    let c = open(&d.join("atm.sqlite")).unwrap();
+    let tables: Vec<String> = c
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let triggers: BTreeSet<String> = c
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let mut unclassified = Vec::new();
+    for t in &tables {
+        match classify(t) {
+            Some(Class::Watched) => {
+                for suffix in ["ai", "au", "ad"] {
+                    let name = format!("sync_touch_{t}_{suffix}");
+                    assert!(triggers.contains(&name), "{name}");
+                }
+            }
+            Some(_) => {}
+            None => unclassified.push(t.clone()),
+        }
+    }
+    assert!(
+        unclassified.is_empty(),
+        "classify these tables: {unclassified:?}"
+    );
+    // 清单里的表都真的存在、没有重复。
+    let all: BTreeSet<&str> = tables.iter().map(String::as_str).collect();
+    let watched: BTreeSet<&str> = atm_store::sync_schema::WATCHED.iter().copied().collect();
+    assert_eq!(watched.len(), atm_store::sync_schema::WATCHED.len());
+    assert!(
+        watched.is_subset(&all),
+        "{:?}",
+        watched.difference(&all).collect::<Vec<_>>()
+    );
+    // 全文索引确实是虚表或它的影子表（不是名字碰巧带 `_fts` 的普通表）。
+    for t in tables.iter().filter(|t| classify(t) == Some(Class::Fts)) {
+        let base = t.split("_fts").next().unwrap();
+        let virtual_table = format!("{base}_fts");
+        let sql: String = c
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = ?1",
+                [&virtual_table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(sql.starts_with("CREATE VIRTUAL TABLE"), "{t}: {sql}");
+    }
+    // 本机专用的表不在捕获里，也不出站：不在 WATCHED、UNITS 里，出站读取路径不提它们（也不提 `vault_`）。
+    for t in atm_store::sync_schema::LOCAL_ONLY {
+        assert!(!atm_store::sync_schema::WATCHED.contains(t), "{t}");
+        assert!(UNITS.iter().all(|u| u.table != *t), "{t}");
+    }
+    let native = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut mentions = Vec::new();
+    for dir in [
+        "sync/src",
+        "store/src/sync",
+        "service/src/ui",
+        "service/src/read",
+    ] {
+        for f in rust_files(&native.join(dir)) {
+            let text = std::fs::read_to_string(&f).unwrap();
+            for word in
+                std::iter::once("vault_").chain(atm_store::sync_schema::LOCAL_ONLY.iter().copied())
+            {
+                if text.contains(word) {
+                    mentions.push(format!("{}: {word}", f.display()));
+                }
+            }
+        }
+    }
+    assert!(
+        mentions.is_empty(),
+        "outbound read paths mention local-only tables: {mentions:#?}"
+    );
+    // 阳性对照：一张新表、一张名字像同步表以外的表都归不了类；`vault_` 的表也要逐表登记。
+    assert_eq!(
+        classify("vault_entries"),
+        None,
+        "vault tables are listed one by one"
+    );
+    assert_eq!(classify("work_item_notes"), None);
+    assert_eq!(classify("sync_touch"), Some(Class::Machinery));
 }
 
 #[test]
@@ -222,14 +420,18 @@ fn every_replicated_column_is_watched_and_no_other_column_is() {
             assert!(!cols.contains(never), "{table}.{never} is not replicated");
         }
     }
-    // 生成的触发器正好是清单里的这些，加 slug 守卫。
+    // 生成的触发器正好是清单里的这些，加 slug 守卫，再加迁移 0003 的两个远端会话守卫（评审 min-r3）。
     let expected: usize = UNITS
         .iter()
         .map(|u| 1 + usize::from(!u.watch.is_empty()) + usize::from(u.delete))
         .sum::<usize>()
-        + 1;
+        + 1
+        + 3 * atm_store::sync_schema::WATCHED.len()
+        + 2;
     assert_eq!(triggers.len(), expected);
     assert!(triggers.contains_key("sync_kb_slug_bu"));
+    assert!(triggers.contains_key("sync_remote_session_bu"));
+    assert!(triggers.contains_key("sync_remote_session_bd"));
 }
 
 // ---------- 触发器行为（§10.0 已用 SQLite 验证过的写法） ----------
@@ -1018,4 +1220,17 @@ fn the_unit_list_matches_the_frozen_spec_column_list() {
             u.code
         );
     }
+}
+
+fn rust_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(rust_files(&p));
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+    out
 }

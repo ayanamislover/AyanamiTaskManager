@@ -2325,6 +2325,22 @@ fn a_synced_project_or_knowledge_base_cannot_be_restored_by_scope() {
         })
         .unwrap();
     restore_project(&w.store, &b, "PB", &opts(&w)).unwrap();
+    // 知识库还在捕获：恢复写的行留下的外部修改证据（`sync_touch`）在提交前收回，不暂停（评审 R7-P1-03）。
+    let paused = w.store.read(|tx| atm_store::sync::paused(tx)).unwrap();
+    assert!(!paused, "a restore is ATM's own write");
+    // 原有的外部证据（外部工具改过库）不被恢复顺手收走（评审 R8-P2-02）。
+    rusqlite::Connection::open(w.store.path())
+        .unwrap()
+        .execute(
+            "INSERT INTO settings (key, value_json, updated_at) VALUES ('external', '1', ?1)",
+            [T1],
+        )
+        .unwrap();
+    restore_project(&w.store, &b, "PB", &opts(&w)).unwrap();
+    let left: i64 = i(&w, "SELECT count(*) FROM sync_touch", &[]);
+    assert_eq!(left, 1, "the external evidence stays");
+    let paused = w.store.read(|tx| atm_store::sync::paused(tx)).unwrap();
+    assert!(paused);
     restore_project(&w.store, &b, "PA", &opts(&w)).unwrap();
     let n: i64 = i(&w, "SELECT count(*) FROM sync_outbox", &[]);
     assert_eq!(n, 0, "a restore is never captured");

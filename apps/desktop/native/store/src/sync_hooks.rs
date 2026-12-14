@@ -3,6 +3,7 @@
 //! ```text
 //! conn_flag: 只属于这个连接
 //! update_hook(op, db, table, rowid):   table == "sync_dirty" && op == INSERT → conn_flag = true，记下 rowid
+//!                                      table == "sync_touch" && op == INSERT → 记下 rowid（不置 conn_flag）
 //! rollback_hook():                     conn_flag = false；清空本事务的 TxState
 //! commit_hook() -> bool:               conn_flag 为真（或本事务 flush 失败过）→ 清掉状态并否决提交
 //!                                      否则清空 TxState，放行
@@ -62,6 +63,9 @@ pub struct ConnHooks {
     state: AtomicU8,
     /// 本事务里本连接插进 `sync_dirty` 的 rowid（按插入顺序）。
     marks: Mutex<Vec<i64>>,
+    /// 本事务里本连接插进 `sync_touch` 的 rowid（外部修改的证据触发器，`sync_schema::WATCHED`）。flush 收回它们；
+    /// 没收回就提交的（不经 flush 的出口）留在表里，按外部修改处理：出站暂停，宁可错停（评审 R7-P1-03）。
+    touches: Mutex<Vec<i64>>,
     tx_state: Mutex<TxSlot>,
     projector: Mutex<Option<crate::sync::Projector>>,
 }
@@ -113,6 +117,16 @@ impl ConnHooks {
         std::mem::take(&mut *lock(&self.marks))
     }
 
+    /// 本事务里本连接插进 `sync_touch`、还没收回的 rowid。
+    pub fn touches(&self) -> Vec<i64> {
+        lock(&self.touches).clone()
+    }
+
+    /// 取走本事务里本连接插进 `sync_touch` 的 rowid（flush 收回用）。
+    pub fn take_touches(&self) -> Vec<i64> {
+        std::mem::take(&mut *lock(&self.touches))
+    }
+
     /// 本事务的状态槽：第一次访问时按 `T::default()` 建，提交或回滚时清空。槽里已经是别的类型时也重建。
     pub fn with_tx_state<T, R>(&self, f: impl FnOnce(&mut T) -> R) -> R
     where
@@ -150,6 +164,7 @@ impl ConnHooks {
             ENGAGED_CONNS.fetch_sub(1, Ordering::SeqCst);
             *lock(&self.tx_state) = None;
             lock(&self.marks).clear();
+            lock(&self.touches).clear();
         }
     }
 
@@ -157,6 +172,9 @@ impl ConnHooks {
         if action == Action::SQLITE_INSERT && table == "sync_dirty" {
             self.engage(DIRTY);
             lock(&self.marks).push(rowid);
+        } else if action == Action::SQLITE_INSERT && table == "sync_touch" {
+            self.engage(0);
+            lock(&self.touches).push(rowid);
         }
     }
 

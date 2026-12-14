@@ -652,3 +652,46 @@ fn a_whole_store_recovery_restores_the_sync_log_as_backed_up_and_captures_nothin
         .unwrap();
     assert_eq!(n, 2);
 }
+
+/// 评审 R8-P2-02：整库恢复的收尾按标记只删自己多出来的那一行外部修改证据；备份里原有的证据（备份前外部工具改过库）
+/// 原样留着，恢复出的库仍然暂停同步出站。
+#[test]
+fn a_whole_store_recovery_keeps_the_evidence_it_did_not_leave() {
+    let w = world("synced-evidence");
+    let store = Store::open(&w.layout.database(), Config::default()).unwrap();
+    store
+        .write(|tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+                   VALUES (1, 'SP', 'pc-000000000001', 1, '0123456789abcdef', 1, '0000000000000000', 'ACTIVE', '{T0}');
+                 INSERT INTO sync_scope VALUES ('PA', 'base');"
+            ))
+        })
+        .unwrap();
+    // 外部工具改了一张不复制的表：留下证据。
+    rusqlite::Connection::open(w.layout.database())
+        .unwrap()
+        .execute(
+            "INSERT INTO settings (key, value_json, updated_at) VALUES ('external', '1', '2026-12-10T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    let evidence = |store: &Store| {
+        store
+            .read(|tx| {
+                tx.query_row("SELECT count(*), max(tbl) FROM sync_touch", [], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+                })
+            })
+            .unwrap()
+    };
+    assert_eq!(evidence(&store), (1, Some("settings".to_string())));
+    let backup = create_backup(&store, &w.layout.root.join("backups"), "MANUAL", T1)
+        .unwrap()
+        .id;
+    drop(store);
+    recover::recover(&w.layout, &backup, options()).unwrap();
+    let store = Store::open(&w.layout.database(), Config::default()).unwrap();
+    assert_eq!(evidence(&store), (1, Some("settings".to_string())));
+    assert!(store.read(|tx| atm_store::sync::paused(tx)).unwrap());
+}

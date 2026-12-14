@@ -61,9 +61,9 @@ const WRITE_JSON: atm_vault::json::Limits = atm_vault::json::Limits {
     nodes: 16,
 };
 
-/// 带值的两条写入路由（#118 新建、#119 修改）：正文不经通用解析。
+/// 带值的两条写入路由（#125 新建、#126 修改）：正文不经通用解析。
 pub(crate) fn takes_secret_body(n: u16) -> bool {
-    matches!(n, 118 | 119)
+    matches!(n, 125 | 126)
 }
 
 /// 写入路由正文里认得的字段（其余一律拒绝，同原来的 `deny_unknown_fields`）。
@@ -148,14 +148,14 @@ impl WriteBody {
     }
 }
 
-/// #118、#119：请求体由调用方持有（宿主在请求结束时清零），这里只借用。
+/// #125、#126：请求体由调用方持有（宿主在请求结束时清零），这里只借用。
 pub(crate) fn write(ui: &Ui, p: &Principal, n: u16, i: &Input, body: Option<&[u8]>) -> Reply {
     let s = &ui.svc;
     let out = (|| -> Out {
         let mut b = parse_body(body)?;
         b.validate()?;
         match n {
-            118 => {
+            125 => {
                 let item = NewItem {
                     name: b.str("name")?.ok_or_else(|| invalid("name"))?.to_owned(),
                     kind: b.kind()?,
@@ -165,7 +165,7 @@ pub(crate) fn write(ui: &Ui, p: &Principal, n: u16, i: &Input, body: Option<&[u8
                 };
                 svc(s.vault_create_item(p, item)).map(|w| Reply::created(written(w)))
             }
-            119 => {
+            126 => {
                 let patch = ItemPatch {
                     version: b.i64("version")?.ok_or_else(|| invalid("version"))?,
                     name: b.str("name")?.map(str::to_owned),
@@ -197,25 +197,25 @@ fn need_version(i: &Input) -> Result<i64, Reply> {
     i.i64("version").ok_or_else(|| invalid("version"))
 }
 
-/// 路由编号见 `atm_http::rest::ROUTES` 的 #116～#125（#118、#119 带值，走 [`write`]，不经通用正文）。
+/// 路由编号见 `atm_http::rest::ROUTES` 的 #123～#132（#125、#126 带值，走 [`write`]，不经通用正文）。
 pub(crate) fn route(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
     let s = &ui.svc;
     match n {
-        116 => svc(s.vault_status(p)).map(Reply::ok),
-        117 => svc(s.vault_list_items(p)).map(|v| Reply::ok(Value::Array(v))),
-        120 => {
+        123 => svc(s.vault_status(p)).map(Reply::ok),
+        124 => svc(s.vault_list_items(p)).map(|v| Reply::ok(Value::Array(v))),
+        127 => {
             let version = i.q_i64("version")?.ok_or_else(|| invalid("version"))?;
             svc(s.vault_delete_item(p, i.param("id"), version)).map(|()| Reply::ok(json!({})))
         }
-        121 => svc(s.vault_item_history(p, i.param("id"))).map(|v| Reply::ok(Value::Array(v))),
-        122 => {
+        128 => svc(s.vault_item_history(p, i.param("id"))).map(|v| Reply::ok(Value::Array(v))),
+        129 => {
             // 阶段 A 只有「已删除的条目」这一种历史视图（§8.3 `GET /history?deleted=1`）。
             if !matches!(i.q("deleted"), Some("1" | "true")) {
                 return Err(invalid("deleted"));
             }
             svc(s.vault_deleted_items(p)).map(|v| Reply::ok(Value::Array(v)))
         }
-        123 => {
+        130 => {
             let when = match (i.get("version"), i.get("absent")) {
                 (Some(_), None) => RestoreWhen::Version(need_version(i)?),
                 (None, Some(Value::Bool(true))) => RestoreWhen::Absent,
@@ -224,8 +224,8 @@ pub(crate) fn route(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
             svc(s.vault_restore_history(p, i.param("id"), i.param("hid"), when))
                 .map(|w| Reply::ok(written(w)))
         }
-        124 => svc(s.vault_audit(p, i.q("cursor"))).map(Reply::ok),
-        125 => svc(s.vault_rotate_lk(p)).map(|v| Reply::ok(json!({ "lkVer": v }))),
+        131 => svc(s.vault_audit(p, i.q("cursor"))).map(Reply::ok),
+        132 => svc(s.vault_rotate_lk(p)).map(|v| Reply::ok(json!({ "lkVer": v }))),
         _ => Err(unwired()),
     }
 }

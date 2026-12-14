@@ -414,16 +414,119 @@ BEGIN SELECT RAISE(ABORT, 'SLUG_SYNCED'); END;
 /// slug 守卫抛出的消息，服务层据此翻译成 `VALIDATION_ERROR`（`reason: "SLUG_SYNCED"`）。
 pub const SLUG_SYNCED: &str = "SLUG_SYNCED";
 
+/// 远端会话守卫（多台电脑同步评审 min-r3 R3-1、R3-3）抛出的消息。服务层在通用的错误转换里
+/// （`atm_service::write::internal`）把它翻译成 `SESSION_NOT_FOUND`（`details.reason = REMOTE_SESSION`）。
+pub const REMOTE_SESSION: &str = "SYNC_REMOTE_SESSION";
+
+/// 远端会话守卫所在迁移的名字（`NNNN_remote_session_guard.sql`）。
+pub const REMOTE_SESSION_MIGRATION_NAME: &str = "remote_session_guard";
+
+/// 远端会话守卫：别的电脑同步过来的会话（`origin_site` 非空）在还在同步的项目里是只读的，只有应用器（持有
+/// `sync_applying`）能改、能删；其他任何 UPDATE、DELETE 中止，整笔写入回滚。各入口另有 `origin_site IS NULL`
+/// 的判断作为第一道防线，这是结构性的最后一道：新入口忘了判断也写不进去。
+///
+/// 只在项目还有同步范围时生效：退出同步（范围删掉、项目 LEFT）或只留在本机（DETACHED）之后，这些行不再出站，
+/// 整项目的本机管理操作（永久删除、按范围恢复，二者都拒绝还在同步的项目）照常能删、能改它们。
+/// 迁移文本由 `tests/sync_schema.rs` 核对与这里逐字一致。
+pub const REMOTE_SESSION_GUARD: &str =
+    "CREATE TRIGGER sync_remote_session_bu BEFORE UPDATE ON agent_sessions
+WHEN OLD.origin_site IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM sync_applying)
+  AND EXISTS (SELECT 1 FROM sync_scope s WHERE s.project_id = OLD.project_id)
+BEGIN SELECT RAISE(ABORT, 'SYNC_REMOTE_SESSION'); END;
+CREATE TRIGGER sync_remote_session_bd BEFORE DELETE ON agent_sessions
+WHEN OLD.origin_site IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM sync_applying)
+  AND EXISTS (SELECT 1 FROM sync_scope s WHERE s.project_id = OLD.project_id)
+BEGIN SELECT RAISE(ABORT, 'SYNC_REMOTE_SESSION'); END;
+";
+
 /// 迁移里生成段的起止标记。
 pub const GENERATED_BEGIN: &str =
     "-- BEGIN GENERATED: sync capture triggers (atm_store::sync_schema; do not edit by hand)\n";
 pub const GENERATED_END: &str = "-- END GENERATED\n";
 
-/// 全部捕获触发器与 slug 守卫的 SQL（不含起止标记）。
+/// 外部修改的证据（WI-03 评审 R7-P1-03）覆盖的表：库里除同步机制自身的表（`sync_*`）与全文索引（FTS 虚表与它的
+/// 影子表，虚表上不能建触发器；它们由下面的表派生）以外的**每一张**表。只要有任何范围在捕获，这些表的任何
+/// 插入、任何列的更新、任何删除，都往 `sync_touch` 留一行（表里已有一行就不再加）。本连接留下的那一行由
+/// flush 收回（[`crate::sync`]）；别的连接——外部工具、手工 SQL——留下的留在表里，出站整体暂停
+/// （`sync::paused`）。
+///
+/// 为什么按表而不是按复制列：ATM 发出的内容（发件表的镜像与事件、手机快照、回执）会读很多不复制的列和表
+/// （进度正文、编号计数、派单状态、幂等回执里存的结果、Quick……），逐列证明覆盖做不完。整表覆盖时，任何读取
+/// 读到的值要么来自这里的表（改了就有证据），要么来自同步机制自身（外部改同步元数据不在支持范围）。
+/// `tests/sync_schema.rs` 守着：库里每张表要么在这里，要么是 `sync_*` 或全文索引。
+pub const WATCHED: &[&str] = &[
+    "app_meta",
+    "scope_generations",
+    "restore_guard",
+    "projects",
+    "project_paths",
+    "quick_tasks",
+    "quick_task_updates",
+    "saved_views",
+    "settings",
+    "import_history",
+    "project_restore_requests",
+    "global_feed",
+    "knowledge_meta",
+    "knowledge_entries",
+    "knowledge_revisions",
+    "counters",
+    "objectives",
+    "milestones",
+    "work_items",
+    "work_item_relations",
+    "checklist_items",
+    "progress_updates",
+    "project_updates",
+    "blockers",
+    "records",
+    "artifacts",
+    "agents",
+    "agent_sessions",
+    "handoffs",
+    "events",
+    "review_requests",
+    "review_submissions",
+    "engineering_project_metrics",
+    "engineering_work_item_metrics",
+    "idempotency_receipts",
+    "search_docs",
+    "dispatch_config",
+    "dispatch_meta",
+    "dispatch_runs",
+    "dispatch_requests",
+    "backups",
+    "legacy_backups",
+];
+
+/// 本机专用、不出站的表（密钥库 `vault_*`）：永远不进同步捕获（不是复制单元，没有证据触发器），也不会被读进
+/// 任何同步或手机出站。逐表列出，不按前缀放行：`tests/sync_schema.rs` 守着它们不在 [`WATCHED`] 与 [`UNITS`] 里，
+/// 出站读取路径（`sync/src`、`store/src/sync`、`service/src/ui`、`service/src/read`）里不出现 `vault_` 与这里的
+/// 表名。
+pub const LOCAL_ONLY: &[&str] = crate::vault_schema::VAULT_TABLES;
+
+/// 一张表的证据触发器（插入、任何列的更新、删除）。
+fn touch_triggers(table: &str, out: &mut String) {
+    for (suffix, event) in [("ai", "INSERT"), ("au", "UPDATE"), ("ad", "DELETE")] {
+        out.push_str(&format!(
+            "CREATE TRIGGER sync_touch_{table}_{suffix} AFTER {event} ON {table}
+WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
+BEGIN INSERT INTO sync_touch (tbl) VALUES ('{table}'); END;
+"
+        ));
+    }
+}
+
+/// 全部捕获触发器、外部修改的证据触发器与 slug 守卫的 SQL（不含起止标记）。
 pub fn triggers_sql() -> String {
     let mut out = String::new();
     for u in UNITS {
         unit_triggers(u, &mut out);
+    }
+    for t in WATCHED {
+        touch_triggers(t, &mut out);
     }
     out.push_str(SLUG_GUARD);
     out

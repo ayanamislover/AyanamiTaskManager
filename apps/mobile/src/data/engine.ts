@@ -229,8 +229,11 @@ export class SyncEngine {
     let restored = restoreCommands(commands).filter(
       (command) => command.doc.device.id === this.#pairing.deviceId,
     );
-    restored = reduceCommands(restored, { type: "expire", now: this.#now() });
-    restored = reduceCommands(restored, { type: "prune", now: this.#now() });
+    const expired = reduceCommands(restored, { type: "expire", now: this.#now() });
+    // 作废要落盘：结局时间定在这一次，之后的加载按它算保留期，不会每次重算（评审 R10-P1-01）。存不进去下次再算。
+    const changed = expired !== restored;
+    restored = reduceCommands(expired, { type: "prune", now: this.#now() });
+    if (changed) await cachePut("commands", restored);
     this.#set({ loaded: true, snapshot: usable ?? this.#state.snapshot, commands: restored });
   }
 

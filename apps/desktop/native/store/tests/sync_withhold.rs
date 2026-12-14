@@ -1,6 +1,6 @@
-//! 暂扣（WI-03 评审 R2、R3；ADR-019 §2.1「直接改库」不同步）：项目里有外部直接改库留下的标脏，本机之后在这个
-//! 项目里的写入照常成功，但镜像、闭包、事件一概不发，每个写过的单元留一行标脏；别的项目照常。同一事务多次 flush
-//! 时结果只取决于事务末尾。另有 flush 失败的锁存（R2-P2-01）。
+//! 整体暂停（ADR-019 §2.1「直接改库」不同步；用户决定 ATM-D-794）：库里有外部直接改库留下的标脏时，本机之后的
+//! 写入照常成功，但所有项目、知识库的镜像、闭包、事件一概不发，每个写过的单元留一行标脏。同一事务多次 flush 时
+//! 结果只取决于事务末尾。另有 flush 失败的锁存（R2-P2-01）。
 
 mod sync_support;
 
@@ -78,11 +78,11 @@ fn unit(t: &str, id: &str) -> (String, String) {
     (t.to_owned(), format!("\"{id}\""))
 }
 
-/// 评审 R2 路径一与 R3-P1-01：外部改了 W2 的标题。之后本机在 P1 里的写入——同一单元的另一列、只改另一组
-/// （`wis`）、别的任务、带着当前标题的事件——都照常成功，但一概不发：原始状态一字节不动，每个写过的单元留一行
-/// 标脏（W2 的 `wic` 已有外部那一行，不再多留）。P2 照常发出。
+/// 评审 R2 路径一与 R3-P1-01：外部改了 P1 的 W2 的标题。之后本机的写入——同一单元的另一列、只改另一组
+/// （`wis`）、别的任务、带着当前标题的事件、另一个项目 P2——都照常成功，但一概不发：原始状态一字节不动，每个
+/// 写过的单元留一行标脏（W2 的 `wic` 已有外部那一行，不再多留）。
 #[test]
-fn an_external_change_holds_back_everything_the_project_writes() {
+fn an_external_change_pauses_everything() {
     let (db, mut c) = setup("withhold-project");
     write(
         &mut c,
@@ -122,22 +122,70 @@ fn an_external_change_holds_back_everything_the_project_writes() {
             unit("wic", "W2"),
             unit("wis", "W2"),
             unit("wic", "W3"),
-            unit("$ev", "E9")
+            unit("$ev", "E9"),
+            unit("$touch", "work_items")
         ]
     );
     assert_eq!(count(&c, "SELECT count(*) FROM sync_dirty"), 4);
+    assert!(sync::paused(&c).unwrap());
 
+    // 另一个项目也不发（ATM-D-794；评审 R6-P1-01 的跨项目作者身份由此一并挡住）。
     write(
         &mut c,
         "UPDATE work_items SET title = 'p2' WHERE project_id = 'P2' AND id = 'W2'",
     );
-    let out = outbox(&c);
-    let last = out.last().unwrap();
-    assert_eq!(last.project, "P2");
-    assert!(op(&last.rec.ops, "wic", &json!("W2")).is_some());
-    for o in &out {
-        assert!(!o.rec.to_json().to_string().contains("external"));
-    }
+    assert_eq!(raw_state(&c), before, "nothing of P2 published either");
+    assert!(sync::withheld(&c).unwrap().contains(&(
+        "P2".to_string(),
+        "wic".to_string(),
+        "\"W2\"".to_string()
+    )));
+}
+
+/// 评审 R7-P1-03：外部只改了已有进度的正文——进度是只增的事实，复制单元不监听它的更新，`sync_dirty` 一行都不多。
+/// 外部修改的证据按表覆盖（`sync_touch`）：出站照样整体暂停，之后本机在任何项目的写入都不发，暂停列表里有这张表。
+#[test]
+fn an_external_edit_of_any_table_pauses_everything() {
+    let (db, mut c) = setup("withhold-touch");
+    write(
+        &mut c,
+        "UPDATE work_items SET title = 'synced' WHERE project_id = 'P2' AND id = 'W1'",
+    );
+    let before = raw_state(&c);
+    assert!(!sync::paused(&c).unwrap());
+    external(
+        &db,
+        "UPDATE progress_updates SET summary = 'external' WHERE project_id = 'P1' AND id = 'PU1'",
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM sync_dirty"),
+        0,
+        "no unit marked"
+    );
+    assert!(sync::paused(&c).unwrap());
+    write(
+        &mut c,
+        "UPDATE work_items SET title = 'p2' WHERE project_id = 'P2' AND id = 'W2'",
+    );
+    assert_eq!(raw_state(&c), before, "nothing published");
+    assert!(held(&c).contains(&unit("$touch", "progress_updates")));
+}
+
+/// 本机经 flush 的写入改不复制的列、不复制的表：证据由 flush 收回，不暂停。不经 flush 就提交的本机写入（没有落账
+/// 出口的路径）留下证据，按外部修改处理——宁可错停。
+#[test]
+fn own_writes_leave_no_evidence_unless_they_skip_the_flush() {
+    let (_db, mut c) = setup("withhold-own-touch");
+    write(
+        &mut c,
+        "UPDATE work_items SET version = version + 1 WHERE project_id = 'P1' AND id = 'W1';
+         INSERT INTO settings (key, value_json, updated_at) VALUES ('k', '1', '2026-12-10T00:00:00.000Z');",
+    );
+    assert!(!sync::paused(&c).unwrap());
+    assert_eq!(count(&c, "SELECT count(*) FROM sync_touch"), 0);
+    c.execute("UPDATE settings SET value_json = '2' WHERE key = 'k'", [])
+        .unwrap();
+    assert!(sync::paused(&c).unwrap());
 }
 
 /// 评审 R2 路径二：外部新建 W9，本机让 W1 引用它。W9 不补发，W1 也不发；暂扣列表里有两者。从没发布过的项目
@@ -233,6 +281,177 @@ fn a_later_flush_drops_what_the_transaction_no_longer_needs() {
     tx.commit().unwrap();
     assert_eq!(raw_state(&c), before);
     assert!(held(&c).is_empty());
+}
+
+/// 评审 R4-P2-01 按整体暂停：同一事务里写 P1、P2 与知识库，两次 flush，提交后重开。外部只改了 P1，但三处
+/// 全部留标脏、一点不发，流水位不动。
+#[test]
+fn one_transaction_spanning_several_scopes_publishes_none_of_them() {
+    let (db, mut c) = setup("withhold-mixed");
+    knowledge(&c);
+    capture(&c, "", &["kb"]);
+    write(
+        &mut c,
+        "UPDATE work_items SET title = 'synced' WHERE project_id = 'P2' AND id = 'W1'",
+    );
+    external(
+        &db,
+        "UPDATE work_items SET title = 'external' WHERE project_id = 'P1' AND id = 'W2'",
+    );
+    let before = raw_state(&c);
+    {
+        let tx = c.transaction().unwrap();
+        tx.execute_batch(&format!(
+            "UPDATE work_items SET title = 'p1a' WHERE project_id = 'P1' AND id = 'W3';
+             UPDATE work_items SET title = 'p2a' WHERE project_id = 'P2' AND id = 'W2';
+             {EVENT};
+             {}",
+            EVENT
+                .replace("'P1', 900, 'E9'", "'P2', 900, 'E8'")
+                .replace("external", "p2 event")
+        ))
+        .unwrap();
+        sync::flush(&tx).unwrap();
+        tx.execute_batch(
+            "UPDATE work_items SET title = 'p1b' WHERE project_id = 'P1' AND id = 'W1';
+             UPDATE work_items SET title = 'p2b' WHERE project_id = 'P2' AND id = 'W3';",
+        )
+        .unwrap();
+        sync::touch(&tx, "", "kb", &json!("old")).unwrap();
+        sync::flush(&tx).unwrap();
+        tx.commit().unwrap();
+    }
+    drop(c);
+    let c = atm_store::open(&db).unwrap();
+    assert_eq!(raw_state(&c), before);
+    let all = sync::withheld(&c).unwrap();
+    for (p, t, id) in [
+        ("P1", "wic", "\"W2\""),
+        ("P1", "wic", "\"W3\""),
+        ("P1", "wic", "\"W1\""),
+        ("P1", "$ev", "\"E9\""),
+        ("P2", "wic", "\"W2\""),
+        ("P2", "wic", "\"W3\""),
+        ("P2", "$ev", "\"E8\""),
+        ("", "kb", "\"old\""),
+    ] {
+        let u = (p.to_string(), t.to_string(), id.to_string());
+        assert!(all.contains(&u), "{u:?} in {all:?}");
+    }
+}
+
+/// 评审 R5-P1-01 按整体暂停：知识库的写入与作者是谁、有没有 `publishedBy` 无关，暂停时一律不发；没有外部标脏时
+/// 照常发布。暂停时写过的知识留行，之后即使外部行都清掉，这些行本身仍让出站暂停，等用户处理（TODO(WI-11)）。
+#[test]
+fn an_external_change_pauses_the_knowledge_base() {
+    let (db, mut c) = setup("withhold-kb");
+    knowledge(&c);
+    capture(&c, "", &["kb"]);
+    // 每次保存是一条新修订（修订不可改），头指向它；`author` 为 None 时没有 `publishedBy`（用户保存）。
+    let mut revision = 1;
+    let mut save = |c: &mut Connection, author: Option<&str>, body: &str| {
+        revision += 1;
+        let tx = c.transaction().unwrap();
+        let by = match author {
+            Some(p) => format!(
+                ", '$.publishedBy', json_object('type', 'AGENT', 'agentId', 'claude', 'sessionId', 'S1', 'projectId', '{p}')"
+            ),
+            None => String::new(),
+        };
+        tx.execute(
+            &format!(
+                "INSERT INTO knowledge_revisions (entry_id, revision, revision_id, snapshot)
+                 SELECT 'K1', ?1, 'KR' || ?1, json_set(snapshot, '$.revision', ?1, '$.bodyMarkdown', ?2{by})
+                 FROM knowledge_revisions WHERE entry_id = 'K1' AND revision = 1"
+            ),
+            rusqlite::params![revision, body],
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE knowledge_entries SET head_revision = ?1, version = ?1 WHERE id = 'K1'",
+            [revision],
+        )
+        .unwrap();
+        sync::touch(&tx, "", "kb", &json!("old")).unwrap();
+        sync::flush(&tx).unwrap();
+        tx.commit().unwrap();
+    };
+    save(&mut c, Some("P2"), "clean");
+    let last = outbox(&c).pop().unwrap();
+    assert_eq!(last.project, "");
+    assert!(op(&last.rec.ops, "kb", &json!("old")).is_some());
+    external(
+        &db,
+        "UPDATE records SET summary = 'external' WHERE project_id = 'P1' AND id = 'RA'",
+    );
+    let before = raw_state(&c);
+    // 用户保存（没有作者），正文来自暂扣项目的记录：照样暂扣。
+    save(&mut c, None, "external");
+    save(&mut c, Some("P2"), "p2 author");
+    assert_eq!(raw_state(&c), before);
+    assert!(sync::withheld(&c).unwrap().contains(&(
+        String::new(),
+        "kb".to_string(),
+        "\"old\"".to_string()
+    )));
+    // 项目 P1 的外部行清掉之后，知识库自己的暂扣行还在，仍然暂扣（等用户处理）。
+    external(&db, "DELETE FROM sync_dirty WHERE project_id = 'P1'");
+    save(&mut c, Some("P2"), "later");
+    assert_eq!(raw_state(&c), before);
+}
+
+/// 评审 R5-P2-01：事务稳定性保护的直接验证。正常生产路径里，事务中途不会出现外部标脏（单写者）；这里用测试注入
+/// 造出这个情形——事务里插一行 P1 的标脏，再从本连接的归属里拿掉它，让它看起来像外部行。flush 报
+/// `SYNC_QUARANTINE_CHANGED`，之后的 flush 报 `SYNC_FLUSH_FAILED`，提交被否决；回滚后业务行与同步状态都回到
+/// 事务开始时。
+#[test]
+fn an_external_mark_appearing_mid_transaction_fails_the_transaction() {
+    let (_db, mut c) = setup("withhold-changed");
+    write(
+        &mut c,
+        "UPDATE work_items SET title = 'synced' WHERE project_id = 'P1' AND id = 'W1'",
+    );
+    let before = raw_state(&c);
+    {
+        let tx = c.transaction().unwrap();
+        tx.execute(
+            "UPDATE work_items SET title = 't1' WHERE project_id = 'P1' AND id = 'W1'",
+            [],
+        )
+        .unwrap();
+        sync::flush(&tx).unwrap();
+        tx.execute(
+            "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('P1', 'wic', '\"W2\"')",
+            [],
+        )
+        .unwrap();
+        let hooks = sync_hooks::of(&tx).unwrap();
+        hooks.take_marks();
+        tx.execute(
+            "UPDATE work_items SET title = 't2' WHERE project_id = 'P1' AND id = 'W1'",
+            [],
+        )
+        .unwrap();
+        let e = sync::flush(&tx).unwrap_err();
+        assert_eq!(sync::internal_reason(&e), Some("SYNC_QUARANTINE_CHANGED"));
+        let e = sync::flush(&tx).unwrap_err();
+        assert_eq!(sync::internal_reason(&e), Some("SYNC_FLUSH_FAILED"));
+        let e = tx.commit().unwrap_err();
+        assert!(
+            matches!(&e, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation),
+            "{e:?}"
+        );
+    }
+    assert_eq!(raw_state(&c), before);
+    let title: String = c
+        .query_row(
+            "SELECT title FROM work_items WHERE project_id = 'P1' AND id = 'W1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(title, "synced");
+    assert_eq!(count(&c, "SELECT count(*) FROM sync_dirty"), 0);
 }
 
 /// R2-P2-01：一次 flush 失败后，之后的 flush 一律报错、提交被否决，直到回滚；回滚后一切照常。

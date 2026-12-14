@@ -69,14 +69,16 @@ pub fn seed(c: &Connection, id: &str, code: &str, g: i64) {
 }
 
 pub fn knowledge(c: &Connection) {
-    c.execute_batch(
-        "BEGIN;
-         INSERT INTO knowledge_entries (id, slug, head_revision, version) VALUES ('K1', 'old', 1, 1);
+    // 经 flush 提交：有范围在捕获时，本连接留下的外部修改证据（`sync_touch`）由 flush 收回。
+    let tx = c.unchecked_transaction().unwrap();
+    tx.execute_batch(
+        "INSERT INTO knowledge_entries (id, slug, head_revision, version) VALUES ('K1', 'old', 1, 1);
          INSERT INTO knowledge_revisions (entry_id, revision, revision_id, snapshot)
-           VALUES ('K1', 1, 'KR1', '{\"id\":\"K1\",\"revision\":1,\"revisionId\":\"KR1\",\"title\":\"T\",\"weight\":1.0}');
-         COMMIT;",
+           VALUES ('K1', 1, 'KR1', '{\"id\":\"K1\",\"revision\":1,\"revisionId\":\"KR1\",\"title\":\"T\",\"weight\":1.0}');",
     )
     .unwrap();
+    atm_store::sync::flush(&tx).unwrap();
+    tx.commit().unwrap();
 }
 
 /// 一个新库：项目 P1（全部表）、P2（另一个项目）、一条知识。没有加入机器空间。

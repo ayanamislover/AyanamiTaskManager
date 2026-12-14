@@ -71,6 +71,8 @@ pub struct Ui {
     pub(crate) started_at: String,
     /// 手机同步与 Claude 派单（W7e，#88–96）。`None`：这个宿主没有启用（2.0 的独立 daemon 也是这样）。
     pub(crate) mobile: Option<Arc<atm_dispatch::mobile::Features>>,
+    /// 多台电脑同步的管理入口（#116–122）。`None`：这个宿主没有起（界面按「功能不可用」安静处理）。
+    pub(crate) desk: Option<Arc<atm_sync::desk_admin::DeskAdmin>>,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -223,12 +225,19 @@ impl Ui {
             runtime,
             started_at: started_at.into(),
             mobile: None,
+            desk: None,
         }
     }
 
     /// 接上手机同步与派单（宿主在入口发布后起的那一份）。
     pub fn with_mobile(mut self, mobile: Arc<atm_dispatch::mobile::Features>) -> Ui {
         self.mobile = Some(mobile);
+        self
+    }
+
+    /// 接上多台电脑同步的管理入口（宿主在入口发布后起的那一份）。
+    pub fn with_desk(mut self, desk: Arc<atm_sync::desk_admin::DeskAdmin>) -> Ui {
+        self.desk = Some(desk);
         self
     }
 
@@ -267,7 +276,7 @@ impl Ui {
             }
             routes::Matched::NotFound => return not_found(),
         };
-        // 密钥库带值的写入（#118、#119）：正文不进通用解析（那会复制进普通的 JSON 容器），由 `vault::write` 借用
+        // 密钥库带值的写入（#125、#126）：正文不进通用解析（那会复制进普通的 JSON 容器），由 `vault::write` 借用
         // 请求体解析；上限按 `FILE_MAX` 的 base64url 编码算（评审 r1 P1-02、P1-06）。
         if vault::takes_secret_body(route.n) {
             if req.body.is_some_and(|b| b.len() > vault::WRITE_BODY_MAX) {

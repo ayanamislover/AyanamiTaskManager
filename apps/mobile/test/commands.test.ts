@@ -117,6 +117,8 @@ describe("命令队列状态机", () => {
     expect(reduceCommands(list, { type: "expire", now: T0 + 6 * 86_400_000 })).toBe(list);
     list = reduceCommands(list, { type: "expire", now: T0 + 8 * 86_400_000 });
     expect(list[0]).toMatchObject({ state: "failed", error: { code: "COMMAND_EXPIRED" } });
+    // 电脑迟到的回执（暂停期间执行、过了 7 天才补写）不再改结果：作废就是这条命令的确定结局。
+    expect(reduceCommands(list, { type: "ack", ack: okAck(doc, "ATM-T-0001") })).toBe(list);
   });
 
   it("未结束的命令不能被移除；结束的可以", () => {

@@ -124,7 +124,10 @@ fn opt(v: Option<&str>) -> Value {
 fn ts_vectors_replay_byte_for_byte() {
     let cases = vectors()["cases"].as_array().unwrap();
     assert!(cases.len() >= 18);
-    for (i, case) in cases.iter().enumerate() {
+    // 写、删之前严格读（评审 sync-tail R1-4）：现有文件读不出来、结构不对时 3.0 拒绝修改，2.x 会当作空整份写回。
+    // 这些用例到拒绝那一步为止：文件一字不动，之后的步骤不再与 2.x 比。
+    let mut refused: Vec<String> = Vec::new();
+    'cases: for (i, case) in cases.iter().enumerate() {
         let what = case["name"].as_str().unwrap();
         let directory = scratch(&format!("vector-{i}")).join("sync");
         let path = directory.join(FILE_NAME);
@@ -140,15 +143,22 @@ fn ts_vectors_replay_byte_for_byte() {
         for (step, (op, expected)) in ops.iter().zip(results).enumerate() {
             let got = match op["op"].as_str().unwrap() {
                 "read" => opt(store.read(name(&op["name"])).as_deref()),
-                "write" => {
-                    store
-                        .write(name(&op["name"]), op["value"].as_str().unwrap())
-                        .unwrap();
-                    file(&path)
-                }
-                "remove" => {
-                    store.remove(name(&op["name"])).unwrap();
-                    file(&path)
+                "write" | "remove" => {
+                    let before = std::fs::read(&path).ok();
+                    let done = if op["op"] == "write" {
+                        store.write(name(&op["name"]), op["value"].as_str().unwrap())
+                    } else {
+                        store.remove(name(&op["name"]))
+                    };
+                    match done {
+                        Ok(()) => file(&path),
+                        Err(SecretError::Unreadable(_)) => {
+                            assert_eq!(std::fs::read(&path).ok(), before, "{what}: untouched");
+                            refused.push(what.to_owned());
+                            continue 'cases;
+                        }
+                        Err(e) => panic!("{what}, step {step}: {e:?}"),
+                    }
                 }
                 "vault-load" => {
                     let mut vault =
@@ -187,6 +197,20 @@ fn ts_vectors_replay_byte_for_byte() {
             assert!(left.is_empty(), "{what}: {left:?}");
         }
     }
+    assert_eq!(
+        refused,
+        [
+            "not an object: \"{broken\"",
+            "not an object: \"[]\"",
+            "not an object: \"null\"",
+            "not an object: \"\\\"text\\\"\"",
+            "not an object: \"12\"",
+            "key order, odd keys and non-string values",
+            "a raw control character is not JSON",
+            "a BOM makes the file unreadable",
+            "a file that is not UTF-8",
+        ]
+    );
 }
 
 /// 2.x 宿主 `--dpapi` 的调用，照字面量独立写一份。`entropy` 为 `None` 时不绑定用途。
@@ -416,9 +440,16 @@ fn a_failed_seal_writes_nothing() {
 
 #[test]
 fn a_failed_rename_leaves_no_temporary_file() {
+    use std::os::windows::fs::OpenOptionsExt;
     let directory = scratch("rename-fails").join("sync");
-    // 目标位置是一个目录：改名失败。
-    std::fs::create_dir_all(directory.join(FILE_NAME)).unwrap();
+    // 目标文件被别人开着、不许删除（只共享读）：读得出来，改名失败。
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join(FILE_NAME), "{}\n").unwrap();
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1) // FILE_SHARE_READ
+        .open(directory.join(FILE_NAME))
+        .unwrap();
     let store = DpapiSecretStore::open(&directory, Some(Fake));
     let err = store
         .write(SecretName::RelayToken, "atr_token")
@@ -500,4 +531,84 @@ fn a_lone_surrogate_key_reads_as_an_empty_file() {
     std::fs::write(directory.join(FILE_NAME), text).unwrap();
     let store = DpapiSecretStore::open(&directory, Some(Fake));
     assert_eq!(store.read(SecretName::RelayToken), None);
+}
+
+/// 写、删之前严格读（评审 sync-tail R1-4）：现有文件读不出来或结构不对时拒绝修改，里面的条目（例如另一套同步的
+/// 密钥）一个都不丢；文件不存在、0 字节才当作空。只读仍按 2.x 宽松：读不出来就是没有。
+#[test]
+fn an_unreadable_file_is_never_overwritten() {
+    let sealed = b64_encode(&Fake.protect(b"phone-token").unwrap());
+    for (what, bytes) in [
+        (
+            "truncated JSON",
+            format!("{{\"relay-token\":\"{sealed}\"").into_bytes(),
+        ),
+        ("not an object", b"[1,2]".to_vec()),
+        (
+            "a non-string value",
+            format!("{{\"relay-token\":\"{sealed}\",\"n\":1}}").into_bytes(),
+        ),
+        (
+            "not UTF-8",
+            [
+                b"{\"relay-token\":\"".as_slice(),
+                sealed.as_bytes(),
+                b"\",\"x\":\"\xff\"}",
+            ]
+            .concat(),
+        ),
+    ] {
+        let directory = scratch(&format!("strict-{}", what.replace(' ', "-"))).join("sync");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(FILE_NAME);
+        std::fs::write(&path, &bytes).unwrap();
+        let store = DpapiSecretStore::open(&directory, Some(Fake));
+        let err = store.write(SecretName::DeskRelayToken, "desk").unwrap_err();
+        assert!(matches!(err, SecretError::Unreadable(_)), "{what}: {err:?}");
+        assert_eq!(err.reason(), "SECRET_STORE_UNREADABLE");
+        assert!(!err.to_string().contains("phone-token"), "{what}: {err}");
+        assert!(
+            matches!(
+                store.remove(SecretName::RelayToken),
+                Err(SecretError::Unreadable(_))
+            ),
+            "{what}"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            bytes,
+            "{what}: the file is untouched"
+        );
+        let left: Vec<_> = std::fs::read_dir(&directory)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [FILE_NAME], "{what}: no temporary file");
+    }
+    // 读不了（被独占打开）同样拒绝。
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let directory = scratch("strict-locked").join("sync");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join(FILE_NAME), "{}\n").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(directory.join(FILE_NAME))
+            .unwrap();
+        let store = DpapiSecretStore::open(&directory, Some(Fake));
+        assert!(matches!(
+            store.write(SecretName::RelayToken, "x"),
+            Err(SecretError::Unreadable(_))
+        ));
+        drop(held);
+        store.write(SecretName::RelayToken, "x").unwrap();
+    }
+    // 不存在、0 字节：当作空，照常写。
+    let directory = scratch("strict-empty").join("sync");
+    let store = DpapiSecretStore::open(&directory, Some(Fake));
+    store.write(SecretName::RelayToken, "a").unwrap();
+    std::fs::write(directory.join(FILE_NAME), b"").unwrap();
+    store.write(SecretName::SpaceSecret, "b").unwrap();
+    assert_eq!(store.read(SecretName::SpaceSecret).as_deref(), Some("b"));
 }

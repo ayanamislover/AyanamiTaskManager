@@ -877,6 +877,11 @@ impl Service {
                 "请先关闭手机同步，再永久删除项目",
             )
             .reason("PURGE_SYNC_ENABLED"),
+            PurgeError::DeskSynced => DomainError::new(
+                ErrorCode::PROJECT_LIFECYCLE_CONFLICT,
+                "这个项目还在多台电脑同步中，不能永久删除。要删除，先退出多台电脑同步（注意：当前版本退出之后暂时不能重新加入）",
+            )
+            .reason("PURGE_DESK_SYNCED"),
             PurgeError::CleanupPending(message) => DomainError::new(
                 ErrorCode::INTERNAL_ERROR,
                 format!("项目已删除，文件清理会在启动时重试：{message}"),

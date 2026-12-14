@@ -24,6 +24,7 @@ pub mod receipts;
 pub mod resolve;
 pub mod session;
 pub mod settings;
+pub mod sync_project;
 pub mod sync_state;
 pub mod ui;
 pub mod vault;

@@ -1,7 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ackKey } from "@ayanami-task/sync-protocol";
-import { CommandStoreError, EngineStoppedError } from "../src/data/engine.js";
-import { ScriptedBackend, change, settle, started, waitUntil } from "./support/scripted-backend.js";
+import { ackKey, newCommandId } from "@ayanami-task/sync-protocol";
+import { FINISHED_RETENTION_MS } from "../src/data/commands.js";
+import { CommandStoreError, EngineStoppedError, SyncEngine } from "../src/data/engine.js";
+import {
+  ScriptedBackend,
+  change,
+  pairingFor,
+  settle,
+  started,
+  waitUntil,
+} from "./support/scripted-backend.js";
 
 // 本地存储换成内存表，并能按用例让写入失败（模拟 IndexedDB 打不开、额度满、事务被中止）。
 const store = vi.hoisted(() => ({
@@ -102,6 +110,38 @@ describe("命令队列落盘", () => {
     expect(backend.deletedAcks).toEqual([]);
     expect(engine.getState().commands[0]?.state).toBe("sent");
     await engine.stop();
+  });
+});
+
+describe("本地作废", () => {
+  // 评审 R10-P1-01：第 0 天发出、一直没有回执，第 8 天才打开手机。作废与清理在同一次加载里，作废的结局要留得下来，
+  // 用户才看得到；之后再打开也还在，过了保留期才清。
+  it("第 8 天首次加载能看到过期失败，再次加载仍在，保留期过后才清", async () => {
+    const DAY = 86_400_000;
+    const T0 = Date.parse("2026-09-30T10:00:00.000Z");
+    const backend = new ScriptedBackend();
+    const pairing = pairingFor(backend);
+    const doc = {
+      v: 1 as const,
+      id: newCommandId(pairing.deviceId, T0),
+      device: { id: pairing.deviceId, name: pairing.deviceName },
+      at: new Date(T0).toISOString(),
+      type: "task.create" as const,
+      body: createBody,
+    };
+    store.data.set("commands", [
+      { doc, state: "sent", attempts: 1, sentAt: new Date(T0).toISOString() },
+    ]);
+    const open = async (now: number) => {
+      const engine = new SyncEngine({ backend, pairing, appVersion: "1.0.0", now: () => now });
+      await engine.load();
+      return engine.getState().commands;
+    };
+    const first = await open(T0 + 8 * DAY);
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ state: "failed", error: { code: "COMMAND_EXPIRED" } });
+    expect(await open(T0 + 10 * DAY)).toHaveLength(1);
+    expect(await open(T0 + 8 * DAY + FINISHED_RETENTION_MS + 1)).toHaveLength(0);
   });
 });
 

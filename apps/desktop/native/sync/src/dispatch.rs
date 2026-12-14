@@ -38,4 +38,6 @@ pub trait DispatchPort: Send + Sync {
     /// 被拒时是 [`Failure::Dispatch`]（码是 SCREAMING_SNAKE，说明是中文）；派单器已随宿主退出关闭时码是
     /// `DISPATCH_CLOSED`：命令不写失败回执，留到下次启动再处理。`principal` 是手机（Phone）。
     fn enqueue(&self, principal: &Principal, input: EnqueueInput) -> Result<DispatchRun, Failure>;
+    /// 请求账本里有没有这个 requestId：有就说明派过单（或被拒过），再 `enqueue` 只回放那次的结果。
+    fn requested(&self, request_id: &str) -> bool;
 }

@@ -56,6 +56,12 @@
 - 旧 schema 的整库备份与项目包（迁移集合是内置迁移的真前缀，`schema_fit` 为 `Older`）：先迁移一份副本再恢复或导入——按范围恢复与「从整库备份导入一个项目」在暂存里迁移副本，项目包迁移解出来的暂存库，离线整库恢复迁移暂存的库；备份与包本身不动。比本程序新、文本不同的仍然拒绝（`tests/previous_schema.rs`、`tests/package.rs`、`tests/recover.rs`）。
 - 带 `project_id` 的同步表列在 `sync_schema::SYNC_PROJECT_TABLES`：按范围恢复不碰、不进项目包、永久删除项目时一起删。
 
+## 迁移 0003：远端会话只读（多台电脑同步评审 min-r3）
+
+- `migrations/0003_remote_session_guard.sql`：`agent_sessions` 上两个 BEFORE 触发器（UPDATE、DELETE）。别的电脑同步过来的会话（`origin_site` 非空）在还有同步范围的项目里只有应用器（持有 `sync_applying`）能改、能删，其他写入 `RAISE(ABORT, 'SYNC_REMOTE_SESSION')`，整笔写入回滚；服务层在 `write::internal` 一处翻译成 `SESSION_NOT_FOUND`（`details.reason = REMOTE_SESSION`）。
+- 不再同步的项目（范围已删：退出同步、只留在本机）不拦，永久删除与按范围恢复照常能处理这些行（两者本来就拒绝还在同步的项目）。
+- 文本与 `sync_schema::REMOTE_SESSION_GUARD` 逐字一致（`tests/sync_schema.rs` 核对）。只加触发器，不改表与已有行。
+
 ## 验证
 
 - 用例：`tests/schema.rs`，共 13 条。

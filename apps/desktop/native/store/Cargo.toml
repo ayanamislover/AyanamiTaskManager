@@ -36,3 +36,5 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# 多台电脑同步的参考模型（WI-04）：应用器与模型的随机比对（`tests/sync_apply_model.rs`）。
+atm-sync-model = { path = "../sync-model" }

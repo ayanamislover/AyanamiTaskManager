@@ -6,6 +6,7 @@ import { createKnowledgeSurface } from "./surfaces/knowledge.js";
 import { createSyncSurface } from "./surfaces/sync.js";
 import { createDispatchSurface } from "./surfaces/dispatch.js";
 import { createVaultSurface } from "./surfaces/vault.js";
+import { createDeskSurface } from "./surfaces/desk.js";
 import type {
   AgentRecordCreateInput,
   AyanamiClientOptions,
@@ -22,6 +23,7 @@ export type * from "./types.js";
 export type * from "./surfaces/sync.js";
 export type * from "./surfaces/dispatch.js";
 export type * from "./surfaces/vault.js";
+export type * from "./surfaces/desk.js";
 
 /** 一个可导入的来源：导出目录里的 `.aytproj`（按文件名点名），或一份 2.x 备份登记。 */
 export type ImportSourceRef =
@@ -31,6 +33,7 @@ export type ImportSourceRef =
 type SyncSurface = ReturnType<typeof createSyncSurface>;
 type DispatchSurface = ReturnType<typeof createDispatchSurface>;
 type VaultSurface = ReturnType<typeof createVaultSurface>;
+type DeskSurface = ReturnType<typeof createDeskSurface>;
 
 export class AyanamiClient {
   readonly #endpoint: string;
@@ -39,6 +42,7 @@ export class AyanamiClient {
   readonly #sync: SyncSurface = createSyncSurface(this.request.bind(this));
   readonly #dispatch: DispatchSurface = createDispatchSurface(this.request.bind(this));
   readonly #vault: VaultSurface = createVaultSurface(this.request.bind(this));
+  readonly #desk: DeskSurface = createDeskSurface(this.request.bind(this));
 
   constructor(options: AyanamiClientOptions) {
     this.#endpoint = options.endpoint.replace(/\/$/u, "");
@@ -68,6 +72,14 @@ export class AyanamiClient {
   readonly restoreVaultHistory = this.#vault.restoreVaultHistory;
   readonly listVaultAudit = this.#vault.listVaultAudit;
   readonly rotateVaultKey = this.#vault.rotateVaultKey;
+  // 多台电脑同步（ADR-019 WI-11）。
+  readonly getDeskStatus = this.#desk.getDeskStatus;
+  readonly enableDesk = this.#desk.enableDesk;
+  readonly joinDesk = this.#desk.joinDesk;
+  readonly leaveDesk = this.#desk.leaveDesk;
+  readonly syncDeskNow = this.#desk.syncDeskNow;
+  readonly createDeskPairing = this.#desk.createDeskPairing;
+  readonly resumeDesk = this.#desk.resumeDesk;
 
   request<T>(method: string, path: string, body?: unknown): Promise<T> {
     return requestJson<T>({

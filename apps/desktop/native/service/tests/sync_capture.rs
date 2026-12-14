@@ -13,6 +13,8 @@ use atm_domain::capability::Capability;
 use atm_domain::error::ErrorCode;
 use atm_domain::work::Operation;
 use atm_service::fp::JsValue;
+use atm_service::knowledge::{AgentSave, Content, SourceRef, UserSave};
+use atm_service::memory::RecordRequest;
 use atm_service::receipts::ReceiptScope;
 use atm_service::work::Target;
 use atm_service::work::{EditFields, PatchItem};
@@ -136,7 +138,7 @@ fn an_unsynced_project_writes_no_sync_state() {
     }
 }
 
-/// 评审 R2-P1-01（服务层）：外部工具改了任务标题，Agent 随后只改描述。写入照常成功，但项目整体暂扣：发件表不
+/// 评审 R2-P1-01（服务层）：外部工具改了任务标题，Agent 随后只改描述。写入照常成功，但出站整体暂停：发件表不
 /// 增加（`work.updated` 的载荷带着当前标题，发出去就泄露了外部修改），暂扣列表里有这个任务与事件。
 #[test]
 fn an_agent_edit_of_an_externally_changed_task_succeeds_but_is_withheld() {
@@ -173,7 +175,7 @@ fn an_agent_edit_of_an_externally_changed_task_succeeds_but_is_withheld() {
 }
 
 /// 评审 R3-P1-01：外部改了标题之后，Agent 只领取（只改 `wis`，`wic` 不再标脏）、再改负责人。`work.claimed` 等事件
-/// 的载荷带着当前标题；项目整体暂扣，发件表的 op 和事件里都没有外部标题，被扣的单元与事件都能查到。
+/// 的载荷带着当前标题；出站整体暂停，发件表的 op 和事件里都没有外部标题，被扣的单元与事件都能查到。
 #[test]
 fn an_agent_status_change_after_an_external_title_change_publishes_neither_op_nor_event() {
     let w = world("sync-capture-withheld-status");
@@ -216,6 +218,211 @@ fn an_agent_status_change_after_an_external_title_change_publishes_neither_op_no
         .unwrap();
     assert!(held.iter().any(|(_, t, _)| t == "wis"), "{held:?}");
     assert!(held.iter().any(|(_, t, _)| t == "$ev"), "{held:?}");
+}
+
+/// 评审 R4-P1-01（服务层）：Agent 保存知识时，作者（`publishedBy`）取自它所在项目 PA 的会话。PA 干净时知识照常
+/// 发布；PA 有外部修改后，这次知识写入一并暂扣（作者的 `agentId` 来自可能被改过的会话行），暂扣列表里能查到。
+#[test]
+fn a_knowledge_save_authored_from_a_withheld_project_is_withheld() {
+    let w = world("sync-capture-kb");
+    sync_pa(&w);
+    w.exec("INSERT INTO sync_scope VALUES ('', 'kb')");
+    let save = |slug: &str, op: &str| {
+        w.svc
+            .knowledge_save_agent(
+                &agent(),
+                "PA",
+                "S1",
+                AgentSave {
+                    content: Content {
+                        slug: slug.into(),
+                        title: format!("{slug} 的标题"),
+                        summary: "摘要".into(),
+                        body_markdown: "正文".into(),
+                        ..Content::default()
+                    },
+                    ..AgentSave::default()
+                },
+                op,
+            )
+            .unwrap();
+    };
+    save("clean", "k1");
+    assert!(
+        outbox_ops(&w)
+            .iter()
+            .any(|(t, id)| t == "kb" && id == &json!("clean"))
+    );
+    let records = w.count("SELECT count(*) FROM sync_outbox");
+    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+    raw.execute(
+        "UPDATE agent_sessions SET agent_id = 'codex' WHERE project_id = 'PA' AND id = 'S1'",
+        [],
+    )
+    .unwrap();
+    drop(raw);
+    save("tainted", "k2");
+    assert_eq!(w.count("SELECT count(*) FROM sync_outbox"), records);
+    // 本机照常保存，作者是外部改过的会话值。
+    assert!(
+        w.scalar("SELECT snapshot FROM knowledge_revisions ORDER BY rowid DESC LIMIT 1")
+            .as_str()
+            .unwrap()
+            .contains("codex")
+    );
+    let held = w
+        .svc
+        .store()
+        .read(|tx| atm_store::sync::withheld(tx))
+        .unwrap();
+    assert!(
+        held.contains(&(String::new(), "kb".into(), "\"tainted\"".into())),
+        "{held:?}"
+    );
+}
+
+/// 评审 R5-P1-01（服务层），评审给的生产路径：PA 的一条记录被外部改了正文；用户把它预览成知识草稿、按原样保存
+/// （用户保存没有 `publishedBy`，只有来源引用）。库里有外部标脏，出站整体暂停（ATM-D-794）：本机照常保存，
+/// 发件表不增加，外部正文没有出去，暂停列表里有这条知识。
+#[test]
+fn a_record_distilled_into_knowledge_while_its_project_is_withheld_is_withheld() {
+    let w = world("sync-capture-distill");
+    sync_pa(&w);
+    w.exec("INSERT INTO sync_scope VALUES ('PA', 'records'); INSERT INTO sync_scope VALUES ('', 'kb');");
+    let r = w
+        .svc
+        .create_record(
+            &agent(),
+            &w.target(Some("S1")),
+            RecordRequest {
+                detail: "正文".into(),
+                ..RecordRequest::new("DECISION", "用单库", "摘要")
+            },
+        )
+        .unwrap();
+    let key = r.result["record"]["key"].as_str().unwrap().to_owned();
+    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+    raw.execute(
+        "UPDATE records SET detail = '外部正文' WHERE project_id = 'PA' AND title = '用单库'",
+        [],
+    )
+    .unwrap();
+    drop(raw);
+    let draft = w.svc.preview_record(&user(), "ATM", &key).unwrap();
+    assert_eq!(draft["bodyMarkdown"], "外部正文");
+    let records = w.count("SELECT count(*) FROM sync_outbox");
+    w.svc
+        .knowledge_save(
+            &user(),
+            UserSave {
+                content: Content {
+                    slug: "distilled".into(),
+                    title: draft["title"].as_str().unwrap().into(),
+                    summary: draft["summary"].as_str().unwrap().into(),
+                    body_markdown: draft["bodyMarkdown"].as_str().unwrap().into(),
+                    source_refs: vec![SourceRef {
+                        kind: "project_record".into(),
+                        reference: key.clone(),
+                        source_version: draft["sourceRef"]["sourceVersion"].as_i64(),
+                        project_id: draft["sourceRef"]["projectId"].as_str().map(str::to_owned),
+                        record_id: draft["sourceRef"]["recordId"].as_str().map(str::to_owned),
+                    }],
+                    ..Content::default()
+                },
+                ..UserSave::default()
+            },
+            "u-distill",
+        )
+        .unwrap();
+    assert_eq!(w.count("SELECT count(*) FROM sync_outbox"), records);
+    let all: Vec<String> = w
+        .svc
+        .store()
+        .read(|tx| {
+            tx.prepare("SELECT tx_json FROM sync_outbox")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .unwrap();
+    assert!(all.iter().all(|j| !j.contains("外部正文")));
+    let held = w
+        .svc
+        .store()
+        .read(|tx| atm_store::sync::withheld(tx))
+        .unwrap();
+    assert!(
+        held.contains(&(String::new(), "kb".into(), "\"distilled\"".into())),
+        "{held:?}"
+    );
+}
+
+/// 评审 R6-P1-01，用户决定 ATM-D-794（整体暂停）：外部改了 PA 的会话 S1 的作者；Agent 带着 S1 把一条 Quick
+/// 晋升到另一个项目 EMP（也在同步）。S1 的作者会被写进 EMP 的任务（`created_by_agent_id`）和事件。按整体暂停，
+/// 库里有外部标脏，什么都不发：本机照常晋升，发件表不增加，外部作者没有出去，EMP 写过的任务留标脏；
+/// `sync_paused` 为真。
+#[test]
+fn a_quick_promoted_into_another_project_while_paused_publishes_nothing() {
+    let w = world("sync-capture-quick");
+    sync_pa(&w);
+    w.exec("INSERT INTO sync_scope VALUES ('PE', 'base')");
+    let quick = w
+        .svc
+        .quick_create(
+            &user(),
+            atm_service::quick::QuickCreateRequest {
+                title: "晋升".into(),
+                ..Default::default()
+            },
+            "q1",
+        )
+        .unwrap()
+        .result["quick"]
+        .clone();
+    assert!(!w.svc.sync_paused(&user()).unwrap());
+    let records = w.count("SELECT count(*) FROM sync_outbox");
+    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+    raw.execute(
+        "UPDATE agent_sessions SET agent_id = 'codex' WHERE project_id = 'PA' AND id = 'S1'",
+        [],
+    )
+    .unwrap();
+    drop(raw);
+    assert!(w.svc.sync_paused(&user()).unwrap());
+    w.svc
+        .quick_promote(
+            &agent(),
+            quick["key"].as_str().unwrap(),
+            atm_service::quick::QuickPromoteRequest {
+                expected_version: quick["version"].as_i64().unwrap(),
+                target_project: Some("EMP".into()),
+                session: Some("S1".into()),
+                ..Default::default()
+            },
+            "p1",
+        )
+        .unwrap();
+    let author: String = w
+        .svc
+        .store()
+        .read(|tx| {
+            tx.query_row(
+                "SELECT created_by_agent_id FROM work_items WHERE project_id = 'PE' AND source_quick_id IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(author, "codex", "the external author reached EMP locally");
+    assert_eq!(w.count("SELECT count(*) FROM sync_outbox"), records);
+    let held = w
+        .svc
+        .store()
+        .read(|tx| atm_store::sync::withheld(tx))
+        .unwrap();
+    assert!(
+        held.iter().any(|(p, t, _)| p == "PE" && t == "wic"),
+        "{held:?}"
+    );
 }
 
 /// 一次直接走 `Service::write` 的写入：action 改一个复制列，`settle_in_action` 决定它自己落不落账。

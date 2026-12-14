@@ -55,12 +55,13 @@ fn parse(text: &str) -> Value {
 }
 
 /// T-AG：表就是 06 §2（109 条，编号 1..=109），处置与 06 一致，只有 #27 按 00 C-07 改成拒绝桩，
-/// #3、#4 随投影健康面板删除（00 §6，W5）；#110–#112 是 3.0 新增的项目包导入（W6c）。
+/// #3、#4 随投影健康面板删除（00 §6，W5）；#110–#112 是 3.0 新增的项目包导入（W6c）；#116–#122 是多台电脑同步的
+/// 设置页入口（WI-11）。
 /// 清单写死在这里：任何一条换处置都要改这个用例（守卫，不跟着表走）。
 #[test]
 fn the_route_table_is_06_section_2_with_c07() {
     let ns: Vec<u16> = ROUTES.iter().map(|r| r.n).collect();
-    assert_eq!(ns, (1..=125).collect::<Vec<u16>>());
+    assert_eq!(ns, (1..=132).collect::<Vec<u16>>());
     assert_eq!(
         numbers(|d| *d == Disp::A),
         [16, 51, 52, 64, 65, 66, 70, 74, 75, 80, 81]
@@ -74,7 +75,7 @@ fn the_route_table_is_06_section_2_with_c07() {
         [
             6, 8, 10, 13, 14, 19, 20, 21, 23, 24, 26, 27, 39, 40, 45, 47, 50, 53, 54, 55, 56, 59,
             76, 82, 83, 89, 90, 91, 93, 94, 95, 96, 112, 113, 115, 116, 117, 118, 119, 120, 121,
-            122, 123, 124, 125
+            122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132
         ]
     );
     assert_eq!(
@@ -316,8 +317,9 @@ fn every_user_only_route_is_refused_without_side_effects() {
         assert_eq!(v["fix"]["kind"], "ask_user", "#{}: {text}", r.n);
         denied += 1;
     }
-    // 2.0 的 32 条，加 W6c 的 #112、用户专属的 #113（永久删除）、#115，与密钥库的 #116–#125（WI-02）。
-    assert_eq!(denied, 45);
+    // 2.0 的 32 条，加 W6c 的 #112、用户专属的 #113（永久删除）、#115，多台电脑同步的 #116–#122，
+    // 与密钥库的 #123–#132（WI-02）。
+    assert_eq!(denied, 52);
     let after = print(&w, &project_dir);
     assert!(before.0 == after.0, "NS-1/NS-2: the database changed");
     assert!(

@@ -12,9 +12,37 @@ use serde_json::{Map, Number, Value};
 use super::internal;
 use crate::sync_schema::{Merge, NUMBERED, UNITS, Unit};
 
-/// 单元代码 → 清单里的定义（`$ev` 也在）。
+/// 没有业务表的 A 单元（§4 `ack`、`ali`，WI-04）：不挂触发器（不在 [`UNITS`] 里，生成的迁移不变）。本机写入方
+/// 先写它们的同步表（`sync_conflict_acks`、`sync_aliases`），再自己往 `sync_dirty` 插一行标脏
+/// （[`super::apply::ack_conflict`]、改号），flush 照常从同步表读当前值、发出事实。
+pub const VIRTUAL: &[Unit] = &[
+    Unit {
+        code: "ack",
+        table: "sync_conflict_acks",
+        merge: Merge::A,
+        columns: &[],
+        watch: &[],
+        delete: false,
+        project: "{r}.project_id",
+        identity: "json_quote({r}.conflict_id)",
+        scope: "'base'",
+    },
+    Unit {
+        code: "ali",
+        table: "sync_aliases",
+        merge: Merge::A,
+        columns: &["entity_type", "origin_site", "merged_at", "src"],
+        watch: &[],
+        delete: false,
+        project: "{r}.project_id",
+        identity: "json_array({r}.old_key, {r}.entity_id)",
+        scope: "'base'",
+    },
+];
+
+/// 单元代码 → 清单里的定义（`$ev` 与没有业务表的 `ack`、`ali` 也在）。
 pub fn unit(code: &str) -> Option<&'static Unit> {
-    UNITS.iter().find(|u| u.code == code)
+    UNITS.iter().chain(VIRTUAL).find(|u| u.code == code)
 }
 
 pub fn numbered(code: &str) -> bool {
@@ -153,6 +181,9 @@ pub fn read_row(
     if u.merge == Merge::Event {
         return Err(internal("SYNC_UNIT_ID", "事件不是单元"));
     }
+    if VIRTUAL.iter().any(|v| v.code == u.code) {
+        return read_virtual(conn, u, project_id, id);
+    }
     let scope = u.scope.replace("{r}", "t");
     let cols: Vec<String> = u.columns.iter().map(|c| format!("t.{c}")).collect();
     let select = format!("SELECT {}, {scope} FROM {} t", cols.join(", "), u.table);
@@ -206,6 +237,46 @@ pub fn read_row(
             c.mirror.insert("origin_site".into(), Value::from(site));
         }
         c
+    }))
+}
+
+/// `ack`（身份是冲突 ID，没有列）与 `ali`（身份 `[old_key, entity_id]`）：从同步表读。
+fn read_virtual(
+    conn: &Connection,
+    u: &Unit,
+    project_id: &str,
+    id: &Value,
+) -> rusqlite::Result<Option<Current>> {
+    let found = if u.code == "ack" {
+        conn.query_row(
+            "SELECT 1 FROM sync_conflict_acks WHERE project_id = ?1 AND conflict_id = ?2",
+            [project_id, id_str(id, u.code)?],
+            |_| Ok(Map::new()),
+        )
+        .optional()?
+    } else {
+        let part = |i: usize| {
+            id.get(i)
+                .and_then(Value::as_str)
+                .ok_or_else(|| internal("SYNC_UNIT_ID", format!("ali 的身份 {id}")))
+        };
+        conn.query_row(
+            "SELECT entity_type, origin_site, merged_at, src FROM sync_aliases
+              WHERE project_id = ?1 AND old_key = ?2 AND entity_id = ?3",
+            [project_id, part(0)?, part(1)?],
+            |r| {
+                let mut m = Map::new();
+                for (i, c) in u.columns.iter().enumerate() {
+                    m.insert((*c).to_owned(), sql_value(r.get_ref(i)?, c)?);
+                }
+                Ok(m)
+            },
+        )
+        .optional()?
+    };
+    Ok(found.map(|mirror| Current {
+        mirror,
+        scope: "base".into(),
     }))
 }
 

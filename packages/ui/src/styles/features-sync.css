@@ -6,6 +6,7 @@
  * 通用的 .atm-row 自带 12px 内缩，放进这里的行用负外边距抵掉，行的分隔线仍然只画在文字区。
  */
 .atm-settings-grid > .atm-settings-sync,
+.atm-settings-grid > .atm-settings-desk,
 .atm-settings-grid > .atm-settings-dispatch {
   grid-column: 1 / -1;
 }
@@ -80,8 +81,9 @@
   gap: 8px;
 }
 
-/* Claude Code 未登录：提示条里左边一句话带等宽命令，右边「复制命令」。 */
-.atm-claude-login {
+/* Claude Code 未登录：提示条里左边一句话带等宽命令，右边「复制命令」。「多台电脑」的暂停、密钥缺失同样排法。 */
+.atm-claude-login,
+.atm-desk-notice {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -112,10 +114,70 @@
   flex: none;
 }
 
+/* 「多台电脑」的提示条：一句话后面跟 info 图标；右边的操作不换行。 */
+.atm-desk-notice-copy {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.atm-desk-notice .atm-info-tip,
+.atm-desk-skipped {
+  color: inherit;
+}
+.atm-desk-notice > .atm-button {
+  flex: none;
+}
+/* 「已退出过」那条横跨左右两栏。 */
+.atm-sync-layout > .atm-desk-wide {
+  grid-column: 1 / -1;
+}
+/* 未开启时左右两块（开启 / 加入）：小标题对齐，按钮落在各自的底部。 */
+.atm-desk-setup {
+  align-content: start;
+}
+.atm-desk-setup > .atm-sync-subhead,
+.atm-desk-pairing > .atm-sync-subhead {
+  margin-bottom: 0;
+}
+/* 等待中的修改：标题后面的 info 图标。 */
+.atm-sync-facts dt.atm-desk-fact-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.atm-desk-fact-tip .atm-info-tip svg {
+  width: 13px;
+  height: 13px;
+}
+.atm-desk-pairing {
+  display: grid;
+  gap: 10px;
+}
+.atm-desk-pairing .atm-sync-form-actions {
+  flex-wrap: nowrap;
+}
+/* 加入时只留在本机的项目：一句话加列表。 */
+.atm-desk-skipped > p {
+  margin: 0;
+}
+.atm-desk-skipped > ul {
+  display: grid;
+  gap: 2px;
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
 /* 状态灯借侧栏「本地服务」那一盏；未启用画成空心灯，和「连接中」的实心灰灯区分开。 */
 .atm-sync-lamp[data-state="off"]::before {
   background: transparent;
   box-shadow: inset 0 0 0 1.5px var(--atm-st-ready);
+}
+/* 出站整体暂停（多台电脑）：警示色。 */
+.atm-sync-lamp[data-state="paused"] {
+  color: var(--atm-warning);
+  --status-dot: var(--atm-warning);
 }
 
 /* 已启用时的四个事实：中继、上次同步、待处理命令、轮询方式。 */

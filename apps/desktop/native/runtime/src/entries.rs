@@ -76,6 +76,8 @@ pub struct Entries {
     vault_cleanup: Option<atm_jobs::vault::VaultCleanup>,
     metrics: Option<atm_jobs::metrics::MetricsCapture>,
     mobile: Option<Arc<atm_dispatch::mobile::Features>>,
+    /// 多台电脑同步（WI-09 宿主接线）：开着同步就在轮询；退出时停。
+    desk: Option<Arc<atm_sync::desk_admin::DeskAdmin>>,
     runtime_dir: PathBuf,
     instance_id: String,
     lease_generation: u64,
@@ -244,6 +246,7 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
         vault_cleanup: None,
         metrics: None,
         mobile: None,
+        desk: None,
         runtime_dir,
         instance_id,
         lease_generation,
@@ -327,6 +330,9 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
     // 9. 手机同步与 Claude 派单（W7e）：后台起，慢了不耽误入口；起好之前界面拿到的是 503 STARTING。
     if let Some(m) = p.mobile {
         entries.mobile = Some(start_mobile(m, &entries.svc, p.layout, p.legacy, p.version));
+        // 10. 多台电脑同步（ADR-019 WI-09 最小）：开着同步就起轮询；没开就只建出管理入口（界面在 WI-11 接）。
+        let features = entries.mobile.clone();
+        entries.desk = Some(start_desk(m, &entries.svc, p.layout, p.version, features));
     }
 
     Ok(entries)
@@ -398,6 +404,38 @@ fn start_mobile(
     features
 }
 
+fn start_desk(
+    m: &Mobile,
+    svc: &Arc<Service>,
+    layout: &Layout,
+    version: &str,
+    mobile: Option<Arc<atm_dispatch::mobile::Features>>,
+) -> Arc<atm_sync::desk_admin::DeskAdmin> {
+    let desk = Arc::new(atm_sync::desk_admin::DeskAdmin::new(
+        atm_sync::desk_admin::DeskAdminOptions {
+            service: svc.clone(),
+            secrets: atm_sync::connector::default_secrets(&layout.data()),
+            transport: m.transport.clone(),
+            app_version: version.to_string(),
+            device_name: m.device_name.clone(),
+            poll: None,
+        },
+    ));
+    // 同步改了哪个项目，手机快照就重建哪个（远端事务不一定带事件，手机同步的观察线程看不到，评审 min-r1 R1-13）。
+    if let Some(features) = mobile {
+        desk.on_change(Arc::new(move |code: &str| {
+            if let Some(sync) = features.sync_if_ready() {
+                sync.mark_dirty(Some(code));
+            }
+        }));
+    }
+    if let Err(e) = desk.start() {
+        m.log
+            .warn("多台电脑同步没有起来", &json!({ "error": e.to_string() }));
+    }
+    desk
+}
+
 impl Entries {
     pub fn port(&self) -> u16 {
         self.port
@@ -424,6 +462,11 @@ impl Entries {
         self.mobile.clone()
     }
 
+    /// 多台电脑同步的管理入口（开启、加入、退出、立即同步、状态；起了手机同步资源时）。
+    pub fn desk(&self) -> Option<Arc<atm_sync::desk_admin::DeskAdmin>> {
+        self.desk.clone()
+    }
+
     /// 入口所在的 tokio 运行时：同进程的界面派发（W5）在它上面跑，与 Agent 入口共用同一组工作线程。
     pub fn handle(&self) -> tokio::runtime::Handle {
         self.rt.handle().clone()
@@ -443,6 +486,9 @@ impl Entries {
         // 手机同步先停（写离线状态要在关库之前；冲突时不再消费手机命令），派单器随后关。
         if let Some(f) = self.mobile.take() {
             f.close();
+        }
+        if let Some(d) = self.desk.take() {
+            d.stop();
         }
         if let Some(m) = self.metrics.take() {
             m.stop();

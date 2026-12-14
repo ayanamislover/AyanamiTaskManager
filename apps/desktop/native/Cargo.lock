@@ -313,6 +313,7 @@ dependencies = [
  "atm-damaged-state",
  "atm-domain",
  "atm-install-state",
+ "atm-sync-model",
  "atm-sync-protocol",
  "rusqlite",
  "serde_json",
@@ -333,6 +334,13 @@ dependencies = [
  "serde_json",
  "url",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "atm-sync-model"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

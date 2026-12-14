@@ -588,6 +588,9 @@ fn finish_staged(
     crate::backup::migrate_in_place(db)?;
     let mut conn = Connection::open(db)?;
     let tx = conn.transaction()?;
+    // 这个连接没有钩子：收尾写入如果留下外部修改的证据（`sync_touch`，备份里有范围在捕获时），提交前删掉自己的
+    // 那一行；备份里原本就有的证据留着。
+    let touch_before = crate::sync::touch_mark(&tx)?;
     let epoch = ulid(&tx)?;
     tx.execute(
         "UPDATE app_meta SET instance_epoch = ?1, updated_at = ?2",
@@ -668,6 +671,7 @@ fn finish_staged(
             pin_until
         ],
     )?;
+    crate::sync::drop_touch_after(&tx, touch_before)?;
     tx.commit()?;
     drop(conn);
     for suffix in ["-wal", "-shm", "-journal"] {
