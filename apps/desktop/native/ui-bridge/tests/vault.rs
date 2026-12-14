@@ -103,6 +103,7 @@ fn the_vault_routes_work_end_to_end_through_the_bridge() {
             "updatedAt",
             "lastUsedAt",
             "syncedFrom",
+            "pending",
         ],
     );
 

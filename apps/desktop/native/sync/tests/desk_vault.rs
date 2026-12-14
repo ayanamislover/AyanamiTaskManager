@@ -139,6 +139,12 @@ fn scalar(w: &World, sql: &str) -> i64 {
 
 /// 不经服务、用这台电脑的 keyring 独立解开一行 LK 密文：`(值, 备注)`。
 fn open_row(w: &World, table: &str, id_col: &str, id: &str) -> (String, String) {
+    let (value, note) = open_raw(w, table, id_col, id);
+    (String::from_utf8(value).unwrap(), note)
+}
+
+/// 用本机 keyring 解开一行（值是原始字节）。
+fn open_raw(w: &World, table: &str, id_col: &str, id: &str) -> (Vec<u8>, String) {
     let keyring = KeyringFile::new(&w.dir.join("vault"), Box::new(Fake))
         .load()
         .unwrap()
@@ -163,7 +169,7 @@ fn open_row(w: &World, table: &str, id_col: &str, id: &str) -> (String, String) 
     )
     .unwrap();
     (
-        String::from_utf8(plain.value.expose_secret().to_vec()).unwrap(),
+        plain.value.expose_secret().to_vec(),
         plain.note.expose_secret().to_owned(),
     )
 }
@@ -759,5 +765,198 @@ fn a_large_item_resumes_after_a_rate_limit_without_rewriting_or_orphaning_shards
     assert!(
         plain.value.expose_secret() == value.as_slice(),
         "B decrypts the same bytes"
+    );
+}
+
+/// 删除放出名字之后，先放着的同名版本下一轮就落库，不需要别的写入（评审 R1-1）：
+///
+/// - 远端墓碑：A 删掉 X、再建同名的 Y，Y 在云端排在 X 的墓碑前面（按 V 的顺序）。B 这一轮先遇到 Y（名字被 X
+///   占着，先放着）再落 X 的墓碑；下一轮 Y 就进来。
+/// - 本机删除：B 自己有同名条目，A 的那一条先放着；B 删掉自己的那一条，下一轮 A 的就进来。
+#[test]
+fn a_held_version_lands_after_a_delete_frees_its_name() {
+    let relay = MemoryRelay::new(false);
+    let a = vault_world("desk-vault-free-a", &[]);
+    let b = vault_world("desk-vault-free-b", &[]);
+    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
+    let x = create(&a, "TOKEN", "old", "");
+    let code = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap()["pairingCode"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pairing = atm_sync_protocol::desk::pairing::decode(&code, 0).unwrap();
+    let keys = atm_sync_protocol::desk::DeskKeys::derive(&pairing.space_secret).unwrap();
+    db.join(&user(), &code, None).unwrap();
+    assert_eq!(value_of(&b, "TOKEN").0, "old");
+
+    // A 删掉 X，重建同名条目，直到新条目的 V 排在 X 的前面（每次一半的机会）。
+    delete(&a, "TOKEN");
+    let mut y = create(&a, "TOKEN", "new", "");
+    let mut tries = 0;
+    while keys.vault_item_hash(&y) > keys.vault_item_hash(&x) {
+        tries += 1;
+        assert!(tries < 64, "no ID sorted before X");
+        delete(&a, "TOKEN");
+        y = create(&a, "TOKEN", "new", "");
+    }
+    sync(&da);
+
+    // 第一轮：Y 先到，名字被 X 占着；随后 X 的墓碑落库。
+    sync(&db);
+    assert!(item(&b, "TOKEN").is_none(), "{:?}", items(&b));
+    // 下一轮：不需要任何写入，Y 进来。
+    sync(&db);
+    assert_eq!(value_of(&b, "TOKEN").0, "new");
+    assert_eq!(item(&b, "TOKEN").unwrap()["id"], y.as_str());
+
+    // 本机删除：B 建了自己的 OTHER，A 的 OTHER 进不来；B 删掉自己的，下一轮 A 的进来。
+    create(&b, "OTHER", "from-b", "");
+    let other_a = create(&a, "OTHER", "from-a", "");
+    sync(&da);
+    sync(&db);
+    assert_eq!(value_of(&b, "OTHER").0, "from-b");
+    sync(&db);
+    assert_eq!(value_of(&b, "OTHER").0, "from-b", "still held");
+    delete(&b, "OTHER");
+    sync(&db);
+    assert_eq!(value_of(&b, "OTHER").0, "from-a");
+    assert_eq!(item(&b, "OTHER").unwrap()["id"], other_a.as_str());
+}
+
+/// 压不小的字节（信封会先 deflate）：xorshift。
+fn noise(len: usize, mut x: u64) -> Vec<u8> {
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+/// 读一个大条目时每一片都先被限流一次、第 0 片连着三次：就地等过再读同一片，同一轮里收完，不从第 0 片重来
+/// （评审 R1-2）。
+#[test]
+fn a_large_item_is_received_in_one_round_while_every_read_is_rate_limited() {
+    let relay = MemoryRelay::new(false);
+    let a = vault_world("desk-vault-get429-a", &[]);
+    let b = vault_world("desk-vault-get429-b", &[]);
+    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
+    let value = noise(atm_vault::limits::FILE_MAX, 0x2545_f491_4f6c_dd1d);
+    a.service
+        .vault_create_item(
+            &user(),
+            NewItem {
+                name: "cert.der".into(),
+                kind: Kind::File,
+                value: SecretBytes::new(value.clone()),
+                note: SecretText::copy_from(""),
+                sync: false,
+            },
+        )
+        .unwrap();
+    let code = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap()["pairingCode"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for _ in 0..6 {
+        if da.status(&user()).unwrap()["vault"]["pending"] == 0 {
+            break;
+        }
+        sync(&da);
+    }
+    assert_eq!(da.status(&user()).unwrap()["vault"]["pending"], 0);
+    let keys = vault_keys(&relay);
+    let head = keys.iter().find(|k| !k.contains('.')).unwrap().clone();
+    let shards: Vec<&String> = keys.iter().filter(|k| k.contains('.')).collect();
+    assert!(shards.len() > 16, "{}", shards.len());
+    {
+        let mut s = relay.state();
+        s.retry_after = Some(0);
+        for _ in 0..3 {
+            s.faults
+                .push(("GET", head.clone(), 429, "RATE_LIMITED".into()));
+        }
+        for shard in &shards {
+            s.faults
+                .push(("GET", (*shard).clone(), 429, "RATE_LIMITED".into()));
+        }
+    }
+    let joined = db.join(&user(), &code, None).unwrap();
+    assert_eq!(joined["round"]["ok"], true, "{joined}");
+    assert!(
+        relay.state().faults.is_empty(),
+        "every limited read was retried"
+    );
+    let id = item(&b, "cert.der").expect("received in the join round")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (got, _) = open_raw(&b, "vault_items", "id", &id);
+    assert!(got == value, "B decrypts the same bytes");
+}
+
+/// 项目落库之后密钥库那一步失败（中继 500）：已提交项目的通知照样发出（评审 R1-6）。
+#[test]
+fn a_failing_vault_step_does_not_swallow_project_notifications() {
+    use atm_sync::desk::{DeskConnector, DeskOptions};
+    use std::sync::Mutex;
+    const SPACE: &str = "0123456789abcdef01234567";
+    /// 测试用的空间密钥（32 个零字节），不是任何真实凭据。
+    const SECRET: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let join = |w: &World, site: u16| {
+        let sql = format!(
+            "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+               VALUES (1, '{SPACE}', 'pc-00000000000{site}', {site}, '{:016x}', 1, '0000000000000000', 'ACTIVE', '{}');
+             INSERT INTO sync_scope VALUES ('PA', 'base'), ('PA', 'records');",
+            0x5a5a_0000_0000_0000u64 + u64::from(site),
+            support::world::T0
+        );
+        w.service
+            .store()
+            .write(move |tx| tx.execute_batch(&sql))
+            .unwrap();
+    };
+    let relay = MemoryRelay::new(false);
+    let a = vault_world("desk-vault-notify-a", &[("PA", "PA", true)]);
+    let b = vault_world("desk-vault-notify-b", &[("PA", "PA", true)]);
+    join(&a, 1);
+    join(&b, 2);
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let connector = |w: &World, changed: Option<atm_sync::desk::Changed>| {
+        DeskConnector::new(DeskOptions {
+            service: w.service.clone(),
+            client: relay.client(TOKEN, None),
+            space_id: SPACE.into(),
+            keys: atm_sync_protocol::desk::DeskKeys::derive(SECRET).unwrap(),
+            poll: Some(Duration::from_secs(600)),
+            changed,
+            name: None,
+        })
+    };
+    let ca = connector(&a, None);
+    let log = seen.clone();
+    let cb = connector(
+        &b,
+        Some(Arc::new(move |code: &str| {
+            log.lock().unwrap().push(code.to_owned())
+        })),
+    );
+    a.seed_task("PA", "另一台电脑上的任务");
+    create(&a, "TOKEN", "value", "");
+    let r = ca.sync_now().unwrap();
+    assert_eq!(r.vault.uploaded, 1, "{r:?}");
+
+    // B：项目照常落库；读密钥库对象时中继回 500，这一轮失败。
+    relay
+        .state()
+        .faults
+        .push(("GET", "/v/".into(), 500, "INTERNAL".into()));
+    assert!(cb.sync_now().is_err());
+    assert!(
+        seen.lock().unwrap().iter().any(|c| c == "PA"),
+        "{:?}",
+        seen.lock().unwrap()
     );
 }

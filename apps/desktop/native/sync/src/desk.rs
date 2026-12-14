@@ -44,7 +44,7 @@ use serde_json::Value;
 
 use crate::errors::Failure;
 use crate::outbound::{self, DeskPut};
-use crate::relay::{RelayClient, RelayError, RelayErrorCode, Usage};
+use crate::relay::{Document, RelayClient, RelayError, RelayErrorCode, Usage};
 use crate::transport::Cancel;
 
 pub struct DeskOptions {
@@ -254,9 +254,11 @@ impl Inner {
         let (applied, failed, paused, touched) = self.apply()?;
         (r.applied, r.failed) = (applied, failed);
         r.paused |= paused;
+        // 项目已经落库：先通知，再做密钥库。密钥库那一步失败（网络、中继）不能吞掉这些通知——已应用的事务下一轮
+        // 不会再进待应用队列（评审 R1-6）。
+        self.notify(&settled.subscribed, &touched)?;
         r.vault = self.vault()?;
         r.paused |= r.vault.paused;
-        self.notify(&settled.subscribed, &touched)?;
         if !r.paused {
             self.refresh_usage();
         }
@@ -709,19 +711,28 @@ pub(crate) fn read_doc(
     space_id: &str,
     key: &str,
 ) -> Result<Option<(Vec<u8>, f64)>, Failure> {
-    let Some(doc) = client.get_document(key, None)? else {
+    read_doc_by(|k| client.get_document(k, None), keys, space_id, key)
+}
+
+/// [`read_doc`]，每个请求（第 0 片与其余分片）都经 `get` 发出（密钥库的读取在这里就地等限流，见
+/// `desk_vault`）。
+pub(crate) fn read_doc_by(
+    mut get: impl FnMut(&str) -> Result<Option<Document>, RelayError>,
+    keys: &DeskKeys,
+    space_id: &str,
+    key: &str,
+) -> Result<Option<(Vec<u8>, f64)>, Failure> {
+    let Some(doc) = get(key)? else {
         return Ok(None);
     };
     let kind = Kind::of_key(space_id, key)?;
     let head = envelope::parse_head(doc.data.as_ref().unwrap_or(&Value::Null))?;
     let mut net: Option<RelayError> = None;
-    let opened = envelope::open(keys, key, &head, kind, |k| {
-        match client.get_document(k, None) {
-            Ok(d) => Ok(d.and_then(|d| d.data)),
-            Err(e) => {
-                net = Some(e);
-                Err(SyncError::new(SyncErrorCode::ObjectIncomplete))
-            }
+    let opened = envelope::open(keys, key, &head, kind, |k| match get(k) {
+        Ok(d) => Ok(d.and_then(|d| d.data)),
+        Err(e) => {
+            net = Some(e);
+            Err(SyncError::new(SyncErrorCode::ObjectIncomplete))
         }
     });
     if let Some(e) = net {

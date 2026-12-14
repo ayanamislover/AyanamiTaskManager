@@ -7,16 +7,17 @@
 //! - `K_sync = HKDF-SHA256(VK, salt "atm-vault-sync/v1", info "item")`；
 //! - AAD = `lp("vault-sync-item/1", spaceId, 条目 ID, vrev, kind)`：换空间、换条目、换版本、换类型都解不开；
 //! - 明文与本机条目相同（§4.4 的 JCS `{note, v, value}`）；AES-256-GCM；
-//! - nonce 是确定的：`HKDF-SHA256(K_sync, salt "atm-vault-sync-nonce/1", info AAD)` 的前 12 字节。一个（空间, 条目,
-//!   vrev）只对应一份明文（vrev 在每次本机写入时新分配，带着 site），所以同一个 nonce 只会加密同一份内容；上传中途
-//!   断了再传时密文不变，云端已写的分片不必重写。
+//! - nonce 是确定的：`HKDF-SHA256(K_sync, salt "atm-vault-sync-nonce/1", info = sha256(明文) ‖ AAD)` 的前 12 字节
+//!   （明文即上面的 JCS，值与备注都在里面；摘要定长 32 字节，拼接无歧义）。同一个位置、同一份内容总是得到同样的
+//!   密文，上传中途断了再传时云端已写的分片不必重写；位置或内容（值、备注）有一处不同，nonce 就不同，同一个 nonce
+//!   不会加密两份不同的明文。
 //!
 //! 外层仍是机器空间的信封 v2（空间密钥加密），所以云端看到的是两层密文。
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use hkdf::Hkdf;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 use crate::VaultError;
 use crate::codec::{Field, lp};
@@ -60,22 +61,24 @@ pub struct SyncSlot<'a> {
     pub kind: Kind,
 }
 
-/// 这个位置的 nonce（见模块说明）。
-fn nonce_for(key: &Key32, aad: &[u8]) -> [u8; NONCE_BYTES] {
+/// 这个位置、这份明文的 nonce（见模块说明）。
+fn nonce_for(key: &Key32, aad: &[u8], plain: &[u8]) -> [u8; NONCE_BYTES] {
     let hk = Hkdf::<Sha256>::new(Some(NONCE_SALT.as_bytes()), key.expose_secret());
+    let mut info = Sha256::digest(plain).to_vec();
+    info.extend_from_slice(aad);
     let mut nonce = [0u8; NONCE_BYTES];
-    hk.expand(aad, &mut nonce)
+    hk.expand(&info, &mut nonce)
         .expect("12 bytes is a valid HKDF-SHA256 length");
     nonce
 }
 
-/// 用 VK 加密已经解开的条目内容。同一个位置（空间、条目、vrev、类型）总是得到同样的密文。
+/// 用 VK 加密已经解开的条目内容。同一个位置（空间、条目、vrev、类型）、同一份内容总是得到同样的密文。
 pub fn seal_sync(vk: &Key32, slot: SyncSlot<'_>, item: &ItemPlain) -> Result<Sealed, VaultError> {
     let plain = encode_plain(item.value.expose_secret(), item.note.expose_secret());
     let key = k_sync(vk);
     let aead = Aes256Gcm::new_from_slice(key.expose_secret()).map_err(|_| VaultError::Crypto)?;
     let aad = sync_aad(slot.space_id, slot.item_id, slot.vrev, slot.kind);
-    let nonce = nonce_for(&key, &aad);
+    let nonce = nonce_for(&key, &aad, plain.expose_secret());
     let cipher = aead
         .encrypt(
             Nonce::from_slice(&nonce),
@@ -169,5 +172,32 @@ mod tests {
         assert_eq!(seal_sync(&vk(), at, &item()).unwrap(), sealed);
         let next = slot("S1", "ID1", "0000000000010000-0002", Kind::Env);
         assert_ne!(seal_sync(&vk(), next, &item()).unwrap().nonce, sealed.nonce);
+    }
+
+    /// nonce 绑定内容（评审 R1-3）：同一个位置换了值或备注，nonce 就不同；同一份内容 nonce 相同。
+    #[test]
+    fn the_nonce_is_bound_to_the_value_and_the_note() {
+        let at = slot("S1", "ID1", "0000000000010000-0001", Kind::Env);
+        let base = seal_sync(&vk(), at, &item()).unwrap();
+        let other_value = ItemPlain {
+            value: SecretBytes::new(b"token-valuf".to_vec()),
+            note: SecretText::copy_from("note"),
+        };
+        let other_note = ItemPlain {
+            value: SecretBytes::new(b"token-value".to_vec()),
+            note: SecretText::copy_from("notf"),
+        };
+        let a = seal_sync(&vk(), at, &other_value).unwrap();
+        let b = seal_sync(&vk(), at, &other_note).unwrap();
+        assert_ne!(a.nonce, base.nonce);
+        assert_ne!(b.nonce, base.nonce);
+        assert_ne!(a.nonce, b.nonce);
+        assert_eq!(seal_sync(&vk(), at, &item()).unwrap().nonce, base.nonce);
+        assert_eq!(seal_sync(&vk(), at, &other_note).unwrap(), b);
+        for (sealed, plain) in [(&a, &other_value), (&b, &other_note)] {
+            let back = open_sync(&vk(), at, sealed).unwrap();
+            assert_eq!(back.value.expose_secret(), plain.value.expose_secret());
+            assert_eq!(back.note.expose_secret(), plain.note.expose_secret());
+        }
     }
 }

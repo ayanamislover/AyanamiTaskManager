@@ -21,6 +21,7 @@ export const vault = {
     title: "条目",
     empty: "还没有条目",
     synced: "已同步",
+    pending: "待上传",
     local: "仅本机",
     from: (machine: string) => `来自 ${machine}`,
     kind: { env: "环境变量", file: "文件" } as Record<string, string>,

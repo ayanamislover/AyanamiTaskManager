@@ -123,6 +123,12 @@ pub fn seal_bytes_with_iv(
     plaintext: &[u8],
     iv: [u8; IV_BYTES],
 ) -> Result<SealedBytes> {
+    let (body, compressed) = aead_input(plaintext)?;
+    seal_body(keys, aad, &body, compressed, iv)
+}
+
+/// 真正送进 AEAD 的字节与是否压缩过（超过阈值先 deflate）。
+fn aead_input(plaintext: &[u8]) -> Result<(Vec<u8>, bool)> {
     if plaintext.len() > MAX_PLAINTEXT_BYTES {
         return Err(SyncError::new(C::ObjectTooLarge));
     }
@@ -132,12 +138,49 @@ pub fn seal_bytes_with_iv(
     } else {
         plaintext.to_vec()
     };
+    Ok((body, compressed))
+}
+
+/// 确定的 `sealBytes`（密钥库条目的对象，ATM-D-797）：IV 由 AAD、压缩标志与**真正送进 AEAD 的字节**（压缩之后）
+/// 派生——`HMAC(names, lp("iv/1", aad, 压缩标志, sha256(送进 AEAD 的字节)))` 的前 12 字节。同一份输入总是得到同样
+/// 的密文（上传断了再传时分片键不变）；送进 AEAD 的字节只要有一个不同（包括换了压缩实现、压出来的字节不同），
+/// IV 就不同，同一个 IV 不会加密两份不同的输入。
+pub fn seal_bytes_deterministic(
+    keys: &SpaceKeys,
+    aad: &str,
+    plaintext: &[u8],
+) -> Result<SealedBytes> {
+    let (body, compressed) = aead_input(plaintext)?;
+    let digest = sha256_hex(&body);
+    let flag = if compressed { "1" } else { "0" };
+    let label = format!(
+        "iv/1|{}:{aad}|{}:{flag}|{}:{digest}",
+        aad.len(),
+        flag.len(),
+        digest.len()
+    );
+    let mac = keys.hmac_hex(&label);
+    let mut iv = [0u8; IV_BYTES];
+    for (i, byte) in iv.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&mac[2 * i..2 * i + 2], 16)
+            .map_err(|_| SyncError::with(C::DecryptFailed, "iv"))?;
+    }
+    seal_body(keys, aad, &body, compressed, iv)
+}
+
+fn seal_body(
+    keys: &SpaceKeys,
+    aad: &str,
+    body: &[u8],
+    compressed: bool,
+    iv: [u8; IV_BYTES],
+) -> Result<SealedBytes> {
     let ciphertext = keys
         .cipher()
         .encrypt(
             Nonce::from_slice(&iv),
             Payload {
-                msg: &body,
+                msg: body,
                 aad: aad.as_bytes(),
             },
         )

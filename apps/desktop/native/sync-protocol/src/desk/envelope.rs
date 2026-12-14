@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 
 use crate::Result;
 use crate::crypto::{
-    IV_BYTES, SealedBytes, open_bytes_limited, seal_bytes, seal_bytes_with_iv, sha256_hex,
+    IV_BYTES, SealedBytes, open_bytes_limited, seal_bytes, seal_bytes_deterministic,
+    seal_bytes_with_iv, sha256_hex,
 };
 use crate::desk::ids::is_hex_of;
 use crate::desk::keys::{DeskKeyKind, classify, shard_key};
@@ -148,24 +149,18 @@ pub fn seal_with_iv(
     split(keys, logical_key, sealed, kind)
 }
 
-/// 确定的封装（密钥库条目的对象，ATM-D-797）：IV = `HMAC(names, "iv:" + 逻辑键 + ":" + sha256(明文))` 的前 12
-/// 字节。同一个逻辑键、同样的明文总是得到同样的对象，所以上传中途断了（限流、断网）再传时分片键不变，已经写上去的
-/// 分片不必重写、也不会留下孤儿分片；不同的（逻辑键, 明文）得到不同的 IV。只给内容由逻辑键唯一确定的对象用。
+/// 确定的封装（密钥库条目的对象，ATM-D-797）：IV 由逻辑键、压缩标志与真正送进 AEAD 的字节派生
+/// （[`crate::crypto::seal_bytes_deterministic`]）。同一个逻辑键、同样的明文总是得到同样的对象，所以上传中途断了
+/// （限流、断网）再传时分片键不变，已经写上去的分片不必重写、也不会留下孤儿分片。只给内容由逻辑键唯一确定的对象用。
 pub fn seal_deterministic(
     keys: &DeskKeys,
     logical_key: &str,
     plaintext: &[u8],
     kind: Kind,
 ) -> Result<SealedV2> {
-    let mac = keys
-        .inner()
-        .hmac_hex(&format!("iv:{logical_key}:{}", sha256_hex(plaintext)));
-    let mut iv = [0u8; IV_BYTES];
-    for (i, byte) in iv.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&mac[2 * i..2 * i + 2], 16)
-            .map_err(|_| SyncError::with(C::SchemaInvalid, "iv"))?;
-    }
-    seal_with_iv(keys, logical_key, plaintext, kind, iv)
+    check_plaintext(kind, plaintext)?;
+    let sealed = seal_bytes_deterministic(keys.inner(), logical_key, plaintext)?;
+    split(keys, logical_key, sealed, kind)
 }
 
 fn split(keys: &DeskKeys, logical_key: &str, sealed: SealedBytes, kind: Kind) -> Result<SealedV2> {

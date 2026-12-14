@@ -28,7 +28,9 @@
 //! 推迟、只留接口（ATM-D-797）：恢复码；换钥与撤销电脑后的 VK 轮换（VK 由空间密钥派生，换空间时一起换）；授权
 //! 与运行器；冲突的逐条处理界面；同步条目数与字节数的上限（规格 §1 的 `SYNC_ITEMS_MAX`、`SYNC_BYTES_MAX`）。
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Duration;
 
 use atm_service::vault::cloud::{Applied, Body, Incoming, Kind, Sealed, is_vrev};
 use atm_service::write::Service;
@@ -39,10 +41,10 @@ use atm_sync_protocol::desk::limits::MACHINE_NAME_MAX;
 use atm_sync_protocol::encoding::{from_base64url, to_base64url};
 use serde_json::{Value, json};
 
-use crate::desk::read_doc;
+use crate::desk::read_doc_by;
 use crate::errors::Failure;
 use crate::outbound::{self, DeskPut, Sent};
-use crate::relay::{RelayClient, RelayError, RelayErrorCode};
+use crate::relay::{Document, RelayClient, RelayError, RelayErrorCode};
 
 /// 文档格式版本。
 const DOC_V: u64 = 1;
@@ -65,8 +67,47 @@ pub struct VaultRound {
     pub limited: bool,
 }
 
+/// 读请求遇到中继限流（429）时就地等一会儿再读同一片，不从第 0 片重来（评审 R1-2：一个 2 MiB 的条目二十几片，
+/// 每轮都从头读、每轮都在半路撞上限流，就永远收不完）。每一片最多重试这么多次。
+const READ_RETRIES: u32 = 4;
+/// 一次等待的上限（中继给的 `retry_after` 超过它也只等这么久）；没给时等 1 秒。
+const READ_WAIT_MAX: Duration = Duration::from_secs(2);
+/// 一轮里读请求累计等待的上限：到了就把限流交给这一轮（停在半路，下一轮接着做），不让一轮无限拖下去。
+const READ_WAIT_ROUND: Duration = Duration::from_secs(10);
+
+/// 带限流等待的读（见 [`READ_RETRIES`]）。
+struct PatientReader<'a> {
+    client: &'a RelayClient,
+    waited: Cell<Duration>,
+}
+
+impl PatientReader<'_> {
+    fn get(&self, key: &str) -> Result<Option<Document>, RelayError> {
+        let mut tries = 0;
+        loop {
+            match self.client.get_document(key, None) {
+                Err(e) if e.code == RelayErrorCode::RateLimited && tries < READ_RETRIES => {
+                    let wait = e
+                        .retry_after
+                        .map_or(Duration::from_secs(1), Duration::from_secs_f64)
+                        .min(READ_WAIT_MAX);
+                    let total = self.waited.get() + wait;
+                    if total > READ_WAIT_ROUND {
+                        return Err(e);
+                    }
+                    self.waited.set(total);
+                    std::thread::sleep(wait);
+                    tries += 1;
+                }
+                other => return other,
+            }
+        }
+    }
+}
+
 /// 同名占用、条目数已满而没落库的版本：`V → (vrev, 当时本机密钥库的 version_seq)`。本机密钥库有改动
-/// （`version_seq` 变了）之后才重试，不在每一轮都重新下载。
+/// （`version_seq` 变了：写入、改名，以及本机删除与远端墓碑放出名字与容量，评审 R1-1）之后才重试，不在每一轮都
+/// 重新下载。
 pub type Held = HashMap<String, (String, i64)>;
 
 pub struct Ctx<'a> {
@@ -90,7 +131,15 @@ pub fn round(c: &Ctx<'_>, held: &mut Held) -> Result<VaultRound, Failure> {
     let vk = c.keys.vault_key();
     c.service.vault_cloud_adopt()?;
     let listed = list(c)?;
-    (r.applied, r.held) = pull(c, &vk, &listed.complete, held)?;
+    // 读的限流已经就地等过；还是收不完就停在这里，下一轮接着做（不算这一轮失败）。
+    match pull(c, &vk, &listed.complete, held) {
+        Ok(n) => (r.applied, r.held) = n,
+        Err(e) if limited(&e) => {
+            r.limited = true;
+            return Ok(r);
+        }
+        Err(e) => return Err(e),
+    }
     if outbound::desk_paused(c.service)? {
         r.paused = true;
         return Ok(r);
@@ -138,6 +187,10 @@ fn pull(
         .map(|(id, vrev)| (c.keys.vault_item_hash(&id), vrev))
         .collect();
     let (mut applied, mut waiting) = (0, 0);
+    let reader = PatientReader {
+        client: c.client,
+        waited: Cell::new(Duration::ZERO),
+    };
     for (v, versions) in listed {
         let Some(top) = versions.keys().next_back() else {
             continue;
@@ -155,7 +208,7 @@ fn pull(
         }
         let key = vault_item_key(c.space_id, v, top)?;
         // 解不开、格式不对的对象（协议层的错）不挡这一轮：当作读不懂。中继的错照常是这一轮的失败。
-        let plain = match read_doc(c.client, c.keys, c.space_id, &key) {
+        let plain = match read_doc_by(|k| reader.get(k), c.keys, c.space_id, &key) {
             Ok(Some((plain, _))) => Some(plain),
             Ok(None) => continue,
             Err(Failure::Protocol(_)) => None,

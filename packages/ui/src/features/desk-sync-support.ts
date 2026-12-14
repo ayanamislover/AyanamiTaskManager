@@ -32,9 +32,15 @@ export function deskLamp(
   return status.last.ok ? { state: "ok", label: lamp.ok } : { state: "error", label: lamp.error };
 }
 
-/** 等待中的修改：还没传上去的，加上收到了、暂时用不上的（含编号相撞）。 */
-export function deskPending(status: Pick<DeskStatus, "pendingUpload" | "staged">): number {
-  return Math.max(0, status.pendingUpload) + Math.max(0, status.staged);
+/** 等待中的修改：还没传上去的（含密钥库待传的条目），加上收到了、暂时用不上的（含编号相撞）。 */
+export function deskPending(
+  status: Pick<DeskStatus, "pendingUpload" | "staged" | "vault">,
+): number {
+  return (
+    Math.max(0, status.pendingUpload) +
+    Math.max(0, status.staged) +
+    Math.max(0, status.vault?.pending ?? 0)
+  );
 }
 
 /** 最近一轮的结果一行。 */

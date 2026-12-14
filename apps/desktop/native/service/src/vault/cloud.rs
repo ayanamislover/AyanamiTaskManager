@@ -385,6 +385,8 @@ impl Service {
                         to_history(tx, id, old, if conflict { "RECONCILE" } else { "DELETED" }, &now)?;
                         tx.execute("DELETE FROM vault_items WHERE id = ?1", [id])
                             .map_err(store_failed)?;
+                        // 放出了名字与容量：先放着的版本下一轮重试（与本机删除一样）。
+                        next_version(tx, &now)?;
                     }
                     upsert(tx, id, &incoming.vrev, true, false, Some(&incoming.origin))?;
                     check_invariants(tx, phase_b)?;

@@ -374,3 +374,26 @@ fn deterministic_sealing_repeats_only_for_the_same_key_and_plaintext() {
     let opened = envelope::open(&k, &key, &head, Kind::Immutable, envelope::reader(&a)).unwrap();
     assert_eq!(opened, plain);
 }
+
+/// 外层 IV 绑定真正送进 AEAD 的字节与压缩标志（评审 R1-3）：压缩阈值两侧（不压缩、压缩）都确定；明文差一个字节
+/// IV 就不同；解得开。
+#[test]
+fn the_deterministic_iv_follows_the_bytes_given_to_the_aead() {
+    let k = keys();
+    let key = keys::vault_item_key(SPACE, &"0b".repeat(10), "0000018f2c3a0001-0012").unwrap();
+    for (len, compressed) in [(16usize, false), (200_000, true)] {
+        let plain = vec![b'a'; len];
+        let one = envelope::seal_deterministic(&k, &key, &plain, Kind::Immutable).unwrap();
+        let again = envelope::seal_deterministic(&k, &key, &plain, Kind::Immutable).unwrap();
+        assert_eq!(one.head.data, again.head.data, "{len}");
+        assert_eq!(one.head.data["z"], u8::from(compressed), "{len}");
+        let mut changed = plain.clone();
+        changed[len / 2] = b'b';
+        let other = envelope::seal_deterministic(&k, &key, &changed, Kind::Immutable).unwrap();
+        assert_ne!(one.head.data["iv"], other.head.data["iv"], "{len}");
+        let head = envelope::parse_head(&one.head.data).unwrap();
+        let opened =
+            envelope::open(&k, &key, &head, Kind::Immutable, envelope::reader(&one)).unwrap();
+        assert_eq!(opened, plain);
+    }
+}

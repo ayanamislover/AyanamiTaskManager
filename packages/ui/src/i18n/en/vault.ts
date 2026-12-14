@@ -23,6 +23,7 @@ export const vault: Messages<typeof zh> = {
     title: "Items",
     empty: "No items yet",
     synced: "Synced",
+    pending: "Waiting to upload",
     local: "This computer only",
     from: (machine) => `From ${machine}`,
     kind: { env: "Environment variable", file: "File" },

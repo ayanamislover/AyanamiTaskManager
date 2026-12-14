@@ -15,7 +15,11 @@ const VAULT_REFRESH_MS = 5_000;
 
 /**
  * 设置页「密钥库」的最小界面（ATM-D-797）：新建、列表、删除。值只在新建的请求里，列表与任何响应都不回值。
- * 开着多台电脑同步时，条目标「已同步」，另一台电脑传来的写上来自哪台电脑。补充说明在 info 图标的悬停提示里。
+ * 开着多台电脑同步时，条目传上去之后标「已同步」（还没传上去时标「待上传」），另一台电脑传来的写上来自哪台电脑。
+ * 补充说明在 info 图标的悬停提示里。
+ *
+ * 新建直接调客户端，提交中与错误放在面板自己的 state 里：不经 react-query 的 mutation——它会把请求参数（含值）
+ * 留在 mutation 缓存里好几分钟（评审 R1-4）。react-query 只管不含值的状态与列表。
  */
 export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: Notify }) {
   const i18n = useI18n();
@@ -36,14 +40,24 @@ export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: 
     refetchInterval: VAULT_REFRESH_MS,
   });
   const refresh = () => queryClient.invalidateQueries({ queryKey: VAULT_QUERY_KEY });
-  const create = useMutation({
-    mutationFn: (input: { name: string; value: string }) =>
-      client.createVaultItem({ name: input.name, kind: "env", value: input.value }),
-    onSuccess: async () => {
-      await refresh();
-      notify(t.notify.created);
-    },
-  });
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<unknown>(null);
+  /** 保存成功时为 true。值只经过这一次调用，不进任何缓存。 */
+  const create = async (name: string, value: string): Promise<boolean> => {
+    setCreating(true);
+    setCreateError(null);
+    try {
+      await client.createVaultItem({ name, kind: "env", value });
+    } catch (error) {
+      setCreateError(error);
+      return false;
+    } finally {
+      setCreating(false);
+    }
+    await refresh();
+    notify(t.notify.created);
+    return true;
+  };
   const remove = useMutation({
     mutationFn: (item: VaultItemView) => client.deleteVaultItem(item.id, item.version),
     onSuccess: async () => {
@@ -80,15 +94,7 @@ export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: 
         ) : status.data ? (
           <div className="atm-form">
             <div className="atm-sync-layout">
-              <CreateForm
-                pending={create.isPending}
-                onCreate={(name, value) =>
-                  create.mutateAsync({ name, value }).then(
-                    () => true,
-                    () => false,
-                  )
-                }
-              />
+              <CreateForm pending={creating} onCreate={create} />
               <div className="atm-sync-devices">
                 <div className="atm-sync-subhead">
                   <h3>{t.items.title}</h3>
@@ -117,7 +123,7 @@ export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: 
                 )}
               </div>
             </div>
-            <MutationErrorAlert errors={[create.error, remove.error]} />
+            <MutationErrorAlert errors={[createError, remove.error]} />
           </div>
         ) : status.error && featureUnavailable(status.error) ? (
           <p className="atm-sync-note">{t.hostWithout}</p>
@@ -223,7 +229,13 @@ function VaultRow({
   onRemove: () => void;
 }) {
   const t = useI18n().t.vault.items;
-  const synced = syncing && item.state === "SYNCED";
+  const inSync = syncing && item.state === "SYNCED";
+  // 传上去之前不说「已同步」：这时换到另一台电脑还找不到它（评审 R1-5）。
+  const badge = !inSync
+    ? { state: "local", tone: "", label: t.local }
+    : item.pending
+      ? { state: "pending", tone: "warning", label: t.pending }
+      : { state: "synced", tone: "success", label: t.synced };
   return (
     <article className="atm-row" data-vault-item={item.name}>
       <div>
@@ -235,8 +247,8 @@ function VaultRow({
         </div>
       </div>
       <div className="atm-vault-row-end">
-        <span className={`atm-badge ${synced ? "success" : ""}`}>
-          {synced ? t.synced : t.local}
+        <span className={`atm-badge ${badge.tone}`} data-vault-state={badge.state}>
+          {badge.label}
         </span>
         <button
           className="atm-button atm-icon-button"

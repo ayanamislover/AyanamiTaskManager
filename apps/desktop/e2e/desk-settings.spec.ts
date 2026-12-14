@@ -233,7 +233,7 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   expect(after.description).toBe("changed outside ATM");
   expect(sent.n).toBeGreaterThan(0);
 
-  // 密钥库随同步一起走（ATM-D-797）：在设置页「密钥库」里真点新建，条目标「已同步」，「多台电脑」里多一行密钥库；
+  // 密钥库随同步一起走（ATM-D-797）：在设置页「密钥库」里真点新建，传上去之后条目标「已同步」，「多台电脑」里多一行密钥库；
   // 立即同步之后云端有它的对象，中继的数据目录里扫不到值。值是用例自己造的测试串。
   const vault = page.locator("section.atm-settings-vault");
   await vault.scrollIntoViewIfNeeded();
@@ -244,7 +244,14 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   await vault.getByRole("button", { name: "保存" }).click();
   await expect(page.getByText("已保存").first()).toBeVisible({ timeout: 15_000 });
   const row = vault.locator('[data-vault-item="E2E_DESK_SECRET"]');
-  await expect(row.locator(".atm-badge")).toHaveText("已同步", { timeout: 15_000 });
+  // 传上去之前不标「已同步」（评审 R1-5）：先是「待上传」或已经传完，绝不会是「仅本机」。
+  await expect(row.locator(".atm-badge")).toHaveAttribute(
+    "data-vault-state",
+    /^(pending|synced)$/u,
+    {
+      timeout: 15_000,
+    },
+  );
   // 等后台轮询把它传上去（不再点「立即同步」：与轮询挤在同一秒里，18 个项目的请求会撞上中继的限流）。
   await expect
     .poll(
@@ -257,6 +264,8 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
       { timeout: 30_000 },
     )
     .toBe(0);
+  // pending 归零之后才是「已同步」。
+  await expect(row.locator(".atm-badge")).toHaveText("已同步", { timeout: 15_000 });
   await expect(desk.locator("[data-desk-vault]")).toContainText("同步中 · 1", {
     timeout: 15_000,
   });

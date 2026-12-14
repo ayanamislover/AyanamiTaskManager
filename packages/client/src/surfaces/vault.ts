@@ -39,6 +39,8 @@ export type VaultItemView = {
   lastUsedAt: string | null;
   /** 这一版来自另一台电脑时是那台电脑的名字；本机写的、或只在本机的为 null。 */
   syncedFrom: string | null;
+  /** 这一版还没传上去（开着同步、本机刚写、还在等上传）。旧宿主不给。 */
+  pending?: boolean;
 };
 
 /**

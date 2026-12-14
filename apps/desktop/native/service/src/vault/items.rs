@@ -427,6 +427,9 @@ impl Service {
                     to_history(tx, &id, &old, "DELETED", &now)?;
                     tx.execute("DELETE FROM vault_items WHERE id = ?1", [&id])
                         .map_err(store_failed)?;
+                    // 删除放出了名字与容量：推进 version_seq，先放着的同步版本（同名占用、条目数已满）据此重试
+                    // （上云，ATM-D-797）。
+                    next_version(tx, &now)?;
                     let change = WriteChange {
                         item_id: id,
                         kind: WriteKind::Delete,
@@ -439,7 +442,7 @@ impl Service {
     }
 
     /// `GET /api/v1/vault/items`：条目列表（不解密）。`state` 是 `LOCAL` 或 `SYNCED`（上云，ATM-D-797）；
-    /// `syncedFrom` 是这一版来自的另一台电脑的名字（本机写的为 `null`）。
+    /// `syncedFrom` 是这一版来自的另一台电脑的名字（本机写的为 `null`）；`pending` 是这一版还没传上去（评审 R1-5）。
     pub fn vault_list_items(&self, principal: &Principal) -> Result<Vec<Value>, DomainError> {
         capability::require(principal, Capability::VaultRead)?;
         let vault = self.vault()?.clone();
@@ -450,7 +453,7 @@ impl Service {
                 let mut st = tx
                     .prepare(
                         "SELECT i.id, i.name, i.kind, i.size, i.binary, i.mode, i.version, i.updated_at,
-                                i.last_used_at, s.origin
+                                i.last_used_at, s.origin, s.pending
                          FROM vault_items i LEFT JOIN vault_sync s ON s.item_id = i.id AND i.mode = 'SYNCED'
                          ORDER BY i.name, i.id",
                     )
@@ -467,6 +470,7 @@ impl Service {
                         "updatedAt": r.get::<_, String>(7)?,
                         "lastUsedAt": r.get::<_, Option<String>>(8)?,
                         "syncedFrom": r.get::<_, Option<String>>(9)?,
+                        "pending": r.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
                     }))
                 })
                 .map_err(store_failed)?
