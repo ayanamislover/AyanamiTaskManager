@@ -2030,7 +2030,7 @@ for (const sc of SC) {
     if (args.has("--trace")) console.log("    " + r.viol[0].path.join("\n    "));
   } else console.log(`✓ ${sc.name.padEnd(6)} ${String(r.n).padStart(6)} 个状态  ${sc.text}`);
 }
-for (const [flag, [desc, scn, inv]] of Object.entries(OLD)) {
+for (const [flag, [, scn, inv]] of Object.entries(OLD)) {
   const sc = SC.find((x) => x.name === scn);
   const r = run(sc, { [flag]: true });
   const hit = r.viol.find((x) => x.x.startsWith(inv));
@@ -2044,7 +2044,7 @@ for (const [flag, [desc, scn, inv]] of Object.entries(OLD)) {
     );
   }
 }
-for (const [flag, desc, fn] of DET) {
+for (const [flag, , fn] of DET) {
   const a = fn(false);
   const b = fn(true);
   if (!a && b) console.log(`✓ 单步 ${flag.replace(/_/g, "-").padEnd(9)} 新规则通过；旧规则 ${b}`);
