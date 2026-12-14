@@ -397,3 +397,38 @@ fn the_deterministic_iv_follows_the_bytes_given_to_the_aead() {
         assert_eq!(opened, plain);
     }
 }
+
+/// 外层确定 IV 的协议向量（评审 R2-7；`docs/secrets-vault.md` §12）：固定的空间密钥、逻辑键与明文 → 固定的 IV 与
+/// 密文摘要。另按文档写的字节编码独立算一遍：`names = HKDF-SHA256(空间密钥, salt "atm-desk/v1", info "names")`，
+/// `IV = HMAC-SHA256(names, "iv/1|<逻辑键长度>:<逻辑键>|1:<0或1>|64:<sha256(送进 AEAD 的字节) 小写 hex>")` 的前
+/// 12 字节。明文不超过 1024 字节，不压缩，送进 AEAD 的就是明文本身（标志 0）。
+#[test]
+fn the_deterministic_iv_matches_the_documented_encoding_and_the_vector() {
+    use hmac::{Hmac, Mac};
+    let secret = [9u8; 32];
+    let k = keys();
+    let hk = hkdf::Hkdf::<Sha256>::new(Some(b"atm-desk/v1"), &secret);
+    let mut names = [0u8; 32];
+    hk.expand(b"names", &mut names).unwrap();
+    let hmac = |message: &str| {
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&names).unwrap();
+        mac.update(message.as_bytes());
+        mac.finalize().into_bytes().to_vec()
+    };
+    assert_eq!(
+        atm_sync_protocol::encoding::to_hex(&hmac("kid"))[..8],
+        *k.kid(),
+        "names key derived as documented"
+    );
+    let key = keys::vault_item_key(SPACE, &"0b".repeat(10), "0000018f2c3a0001-0012").unwrap();
+    let plain = br#"{"v":1,"id":"01JZVAULTX0000000000000001","del":true}"#;
+    let sealed = envelope::seal_deterministic(&k, &key, plain, Kind::Immutable).unwrap();
+    let digest = atm_sync_protocol::encoding::to_hex(&Sha256::digest(plain));
+    let label = format!("iv/1|{}:{key}|1:0|64:{digest}", key.len());
+    let iv = to_base64url(&hmac(&label)[..12]);
+    assert_eq!(sealed.head.data["z"], 0);
+    assert_eq!(sealed.head.data["iv"], iv.as_str());
+    // 固定向量：派生格式一变，这里就红。
+    assert_eq!(sealed.head.data["iv"], "aMASfcE3TCa8UNFD");
+    assert_eq!(sealed.head.data["d"], "9bfe549aa36f3f19");
+}

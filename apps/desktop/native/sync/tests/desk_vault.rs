@@ -768,51 +768,145 @@ fn a_large_item_resumes_after_a_rate_limit_without_rewriting_or_orphaning_shards
     );
 }
 
-/// 删除放出名字之后，先放着的同名版本下一轮就落库，不需要别的写入（评审 R1-1）：
+/// 测试用的机器空间（固定 ID 与 32 个零字节的空间密钥），不是任何真实凭据。
+const FIXED_SPACE: &str = "0123456789abcdef01234567";
+const FIXED_SECRET: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+fn fixed_keys() -> atm_sync_protocol::desk::DeskKeys {
+    atm_sync_protocol::desk::DeskKeys::derive(FIXED_SECRET).unwrap()
+}
+
+/// 把这台电脑直接接进固定的机器空间（site 各不相同），用固定的空间密钥建连接器。
+fn fixed_member(w: &World, relay: &MemoryRelay, site: u16) -> atm_sync::desk::DeskConnector {
+    let sql = format!(
+        "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+           VALUES (1, '{FIXED_SPACE}', 'pc-00000000000{site}', {site}, '{:016x}', 1, '0000000000000000', 'ACTIVE', '{}');",
+        0x5a5a_0000_0000_0000u64 + u64::from(site),
+        support::world::T0
+    );
+    w.service
+        .store()
+        .write(move |tx| tx.execute_batch(&sql))
+        .unwrap();
+    atm_sync::desk::DeskConnector::new(atm_sync::desk::DeskOptions {
+        service: w.service.clone(),
+        client: relay.client(TOKEN, None),
+        space_id: FIXED_SPACE.into(),
+        keys: fixed_keys(),
+        poll: Some(Duration::from_secs(600)),
+        changed: None,
+        name: None,
+    })
+}
+
+/// 另一台电脑（site 3）传上来的一个条目版本：与 `desk_vault` 写的对象同一格式（内层 VK 密文、外层信封、确定封装），
+/// 条目 ID 由用例指定。`body` 为 `None` 是墓碑。
+fn publish(relay: &MemoryRelay, id: &str, vrev: &str, body: Option<(&str, &str)>) {
+    use atm_sync_protocol::desk::envelope;
+    use atm_vault::local::ItemPlain;
+    use atm_vault::sync::{SyncSlot, seal_sync};
+    let keys = fixed_keys();
+    let mut doc =
+        json!({ "v": 1, "id": id, "vrev": vrev, "from": "第三台", "del": body.is_none() });
+    if let Some((name, value)) = body {
+        let sealed = seal_sync(
+            &atm_vault::secret::Key32::from_bytes(keys.vault_key()),
+            SyncSlot {
+                space_id: FIXED_SPACE,
+                item_id: id,
+                vrev,
+                kind: Kind::Env,
+            },
+            &ItemPlain {
+                value: SecretBytes::new(value.as_bytes().to_vec()),
+                note: SecretText::copy_from(""),
+            },
+        )
+        .unwrap();
+        doc["name"] = json!(name);
+        doc["kind"] = json!("env");
+        doc["n"] = json!(to_base64url(&sealed.nonce));
+        doc["c"] = json!(to_base64url(&sealed.cipher));
+    }
+    let key =
+        atm_sync_protocol::desk::keys::vault_item_key(FIXED_SPACE, &keys.vault_item_hash(id), vrev)
+            .unwrap();
+    let plain = serde_json::to_vec(&doc).unwrap();
+    let sealed =
+        envelope::seal_deterministic(&keys, &key, &plain, envelope::Kind::Immutable).unwrap();
+    for part in &sealed.shards {
+        relay.put_raw(&part.key, part.data.clone());
+    }
+    relay.put_raw(&sealed.head.key, sealed.head.data.clone());
+}
+
+/// 远端墓碑放出名字之后，先放着的同名新条目下一轮就落库，不需要别的写入（评审 R1-1；R2-6 改成确定的）：
 ///
-/// - 远端墓碑：A 删掉 X、再建同名的 Y，Y 在云端排在 X 的墓碑前面（按 V 的顺序）。B 这一轮先遇到 Y（名字被 X
-///   占着，先放着）再落 X 的墓碑；下一轮 Y 就进来。
-/// - 本机删除：B 自己有同名条目，A 的那一条先放着；B 删掉自己的那一条，下一轮 A 的就进来。
+/// 固定的空间密钥与预先选好的两个条目 ID：新条目 Y 的 V 排在旧条目 X 前面（用例先断言这个顺序）。另一台电脑删掉
+/// X、建同名的 Y，两个版本都已经在云端（先断言）之后，B 才开始：第一轮先遇到 Y（名字被 X 占着，先放着），随后落
+/// X 的墓碑；第二轮 Y 进来。
 #[test]
-fn a_held_version_lands_after_a_delete_frees_its_name() {
+fn a_held_version_lands_after_a_remote_tombstone_frees_its_name() {
+    const X: &str = "01JZVAULTX0000000000000001";
+    const Y: &str = "01JZVAULTY0000000000000002";
+    let keys = fixed_keys();
+    assert!(
+        keys.vault_item_hash(Y) < keys.vault_item_hash(X),
+        "the chosen IDs sort Y before X"
+    );
+    let relay = MemoryRelay::new(false);
+    let b = vault_world("desk-vault-tomb-b", &[]);
+    let cb = fixed_member(&b, &relay, 2);
+    publish(&relay, X, "0000018f2c3a0001-0003", Some(("TOKEN", "old")));
+    cb.sync_now().unwrap();
+    assert_eq!(value_of(&b, "TOKEN").0, "old");
+    assert_eq!(item(&b, "TOKEN").unwrap()["id"], X);
+
+    publish(&relay, X, "0000018f2c3a0002-0003", None);
+    publish(&relay, Y, "0000018f2c3a0003-0003", Some(("TOKEN", "new")));
+    let keys_now = vault_keys(&relay);
+    for (id, vrev) in [(X, "0000018f2c3a0002-0003"), (Y, "0000018f2c3a0003-0003")] {
+        let head = atm_sync_protocol::desk::keys::vault_item_key(
+            FIXED_SPACE,
+            &keys.vault_item_hash(id),
+            vrev,
+        )
+        .unwrap();
+        assert!(keys_now.contains(&head), "{id} {vrev} is in the cloud");
+    }
+
+    // 第一轮：Y 先到，名字被 X 占着；随后 X 的墓碑落库。
+    let r = cb.sync_now().unwrap();
+    assert_eq!((r.vault.applied, r.vault.held), (1, 1), "{r:?}");
+    assert!(item(&b, "TOKEN").is_none(), "{:?}", items(&b));
+    // 第二轮：不需要任何写入，Y 进来。
+    let r = cb.sync_now().unwrap();
+    assert_eq!(r.vault.applied, 1, "{r:?}");
+    assert_eq!(value_of(&b, "TOKEN").0, "new");
+    assert_eq!(item(&b, "TOKEN").unwrap()["id"], Y);
+    assert_eq!(item(&b, "TOKEN").unwrap()["syncedFrom"], "第三台");
+}
+
+/// 本机删除放出名字：B 自己有同名条目，A 的那一条先放着；B 删掉自己的，下一轮 A 的进来（评审 R1-1）。
+#[test]
+fn a_held_version_lands_after_a_local_delete_frees_its_name() {
     let relay = MemoryRelay::new(false);
     let a = vault_world("desk-vault-free-a", &[]);
     let b = vault_world("desk-vault-free-b", &[]);
     let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
-    let x = create(&a, "TOKEN", "old", "");
     let code = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap()["pairingCode"]
         .as_str()
         .unwrap()
         .to_owned();
-    let pairing = atm_sync_protocol::desk::pairing::decode(&code, 0).unwrap();
-    let keys = atm_sync_protocol::desk::DeskKeys::derive(&pairing.space_secret).unwrap();
     db.join(&user(), &code, None).unwrap();
-    assert_eq!(value_of(&b, "TOKEN").0, "old");
-
-    // A 删掉 X，重建同名条目，直到新条目的 V 排在 X 的前面（每次一半的机会）。
-    delete(&a, "TOKEN");
-    let mut y = create(&a, "TOKEN", "new", "");
-    let mut tries = 0;
-    while keys.vault_item_hash(&y) > keys.vault_item_hash(&x) {
-        tries += 1;
-        assert!(tries < 64, "no ID sorted before X");
-        delete(&a, "TOKEN");
-        y = create(&a, "TOKEN", "new", "");
-    }
-    sync(&da);
-
-    // 第一轮：Y 先到，名字被 X 占着；随后 X 的墓碑落库。
-    sync(&db);
-    assert!(item(&b, "TOKEN").is_none(), "{:?}", items(&b));
-    // 下一轮：不需要任何写入，Y 进来。
-    sync(&db);
-    assert_eq!(value_of(&b, "TOKEN").0, "new");
-    assert_eq!(item(&b, "TOKEN").unwrap()["id"], y.as_str());
-
-    // 本机删除：B 建了自己的 OTHER，A 的 OTHER 进不来；B 删掉自己的，下一轮 A 的进来。
     create(&b, "OTHER", "from-b", "");
     let other_a = create(&a, "OTHER", "from-a", "");
     sync(&da);
+    assert_eq!(
+        da.status(&user()).unwrap()["vault"]["pending"],
+        0,
+        "A's version is in the cloud"
+    );
     sync(&db);
     assert_eq!(value_of(&b, "OTHER").0, "from-b");
     sync(&db);
@@ -959,4 +1053,87 @@ fn a_failing_vault_step_does_not_swallow_project_notifications() {
         "{:?}",
         seen.lock().unwrap()
     );
+}
+
+/// 真实的令牌桶（每秒 2 个，`Retry-After` 至少 1 秒）只管密钥库的请求，B 从一个空桶开始（评审 R2-1）：
+///
+/// - 列 `<D>/v/` 先被限流：等过再列，不算这一轮失败；
+/// - 一个 2 MiB 的文件条目二十几片，一轮的等待额度（10 秒）收不完：这一轮不报已收到，已经读到的分片留在连接器
+///   里，下一轮接着读——每一片只成功读一次，不从第 0 片重来；
+/// - 收齐之后照常做完整摘要与 AEAD 校验，B 解出的字节与原值完全一致。
+#[test]
+fn a_large_item_is_received_across_rounds_under_a_real_token_bucket() {
+    let relay = MemoryRelay::new(false);
+    let a = vault_world("desk-vault-bucket-a", &[]);
+    let b = vault_world("desk-vault-bucket-b", &[]);
+    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
+    let value = noise(atm_vault::limits::FILE_MAX, 0x0123_4567_89ab_cdef);
+    a.service
+        .vault_create_item(
+            &user(),
+            NewItem {
+                name: "cert.der".into(),
+                kind: Kind::File,
+                value: SecretBytes::new(value.clone()),
+                note: SecretText::copy_from(""),
+                sync: false,
+            },
+        )
+        .unwrap();
+    let code = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap()["pairingCode"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for _ in 0..6 {
+        if da.status(&user()).unwrap()["vault"]["pending"] == 0 {
+            break;
+        }
+        sync(&da);
+    }
+    assert_eq!(da.status(&user()).unwrap()["vault"]["pending"], 0);
+    let shards: Vec<String> = vault_keys(&relay)
+        .into_iter()
+        .filter(|k| k.contains('.'))
+        .collect();
+    assert!(shards.len() > 20, "{}", shards.len());
+
+    let mut bucket = support::Bucket::new(2.0, "/v/");
+    bucket.drain();
+    relay.state().bucket = Some(bucket);
+
+    let joined = db.join(&user(), &code, None).unwrap();
+    assert_eq!(joined["round"]["ok"], true, "{joined}");
+    assert!(
+        item(&b, "cert.der").is_none(),
+        "not reported as received while the object is incomplete"
+    );
+    let mut rounds = 0;
+    while item(&b, "cert.der").is_none() {
+        rounds += 1;
+        assert!(rounds <= 3, "progress carries over between rounds");
+        sync(&db);
+    }
+    let bucket = relay.state().bucket.clone().unwrap();
+    assert!(
+        bucket
+            .limited
+            .iter()
+            .any(|(m, k)| *m == "GET" && k.is_none()),
+        "the listing was rate limited: {:?}",
+        bucket.limited
+    );
+    for shard in &shards {
+        let fetched = bucket
+            .allowed
+            .iter()
+            .filter(|(m, k)| *m == "GET" && k.as_deref() == Some(shard.as_str()))
+            .count();
+        assert_eq!(fetched, 1, "{shard} was read once");
+    }
+    let id = item(&b, "cert.der").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (got, _) = open_raw(&b, "vault_items", "id", &id);
+    assert!(got == value, "B decrypts the same bytes");
 }

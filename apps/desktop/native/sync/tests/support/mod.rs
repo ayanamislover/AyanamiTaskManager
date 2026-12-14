@@ -55,6 +55,54 @@ pub struct RelayState {
     pub max_documents: Option<u64>,
     /// 应用详情（`GET /v1/apps/{app}`）一律回 500（文档读写照常）。
     pub app_detail_fails: bool,
+    /// 令牌桶限流（照 atm-relay 的 `TokenBucketLimiter`）：只管键或列表前缀里含 `scope` 的请求。
+    pub bucket: Option<Bucket>,
+}
+
+/// 与 `apps/relay/src/rate-limit.ts` 同样的语义：容量等于每秒速率，按经过的时间回填；不够一个令牌时回 429，
+/// `Retry-After` = ⌈(1 − 余量) / 速率⌉，至少 1 秒。
+#[derive(Debug, Clone)]
+pub struct Bucket {
+    pub rate: f64,
+    pub tokens: f64,
+    pub at: std::time::Instant,
+    pub scope: String,
+    /// 被限流的请求：`(方法, 键；列表是 None)`。
+    pub limited: Vec<(&'static str, Option<String>)>,
+    /// 放行的请求：同上。
+    pub allowed: Vec<(&'static str, Option<String>)>,
+}
+
+impl Bucket {
+    pub fn new(rate: f64, scope: &str) -> Bucket {
+        Bucket {
+            rate,
+            tokens: rate,
+            at: std::time::Instant::now(),
+            scope: scope.to_owned(),
+            limited: Vec::new(),
+            allowed: Vec::new(),
+        }
+    }
+
+    /// 取一个令牌：成功 `None`，否则要等的秒数。
+    fn take(&mut self) -> Option<u64> {
+        let now = std::time::Instant::now();
+        let elapsed = now.duration_since(self.at).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * self.rate).min(self.rate);
+        self.at = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            return None;
+        }
+        Some((((1.0 - self.tokens) / self.rate).ceil() as u64).max(1))
+    }
+
+    /// 把桶里的令牌用光（测试从一个空桶开始）。
+    pub fn drain(&mut self) {
+        self.tokens = 0.0;
+        self.at = std::time::Instant::now();
+    }
 }
 
 #[derive(Clone)]
@@ -218,6 +266,32 @@ impl Transport for MemoryRelay {
         }
         if request.header("Authorization") != Some(&format!("Bearer {}", s.token)) {
             return Ok(error(401, "UNAUTHORIZED"));
+        }
+        let listed_prefix = url
+            .query_pairs()
+            .find(|(k, _)| k == "prefix")
+            .map(|(_, v)| v.into_owned());
+        if let Some(bucket) = s.bucket.as_mut()
+            && (key.as_deref().is_some_and(|k| k.contains(&bucket.scope))
+                || listed_prefix
+                    .as_deref()
+                    .is_some_and(|p| p.contains(&bucket.scope)))
+            && let Some(seconds) = {
+                let wait = bucket.take();
+                let log = if wait.is_some() {
+                    &mut bucket.limited
+                } else {
+                    &mut bucket.allowed
+                };
+                log.push((request.method, key.clone()));
+                wait
+            }
+        {
+            let mut response = error(429, "RATE_LIMITED");
+            response
+                .headers
+                .push(("Retry-After".into(), seconds.to_string()));
+            return Ok(response);
         }
         if let Some(i) = s.faults.iter().position(|(m, part, _, _)| {
             *m == request.method && key.as_deref().unwrap_or(&rest).contains(part.as_str())

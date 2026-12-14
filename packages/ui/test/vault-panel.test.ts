@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AyanamiClient, VaultItemView, VaultStatus } from "@ayanami-task/client";
 import { describe, expect, it, vi } from "vitest";
-import { VAULT_QUERY_KEY, VaultPanel } from "../src/features/vault-panel.js";
+import { VAULT_QUERY_KEY, VaultPanel, clearIfSubmitted } from "../src/features/vault-panel.js";
 import { deskPending } from "../src/features/desk-sync-support.js";
 import { LanguageProvider, type LanguageState } from "../src/i18n/index.js";
 import { CJK } from "./i18n-guard.js";
@@ -86,6 +86,22 @@ describe("密钥库面板", () => {
     expect(mutations.length).toBeGreaterThan(0);
     for (const block of mutations) expect(block).not.toMatch(/createVaultItem|value/u);
     expect(source).not.toMatch(/mutateAsync|console\./u);
+  });
+
+  it("保存成功先清空这次提交的表单、再放开按钮与刷新；请求在路上时改过的字段不清（评审 R2-5）", () => {
+    expect(clearIfSubmitted("A_TOKEN", "A_TOKEN")).toBe("");
+    expect(clearIfSubmitted("B_TOKEN", "A_TOKEN")).toBe("B_TOKEN");
+    expect(clearIfSubmitted("", "A_TOKEN")).toBe("");
+    const body = source.slice(
+      source.indexOf("const create = async"),
+      source.indexOf("const remove"),
+    );
+    const order = ["saved();", "setCreating(false);", "await refresh();"].map((s) =>
+      body.lastIndexOf(s),
+    );
+    expect(order.every((i) => i > 0)).toBe(true);
+    expect([...order].sort((x, y) => x - y)).toEqual(order);
+    expect(body).not.toMatch(/finally/u);
   });
 
   it("「等待中的修改」算上密钥库待传的条目", () => {

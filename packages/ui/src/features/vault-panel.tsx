@@ -42,21 +42,24 @@ export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: 
   const refresh = () => queryClient.invalidateQueries({ queryKey: VAULT_QUERY_KEY });
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<unknown>(null);
-  /** 保存成功时为 true。值只经过这一次调用，不进任何缓存。 */
-  const create = async (name: string, value: string): Promise<boolean> => {
+  /**
+   * 值只经过这一次调用，不进任何缓存。保存成功后先清空这次提交的表单（`saved`），再放开按钮、刷新列表：
+   * 刷新还没完成时用户已经在填下一条，旧请求的回调也不会动它（评审 R2-5）。失败时表单留着，改了再存。
+   */
+  const create = async (name: string, value: string, saved: () => void): Promise<void> => {
     setCreating(true);
     setCreateError(null);
     try {
       await client.createVaultItem({ name, kind: "env", value });
     } catch (error) {
       setCreateError(error);
-      return false;
-    } finally {
       setCreating(false);
+      return;
     }
-    await refresh();
+    saved();
+    setCreating(false);
     notify(t.notify.created);
-    return true;
+    await refresh();
   };
   const remove = useMutation({
     mutationFn: (item: VaultItemView) => client.deleteVaultItem(item.id, item.version),
@@ -145,13 +148,18 @@ function InfoTip({ text }: { text: string }) {
   );
 }
 
+/** 字段还是提交时的内容就清空，之后又改过就留着。 */
+export function clearIfSubmitted(current: string, submitted: string): string {
+  return current === submitted ? "" : current;
+}
+
 function CreateForm({
   pending,
   onCreate,
 }: {
   pending: boolean;
-  /** 保存成功时为 true：表单这时才清空（失败时留着，改了再存）。 */
-  onCreate: (name: string, value: string) => Promise<boolean>;
+  /** 保存成功时先调 `saved`（清空这次提交的内容），失败时不调。 */
+  onCreate: (name: string, value: string, saved: () => void) => Promise<void>;
 }) {
   const t = useI18n().t.vault.create;
   const [name, setName] = useState("");
@@ -163,10 +171,11 @@ function CreateForm({
       setMissing(true);
       return;
     }
-    void onCreate(name.trim(), value).then((saved) => {
-      if (!saved) return;
-      setValue("");
-      setName("");
+    const submitted = { name, value };
+    // 只清空这次提交的内容：请求在路上时又改过的字段保持原样。
+    void onCreate(name.trim(), value, () => {
+      setValue((current) => clearIfSubmitted(current, submitted.value));
+      setName((current) => clearIfSubmitted(current, submitted.name));
     });
   };
   return (

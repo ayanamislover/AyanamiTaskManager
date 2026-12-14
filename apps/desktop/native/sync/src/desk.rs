@@ -115,6 +115,8 @@ struct Inner {
     name: String,
     /// 密钥库条目这次没能落库的版本（同名占用、条目数已满），本机密钥库有改动后再试。
     held: Mutex<crate::desk_vault::Held>,
+    /// 密钥库跨轮的下载进度（只在内存里，随连接器销毁，评审 R2-1）。
+    progress: Mutex<crate::desk_vault::Progress>,
     /// 同一时刻只有一轮；里面是本进程读过的批键 → 它的末尾 `q`（不用每轮重读已经收下的最后一批）。
     round: Mutex<HashMap<String, u64>>,
     last: Mutex<Option<Result<Round, Failure>>>,
@@ -165,6 +167,7 @@ impl DeskConnector {
                 changed: o.changed,
                 name: o.name.unwrap_or_default(),
                 held: Mutex::new(crate::desk_vault::Held::new()),
+                progress: Mutex::new(crate::desk_vault::Progress::default()),
                 round: Mutex::new(HashMap::new()),
                 last: Mutex::new(None),
                 last_at: Mutex::new(None),
@@ -286,7 +289,7 @@ impl Inner {
             space_id: &self.space_id,
             from: &self.name,
         };
-        match crate::desk_vault::round(&ctx, &mut lock(&self.held)) {
+        match crate::desk_vault::round(&ctx, &mut lock(&self.held), &mut lock(&self.progress)) {
             Err(Failure::Domain(_)) => Ok(crate::desk_vault::VaultRound::default()),
             other => other,
         }

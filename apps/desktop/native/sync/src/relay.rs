@@ -716,6 +716,16 @@ impl RelayClient {
     }
 
     pub fn list_documents(&self, prefix: &str) -> Result<Vec<DocumentMeta>, RelayError> {
+        self.list_documents_with(prefix, |_, _| false)
+    }
+
+    /// [`Self::list_documents`]，某一页失败时先问 `retry(错误, 这一页已重试的次数)`：返回 `true` 就重读同一页
+    /// （调用方在里面等限流），`false` 就把错误交出去。已经读到的页不重读。
+    pub fn list_documents_with(
+        &self,
+        prefix: &str,
+        mut retry: impl FnMut(&RelayError, u32) -> bool,
+    ) -> Result<Vec<DocumentMeta>, RelayError> {
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_LIST_PAGES {
@@ -727,7 +737,13 @@ impl RelayClient {
                     ("limit", Some(LIST_PAGE.to_string())),
                 ],
             );
-            let reply = self.request("GET", url, None, None, None)?;
+            let mut tries = 0;
+            let reply = loop {
+                match self.request("GET", url.clone(), None, None, None) {
+                    Err(e) if retry(&e, tries) => tries += 1,
+                    other => break other?,
+                }
+            };
             let body = reply.body.unwrap_or_default();
             let documents = items(body.get("documents"));
             let empty = Map::new();
