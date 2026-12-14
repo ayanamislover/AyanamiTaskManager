@@ -7,6 +7,7 @@ import type { AyanamiClient, DeskRound, DeskStatus } from "@ayanami-task/client"
 import { describe, expect, it, vi } from "vitest";
 import { DeskSyncPanel, SkippedNote } from "../src/features/desk-sync-panel.js";
 import {
+  deskCloudNearFull,
   deskLamp,
   deskLeftBefore,
   deskPending,
@@ -174,6 +175,30 @@ describe("多台电脑面板", () => {
     );
   });
 
+  it("云端用量到上限的 80%：一句提示，说明放进 info 提示；没到、没给上限、旧宿主都不提示", () => {
+    const cloud = (documents: number, maxDocuments: number | null, bytes = 0, maxBytes = null) => ({
+      cloud: { documents, bytes, maxDocuments, maxBytes },
+    });
+    expect(deskCloudNearFull(cloud(3999, 5000))).toBeNull();
+    expect(deskCloudNearFull(cloud(4000, 5000))).toBe(0.8);
+    expect(deskCloudNearFull(cloud(9_000_000, null))).toBeNull();
+    expect(
+      deskCloudNearFull({ cloud: { documents: 1, bytes: 90, maxDocuments: 5000, maxBytes: 100 } }),
+    ).toBe(0.9);
+    expect(deskCloudNearFull({ cloud: null })).toBeNull();
+    expect(deskCloudNearFull({})).toBeNull();
+    const near = render(enabled(cloud(4600, 5000)));
+    expect(near).toContain("云端存储已用 92%，快到中继的上限了");
+    expect(near).toContain("ATM_RELAY_MAX_DOCUMENTS");
+    expect(render(enabled(cloud(100, 5000)))).not.toContain("云端存储已用");
+    // 已经满了：只显示「已满」那一句。
+    const full = render(
+      enabled({ ...cloud(5000, 5000), last: { ok: false, code: "DESK_QUOTA_FULL", error: "满" } }),
+    );
+    expect(full).toContain("云端存储已满");
+    expect(full).not.toContain("云端存储已用");
+  });
+
   it("加入结果里只留在本机的项目：一句话加列表，知识库用叫法，原因按码翻译", () => {
     const markup = renderToStaticMarkup(
       createElement(SkippedNote, {
@@ -194,6 +219,7 @@ describe("多台电脑面板", () => {
       deskStatus(),
       deskStatus({ state: "PAUSED" }),
       enabled({ paused: true }),
+      enabled({ cloud: { documents: 4500, bytes: 0, maxDocuments: 5000, maxBytes: null } }),
       enabled({ last: { ok: false, code: "DESK_QUOTA_FULL", error: "满了" } }),
       deskStatus({ state: "ACTIVE", problem: { code: "DESK_CREDENTIALS_MISSING", message: "缺" } }),
     ]) {

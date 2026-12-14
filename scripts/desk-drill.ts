@@ -5,9 +5,9 @@
  *   中继回来、两边立即同步 → 结果一致、冲突有记录 → B 退出（之后 B 的修改不再到 A）。
  *
  * - A 是 smoke 构建的原生宿主（`AyanamiTaskManager.exe --features smoke`，源码布局），界面是它自己的 WebView，
- *   经 CDP 驱动；数据根全在 output/drill/a-* 下（ATM_DATA_DIR、ATM3_DATA_DIR、LOCALAPPDATA、APPDATA 都指进去）。
+ *   经 CDP 驱动；数据根全在 output/desk-drill/run/a-* 下（ATM_DATA_DIR、ATM3_DATA_DIR、LOCALAPPDATA、APPDATA 都指进去）。
  * - B 是 atm-core-e2e（与宿主同一个运行时库 `atm_runtime::start`：Agent HTTP、调度器、手机同步与多台电脑同步都是
- *   真的），界面是 Vite 里的同一套 renderer，经 ui-bridge 以 User 身份进来；数据根在 output/drill/b 下。
+ *   真的），界面是 Vite 里的同一套 renderer，经 ui-bridge 以 User 身份进来；数据根在 output/desk-drill/run/b 下。
  *   为什么不是两个 smoke 宿主：两个宿主在同一台机器上都按计算机名登记进名册，第二台加入会被当成重名
  *   （`DESK_NAME_TAKEN`），而界面没有改名入口；atm-core-e2e 的本机名是固定的「ATM e2e」。
  * - 中继是仓库里的 atm-relay，在这个进程里起在 127.0.0.1 上，token 只在内存里（不落盘、不打印）。
@@ -15,11 +15,15 @@
  *
  * 用法：`pnpm exec tsx scripts/desk-drill.ts`（先 `cargo build --locked -p atm-host --features smoke`，目标目录
  * `apps/desktop/native/target-smoke`；ATM_SMOKE_HOST_EXE 可改指别的 smoke 构建）。截图与 report.json 在
- * output/drill/ 下。只结束自己拉起的进程。
+ * output/desk-drill/ 下（目录布局见 desk-drill-layout.ts；`output/drill/` 是安装演练的，一个字节都不碰）。
+ * 只结束自己拉起的进程。
+ *
+ * 配对码与中继 token 只在内存里：输入框用 DOM 直接赋值（Playwright 的 `fill` 会把值写进调用日志与报错），
+ * 中断时的报错先抹掉已知秘密与任何 `atmd1:` 码再打印，失败截图先清屏、核对屏上没有码、再加遮罩才拍。
  */
 import "./test-windows.js";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { chromium, type Browser, type Locator, type Page } from "@playwright/test";
@@ -31,6 +35,7 @@ import {
   createToken,
 } from "../apps/relay/src/tokens.js";
 import { buildE2eBinaries } from "./build-e2e.js";
+import { deskDrillLayout, redactDrillSecrets, resetDeskDrill } from "./desk-drill-support.js";
 import { assertSmokeHost } from "./package-native.js";
 import {
   assertSandboxDataDir,
@@ -48,7 +53,8 @@ import {
   type SmokeHost,
 } from "./smoke-host.js";
 
-const drill = assertSandboxDataDir(join(outputRoot, "drill"));
+const layout = deskDrillLayout(outputRoot);
+assertSandboxDataDir(layout.root);
 const native = join(repoRoot, "apps", "desktop", "native");
 const PROJECT = "DRILL";
 const B_PORT = 4397;
@@ -70,10 +76,52 @@ function check(step: string, passed: boolean, detail: string): void {
 }
 
 async function shoot(target: Page | Locator, name: string, mask: Locator[] = []): Promise<void> {
-  const path = join(drill, name);
+  const path = layout.shot(name);
+  const page =
+    "page" in target && typeof target.page === "function" ? target.page() : (target as Page);
   await delay(400);
-  await target.screenshot({ path, animations: "disabled", mask });
+  // 配对码所在的两处一律遮住（显示码的框、加入的输入框），调用方再加自己的。
+  const covered = [...mask, ...CODE_ON_SCREEN.map((selector) => page.locator(selector))];
+  await target.screenshot({ path, animations: "disabled", mask: covered });
   report.shots.push(path);
+}
+
+// ─────────────── 秘密：只在内存里 ───────────────
+
+/** 本轮的中继 token 与配对码：报错与报告里出现就抹掉。 */
+const secrets: string[] = [];
+
+/** 不经 `fill`（它把值写进调用日志与报错）：用原生 setter 赋值，再发 input 事件让界面的受控输入框收到。 */
+async function typeSecret(input: Locator, value: string): Promise<void> {
+  await input.evaluate((element, text) => {
+    const field = element as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    setter.call(field, text);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }, value);
+}
+
+const CODE_ON_SCREEN = [".atm-pairing-code", "#desk-pairing-code"];
+
+async function failShot(page: Page, name: string): Promise<void> {
+  try {
+    const clean = await page.evaluate(() => {
+      for (const node of document.querySelectorAll(".atm-pairing-code code")) node.textContent = "";
+      for (const input of document.querySelectorAll<HTMLInputElement>("#desk-pairing-code"))
+        input.value = "";
+      const values = [...document.querySelectorAll("input, textarea")].map(
+        (e) => (e as HTMLInputElement).value,
+      );
+      return ![document.body.innerText, ...values].some((t) => /atmd?1:/u.test(t));
+    });
+    if (!clean) return;
+    await page.screenshot({
+      path: layout.shot(name),
+      mask: CODE_ON_SCREEN.map((selector) => page.locator(selector)),
+    });
+  } catch {
+    // 清不了、核对不了：不拍。
+  }
 }
 
 // ─────────────── 两侧的界面 API（同一条 ui-bridge 通道，User 身份） ───────────────
@@ -236,7 +284,7 @@ async function seeInProject(page: Page, text: string, timeout = 60_000): Promise
 const children: ChildProcess[] = [];
 
 function log(name: string): number {
-  return openSync(join(drill, `${name}.log`), "w");
+  return openSync(join(layout.run, `${name}.log`), "w");
 }
 
 function startB(target: string): void {
@@ -246,7 +294,7 @@ function startB(target: string): void {
       delete env[key];
   }
   env.ATM_E2E_CLAUDE = join(target, "debug", "atm-fake-claude.exe");
-  const root = join(drill, "b");
+  const root = layout.b;
   const core = spawn(
     join(target, "debug", "atm-core-e2e.exe"),
     [
@@ -292,7 +340,7 @@ function startB(target: string): void {
 
 async function relayAt(port: number): Promise<RunningRelay> {
   return startRelay({
-    dataDir: join(drill, "relay"),
+    dataDir: layout.relay,
     host: "127.0.0.1",
     port,
     bootstrap: false,
@@ -301,9 +349,7 @@ async function relayAt(port: number): Promise<RunningRelay> {
 }
 
 async function main(): Promise<void> {
-  rmSync(drill, { recursive: true, force: true, maxRetries: 3 });
-  mkdirSync(join(drill, "b"), { recursive: true });
-  mkdirSync(join(drill, "relay"), { recursive: true });
+  resetDeskDrill(layout);
   const executable = resolve(
     process.env.ATM_SMOKE_HOST_EXE ??
       join(native, "target-smoke", "debug", "AyanamiTaskManager.exe"),
@@ -317,14 +363,13 @@ async function main(): Promise<void> {
   const [relayPort, relayUrl] = [first.port, first.url];
   createApp(first.db, DEFAULT_APP_ID, DEFAULT_APP_NAME);
   const relayToken = createToken(first.db, DEFAULT_APP_ID, "drill").plaintext;
-  report.notes.push(`中继：${relayUrl}（atm-relay，进程内，数据在 output/drill/relay）`);
+  secrets.push(relayToken);
+  report.notes.push(`中继：${relayUrl}（atm-relay，进程内，数据在 output/desk-drill/run/relay）`);
 
-  const sandbox = await prepareSandbox("drill/a");
+  const sandbox = await prepareSandbox(layout.sandboxName);
   const env = { ...sandbox.env, ATM_DEV_REPOSITORY_ROOT: repoRoot, ATM_BACKGROUND_WINDOW: "1" };
   report.notes.push(`A：smoke 宿主 ${executable}；ATM3_DATA_DIR=${sandbox.v3Dir}`);
-  report.notes.push(
-    `B：atm-core-e2e，--n ${join(drill, "b", "v3")}，界面 http://127.0.0.1:${B_UI}`,
-  );
+  report.notes.push(`B：atm-core-e2e，--n ${join(layout.b, "v3")}，界面 http://127.0.0.1:${B_UI}`);
   const loginItems = snapshotLoginItems([executable]);
   let host: SmokeHost | null = null;
   let browser: Browser | null = null;
@@ -403,12 +448,13 @@ async function main(): Promise<void> {
       await codeBox.waitFor({ timeout: 60_000 });
       await lamp(deskA, "正常", 60_000);
       const code = ((await codeBox.locator("code").textContent()) ?? "").trim();
+      secrets.push(code);
       check("A 开启", code.startsWith("atmd1:"), "设置页显示了 atmd1: 配对码（内容不记录）");
       await shoot(deskA, "01-a-enabled.png", [codeBox.locator(".atm-pairing-code")]);
 
       // ── 2. B 加入（真点击：粘贴配对码、点加入）。
       let deskB = await openSettings(b);
-      await deskB.getByRole("textbox", { name: "配对码" }).fill(code);
+      await typeSecret(deskB.getByRole("textbox", { name: "配对码" }), code);
       await deskB.getByRole("button", { name: "加入", exact: true }).click();
       await lamp(deskB, "正常", 60_000);
       await waitUntil(
@@ -519,7 +565,7 @@ async function main(): Promise<void> {
       );
       const [conflictsA, conflictsB] = [
         conflicts(join(sandbox.v3Dir, "data", "atm.sqlite")),
-        conflicts(join(drill, "b", "v3", "data", "atm.sqlite")),
+        conflicts(join(layout.b, "v3", "data", "atm.sqlite")),
       ];
       check(
         "冲突有记录",
@@ -557,20 +603,9 @@ async function main(): Promise<void> {
       );
     });
   } catch (error) {
-    // 中断时把两边的屏幕留下来（配对码先从屏幕上抹掉）。
-    for (const [i, page] of pages.entries()) {
-      await page
-        .evaluate(() => {
-          for (const node of document.querySelectorAll(".atm-pairing-code code"))
-            node.textContent = "";
-          for (const input of document.querySelectorAll<HTMLInputElement>("#desk-pairing-code"))
-            input.value = "";
-        })
-        .catch(() => undefined);
-      await page
-        .screenshot({ path: join(drill, `fail-${i === 0 ? "a" : "b"}.png`) })
-        .catch(() => undefined);
-    }
+    // 中断时把两边的屏幕留下来：先清屏，核对屏上确实没有码，再加遮罩拍；核对不了就不拍。
+    for (const [i, page] of pages.entries())
+      await failShot(page, `fail-${i === 0 ? "a" : "b"}.png`);
     throw error;
   } finally {
     await (browser as Browser | null)?.close().catch(() => undefined);
@@ -583,7 +618,7 @@ async function main(): Promise<void> {
       if (child.exitCode === null && child.pid !== undefined) killProcessTree(child.pid);
     }
     await relay?.close().catch(() => undefined);
-    writeFileSync(join(drill, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
+    writeFileSync(layout.report, `${JSON.stringify(report, null, 2)}\n`);
   }
 }
 
@@ -591,7 +626,7 @@ main().then(
   () => process.exit(0),
   (error: unknown) => {
     process.stderr.write(
-      `演练中断：${String(error instanceof Error ? error.stack : error).slice(0, 2000)}\n`,
+      `演练中断：${redactDrillSecrets(String(error instanceof Error ? error.stack : error), secrets).slice(0, 2000)}\n`,
     );
     process.exit(1);
   },

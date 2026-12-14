@@ -180,6 +180,7 @@ fn every_reason_written_in_rust_has_english_in_the_ui_catalog() {
         atm_sync::secrets::SecretError::Unavailable,
         atm_sync::secrets::SecretError::Protect,
         atm_sync::secrets::SecretError::Io(std::io::Error::other("x")),
+        atm_sync::secrets::SecretError::Unreadable("x".into()),
     ] {
         reasons.insert(e.reason().to_owned());
     }

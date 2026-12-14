@@ -42,6 +42,16 @@ export type DeskStatus = {
   polling: boolean;
   last: DeskRound | null;
   lastAt: string | null;
+  /**
+   * 本机最近读到的云端用量（几分钟读一次）；还没读到是 null。上限只有中继给出时才有（atm-relay 有、AyanamiCloud
+   * 没有）。旧宿主没有这个字段。
+   */
+  cloud?: {
+    documents: number;
+    bytes: number;
+    maxDocuments: number | null;
+    maxBytes: number | null;
+  } | null;
 };
 
 export type DeskPairing = { pairingCode: string; spaceId: string; expiresAt: string };

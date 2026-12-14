@@ -43,7 +43,7 @@ Bearer token 是本地调用认证凭据。不要把它写入仓库、日志、A
 
 用途是同一个人在自己的两台电脑之间接力（ATM-D-796）。协议见 [multi-device-sync.md](multi-device-sync.md)，决策见 [ADR-019](adr/ADR-019-cross-device-sync.md)，操作步骤见 [multi-device-setup.md](multi-device-setup.md)。
 
-- **密钥存在哪里。** 中继地址、中继 token 与机器空间密钥由宿主进程内的 `atm-sync` 用 DPAPI（当前用户）加密，和手机同步放在同一个文件 `<数据目录>\sync\secrets.dpapi.json` 里，条目名是 `desk-relay-url`、`desk-relay-token`、`desk-space-secret`。另有一项 `desk-pending-join`，记的是加入到一半时的登记身份，不是秘密。DPAPI 自检不通过时，开启和加入在发出第一个请求之前就会拒绝（`SECRET_STORE_UNAVAILABLE`），不会退回明文。这些秘密不进库：任何表里都没有，包括事件、全局流、发件表、收件表和冲突记录。它们也不进整库备份（备份只含 `atm.sqlite` 与附件）、项目导出包、日志、`/desk/status` 和同步结果。错误文字只用本地文案，不带中继原文。恢复一份开着同步的整库备份后，库里记着「在空间里」，但这台机器上已经没有对应密钥，此时状态报 `DESK_CREDENTIALS_MISSING`，不会把数据传到别处。退出同步会删掉全部 `desk-*` 条目，手机同步的条目原样保留。
+- **密钥存在哪里。** 中继地址、中继 token 与机器空间密钥由宿主进程内的 `atm-sync` 用 DPAPI（当前用户）加密，和手机同步放在同一个文件 `<数据目录>\sync\secrets.dpapi.json` 里，条目名是 `desk-relay-url`、`desk-relay-token`、`desk-space-secret`。另有一项 `desk-pending-join`，记的是加入到一半时的登记身份，不是秘密。DPAPI 自检不通过时，开启和加入在发出第一个请求之前就会拒绝（`SECRET_STORE_UNAVAILABLE`），不会退回明文。中继 token、空间密钥和配对码不进库：任何表里都没有，包括事件、全局流、发件表、收件表和冲突记录。它们也不进整库备份（备份只含 `atm.sqlite` 与附件）、项目导出包、日志、`/desk/status` 和同步结果。错误文字只用本地文案，不带中继原文。恢复一份开着同步的整库备份后，库里记着「在空间里」，但这台机器上已经没有对应密钥，此时状态报 `DESK_CREDENTIALS_MISSING`，不会把数据传到别处。退出同步会删掉全部 `desk-*` 条目，手机同步的条目原样保留。中继地址不算秘密：多台电脑同步存的那一份在 DPAPI 文件里，但「手机同步」保存的中继地址在库里（同步账本），会跟着整库备份走。手机同步与多台电脑同步共用这个文件；写入之前现有文件读不出来、或结构不对时，一律报错（`SECRET_STORE_UNREADABLE`），不修改，免得把另一套同步的密钥冲掉。
 - **云端只看到密文。** 机器空间有自己的 32 字节密钥。它经 HKDF（salt 为 `atm-desk/v1`，与手机的 `atm-sync/v1` 分开）派生出 AES-256-GCM 子密钥，AAD 绑定文档键。所有文档都在 `atm2/<空间>/` 下，与手机的 `atm1/` 互不重叠，项目 ID 和项目代码只以 HMAC 的形式出现在键名里。中继和拿到 token 的人能看到这些：键名、大小、时间，以及每台机器各自写了多少批。他们能扣住、删除、回放或回滚密文，但读不到内容，也伪造不出能通过校验的事务。
 - **配对码 `atmd1:` 是完整凭据。** 码里带着中继地址、中继 token 和空间密钥。拿到它的人能读出空间里的全部数据，也能冒充任意机器号写入。码只在设置页由用户点「开启同步」或「重新获取」后显示，不进日志。码里的 24 小时有效期只是防止误用旧码，不是安全边界。手机入口收到 `atmd1:` 会报用途不对（`PAIRING_CODE_WRONG_PURPOSE`）。目前开启同步复用「手机同步」保存的中继 token，所以同一空间里所有电脑和手机用的是同一枚 token。
 - **只有用户能调。** 七个入口是状态、开启、加入、退出、立即同步、重新获取配对码和继续同步，即 `/api/v1/desk/*`，只走 ui-bridge 的 User 主体，与手机同步共用能力 `sync.status`、`sync.configure`、`sync.pairing_create`。Agent HTTP 上同名路由是统一的拒绝桩，直接返回 `403 USER_AUTHORIZATION_REQUIRED`，不读请求体，也不碰服务。状态同样只给用户看。每个入口的第一句都是能力检查，由守卫用例逐个核对。
@@ -78,7 +78,7 @@ Task、Record、Session、Search 和长字段 cursor 包含版本、选择条件
 
 ### 数据库事务与投影
 
-- 3.0 只有一个库 `data\atm.sqlite`。一个正式 mutation 在一个 SQLite 写事务内同时提交领域状态、单调事件、全局事件流、搜索索引和幂等回执；失败全部回滚。没有 outbox，也没有需要补投的投影。
+- 3.0 只有一个库 `data\atm.sqlite`。一个正式 mutation 在一个 SQLite 写事务内同时提交领域状态、单调事件、全局事件流、搜索索引和幂等回执；失败全部回滚。没有需要事后补投的投影；多台电脑同步的发件表 `sync_outbox` 也在同一个写事务里写入，上传失败只是留在表里等下一轮，不靠补投保证一致。
 - `atm_record(kind: "ATM_FEEDBACK")`（旧名 `atm_feedback`）复用同一套 Record mutation：只在本机数据库的当前项目里写入 `ATM_FEEDBACK` Record，不包含网络上传、遥测或自动创建外部 Issue 的路径。
 - 生产 SQL 禁止 `ATTACH DATABASE` 后写入被附加的库：3.0 只在按范围恢复读取整库备份、导出与导入项目包、导入 2.x 备份、转换 2.x 数据时，以只读方式（`mode=ro`）附加源库或快照，写入只落在 ATM 自己的库。
 - 2.x 的 Registry 投影是可重建读模型，跨数据库不承诺原子可见；3.0 单库之后，总览、项目与搜索在同一事务里可见，这条限制不再存在。

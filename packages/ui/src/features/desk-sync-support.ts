@@ -54,6 +54,21 @@ export function deskQuotaFull(round: DeskRound | null): boolean {
   return !!round && !round.ok && round.code === DESK_QUOTA_FULL;
 }
 
+/** 云端用量到上限的这个比例就提前提示（回收还没做，文档只增不减，ADR-019 WI-14）。 */
+export const DESK_CLOUD_WARN_RATIO = 0.8;
+
+/** 云端的文档数或字节数到了中继上限的 80%：返回较高的那个比例（0～1+），没到、或中继没给上限时是 null。 */
+export function deskCloudNearFull(status: Pick<DeskStatus, "cloud">): number | null {
+  const cloud = status.cloud;
+  if (!cloud) return null;
+  const ratios = [
+    cloud.maxDocuments ? cloud.documents / cloud.maxDocuments : 0,
+    cloud.maxBytes ? cloud.bytes / cloud.maxBytes : 0,
+  ];
+  const highest = Math.max(...ratios);
+  return highest >= DESK_CLOUD_WARN_RATIO ? highest : null;
+}
+
 /** 同步中的项目一行的状态文字；不认识的状态照原样给出。 */
 export function deskProjectState(state: string, i18n: I18n): string {
   return i18n.t.deskSync.projects.state[state] ?? state;

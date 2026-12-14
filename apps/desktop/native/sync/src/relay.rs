@@ -321,6 +321,16 @@ pub struct Probe {
 }
 
 /// JS 的 `typeof x === "number" && Number.isFinite(x) ? x : fallback`。
+/// 应用的用量（`GET /v1/apps/{app}`）。上限只有 atm-relay 给（`relay.max_documents`、`relay.max_app_bytes`），
+/// AyanamiCloud 没有就是 `None`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    pub documents: u64,
+    pub bytes: u64,
+    pub max_documents: Option<u64>,
+    pub max_bytes: Option<u64>,
+}
+
 fn num(value: Option<&Value>, fallback: f64) -> f64 {
     value
         .and_then(Value::as_f64)
@@ -489,7 +499,13 @@ fn assert_key(key: &str) -> Result<(), RelayError> {
     }
 }
 
-const MAX_LIST_PAGES: usize = 100;
+/// 列文档最多翻这么多页（每页 500，即 5 万个）。翻完还有游标就报错，不把截断的列表当成全部（评审 sync-tail R1-6）。
+pub const MAX_LIST_PAGES: usize = 100;
+/// 列文档每页的条数。
+pub const LIST_PAGE: usize = 500;
+
+/// 列文档翻完预算还没列完时的说明（本地写死，不含中继原文）。
+pub const LIST_TRUNCATED: &str = "中继上这一类文档超过 5 万个，客户端列不完：为免把不完整的列表当成全部，这次停下（请清理中继上的旧数据）";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// 一个中继、一个应用、一枚 token。`Debug` 不打印 token。
@@ -634,6 +650,25 @@ impl RelayClient {
         })
     }
 
+    /// 应用的文档数与字节数，以及中继给出的上限。答复里没有文档数时是 `None`（读不出用量，不是错误）。
+    pub fn usage(&self) -> Result<Option<Usage>, RelayError> {
+        let reply = self.request("GET", self.url("", &[]), None, None, None)?;
+        let Some(body) = reply
+            .body
+            .filter(|b| b.get("id").and_then(Value::as_str) == Some(self.app_id.as_str()))
+        else {
+            return Err(RelayError::local(RelayErrorCode::AppMismatch));
+        };
+        let count = |v: Option<&Value>| v.and_then(Value::as_u64);
+        let relay = as_object(body.get("relay"));
+        Ok(count(body.get("document_count")).map(|documents| Usage {
+            documents,
+            bytes: count(body.get("storage_bytes")).unwrap_or(0),
+            max_documents: count(relay.and_then(|r| r.get("max_documents"))).filter(|n| *n > 0),
+            max_bytes: count(relay.and_then(|r| r.get("max_app_bytes"))).filter(|n| *n > 0),
+        }))
+    }
+
     pub fn get_document(
         &self,
         key: &str,
@@ -689,7 +724,7 @@ impl RelayClient {
                 &[
                     ("prefix", Some(prefix.to_owned())),
                     ("cursor", cursor.clone()),
-                    ("limit", Some("500".to_owned())),
+                    ("limit", Some(LIST_PAGE.to_string())),
                 ],
             );
             let reply = self.request("GET", url, None, None, None)?;
@@ -706,7 +741,10 @@ impl RelayClient {
                 return Ok(out);
             }
         }
-        Ok(out)
+        Err(RelayError::local_with(
+            RelayErrorCode::RelayError,
+            LIST_TRUNCATED.to_owned(),
+        ))
     }
 
     /// 变更流的一页。`wait > 0` 时长轮询（最多 25 s，请求超时在它之上再加 15 s）。
@@ -794,6 +832,59 @@ mod tests {
             assert_eq!(RelayError::http(*status, name).code, *code);
             assert_eq!(code.as_str(), *name);
         }
+    }
+
+    /// 中继一直给游标：翻完预算就报错，不把截断的列表当成全部（评审 sync-tail R1-6）。
+    #[test]
+    fn a_listing_that_never_ends_is_an_error_not_a_short_list() {
+        use crate::transport::{Cancel, HttpRequest, HttpResponse, NetFailure, Transport};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Endless(AtomicUsize, usize);
+        impl Transport for Endless {
+            fn send(&self, _: &HttpRequest, _: &[&Cancel]) -> Result<HttpResponse, NetFailure> {
+                let n = self.0.fetch_add(1, Ordering::SeqCst);
+                let cursor = if n + 1 < self.1 {
+                    json!(format!("c{n}"))
+                } else {
+                    Value::Null
+                };
+                let body = json!({
+                    "documents": [{ "key": format!("atm2/x/{n}"), "revision": 1, "schema_version": 1,
+                                    "updated_at": "2026-12-14T00:00:00.000Z", "size_bytes": 1 }],
+                    "next_cursor": cursor,
+                });
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "application/json".into())],
+                    body: serde_json::to_vec(&body).unwrap(),
+                })
+            }
+        }
+        let client = |pages: usize| {
+            RelayClient::new(RelayClientOptions {
+                base_url: "https://relay.example.com".into(),
+                app_id: "atm".into(),
+                token: "t".into(),
+                transport: std::sync::Arc::new(Endless(AtomicUsize::new(0), pages)),
+                timeout: None,
+                lifetime: None,
+            })
+            .unwrap()
+        };
+        // 正好在预算内列完：照常返回全部。
+        assert_eq!(
+            client(MAX_LIST_PAGES)
+                .list_documents("atm2/")
+                .unwrap()
+                .len(),
+            MAX_LIST_PAGES
+        );
+        // 多一页：报错。
+        let e = client(MAX_LIST_PAGES + 1)
+            .list_documents("atm2/")
+            .unwrap_err();
+        assert_eq!((e.status, e.code), (0, RelayErrorCode::RelayError));
+        assert_eq!(e.message, LIST_TRUNCATED);
     }
 
     #[test]

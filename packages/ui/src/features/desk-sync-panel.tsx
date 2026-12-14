@@ -9,6 +9,7 @@ import { useI18n, type I18n } from "../i18n/index.js";
 import {
   DESK_STATUS_QUERY_KEY,
   DESK_STATUS_REFRESH_MS,
+  deskCloudNearFull,
   deskLamp,
   deskLeftBefore,
   deskPending,
@@ -350,6 +351,7 @@ function DeskEnabledView({
   const i18n = useI18n();
   const t = i18n.t.deskSync;
   const problem = deskRoundProblem(status.last, i18n);
+  const cloudNearFull = deskCloudNearFull(status);
   const busy = pending !== null;
   const projects = status.projects.filter((p) => p.state === "ACTIVE" && p.code);
   return (
@@ -357,6 +359,12 @@ function DeskEnabledView({
       <div className="atm-form">
         {deskQuotaFull(status.last) ? (
           <DeskNotice text={t.quotaFull} tip={t.quotaFullTip} tone="warning" />
+        ) : cloudNearFull !== null ? (
+          <DeskNotice
+            text={t.cloudNearFull(Math.floor(cloudNearFull * 100))}
+            tip={t.cloudNearFullTip}
+            tone="warning"
+          />
         ) : null}
         {problem ? (
           <div className="atm-inline-error" role="alert">

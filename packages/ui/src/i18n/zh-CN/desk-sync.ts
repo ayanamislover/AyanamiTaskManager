@@ -48,6 +48,9 @@ export const deskSync = {
   roundFailed: (reason: string) => `最近一次同步失败：${reason}`,
   quotaFull: "云端存储已满，本机的修改暂时传不上去",
   quotaFullTip: "请在中继上清理旧数据或扩容，然后点「立即同步」。",
+  cloudNearFull: (percent: number) => `云端存储已用 ${percent}%，快到中继的上限了`,
+  cloudNearFullTip:
+    "多台电脑同步还不会自动清理云端的旧记录，用量只增不减。请在中继的 relay.env 里调高 ATM_RELAY_MAX_DOCUMENTS（文档数）或 ATM_RELAY_MAX_APP_BYTES（字节数）后重建中继；写满后电脑和手机都传不上去。",
   credentialsMissing: "这台电脑在同步空间里，但找不到同步密钥，暂时无法同步",
   credentialsMissingTip:
     "通常是恢复过一份开着同步的整库备份，密钥文件没跟着回来。可以先退出同步，本机数据会原样保留。",

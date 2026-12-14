@@ -496,9 +496,9 @@ impl DeskAdmin {
                 ))
             })
             .map_err(local)?;
-        let (last, last_at) = lock(&self.connector)
+        let (last, last_at, usage) = lock(&self.connector)
             .as_ref()
-            .map_or((None, None), |c| (c.last(), c.last_at()));
+            .map_or((None, None, None), |c| (c.last(), c.last_at(), c.usage()));
         Ok(json!({
             "enabled": enabled,
             "problem": problem,
@@ -514,6 +514,13 @@ impl DeskAdmin {
             "polling": lock(&self.connector).is_some(),
             "last": last.map(|r| round_value(&r)),
             "lastAt": last_at,
+            // 本机最近读到的云端用量；上限只有中继给出时才有（设置页到 80% 提示提高中继的上限，ADR-019 WI-14）。
+            "cloud": usage.map(|u| json!({
+                "documents": u.documents,
+                "bytes": u.bytes,
+                "maxDocuments": u.max_documents,
+                "maxBytes": u.max_bytes,
+            })),
         }))
     }
 

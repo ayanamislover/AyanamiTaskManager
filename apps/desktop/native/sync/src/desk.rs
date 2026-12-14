@@ -42,7 +42,7 @@ use serde_json::Value;
 
 use crate::errors::Failure;
 use crate::outbound::{self, DeskPut};
-use crate::relay::{RelayClient, RelayError, RelayErrorCode};
+use crate::relay::{RelayClient, RelayError, RelayErrorCode, Usage};
 use crate::transport::Cancel;
 
 pub struct DeskOptions {
@@ -111,7 +111,12 @@ struct Inner {
     last: Mutex<Option<Result<Round, Failure>>>,
     /// 最近一轮结束的时间（ISO，设置页「最近同步」）。
     last_at: Mutex<Option<String>>,
+    /// 最近一次读到的云端用量与读到的时刻（设置页接近上限时提示，[`USAGE_EVERY`] 读一次）。
+    usage: Mutex<Option<(Usage, std::time::Instant)>>,
 }
+
+/// 云端用量隔多久读一次（`GET /v1/apps/{app}` 的答复带着前 500 个文档，不必每轮都读）。
+pub const USAGE_EVERY: Duration = Duration::from_secs(5 * 60);
 
 pub struct DeskConnector {
     inner: Arc<Inner>,
@@ -150,6 +155,7 @@ impl DeskConnector {
                 round: Mutex::new(HashMap::new()),
                 last: Mutex::new(None),
                 last_at: Mutex::new(None),
+                usage: Mutex::new(None),
             }),
             poller: Mutex::new(None),
         }
@@ -168,6 +174,11 @@ impl DeskConnector {
     /// 最近一轮结束的时间（ISO）；还没跑过是 `None`。
     pub fn last_at(&self) -> Option<String> {
         lock(&self.inner.last_at).clone()
+    }
+
+    /// 最近一次读到的云端用量；还没读到（或中继答不出）是 `None`。
+    pub fn usage(&self) -> Option<Usage> {
+        lock(&self.inner.usage).as_ref().map(|(u, _)| *u)
     }
 
     /// 起后台轮询：立即一轮，之后每隔 `poll` 一轮。已经在跑时什么都不做。
@@ -230,6 +241,9 @@ impl Inner {
         (r.applied, r.failed) = (applied, failed);
         r.paused |= paused;
         self.notify(&settled.subscribed, &touched)?;
+        if !r.paused {
+            self.refresh_usage();
+        }
         r.staged = self
             .service
             .store()
@@ -242,6 +256,19 @@ impl Inner {
             })
             .map_err(local)? as usize;
         Ok(r)
+    }
+
+    /// 隔 [`USAGE_EVERY`] 读一次云端用量。读不到不算这一轮失败，留着上一次的。
+    fn refresh_usage(&self) {
+        let fresh = lock(&self.usage)
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() < USAGE_EVERY);
+        if fresh {
+            return;
+        }
+        if let Ok(Some(usage)) = self.client.usage() {
+            *lock(&self.usage) = Some((usage, std::time::Instant::now()));
+        }
     }
 
     /// 新订阅的（代码）与应用了远端修改的（项目 ID）项目逐个通知一次；知识库不算。

@@ -75,6 +75,8 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   DPAPI_FAILED:
     "Windows Data Protection (DPAPI) couldn't encrypt the sync key, so it wasn't saved.",
   SECRET_STORE_WRITE_FAILED: "The sync key couldn't be saved.",
+  SECRET_STORE_UNREADABLE:
+    "The sync key file couldn't be read, so it was left untouched to keep the keys already in it (including the other sync's). Check sync\\secrets.dpapi.json in the data folder.",
   RELAY_URL_INSECURE:
     "The relay address must use https. Only local debugging addresses (127.0.0.1 / localhost) may use http.",
   APP_ID_FORMAT: "The app ID can only use lowercase letters, digits, - and _ (2–32 characters).",

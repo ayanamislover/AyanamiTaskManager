@@ -138,6 +138,8 @@ describe("应用详情", () => {
       version: "1.0.0",
       long_poll: true,
       max_wait: 20,
+      max_documents: 5000,
+      max_app_bytes: 200 * 1024 * 1024,
     });
     expect(response.json.status).toBe("connected");
     expect(response.json.document_count).toBe(2);

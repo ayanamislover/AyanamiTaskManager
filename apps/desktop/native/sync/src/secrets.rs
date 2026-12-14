@@ -12,6 +12,11 @@
 //!
 //! 有一处做不到一致：键里有落单代理项转义（`"\ud800"`）的文件 JSON.parse 收、serde_json 不收，这里整个当作空。
 //! 2.x 自己写不出这种文件（键只有两个固定名字）。
+//!
+//! 写、删与 2.x 有意不同（评审 sync-tail R1-4）：手机同步与多台电脑同步共用这一个文件，读改写时把读不出来的文件
+//! 当作空、再整份写回，会冲掉另一套同步的密钥。所以写、删之前严格读（[`load_strict`]）：只有文件不存在（或是 0
+//! 字节）才当作空；读不了、不是 UTF-8、不是 JSON 对象、有不是字符串的值，都报 [`SecretError::Unreadable`]，
+//! 原文件一字不动。只读的 [`DpapiSecretStore::read`] 仍照 2.x 宽松处理。
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -82,6 +87,8 @@ pub enum SecretError {
     Protect,
     /// 写文件失败。
     Io(std::io::Error),
+    /// 写、删之前现有的文件读不出来或结构不对：没有修改，原文件保留（参数是给人看的原因，不含密钥）。
+    Unreadable(String),
 }
 
 impl SecretError {
@@ -91,6 +98,7 @@ impl SecretError {
             Self::Unavailable => "SECRET_STORE_UNAVAILABLE",
             Self::Protect => "DPAPI_FAILED",
             Self::Io(_) => "SECRET_STORE_WRITE_FAILED",
+            Self::Unreadable(_) => "SECRET_STORE_UNREADABLE",
         }
     }
 }
@@ -101,6 +109,10 @@ impl std::fmt::Display for SecretError {
             Self::Unavailable => f.write_str(UNAVAILABLE_REASON),
             Self::Protect => f.write_str("Windows 数据保护（DPAPI）加密失败，同步密钥没有保存"),
             Self::Io(e) => write!(f, "保存同步密钥失败：{e}"),
+            Self::Unreadable(why) => write!(
+                f,
+                "同步密钥文件 sync\\{FILE_NAME} 读不出来（{why}）：为了不冲掉里面已有的密钥（包括另一套同步的），这次没有修改它"
+            ),
         }
     }
 }
@@ -171,7 +183,7 @@ impl<C: Cipher> DpapiSecretStore<C> {
                 .ok_or(SecretError::Protect)?,
         );
         let _guard = file_lock();
-        let mut values = load(&self.path);
+        let mut values = load_strict(&self.path)?;
         match values.iter_mut().find(|(k, _)| k == name.as_str()) {
             Some(entry) => entry.1 = sealed,
             None => values.push((name.as_str().to_owned(), sealed)),
@@ -182,7 +194,7 @@ impl<C: Cipher> DpapiSecretStore<C> {
     /// 不可用时也能删（清除不会让明文落盘）。本来就没有就不碰文件。
     pub fn remove(&self, name: SecretName) -> Result<(), SecretError> {
         let _guard = file_lock();
-        let mut values = load(&self.path);
+        let mut values = load_strict(&self.path)?;
         let before = values.len();
         values.retain(|(k, _)| k != name.as_str());
         if values.len() == before {
@@ -203,6 +215,31 @@ fn self_test(cipher: &impl Cipher) -> bool {
         return false;
     }
     cipher.unprotect(&sealed).as_deref() == Some(&probe[..])
+}
+
+/// 写、删之前的严格读：文件不存在或是 0 字节才是空；其余读不出来、结构不对的一律报错，不改原文件。
+fn load_strict(path: &Path) -> Result<Vec<(String, String)>, SecretError> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(SecretError::Unreadable(format!("读文件失败：{e}"))),
+    };
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bad = |why: &str| SecretError::Unreadable(why.to_owned());
+    let text = std::str::from_utf8(&bytes).map_err(|_| bad("不是 UTF-8"))?;
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Err(bad("不是 JSON 对象"));
+    };
+    let mut entries = Vec::with_capacity(map.len());
+    for (k, v) in map {
+        match v {
+            serde_json::Value::String(s) => entries.push((k, s)),
+            _ => return Err(bad("有不是字符串的值")),
+        }
+    }
+    Ok(js_order(entries))
 }
 
 /// 文件里的字符串项，按 JS 对象的键序。

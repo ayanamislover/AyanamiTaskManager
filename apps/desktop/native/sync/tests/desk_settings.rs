@@ -505,3 +505,29 @@ fn leaving_waits_for_a_manual_sync_in_flight() {
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(relay.state().requests.len(), after, "nothing after leaving");
 }
+
+/// 云端用量（ADR-019 WI-14 的提前预警）：一轮之后状态带上本机读到的文档数；中继给出上限时一并带上（设置页到 80%
+/// 提示提高中继的文档上限），不给（AyanamiCloud）就是 null。
+#[test]
+fn status_carries_the_cloud_usage_the_relay_reports() {
+    for (name, max) in [
+        ("desk-settings-usage-max", Some(40)),
+        ("desk-settings-usage", None),
+    ] {
+        let relay = MemoryRelay::new(false);
+        relay.state().max_documents = max;
+        let a = world(name, &[("PA", "PA", true)]);
+        let da = manual(&a, &relay, "台式机");
+        assert_eq!(da.status(&user()).unwrap()["cloud"], Value::Null);
+        da.enable(&user(), RELAY_URL, TOKEN, None).unwrap();
+        let cloud = da.status(&user()).unwrap()["cloud"].clone();
+        let docs = relay.state().docs.len() as u64;
+        let seen = cloud["documents"].as_u64().unwrap();
+        assert!(seen > 0 && seen <= docs, "{cloud} / {docs}");
+        assert_eq!(
+            cloud["maxDocuments"],
+            max.map_or(Value::Null, Value::from),
+            "{cloud}"
+        );
+    }
+}
