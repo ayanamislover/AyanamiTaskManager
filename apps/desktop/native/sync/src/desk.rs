@@ -9,6 +9,8 @@
 //!   拉取       逐个在同步的项目列 `b/`，跳过本机 site 的流与已接收水位以内的批；读批与外置块，交给 `apply::receive`
 //!   应用       收件表里待应用的逐条 `try_apply`（与 `apply::apply_ready` 同一驱动，每条一个写事务）。一条出内部
 //!              错误不挡别的，留在收件表里下一轮再试
+//!   密钥库     同一个通道上的密钥库条目（`crate::desk_vault`，ATM-D-797）：补齐、上传、拉取、回收。密钥库没接上
+//!              或不可用时一个请求都不发；它自己的服务层错误不挡项目的同步（下一轮再试）
 //! start/stop   后台线程按间隔调 `sync_now`；stop 打断等待，等在途的这一轮做完
 //! ```
 //!
@@ -56,6 +58,8 @@ pub struct DeskOptions {
     pub poll: Option<Duration>,
     /// 一轮里应用了远端修改、或新订阅了项目时，逐个项目代码通知一次（[`Changed`]）。
     pub changed: Option<Changed>,
+    /// 本机名：写进密钥库条目的对象，另一台电脑显示「来自哪台电脑」。省略时写空串。
+    pub name: Option<String>,
 }
 
 /// 「这个项目的内容被同步改过了」的通知（项目代码）。宿主把它接到手机同步的快照去抖上：远端事务里不一定带事件
@@ -80,6 +84,8 @@ pub struct Round {
     pub failed: usize,
     /// 出站整体暂停（ATM-D-794）：本轮没有上传。
     pub paused: bool,
+    /// 密钥库这一轮（ATM-D-797）。不进 `round_value`：设置页从状态里读计数。
+    pub vault: crate::desk_vault::VaultRound,
 }
 
 /// 云端满时给人看的话（满额自动清理推迟，ATM-D-796）。
@@ -106,6 +112,9 @@ struct Inner {
     keys: DeskKeys,
     poll: Duration,
     changed: Option<Changed>,
+    name: String,
+    /// 密钥库条目这次没能落库的版本（同名占用、条目数已满），本机密钥库有改动后再试。
+    held: Mutex<crate::desk_vault::Held>,
     /// 同一时刻只有一轮；里面是本进程读过的批键 → 它的末尾 `q`（不用每轮重读已经收下的最后一批）。
     round: Mutex<HashMap<String, u64>>,
     last: Mutex<Option<Result<Round, Failure>>>,
@@ -154,6 +163,8 @@ impl DeskConnector {
                 keys: o.keys,
                 poll: o.poll.unwrap_or(POLL),
                 changed: o.changed,
+                name: o.name.unwrap_or_default(),
+                held: Mutex::new(crate::desk_vault::Held::new()),
                 round: Mutex::new(HashMap::new()),
                 last: Mutex::new(None),
                 last_at: Mutex::new(None),
@@ -243,6 +254,8 @@ impl Inner {
         let (applied, failed, paused, touched) = self.apply()?;
         (r.applied, r.failed) = (applied, failed);
         r.paused |= paused;
+        r.vault = self.vault()?;
+        r.paused |= r.vault.paused;
         self.notify(&settled.subscribed, &touched)?;
         if !r.paused {
             self.refresh_usage();
@@ -259,6 +272,22 @@ impl Inner {
             })
             .map_err(local)? as usize;
         Ok(r)
+    }
+
+    /// 密钥库这一轮。它自己的服务层错误（密钥库此刻不可用、本机库忙）不挡项目的同步，留到下一轮；中继与协议的
+    /// 错误照常作为这一轮的失败。
+    fn vault(&self) -> Result<crate::desk_vault::VaultRound, Failure> {
+        let ctx = crate::desk_vault::Ctx {
+            service: &self.service,
+            client: &self.client,
+            keys: &self.keys,
+            space_id: &self.space_id,
+            from: &self.name,
+        };
+        match crate::desk_vault::round(&ctx, &mut lock(&self.held)) {
+            Err(Failure::Domain(_)) => Ok(crate::desk_vault::VaultRound::default()),
+            other => other,
+        }
     }
 
     /// 隔 [`USAGE_EVERY`] 读一次云端用量：发请求前就记下时刻，读不到也要等满间隔再试。读不到不算这一轮失败，

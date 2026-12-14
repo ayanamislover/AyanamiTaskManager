@@ -12,6 +12,9 @@ export const samples: SamplesOf<typeof zh> = {
   },
   roundFailed: [["The relay didn't respond."]],
   cloudNearFull: [[80], [99]],
+  projects: {
+    vaultState: [[0], [12]],
+  },
   pairing: {
     countdown: [["1:59"]],
   },

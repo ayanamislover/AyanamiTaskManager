@@ -79,7 +79,9 @@ fn world(name: &str) -> World {
                    VALUES ('PA', 'OBJ', 1, 'o', 'ACTIVE', '{T0}', '{T0}');
                  INSERT INTO vault_local (singleton, lk_active, version_seq, updated_at) VALUES (1, 1, 3, '{T0}');
                  INSERT INTO vault_audit (id, at, principal, action, item_ids_json, result)
-                   VALUES ('AU1', '{T0}', 'USER', 'ITEM_CREATE', '[\"IT1\"]', 'OK');"
+                   VALUES ('AU1', '{T0}', 'USER', 'ITEM_CREATE', '[\"IT1\"]', 'OK');
+                 INSERT INTO vault_sync (item_id, vrev, deleted, pending, origin, updated_at)
+                   VALUES ('IT0', '0000000000010000-0001', 1, 0, 'other', '{T0}');"
             ))?;
             tx.execute(
                 "INSERT INTO vault_items (id, name, kind, size, mode, lk_ver, nonce, cipher, version, created_at, updated_at)

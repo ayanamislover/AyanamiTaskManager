@@ -35,3 +35,5 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# 密钥库上云的两机用例（ATM-D-797）：假的 DPAPI 与独立解开本机密文。
+atm-vault = { path = "../vault" }

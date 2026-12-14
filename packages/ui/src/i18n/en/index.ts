@@ -18,6 +18,7 @@ import { shell } from "./shell.js";
 import { status } from "./status.js";
 import { tasks } from "./tasks.js";
 import { timeline } from "./timeline.js";
+import { vault } from "./vault.js";
 
 export const en: Catalog = {
   common,
@@ -39,4 +40,5 @@ export const en: Catalog = {
   mobileSync,
   deskSync,
   dispatch,
+  vault,
 };

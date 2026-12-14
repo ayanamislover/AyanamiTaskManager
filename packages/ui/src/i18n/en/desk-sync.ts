@@ -65,6 +65,8 @@ export const deskSync: Messages<typeof zh> = {
     title: "Synced projects",
     empty: "No projects are syncing yet",
     kb: "Knowledge base",
+    vault: "Secret vault",
+    vaultState: (items) => `Syncing · ${items}`,
     state: { ACTIVE: "Syncing", DETACHED: "Local only", LEFT: "Left" },
   },
   skipped: {

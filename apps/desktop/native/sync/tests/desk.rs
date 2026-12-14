@@ -44,6 +44,7 @@ fn connector(w: &World, relay: &MemoryRelay, poll: Duration) -> DeskConnector {
         keys: DeskKeys::derive(SECRET).unwrap(),
         poll: Some(poll),
         changed: None,
+        name: None,
     })
 }
 

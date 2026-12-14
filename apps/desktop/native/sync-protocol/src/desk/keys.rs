@@ -214,6 +214,29 @@ pub fn shard_key(logical_key: &str, digest16: &str, index: usize) -> Result<Stri
     checked(format!("{logical_key}.{digest16}.{index}"))
 }
 
+/// 密钥库条目版本的 vrev（ATM-D-797）：16 位小写 hex 的 HLC + `-` + 4 位十进制 site。
+pub fn is_vault_vrev(s: &str) -> bool {
+    s.split_once('-').is_some_and(|(h, site)| {
+        is_hex_of(h, 16) && site.len() == 4 && site.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// 列出密钥库全部对象用的前缀 `<D>/v/`。
+pub fn vault_prefix(space_id: &str) -> Result<String> {
+    Ok(format!("{}/v/", space_root(space_id)?))
+}
+
+/// 密钥库条目的一个版本 `<D>/v/<V>/<vrev>`（不可变对象，ATM-D-797）。
+pub fn vault_item_key(space_id: &str, v_hash: &str, vrev: &str) -> Result<String> {
+    if !is_hex_of(v_hash, 20) {
+        return Err(invalid("V"));
+    }
+    if !is_vault_vrev(vrev) {
+        return Err(invalid("vrev"));
+    }
+    checked(format!("{}/v/{v_hash}/{vrev}", space_root(space_id)?))
+}
+
 /// 键的种类（[`classify`] 的结果）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeskKeyKind {
@@ -230,6 +253,8 @@ pub enum DeskKeyKind {
     Partition(Scope, String),
     RecordBlock(Scope, StreamId, u64, u32),
     PublisherBlock(Scope, String),
+    /// 密钥库条目的一个版本：`(V, vrev)`。
+    VaultItem(String, String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,6 +313,9 @@ fn kind_of(rest: &str) -> Option<DeskKeyKind> {
         ["moved", n] => DeskKeyKind::Moved(decimal_site(n)?),
         ["p", p, tail @ ..] => scoped_kind(Scope::project(p).ok()?, tail)?,
         ["kb", tail @ ..] => scoped_kind(Scope::Kb, tail)?,
+        ["v", v, vrev] if is_hex_of(v, 20) && is_vault_vrev(vrev) => {
+            DeskKeyKind::VaultItem((*v).to_owned(), (*vrev).to_owned())
+        }
         _ => return None,
     })
 }

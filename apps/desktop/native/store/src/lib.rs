@@ -63,6 +63,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: vault_schema::MIGRATION_NAME,
         sql: include_str!("../migrations/0004_vault_local.sql"),
     },
+    // 密钥库经电脑同步通道上云的最小记账（ATM-D-797；密钥库规格勘误 E-1）。
+    Migration {
+        version: 5,
+        name: vault_schema::SYNC_MIGRATION_NAME,
+        sql: include_str!("../migrations/0005_vault_sync.sql"),
+    },
 ];
 
 #[derive(Clone, Copy, Debug)]

@@ -354,6 +354,8 @@ function DeskEnabledView({
   const cloudNearFull = deskCloudNearFull(status);
   const busy = pending !== null;
   const projects = status.projects.filter((p) => p.state === "ACTIVE" && p.code);
+  // 密钥库随同步一起走（ATM-D-797）：宿主有密钥库时多一行，计数是已同步的条目。
+  const vault = status.vault ?? null;
   return (
     <div className="atm-sync-layout">
       <div className="atm-form">
@@ -417,7 +419,7 @@ function DeskEnabledView({
           <h3>{t.projects.title}</h3>
           <span className="atm-badge">{projects.length}</span>
         </div>
-        {projects.length ? (
+        {projects.length || vault ? (
           <div className="atm-list atm-scroll-list">
             {projects.map((project) => (
               <article className="atm-row" key={project.code}>
@@ -425,6 +427,12 @@ function DeskEnabledView({
                 <span className="atm-badge success">{deskProjectState(project.state, i18n)}</span>
               </article>
             ))}
+            {vault ? (
+              <article className="atm-row" data-desk-vault="">
+                <div className="atm-row-title">{t.projects.vault}</div>
+                <span className="atm-badge success">{t.projects.vaultState(vault.items)}</span>
+              </article>
+            ) : null}
           </div>
         ) : (
           <p className="atm-row-sub atm-sync-empty">{t.projects.empty}</p>

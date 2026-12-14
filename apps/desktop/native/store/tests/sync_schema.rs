@@ -249,6 +249,19 @@ fn classify(table: &str) -> Option<Class> {
     }
 }
 
+/// 密钥库上云的桥（`sync/src/desk_vault.rs`）里不能出现的写法：LK 与明文只在密钥库服务与 `atm_vault` 里。
+const BRIDGE_NEVER: &[&str] = &[
+    "open_item",
+    "seal_item",
+    "open_sync",
+    "seal_sync",
+    "keyring",
+    "SecretBytes",
+    "SecretText",
+    "expose_secret",
+    "atm_vault",
+];
+
 /// 评审 R7-P1-03：「没有证据就没有外部修改」这条前提的守卫。发件（镜像、闭包、事件、派生值）与手机快照、回执读的
 /// 任何表、任何列，都在库里某张表上；库里每一张表要么被证据触发器整表覆盖（插入、任何列的更新、删除各一个，
 /// 且真的建在库里），要么是同步机制自身或全文索引。新加一张表不归类即红。
@@ -310,11 +323,15 @@ fn every_table_is_covered_by_the_external_change_evidence() {
         assert!(sql.starts_with("CREATE VIRTUAL TABLE"), "{t}: {sql}");
     }
     // 本机专用的表不在捕获里，也不出站：不在 WATCHED、UNITS 里，出站读取路径不提它们（也不提 `vault_`）。
+    // 唯一的例外是密钥库上云的桥（ATM-D-797）：它经密钥库服务拿 VK 密文，可以叫 `vault_` 开头的服务方法，但同样
+    // 不提这些表名，也不碰 LK 与明文的接口。
     for t in atm_store::sync_schema::LOCAL_ONLY {
         assert!(!atm_store::sync_schema::WATCHED.contains(t), "{t}");
         assert!(UNITS.iter().all(|u| u.table != *t), "{t}");
     }
     let native = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let bridge = native.join("sync").join("src").join("desk_vault.rs");
+    assert!(bridge.is_file(), "{}", bridge.display());
     let mut mentions = Vec::new();
     for dir in [
         "sync/src",
@@ -324,9 +341,18 @@ fn every_table_is_covered_by_the_external_change_evidence() {
     ] {
         for f in rust_files(&native.join(dir)) {
             let text = std::fs::read_to_string(&f).unwrap();
-            for word in
-                std::iter::once("vault_").chain(atm_store::sync_schema::LOCAL_ONLY.iter().copied())
-            {
+            let words: Vec<&str> = if f == bridge {
+                atm_store::sync_schema::LOCAL_ONLY
+                    .iter()
+                    .copied()
+                    .chain(BRIDGE_NEVER.iter().copied())
+                    .collect()
+            } else {
+                std::iter::once("vault_")
+                    .chain(atm_store::sync_schema::LOCAL_ONLY.iter().copied())
+                    .collect()
+            };
+            for word in words {
                 if text.contains(word) {
                     mentions.push(format!("{}: {word}", f.display()));
                 }

@@ -55,6 +55,15 @@ pub struct World {
 
 /// 项目：(id, code, 有没有 ACTIVE 目标)。目标 id 是 `O-<id>`。
 pub fn world(name: &str, projects: &[(&str, &str, bool)]) -> World {
+    world_with(name, projects, |svc, _| svc)
+}
+
+/// 同 [`world`]，服务建好后由 `build` 再接上别的部件（例如密钥库）。
+pub fn world_with(
+    name: &str,
+    projects: &[(&str, &str, bool)],
+    build: impl FnOnce(Service, &std::path::Path) -> Service,
+) -> World {
     let dir = test_root().join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -104,9 +113,10 @@ pub fn world(name: &str, projects: &[(&str, &str, bool)]) -> World {
             Ok::<_, rusqlite::Error>(())
         })
         .unwrap();
+    let service = build(Service::new(store), &dir);
     World {
         dir,
-        service: Arc::new(Service::new(store)),
+        service: Arc::new(service),
         relay: MemoryRelay::new(false),
     }
 }

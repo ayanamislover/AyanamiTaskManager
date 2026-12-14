@@ -62,6 +62,8 @@ export const deskSync = {
     title: "同步中的项目",
     empty: "还没有项目在同步",
     kb: "知识库",
+    vault: "密钥库",
+    vaultState: (items: number) => `同步中 · ${items}`,
     state: { ACTIVE: "同步中", DETACHED: "只在本机", LEFT: "已退出" } as Record<string, string>,
   },
   skipped: {

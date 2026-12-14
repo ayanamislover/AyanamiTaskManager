@@ -196,6 +196,7 @@ impl DeskAdmin {
             keys: DeskKeys::derive(&c.secret)?,
             poll: self.o.poll,
             changed: lock(&self.changed).clone(),
+            name: Some(machine_name(self.o.device_name.as_deref())),
         }));
         *slot = Some(made.clone());
         Ok(made)
@@ -523,6 +524,8 @@ impl DeskAdmin {
                 "maxDocuments": u.max_documents,
                 "maxBytes": u.max_bytes,
             })),
+            // 密钥库随同步一起走（ATM-D-797）：开着同步、宿主有密钥库时是已同步的条目数与待传数。
+            "vault": if enabled { crate::desk_vault::summary(&self.o.service) } else { Value::Null },
         }))
     }
 

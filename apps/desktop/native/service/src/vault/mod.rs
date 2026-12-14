@@ -9,6 +9,8 @@
 //!   `tests/vault_outflow.rs`）。错误只带允许字段（§6.14）。
 //! - 每个写事务末尾检查 I6 与 E7（[`check_invariants`]）。
 //!
+//! 上云（ATM-D-797 的最小实现）：[`cloud`]——E1、E11 接上电脑同步通道，上传时 LK → VK、接收时 VK → LK。
+//!
 //! 子模块：[`items`] 条目，[`restore`] 历史恢复，[`views`] 状态、已删除条目与使用记录的读，[`keys`] LK 的初始化与
 //! 轮换，[`cleanup`] 保留与清理（系统任务 `vault.cleanup`），[`audit`] 使用记录，[`hooks`] 第 II 部分的接触点，[`allowed`] 允许字段（错误只经它构造）。
 //! 运行器（WI-03）：[`grants`] 授权命令，[`runs`] 起运行（§6.7 第 1～9 步），[`run_views`] 状态、输出、取消与回收。
@@ -16,6 +18,7 @@
 pub mod allowed;
 pub mod audit;
 pub mod cleanup;
+pub mod cloud;
 pub mod grants;
 pub mod hooks;
 pub mod items;
@@ -35,7 +38,7 @@ use atm_vault::secret::Key32;
 use rusqlite::{OptionalExtension, Transaction};
 
 use crate::write::Service;
-use hooks::{PhaseA, SyncHooks};
+use hooks::SyncHooks;
 
 /// 不可用的类别（诊断用；不含钥匙）。界面经 `error.reason` 显示。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +102,7 @@ impl Vault {
     /// 打开（宿主启动时）。`dir` 是 `<数据目录>/vault`；`sealer` 是绑定了 keyring 用途的 DPAPI。
     /// 不建目录、不写文件：第一次写入条目时才生成 LK。
     pub fn open(dir: &Path, sealer: Box<dyn Sealer>) -> Self {
-        Self::open_with_hooks(dir, sealer, Arc::new(PhaseA))
+        Self::open_with_hooks(dir, sealer, Arc::new(cloud::DeskLink))
     }
 
     /// 同 [`Vault::open`]，换掉第 II 部分的接触点（第 II 部分接线、用例）。
@@ -263,8 +266,9 @@ pub(crate) fn lk_active(tx: &Transaction<'_>) -> Result<Option<u32>, DomainError
     .map_err(store_failed)
 }
 
-/// 每个写事务的末尾：I6（全部密文行 `lk_ver = lk_active`）与 E7（阶段 A 只写 `LOCAL`、`NULL`、
-/// `OVERWRITTEN` / `DELETED`，`pinned` 不置 1）。不成立就回滚这次写入。
+/// 每个写事务的末尾：I6（全部密文行 `lk_ver = lk_active`）、E7（`mode` 只有 `LOCAL` 与 `SYNCED`；历史只有
+/// `OVERWRITTEN` / `DELETED` 与上云冲突的 `RECONCILE`，`vrev`、`source_site` 为 NULL，`pinned` 不置 1）与 S1
+/// （[`cloud::consistent`]：`SYNCED` ⇔ 有未删除、vrev 相同的同步行）。不成立就回滚这次写入。
 pub(crate) fn check_invariants(tx: &Transaction<'_>, phase_b: bool) -> Result<(), DomainError> {
     let count = |sql: &str| -> Result<i64, DomainError> {
         tx.query_row(sql, [], |r| r.get(0)).map_err(store_failed)
@@ -278,14 +282,17 @@ pub(crate) fn check_invariants(tx: &Transaction<'_>, phase_b: bool) -> Result<()
     }
     if !phase_b {
         let e7 = count(
-            "SELECT (SELECT count(*) FROM vault_items WHERE mode <> 'LOCAL' OR vrev IS NOT NULL)
+            "SELECT (SELECT count(*) FROM vault_items WHERE mode NOT IN ('LOCAL', 'SYNCED'))
                   + (SELECT count(*) FROM vault_item_history
-                      WHERE reason NOT IN ('OVERWRITTEN','DELETED') OR vrev IS NOT NULL
+                      WHERE reason NOT IN ('OVERWRITTEN','DELETED','RECONCILE') OR vrev IS NOT NULL
                          OR source_site IS NOT NULL OR pinned <> 0)",
         )?;
         if e7 != 0 {
             return Err(invariant_broken("E7"));
         }
+    }
+    if !cloud::consistent(tx)? {
+        return Err(invariant_broken("S1"));
     }
     Ok(())
 }

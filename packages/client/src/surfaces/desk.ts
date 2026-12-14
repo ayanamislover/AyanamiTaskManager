@@ -52,6 +52,11 @@ export type DeskStatus = {
     maxDocuments: number | null;
     maxBytes: number | null;
   } | null;
+  /**
+   * 密钥库随同步一起走（ATM-D-797）：已同步的条目数与还没传上去的条目数。宿主没有密钥库、或密钥库不可用时是
+   * null；旧宿主没有这个字段。
+   */
+  vault?: { items: number; pending: number } | null;
 };
 
 export type DeskPairing = { pairingCode: string; spaceId: string; expiresAt: string };

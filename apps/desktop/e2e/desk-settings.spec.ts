@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { expect, request as createRequest, test, type Locator, type Page } from "@playwright/test";
 import { startRelay, type RunningRelay } from "../../relay/src/server.js";
@@ -103,6 +103,35 @@ async function shoot(section: Locator, name: string, mask: Locator[] = []): Prom
   await section.screenshot({ path: resolve(shots, name), animations: "disabled", mask });
 }
 
+/** 一个测试串在文件里可能的样子：原文、base64、base64url、hex。 */
+function plainForms(text: string): string[] {
+  const bytes = Buffer.from(text, "utf8");
+  return [text, bytes.toString("base64"), bytes.toString("base64url"), bytes.toString("hex")];
+}
+
+/**
+ * 目录下（递归）含有这个测试串任何一种样子的文件。宿主独占打开的文件（单实例锁之类，Windows 上读会 EBUSY）
+ * 读不了：记在 `locked` 里，调用方断言库文件不在其中。
+ */
+function scanFor(dir: string, text: string, locked: string[] = []): string[] {
+  const forms = plainForms(text).map((f) => Buffer.from(f, "utf8"));
+  const hits: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true, recursive: true })) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EBUSY") throw error;
+      locked.push(path);
+      continue;
+    }
+    if (forms.some((f) => bytes.includes(f))) hits.push(path);
+  }
+  return hits;
+}
+
 /** e2e 宿主的库：数据根是 `output/e2e/data/v3`（scripts/start-e2e.ts 的 `--n`），库在它的 `data` 下（旁边的备份不算）。 */
 function e2eDatabase(): string {
   const path = resolve("output", "e2e", "data", "v3", "data", "atm.sqlite");
@@ -203,6 +232,63 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   check.close();
   expect(after.description).toBe("changed outside ATM");
   expect(sent.n).toBeGreaterThan(0);
+
+  // 密钥库随同步一起走（ATM-D-797）：在设置页「密钥库」里真点新建，条目标「已同步」，「多台电脑」里多一行密钥库；
+  // 立即同步之后云端有它的对象，中继的数据目录里扫不到值。值是用例自己造的测试串。
+  const vault = page.locator("section.atm-settings-vault");
+  await vault.scrollIntoViewIfNeeded();
+  await expect(vault.locator(".atm-sync-lamp")).toHaveText("同步中", { timeout: 15_000 });
+  const marker = `e2e-vault-plain-${Date.now()}`;
+  await vault.getByRole("textbox", { name: "名称" }).fill("E2E_DESK_SECRET");
+  await vault.getByLabel("值", { exact: true }).fill(marker);
+  await vault.getByRole("button", { name: "保存" }).click();
+  await expect(page.getByText("已保存").first()).toBeVisible({ timeout: 15_000 });
+  const row = vault.locator('[data-vault-item="E2E_DESK_SECRET"]');
+  await expect(row.locator(".atm-badge")).toHaveText("已同步", { timeout: 15_000 });
+  // 等后台轮询把它传上去（不再点「立即同步」：与轮询挤在同一秒里，18 个项目的请求会撞上中继的限流）。
+  await expect
+    .poll(
+      async () => {
+        const desk = (await (await api.get(`${apiUrl}/desk/status`)).json()) as {
+          vault: { items: number; pending: number } | null;
+        };
+        return desk.vault?.pending;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(0);
+  await expect(desk.locator("[data-desk-vault]")).toContainText("同步中 · 1", {
+    timeout: 15_000,
+  });
+  const vaultDocs = relay!.db
+    .prepare("SELECT data FROM documents WHERE key LIKE 'atm2/%/v/%'")
+    .all() as Array<{ data: string }>;
+  expect(vaultDocs.length).toBeGreaterThan(0);
+  expect(vaultDocs.filter((doc) => plainForms(marker).some((f) => doc.data.includes(f)))).toEqual(
+    [],
+  );
+  expect(scanFor(resolve("output", "e2e", "desk-relay"), marker), "relay data").toEqual([]);
+  // 本机的数据根（库、日志、同步记账）同样扫不到；库文件本身必须读得到。
+  const locked: string[] = [];
+  expect(scanFor(resolve("output", "e2e", "data"), marker, locked), "host data").toEqual([]);
+  expect(locked.filter((path) => /\.sqlite(-wal)?$/u.test(path))).toEqual([]);
+  await shoot(vault, "vault-sync-panel-zh.png");
+  await shoot(desk, "vault-sync-desk-zh.png", [codeBox.locator(".atm-pairing-code")]);
+  await enPage.reload();
+  const enVault = enPage.locator("section.atm-settings-vault");
+  await expect(enVault.locator('[data-vault-item="E2E_DESK_SECRET"] .atm-badge')).toHaveText(
+    "Synced",
+    { timeout: 15_000 },
+  );
+  await shoot(enVault, "vault-sync-panel-en.png");
+  // 删除要二次确认。
+  await row.getByRole("button", { name: "删除 E2E_DESK_SECRET" }).click();
+  await page
+    .getByRole("alertdialog", { name: "删除条目" })
+    .getByRole("button", { name: "删除" })
+    .click();
+  await expect(page.getByText("已删除").first()).toBeVisible({ timeout: 15_000 });
+  await expect(row).toHaveCount(0);
 
   // 退出要二次确认，并说明退出后暂时不能重新加入。先取消，再确认。
   await desk.getByRole("button", { name: "退出同步" }).click();

@@ -501,10 +501,11 @@ pub const WATCHED: &[&str] = &[
     "legacy_backups",
 ];
 
-/// 本机专用、不出站的表（密钥库 `vault_*`）：永远不进同步捕获（不是复制单元，没有证据触发器），也不会被读进
-/// 任何同步或手机出站。逐表列出，不按前缀放行：`tests/sync_schema.rs` 守着它们不在 [`WATCHED`] 与 [`UNITS`] 里，
-/// 出站读取路径（`sync/src`、`store/src/sync`、`service/src/ui`、`service/src/read`）里不出现 `vault_` 与这里的
-/// 表名。
+/// 本机专用、不进外部修改证据的表（密钥库 `vault_*`）：永远不进同步捕获（不是复制单元，没有证据触发器），也不会被
+/// 读进项目的同步或手机出站。逐表列出，不按前缀放行：`tests/sync_schema.rs` 守着它们不在 [`WATCHED`] 与 [`UNITS`]
+/// 里，出站读取路径（`sync/src`、`store/src/sync`、`service/src/ui`、`service/src/read`）里不出现 `vault_` 与这里的
+/// 表名——唯一的例外是密钥库上云的桥 `sync/src/desk_vault.rs`（ATM-D-797）：它只经密钥库服务拿 VK 密文，同样不出现
+/// 这里的表名。
 pub const LOCAL_ONLY: &[&str] = crate::vault_schema::VAULT_TABLES;
 
 /// 一张表的证据触发器（插入、任何列的更新、删除）。

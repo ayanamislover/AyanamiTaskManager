@@ -14,6 +14,8 @@
 //! 机器空间（WI-07）的批与外置块  暂停 → 不写，发件记录留在 PENDING，解除后照常上传
 //! 机器空间的代码占位与项目清单   暂停 → 不写（WI-09 开启同步时写；内容是项目 ID 与代码）
 //! 机器空间的名册                 不查（加入、开启时登记本机身份，只有机器号、设备 ID、名字与版本）
+//! 机器空间里密钥库条目的版本     暂停 → 不写，条目留在待传（ATM-D-797，`desk_vault`；值是 VK 密文）
+//! 删密钥库条目的旧版本           暂停 → 不删（回收只在出站没暂停时做）
 //! ```
 //!
 //! 一个逻辑操作通过检查之后完整做完：它的载荷在检查之前就定了，分片、409 重试、删多余旧分片都只是这一次写的
@@ -161,6 +163,63 @@ pub fn desk_object(
     match client.put_document(&sealed.head.key, 0.0, &sealed.head.data) {
         Ok(_) => Ok(DeskPut::Written),
         Err(e) if e.status == 409 => Ok(DeskPut::Exists),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// 机器空间（密钥库上云，ATM-D-797）：写一个确定封装的不可变对象，`present` 里已有的分片不再写（上一轮写到一半
+/// 被限流、断网或用完请求额度时，下一轮从断的地方接着写）。第 0 片仍然最后写，是提交点；它已经在就是
+/// [`DeskPut::Exists`]，一个请求都不发。`budget` 是这一轮还能发的写请求数，每发一个减一；用完时还没写到第 0 片就
+/// 返回 `None`（这个对象下一轮接着写）。
+pub fn desk_object_missing(
+    service: &Service,
+    client: &RelayClient,
+    sealed: &SealedV2,
+    present: &std::collections::HashSet<String>,
+    budget: &mut usize,
+) -> Result<Option<DeskPut>, Failure> {
+    if desk_paused(service)? {
+        return Ok(Some(DeskPut::Paused));
+    }
+    if present.contains(&sealed.head.key) {
+        return Ok(Some(DeskPut::Exists));
+    }
+    for part in sealed.shards.iter().filter(|p| !present.contains(&p.key)) {
+        if *budget == 0 {
+            return Ok(None);
+        }
+        *budget -= 1;
+        match client.put_document(&part.key, 0.0, &part.data) {
+            Ok(_) => {}
+            Err(e) if e.status == 409 => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if *budget == 0 {
+        return Ok(None);
+    }
+    *budget -= 1;
+    match client.put_document(&sealed.head.key, 0.0, &sealed.head.data) {
+        Ok(_) => Ok(Some(DeskPut::Written)),
+        Err(e) if e.status == 409 => Ok(Some(DeskPut::Exists)),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// 机器空间（密钥库上云，ATM-D-797）：删一个对象（密钥库条目被新版本取代的旧版本及其分片）。按列出时的修订号
+/// 条件删除；已经不在（404）、或修订号变了（409）都当作不用再删。
+pub fn desk_remove(
+    service: &Service,
+    client: &RelayClient,
+    key: &str,
+    revision: f64,
+) -> Result<Sent, Failure> {
+    if desk_paused(service)? {
+        return Ok(Sent::Paused);
+    }
+    match client.delete_document(key, revision) {
+        Ok(_) => Ok(Sent::Done),
+        Err(e) if e.status == 409 => Ok(Sent::Done),
         Err(e) => Err(e.into()),
     }
 }

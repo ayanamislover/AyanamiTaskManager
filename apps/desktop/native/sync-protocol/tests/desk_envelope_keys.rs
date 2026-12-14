@@ -256,6 +256,11 @@ fn keys_classify_back_to_what_built_them() {
             keys::publisher_block_key(SPACE, &Scope::Kb, &a).unwrap(),
             DeskKeyKind::PublisherBlock(Scope::Kb, a.clone()),
         ),
+        // 密钥库条目的一个版本（ATM-D-797）。
+        (
+            keys::vault_item_key(SPACE, &"0b".repeat(10), "0000018f2c3a0001-0012").unwrap(),
+            DeskKeyKind::VaultItem("0b".repeat(10), "0000018f2c3a0001-0012".into()),
+        ),
     ];
     for (key, kind) in cases {
         let c = keys::classify(SPACE, &key).unwrap_or_else(|| panic!("{key}"));
@@ -283,6 +288,10 @@ fn keys_classify_back_to_what_built_them() {
             "atm2/{SPACE}/p/{}/o/0001.9f3c2a7b10e4d5c6/0000000000000012-01",
             "0a".repeat(10)
         ),
+        format!("atm2/{SPACE}/v/{}/0000018f2c3a0001-12", "0b".repeat(10)),
+        format!("atm2/{SPACE}/v/{}/0000018F2C3A0001-0012", "0b".repeat(10)),
+        format!("atm2/{SPACE}/v/{}/0000018f2c3a0001-0012", "0b".repeat(9)),
+        format!("atm2/{SPACE}/v/{}", "0b".repeat(10)),
         format!("atm2/{SPACE}/roster.0123456789abcdef.48"),
         format!("atm2/{SPACE}/roster.0123456789abcdef.0"),
         "atm2/fedcba9876543210fedcba98/roster".to_owned(),
@@ -328,4 +337,31 @@ fn new_error_codes_and_versions() {
     );
     assert!(version(&json!({ "k": "roster" })).is_err());
     assert!(version(&json!([1])).is_err());
+}
+
+/// 密钥库对象的确定封装（ATM-D-797）：同一个逻辑键、同样的明文得到同样的对象（重传时分片键不变）；换键或换明文
+/// IV 就不同；照常解得开。
+#[test]
+fn deterministic_sealing_repeats_only_for_the_same_key_and_plaintext() {
+    let k = keys();
+    let key = keys::vault_item_key(SPACE, &"0b".repeat(10), "0000018f2c3a0001-0012").unwrap();
+    let other = keys::vault_item_key(SPACE, &"0b".repeat(10), "0000018f2c3a0002-0012").unwrap();
+    let plain: Vec<u8> = (0..400_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let a = envelope::seal_deterministic(&k, &key, &plain, Kind::Immutable).unwrap();
+    let b = envelope::seal_deterministic(&k, &key, &plain, Kind::Immutable).unwrap();
+    assert!(a.shards.len() > 1);
+    assert_eq!(a.head.data, b.head.data);
+    assert_eq!(
+        a.shards.iter().map(|s| &s.key).collect::<Vec<_>>(),
+        b.shards.iter().map(|s| &s.key).collect::<Vec<_>>()
+    );
+    let c = envelope::seal_deterministic(&k, &other, &plain, Kind::Immutable).unwrap();
+    assert_ne!(a.head.data["iv"], c.head.data["iv"]);
+    let mut changed = plain.clone();
+    changed[0] ^= 1;
+    let d = envelope::seal_deterministic(&k, &key, &changed, Kind::Immutable).unwrap();
+    assert_ne!(a.head.data["iv"], d.head.data["iv"]);
+    let head = envelope::parse_head(&a.head.data).unwrap();
+    let opened = envelope::open(&k, &key, &head, Kind::Immutable, envelope::reader(&a)).unwrap();
+    assert_eq!(opened, plain);
 }

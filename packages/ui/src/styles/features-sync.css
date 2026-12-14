@@ -1,5 +1,5 @@
 /*
- * 设置页「手机同步」「Claude 自动开工」两张面板与「添加手机」对话框（ATM-T-0546）。
+ * 设置页「手机同步」「多台电脑」「密钥库」「Claude 自动开工」几张面板与「添加手机」对话框（ATM-T-0546）。
  *
  * 两张面板和「Agent 接入」「维护与 Windows」一样横跨整行，里面左右两栏：左边设置，右边列表。
  * 面板里所有东西都落在同一条竖线上（面板内边距 20px）：说明、字段标签、行标题、列表行的字。
@@ -7,6 +7,7 @@
  */
 .atm-settings-grid > .atm-settings-sync,
 .atm-settings-grid > .atm-settings-desk,
+.atm-settings-grid > .atm-settings-vault,
 .atm-settings-grid > .atm-settings-dispatch {
   grid-column: 1 / -1;
 }
@@ -132,6 +133,12 @@
 /* 「已退出过」那条横跨左右两栏。 */
 .atm-sync-layout > .atm-desk-wide {
   grid-column: 1 / -1;
+}
+/* 设置页「密钥库」的行尾：同步状态 + 删除。 */
+.atm-vault-row-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 /* 未开启时左右两块（开启 / 加入）：小标题对齐，按钮落在各自的底部。 */
 .atm-desk-setup {

@@ -85,7 +85,7 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 /// 值与备注的上限（§1、§7.2）；返回 `binary`（`file` 值不是合法 UTF-8）。
-fn check_value(kind: Kind, value: &[u8]) -> Result<bool, DomainError> {
+pub(super) fn check_value(kind: Kind, value: &[u8]) -> Result<bool, DomainError> {
     match kind {
         Kind::Env => {
             if value.len() > ENV_MAX || value.contains(&0) || std::str::from_utf8(value).is_err() {
@@ -102,7 +102,7 @@ fn check_value(kind: Kind, value: &[u8]) -> Result<bool, DomainError> {
     }
 }
 
-fn check_note(note: &SecretText) -> Result<(), DomainError> {
+pub(super) fn check_note(note: &SecretText) -> Result<(), DomainError> {
     if note.len() > NOTE_MAX {
         return Err(too_large("note"));
     }
@@ -438,7 +438,8 @@ impl Service {
         self.vault_refusal_audit(principal, Action::ItemDelete, Some(id), result)
     }
 
-    /// `GET /api/v1/vault/items`：条目列表（不解密）。阶段 A 只有 `LOCAL`。
+    /// `GET /api/v1/vault/items`：条目列表（不解密）。`state` 是 `LOCAL` 或 `SYNCED`（上云，ATM-D-797）；
+    /// `syncedFrom` 是这一版来自的另一台电脑的名字（本机写的为 `null`）。
     pub fn vault_list_items(&self, principal: &Principal) -> Result<Vec<Value>, DomainError> {
         capability::require(principal, Capability::VaultRead)?;
         let vault = self.vault()?.clone();
@@ -448,8 +449,10 @@ impl Service {
                 require_keys(tx, &vault, &keys)?;
                 let mut st = tx
                     .prepare(
-                        "SELECT id, name, kind, size, binary, mode, version, updated_at, last_used_at
-                         FROM vault_items ORDER BY name, id",
+                        "SELECT i.id, i.name, i.kind, i.size, i.binary, i.mode, i.version, i.updated_at,
+                                i.last_used_at, s.origin
+                         FROM vault_items i LEFT JOIN vault_sync s ON s.item_id = i.id AND i.mode = 'SYNCED'
+                         ORDER BY i.name, i.id",
                     )
                     .map_err(store_failed)?;
                 st.query_map([], |r| {
@@ -463,6 +466,7 @@ impl Service {
                         "version": r.get::<_, i64>(6)?,
                         "updatedAt": r.get::<_, String>(7)?,
                         "lastUsedAt": r.get::<_, Option<String>>(8)?,
+                        "syncedFrom": r.get::<_, Option<String>>(9)?,
                     }))
                 })
                 .map_err(store_failed)?

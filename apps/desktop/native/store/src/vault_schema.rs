@@ -11,7 +11,10 @@
 /// 迁移的名字（文件名 `NNNN_vault_local.sql` 的后缀）。
 pub const MIGRATION_NAME: &str = "vault_local";
 
-/// 阶段 A 的全部表。
+/// 上云最小记账的迁移（`NNNN_vault_sync.sql`，ATM-D-797）：一张 `vault_sync`，不存值、也不存密文。
+pub const SYNC_MIGRATION_NAME: &str = "vault_sync";
+
+/// 密钥库的全部表（阶段 A，加上上云的最小记账 `vault_sync`）。
 pub const VAULT_TABLES: &[&str] = &[
     "vault_local",
     "vault_items",
@@ -20,6 +23,7 @@ pub const VAULT_TABLES: &[&str] = &[
     "vault_requests",
     "vault_runs",
     "vault_audit",
+    "vault_sync",
 ];
 
 /// 带 `project_id` 列的密钥库表（授权命令、申请、运行）：

@@ -25,6 +25,7 @@ import { DeskSyncPanel } from "./desk-sync-panel.js";
 import { DispatchPanel } from "./dispatch-panel.js";
 import { KnowledgeBackupPanel } from "./knowledge-backup-panel.js";
 import { MobileSyncPanel } from "./mobile-sync-panel.js";
+import { VaultPanel } from "./vault-panel.js";
 import { NotificationPolicy, updateStatusText } from "./settings-panels.js";
 import { LanguageSetting } from "./language-setting.js";
 
@@ -317,6 +318,7 @@ export function SettingsPage({
         </section>
         <MobileSyncPanel client={client} notify={notify} {...(desktop ? { desktop } : {})} />
         <DeskSyncPanel client={client} notify={notify} {...(desktop ? { desktop } : {})} />
+        <VaultPanel client={client} notify={notify} />
         <DispatchPanel client={client} notify={notify} {...(desktop ? { desktop } : {})} />
         <section className="atm-panel atm-settings-maintenance">
           <div className="atm-panel-head">

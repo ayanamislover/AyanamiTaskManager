@@ -840,6 +840,18 @@ fn the_invariant_check_stops_a_write_on_a_broken_database() {
     for (name, corrupt, which) in [
         ("i6", "UPDATE vault_items SET lk_ver = 9", "I6"),
         ("e7-mode", "UPDATE vault_items SET mode = 'DETACHED'", "E7"),
+        // S1（上云，ATM-D-797）：SYNCED 却没有对应的同步行；同步行说删了、条目却还在。
+        (
+            "s1-synced",
+            "UPDATE vault_items SET mode = 'SYNCED', vrev = '0000000000010000-0001'",
+            "S1",
+        ),
+        (
+            "s1-tomb",
+            "INSERT INTO vault_sync (item_id, vrev, deleted, pending, updated_at)
+             SELECT id, '0000000000010000-0001', 1, 0, created_at FROM vault_items",
+            "S1",
+        ),
         (
             "e7-history",
             "INSERT INTO vault_item_history (id, item_id, name, kind, reason, lk_ver, nonce, cipher, bytes, created_at, expires_at)

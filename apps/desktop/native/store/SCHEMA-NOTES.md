@@ -68,3 +68,8 @@
 - 变异验红：38 条变异，覆盖每个唯一索引、CHECK（含 GLOBAL 回执的三条）、触发器、FK 的延迟属性、连接参数，以及迁移执行器的 sha 校验 / 未知版本 / 重复应用。全部 RED，还原后按字节核对一致，整套用例退出码 0。
 - 证据：`output/w1-evidence/store-mutation-evidence.json`。
 - 双引号回退的两条变异（写线程、读连接）随 W1f 一起验红，证据在 `output/w1-evidence/legacy-mutation-evidence.json`。
+
+## 迁移 0004、0005：密钥库
+
+- `migrations/0004_vault_local.sql`：密钥库阶段 A 的本机表（ADR-020，`docs/secrets-vault.md` §3.1）。在密钥库分支上原本是 0003；合入多台电脑同步之后按「合入时取下一个号」改成 0004，文本不变。
+- `migrations/0005_vault_sync.sql`：密钥库上云的最小记账 `vault_sync`（ATM-D-797，`docs/secrets-vault.md` §12）：条目 ID、版本号、是否删除、是否待传、来自哪台电脑，不存值也不存密文。只加不改。

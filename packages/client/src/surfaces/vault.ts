@@ -14,6 +14,8 @@ export type VaultStatusCode =
   | "VAULT_GUARD_OFF"
   | "VAULT_GUARD_PARTIAL"
   | "VAULT_RUN_DIRS_LEFT"
+  /** 本机在多台电脑同步里：密钥库整体在同步（ATM-D-797）。 */
+  | "VAULT_SYNC_ON"
   | (string & {});
 
 export type VaultStatus = {
@@ -35,6 +37,8 @@ export type VaultItemView = {
   version: number;
   updatedAt: string;
   lastUsedAt: string | null;
+  /** 这一版来自另一台电脑时是那台电脑的名字；本机写的、或只在本机的为 null。 */
+  syncedFrom: string | null;
 };
 
 /**
@@ -57,7 +61,8 @@ export type VaultItemPatch = { version: number; name?: string; note?: string } &
 
 export type VaultHistoryEntry = {
   historyId: string;
-  reason: "OVERWRITTEN" | "DELETED" | (string & {});
+  /** `RECONCILE`：同步时本机还没传上去的那一版被另一台电脑较新的版本盖掉（冲突记录）。 */
+  reason: "OVERWRITTEN" | "DELETED" | "RECONCILE" | (string & {});
   vrev: string | null;
   sourceSite: number | null;
   createdAt: string;
