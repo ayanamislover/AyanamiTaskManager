@@ -40,7 +40,7 @@ use serde_json::Value;
 
 use crate::errors::Failure;
 use crate::host::Host;
-use crate::relay::RelayClient;
+use crate::relay::{Patient, RelayClient};
 use crate::snapshot::reader;
 use crate::space::SpaceStore;
 
@@ -171,9 +171,12 @@ pub fn desk_object(
 /// 被限流、断网或用完请求额度时，下一轮从断的地方接着写）。第 0 片仍然最后写，是提交点；它已经在就是
 /// [`DeskPut::Exists`]，一个请求都不发。`budget` 是这一轮还能发的写请求数，每发一个减一；用完时还没写到第 0 片就
 /// 返回 `None`（这个对象下一轮接着写）。
+///
+/// 经 [`Patient`] 写：限流时有界地等、重发同一个请求（同样的 CAS 0 与内容）；每次重发前再看一次出站暂停，暂停了
+/// 就不重发。预算按写出去的请求算，等待重发不另扣。
 pub fn desk_object_missing(
     service: &Service,
-    client: &RelayClient,
+    relay: &Patient<'_>,
     sealed: &SealedV2,
     present: &std::collections::HashSet<String>,
     budget: &mut usize,
@@ -184,12 +187,13 @@ pub fn desk_object_missing(
     if present.contains(&sealed.head.key) {
         return Ok(Some(DeskPut::Exists));
     }
+    let still = || !desk_paused(service).unwrap_or(true);
     for part in sealed.shards.iter().filter(|p| !present.contains(&p.key)) {
         if *budget == 0 {
             return Ok(None);
         }
         *budget -= 1;
-        match client.put_document(&part.key, 0.0, &part.data) {
+        match relay.put_document(&part.key, 0.0, &part.data, still) {
             Ok(_) => {}
             Err(e) if e.status == 409 => {}
             Err(e) => return Err(e.into()),
@@ -198,8 +202,11 @@ pub fn desk_object_missing(
     if *budget == 0 {
         return Ok(None);
     }
+    if desk_paused(service)? {
+        return Ok(Some(DeskPut::Paused));
+    }
     *budget -= 1;
-    match client.put_document(&sealed.head.key, 0.0, &sealed.head.data) {
+    match relay.put_document(&sealed.head.key, 0.0, &sealed.head.data, still) {
         Ok(_) => Ok(Some(DeskPut::Written)),
         Err(e) if e.status == 409 => Ok(Some(DeskPut::Exists)),
         Err(e) => Err(e.into()),
@@ -207,17 +214,18 @@ pub fn desk_object_missing(
 }
 
 /// 机器空间（密钥库上云，ATM-D-797）：删一个对象（密钥库条目被新版本取代的旧版本及其分片）。按列出时的修订号
-/// 条件删除；已经不在（404）、或修订号变了（409）都当作不用再删。
+/// 条件删除；已经不在（404）、或修订号变了（409）都当作不用再删。经 [`Patient`] 删：限流时有界地等、重发同一个
+/// 条件删除，重发前再看一次出站暂停。
 pub fn desk_remove(
     service: &Service,
-    client: &RelayClient,
+    relay: &Patient<'_>,
     key: &str,
     revision: f64,
 ) -> Result<Sent, Failure> {
     if desk_paused(service)? {
         return Ok(Sent::Paused);
     }
-    match client.delete_document(key, revision) {
+    match relay.delete_document(key, revision, || !desk_paused(service).unwrap_or(true)) {
         Ok(_) => Ok(Sent::Done),
         Err(e) if e.status == 409 => Ok(Sent::Done),
         Err(e) => Err(e.into()),

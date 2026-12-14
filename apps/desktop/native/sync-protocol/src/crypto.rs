@@ -142,9 +142,11 @@ fn aead_input(plaintext: &[u8]) -> Result<(Vec<u8>, bool)> {
 }
 
 /// 确定的 `sealBytes`（密钥库条目的对象，ATM-D-797）：IV 由 AAD、压缩标志与**真正送进 AEAD 的字节**（压缩之后）
-/// 派生——`HMAC(names, lp("iv/1", aad, 压缩标志, sha256(送进 AEAD 的字节)))` 的前 12 字节。同一份输入总是得到同样
-/// 的密文（上传断了再传时分片键不变）；送进 AEAD 的字节只要有一个不同（包括换了压缩实现、压出来的字节不同），
-/// IV 就不同，同一个 IV 不会加密两份不同的输入。
+/// 派生——`HMAC-SHA256(names, 标签)` 的前 12 字节，标签是 UTF-8 文本（不是 `lp` 编码）
+/// `iv/1|<aad 的字节长度>:<aad>|1:<0 或 1>|64:<sha256(送进 AEAD 的字节) 小写 hex>`，长度用十进制（见
+/// `docs/secrets-vault.md` §12「外层 IV 的标签」与协议向量）。同一份输入总是得到同样的密文（上传断了再传时分片键
+/// 不变）；送进 AEAD 的字节只要有一个不同（包括换了压缩实现、压出来的字节不同），IV 就不同，同一个 IV 不会加密
+/// 两份不同的输入。
 pub fn seal_bytes_deterministic(
     keys: &SpaceKeys,
     aad: &str,

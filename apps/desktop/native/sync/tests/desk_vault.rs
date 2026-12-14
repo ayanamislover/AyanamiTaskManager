@@ -666,11 +666,13 @@ fn a_large_item_resumes_after_a_rate_limit_without_rewriting_or_orphaning_shards
         )
         .unwrap();
 
-    // 第一片就被限流：这一轮照常成功，条目还在待传。
-    relay
-        .state()
-        .faults
-        .push(("PUT", "/v/".into(), 429, "RATE_LIMITED".into()));
+    // 第一片就被限流：句柄就地等过、重写同一片（R3-1），这一轮照常成功；一轮写不完，条目还在待传。
+    {
+        let mut s = relay.state();
+        s.retry_after = Some(0);
+        s.faults
+            .push(("PUT", "/v/".into(), 429, "RATE_LIMITED".into()));
+    }
     let on = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap();
     assert_eq!(on["round"]["ok"], true, "{on}");
     assert_eq!(da.status(&user()).unwrap()["vault"]["pending"], 1);
@@ -684,15 +686,22 @@ fn a_large_item_resumes_after_a_rate_limit_without_rewriting_or_orphaning_shards
         sync(&da);
     }
     assert_eq!(da.status(&user()).unwrap()["vault"]["pending"], 0);
-    let mut per_round = vec![0usize];
+    // 每轮写出去的不同的键（被限流后重发的同一个请求不重复算）。
+    let mut per_round = vec![std::collections::BTreeSet::new()];
     for r in &relay.state().requests {
         if r.method == "GET" && r.url.contains("prefix=") && r.url.contains("%2Fv%2F") {
-            per_round.push(0);
-        } else if r.method == "PUT" && r.key.as_deref().is_some_and(|k| k.contains("/v/")) {
-            *per_round.last_mut().unwrap() += 1;
+            per_round.push(std::collections::BTreeSet::new());
+        } else if r.method == "PUT"
+            && let Some(k) = r.key.as_deref().filter(|k| k.contains("/v/"))
+        {
+            per_round.last_mut().unwrap().insert(k.to_owned());
         }
     }
-    let busy: Vec<usize> = per_round.into_iter().filter(|n| *n > 0).collect();
+    let busy: Vec<usize> = per_round
+        .into_iter()
+        .map(|keys| keys.len())
+        .filter(|n| *n > 0)
+        .collect();
     assert!(busy.len() >= 2, "written over several rounds: {busy:?}");
     assert!(
         busy.iter()
@@ -1136,4 +1145,58 @@ fn a_large_item_is_received_across_rounds_under_a_real_token_bucket() {
         .to_owned();
     let (got, _) = open_raw(&b, "vault_items", "id", &id);
     assert!(got == value, "B decrypts the same bytes");
+}
+
+/// 上传方向的限流（评审 R3-1）：B 一开始就有待传条目；整枚 token 共用一个令牌桶（照 atm-relay，每秒 3 个，项目
+/// 清单、知识库与密钥库的请求都算），每轮开始时桶是满的（相当于轮询间隔里回满）。B 的一轮先列项目清单、知识库与
+/// 密钥库，正好用光三个令牌，紧接着的第一个 PUT 被限流：句柄就地等过再写同一个请求，这一轮传上去（pending=0）；
+/// A 取回后解出的值一致。
+#[test]
+fn a_pending_item_is_uploaded_while_the_shared_token_bucket_is_empty() {
+    let relay = MemoryRelay::new(false);
+    let a = vault_world("desk-vault-put429-a", &[]);
+    let b = vault_world("desk-vault-put429-b", &[]);
+    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
+    let code = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap()["pairingCode"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    db.join(&user(), &code, None).unwrap();
+    // 加入后后台轮询立即跑的那一轮做完（`sync_now` 等它），之后轮询要隔很久才再跑。
+    sync(&db);
+    create(&b, "PUT_LIMITED", &format!("{MARK}-put"), "");
+    assert_eq!(db.status(&user()).unwrap()["vault"]["pending"], 1);
+    relay.state().bucket = Some(support::Bucket::new(3.0, ""));
+
+    let mut rounds = 0;
+    while db.status(&user()).unwrap()["vault"]["pending"] != 0 {
+        rounds += 1;
+        assert!(
+            rounds <= 3,
+            "the pending item reaches the cloud within a few rounds"
+        );
+        // 轮询间隔里桶回满。
+        std::thread::sleep(Duration::from_millis(1100));
+        let r = db.sync_now(&user()).unwrap();
+        assert!(!r.paused, "{r:?}");
+    }
+    let bucket = relay.state().bucket.take().unwrap();
+    assert!(
+        bucket
+            .limited
+            .iter()
+            .any(|(m, k)| *m == "PUT" && k.as_deref().is_some_and(|k| k.contains("/v/"))),
+        "the upload was rate limited: {:?}",
+        bucket.limited
+    );
+    assert!(
+        bucket
+            .allowed
+            .iter()
+            .any(|(m, k)| *m == "GET" && k.is_none()),
+        "listings share the bucket"
+    );
+
+    sync(&da);
+    assert_eq!(value_of(&a, "PUT_LIMITED").0, format!("{MARK}-put"));
 }

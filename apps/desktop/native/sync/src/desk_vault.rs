@@ -28,9 +28,7 @@
 //! 推迟、只留接口（ATM-D-797）：恢复码；换钥与撤销电脑后的 VK 轮换（VK 由空间密钥派生，换空间时一起换）；授权
 //! 与运行器；冲突的逐条处理界面；同步条目数与字节数的上限（规格 §1 的 `SYNC_ITEMS_MAX`、`SYNC_BYTES_MAX`）。
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Duration;
 
 use atm_service::vault::cloud::{Applied, Body, Incoming, Kind, Sealed, is_vrev};
 use atm_service::write::Service;
@@ -44,7 +42,7 @@ use serde_json::{Value, json};
 use crate::desk::read_doc_by;
 use crate::errors::Failure;
 use crate::outbound::{self, DeskPut, Sent};
-use crate::relay::{Document, DocumentMeta, RelayClient, RelayError, RelayErrorCode};
+use crate::relay::{Document, DocumentMeta, Patient, RelayError, RelayErrorCode};
 
 /// 文档格式版本。
 const DOC_V: u64 = 1;
@@ -67,57 +65,9 @@ pub struct VaultRound {
     pub limited: bool,
 }
 
-/// 读请求遇到中继限流（429）时就地等一会儿再读同一片，不从第 0 片重来（评审 R1-2：一个 2 MiB 的条目二十几片，
-/// 每轮都从头读、每轮都在半路撞上限流，就永远收不完）。每一片最多重试这么多次。
-const READ_RETRIES: u32 = 4;
-/// 一次等待的上限（中继给的 `retry_after` 超过它也只等这么久）；没给时等 1 秒。
-const READ_WAIT_MAX: Duration = Duration::from_secs(2);
-/// 一轮里读请求累计等待的上限：到了就把限流交给这一轮（停在半路，下一轮接着做），不让一轮无限拖下去。
-const READ_WAIT_ROUND: Duration = Duration::from_secs(10);
-
-/// 带限流等待的读（见 [`READ_RETRIES`]）：列 `<D>/v/`（含翻页）与读对象共用这一轮的等待额度（评审 R2-1）。
-struct PatientReader<'a> {
-    client: &'a RelayClient,
-    waited: Cell<Duration>,
-}
-
-impl PatientReader<'_> {
-    /// 这个错误是限流、这个请求重试次数与这一轮的等待都还有余量：等一会儿，返回 `true`（重发同一个请求）。
-    fn backoff(&self, e: &RelayError, tries: u32) -> bool {
-        if e.code != RelayErrorCode::RateLimited || tries >= READ_RETRIES {
-            return false;
-        }
-        let wait = e
-            .retry_after
-            .map_or(Duration::from_secs(1), Duration::from_secs_f64)
-            .min(READ_WAIT_MAX);
-        let total = self.waited.get() + wait;
-        if total > READ_WAIT_ROUND {
-            return false;
-        }
-        self.waited.set(total);
-        std::thread::sleep(wait);
-        true
-    }
-
-    fn get(&self, key: &str) -> Result<Option<Document>, RelayError> {
-        let mut tries = 0;
-        loop {
-            match self.client.get_document(key, None) {
-                Err(e) if self.backoff(&e, tries) => tries += 1,
-                other => return other,
-            }
-        }
-    }
-
-    fn list(&self, prefix: &str) -> Result<Vec<DocumentMeta>, RelayError> {
-        self.client
-            .list_documents_with(prefix, |e, tries| self.backoff(e, tries))
-    }
-}
-
 /// 跨轮的下载进度（评审 R2-1）：一个大对象在一轮的等待额度里收不完时，已经读到、核对过的分片留在连接器的内存里，
-/// 下一轮从断的地方接着读，不从第 0 片重来。只留一个进行中的对象（最多一个对象的密文，2 MiB 量级），不落盘。
+/// 下一轮从断的地方接着读，不从第 0 片重来。只留一个进行中的对象（最多一个对象的密文，2 MiB 量级），不落盘；每一片
+/// 只留核对过的 `v/d/i/c` 四个字段，中继响应里的其余内容不留（评审 R3-3）。
 ///
 /// 绑定（空间、逻辑键、第 0 片里的密文摘要、分片号）：第 0 片的摘要变了（对方传了新的一版、或重新封装过）、换了
 /// 对象，就整个丢掉重来；对象收齐（不管最后完整摘要与 AEAD 校验过没过）或读失败（限流以外的错）也清空。连接器随
@@ -131,31 +81,27 @@ struct Partial {
     space_id: String,
     key: String,
     digest: String,
-    shards: HashMap<String, Document>,
+    /// 分片键 → 裁剪过的分片 `{v, d, i, c}`。
+    shards: HashMap<String, Value>,
 }
 
 impl Progress {
-    /// 进行中的对象已经收到的分片数（测试与诊断用）。
-    pub fn shards(&self) -> usize {
-        self.0.as_ref().map_or(0, |p| p.shards.len())
-    }
-
     fn of(&self, space_id: &str, key: &str) -> Option<&Partial> {
         self.0
             .as_ref()
             .filter(|p| p.space_id == space_id && p.key == key)
     }
 
-    /// 经 `reader` 读对象 `key` 的第 0 片或一个分片 `k`；分片先看进度里有没有。
+    /// 经 `relay` 读对象 `key` 的第 0 片或一个分片 `k`；分片先看进度里有没有。
     fn fetch(
         &mut self,
-        reader: &PatientReader<'_>,
+        relay: &Patient<'_>,
         space_id: &str,
         key: &str,
         k: &str,
     ) -> Result<Option<Document>, RelayError> {
         if k == key {
-            let doc = reader.get(k)?;
+            let doc = relay.get_document(k)?;
             let digest = doc
                 .as_ref()
                 .and_then(|d| d.data.as_ref())
@@ -173,38 +119,58 @@ impl Progress {
             }
             return Ok(doc);
         }
-        if let Some(doc) = self.of(space_id, key).and_then(|p| p.shards.get(k)) {
-            return Ok(Some(doc.clone()));
+        if let Some(data) = self.of(space_id, key).and_then(|p| p.shards.get(k)) {
+            return Ok(Some(cached(k, data.clone())));
         }
-        let doc = reader.get(k)?;
+        let doc = relay.get_document(k)?;
         if let (Some(p), Some(d)) = (self.0.as_mut(), doc.as_ref())
             && p.space_id == space_id
             && p.key == key
-            && shard_checks(k, key, &p.digest, d)
+            && let Some(trimmed) = checked_shard(k, key, &p.digest, d)
         {
-            p.shards.insert(k.to_owned(), d.clone());
+            p.shards.insert(k.to_owned(), trimmed);
         }
         Ok(doc)
     }
 }
 
-/// 留进度之前核对一片：键是 `<逻辑键>.<摘要>.<i>`，内容里的摘要与分片号与键一致、有内容。
-fn shard_checks(k: &str, key: &str, digest: &str, doc: &Document) -> bool {
-    let Some(index) = k
-        .strip_prefix(key)
-        .and_then(|rest| rest.strip_prefix('.'))
-        .and_then(|rest| rest.strip_prefix(digest))
-        .and_then(|rest| rest.strip_prefix('.'))
-        .and_then(|i| i.parse::<u64>().ok())
-    else {
-        return false;
-    };
-    let Some(data) = doc.data.as_ref() else {
-        return false;
-    };
-    data.get("d").and_then(Value::as_str) == Some(digest)
+/// 进度里的一片交回给信封层：只有内容（信封层只看 `data`），元数据留空。
+fn cached(k: &str, data: Value) -> Document {
+    Document {
+        meta: DocumentMeta {
+            key: k.to_owned(),
+            revision: 0.0,
+            schema_version: 0.0,
+            updated_at: String::new(),
+            updated_by_device: None,
+            size_bytes: 0.0,
+        },
+        data: Some(data),
+    }
+}
+
+/// 留进度之前核对一片，过了就只留 `{v, d, i, c}`：键是 `<逻辑键>.<摘要>.<i>`，内容里的摘要与分片号与键一致、
+/// `c` 是字符串。
+fn checked_shard(k: &str, key: &str, digest: &str, doc: &Document) -> Option<Value> {
+    let index = k
+        .strip_prefix(key)?
+        .strip_prefix('.')?
+        .strip_prefix(digest)?
+        .strip_prefix('.')?
+        .parse::<u64>()
+        .ok()?;
+    let data = doc.data.as_ref()?;
+    let ok = data.get("d").and_then(Value::as_str) == Some(digest)
         && data.get("i").and_then(Value::as_u64) == Some(index)
-        && data.get("c").is_some_and(Value::is_string)
+        && data.get("c").is_some_and(Value::is_string);
+    ok.then(|| {
+        json!({
+            "v": data.get("v").cloned().unwrap_or(Value::Null),
+            "d": digest,
+            "i": index,
+            "c": data.get("c").cloned().unwrap_or(Value::Null),
+        })
+    })
 }
 
 /// 同名占用、条目数已满而没落库的版本：`V → (vrev, 当时本机密钥库的 version_seq)`。本机密钥库有改动
@@ -214,7 +180,9 @@ pub type Held = HashMap<String, (String, i64)>;
 
 pub struct Ctx<'a> {
     pub service: &'a Service,
-    pub client: &'a RelayClient,
+    /// 中继句柄：自带有界的 429 等待重试，密钥库这一步的读、列、写、删全经它（评审 R3-1），共用这一轮的等待
+    /// 额度。这一步拿不到底下的 `RelayClient`。
+    pub relay: &'a Patient<'a>,
     pub keys: &'a DeskKeys,
     pub space_id: &'a str,
     /// 写进文档的本机名（对方显示「来自哪台电脑」）。
@@ -232,12 +200,9 @@ pub fn round(c: &Ctx<'_>, held: &mut Held, progress: &mut Progress) -> Result<Va
     }
     let vk = c.keys.vault_key();
     c.service.vault_cloud_adopt()?;
-    let reader = PatientReader {
-        client: c.client,
-        waited: Cell::new(Duration::ZERO),
-    };
-    // 读（列表与对象）的限流已经就地等过；还是做不完就停在这里，下一轮接着做（不算这一轮失败）。
-    let listed = match list(c, &reader) {
+    // 每个请求的限流都已经在句柄里就地等过（读、列、写、删同一个出口）；还是做不完就停在这里，下一轮接着做
+    // （不算这一轮失败，项目的同步已经做完了）。
+    let listed = match list(c) {
         Ok(listed) => listed,
         Err(e) if limited(&e) => {
             r.limited = true;
@@ -245,7 +210,7 @@ pub fn round(c: &Ctx<'_>, held: &mut Held, progress: &mut Progress) -> Result<Va
         }
         Err(e) => return Err(e),
     };
-    match pull(c, &vk, &listed.complete, held, &reader, progress) {
+    match pull(c, &vk, &listed.complete, held, progress) {
         Ok(n) => (r.applied, r.held) = n,
         Err(e) if limited(&e) => {
             r.limited = true;
@@ -257,7 +222,6 @@ pub fn round(c: &Ctx<'_>, held: &mut Held, progress: &mut Progress) -> Result<Va
         r.paused = true;
         return Ok(r);
     }
-    // 大的文件条目一个版本几十片：限流时这一轮先停在这里，不算这一轮失败（项目的同步已经做完了）。
     match upload(c, &vk, &listed.present) {
         Ok((n, paused, more)) => (r.uploaded, r.paused, r.limited) = (n, paused, more),
         Err(e) if limited(&e) => {
@@ -292,7 +256,6 @@ fn pull(
     vk: &[u8; 32],
     listed: &BTreeMap<String, Versions>,
     held: &mut Held,
-    reader: &PatientReader<'_>,
     progress: &mut Progress,
 ) -> Result<(usize, usize), Failure> {
     let known = c.service.vault_cloud_known()?;
@@ -320,7 +283,7 @@ fn pull(
         let key = vault_item_key(c.space_id, v, top)?;
         // 解不开、格式不对的对象（协议层的错）不挡这一轮：当作读不懂。中继的错照常是这一轮的失败。
         let read = read_doc_by(
-            |k| progress.fetch(reader, c.space_id, &key, k),
+            |k| progress.fetch(c.relay, c.space_id, &key, k),
             c.keys,
             c.space_id,
             &key,
@@ -370,7 +333,7 @@ fn upload(
         let key = vault_item_key(c.space_id, &c.keys.vault_item_hash(&id), &vrev)?;
         let plain = encode(&id, &vrev, c.from, out.as_ref());
         let sealed = envelope::seal_deterministic(c.keys, &key, &plain, DocKind::Immutable)?;
-        match outbound::desk_object_missing(c.service, c.client, &sealed, present, &mut budget)? {
+        match outbound::desk_object_missing(c.service, c.relay, &sealed, present, &mut budget)? {
             None => return Ok((uploaded, false, true)),
             Some(DeskPut::Paused) => return Ok((uploaded, true, false)),
             // 409：同一个 vrev 只有本机写，云端已经有就是上一次写成了、没来得及记。
@@ -396,10 +359,10 @@ struct Listing {
     present: HashSet<String>,
 }
 
-fn list(c: &Ctx<'_>, reader: &PatientReader<'_>) -> Result<Listing, Failure> {
+fn list(c: &Ctx<'_>) -> Result<Listing, Failure> {
     let mut all: BTreeMap<String, Versions> = BTreeMap::new();
     let mut present = HashSet::new();
-    for meta in reader.list(&vault_prefix(c.space_id)?)? {
+    for meta in c.relay.list_documents(&vault_prefix(c.space_id)?)? {
         present.insert(meta.key.clone());
         let Some(k) = classify(c.space_id, &meta.key) else {
             continue;
@@ -464,7 +427,7 @@ fn prune(c: &Ctx<'_>, listed: &Listing) -> Result<usize, Failure> {
     let mut pruned = 0;
     for keys in doomed {
         for (key, revision) in keys {
-            if outbound::desk_remove(c.service, c.client, key, *revision)? == Sent::Paused {
+            if outbound::desk_remove(c.service, c.relay, key, *revision)? == Sent::Paused {
                 return Ok(pruned);
             }
         }

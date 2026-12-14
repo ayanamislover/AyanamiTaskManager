@@ -282,9 +282,11 @@ impl Inner {
     /// 密钥库这一轮。它自己的服务层错误（密钥库此刻不可用、本机库忙）不挡项目的同步，留到下一轮；中继与协议的
     /// 错误照常作为这一轮的失败。
     fn vault(&self) -> Result<crate::desk_vault::VaultRound, Failure> {
+        // 密钥库这一步只拿到自带有界 429 等待重试的句柄（评审 R3-1），等待额度这一轮共用。
+        let relay = crate::relay::Patient::new(&self.client);
         let ctx = crate::desk_vault::Ctx {
             service: &self.service,
-            client: &self.client,
+            relay: &relay,
             keys: &self.keys,
             space_id: &self.space_id,
             from: &self.name,

@@ -212,3 +212,28 @@ fn no_other_crate_talks_to_the_relay() {
     }
     assert!(found.is_empty(), "{found:#?}");
 }
+
+/// 评审 vault-sync R3-1：密钥库这一步的每个中继请求都经自带有界 429 等待重试的 `relay::Patient`。它只拿到
+/// `Patient`，源码里（注释不算）出现 `RelayClient` 或 `.client` 即红——不会再有「某个方向没接重试」。
+#[test]
+fn the_vault_step_only_talks_to_the_relay_through_the_patient_handle() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(root.join("src").join("desk_vault.rs")).unwrap();
+    let code: String = code_lines(&text)
+        .into_iter()
+        .map(|(_, l)| l)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for banned in ["RelayClient", ".client"] {
+        assert!(!code.contains(banned), "desk_vault.rs uses {banned}");
+    }
+    assert!(code.contains("Patient"), "positive control");
+    // 写与删的出口也只收 `Patient`。
+    let outbound = std::fs::read_to_string(root.join("src").join("outbound.rs")).unwrap();
+    for f in ["pub fn desk_object_missing(", "pub fn desk_remove("] {
+        let at = outbound.find(f).unwrap();
+        let sig = &outbound[at..at + outbound[at..].find(") ->").unwrap()];
+        assert!(sig.contains("&Patient<'_>"), "{f}");
+        assert!(!sig.contains("RelayClient"), "{f}");
+    }
+}

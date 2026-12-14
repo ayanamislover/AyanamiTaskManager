@@ -55,7 +55,8 @@ pub struct RelayState {
     pub max_documents: Option<u64>,
     /// 应用详情（`GET /v1/apps/{app}`）一律回 500（文档读写照常）。
     pub app_detail_fails: bool,
-    /// 令牌桶限流（照 atm-relay 的 `TokenBucketLimiter`）：只管键或列表前缀里含 `scope` 的请求。
+    /// 令牌桶限流（照 atm-relay 的 `TokenBucketLimiter`）：`scope` 为空时管所有请求（像 atm-relay 一样整枚 token
+    /// 共用一个桶），否则只管键或列表前缀里含 `scope` 的请求。
     pub bucket: Option<Bucket>,
 }
 
@@ -272,7 +273,8 @@ impl Transport for MemoryRelay {
             .find(|(k, _)| k == "prefix")
             .map(|(_, v)| v.into_owned());
         if let Some(bucket) = s.bucket.as_mut()
-            && (key.as_deref().is_some_and(|k| k.contains(&bucket.scope))
+            && (bucket.scope.is_empty()
+                || key.as_deref().is_some_and(|k| k.contains(&bucket.scope))
                 || listed_prefix
                     .as_deref()
                     .is_some_and(|p| p.contains(&bucket.scope)))
