@@ -346,7 +346,16 @@ fn deterministic_sealing_repeats_only_for_the_same_key_and_plaintext() {
     let k = keys();
     let key = keys::vault_item_key(SPACE, &"0b".repeat(10), "0000018f2c3a0001-0012").unwrap();
     let other = keys::vault_item_key(SPACE, &"0b".repeat(10), "0000018f2c3a0002-0012").unwrap();
-    let plain: Vec<u8> = (0..400_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    // 压不小的字节（封装前会 deflate）：xorshift。
+    let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+    let plain: Vec<u8> = (0..400_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect();
     let a = envelope::seal_deterministic(&k, &key, &plain, Kind::Immutable).unwrap();
     let b = envelope::seal_deterministic(&k, &key, &plain, Kind::Immutable).unwrap();
     assert!(a.shards.len() > 1);
