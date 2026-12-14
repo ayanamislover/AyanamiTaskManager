@@ -361,7 +361,10 @@ function DeskEnabledView({
           <DeskNotice text={t.quotaFull} tip={t.quotaFullTip} tone="warning" />
         ) : cloudNearFull !== null ? (
           <DeskNotice
-            text={t.cloudNearFull(Math.floor(cloudNearFull * 100))}
+            text={
+              // 到了上限：已有的还能改，新建的传不上去（评审 sync-tail R2-4）。
+              cloudNearFull >= 1 ? t.cloudAtLimit : t.cloudNearFull(Math.floor(cloudNearFull * 100))
+            }
             tip={t.cloudNearFullTip}
             tone="warning"
           />

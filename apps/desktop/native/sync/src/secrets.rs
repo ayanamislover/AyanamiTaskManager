@@ -158,6 +158,13 @@ impl<C: Cipher> DpapiSecretStore<C> {
         (!self.available).then_some(UNAVAILABLE_REASON)
     }
 
+    /// 写、删之前的预检（评审 sync-tail R2-1）：现有文件能不能通过严格读取（不存在、0 字节也算能）。调用方在做
+    /// 远端或本机不可回退的操作之前先查一次，免得做完了才发现密钥存不下来。不查 DPAPI 是否可用（删除不需要）。
+    pub fn check_file(&self) -> Result<(), SecretError> {
+        let _guard = file_lock();
+        load_strict(&self.path).map(|_| ())
+    }
+
     /// 没有、解不开、或者不可用都是 `None`。
     pub fn read(&self, name: SecretName) -> Option<String> {
         let cipher = self.cipher.as_ref().filter(|_| self.available)?;
@@ -435,9 +442,10 @@ impl<C: Cipher> SecretVault<C> {
         );
     }
 
+    /// DPAPI 可用，且现有文件能通过严格读取（[`DpapiSecretStore::check_file`]）。
     pub fn assert_writable(&self) -> Result<(), SecretError> {
         match self.store.unavailable_reason() {
-            None => Ok(()),
+            None => self.store.check_file(),
             Some(_) => Err(SecretError::Unavailable),
         }
     }

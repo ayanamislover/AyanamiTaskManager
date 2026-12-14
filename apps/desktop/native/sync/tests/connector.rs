@@ -1137,6 +1137,59 @@ fn reset_space_leaves_only_a_revocation_and_the_new_code_works() {
     c.stop();
 }
 
+/// 重置配对时密钥文件读不出来（被别的进程独占打开）：在清理、撤销旧空间之前就报 `SECRET_STORE_UNREADABLE`，
+/// 旧空间没被撤销、同步循环照跑，配对码仍是能用的旧空间；文件恢复后再重置照常（评审 sync-tail R2-1）。
+#[test]
+fn a_reset_with_an_unreadable_secret_file_leaves_the_old_space_alone() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let w = world("pair-reset-locked", &[("PA", "ALPHA", true)]);
+    let c = w.connector();
+    let old = connect(&c, &w.relay);
+    let old_phone = phone_for(&w.relay, &old);
+    wait_for(|| !head_projects(&old_phone).is_empty(), "首次发布");
+    let state = c.status(&user()).unwrap()["state"].clone();
+    let keys_before = w.relay.keys();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(w.dir.join("sync").join(atm_sync::secrets::FILE_NAME))
+        .unwrap();
+    let e = c.reset_space(&user()).unwrap_err();
+    drop(held);
+    assert!(
+        format!("{e:?}").contains("SECRET_STORE_UNREADABLE"),
+        "{e:?}"
+    );
+    assert!(
+        old_phone.store.read_revoked().unwrap().is_none(),
+        "not revoked"
+    );
+    let prefix = format!("atm1/{}/", old_phone.space_id);
+    let kept = |keys: &[String]| keys.iter().filter(|k| k.starts_with(&prefix)).count();
+    assert_eq!(
+        kept(&w.relay.keys()),
+        kept(&keys_before),
+        "old space untouched"
+    );
+    assert_eq!(
+        c.status(&user()).unwrap()["state"],
+        state,
+        "loop still running"
+    );
+    // 这时拿到的码还是旧空间的，而且它没被撤销。
+    let again = c.create_pairing(&user()).unwrap();
+    let same = phone_for(&w.relay, again["pairingCode"].as_str().unwrap());
+    assert_eq!(same.space_id, old_phone.space_id);
+    // 文件恢复：重置照常，旧空间撤销，新码能用。
+    let result = c.reset_space(&user()).unwrap();
+    assert_ne!(result["spaceId"], json!(old_phone.space_id));
+    assert!(old_phone.store.read_revoked().unwrap().is_some());
+    let fresh = c.create_pairing(&user()).unwrap();
+    let new_phone = phone_for(&w.relay, fresh["pairingCode"].as_str().unwrap());
+    wait_for(|| !head_projects(&new_phone).is_empty(), "新空间发布");
+    c.stop();
+}
+
 #[test]
 fn the_phones_presence_shows_up_as_a_paired_device_and_this_pc_does_not() {
     let w = world("pair-devices", &[("PA", "ALPHA", true)]);

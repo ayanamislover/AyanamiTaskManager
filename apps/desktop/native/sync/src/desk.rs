@@ -111,8 +111,10 @@ struct Inner {
     last: Mutex<Option<Result<Round, Failure>>>,
     /// 最近一轮结束的时间（ISO，设置页「最近同步」）。
     last_at: Mutex<Option<String>>,
-    /// 最近一次读到的云端用量与读到的时刻（设置页接近上限时提示，[`USAGE_EVERY`] 读一次）。
-    usage: Mutex<Option<(Usage, std::time::Instant)>>,
+    /// 最近一次读到的云端用量（设置页接近上限时提示）。
+    usage: Mutex<Option<Usage>>,
+    /// 最近一次去读用量的时刻，成败都记（[`USAGE_EVERY`] 读一次；评审 sync-tail R2-2）。
+    usage_tried: Mutex<Option<std::time::Instant>>,
 }
 
 /// 云端用量隔多久读一次（`GET /v1/apps/{app}` 的答复带着前 500 个文档，不必每轮都读）。
@@ -156,6 +158,7 @@ impl DeskConnector {
                 last: Mutex::new(None),
                 last_at: Mutex::new(None),
                 usage: Mutex::new(None),
+                usage_tried: Mutex::new(None),
             }),
             poller: Mutex::new(None),
         }
@@ -178,7 +181,7 @@ impl DeskConnector {
 
     /// 最近一次读到的云端用量；还没读到（或中继答不出）是 `None`。
     pub fn usage(&self) -> Option<Usage> {
-        lock(&self.inner.usage).as_ref().map(|(u, _)| *u)
+        *lock(&self.inner.usage)
     }
 
     /// 起后台轮询：立即一轮，之后每隔 `poll` 一轮。已经在跑时什么都不做。
@@ -258,16 +261,18 @@ impl Inner {
         Ok(r)
     }
 
-    /// 隔 [`USAGE_EVERY`] 读一次云端用量。读不到不算这一轮失败，留着上一次的。
+    /// 隔 [`USAGE_EVERY`] 读一次云端用量：发请求前就记下时刻，读不到也要等满间隔再试。读不到不算这一轮失败，
+    /// 留着上一次读到的。
     fn refresh_usage(&self) {
-        let fresh = lock(&self.usage)
-            .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() < USAGE_EVERY);
-        if fresh {
-            return;
+        {
+            let mut tried = lock(&self.usage_tried);
+            if tried.is_some_and(|at| at.elapsed() < USAGE_EVERY) {
+                return;
+            }
+            *tried = Some(std::time::Instant::now());
         }
         if let Ok(Some(usage)) = self.client.usage() {
-            *lock(&self.usage) = Some((usage, std::time::Instant::now()));
+            *lock(&self.usage) = Some(usage);
         }
     }
 

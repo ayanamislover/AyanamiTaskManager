@@ -50,6 +50,8 @@ export const deskSync: Messages<typeof zh> = {
   quotaFullTip: 'Clear old data on the relay or add space, then click "Sync now".',
   cloudNearFull: (percent: number) =>
     `Cloud storage is ${percent}% full and nearing the relay's limit`,
+  cloudAtLimit:
+    "Cloud storage is full: it has reached the relay's limit, so new changes won't upload",
   cloudNearFullTip:
     "Computer sync doesn't clean up old records in the cloud yet, so usage only grows. Raise ATM_RELAY_MAX_DOCUMENTS (documents) or ATM_RELAY_MAX_APP_BYTES (bytes) in the relay's relay.env and recreate the relay. Once it's full, neither the computers nor the phone can upload.",
   credentialsMissing:

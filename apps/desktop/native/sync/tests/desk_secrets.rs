@@ -381,3 +381,64 @@ fn entries(source: &str) -> Vec<(String, String)> {
     }
     out
 }
+
+/// 密钥文件读不出来（这里被别的进程独占打开）：开启、加入在第一个请求之前拒绝，退出在提交之前拒绝
+/// （`SECRET_STORE_UNREADABLE`），什么都没改；文件恢复后照常（评审 sync-tail R2-1）。
+#[test]
+fn an_unreadable_secret_file_stops_enable_join_and_leave_before_anything_changes() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let relay = MemoryRelay::new(false);
+    let a = world("desk-secrets-locked-a", &[("PA", "PA", true)]);
+    let b = world("desk-secrets-locked-b", &[]);
+    let hold = |w: &World| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(w.dir.join("sync").join(FILE_NAME))
+            .unwrap()
+    };
+    let refused = |r: Result<Value, Failure>| match r {
+        Err(Failure::Command { code, message }) => {
+            assert_eq!(code, "SECRET_STORE_UNREADABLE");
+            assert!(!message.contains(TOKEN), "{message}");
+        }
+        other => panic!("{other:?}"),
+    };
+    // 手机同步先存了一项：文件在。
+    let store = DpapiSecretStore::open(&a.dir.join("sync"), Some(Dpapi));
+    store.write(SecretName::RelayToken, MOBILE_TOKEN).unwrap();
+    let da = manual(&a, &relay, "台式机");
+    let held = hold(&a);
+    refused(da.enable(&user(), RELAY_URL, TOKEN, None));
+    assert_eq!(relay.request_count(), 0, "nothing reached the relay");
+    drop(held);
+
+    let code = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap()["pairingCode"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    da.stop();
+    let db = manual(&b, &relay, "笔记本");
+    DpapiSecretStore::open(&b.dir.join("sync"), Some(Dpapi))
+        .write(SecretName::RelayToken, MOBILE_TOKEN)
+        .unwrap();
+    let held = hold(&b);
+    let sent = relay.request_count();
+    refused(db.join(&user(), &code, None));
+    assert_eq!(relay.request_count(), sent, "the join sent nothing");
+    drop(held);
+
+    // 退出：读不出来时什么都不改，仍在空间里、密钥都在；恢复后退出照常，手机的那一项留着。
+    let held = hold(&a);
+    refused(da.leave(&user()));
+    drop(held);
+    assert_eq!(da.status(&user()).unwrap()["state"], "ACTIVE");
+    assert!(store.read(SecretName::DeskSpaceSecret).is_some());
+    da.leave(&user()).unwrap();
+    assert_eq!(da.status(&user()).unwrap()["state"], "PAUSED");
+    assert!(store.read(SecretName::DeskSpaceSecret).is_none());
+    assert_eq!(
+        store.read(SecretName::RelayToken).as_deref(),
+        Some(MOBILE_TOKEN)
+    );
+}

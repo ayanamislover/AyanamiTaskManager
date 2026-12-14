@@ -414,6 +414,12 @@ const code: ErrorTexts = {
   DESK_RANDOM_UNAVAILABLE: say("The system random number source isn't available."),
   DESK_RELAY_FAILED: say("The relay couldn't be reached or refused the request. Try again later."),
   DESK_FAILED: say("Sync didn't finish. Try again later."),
+  // 电脑同步把密钥存储的子码直接当顶层码回（`desk_admin` 的 `fail(e.reason(), …)`），与手机同步的子码同一句
+  // （评审 sync-tail R2-6）。
+  SECRET_STORE_UNAVAILABLE: say(reasonTexts.SECRET_STORE_UNAVAILABLE as string),
+  SECRET_STORE_UNREADABLE: say(reasonTexts.SECRET_STORE_UNREADABLE as string),
+  SECRET_STORE_WRITE_FAILED: say(reasonTexts.SECRET_STORE_WRITE_FAILED as string),
+  DPAPI_FAILED: say(reasonTexts.DPAPI_FAILED as string),
   PAIRING_CODE_INVALID: say(
     "That pairing code isn't valid. Paste the full code from your other computer.",
   ),

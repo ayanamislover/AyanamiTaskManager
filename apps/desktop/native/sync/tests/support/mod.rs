@@ -53,6 +53,8 @@ pub struct RelayState {
     pub retry_after: Option<u64>,
     /// 应用详情里给出的文档数上限（像 atm-relay 的 `relay.max_documents`）；`None` 不给。
     pub max_documents: Option<u64>,
+    /// 应用详情（`GET /v1/apps/{app}`）一律回 500（文档读写照常）。
+    pub app_detail_fails: bool,
 }
 
 #[derive(Clone)]
@@ -237,6 +239,9 @@ impl Transport for MemoryRelay {
         let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
         let q = |name: &str| query.get(name).cloned();
         if rest.is_empty() && request.method == "GET" {
+            if s.app_detail_fails {
+                return Ok(error(500, "INTERNAL"));
+            }
             let mut body = json!({ "id": s.app_id, "name": "ATM", "document_count": s.docs.len() });
             if s.long_poll {
                 body["relay"] =

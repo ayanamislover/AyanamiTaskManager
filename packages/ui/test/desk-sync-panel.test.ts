@@ -197,6 +197,13 @@ describe("多台电脑面板", () => {
     );
     expect(full).toContain("云端存储已满");
     expect(full).not.toContain("云端存储已用");
+    // 用量到了上限、上一轮却是成功的（还没新建文档撞上 507）：说已满，不说「快到」（评审 sync-tail R2-4）。
+    const atLimit = render(enabled({ ...cloud(5000, 5000), last: okRound }));
+    expect(atLimit).toContain("云端存储已满：已到中继的上限");
+    expect(atLimit).not.toContain("快到中继的上限");
+    expect(render(enabled(cloud(5000, 5000)), "en")).toContain(
+      "Cloud storage is full: it has reached",
+    );
   });
 
   it("加入结果里只留在本机的项目：一句话加列表，知识库用叫法，原因按码翻译", () => {

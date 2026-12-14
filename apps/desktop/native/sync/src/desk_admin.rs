@@ -433,6 +433,8 @@ impl DeskAdmin {
         if self.membership()?.is_none() {
             return Err(fail("DESK_NOT_ENABLED", "这台电脑没有加入多台电脑同步"));
         }
+        // 退出提交之后就没有入口再清密钥了：文件读不出来时先停下，什么都不改（评审 sync-tail R2-1）。
+        self.secrets_file_ok()?;
         self.stop();
         self.o
             .service
@@ -551,11 +553,20 @@ impl DeskAdmin {
         }
     }
 
+    /// 开启、加入在动中继之前的预检：DPAPI 可用，且密钥文件能通过严格读取（评审 sync-tail R2-1）。
     fn secrets_writable(&self) -> Result<(), Failure> {
         match self.o.secrets.unavailable_reason() {
             Some(reason) => Err(fail("SECRET_STORE_UNAVAILABLE", reason)),
-            None => Ok(()),
+            None => self.secrets_file_ok(),
         }
+    }
+
+    /// 密钥文件能通过严格读取（删除不需要 DPAPI，所以退出只查这一项）。
+    fn secrets_file_ok(&self) -> Result<(), Failure> {
+        self.o
+            .secrets
+            .check_file()
+            .map_err(|e| fail(e.reason(), &e.to_string()))
     }
 
     /// 加入同一个空间的未完成登记：有就沿用设备号、化身与加入时间（名字取这一次的），没有（或是别的空间的）就新建并

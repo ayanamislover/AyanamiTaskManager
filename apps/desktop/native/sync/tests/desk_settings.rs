@@ -531,3 +531,31 @@ fn status_carries_the_cloud_usage_the_relay_reports() {
         );
     }
 }
+
+/// 用量读不到（应用详情一直 500）：失败也记下时刻，间隔内不再请求，不会每轮都去问（评审 sync-tail R2-2）。
+#[test]
+fn a_failing_usage_query_is_not_retried_every_round() {
+    let relay = MemoryRelay::new(false);
+    relay.state().app_detail_fails = true;
+    let a = world("desk-settings-usage-fails", &[("PA", "PA", true)]);
+    let da = manual(&a, &relay, "台式机");
+    da.enable(&user(), RELAY_URL, TOKEN, None).unwrap();
+    da.stop();
+    let detail = |relay: &MemoryRelay| {
+        relay
+            .state()
+            .requests
+            .iter()
+            .filter(|r| r.method == "GET" && r.url.trim_end_matches('/').ends_with("/v1/apps/atm"))
+            .count()
+    };
+    // 停下之后的第一轮换了一个连接器（重新开始计时），记下这时的次数。
+    assert!(da.sync_now(&user()).is_ok());
+    let asked = detail(&relay);
+    assert!(asked >= 1);
+    for _ in 0..3 {
+        assert!(da.sync_now(&user()).is_ok());
+    }
+    assert_eq!(detail(&relay), asked, "asked once, then waited");
+    assert_eq!(da.status(&user()).unwrap()["cloud"], Value::Null);
+}
