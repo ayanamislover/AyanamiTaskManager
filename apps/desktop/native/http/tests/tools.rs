@@ -199,6 +199,11 @@ fn descriptions_survive_a_stripped_schema() {
             path.push_str("[]");
             ty = of;
         }
+        if let (Some(c), Ty::Obj(_)) = (f.compact, ty) {
+            // 紧凑发布的对象：各项与顶层同名字段同形（compact_objects_mirror_top_level_fields 核对）。
+            assert!(d.contains(&format!("{path} {c}")), "{tool}: {path} compact");
+            return;
+        }
         match ty {
             Ty::Str { max } | Ty::Text { max } if *max > 0 => {
                 assert!(d.contains(&format!("{path}≤{max}")), "{tool}: {path}≤{max}")
@@ -212,7 +217,10 @@ fn descriptions_survive_a_stripped_schema() {
                 };
                 assert!(d.contains(&want), "{tool}: {want}");
             }
-            Ty::Enum(values) | Ty::EnumPlus(values, _) | Ty::BoolOr(values) => {
+            Ty::Enum(values)
+            | Ty::EnumPlus(values, _)
+            | Ty::EnumAlias(values, _)
+            | Ty::BoolOr(values) => {
                 for v in *values {
                     assert!(d.contains(v), "{tool}: {path}={v}");
                 }
@@ -239,6 +247,45 @@ fn descriptions_survive_a_stripped_schema() {
             }
         }
     }
+}
+
+/// 紧凑发布的对象：说明里点名每个子字段（1278 r1 P2-2），并且每个子字段在顶层都有同名、同类型同上限的
+/// 字段，「同顶层」才是真的。
+#[test]
+fn compact_objects_mirror_top_level_fields() {
+    let mut seen = 0;
+    for p in &PROFILES {
+        for t in p.tools.iter().chain(p.hidden) {
+            for f in t.fields.iter().filter(|f| f.compact.is_some()) {
+                let Ty::Obj(children) = f.ty else { continue };
+                seen += 1;
+                let note = f.compact.unwrap();
+                for c in children {
+                    assert!(
+                        note.contains(c.name),
+                        "{}: {} 的说明没点名 {}",
+                        t.name,
+                        f.name,
+                        c.name
+                    );
+                    let top = t
+                        .fields
+                        .iter()
+                        .find(|x| x.name == c.name)
+                        .unwrap_or_else(|| panic!("{}: {}.{} 顶层没有", t.name, f.name, c.name));
+                    assert_eq!(
+                        format!("{:?}", top.ty),
+                        format!("{:?}", c.ty),
+                        "{}: {}.{}",
+                        t.name,
+                        f.name,
+                        c.name
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen > 0, "expected_fields 是紧凑对象");
 }
 
 /// task_patch：单条写顶层、多条放 items，二者不能同时用；operation 的旧名照收不改写。

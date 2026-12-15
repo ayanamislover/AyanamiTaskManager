@@ -378,6 +378,9 @@ const code: ErrorTexts = {
   SECRET_REQUEST_LIMIT: say("This project has too many pending secret requests."),
   SECRET_VALUE_IN_TEXT: say("This text contains a stored secret. Refer to it by name instead."),
   PROJECT_PATH_UNBOUND: say("This project has no linked folder."),
+  REVIEW_REEVALUATION_REQUIRED: say(
+    "Two review rounds in a row asked for changes. Record a re-evaluation before requesting another review.",
+  ),
   // —— 界面专有码 ——
   SERVICE_BUSY: say("ATM is busy. Try again in a moment."),
   NETWORK_ERROR: say("Couldn't reach the ATM service. Make sure ATM is running, then try again."),

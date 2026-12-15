@@ -205,6 +205,8 @@ catalog! {
     SECRET_VALUE_IN_TEXT => 422, false, Call;
     // 运行时项目没有任何绑定路径。
     PROJECT_PATH_UNBOUND => 409, false, AskUser;
+    // ATM-T-1278：同一任务连续两轮 CHANGES_REQUESTED 之后，重提前要先写一次重新评估（review_request 的 note）。
+    REVIEW_REEVALUATION_REQUIRED => 409, false, Call;
 }
 
 impl fmt::Display for ErrorCode {

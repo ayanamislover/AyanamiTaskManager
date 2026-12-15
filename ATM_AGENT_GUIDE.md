@@ -134,9 +134,12 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 发起与审查的完整步骤见 `atm-review` Skill，审查标准见同一个 Skill 目录里的 `standards.md`。要点：
 
 - 一次复核 = 一个 `type: "REVIEW"` 的任务 + 一次 `review_request` + 一次 `review_submit`。再审新建 REVIEW 任务。
-- 发起方：规划时给要复核的任务带必证检查项「独立复核通过」；候选提交、工作树干净后算候选哈希（至少 `git.head`）；REVIEW 任务的 `description` 写材料包，`assignee_agent_id` 写复核方；然后 `review_request` 绑定父检查项与哈希。复核期间不动候选。
-- 复核方：`atm_begin(role: "REVIEWER")`，`atm_task_get(view: "full")` 读材料包与 `review_request`，`start` 领取；先核哈希再审；有阻塞的 finding 就 `CHANGES_REQUESTED`，否则 `APPROVED`；结论只用 `review_submit` 提交。
-- `APPROVED` 会把父任务那条检查项标成 DONE；两种结论都会把 REVIEW 任务标成 DONE，并写一条 VERIFICATION 记录。
+- 发起方：规划时给要复核的任务带必证检查项「独立复核通过」；候选提交、工作树干净后算候选哈希（至少 `git.head`）；REVIEW 任务的 `description` 写材料包，`assignee_agent_id` 写复核方；然后 `review_request` 绑定父检查项与哈希，并用 `scenario`（一句话的使用场景）与 `risk`（`LOW` / `NORMAL` / `HIGH`）声明这次复核按什么场景判阻塞。复核期间不动候选。
+- 复核方：`atm_begin(role: "REVIEWER")`，`atm_task_get(view: "full")` 读材料包与 `review_request`（含场景、风险、第几轮），`start` 领取；先核哈希再审；有阻塞的 finding 就 `CHANGES_REQUESTED`；没有阻塞但有非阻塞的发现就 `APPROVED_WITH_FOLLOWUPS` 并在 `followups` 里逐条写；都没有就 `APPROVED`。结论只用 `review_submit` 提交。
+- **阻塞的定义**：在声明场景下可达，并且会导致错误结果、数据丢失、无法回退或功能不可用（安全与数据丢失类 P1 不看场景）。其余都是非阻塞，进 `followups`。
+- **增量复核**：第 2 轮起只审增量与上一轮的阻塞项；没改动部分的新发现，除 P1 外一律进 `followups`。修复要新增机制（锁、版本号、后台确认、自动恢复）时，先考虑接受风险并写进文档。
+- **轮次预算**：同一任务连续 2 轮 `CHANGES_REQUESTED` 之后，下一次 `review_request` 必须带 `note` 写重新评估（缩范围、接受风险、换方案或请用户决定），否则 `REVIEW_REEVALUATION_REQUIRED`。这条对所有调用方生效，包括不用新参数的老调用方，是有意的行为变化：照错误里的 `fix` 补上 `note`（把占位换成真实评估）再调一次即可。brief 的 `currentTask.review` 显示轮数、连续 `CHANGES_REQUESTED` 数和要不要重新评估；复核方的 `currentTask.review` 显示场景、风险、轮次与判阻塞规则。
+- `APPROVED` / `APPROVED_WITH_FOLLOWUPS` 会把父任务那条检查项标成 DONE；`followups` 每条建一个跟进任务（LOW、BACKLOG、不挂在父任务下、`discovered_from` 指向 REVIEW 任务，不挡完成），key 在回执的 `followups` 与 `entities` 里；被审任务完成前，发起方 brief 的 `currentTask.review.followups` 一直列出最近一轮仍在 BACKLOG 的跟进。三种结论都会把 REVIEW 任务标成 DONE，并写一条 VERIFICATION 记录。
 
 `review_request` / `review_submit` 绑定的是候选哈希与版本。提交者的 `agent_id` 不能和发起请求的 `agent_id` 相同（`REVIEW_SELF_NOT_ALLOWED`）。这条只防同名自审，不能证明审查独立：独立性靠用不同的 Agent。候选哈希失配时看错误里的 `missing` / `extra` / `mismatch`，不要反复猜键名或自动改绑。
 
@@ -289,8 +292,8 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 | `reopen` | — |  |
 | `edit` | `title`、`description`、`acceptance`、`target_date`、`parent_key`、`assignee_agent_id`、`depends_on`、`discovered_from`、`expected_fields` |  |
 | `checklist` | `checklist`、`evidence` | 是 |
-| `review_request` | **`parent_checklist_id`**、**`expected_parent_checklist_version`**、**`candidate_hashes`** | 是 |
-| `review_submit` | **`request_key`**、**`verdict`**、**`candidate_hashes`**、**`evidence`** | 是 |
+| `review_request` | **`parent_checklist_id`**、**`expected_parent_checklist_version`**、**`candidate_hashes`**、`scenario`、`risk`、`note` | 是 |
+| `review_submit` | **`request_key`**、**`verdict`**、**`candidate_hashes`**、**`evidence`**、`followups` | 是 |
 
 只能单条的操作不放进多条的 `items`，也不收 `takeover_stale`。旧名 `checklist_single`、`checklist_batch` 照收，等同于 `checklist`（按条数分派）。
 

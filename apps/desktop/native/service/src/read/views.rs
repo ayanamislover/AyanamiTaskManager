@@ -4,6 +4,7 @@
 //! snake_case 边界）；记录、session、进度、项目摘要直接产出 2.x MCP 的紧凑形状（`paging/entities.ts`）。
 
 use super::{Ctx, db};
+use crate::review_rounds;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::keys::{KeyClass, RecordLetter};
 use atm_domain::project_keys::ProjectKeys;
@@ -268,7 +269,7 @@ fn review_request(cx: &Ctx<'_>, task: &str) -> Result<Option<Value>, DomainError
         .tx
         .prepare_cached(
             "SELECT r.id, r.local_no, p.local_no, r.parent_checklist_id, r.parent_checklist_version,
-                    r.expected_candidate_hashes_json, r.created_by_agent_id
+                    r.expected_candidate_hashes_json, r.created_by_agent_id, r.parent_work_item_id
              FROM review_requests r JOIN work_items p ON p.project_id = r.project_id AND p.id = r.parent_work_item_id
              WHERE r.project_id = ?1 AND r.review_work_item_id = ?2",
         )
@@ -282,11 +283,12 @@ fn review_request(cx: &Ctx<'_>, task: &str) -> Result<Option<Value>, DomainError
                 r.get::<_, i64>(4)?,
                 r.get::<_, String>(5)?,
                 r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
             ))
         })
         .optional()
         .map_err(db)?;
-    let Some((id, no, parent, checklist, checklist_version, hashes, agent)) = row else {
+    let Some((id, no, parent, checklist, checklist_version, hashes, agent, parent_id)) = row else {
         return Ok(None);
     };
     let submission = cx
@@ -312,7 +314,7 @@ fn review_request(cx: &Ctx<'_>, task: &str) -> Result<Option<Value>, DomainError
         .flatten()
         .filter_map(|h| Some((h.get("name")?.as_str()?.to_owned(), h.get("value")?.clone())))
         .collect();
-    Ok(Some(json!({
+    let mut v = json!({
         "key": cx.p.keys.review_request(no),
         "parentTaskKey": task_key(cx, parent),
         "parentChecklistId": checklist,
@@ -320,7 +322,17 @@ fn review_request(cx: &Ctx<'_>, task: &str) -> Result<Option<Value>, DomainError
         "expectedCandidateHashes": hashes,
         "requestedByAgentId": agent,
         "submission": submission,
-    })))
+    });
+    // ATM-T-1278：发起方声明过场景、或已经不是第一轮时，复核方在这里看到场景、风险与轮次。
+    let round = review_rounds::request_round(cx.tx, &cx.p.id, &parent_id, no).map_err(db)?;
+    let scope = review_rounds::scope(cx.tx, &cx.p.id, &cx.p.keys, &parent_id, no).map_err(db)?;
+    if round > 1 || scope.is_some() {
+        v["round"] = json!(round);
+    }
+    if let Some(Value::Object(s)) = scope {
+        extend(&mut v, Value::Object(s));
+    }
+    Ok(Some(v))
 }
 
 /// 2.x `projectTaskView`（camelCase）。

@@ -377,6 +377,9 @@ fn n02g_consequences_hold_on_a_converted_target() {
         parent_checklist_id: "C4".into(),
         expected_parent_checklist_version: version,
         candidate_hashes: vec![("source".into(), "abcdef1".into())],
+        scenario: None,
+        risk: None,
+        note: None,
     };
     let e = svc
         .request_review(&agent(), &s1("rq-closed"), new_request(0))
@@ -420,6 +423,7 @@ fn n02g_consequences_hold_on_a_converted_target() {
                 value: "reviewed after the upgrade".into(),
                 note: None,
             }],
+            followups: vec![],
         },
     )
     .unwrap();
@@ -444,6 +448,7 @@ fn n02g_consequences_hold_on_a_converted_target() {
                 value: "sent back after the upgrade".into(),
                 note: None,
             }],
+            followups: vec![],
         },
     )
     .unwrap();

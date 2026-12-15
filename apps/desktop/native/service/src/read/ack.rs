@@ -87,6 +87,10 @@ pub(crate) fn entities(operation: &str, r: &Value) -> Vec<Value> {
                 &q["parentChecklistVersion"],
                 None,
             );
+            // ATM-T-1278：声明场景、重新评估各写一条审计记录。
+            for k in ["scopeRecordKey", "reevaluationRecordKey"] {
+                add(&mut out, "RECORD", &r[k], &null, None);
+            }
         }
         "review.submit" => {
             add(&mut out, "REVIEW_REQUEST", &r["requestKey"], &null, None);
@@ -119,6 +123,10 @@ pub(crate) fn entities(operation: &str, r: &Value) -> Vec<Value> {
                 &r["parentTask"]["version"],
                 Some(&r["parentTask"]),
             );
+            // ATM-T-1278：非阻塞发现建出的跟进任务。
+            for f in r["followups"].as_array().into_iter().flatten() {
+                add(&mut out, "WORK_ITEM", &f["key"], &f["version"], Some(f));
+            }
         }
         "checklist.update" => {
             add(

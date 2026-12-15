@@ -1390,3 +1390,53 @@ fn create_with_in_progress_starts_it_for_this_session() {
     assert_eq!(e["status"], json!("IN_PROGRESS"), "{ack}");
     assert_eq!(e["claimed_by_session_id"], json!(w.session), "{ack}");
 }
+
+/// ATM-T-1281：evidence.kind 的常见别名（commit、sha、test、path……）由服务端改写成正式值；
+/// 不认识的仍然报错，错误里列出正式取值。
+#[test]
+fn evidence_kind_aliases_are_normalized() {
+    let w = world("write-evidence-alias");
+    ok(&call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": w.task, "operation": "start"}),
+    ));
+    let bad = err(&call(
+        &w,
+        "core",
+        "atm_progress_add",
+        json!({"session": w.session, "task_key": w.task, "summary": "进度",
+               "evidence": [{"kind": "screenshot", "value": "a.png"}]}),
+    ))
+    .clone();
+    assert_eq!(bad["code"], json!("INVALID_ARGUMENT"), "{bad}");
+    let why = bad["fix"]["why"].as_str().unwrap();
+    for kind in ["git_sha", "test_result", "file"] {
+        assert!(why.contains(kind), "fix lists the allowed values: {bad}");
+    }
+    ok(&call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": w.task, "operation": "complete",
+               "evidence": [{"kind": "commit", "value": "abcdef1"}, {"kind": "Test", "value": "cargo test 全绿"},
+                            {"kind": "path", "value": "output/report.md"}]}),
+    ));
+    let db = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+    let json: String = db
+        .query_row(
+            "SELECT evidence_json FROM progress_updates ORDER BY created_at DESC, id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let kinds: Vec<String> = serde_json::from_str::<Value>(&json)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds, ["git_sha", "test_result", "file"], "{json}");
+}
