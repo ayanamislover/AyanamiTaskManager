@@ -26,7 +26,7 @@ pub fn protect_file(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub use imp::{current_user_sid, dacl_sddl};
+pub use imp::{canonical_sddl, current_user_sid, dacl_sddl};
 
 #[cfg(windows)]
 fn apply(path: &Path, sddl: &str) -> io::Result<()> {
@@ -45,6 +45,11 @@ fn apply(_: &Path, _: &str) -> io::Result<()> {
 
 #[cfg(not(windows))]
 pub fn dacl_sddl(_: &Path) -> io::Result<String> {
+    Err(io::Error::other("ACLs are Windows-only"))
+}
+
+#[cfg(not(windows))]
+pub fn canonical_sddl(_: &str) -> io::Result<String> {
     Err(io::Error::other("ACLs are Windows-only"))
 }
 
@@ -191,8 +196,38 @@ mod imp {
         if status != 0 {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
+        let text = dacl_text(sd);
+        // SAFETY: allocated by GetNamedSecurityInfoW.
+        unsafe { LocalFree(sd) };
+        text
+    }
+
+    /// 把一段 SDDL 按系统的写法重写一遍（用例比对用）：读回的 DACL 里，一些 SID 会被写成缩写
+    /// （内置 Administrator 是 `LA`、SYSTEM 是 `SY`），期望值要先经过同一次转换才能逐字比较。
+    pub fn canonical_sddl(sddl: &str) -> io::Result<String> {
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let sddl_w = wide(sddl);
+        // SAFETY: `sddl_w` is NUL-terminated; `sd` receives a LocalAlloc'd descriptor freed below.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_w.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let text = dacl_text(sd);
+        // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
+        unsafe { LocalFree(sd) };
+        text
+    }
+
+    fn dacl_text(sd: PSECURITY_DESCRIPTOR) -> io::Result<String> {
         let mut text: *mut u16 = std::ptr::null_mut();
-        // SAFETY: `sd` is valid; `text` receives a LocalAlloc'd string.
+        // SAFETY: `sd` is a valid descriptor owned by the caller; `text` receives a LocalAlloc'd string.
         let ok = unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
                 sd,
@@ -202,11 +237,8 @@ mod imp {
                 std::ptr::null_mut(),
             )
         };
-        let err = io::Error::last_os_error();
-        // SAFETY: allocated by GetNamedSecurityInfoW.
-        unsafe { LocalFree(sd) };
         if ok == 0 {
-            return Err(err);
+            return Err(io::Error::last_os_error());
         }
         // SAFETY: a NUL-terminated LocalAlloc'd string from the call.
         Ok(unsafe { take_wide(text) })

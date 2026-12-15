@@ -833,12 +833,16 @@ fn startup_recovery_interrupts_every_crash_window_and_removes_the_files() {
             // 私有目录：受保护 ACL（只有当前用户与 SYSTEM，不继承上层），文件已写完、刷盘。
             let dacl = atm_vault::acl::dacl_sddl(&lab.run_dir(&id)).unwrap();
             let sid = atm_vault::acl::current_user_sid().unwrap();
+            // 期望值先按系统写法规范化：CI 的内置 Administrator 读回来是 `LA`，不是完整 SID。
+            let want = atm_vault::acl::canonical_sddl(&atm_vault::acl::dir_sddl(&sid)).unwrap();
+            let aces = |sddl: &str| {
+                let mut v: Vec<String> = sddl.split('(').skip(1).map(str::to_owned).collect();
+                v.sort();
+                v
+            };
             assert!(dacl.starts_with("D:P"), "{dacl}");
             assert_eq!(dacl.matches("(A;").count(), 2, "{dacl}");
-            assert!(
-                dacl.contains(";;;SY)") && dacl.contains(&format!(";;;{sid})")),
-                "{dacl}"
-            );
+            assert_eq!(aces(&dacl), aces(&want), "{dacl}");
             assert_eq!(
                 std::fs::read(lab.run_dir(&id).join("deploy.key")).unwrap(),
                 KEY_FILE.as_bytes()

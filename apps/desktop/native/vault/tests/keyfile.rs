@@ -181,19 +181,23 @@ fn the_directory_and_the_file_carry_the_protected_acl() {
     let dir_acl = acl::dacl_sddl(&vault).unwrap();
     assert_eq!(
         ace_set(&dir_acl),
-        ace_set(&acl::dir_sddl(&sid)),
+        ace_set(&acl::canonical_sddl(&acl::dir_sddl(&sid)).unwrap()),
         "{dir_acl}"
     );
     let file_acl = acl::dacl_sddl(&file.path()).unwrap();
     assert_eq!(
         ace_set(&file_acl),
-        ace_set(&acl::file_sddl(&sid)),
+        ace_set(&acl::canonical_sddl(&acl::file_sddl(&sid)).unwrap()),
         "{file_acl}"
     );
     // 阳性对照：一个普通文件继承来的 ACL 不满足这个断言。
     fs::write(d.join("plain.txt"), b"x").unwrap();
     let plain = acl::dacl_sddl(&d.join("plain.txt")).unwrap();
-    assert_ne!(ace_set(&plain), ace_set(&acl::file_sddl(&sid)), "{plain}");
+    assert_ne!(
+        ace_set(&plain),
+        ace_set(&acl::canonical_sddl(&acl::file_sddl(&sid)).unwrap()),
+        "{plain}"
+    );
 }
 
 /// 评审 r3 P2-02：keyring 文件有界读取。文件超过 `KEYRING_FILE_MAX`、解出的明文超过 `KEYRING_PLAIN_MAX` 都当作
