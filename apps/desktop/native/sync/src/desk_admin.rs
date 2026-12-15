@@ -280,7 +280,7 @@ impl DeskAdmin {
         // 项目的订阅、初始事务与云端清单都由每一轮开头的补齐做（`desk_scope`）：这里失败了，下一轮接着补。
         let connector = self.connector(&creds)?;
         let round = connector.sync_now();
-        connector.start();
+        connector.start_after_round();
         let projects = self.subscribed()?;
         let mut out = self.pairing_value(&creds, &me.name)?;
         out["site"] = json!(site);
@@ -408,7 +408,7 @@ impl DeskAdmin {
             crate::desk_scope::reconcile_joined(&self.o.service, &client, &keys, &p.space_id);
         let connector = self.connector(&creds)?;
         let round = connector.sync_now();
-        connector.start();
+        connector.start_after_round();
         let settled = settled?;
         let mut skipped: Vec<Value> = settled
             .skipped

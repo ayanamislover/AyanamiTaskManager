@@ -200,6 +200,16 @@ impl DeskConnector {
 
     /// 起后台轮询：立即一轮，之后每隔 `poll` 一轮。已经在跑时什么都不做。
     pub fn start(&self) {
+        self.spawn(true);
+    }
+
+    /// 起后台轮询，但第一轮等满一个 `poll`：调用方刚自己跑完一轮（开启、加入），不必紧接着再跑一遍
+    /// ——那一轮既占中继额度，又会和调用方之后的操作并发。
+    pub fn start_after_round(&self) {
+        self.spawn(false);
+    }
+
+    fn spawn(&self, immediately: bool) {
         let mut poller = lock(&self.poller);
         if poller.is_some() {
             return;
@@ -207,6 +217,9 @@ impl DeskConnector {
         let cancel = Cancel::new();
         let (inner, stop) = (self.inner.clone(), cancel.clone());
         let handle = std::thread::spawn(move || {
+            if !immediately && !stop.sleep(inner.poll) {
+                return;
+            }
             loop {
                 if stop.is_cancelled() {
                     break;
