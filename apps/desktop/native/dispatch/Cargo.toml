@@ -40,3 +40,10 @@ name = "atm-fake-claude"
 path = "src/bin/fake_claude.rs"
 test = false
 doc = false
+
+# 用例里当作 codex 拉起的假程序（评审派单）：按环境变量写报告、失败、超时或留下空的 .tmp 目录。
+[[bin]]
+name = "atm-fake-codex"
+path = "src/bin/fake_codex.rs"
+test = false
+doc = false

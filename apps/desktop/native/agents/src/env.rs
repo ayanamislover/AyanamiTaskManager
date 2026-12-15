@@ -236,6 +236,34 @@ impl AgentEnv {
         }
         None
     }
+
+    /// 评审派单用的 codex（ATM-T-1286）：官方安装器的 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`、
+    /// npm 全局装法的 `%APPDATA%\npm\codex.cmd`，其次 PATH 上的 `codex.exe` / `codex.cmd` / `codex.bat` / `codex`。
+    pub fn find_codex_cli(&self) -> Option<PathBuf> {
+        let fixed = [
+            self.localappdata
+                .join("Programs")
+                .join("OpenAI")
+                .join("Codex")
+                .join("bin")
+                .join("codex.exe"),
+            self.appdata.join("npm").join("codex.cmd"),
+            self.home.join(".local").join("bin").join("codex.exe"),
+        ];
+        if let Some(found) = fixed.into_iter().find(|p| p.is_file()) {
+            return Some(found);
+        }
+        let path = self.path.as_ref()?;
+        for dir in std::env::split_paths(path) {
+            for ext in [".exe", ".cmd", ".bat", ""] {
+                let candidate = dir.join(format!("codex{ext}"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
