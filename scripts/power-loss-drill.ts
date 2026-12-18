@@ -41,6 +41,7 @@ import { binariesOf } from "./candidate-binaries.js";
 import { POWER_LOSS_SCENARIOS, type PowerLossScenario } from "./power-loss-report.js";
 import { unpackPortable } from "./portable-unpack.js";
 import { rendererRequest } from "./renderer-user-request.js";
+import { spawnOnHiddenDesktop } from "./hidden-desktop.js";
 import { uiCatalog } from "./ui-catalog.js";
 import { copySampleLibrary, ensureSampleLibrary } from "./sample-library.js";
 import {
@@ -82,7 +83,19 @@ function check(name: string, passed: boolean, detail?: unknown): boolean {
 
 // ---------------------------------------------------------------- 宿主
 
+/** `child` 退出就是宿主退出了；`pid` 是宿主本身（隐藏桌面上的宿主，`child` 是拉起它的 PowerShell）。 */
 type Host = { child: ChildProcess; pid: number };
+
+/**
+ * 会开窗的宿主放到隐藏桌面上（scripts/hidden-desktop.ts）：坏库上的正式版宿主会把恢复页端出来，
+ * smoke 构建要开窗给 CDP 驱动。二进制、参数、环境照旧，只是窗口不出现在用户的桌面上。
+ */
+function startOnHiddenDesktop(executable: string, args: string[]): Promise<Host> {
+  return spawnOnHiddenDesktop(executable, args, {
+    cwd: repoRoot,
+    env: smokeHostEnvironment(dataDir, homeDir),
+  });
+}
 
 function startHost(executable: string): Host {
   const child = spawn(executable, ["--background"], {
@@ -103,9 +116,13 @@ function exited(host: Host, timeoutMs: number): Promise<boolean> {
   ]);
 }
 
-/** 掉电：TerminateProcess，不给任何收尾的机会。 */
+/** 掉电：TerminateProcess（结束宿主本身），不给任何收尾的机会。 */
 async function powerCut(host: Host): Promise<void> {
-  host.child.kill("SIGKILL");
+  try {
+    process.kill(host.pid, "SIGKILL");
+  } catch {
+    // 已经退出了：下面等 child 退出照样成立。
+  }
   if (!(await exited(host, 10_000))) throw new Error(`强杀后宿主没有退出：${host.pid}`);
 }
 
@@ -671,17 +688,10 @@ function runCli(
   return { code: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
 
-/** smoke 构建开窗起来（用户的界面路径要经 CDP 驱动）；只有它认 --smoke-quit。 */
-function startWindowedSmoke(smoke: string): Host {
+/** smoke 构建开窗起来（用户的界面路径要经 CDP 驱动），开在隐藏桌面上；只有它认 --smoke-quit。 */
+function startWindowedSmoke(smoke: string): Promise<Host> {
   rmSync(devToolsPortFile(n), { force: true });
-  const child = spawn(smoke, [], {
-    cwd: repoRoot,
-    env: smokeHostEnvironment(dataDir, homeDir),
-    windowsHide: true,
-    stdio: "ignore",
-  });
-  if (child.pid === undefined) throw new Error(`smoke 宿主没能启动：${smoke}`);
-  return { child, pid: child.pid };
+  return startOnHiddenDesktop(smoke, []);
 }
 
 async function quitSmoke(smoke: string, host: Host): Promise<boolean> {
@@ -776,7 +786,7 @@ async function scenarioRecover(executable: string): Promise<void> {
   mkdirSync(join(homeDir, "Local"), { recursive: true });
 
   // 1. 写数据，经界面建整库备份，再写一批（恢复之后它们应当不在）。
-  const host = startWindowedSmoke(smoke);
+  const host = await startWindowedSmoke(smoke);
   let atBackup: Business | null = null;
   let backupId = "";
   try {
@@ -860,7 +870,8 @@ async function scenarioRecover(executable: string): Promise<void> {
   check(`库的第 ${damage.offset / 4096} 页起 ${damage.bytes / 4096} 页写成乱码`, true);
   const untouched = () =>
     !existsSync(join(n, "quarantine")) && existsSync(db) && readFileSync(db).equals(damaged);
-  const broken = startHost(executable);
+  // 坏库上它要把恢复页端到用户面前：开在隐藏桌面上，行为照旧受检，用户的桌面上不出窗口。
+  const broken = await startOnHiddenDesktop(executable, ["--background"]);
   try {
     check(
       "坏库上的生产宿主记下 DATABASE_DAMAGED",
@@ -913,7 +924,7 @@ async function scenarioRecover(executable: string): Promise<void> {
     await powerCut(broken);
   }
   // 界面：smoke 构建（同一份源码，带 CDP）在坏库上显示恢复页。
-  const shown = startWindowedSmoke(smoke);
+  const shown = await startWindowedSmoke(smoke);
   try {
     const { browser, page } = await rendererPage();
     try {

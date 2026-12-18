@@ -511,6 +511,8 @@ struct SessionRow {
     role: String,
     state: String,
     retirement: Option<String>,
+    /// 别的电脑同步过来的 session（`origin_site` 非空）：只读的历史，本机不能接回、不能写（评审 min-r2 R2-5）。
+    remote: bool,
 }
 
 fn session_row(
@@ -519,8 +521,8 @@ fn session_row(
     id: &str,
 ) -> Result<Option<SessionRow>, DomainError> {
     tx.query_row(
-        "SELECT id, agent_id, cwd, thread_id, role, connection_state, retirement_reason FROM agent_sessions
-         WHERE project_id = ?1 AND id = ?2",
+        "SELECT id, agent_id, cwd, thread_id, role, connection_state, retirement_reason, origin_site IS NOT NULL
+         FROM agent_sessions WHERE project_id = ?1 AND id = ?2",
         [project, id],
         |r| {
             Ok(SessionRow {
@@ -531,6 +533,7 @@ fn session_row(
                 role: r.get(4)?,
                 state: r.get(5)?,
                 retirement: r.get(6)?,
+                remote: r.get(7)?,
             })
         },
     )
@@ -635,12 +638,8 @@ const RESUME_LISTED: usize = 3;
 const RESUME_TITLE_CHARS: usize = 30;
 
 /// 接回候选的辨认信息：最后活动时间，以及最后持有的任务与（截短的）标题（ATM-T-1210）。
-fn candidate_view(
-    tx: &Transaction<'_>,
-    project: &str,
-    code: &str,
-    id: &str,
-) -> Result<Value, DomainError> {
+fn candidate_view(tx: &Transaction<'_>, project: &str, id: &str) -> Result<Value, DomainError> {
+    let keys = crate::keyring::load(tx, project)?;
     tx.query_row(
         "SELECT COALESCE(s.heartbeat_at, s.started_at), w.local_no, w.title
            FROM agent_sessions s
@@ -652,7 +651,7 @@ fn candidate_view(
             let title: Option<String> = r.get(2)?;
             let mut view = json!({ "lastSeenAt": r.get::<_, String>(0)? });
             if let Some(n) = no {
-                view["task"] = json!(atm_domain::keys::task_key(code, n));
+                view["task"] = json!(keys.task(n));
                 view["taskTitle"] =
                     json!(title.map(|t| t.chars().take(RESUME_TITLE_CHARS).collect::<String>()));
             }
@@ -696,6 +695,9 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
         if s.role != b.role {
             return Err(identity_mismatch(&s, b));
         }
+        if s.remote {
+            return Err(crate::write::remote_session(Some(id)));
+        }
         if s.state == "CLOSED" {
             return Err(DomainError::new(
                 ErrorCode::SESSION_CLOSED,
@@ -721,7 +723,8 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
         let ids: Vec<String> = tx
             .prepare(
                 "SELECT id FROM agent_sessions WHERE project_id = ?1 AND client_identity = ?2 AND agent_id = ?3
-                   AND role = 'PRIMARY' AND cwd IS ?4 AND connection_state = 'ONLINE' ORDER BY started_at DESC, id DESC",
+                   AND role = 'PRIMARY' AND cwd IS ?4 AND connection_state = 'ONLINE' AND origin_site IS NULL
+                 ORDER BY started_at DESC, id DESC",
             )
             .map_err(db)?
             .query_map(params![project, identity, b.agent, b.req.cwd], |r| r.get(0))
@@ -762,6 +765,13 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
             }
             return Ok(fresh(Some(pred.id), false));
         }
+        // 另一台电脑上还开着的 session 不接回：新建本机 session 接续它（评审 min-r2 R2-5）。
+        if pred.remote && pred.state != "CLOSED" {
+            if pred.role != b.role {
+                return Err(identity_mismatch(&pred, b));
+            }
+            return Ok(fresh(Some(pred.id), false));
+        }
         if pred.state != "CLOSED" {
             if !same_quad(&pred, b) {
                 return Err(identity_mismatch(&pred, b));
@@ -796,7 +806,8 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
                 tx
                 .prepare(
                     "SELECT id FROM agent_sessions WHERE project_id = ?1 AND agent_id = ?2 AND cwd IS ?3 AND thread_id IS ?4
-                       AND role = ?5 AND connection_state <> 'CLOSED' ORDER BY started_at DESC, id DESC LIMIT 2",
+                       AND role = ?5 AND connection_state <> 'CLOSED' AND origin_site IS NULL
+                     ORDER BY started_at DESC, id DESC LIMIT 2",
                 )
                 .map_err(db)?
                 .query_map(
@@ -997,10 +1008,13 @@ fn create(c: &mut Ctx<'_>, b: &Begin, predecessor: Option<&str>) -> Result<Strin
 
 /// 2.x 的 C：接回同一条。刷新心跳、置 ONLINE，不加 session version；发 `agent.resumed`。
 fn reattach(c: &mut Ctx<'_>, b: &Begin, s: &SessionRow) -> Result<(), DomainError> {
+    if s.remote {
+        return Err(internal("不能接回另一台电脑上的 session"));
+    }
     c.tx.execute(
         "UPDATE agent_sessions SET heartbeat_at = ?3, updated_at = ?3, connection_state = 'ONLINE',
            client_identity = COALESCE(?4, client_identity)
-         WHERE project_id = ?1 AND id = ?2",
+         WHERE project_id = ?1 AND id = ?2 AND origin_site IS NULL",
         params![c.project, s.id, c.at, b.client_identity],
     )
     .map_err(db)?;
@@ -1280,7 +1294,7 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
         // 身份字段不会被 brief 预算裁掉，所以只列最近的 3 个、标题截短，其余只报总数（默认 1200 字符要放得下）。
         let mut list = Vec::with_capacity(candidates.len());
         for id in &candidates {
-            let mut view = candidate_view(tx, &project.id, &project.code, id)?;
+            let mut view = candidate_view(tx, &project.id, id)?;
             view["sessionId"] = json!(id);
             view["next"] =
                 json!({ "operation": "begin", "resume": true, "predecessor_session_id": id });
@@ -1575,7 +1589,6 @@ fn validate_end(r: &EndRequest) -> Result<(), DomainError> {
 fn release(
     tx: &Transaction<'_>,
     project: &str,
-    code: &str,
     session: &str,
     at: &str,
 ) -> Result<Vec<Value>, DomainError> {
@@ -1588,6 +1601,7 @@ fn release(
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db)?;
+    let keys = crate::keyring::load(tx, project)?;
     let mut released = Vec::with_capacity(rows.len());
     for (id, no, version, status) in rows {
         tx.execute(
@@ -1607,11 +1621,26 @@ fn release(
         } else {
             status.as_str()
         };
-        released.push(
-            json!({ "key": keys::task_key(code, no), "version": version + 1, "status": after }),
-        );
+        released.push(json!({ "key": keys.task(no), "version": version + 1, "status": after }));
     }
     Ok(released)
+}
+
+/// 这个 session 是别的电脑同步过来的（`origin_site` 非空）。
+pub(crate) fn is_remote(
+    tx: &rusqlite::Connection,
+    project: &str,
+    session: &str,
+) -> Result<bool, DomainError> {
+    Ok(tx
+        .query_row(
+            "SELECT origin_site IS NOT NULL FROM agent_sessions WHERE project_id = ?1 AND id = ?2",
+            [project, session],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db)?
+        .unwrap_or(false))
 }
 
 /// 关闭 session 的公共部分：状态、关闭原因、它领过的任务的 `last_session_closed_at`。
@@ -1623,6 +1652,11 @@ fn close(
     retirement: Option<&str>,
     at: &str,
 ) -> Result<(), DomainError> {
+    // 只关本机的 session：别的电脑同步过来的由它自己的电脑关。先明确拒绝（第一道），不能装作关上了
+    // （评审 min-r2 R2-5、min-r3 R3-1）；新入口漏了这一步时，远端会话守卫让下面的 UPDATE 中止（最后一道）。
+    if is_remote(tx, project, session)? {
+        return Err(crate::write::remote_session(Some(session)));
+    }
     tx.execute(
         "UPDATE agent_sessions SET connection_state = 'CLOSED', work_state = 'IDLE', current_work_item_id = NULL,
            heartbeat_at = ?3, updated_at = ?3, closed_at = COALESCE(closed_at, ?3), close_reason = ?4,
@@ -1770,12 +1804,7 @@ fn end_owned(tx: &Transaction<'_>, ctx: &WriteCtx, group: Option<&str>) -> Resul
 /// 只拦 IN_PROGRESS / VERIFYING：BLOCKED、WAITING_* 已经写明了卡在哪、在等什么，是交代过的去向；
 /// 只占住还没开工的 CLAIMED 释放时会退回 READY，本来就不会变成没人管的任务。
 /// 范围是本 session 与它 lineage 里的祖先——brief 的 `own` 也是这么算的。
-fn unfinished_guard(
-    tx: &Transaction<'_>,
-    project: &str,
-    code: &str,
-    session: &str,
-) -> Result<(), DomainError> {
+fn unfinished_guard(tx: &Transaction<'_>, project: &str, session: &str) -> Result<(), DomainError> {
     let mut members = crate::lineage::lineage(tx, project, session).map_err(db)?;
     if !members.iter().any(|m| m == session) {
         members.push(session.to_owned());
@@ -1787,12 +1816,13 @@ fn unfinished_guard(
     );
     let mut args: Vec<&dyn rusqlite::ToSql> = vec![&project];
     args.extend(members.iter().map(|m| m as &dyn rusqlite::ToSql));
+    let keys = crate::keyring::load(tx, project)?;
     let items: Vec<Value> = tx
         .prepare(&sql)
         .map_err(db)?
         .query_map(args.as_slice(), |r| {
             Ok(json!({
-                "task_key": keys::task_key(code, r.get(0)?),
+                "task_key": keys.task(r.get(0)?),
                 "status": r.get::<_, String>(1)?,
                 "version": r.get::<_, i64>(2)?,
             }))
@@ -1826,9 +1856,10 @@ fn end_action(tx: &Transaction<'_>, ctx: &WriteCtx, r: &EndRequest) -> Result<Va
         .clone()
         .ok_or_else(|| DomainError::new(ErrorCode::SESSION_REQUIRED, "atm_end 需要 session"))?;
     let at = ctx.now.to_string();
-    let code = project_code(tx, project)?;
+    // 项目必须存在（与原来一样在这里报出）。
+    project_code(tx, project)?;
     if r.outcome == Outcome::Completed {
-        unfinished_guard(tx, project, &code, &session)?;
+        unfinished_guard(tx, project, &session)?;
     }
     if let Some(g) = &r.git {
         apply_git(tx, project, &session, g, &at)?;
@@ -1871,7 +1902,7 @@ fn end_action(tx: &Transaction<'_>, ctx: &WriteCtx, r: &EndRequest) -> Result<Va
         }
     }
     let released = if r.release_claims {
-        release(tx, project, &code, &session, &at)?
+        release(tx, project, &session, &at)?
     } else {
         Vec::new()
     };
@@ -1951,7 +1982,8 @@ impl Service {
         })
     }
 
-    /// 常驻周期扫描（每分钟一次）。只扫 ACTIVE 项目（S-012）。不释放领取。
+    /// 常驻周期扫描（每分钟一次）。只扫 ACTIVE 项目（S-012）。不释放领取。只看本机的 session（`origin_site IS NULL`）：
+    /// 别的电脑同步过来的 session 没有本机心跳，由它自己的电脑判定（多台电脑同步评审 min-r1 R1-5）。
     pub fn sweep_sessions(
         &self,
         principal: &Principal,
@@ -1966,7 +1998,7 @@ impl Service {
                 tx.prepare(
                     "SELECT s.project_id, s.id, s.agent_id, s.client_identity, COALESCE(s.heartbeat_at, s.updated_at)
                      FROM agent_sessions s JOIN projects p ON p.id = s.project_id
-                     WHERE p.lifecycle = 'ACTIVE' AND s.connection_state = 'ONLINE'",
+                     WHERE p.lifecycle = 'ACTIVE' AND s.connection_state = 'ONLINE' AND s.origin_site IS NULL",
                 )?
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()
@@ -2014,7 +2046,7 @@ impl Service {
                     let still: Option<String> = tx
                         .query_row(
                             "SELECT COALESCE(heartbeat_at, updated_at) FROM agent_sessions
-                             WHERE project_id = ?1 AND id = ?2 AND connection_state = 'ONLINE'",
+                             WHERE project_id = ?1 AND id = ?2 AND connection_state = 'ONLINE' AND origin_site IS NULL",
                             [&project, &id],
                             |r| r.get(0),
                         )
@@ -2031,7 +2063,7 @@ impl Service {
                     tx.execute(
                         "UPDATE agent_sessions SET connection_state = 'CLOSED', work_state = 'IDLE', updated_at = ?3,
                            closed_at = COALESCE(closed_at, ?3), close_reason = ?4, retirement_reason = ?5, version = version + 1
-                         WHERE project_id = ?1 AND id = ?2",
+                         WHERE project_id = ?1 AND id = ?2 AND origin_site IS NULL",
                         params![project, id, at_iso, reason, retirement],
                     )
                     .map_err(db)?;
@@ -2083,7 +2115,7 @@ impl Service {
                 tx.prepare(
                     "SELECT s.project_id, s.id, s.client_identity, COALESCE(s.heartbeat_at, s.updated_at)
                      FROM agent_sessions s JOIN projects p ON p.id = s.project_id
-                     WHERE p.lifecycle = 'ACTIVE' AND s.connection_state = 'ONLINE'
+                     WHERE p.lifecycle = 'ACTIVE' AND s.connection_state = 'ONLINE' AND s.origin_site IS NULL
                        AND s.agent_id = ?1 AND s.role = ?2 AND s.cwd IS ?3
                        AND s.client_identity IS NOT NULL AND s.client_identity IS NOT ?4",
                 )?
@@ -2203,9 +2235,13 @@ impl Service {
                     )
                     .detail("session_id", sid.as_str()));
                 };
-                let code = project_code(tx, project)?;
+                // 别的电脑的会话：先拒绝，什么都不释放（评审 min-r3 R3-1；结构性的最后一道是远端会话守卫）。
+                if is_remote(tx, project, &sid)? {
+                    return Err(crate::write::remote_session(Some(&sid)));
+                }
+                project_code(tx, project)?;
                 let released = if release_claims {
-                    release(tx, project, &code, &sid, &at)?.len()
+                    release(tx, project, &sid, &at)?.len()
                 } else {
                     0
                 };
@@ -2310,6 +2346,10 @@ fn store_git(
         )
         .detail("session_id", s));
     };
+    // 别的电脑的会话不能用这台电脑的 git 上下文刷新（评审 min-r3 R3-3）。
+    if is_remote(tx, p, s)? {
+        return Err(crate::write::remote_session(Some(s)));
+    }
     if !apply_git(tx, p, s, git, &at)? {
         let seq: i64 = tx
             .query_row("SELECT project_seq FROM projects WHERE id = ?1", [p], |r| {

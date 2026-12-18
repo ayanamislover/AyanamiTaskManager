@@ -1,9 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveAgentGuideBuild } from "../../../scripts/agent-guide-build.js";
 import { APP_LAYOUT, assembleAppDirectory } from "../../../scripts/app-layout.js";
+import { findForbiddenPackagedEntries } from "../../../scripts/package-content-policy.js";
 import {
   buildAgentDocumentationManifest,
   buildStampedSourceManifest,
@@ -109,5 +110,18 @@ describe("Agent Guide 构建戳", () => {
     expect(
       readAgentGuideBuild(readFileSync(join(resources, "ATM_AGENT_GUIDE.md"), "utf8")),
     ).toEqual(build);
+  });
+
+  // 3.4.0 第一次打包时才发现：docs 里放了给用例生成向量的 .mjs，整套流水线跑到打包才红。
+  it("真仓库的 docs 与 integrations 拼进包里，没有一个是包内容守卫禁止的", () => {
+    const dir = scratch();
+    const stub = join(dir, "stub.exe");
+    writeFileSync(stub, "");
+    const target = assembleAppDirectory({ root, target: join(dir, "app"), hostExe: stub });
+    const entries = readdirSync(target, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(target, join(entry.parentPath, entry.name)).split(sep).join("/"));
+    expect(entries.length).toBeGreaterThan(20);
+    expect(findForbiddenPackagedEntries(entries)).toEqual([]);
   });
 });

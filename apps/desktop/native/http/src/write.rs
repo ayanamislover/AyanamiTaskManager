@@ -293,6 +293,14 @@ impl Surface {
                     }
                 }
             }
+            // ATM-T-1278：带跟进的通过。新结论与跟进任务的 key 放在顶层；老结论的 ACK 不变。
+            if operation == "review.submit"
+                && let Some(Value::Array(followups)) = r.get("followups")
+            {
+                m.insert("verdict".into(), r["verdict"].clone());
+                let keys: Vec<Value> = followups.iter().map(|f| f["key"].clone()).collect();
+                m.insert("followups".into(), Value::Array(keys));
+            }
             if let Some(d) = r.get("deprecations").filter(|v| !v.is_null()) {
                 m.insert("deprecations".into(), d.clone());
             }
@@ -412,6 +420,7 @@ impl Surface {
         let link = Link {
             code: &code,
             refs: &refs,
+            svc: &self.svc,
         };
         let mut out = Vec::with_capacity(items.len());
         for m in items {
@@ -541,6 +550,9 @@ impl Surface {
                         .int("expected_parent_checklist_version")
                         .unwrap_or_default(),
                     candidate_hashes: hashes(&first, &path(0, "candidate_hashes"))?,
+                    scenario: first.str("scenario"),
+                    risk: first.str("risk"),
+                    note: first.str("note"),
                 };
                 let written = self.svc.request_review(p, &place.target, req)?;
                 self.ack(&place, "review.request.create", &written)
@@ -550,12 +562,14 @@ impl Surface {
                     request_key: first.str("request_key").unwrap_or_default(),
                     review_task_key: first.str("review_task_key").or(first.str("task_key")),
                     expected_review_task_version: first.int("expected_version"),
-                    verdict: match first.str("verdict").as_deref() {
-                        Some("CHANGES_REQUESTED") => Verdict::ChangesRequested,
-                        _ => Verdict::Approved,
-                    },
+                    verdict: first
+                        .str("verdict")
+                        .as_deref()
+                        .and_then(Verdict::parse)
+                        .unwrap_or(Verdict::Approved),
                     reviewed_hashes: hashes(&first, &path(0, "candidate_hashes"))?,
                     evidence: evidence(first.get("evidence")).unwrap_or_default(),
+                    followups: first.strs("followups"),
                 };
                 let written = self.svc.submit_review(p, &place.target, req)?;
                 self.ack(&place, "review.submit", &written)
@@ -950,13 +964,15 @@ enum Linked {
 struct Link<'a> {
     code: &'a str,
     refs: &'a [String],
+    svc: &'a atm_service::write::Service,
 }
 
 impl Link<'_> {
-    /// 形如本项目任务 key 的按已有任务；本批的 client_ref 原样；从 1 开始的序号换成那一条的引用名。
+    /// 本项目认得出的任务编号按已有任务（编号查询的公共规则 `Service::task_key_kind`：从未同步的项目只认原来的写法，
+    /// 同步过的另认机器段、`~` 后缀、`CODE~<ULID>`）；本批的 client_ref 原样；从 1 开始的序号换成那一条的引用名。
     fn resolve(&self, v: &str) -> Linked {
         let t = v.trim();
-        if atm_domain::keys::parse_task_key(self.code, t).is_some() {
+        if self.svc.task_key_kind(self.code, t) != atm_service::TaskKeyKind::NotAKey {
             return Linked::Key(t.to_owned());
         }
         if self.refs.iter().any(|r| r == t) {
@@ -1017,6 +1033,9 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
                 "parent_checklist_id",
                 "expected_parent_checklist_version",
                 "candidate_hashes",
+                "scenario",
+                "risk",
+                "note",
             ],
             &[
                 "parent_checklist_id",
@@ -1031,6 +1050,7 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
                 "candidate_hashes",
                 "evidence",
                 "review_task_key",
+                "followups",
             ],
             &["request_key", "verdict", "candidate_hashes", "evidence"],
         ),

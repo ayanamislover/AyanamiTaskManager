@@ -13,8 +13,12 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use atm_domain::work::Operation;
+use atm_service::work::{CreateItem, PatchItem, Target};
 use atm_sync::connector::{Connector, Phase};
+use atm_sync::desk_admin::{DeskAdmin, DeskAdminOptions};
 use atm_sync::relay::{RelayClient, RelayClientOptions, RelayErrorCode};
+use atm_sync::secrets::{Dpapi, DpapiSecretStore};
 use atm_sync::space::{DeviceRef, SpaceStore, SpaceStoreOptions, StoreError};
 use atm_sync::transport::Transport;
 use atm_sync::winhttp::WinHttp;
@@ -34,6 +38,11 @@ struct RealRelay {
 
 impl RealRelay {
     fn spawn(name: &str) -> RealRelay {
+        Self::spawn_with(name, &[])
+    }
+
+    /// `env`：中继的限额变量（`apps/relay/src/limits.ts` 的 `LIMIT_ENV`）。
+    fn spawn_with(name: &str, env: &[(&str, &str)]) -> RealRelay {
         let bin = std::env::var_os("ATM_RELAY_BIN").expect(NEEDS_RELAY);
         let dir = test_root().join("real-relay").join(name);
         let _ = std::fs::remove_dir_all(&dir);
@@ -42,6 +51,7 @@ impl RealRelay {
             .arg(bin)
             .args(["serve", "--listen", "127.0.0.1:0", "--data"])
             .arg(&dir)
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -393,4 +403,178 @@ fn a_phone_command_goes_round_the_real_relay_and_stop_cuts_the_long_poll() {
         patient(|| phone.read_device(&me)).unwrap()["state"],
         "offline"
     );
+}
+
+/// 一台电脑上的管理入口，走真实的 WinHTTP。
+fn desk(w: &support::world::World, name: &str) -> DeskAdmin {
+    DeskAdmin::new(DeskAdminOptions {
+        service: w.service.clone(),
+        secrets: DpapiSecretStore::open(&w.dir.join("sync"), Some(Dpapi)),
+        transport: transport(),
+        app_version: "3.0.0-test".into(),
+        device_name: Some(name.into()),
+        poll: Some(Duration::from_secs(600)),
+    })
+}
+
+/// 压不动的描述：`seed` 定下的伪随机字母数字（xorshift），`len` 个字符。
+fn noise(seed: u64, len: usize) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            char::from(ALPHABET[(x % ALPHABET.len() as u64) as usize])
+        })
+        .collect()
+}
+
+/// `atm2/` 下的文档：(个数, 最大的 data 字节数, 总字节数)。
+fn desk_usage(c: &RelayClient) -> (usize, f64, f64) {
+    let docs = c.list_documents("atm2/").unwrap();
+    let max = docs.iter().map(|d| d.size_bytes).fold(0.0, f64::max);
+    (docs.len(), max, docs.iter().map(|d| d.size_bytes).sum())
+}
+
+/// WI-14（最小）：仓库里的 atm-relay 上实测多台电脑同步依赖的三项行为——单文档上限（`data` 原文 256 KiB，超出
+/// 413）、条件写（CAS 0 建、修订号不对 409）、分页（列表一页最多 500、变更流按 limit 分页）；再让两台电脑经它
+/// 开启、加入、接力，确认电脑同步写的每个文档（批、外置块、分片、名册、清单）都在单文档上限以内。实测数字打印
+/// 出来，写进 docs/multi-device-setup.md。限速调高到每秒 1000（只为建 501 个文档测分页），其余限额是默认值。
+#[test]
+#[ignore = "需要 ATM_RELAY_BIN 指向构建好的 atm-relay.mjs"]
+fn desk_sync_runs_on_the_real_relay_within_its_limits() {
+    let relay = RealRelay::spawn_with("desk", &[("ATM_RELAY_RATE_PER_SECOND", "1000")]);
+    let c = relay.client(&relay.token);
+    let probe = "atm2/0123456789abcdef01234567/probe";
+
+    // 单文档上限：data 的 JSON 原文按 UTF-8 计，正好 256 KiB 收，多 1 字节 413。
+    const DATA_MAX: usize = 256 * 1024;
+    let at_limit = json!("x".repeat(DATA_MAX - 2));
+    let written = c
+        .put_document(&format!("{probe}/max"), 0.0, &at_limit)
+        .unwrap();
+    assert_eq!(written.meta.size_bytes, DATA_MAX as f64);
+    let e = c
+        .put_document(
+            &format!("{probe}/over"),
+            0.0,
+            &json!("x".repeat(DATA_MAX - 1)),
+        )
+        .unwrap_err();
+    assert_eq!(e.status, 413, "{e:?}");
+    assert!(
+        c.get_document(&format!("{probe}/over"), None)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        atm_sync_protocol::desk::limits::RELAY_DATA_MAX,
+        DATA_MAX,
+        "the protocol's notion of the relay limit"
+    );
+
+    // 条件写：CAS 0 建；再 CAS 0、拿旧修订号都是 409（带 current）；拿当前修订号成功。
+    let key = format!("{probe}/cas");
+    let first = c.put_document(&key, 0.0, &json!({ "n": 1 })).unwrap();
+    for stale in [0.0, first.meta.revision - 1.0] {
+        let e = c.put_document(&key, stale, &json!({ "n": 2 })).unwrap_err();
+        assert_eq!((e.status, e.code), (409, RelayErrorCode::RevisionConflict));
+        assert_eq!(e.current.map(|m| m.revision), Some(first.meta.revision));
+    }
+    let second = c
+        .put_document(&key, first.meta.revision, &json!({ "n": 3 }))
+        .unwrap();
+    assert!(second.meta.revision > first.meta.revision);
+
+    // 分页：501 个文档，列表要翻第二页才拿全；变更流 limit 2 一页两条、has_more。
+    let before = c.changes(None, Some(500), 0.0, None).unwrap();
+    let mut cursor = before.next_cursor.clone();
+    while let Ok(page) = c.changes(cursor.as_deref(), Some(500), 0.0, None) {
+        if page.changes.is_empty() {
+            break;
+        }
+        cursor = page.next_cursor;
+    }
+    for i in 0..501 {
+        c.put_document(&format!("{probe}/page/{i:04}"), 0.0, &json!(i))
+            .unwrap();
+    }
+    let listed = c.list_documents(&format!("{probe}/page/")).unwrap();
+    assert_eq!(listed.len(), 501);
+    assert_eq!(listed[500].key, format!("{probe}/page/0500"));
+    let page = c.changes(cursor.as_deref(), Some(2), 0.0, None).unwrap();
+    assert_eq!(page.changes.len(), 2);
+    assert!(page.has_more);
+    let next = c
+        .changes(page.next_cursor.as_deref(), Some(2), 0.0, None)
+        .unwrap();
+    assert_eq!(next.changes[0].key, format!("{probe}/page/0002"));
+    for d in c.list_documents(&format!("{probe}/")).unwrap() {
+        c.delete_document(&d.key, d.revision).unwrap();
+    }
+
+    // 两台电脑：A 有 40 个各带 20,000 字描述的任务（首次发布约 0.8 MB，信封会压缩，所以描述用压不动的伪随机
+    // 字符，才拆得成多片），开启；B 加入拿到全部。
+    let a = world("real-desk-a", &[("PA", "PA", true)]);
+    let b = world("real-desk-b", &[]);
+    let id = a.service.ui_project(&user(), "PA").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let objective = a.service.ui_objectives(&user(), "PA").unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let items: Vec<CreateItem> = (0..40)
+        .map(|i| CreateItem {
+            objective_id: Some(objective.clone()),
+            title: format!("大任务 {i}"),
+            description: Some(noise(i, 20_000)),
+            ..Default::default()
+        })
+        .collect();
+    a.service
+        .create_work_items(&user(), &Target::new(id, None, "real-desk-seed"), items)
+        .unwrap();
+    let (da, db) = (desk(&a, "台式机"), desk(&b, "笔记本"));
+    let on = da.enable(&user(), &relay.url, &relay.token, None).unwrap();
+    assert_eq!(on["round"]["ok"], true, "{}", on["round"]);
+    let (docs, max, bytes) = desk_usage(&c);
+    eprintln!(
+        "real relay, after enable: {docs} desk docs, largest {max} bytes, total {bytes} bytes"
+    );
+    assert!(docs > 2, "the initial publish is split into parts");
+    assert!(max <= DATA_MAX as f64, "{max}");
+
+    let code = on["pairingCode"].as_str().unwrap().to_owned();
+    let joined = db.join(&user(), &code, None).unwrap();
+    assert_eq!(joined["round"]["ok"], true, "{joined}");
+    let keys = b.task_keys("PA");
+    assert_eq!(keys.len(), 40);
+    let sample = b.task("PA", "PA-T-0007");
+    assert_eq!(sample["description"], json!(noise(6, 20_000)));
+
+    // 一次普通的接力：B 做完一个任务，只多出一个批文档（一片），A 拉到。
+    let (before_docs, _, _) = desk_usage(&c);
+    let version = b.task("PA", "PA-T-0001")["version"].as_i64().unwrap();
+    b.service
+        .patch_work_items(
+            &user(),
+            &Target::new("PA", None, "real-desk-complete"),
+            vec![PatchItem::new("PA-T-0001", Operation::Complete).version(version)],
+        )
+        .unwrap();
+    assert_eq!(db.sync_now(&user()).unwrap().uploaded, 1);
+    let (after_docs, max, bytes) = desk_usage(&c);
+    eprintln!(
+        "real relay, after one completed task: {after_docs} desk docs (+{}), largest {max} bytes, total {bytes} bytes",
+        after_docs - before_docs
+    );
+    assert_eq!(after_docs - before_docs, 1);
+    assert_eq!(da.sync_now(&user()).unwrap().applied, 1);
+    assert_eq!(a.task("PA", "PA-T-0001")["status"], "DONE");
+    db.leave(&user()).unwrap();
+    da.leave(&user()).unwrap();
 }

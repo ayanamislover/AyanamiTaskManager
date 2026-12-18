@@ -40,6 +40,7 @@
 - `synchronous = NORMAL`。
 - `foreign_keys = ON`：这是连接级参数，默认关闭，漏开时所有复合 FK 都会形同虚设。
 - 关闭「双引号回退」（`SQLITE_DBCONFIG_DQS_DML/DDL = 0`，`lib.rs::harden`），写线程、读连接、旁路连接都关。默认情况下找不到的 `"标识符"` 会被悄悄当成字符串字面量：W1f 里一处列名写错，结果把列名本身写进了数据，没有任何报错。关掉之后写错就报错。
+- 注册同步钩子（`src/sync_hooks.rs`，规格 `docs/multi-device-sync.md` §3.4）：`update_hook` 看到触发器往 `sync_dirty` 插行就置位，`commit_hook` 在置位且没有 flush 时否决提交，`rollback_hook` 清位。从未开启同步的库里触发器不写 `sync_dirty`，钩子永远放行。
 
 `Store::open` 另外设置（`src/engine.rs`，取值依据见 `output/w1-bench/REPORT.md`）：
 
@@ -47,9 +48,28 @@
 - `wal_autocheckpoint = 0`：checkpoint 不在提交里顺手做。写线程每执行完一个作业就通知独立的 checkpoint 线程（只置位），后者做 PASSIVE，两次至少隔 1 s。PASSIVE 放在写线程上时，一次最长 349 ms，期间写入全部排队；只在队列排空时通知，则队列一直有积压时永远没有 checkpoint（W1 peer r1 P1-02）。
 - `journal_size_limit = 64 MiB`，同时是 WAL 软上限：读者一直占着快照时 PASSIVE 追不平，WAL 只增不减（实测 30 s 涨到 2.2 GiB）。PASSIVE 报告的帧数超过软上限时，写线程在两个作业之间做一次 RESTART（最多等读者 100 ms）。读者一直重叠、总占着同一个 read mark 时 RESTART 会等满 100 ms 后放弃，下一次 PASSIVE（至少隔 1 s）再试；等读者这一部分让写线程停顿的比例，稳态下约为 10%。这是等待预算的估计，不含 RESTART 成功时的页复制与 fsync，不是总停顿或单次停顿的上限，正式总预算仍需在 W2 测量。放在 checkpoint 线程上做时，积压下它抢不到写锁。这是软上限：复制和 fsync 期间写入排队，峰值取决于写入速度和读者，不是硬上限。
 
+## 迁移 0002：多台电脑同步（WI-02）
+
+- `migrations/0002_multi_device_sync.sql`：规格 §3.1 的 `sync_*` 表、§3.2 的四个可空列（`home_site`、`assigned_site`、`origin_site`、`parent_checklist_digest`），以及 §3.3 的捕获触发器。只加不改，已有行的值不变（`tests/sync_schema.rs` 逐列比对升级前后）。
+- 触发器段由 `src/sync_schema.rs` 的单元清单生成，禁止手写；`cargo run -p atm-store --example gen_sync_triggers` 重新生成，用例逐字节核对。迁移一旦发布就不能再改，清单变化要另写新迁移。
+- 宿主启动时先调 `backup_before_migration`：已有数据的库要套用新迁移，就先做一份 `PRE_MIGRATION` 整库备份（在旧 schema 上做），做不成不迁移。库比程序新时 `check_applied` 拒绝打开（拒绝降级），什么都不写。
+- 旧 schema 的整库备份与项目包（迁移集合是内置迁移的真前缀，`schema_fit` 为 `Older`）：先迁移一份副本再恢复或导入——按范围恢复与「从整库备份导入一个项目」在暂存里迁移副本，项目包迁移解出来的暂存库，离线整库恢复迁移暂存的库；备份与包本身不动。比本程序新、文本不同的仍然拒绝（`tests/previous_schema.rs`、`tests/package.rs`、`tests/recover.rs`）。
+- 带 `project_id` 的同步表列在 `sync_schema::SYNC_PROJECT_TABLES`：按范围恢复不碰、不进项目包、永久删除项目时一起删。
+
+## 迁移 0003：远端会话只读（多台电脑同步评审 min-r3）
+
+- `migrations/0003_remote_session_guard.sql`：`agent_sessions` 上两个 BEFORE 触发器（UPDATE、DELETE）。别的电脑同步过来的会话（`origin_site` 非空）在还有同步范围的项目里只有应用器（持有 `sync_applying`）能改、能删，其他写入 `RAISE(ABORT, 'SYNC_REMOTE_SESSION')`，整笔写入回滚；服务层在 `write::internal` 一处翻译成 `SESSION_NOT_FOUND`（`details.reason = REMOTE_SESSION`）。
+- 不再同步的项目（范围已删：退出同步、只留在本机）不拦，永久删除与按范围恢复照常能处理这些行（两者本来就拒绝还在同步的项目）。
+- 文本与 `sync_schema::REMOTE_SESSION_GUARD` 逐字一致（`tests/sync_schema.rs` 核对）。只加触发器，不改表与已有行。
+
 ## 验证
 
 - 用例：`tests/schema.rs`，共 13 条。
 - 变异验红：38 条变异，覆盖每个唯一索引、CHECK（含 GLOBAL 回执的三条）、触发器、FK 的延迟属性、连接参数，以及迁移执行器的 sha 校验 / 未知版本 / 重复应用。全部 RED，还原后按字节核对一致，整套用例退出码 0。
 - 证据：`output/w1-evidence/store-mutation-evidence.json`。
 - 双引号回退的两条变异（写线程、读连接）随 W1f 一起验红，证据在 `output/w1-evidence/legacy-mutation-evidence.json`。
+
+## 迁移 0004、0005：密钥库
+
+- `migrations/0004_vault_local.sql`：密钥库阶段 A 的本机表（ADR-020，`docs/secrets-vault.md` §3.1）。在密钥库分支上原本是 0003；合入多台电脑同步之后按「合入时取下一个号」改成 0004，文本不变。
+- `migrations/0005_vault_sync.sql`：密钥库上云的最小记账 `vault_sync`（ATM-D-797，`docs/secrets-vault.md` §12）：条目 ID、版本号、是否删除、是否待传、来自哪台电脑，不存值也不存密文。只加不改。

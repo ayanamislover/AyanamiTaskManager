@@ -17,9 +17,9 @@ use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::Principal;
 use atm_domain::text::js_trim;
 use atm_store::search::{TermsError, fts_phrase, like_pattern, terms, uses_fts};
-use rusqlite::Transaction;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value as Sql;
+use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Debug)]
@@ -105,6 +105,84 @@ fn public_key(query: &str) -> Option<(&'static str, String)> {
     Some((kind, project.to_owned()))
 }
 
+impl Service {
+    /// 精确读取的公开 key 与它的项目（[`public_key`]），经编号查询的公共规则（[`crate::keyring::lookup`]）：
+    /// - 指定了 project：只在这个项目里解析（别的项目的歧义挡不住它）；原来的写法照原来按指定的项目读。
+    /// - 没指定：按编号里的项目代码找本机项目，两种项目代码的解释都成立是 `KEY_AMBIGUOUS(PROJECT_CODE)`。
+    /// - 认得出但没命中：按写法给出的类报找不到（完整 ID 在任务、记录里都没有时报 `NOT_FOUND`），不退回全文搜索。
+    /// - 不像编号：照原来（原来的写法走精确读取，其余全文搜索）。同步写法只在同步过的项目里认得出。
+    fn exact_key(
+        &self,
+        principal: &Principal,
+        query: &str,
+        project: Option<&str>,
+    ) -> Result<Option<(&'static str, String)>, DomainError> {
+        let legacy = public_key(query);
+        if project.is_some() && legacy.is_some() {
+            return Ok(legacy);
+        }
+        atm_domain::capability::require(principal, Capability::SearchRead)?;
+        let (project, query) = (project.map(str::to_owned), query.to_owned());
+        self.store()
+            .read(move |tx| -> Result<_, DomainError> {
+                use crate::keyring::{Intent, Lookup, Scope};
+                use atm_domain::keys::{KeyClass, RecordLetter};
+                let classes = [KeyClass::Task, KeyClass::Record(RecordLetter::Other)];
+                let kind = |c: KeyClass| match c {
+                    KeyClass::Task => "WORK_ITEM",
+                    _ => "RECORD",
+                };
+                let found = match &project {
+                    Some(p) => {
+                        let code = atm_domain::keys::normalize(p);
+                        let row: Option<(String, Option<i64>)> = tx
+                            .query_row(
+                                "SELECT id, home_site FROM projects WHERE code = ?1",
+                                [&code],
+                                |r| Ok((r.get(0)?, r.get(1)?)),
+                            )
+                            .optional()
+                            .map_err(db)?;
+                        let Some((id, home)) = row else {
+                            return Ok(legacy);
+                        };
+                        let keys = crate::keyring::with_home(tx, &id, code, home)?;
+                        let scope = Scope::Project {
+                            id: &id,
+                            keys: &keys,
+                        };
+                        crate::keyring::lookup(tx, scope, &classes, &query, Intent::Read)?
+                    }
+                    None => {
+                        crate::keyring::lookup(tx, Scope::Cross, &classes, &query, Intent::Read)?
+                    }
+                };
+                // 按原来的写法认出的（从未同步的项目、本机没有的项目）对外照原来走 `public_key` 的项目代码：
+                // 查找用的代码是规范化过的（Unicode 大写），原来的报错与 `details.project` 用的是输入原样的
+                // ASCII 大写（评审第 5 轮 P1-01）。同步过的项目的结果照公共查询。
+                match found {
+                    Lookup::NotAKey => Ok(legacy),
+                    Lookup::Hit(f) if !f.keys.synced() && legacy.is_some() => Ok(legacy),
+                    Lookup::Miss { legacy: true, .. } if legacy.is_some() => Ok(legacy),
+                    Lookup::Hit(f) => Ok(Some((kind(f.class), f.code))),
+                    Lookup::Miss {
+                        code,
+                        class: Some(c),
+                        ..
+                    } => Ok(Some((kind(c), code))),
+                    Lookup::Miss {
+                        code, class: None, ..
+                    } => Err(DomainError::new(
+                        ErrorCode::NOT_FOUND,
+                        format!("项目 {code} 里没有编号 {query} 的任务或记录"),
+                    )
+                    .detail("reference", query.as_str())),
+                }
+            })
+            .map_err(crate::project::dom_read_error)
+    }
+}
+
 fn masked_exact(
     cx: &Ctx<'_>,
     value: Value,
@@ -155,7 +233,10 @@ fn masked_exact(
 
 struct Hit {
     entity_type: String,
+    /// 存下来的编号：只用于续读游标的位置。
     entity_key: String,
+    /// 对外的编号：同步过的项目按条目 ID 现算（§6.7.4），其余就是存下来的。
+    shown_key: String,
     title: String,
     snippet: String,
     updated_at: String,
@@ -167,7 +248,7 @@ impl Hit {
     fn compact(&self) -> Value {
         let mut m = Map::new();
         m.insert("entity_type".into(), json!(self.entity_type));
-        m.insert("entity_key".into(), json!(self.entity_key));
+        m.insert("entity_key".into(), json!(self.shown_key));
         m.insert("title".into(), json!(self.title));
         m.insert("snippet".into(), json!(self.snippet));
         m.insert("updated_at".into(), json!(self.updated_at));
@@ -347,7 +428,7 @@ fn run_search(
             let mut args = vec![Sql::Text(cx.p.id.clone()), Sql::Integer(pos.docs)];
             args.extend(doc_args);
             let mut sql = format!(
-                "SELECT d.entity_type, d.entity_key, d.title, d.body, d.updated_at, '' FROM search_docs d
+                "SELECT d.entity_type, d.entity_key, d.title, d.body, d.updated_at, '', d.project_id, d.entity_id FROM search_docs d
                  WHERE d.project_id = ? AND d.doc_id <= ? AND {}",
                 doc_where.join(" AND ")
             );
@@ -377,13 +458,13 @@ fn run_search(
             let mut sql = format!(
                 "WITH c AS (
                    SELECT d.entity_type AS t, d.entity_key AS k, d.title AS title, d.body AS body, d.updated_at AS u,
-                          p.code AS project
+                          p.code AS project, d.project_id AS pid, d.entity_id AS eid
                    FROM search_docs d JOIN projects p ON p.id = d.project_id
                    WHERE p.lifecycle IN ('ACTIVE', 'ARCHIVED') AND d.doc_id <= ? AND {}
                    UNION ALL
-                   SELECT 'QUICK_TASK', 'Q-' || printf('%04d', q.local_no), q.title, q.note, q.updated_at, NULL
+                   SELECT 'QUICK_TASK', 'Q-' || printf('%04d', q.local_no), q.title, q.note, q.updated_at, NULL, NULL, NULL
                    FROM quick_tasks q WHERE q.rowid <= ? AND {})
-                 SELECT t, k, title, body, u, project FROM c",
+                 SELECT t, k, title, body, u, project, pid, eid FROM c",
                 doc_where.join(" AND "),
                 quick_where.join(" AND ")
             );
@@ -404,7 +485,17 @@ fn run_search(
         }
     };
     args.push(Sql::Integer(bounded as i64 + 1));
-    let rows: Vec<(String, String, String, String, String, Option<String>)> = tx
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let rows: Vec<Row> = tx
         .prepare(&sql)
         .map_err(db)?
         .query_map(params_from_iter(args), |r| {
@@ -415,24 +506,40 @@ fn run_search(
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
             ))
         })
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db)?;
     let has_more = rows.len() > bounded;
-    let hits: Vec<Hit> = rows
-        .into_iter()
-        .take(bounded)
-        .map(|(t, k, title, body, u, project)| Hit {
+    let mut keys: std::collections::BTreeMap<String, atm_domain::project_keys::ProjectKeys> =
+        std::collections::BTreeMap::new();
+    let mut hits: Vec<Hit> = Vec::new();
+    for (t, k, title, body, u, project, pid, eid) in rows.into_iter().take(bounded) {
+        let mut shown = k.clone();
+        if let (Some(pid), Some(eid)) = (pid, eid) {
+            if !keys.contains_key(&pid) {
+                keys.insert(pid.clone(), crate::keyring::load(tx, &pid)?);
+            }
+            let pk = &keys[&pid];
+            if pk.synced()
+                && let Some(now) = crate::keyring::current_key(tx, pk, &pid, &t, &eid)?
+            {
+                shown = now;
+            }
+        }
+        hits.push(Hit {
             entity_type: t,
             entity_key: k,
+            shown_key: shown,
             title,
             snippet: utf16_prefix(&body, 240).to_owned(),
             updated_at: u,
             project: global.then_some(project),
-        })
-        .collect();
+        });
+    }
     let next_cursor = match (has_more, hits.last()) {
         (true, Some(h)) => Some(scope.seal(
             q,
@@ -663,7 +770,7 @@ impl Service {
                 masked_exact(cx, entity, r, max_chars, id.clone(), kind, "entity")
             });
         }
-        if let Some((kind, from_key)) = public_key(query) {
+        if let Some((kind, from_key)) = self.exact_key(principal, query, project)? {
             let exact_project = project.map_or(from_key, str::to_owned);
             return self.read_project(principal, Capability::SearchRead, &exact_project, |cx| {
                 let entity = if kind == "WORK_ITEM" {

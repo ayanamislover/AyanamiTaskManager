@@ -268,6 +268,99 @@ fn network_error(failure: NetFailure) -> RelayError {
     }
 }
 
+// ─── 有界限流等待的中继句柄 ───
+
+/// 一个请求遇到限流（429）最多重试的次数。
+pub const PATIENT_RETRIES: u32 = 4;
+/// 一次等待的上限（中继给的 `retry_after` 超过它也只等这么久）；没给时等 1 秒。
+pub const PATIENT_WAIT_MAX: Duration = Duration::from_secs(2);
+/// 一个句柄（密钥库的一轮）里累计等待的上限：到了就把限流交给调用方（停在半路，下一轮接着做）。
+pub const PATIENT_WAIT_TOTAL: Duration = Duration::from_secs(10);
+
+/// 自带有界 429 等待重试的中继句柄（评审 vault-sync R3-1）：读（含列表翻页）、写、删都只经这里的四个方法，
+/// 共用同一份等待额度。拿到它的一方（密钥库这一步）碰不到底下的 [`RelayClient`]，所以不会有「某个方向没接重试」。
+///
+/// 写与删的 `still` 在每次等完、重发之前问一次（出站暂停之类）：返回 `false` 就不重发，把这次限流交出去。重发的是
+/// 同一个请求（同样的键、同样的 CAS 修订号与内容），版本条件不因等待而放宽。
+pub struct Patient<'a> {
+    client: &'a RelayClient,
+    waited: std::cell::Cell<Duration>,
+}
+
+impl<'a> Patient<'a> {
+    pub fn new(client: &'a RelayClient) -> Patient<'a> {
+        Patient {
+            client,
+            waited: std::cell::Cell::new(Duration::ZERO),
+        }
+    }
+
+    /// 这是限流、这个请求的重试次数与这个句柄的等待额度都还有余量：等一会儿，返回 `true`（重发同一个请求）。
+    fn backoff(&self, e: &RelayError, tries: u32) -> bool {
+        if e.code != RelayErrorCode::RateLimited || tries >= PATIENT_RETRIES {
+            return false;
+        }
+        let wait = e
+            .retry_after
+            .map_or(Duration::from_secs(1), Duration::from_secs_f64)
+            .min(PATIENT_WAIT_MAX);
+        let total = self.waited.get() + wait;
+        if total > PATIENT_WAIT_TOTAL {
+            return false;
+        }
+        self.waited.set(total);
+        std::thread::sleep(wait);
+        true
+    }
+
+    fn retry<T>(
+        &self,
+        still: impl Fn() -> bool,
+        mut send: impl FnMut() -> Result<T, RelayError>,
+    ) -> Result<T, RelayError> {
+        let mut tries = 0;
+        loop {
+            match send() {
+                Err(e) if self.backoff(&e, tries) && still() => tries += 1,
+                other => return other,
+            }
+        }
+    }
+
+    pub fn get_document(&self, key: &str) -> Result<Option<Document>, RelayError> {
+        self.retry(|| true, || self.client.get_document(key, None))
+    }
+
+    /// 列表的每一页各自重试；已经读到的页不重读。
+    pub fn list_documents(&self, prefix: &str) -> Result<Vec<DocumentMeta>, RelayError> {
+        self.client
+            .list_documents_with(prefix, |e, tries| self.backoff(e, tries))
+    }
+
+    pub fn put_document(
+        &self,
+        key: &str,
+        expected_revision: f64,
+        data: &Value,
+        still: impl Fn() -> bool,
+    ) -> Result<Document, RelayError> {
+        self.retry(still, || {
+            self.client.put_document(key, expected_revision, data)
+        })
+    }
+
+    pub fn delete_document(
+        &self,
+        key: &str,
+        expected_revision: f64,
+        still: impl Fn() -> bool,
+    ) -> Result<bool, RelayError> {
+        self.retry(still, || {
+            self.client.delete_document(key, expected_revision)
+        })
+    }
+}
+
 // ─── 中继返回的结构 ───
 
 #[derive(Debug, Clone, PartialEq)]
@@ -321,6 +414,16 @@ pub struct Probe {
 }
 
 /// JS 的 `typeof x === "number" && Number.isFinite(x) ? x : fallback`。
+/// 应用的用量（`GET /v1/apps/{app}`）。上限只有 atm-relay 给（`relay.max_documents`、`relay.max_app_bytes`），
+/// AyanamiCloud 没有就是 `None`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    pub documents: u64,
+    pub bytes: u64,
+    pub max_documents: Option<u64>,
+    pub max_bytes: Option<u64>,
+}
+
 fn num(value: Option<&Value>, fallback: f64) -> f64 {
     value
         .and_then(Value::as_f64)
@@ -489,7 +592,13 @@ fn assert_key(key: &str) -> Result<(), RelayError> {
     }
 }
 
-const MAX_LIST_PAGES: usize = 100;
+/// 列文档最多翻这么多页（每页 500，即 5 万个）。翻完还有游标就报错，不把截断的列表当成全部（评审 sync-tail R1-6）。
+pub const MAX_LIST_PAGES: usize = 100;
+/// 列文档每页的条数。
+pub const LIST_PAGE: usize = 500;
+
+/// 列文档翻完预算还没列完时的说明（本地写死，不含中继原文）。
+pub const LIST_TRUNCATED: &str = "中继上这一类文档超过 5 万个，客户端列不完：为免把不完整的列表当成全部，这次停下（请清理中继上的旧数据）";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// 一个中继、一个应用、一枚 token。`Debug` 不打印 token。
@@ -634,6 +743,25 @@ impl RelayClient {
         })
     }
 
+    /// 应用的文档数与字节数，以及中继给出的上限。答复里没有文档数时是 `None`（读不出用量，不是错误）。
+    pub fn usage(&self) -> Result<Option<Usage>, RelayError> {
+        let reply = self.request("GET", self.url("", &[]), None, None, None)?;
+        let Some(body) = reply
+            .body
+            .filter(|b| b.get("id").and_then(Value::as_str) == Some(self.app_id.as_str()))
+        else {
+            return Err(RelayError::local(RelayErrorCode::AppMismatch));
+        };
+        let count = |v: Option<&Value>| v.and_then(Value::as_u64);
+        let relay = as_object(body.get("relay"));
+        Ok(count(body.get("document_count")).map(|documents| Usage {
+            documents,
+            bytes: count(body.get("storage_bytes")).unwrap_or(0),
+            max_documents: count(relay.and_then(|r| r.get("max_documents"))).filter(|n| *n > 0),
+            max_bytes: count(relay.and_then(|r| r.get("max_app_bytes"))).filter(|n| *n > 0),
+        }))
+    }
+
     pub fn get_document(
         &self,
         key: &str,
@@ -681,6 +809,16 @@ impl RelayClient {
     }
 
     pub fn list_documents(&self, prefix: &str) -> Result<Vec<DocumentMeta>, RelayError> {
+        self.list_documents_with(prefix, |_, _| false)
+    }
+
+    /// [`Self::list_documents`]，某一页失败时先问 `retry(错误, 这一页已重试的次数)`：返回 `true` 就重读同一页
+    /// （调用方在里面等限流），`false` 就把错误交出去。已经读到的页不重读。
+    pub fn list_documents_with(
+        &self,
+        prefix: &str,
+        mut retry: impl FnMut(&RelayError, u32) -> bool,
+    ) -> Result<Vec<DocumentMeta>, RelayError> {
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_LIST_PAGES {
@@ -689,10 +827,16 @@ impl RelayClient {
                 &[
                     ("prefix", Some(prefix.to_owned())),
                     ("cursor", cursor.clone()),
-                    ("limit", Some("500".to_owned())),
+                    ("limit", Some(LIST_PAGE.to_string())),
                 ],
             );
-            let reply = self.request("GET", url, None, None, None)?;
+            let mut tries = 0;
+            let reply = loop {
+                match self.request("GET", url.clone(), None, None, None) {
+                    Err(e) if retry(&e, tries) => tries += 1,
+                    other => break other?,
+                }
+            };
             let body = reply.body.unwrap_or_default();
             let documents = items(body.get("documents"));
             let empty = Map::new();
@@ -706,7 +850,10 @@ impl RelayClient {
                 return Ok(out);
             }
         }
-        Ok(out)
+        Err(RelayError::local_with(
+            RelayErrorCode::RelayError,
+            LIST_TRUNCATED.to_owned(),
+        ))
     }
 
     /// 变更流的一页。`wait > 0` 时长轮询（最多 25 s，请求超时在它之上再加 15 s）。
@@ -794,6 +941,59 @@ mod tests {
             assert_eq!(RelayError::http(*status, name).code, *code);
             assert_eq!(code.as_str(), *name);
         }
+    }
+
+    /// 中继一直给游标：翻完预算就报错，不把截断的列表当成全部（评审 sync-tail R1-6）。
+    #[test]
+    fn a_listing_that_never_ends_is_an_error_not_a_short_list() {
+        use crate::transport::{Cancel, HttpRequest, HttpResponse, NetFailure, Transport};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Endless(AtomicUsize, usize);
+        impl Transport for Endless {
+            fn send(&self, _: &HttpRequest, _: &[&Cancel]) -> Result<HttpResponse, NetFailure> {
+                let n = self.0.fetch_add(1, Ordering::SeqCst);
+                let cursor = if n + 1 < self.1 {
+                    json!(format!("c{n}"))
+                } else {
+                    Value::Null
+                };
+                let body = json!({
+                    "documents": [{ "key": format!("atm2/x/{n}"), "revision": 1, "schema_version": 1,
+                                    "updated_at": "2026-12-14T00:00:00.000Z", "size_bytes": 1 }],
+                    "next_cursor": cursor,
+                });
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "application/json".into())],
+                    body: serde_json::to_vec(&body).unwrap(),
+                })
+            }
+        }
+        let client = |pages: usize| {
+            RelayClient::new(RelayClientOptions {
+                base_url: "https://relay.example.com".into(),
+                app_id: "atm".into(),
+                token: "t".into(),
+                transport: std::sync::Arc::new(Endless(AtomicUsize::new(0), pages)),
+                timeout: None,
+                lifetime: None,
+            })
+            .unwrap()
+        };
+        // 正好在预算内列完：照常返回全部。
+        assert_eq!(
+            client(MAX_LIST_PAGES)
+                .list_documents("atm2/")
+                .unwrap()
+                .len(),
+            MAX_LIST_PAGES
+        );
+        // 多一页：报错。
+        let e = client(MAX_LIST_PAGES + 1)
+            .list_documents("atm2/")
+            .unwrap_err();
+        assert_eq!((e.status, e.code), (0, RelayErrorCode::RelayError));
+        assert_eq!(e.message, LIST_TRUNCATED);
     }
 
     #[test]

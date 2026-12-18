@@ -99,8 +99,22 @@ pub fn check(envelope: &Value) -> Result<(), String> {
     if envelope["details"]["fix_degraded"] == true {
         return Err(format!("{code}: 生成的 fix 没通过 schema，退回了兜底"));
     }
-    if kind == "add_param" && fix["param"].as_str().is_none_or(str::is_empty) {
-        return Err(format!("{code}: add_param 没有 param"));
+    if kind == "add_param" {
+        let param = fix["param"].as_str().unwrap_or_default();
+        if param.is_empty() {
+            return Err(format!("{code}: add_param 没有 param"));
+        }
+        // ATM-T-1280：照 fix 补的参数必须是这个工具收的参数，否则照做必然失败。身份参数（session、
+        // project）还必须是发布了的：Agent 只会补它在 schema 里看得到的那个。只收不发布的旧形状字段
+        // （例如 checklist_single 的 status）只有已经在用旧形状的调用方才会碰到，照旧允许。
+        let name = fix["tool"].as_str().unwrap_or_default();
+        let tool = tool_named(name).ok_or_else(|| format!("{code}: 没有工具 {name}"))?;
+        let identity = matches!(param, "session" | "project");
+        if field(tool, param).is_none() || (identity && !publishes(tool, param)) {
+            return Err(format!(
+                "{code}: add_param 要补的 {param} 不在 {name} 的参数里"
+            ));
+        }
     }
     if let Some(call) = fix.get("call").filter(|c| !c.is_null()) {
         let name = call["name"].as_str().unwrap_or_default();
@@ -435,7 +449,29 @@ fn reread(e: &DomainError, ctx: &Ctx<'_>) -> Fix {
     }
 }
 
+fn field<'a>(tool: &'a Tool, path: &str) -> Option<&'a crate::schema::Field> {
+    let name = path.split(['.', '[']).next().unwrap_or(path);
+    tool.fields.iter().find(|f| f.name == name)
+}
+
+/// 一个参数在工具发布的 schema 里（只收不发布的不算：Agent 看不到，也就不会去补）。
+pub fn publishes(tool: &Tool, path: &str) -> bool {
+    field(tool, path).is_some_and(|f| !f.hidden)
+}
+
+/// 让调用方补一个参数。ATM-T-1280：只指向工具发布了的参数——工具不收 session 时改补 project。
 fn add_param(ctx: &Ctx<'_>, param: &str, why: &str) -> Fix {
+    let (param, why) = if param == "session"
+        && !publishes(ctx.tool, "session")
+        && publishes(ctx.tool, "project")
+    {
+        (
+            "project",
+            "这个工具不收 session：带上项目代码 project（atm_begin 回执里的 project）",
+        )
+    } else {
+        (param, why)
+    };
     Fix::AddParam {
         tool: ctx.tool.name.to_owned(),
         param: param.to_owned(),
@@ -898,6 +934,163 @@ fn g_ambiguous(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix>
     })
 }
 
+/// 装编号的参数（工具 schema 里引用任务、记录、评审的字段）：整个值就是一个编号，或是编号的数组。
+const KEY_FIELDS: &[&str] = &[
+    "task_key",
+    "parent_key",
+    "parent",
+    "request_key",
+    "review_task_key",
+    "work_item_key",
+    "depends_on",
+    "discovered_from",
+    "duplicate_of",
+    "superseded_by",
+    "supersedes",
+];
+
+/// 编号查询的参数：列表与搜索的 `query`。服务只在**整句都是编号**时才按编号解析（不像编号的段落让整句按文字查），
+/// 所以歧义只会来自其中某个编号段落：按空白与逗号、顿号切开，只换等于歧义编号的那一段，分隔符与其他段落原样保留。
+const QUERY_FIELDS: &[&str] = &["query"];
+
+/// 一个编号引用在哪：装编号的参数、编号查询的参数，或证据里**结构化**的任务、记录引用
+/// （`{kind: atm_task|atm_record, value}` 的 `value`）。纯文本证据（`Evidence::Text`）、`note`、标题、正文等一律不动。
+#[derive(Clone, Copy, PartialEq)]
+enum KeySlot {
+    Key,
+    Query,
+    None,
+}
+
+fn key_slot(object: &Map<String, Value>, field: &str) -> KeySlot {
+    let evidence_ref = object
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|k| matches!(k, "atm_task" | "atm_record"));
+    if KEY_FIELDS.contains(&field) || (evidence_ref && field == "value") {
+        KeySlot::Key
+    } else if QUERY_FIELDS.contains(&field) {
+        KeySlot::Query
+    } else {
+        KeySlot::None
+    }
+}
+
+/// 查询里等于 `same` 的编号段落换成 `key`，其余字符原样；返回换没换过。
+fn swap_query_tokens(query: &str, same: &dyn Fn(&str) -> bool, key: &str) -> Option<String> {
+    let mut out = String::with_capacity(query.len());
+    let mut token = String::new();
+    let mut changed = false;
+    let mut flush = |token: &mut String, out: &mut String| {
+        if !token.is_empty() {
+            if same(token) {
+                out.push_str(key);
+                changed = true;
+            } else {
+                out.push_str(token);
+            }
+            token.clear();
+        }
+    };
+    for ch in query.chars() {
+        if ch.is_whitespace() || matches!(ch, ',' | '，' | '、') {
+            flush(&mut token, &mut out);
+            out.push(ch);
+        } else {
+            token.push(ch);
+        }
+    }
+    flush(&mut token, &mut out);
+    changed.then_some(out)
+}
+
+/// 编号有不止一种含义（规格 §6.7.3），fix 只在这一处生成：
+/// - `PROJECT_CODE`：原调用带上第一个候选的 `project` 重试，编号不动；
+/// - 其余（`RENUMBERED`、`SUFFIX`）：把原调用里编号引用（[`key_slot`]）中等于 `details.input` 的编号换成第一个候选的
+///   可直接写的编号；被换的是操作目标 `task_key` 时，同一对象里的 `expected_version` 换成候选的当前版本。
+fn g_key_ambiguous(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    let input = e.details.get("input")?.as_str()?;
+    let first = e.details.get("candidates")?.as_array()?.first()?;
+    if e.reason == Some("PROJECT_CODE") {
+        let project = first["project"].as_str()?;
+        return Some(Fix::Call {
+            call: original(ctx, |m| {
+                m.insert("project".into(), json!(project));
+            }),
+            why: format!(
+                "编号 {input} 可以是不止一个项目的：按 candidates 里的第一个项目（{project}）重试"
+            ),
+        });
+    }
+    let key = first["key"].as_str()?;
+    let version = first.get("version").filter(|v| v.is_i64()).cloned();
+    let same = |s: &str| s.trim().eq_ignore_ascii_case(input.trim());
+    /// 换掉子树里编号引用中等于 `input` 的编号，返回换没换过。
+    fn swap(
+        v: &mut Value,
+        same: &dyn Fn(&str) -> bool,
+        key: &str,
+        version: Option<&Value>,
+    ) -> bool {
+        match v {
+            Value::Object(m) => {
+                let slots: Vec<(String, KeySlot)> =
+                    m.keys().map(|k| (k.clone(), key_slot(m, k))).collect();
+                let (mut any, mut target) = (false, false);
+                for (name, slot) in slots {
+                    let Some(x) = m.get_mut(&name) else {
+                        continue;
+                    };
+                    match (slot, x) {
+                        (KeySlot::Key, Value::String(s)) if same(s) => {
+                            *s = key.to_owned();
+                            any = true;
+                            target |= name == "task_key";
+                        }
+                        (KeySlot::Key, Value::Array(list)) => {
+                            for i in list.iter_mut() {
+                                if let Value::String(s) = i
+                                    && same(s)
+                                {
+                                    *s = key.to_owned();
+                                    any = true;
+                                }
+                            }
+                        }
+                        (KeySlot::Query, Value::String(s)) => {
+                            if let Some(next) = swap_query_tokens(s, same, key) {
+                                *s = next;
+                                any = true;
+                            }
+                        }
+                        (_, other) => any |= swap(other, same, key, version),
+                    }
+                }
+                if target && let (Some(v), Some(slot)) = (version, m.get_mut("expected_version")) {
+                    *slot = v.clone();
+                }
+                any
+            }
+            Value::Array(list) => list.iter_mut().fold(false, |any, x| {
+                // 每一项都要换（不能短路）。
+                let here = swap(x, same, key, version);
+                any | here
+            }),
+            _ => false,
+        }
+    }
+    let mut args = Value::Object(ctx.args.clone());
+    if !swap(&mut args, &same, key, version.as_ref()) {
+        return None;
+    }
+    Some(Fix::Call {
+        call: call(ctx, ctx.tool.name, obj(args)),
+        why: format!(
+            "编号 {input} 有不止一种含义：按 candidates 里的第一个（{key}）重试，不对就换另一个"
+        ),
+    })
+}
+
 fn g_identity_mismatch(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     let mut c = begin(ctx, obj(json!({"resume": false})))?;
     if let Some(m) = c.arguments.as_object_mut() {
@@ -1035,10 +1228,12 @@ fn g_record_not_found(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Opti
 }
 
 fn g_blocked_reason(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    field(ctx.tool, "blocked_reason")?;
     Some(add_param(ctx, "blocked_reason", "block 要写清阻塞原因"))
 }
 
 fn g_waiting_for(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    field(ctx.tool, "waiting_for")?;
     Some(add_param(ctx, "waiting_for", "wait_* 要写清在等什么"))
 }
 
@@ -1105,6 +1300,31 @@ fn g_target_changed(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option
     })
 }
 
+/// ATM-T-1278：review_request 的 `note` 就是重新评估。占位要换成真实的评估再调。
+pub const REEVALUATION_NOTE: &str =
+    "重新评估：<缩范围 / 接受风险并写进文档 / 换方案 / 请用户决定>，理由：<为什么>";
+
+fn g_reevaluate(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    if !ctx.is("atm_task_patch") {
+        return None;
+    }
+    let note = json!(REEVALUATION_NOTE);
+    Some(Fix::Call {
+        // review_request 是复合操作，只能单条：顶层或 items 里唯一的那条。
+        call: original(ctx, |m| match m.get_mut("items") {
+            Some(Value::Array(items)) => {
+                if let Some(Value::Object(first)) = items.first_mut() {
+                    first.insert("note".into(), note);
+                }
+            }
+            _ => {
+                m.insert("note".into(), note);
+            }
+        }),
+        why: "已连续两轮 CHANGES_REQUESTED：先想清楚这一轮怎么收（缩范围、接受风险、换方案或请用户决定），把结论写进 note 再发起".into(),
+    })
+}
+
 fn g_retry_same(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     ctx.args.get("op_id")?;
     Some(Fix::Call {
@@ -1124,6 +1344,7 @@ pub static GENERATORS: &[(ErrorCode, Gen)] = {
         (C::WAITING_FOR_REQUIRED, g_waiting_for),
         (C::INVALID_PROJECT_CODE, g_project_param),
         (C::INVALID_WORK_ITEM_KEY, g_work_item_not_found),
+        (C::KEY_AMBIGUOUS, g_key_ambiguous),
         (C::INVALID_CURSOR, g_drop_cursor),
         (C::CONTINUATION_CONFLICT, g_drop_cursor),
         (C::OPERATION_ID_INVALID, g_drop_op_id),
@@ -1173,6 +1394,7 @@ pub static GENERATORS: &[(ErrorCode, Gen)] = {
         (C::REVIEW_REQUEST_NOT_FOUND, g_reread),
         (C::REVIEW_REQUEST_REQUIRES_SESSION, g_session_required),
         (C::REVIEW_SELF_NOT_ALLOWED, g_ask_user),
+        (C::REVIEW_REEVALUATION_REQUIRED, g_reevaluate),
         // 会话
         (C::SESSION_REQUIRED, g_session_required),
         (C::SESSION_NOT_FOUND, g_session_not_found),
@@ -1225,6 +1447,24 @@ pub static GENERATORS: &[(ErrorCode, Gen)] = {
         (C::SAVED_VIEW_NAME_REQUIRED, g_ask_user),
         (C::SETTING_KEY_INVALID, g_ask_user),
         (C::NOTIFICATION_MODE_INVALID, g_ask_user),
+        // 加密密钥库（ADR-020 §7）：都要用户在桌面端处理。
+        (C::VAULT_UNAVAILABLE, g_ask_user),
+        (C::VAULT_NAME_TAKEN, g_ask_user),
+        (C::VAULT_ITEMS_FULL, g_ask_user),
+        (C::VAULT_ITEM_TOO_LARGE, g_ask_user),
+        (C::VAULT_AUDIT_UNAVAILABLE, g_wait),
+        (C::VAULT_CLIPBOARD_UNAVAILABLE, g_wait),
+        (C::VAULT_EXPORT_PATH_REFUSED, g_ask_user),
+        // 授权命令与运行只经 `atm_secret`（WI-05）：在那之前请用户处理；WI-05 把 `NONE` 改成一次可直接执行的
+        // `atm_secret(op:"request")`，WI-04 给 SECRET_VALUE_IN_TEXT 换成「改成 vault:<条目名>」的原调用。
+        (C::SECRET_COMMAND_NOT_GRANTED, g_ask_user),
+        (C::SECRET_COMMAND_INVALID, g_ask_user),
+        (C::SECRET_ITEM_MISSING, g_wait),
+        (C::SECRET_RUN_LIMIT, g_wait),
+        (C::SECRET_RUN_NOT_FOUND, g_ask_user),
+        (C::SECRET_REQUEST_LIMIT, g_ask_user),
+        (C::SECRET_VALUE_IN_TEXT, g_ask_user),
+        (C::PROJECT_PATH_UNBOUND, g_ask_user),
         (C::COUNTER_NOT_FOUND, g_ask_user),
         (C::BACKUP_FILE_MISSING, g_ask_user),
         (C::BACKUP_HASH_MISMATCH, g_ask_user),

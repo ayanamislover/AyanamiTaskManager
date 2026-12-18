@@ -62,17 +62,19 @@ impl Service {
     ) -> Result<Option<String>, DomainError> {
         self.read_project(principal, Capability::SessionRead, project, |cx| {
             use rusqlite::OptionalExtension;
-            let cwd: Option<Option<String>> = cx
+            let cwd: Option<(Option<String>, bool)> = cx
                 .tx
                 .query_row(
-                    "SELECT cwd FROM agent_sessions WHERE project_id = ?1 AND id = ?2",
+                    "SELECT cwd, origin_site IS NOT NULL FROM agent_sessions WHERE project_id = ?1 AND id = ?2",
                     [&cx.p.id, &session.trim().to_owned()],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
                 .map_err(crate::read::db)?;
             match cwd {
-                Some(cwd) => Ok(cwd),
+                // 别的电脑的会话：目录在那台电脑上，不在这台检查 git（评审 min-r3 R3-3）。
+                Some((_, true)) => Err(crate::write::remote_session(Some(session.trim()))),
+                Some((cwd, false)) => Ok(cwd),
                 None => Err(DomainError::new(
                     atm_domain::error::ErrorCode::SESSION_NOT_FOUND,
                     format!("Session 不存在：{session}"),

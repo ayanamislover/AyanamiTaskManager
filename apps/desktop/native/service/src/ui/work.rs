@@ -10,8 +10,8 @@ use crate::read::{Ctx, db};
 use crate::write::Service;
 use atm_domain::capability::Capability;
 use atm_domain::error::DomainError;
-use atm_domain::keys;
 use atm_domain::principal::Principal;
+use atm_domain::project_keys::ProjectKeys;
 use rusqlite::{Row, params_from_iter};
 use serde_json::{Map, Value, json};
 
@@ -97,8 +97,9 @@ fn hydrated_sql(where_sql: &str, tail: &str, order: &str) -> String {
 }
 
 /// 一行 hydrated 结果 → 2.0 `WorkItemView`。
-fn work_item(code: &str, r: &Row<'_>) -> rusqlite::Result<Value> {
-    let key = |no: Option<i64>| no.map(|n| keys::task_key(code, n));
+fn work_item(keys: &ProjectKeys, r: &Row<'_>) -> rusqlite::Result<Value> {
+    let key = |no: Option<i64>| no.map(|n| keys.task(n));
+    let local_no: i64 = r.get("local_no")?;
     let status: String = r.get("status")?;
     // 有子任务就以子任务为分母，否则以清单为分母（2.0 `progressBreakdownFromHydratedRow`）。
     let child_stages: i64 = r.get("child_total_stages")?;
@@ -123,10 +124,10 @@ fn work_item(code: &str, r: &Row<'_>) -> rusqlite::Result<Value> {
         "blocker": blocked_reason.clone().or(active_blocker),
     });
     let acceptance = views::parse_json(r.get("acceptance_json")?, json!([]));
-    Ok(json!({
+    let mut view = json!({
         "id": r.get::<_, String>("id")?,
-        "key": keys::task_key(code, r.get("local_no")?),
-        "localNo": r.get::<_, i64>("local_no")?,
+        "key": keys.task(local_no),
+        "localNo": keys.display_no(local_no).0,
         "parentId": r.get::<_, Option<String>>("parent_id")?,
         "parentKey": key(r.get("parent_local_no")?),
         "objectiveId": r.get::<_, String>("objective_id")?,
@@ -162,7 +163,9 @@ fn work_item(code: &str, r: &Row<'_>) -> rusqlite::Result<Value> {
         "lastEvidenceAt": r.get::<_, Option<String>>("last_evidence_at")?,
         "version": r.get::<_, i64>("version")?,
         "updatedAt": r.get::<_, String>("updated_at")?,
-    }))
+    });
+    crate::keyring::put_site(&mut view, keys, local_no);
+    Ok(view)
 }
 
 /// 写事务里取一条 hydrated 任务：2.0 `createWorkItems` / `patchWorkItems` 回执的 `items` 就是这个形状
@@ -170,12 +173,12 @@ fn work_item(code: &str, r: &Row<'_>) -> rusqlite::Result<Value> {
 pub(crate) fn hydrated(
     tx: &rusqlite::Connection,
     project_id: &str,
-    code: &str,
+    keys: &ProjectKeys,
     id: &str,
 ) -> Result<Value, DomainError> {
     let sql = hydrated_sql("work_items.id = ?2", "", "");
     tx.query_row(&sql, rusqlite::params![project_id, id], |r| {
-        work_item(code, r)
+        work_item(keys, r)
     })
     .map_err(db)
 }
@@ -239,11 +242,10 @@ fn page(
             _ => rusqlite::types::Value::Null,
         });
     }
-    let code = cx.p.code.clone();
     cx.tx
         .prepare(&sql)
         .map_err(db)?
-        .query_map(params_from_iter(all), |r| work_item(&code, r))
+        .query_map(params_from_iter(all), |r| work_item(&cx.p.keys, r))
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db)
@@ -457,14 +459,13 @@ impl Service {
             let row = views::task_by_key(cx, task)?;
             let mut items = page(cx, "work_items.id = ?2", &[json!(row.id)], "", "")?;
             let mut v = items.pop().ok_or_else(|| views::not_found(cx, task))?;
-            let code = cx.p.code.clone();
             let keys_of = |sql: &str| -> Result<Vec<String>, DomainError> {
                 cx.tx
                     .prepare(sql)
                     .map_err(db)?
                     .query_map([&cx.p.id, &row.id], |r| r.get::<_, i64>(0))
                     .map_err(db)?
-                    .map(|n| n.map(|n| keys::task_key(&code, n)))
+                    .map(|n| n.map(|n| cx.p.keys.task(n)))
                     .collect::<rusqlite::Result<_>>()
                     .map_err(db)
             };

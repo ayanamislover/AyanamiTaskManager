@@ -53,6 +53,16 @@ pub fn world_full(
     clock: Option<atm_service::write::Clock>,
     backups: Option<PathBuf>,
 ) -> World {
+    world_built(name, clock, backups, |svc, _| svc)
+}
+
+/// 同 [`world_full`]，服务建好之后再按 `build` 接上别的部件（密钥库等）；`build` 的第二个参数是世界目录。
+pub fn world_built(
+    name: &str,
+    clock: Option<atm_service::write::Clock>,
+    backups: Option<PathBuf>,
+    build: impl FnOnce(Service, &std::path::Path) -> Service,
+) -> World {
     let dir = test_root().join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -124,7 +134,10 @@ pub fn world_full(
             Ok::<_, rusqlite::Error>(())
         })
         .unwrap();
-    let svc = Service::new(store).with_backups_root(backups.unwrap_or_else(|| dir.join("backups")));
+    let svc = build(
+        Service::new(store).with_backups_root(backups.unwrap_or_else(|| dir.join("backups"))),
+        &dir,
+    );
     World {
         svc: match clock {
             Some(c) => svc.with_clock(c),

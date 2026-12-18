@@ -12,6 +12,11 @@
 //!
 //! 有一处做不到一致：键里有落单代理项转义（`"\ud800"`）的文件 JSON.parse 收、serde_json 不收，这里整个当作空。
 //! 2.x 自己写不出这种文件（键只有两个固定名字）。
+//!
+//! 写、删与 2.x 有意不同（评审 sync-tail R1-4）：手机同步与多台电脑同步共用这一个文件，读改写时把读不出来的文件
+//! 当作空、再整份写回，会冲掉另一套同步的密钥。所以写、删之前严格读（[`load_strict`]）：只有文件不存在（或是 0
+//! 字节）才当作空；读不了、不是 UTF-8、不是 JSON 对象、有不是字符串的值，都报 [`SecretError::Unreadable`]，
+//! 原文件一字不动。只读的 [`DpapiSecretStore::read`] 仍照 2.x 宽松处理。
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -32,6 +37,14 @@ pub enum SecretName {
     RelayToken,
     /// 空间密钥，存成 `<spaceId>:<secret>`（[`encode_space_secret`]）。
     SpaceSecret,
+    /// 机器空间（多台电脑，WI-09）的中继地址。不是秘密，与 token 放在一起好整体清除。
+    DeskRelayUrl,
+    /// 机器空间的中继 token。
+    DeskRelayToken,
+    /// 机器空间的空间密钥，同样存成 `<spaceId>:<secret>`。
+    DeskSpaceSecret,
+    /// 加入机器空间时还没完成的登记身份（空间、设备号、化身、加入时间；不是秘密）：名册写成了、应答丢了时重试沿用。
+    DeskPendingJoin,
 }
 
 impl SecretName {
@@ -39,6 +52,10 @@ impl SecretName {
         match self {
             Self::RelayToken => "relay-token",
             Self::SpaceSecret => "space-secret",
+            Self::DeskRelayUrl => "desk-relay-url",
+            Self::DeskRelayToken => "desk-relay-token",
+            Self::DeskSpaceSecret => "desk-space-secret",
+            Self::DeskPendingJoin => "desk-pending-join",
         }
     }
 }
@@ -55,10 +72,10 @@ pub struct Dpapi;
 
 impl Cipher for Dpapi {
     fn protect(&self, data: &[u8]) -> Option<Vec<u8>> {
-        crate::dpapi::protect(data)
+        crate::dpapi::protect(data, crate::dpapi::ENTROPY)
     }
     fn unprotect(&self, sealed: &[u8]) -> Option<Vec<u8>> {
-        crate::dpapi::unprotect(sealed)
+        crate::dpapi::unprotect(sealed, crate::dpapi::ENTROPY)
     }
 }
 
@@ -70,6 +87,8 @@ pub enum SecretError {
     Protect,
     /// 写文件失败。
     Io(std::io::Error),
+    /// 写、删之前现有的文件读不出来或结构不对：没有修改，原文件保留（参数是给人看的原因，不含密钥）。
+    Unreadable(String),
 }
 
 impl SecretError {
@@ -79,6 +98,7 @@ impl SecretError {
             Self::Unavailable => "SECRET_STORE_UNAVAILABLE",
             Self::Protect => "DPAPI_FAILED",
             Self::Io(_) => "SECRET_STORE_WRITE_FAILED",
+            Self::Unreadable(_) => "SECRET_STORE_UNREADABLE",
         }
     }
 }
@@ -89,6 +109,10 @@ impl std::fmt::Display for SecretError {
             Self::Unavailable => f.write_str(UNAVAILABLE_REASON),
             Self::Protect => f.write_str("Windows 数据保护（DPAPI）加密失败，同步密钥没有保存"),
             Self::Io(e) => write!(f, "保存同步密钥失败：{e}"),
+            Self::Unreadable(why) => write!(
+                f,
+                "同步密钥文件 sync\\{FILE_NAME} 读不出来（{why}）：为了不冲掉里面已有的密钥（包括另一套同步的），这次没有修改它"
+            ),
         }
     }
 }
@@ -100,8 +124,15 @@ pub struct DpapiSecretStore<C: Cipher = Dpapi> {
     path: PathBuf,
     cipher: Option<C>,
     available: bool,
-    /// 读改写之间不让别的写插进来（2.x 靠「先加密，读和写之间没有 await」）。
-    lock: Mutex<()>,
+}
+
+/// 读改写之间不让别的写插进来（2.x 靠「先加密，读和写之间没有 await」）。整个进程一把：宿主里手机同步的连接器与
+/// 多台电脑的管理入口各开一个实例、读改写同一个文件，锁放在实例里就互相挡不住，一边的写会被另一边整份盖掉；
+/// 临时文件名 `<文件>.<pid>.tmp` 在同一进程里也是同一个（评审 min-r1 R1-12）。
+static FILE_LOCK: Mutex<()> = Mutex::new(());
+
+fn file_lock() -> std::sync::MutexGuard<'static, ()> {
+    FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl<C: Cipher> DpapiSecretStore<C> {
@@ -112,7 +143,6 @@ impl<C: Cipher> DpapiSecretStore<C> {
             path: directory.join(FILE_NAME),
             cipher,
             available,
-            lock: Mutex::new(()),
         }
     }
 
@@ -126,6 +156,13 @@ impl<C: Cipher> DpapiSecretStore<C> {
 
     pub fn unavailable_reason(&self) -> Option<&'static str> {
         (!self.available).then_some(UNAVAILABLE_REASON)
+    }
+
+    /// 写、删之前的预检（评审 sync-tail R2-1）：现有文件能不能通过严格读取（不存在、0 字节也算能）。调用方在做
+    /// 远端或本机不可回退的操作之前先查一次，免得做完了才发现密钥存不下来。不查 DPAPI 是否可用（删除不需要）。
+    pub fn check_file(&self) -> Result<(), SecretError> {
+        let _guard = file_lock();
+        load_strict(&self.path).map(|_| ())
     }
 
     /// 没有、解不开、或者不可用都是 `None`。
@@ -152,8 +189,8 @@ impl<C: Cipher> DpapiSecretStore<C> {
                 .protect(value.as_bytes())
                 .ok_or(SecretError::Protect)?,
         );
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut values = load(&self.path);
+        let _guard = file_lock();
+        let mut values = load_strict(&self.path)?;
         match values.iter_mut().find(|(k, _)| k == name.as_str()) {
             Some(entry) => entry.1 = sealed,
             None => values.push((name.as_str().to_owned(), sealed)),
@@ -163,8 +200,8 @@ impl<C: Cipher> DpapiSecretStore<C> {
 
     /// 不可用时也能删（清除不会让明文落盘）。本来就没有就不碰文件。
     pub fn remove(&self, name: SecretName) -> Result<(), SecretError> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut values = load(&self.path);
+        let _guard = file_lock();
+        let mut values = load_strict(&self.path)?;
         let before = values.len();
         values.retain(|(k, _)| k != name.as_str());
         if values.len() == before {
@@ -185,6 +222,31 @@ fn self_test(cipher: &impl Cipher) -> bool {
         return false;
     }
     cipher.unprotect(&sealed).as_deref() == Some(&probe[..])
+}
+
+/// 写、删之前的严格读：文件不存在或是 0 字节才是空；其余读不出来、结构不对的一律报错，不改原文件。
+fn load_strict(path: &Path) -> Result<Vec<(String, String)>, SecretError> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(SecretError::Unreadable(format!("读文件失败：{e}"))),
+    };
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bad = |why: &str| SecretError::Unreadable(why.to_owned());
+    let text = std::str::from_utf8(&bytes).map_err(|_| bad("不是 UTF-8"))?;
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Err(bad("不是 JSON 对象"));
+    };
+    let mut entries = Vec::with_capacity(map.len());
+    for (k, v) in map {
+        match v {
+            serde_json::Value::String(s) => entries.push((k, s)),
+            _ => return Err(bad("有不是字符串的值")),
+        }
+    }
+    Ok(js_order(entries))
 }
 
 /// 文件里的字符串项，按 JS 对象的键序。
@@ -380,9 +442,10 @@ impl<C: Cipher> SecretVault<C> {
         );
     }
 
+    /// DPAPI 可用，且现有文件能通过严格读取（[`DpapiSecretStore::check_file`]）。
     pub fn assert_writable(&self) -> Result<(), SecretError> {
         match self.store.unavailable_reason() {
-            None => Ok(()),
+            None => self.store.check_file(),
             Some(_) => Err(SecretError::Unavailable),
         }
     }

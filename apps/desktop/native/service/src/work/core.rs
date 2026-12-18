@@ -6,10 +6,11 @@
 use crate::write::{Actor, WriteCtx, internal};
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::gate::ChecklistStatus;
-use atm_domain::keys;
+use atm_domain::keys::KeyClass;
 use atm_domain::ownership::{self, Claim, Requester};
 use atm_domain::principal::PrincipalKind;
 use atm_domain::progress::{self, ChecklistWeight, ChildProgress, Progress, ProgressSource};
+use atm_domain::project_keys::ProjectKeys;
 use atm_domain::time::Timestamp;
 use atm_domain::work::{Phase, Status, WaitingOn, WorkState};
 use atm_store::events::{self as store_events, EventError, NewEvent};
@@ -30,6 +31,13 @@ pub(crate) fn event_error(e: EventError) -> DomainError {
         )
         .detail("counter", name),
         EventError::ProjectNotFound(p) => project_not_found(&p),
+        EventError::NumberRangeExhausted(counter) => DomainError::new(
+            ErrorCode::VALIDATION_ERROR,
+            format!("这台电脑在这个项目里的编号 {counter} 已经用完"),
+        )
+        .detail("counter", counter)
+        .reason("NUMBER_RANGE_EXHAUSTED")
+        .detail("reason", "NUMBER_RANGE_EXHAUSTED"),
         other => internal(other),
     }
 }
@@ -232,6 +240,8 @@ pub(crate) struct Work<'a> {
     pub ctx: &'a WriteCtx,
     pub project: String,
     pub code: String,
+    /// 对外编号一律经它输出（ADR-019 §5.3）。从未同步的项目与原来的写法相同。
+    pub keys: ProjectKeys,
     pub now: Timestamp,
     pub now_iso: String,
     /// 最后一条事件的 project_seq。
@@ -252,25 +262,27 @@ pub(crate) struct Work<'a> {
 impl<'a> Work<'a> {
     pub fn open(tx: &'a Transaction<'a>, ctx: &'a WriteCtx) -> Result<Self, DomainError> {
         let project = ctx.scope.id.clone();
-        let row: Option<(String, String)> = tx
+        let row: Option<(String, String, Option<i64>)> = tx
             .query_row(
-                "SELECT code, lifecycle FROM projects WHERE id = ?1",
+                "SELECT code, lifecycle, home_site FROM projects WHERE id = ?1",
                 [&project],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .map_err(db)?;
-        let Some((code, lifecycle)) = row else {
+        let Some((code, lifecycle, home)) = row else {
             return Err(project_not_found(&project));
         };
         if lifecycle == "TRASHED" {
             return Err(crate::project::trashed_error(&code));
         }
+        let keys = crate::keyring::with_home(tx, &project, code.clone(), home)?;
         Ok(Work {
             tx,
             ctx,
             project,
             code,
+            keys,
             now: ctx.now,
             now_iso: ctx.now.to_string(),
             sequence: 0,
@@ -287,7 +299,7 @@ impl<'a> Work<'a> {
     }
 
     pub fn key(&self, local_no: i64) -> String {
-        keys::task_key(&self.code, local_no)
+        self.keys.task(local_no)
     }
 
     pub fn task_key(&self, task: &Task) -> String {
@@ -317,11 +329,23 @@ impl<'a> Work<'a> {
 
     /// W-001：按公开 key 找本项目的任务。找不到时报 WORK_ITEM_NOT_FOUND。
     pub fn load_by_key(&self, reference: &str) -> Result<Task, DomainError> {
-        let found = match keys::parse_task_key(&self.code, reference) {
+        let found = match self.resolve(KeyClass::Task, reference)? {
             Some(no) => self.load_where("local_no = ?2", no)?,
             None => None,
         };
         found.ok_or_else(|| self.not_found(reference))
+    }
+
+    /// 本项目某类条目的编号 → `local_no`（写入语境：对照表里的旧编号返回 `KEY_AMBIGUOUS`）。
+    pub fn resolve(&self, class: KeyClass, reference: &str) -> Result<Option<i64>, DomainError> {
+        crate::keyring::resolve(
+            self.tx,
+            &self.keys,
+            &self.project,
+            class,
+            reference,
+            crate::keyring::Intent::Write,
+        )
     }
 
     pub fn load(&self, id: &str) -> Result<Task, DomainError> {
@@ -463,7 +487,8 @@ impl<'a> Work<'a> {
     }
 
     pub fn next_number(&self, counter: &str) -> Result<i64, DomainError> {
-        store_events::next_number(self.tx, &self.project, counter).map_err(event_error)
+        // 同步过的项目按机器取号（§6.7.1）；从未同步的项目与原来完全相同。
+        atm_store::numbering::next_local_no(self.tx, &self.project, counter).map_err(event_error)
     }
 
     pub fn ulid(&mut self) -> Result<String, DomainError> {
@@ -534,7 +559,7 @@ impl<'a> Work<'a> {
                 params![self.project, id, no, task_id, text, self.ctx.actor.id, self.now_iso],
             )
             .map_err(db)?;
-        Ok(keys::blocker_key(&self.code, no))
+        Ok(self.keys.blocker(no))
     }
 
     /// 写一条任务进度（02 §1.5、§5.5）并发事件（`work.progressed`，带 blocker 时 `work.blocked`）。
@@ -810,7 +835,11 @@ impl<'a> Work<'a> {
     }
 
     /// 任务视图（与 2.x WorkItemView 同名的字段，供回执与 ACK 使用）。
+    ///
+    /// 读之前先落账（ADR-019 §2.6、规格 §6.1.1 ③）：同步中的项目，投影与派生进度在 flush 里算，视图要读到最终值。
+    /// 从未开启同步时什么都不做。
     pub fn view(&self, id: &str) -> Result<Value, DomainError> {
+        atm_store::sync::settle(self.tx).map_err(db)?;
         let t = self.load(id)?;
         let discovered: Option<String> = self
             .tx
@@ -822,10 +851,10 @@ impl<'a> Work<'a> {
             .optional()
             .map_err(db)?;
         let state = t.state;
-        Ok(json!({
+        let mut view = json!({
             "id": t.id,
             "key": self.key(t.local_no),
-            "localNo": t.local_no,
+            "localNo": self.keys.display_no(t.local_no).0,
             "parentId": t.parent_id,
             "parentKey": self.key_of(t.parent_id.as_deref())?,
             "objectiveId": t.objective_id,
@@ -859,7 +888,9 @@ impl<'a> Work<'a> {
             "lastEvidenceAt": t.last_evidence_at,
             "version": t.version,
             "updatedAt": t.updated_at,
-        }))
+        });
+        crate::keyring::put_site(&mut view, &self.keys, t.local_no);
+        Ok(view)
     }
 
     /// 聚合最近的变化（≤ 6 条，新的在前）：VERSION_CONFLICT 的 recent_changes（W-104）。

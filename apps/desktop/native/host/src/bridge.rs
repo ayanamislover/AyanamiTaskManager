@@ -3,12 +3,87 @@
 //! from the entry document, only for listed methods, with typed arguments.
 
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use crate::assets::ipc_source_trusted;
 
-/// Largest renderer → host message (the runtimeRequest body itself is capped at 2 MiB
-/// by the core; this leaves room for JSON escaping).
+/// Largest renderer → host message. The runtimeRequest body is capped by the ui-bridge
+/// (`MAX_ANY_BODY_BYTES`, about 2.7 MiB for a vault write carrying `FILE_MAX` as base64url);
+/// this leaves room for the outer JSON escaping (`bridge_limits_fit_the_largest_vault_write`).
 pub const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+
+/// 渲染端消息的解析预算（评审 r3 P2-02）。深度与 serde_json 相同；数字的文本不超过 32 字节（JS 的
+/// `JSON.stringify` 写出的数最长 24 字节）；值的个数 10 万（消息是小对象，请求体是一个字符串）。
+const MESSAGE_JSON: atm_vault::json::Limits = atm_vault::json::Limits {
+    input: MAX_MESSAGE_BYTES,
+    depth: atm_vault::json::DEPTH_MAX,
+    string: MAX_MESSAGE_BYTES,
+    number: 32,
+    nodes: 100_000,
+};
+
+/// 一条渲染端消息的正文。它可能带着密钥库的值（`runtimeRequest` 的请求体，ADR-020 §2.3）：`Debug` 只给长度，
+/// 离开作用域清零（评审 r1 P1-02）。
+pub struct Message(Zeroizing<String>);
+
+impl Message {
+    /// 接管 wry 交来的请求（评审 r2 P1-02）：wry 0.55 的 IPC 回调按值拿到 `Request<String>`，正文就是这一份 Rust
+    /// 字符串，这里把它整个移进会清零的容器（不复制）。返回消息来源（顶层文档的 URL）与正文。
+    pub fn from_request(request: wry::http::Request<String>) -> (String, Self) {
+        let source = request.uri().to_string();
+        (source, Self(Zeroizing::new(request.into_body())))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Message({} bytes)", self.0.len())
+    }
+}
+
+/// 一次调用的参数。同 [`Message`]：可能带着密钥库的值，`Debug` 只给个数，离开作用域把全部字符串抹掉。
+#[derive(Clone, PartialEq, Default)]
+pub struct Args(Vec<Value>);
+
+impl Args {
+    pub fn new(args: Vec<Value>) -> Self {
+        Self(args)
+    }
+
+    /// 交出参数（不带值的宿主方法：Agent 接入等）。交出之后这里是空的。
+    pub fn take(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl std::ops::Deref for Args {
+    type Target = [Value];
+    fn deref(&self) -> &[Value] {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Args {
+    fn deref_mut(&mut self) -> &mut [Value] {
+        &mut self.0
+    }
+}
+
+impl Drop for Args {
+    fn drop(&mut self) {
+        self.0.iter_mut().for_each(atm_vault::plain::scrub_json);
+    }
+}
+
+impl std::fmt::Debug for Args {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Args({} values)", self.0.len())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Local {
@@ -79,7 +154,7 @@ fn method(name: &str) -> Option<Method> {
 pub struct Call {
     pub id: u64,
     pub method: Method,
-    pub args: Vec<Value>,
+    pub args: Args,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,7 +215,12 @@ pub fn parse(source: &str, body: &str) -> Result<Call, Rejected> {
     if body.len() > MAX_MESSAGE_BYTES {
         return Err(Rejected::TooLarge);
     }
-    let value: Value = serde_json::from_str(body).map_err(|_| Rejected::Malformed)?;
+    // 会清零的解析（评审 r2 P1-03）：`body` 这一层是被再次转义的整段请求体，交给 serde_json 会先进它内部的临时
+    // 缓冲；这里由我们自己解码，解析到一半失败时已经解出的字符串随之抹掉。解析结果由会清零的 [`Doc`] 持有：
+    // 参数原样移出（不复制），其余在这次调用结束时抹掉。
+    let mut whole =
+        atm_vault::json::parse(body.as_bytes(), &MESSAGE_JSON).map_err(|_| Rejected::Malformed)?;
+    let value = &mut *whole;
     let id = value
         .get("id")
         .and_then(Value::as_u64)
@@ -149,12 +229,16 @@ pub fn parse(source: &str, body: &str) -> Result<Call, Rejected> {
         .get("method")
         .and_then(Value::as_str)
         .ok_or(Rejected::Malformed)?;
-    let args = value
-        .get("args")
-        .and_then(Value::as_array)
-        .ok_or(Rejected::Malformed)?
-        .clone();
-    let method = method(name).ok_or(Rejected::UnknownMethod)?;
+    let method = method(name);
+    let args = match value.get_mut("args").map(Value::take) {
+        Some(Value::Array(items)) => Args::new(items),
+        Some(mut other) => {
+            atm_vault::plain::scrub_json(&mut other);
+            return Err(Rejected::Malformed);
+        }
+        None => return Err(Rejected::Malformed),
+    };
+    let method = method.ok_or(Rejected::UnknownMethod)?;
     if !arguments_valid(&method, &args) {
         return Err(Rejected::Arguments);
     }
@@ -329,6 +413,139 @@ mod tests {
             .method,
             Method::Core("runtimeRequest")
         );
+    }
+
+    /// 评审 r1 P1-02、P1-06：最大的合法密钥库写入（`FILE_MAX` 的 base64url、最长的名字、全部转义的备注）装得进
+    /// 一条渲染端消息，宿主与 ui-bridge 都收；消息与参数的 `Debug` 不外显内容。
+    #[test]
+    fn bridge_limits_fit_the_largest_vault_write() {
+        use atm_vault::limits::{FILE_MAX, NAME_MAX, NOTE_MAX};
+        let b64 = "A".repeat(FILE_MAX / 3 * 4 + 3);
+        let body = serde_json::to_string(&json!({
+            "name": "N".repeat(NAME_MAX),
+            "kind": "file",
+            "valueBase64": b64,
+            "note": "\u{1}".repeat(NOTE_MAX),
+            "version": i64::MAX,
+        }))
+        .unwrap();
+        assert!(
+            body.len() <= atm_ui_bridge::vault::WRITE_BODY_MAX,
+            "{}",
+            body.len()
+        );
+        assert!(
+            body.len() > atm_ui_bridge::MAX_BODY_BYTES,
+            "the old 2 MiB limit would refuse it"
+        );
+        let message = serde_json::to_string(&json!({
+            "id": 7,
+            "method": "runtimeRequest",
+            "args": [{"path": "/api/v1/vault/items/X", "method": "PATCH", "body": body}],
+        }))
+        .unwrap();
+        assert!(message.len() <= MAX_MESSAGE_BYTES, "{}", message.len());
+        let mut call = parse(SOURCE, &message).unwrap();
+        assert_eq!(call.method, Method::Core("runtimeRequest"));
+        let shown = format!(
+            "{call:?} {:?}",
+            Message::from_request(wry::http::Request::new(message.clone())).1
+        );
+        assert!(
+            !shown.contains("AAAA") && !shown.contains("NNNN"),
+            "{shown}"
+        );
+        let ui = crate::ui_api::parse(&mut call.args[0]).unwrap();
+        assert_eq!(ui.body.as_ref().unwrap().len(), body.len());
+    }
+
+    /// 评审 r2 P1-02：IPC 接收边界接管 wry 交来的那一份正文（同一块内存，不复制）；宿主的 IPC 回调用的就是它。
+    #[test]
+    fn the_ipc_body_is_taken_over_not_copied() {
+        let text = format!(
+            "{{\"id\":1,\"method\":\"getAutoLaunch\",\"args\":[]}}{}",
+            " ".repeat(64)
+        );
+        let at = text.as_ptr();
+        let request = wry::http::Request::builder()
+            .uri(SOURCE)
+            .body(text)
+            .unwrap();
+        let (source, message) = Message::from_request(request);
+        assert_eq!(source, SOURCE);
+        assert_eq!(message.as_str().as_ptr(), at);
+        assert!(parse(&source, message.as_str()).is_ok());
+        let app = include_str!("app.rs");
+        let handler = app
+            .split(".with_ipc_handler(")
+            .nth(1)
+            .and_then(|rest| rest.split(".with_navigation_handler(").next())
+            .expect("the IPC handler");
+        assert!(
+            handler.contains("bridge::Message::from_request(request)"),
+            "{handler}"
+        );
+        assert!(!handler.contains("request.body()"), "{handler}");
+    }
+
+    /// 评审 r2 P1-03：渲染端消息在每条路径上（成功后析构、参数类型不对、未知方法、JSON 语法错误）都不留下没抹掉
+    /// 的请求体：`body` 那一层由我们自己解码（不经 serde_json 的临时缓冲），释放前被写成全零。
+    #[test]
+    fn renderer_messages_are_scrubbed_on_every_path() {
+        let body =
+            r#"{"name":"K","kind":"env","valueBase64":"U0VOVElORUwtMDEyMzQ1Njc4OQ","note":"a\nb"}"#;
+        let request = |method: &str, extra: &str| {
+            serde_json::to_string(&json!({
+                "id": 3,
+                "method": method,
+                "args": [{"path": "/api/v1/vault/items", "method": "POST", "body": body, "x": extra}],
+            }))
+            .unwrap()
+        };
+        let good = request("runtimeRequest", "");
+        let cases = [
+            ("success", good.clone(), true),
+            ("arguments", request("setAutoLaunch", ""), false),
+            ("unknown", request("noSuchMethod", ""), false),
+            ("syntax", format!("{},", &good[..good.len() - 1]), false),
+        ];
+        for (name, message, ok) in cases {
+            atm_vault::plain::observe::start();
+            let parsed = parse(SOURCE, &message);
+            assert_eq!(parsed.is_ok(), ok, "{name}");
+            drop(parsed);
+            let seen = atm_vault::plain::observe::finish();
+            assert!(
+                seen.iter().any(|b| b.len() == body.len()),
+                "{name}: {:?}",
+                seen.iter().map(Vec::len).collect::<Vec<_>>()
+            );
+            assert!(
+                seen.iter().all(|b| b.iter().all(|&x| x == 0)),
+                "{name}: a scrubbed string still holds data"
+            );
+        }
+    }
+
+    /// 评审 r3 P2-02：渲染端消息有解析预算。值的个数、数字长度超出时整条拒绝（4 MiB 以内也一样）。
+    #[test]
+    fn renderer_messages_have_a_parse_budget() {
+        let many = format!(
+            r#"{{"id":1,"method":"copyText","args":[[{}]]}}"#,
+            vec!["0"; MESSAGE_JSON.nodes].join(",")
+        );
+        assert!(many.len() < MAX_MESSAGE_BYTES);
+        assert_eq!(parse(SOURCE, &many).unwrap_err(), Rejected::Malformed);
+        let ok = format!(
+            r#"{{"id":1,"method":"getAutoLaunch","args":[],"x":{}}}"#,
+            "1".repeat(MESSAGE_JSON.number)
+        );
+        assert!(parse(SOURCE, &ok).is_ok());
+        let digits = format!(
+            r#"{{"id":1,"method":"getAutoLaunch","args":[],"x":{}}}"#,
+            "1".repeat(MESSAGE_JSON.number + 1)
+        );
+        assert_eq!(parse(SOURCE, &digits).unwrap_err(), Rejected::Malformed);
     }
 
     /// W8h：选数据来源只收两个取值；别的（含大小写不同、数组、对象）在桥上就被拒，到不了宿主。

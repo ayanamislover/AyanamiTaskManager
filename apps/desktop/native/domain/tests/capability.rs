@@ -19,12 +19,14 @@ fn phone() -> Principal {
     Principal::verified_phone("space".into(), "device".into(), "command".into())
 }
 
-/// M-05：USER_ONLY 集合的数量与名单（替代 2.x 的 `>= 25` 下限）。改小、漏项都会变红。
+/// M-05：User 有、Agent 没有的能力（不分读写，ADR-020 §7.4）的数量与名单（替代 2.x 的 `>= 25` 下限）。
+/// 改小、漏项都会变红。用户专属的读能力（`sync.status`、`vault.read`……）也在：只按 `is_user_only()`（只认写）
+/// 枚举会漏掉它们。
 #[test]
 fn m05_user_only_snapshot() {
     let mut got: Vec<&str> = Capability::ALL
         .iter()
-        .filter(|c| c.is_user_only())
+        .filter(|c| c.is_user_exclusive())
         .map(|c| c.as_str())
         .collect();
     got.sort_unstable();
@@ -32,14 +34,17 @@ fn m05_user_only_snapshot() {
         "agents.install_mcp",
         "agents.manage",
         "agents.profile_switch",
+        "agents.read",
         "backup.create_manual",
         "backup.restore_scope",
         "dispatch.cancel",
         "dispatch.configure",
         "dispatch.launch",
+        "dispatch.status",
         "export.create",
         "import.apply",
         "knowledge.archive",
+        "knowledge.preview_record",
         "knowledge.user_edit",
         "metrics.refresh",
         "notification.mode_set",
@@ -53,8 +58,10 @@ fn m05_user_only_snapshot() {
         "project_update.draft",
         "project_update.publish",
         "saved_view.manage",
+        "saved_view.read",
         "session.force_close",
         "session.git_refresh",
+        "settings.read",
         "settings.write",
         "shell.autostart",
         "shell.clipboard_write",
@@ -63,18 +70,25 @@ fn m05_user_only_snapshot() {
         "sync.configure",
         "sync.pairing_create",
         "sync.reset",
+        "sync.status",
         "sync.test_relay",
         "update.apply",
         "update.check",
+        "update.status",
+        "vault.grant",
+        "vault.read",
+        "vault.reveal",
+        "vault.sync_configure",
+        "vault.write",
     ];
     expected.sort_unstable();
     assert_eq!(got, expected);
 }
 
-/// 每一项 USER_ONLY：Agent 被拒且是 USER_AUTHORIZATION_REQUIRED；阳性对照 User 放行。
+/// 每一项 User 有、Agent 没有的能力（读写都算）：Agent 被拒且是 USER_AUTHORIZATION_REQUIRED；阳性对照 User 放行。
 #[test]
 fn m01_agent_is_refused_every_user_only_capability() {
-    for &cap in Capability::ALL.iter().filter(|c| c.is_user_only()) {
+    for &cap in Capability::ALL.iter().filter(|c| c.is_user_exclusive()) {
         let err = require(&agent(), cap).unwrap_err();
         assert_eq!(
             err.code,
@@ -237,6 +251,7 @@ fn m12_system_job_snapshot() {
         ("agents.docs", vec!["agents.docs_install"]),
         ("memory.release", vec!["memory.release"]),
         ("keepalive", vec![]),
+        ("vault.cleanup", vec!["vault.cleanup"]),
     ];
     assert_eq!(got, expected);
     // P-009 反例：maintenance 不能做用户决定。
@@ -276,6 +291,8 @@ fn agent_session_column() {
             "record.create",
             "record.feedback",
             "knowledge.agent_save",
+            // ADR-020 §7.4、规格 §8.3：运行属于发起它的会话（查询与取消也按会话核对）。
+            "vault.run",
         ]
     );
     // 只对 Agent 有意义：Agent 没有的能力不应标「需 session」。

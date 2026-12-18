@@ -31,6 +31,11 @@ pub fn test_root() -> PathBuf {
 }
 
 pub fn world(name: &str) -> World {
+    world_with(name, |svc, _| svc)
+}
+
+/// 同 [`world`]，服务建好后再经 `build` 加东西（例如接上密钥库：`build` 拿到测试目录）。
+pub fn world_with(name: &str, build: impl FnOnce(Service, &std::path::Path) -> Service) -> World {
     let dir = test_root().join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -51,7 +56,7 @@ pub fn world(name: &str) -> World {
             )
         })
         .unwrap();
-    let svc = Arc::new(
+    let svc = Arc::new(build(
         Service::new(store)
             .with_backups_root(dir.join("backups"))
             .with_exchange(atm_service::exchange::ExchangeConfig {
@@ -59,7 +64,8 @@ pub fn world(name: &str) -> World {
                 legacy_exports: Some(dir.join("L").join("exports")),
                 app_version: "3.0.0-test".into(),
             }),
-    );
+        &dir,
+    ));
     let runtime: atm_ui_bridge::RuntimeStatus = Arc::new(
         || json!({ "version": "3.0.0-test", "conversion": { "phase": "PUBLISHED", "generation": "G-test" } }),
     );

@@ -64,6 +64,7 @@ import {
   type ShortcutFields,
 } from "./windows-text.js";
 import { languageArg, withLanguage, type ScriptLanguage } from "./language-env.js";
+import { holdHiddenDesktop, runOnHiddenDesktop } from "./hidden-desktop.js";
 import { REPAIR_SHORTCUT_NAMES, repairShortcutName } from "./product-install-sites.js";
 
 const root = resolve(process.cwd());
@@ -251,6 +252,30 @@ function runSetup(
     timeout: 240_000,
   });
   return result.status ?? -1;
+}
+
+/**
+ * 这一步拉起的宿主会自己开窗（setup 事务里数据来源冲突，宿主把「选择数据来源」端出来）：setup 与它拉起的
+ * 进程都开在隐藏桌面上（scripts/hidden-desktop.ts），用户桌面上不出窗口。
+ */
+function runSetupOffDesktop(
+  sandbox: Sandbox,
+  setup: string,
+  args: string[],
+  extra: Record<string, string> = {},
+): number {
+  return (
+    runOnHiddenDesktop(setup, args, { cwd: root, env: sandbox.env(extra), timeout: 240_000 }) ?? -1
+  );
+}
+
+/** 用户自己启动（根启动器、不带参数）：宿主开窗。开在隐藏桌面上，见 {@link runSetupOffDesktop}。 */
+function userStartOffDesktop(sandbox: Sandbox): number | null {
+  return runOnHiddenDesktop(join(sandbox.install, "AyanamiTaskManager.exe"), [], {
+    cwd: root,
+    env: sandbox.env(),
+    timeout: 240_000,
+  });
 }
 
 function runLauncher(sandbox: Sandbox, args: string[]): SpawnSyncReturns<string> {
@@ -667,7 +692,7 @@ async function scenarioKeepalive(pkg: Packages): Promise<void> {
   );
 
   process.stdout.write(`[${currentScenario}] the user starts ATM: breaker reset, user told why\n`);
-  check("launcher (the user's start) exits 0", runLauncher(sandbox, []).status === 0);
+  check("launcher (the user's start) exits 0", userStartOffDesktop(sandbox) === 0);
   check(
     `service running ${VERSION_A}`,
     await until(() => sandbox.serviceVersion() === VERSION_A, 30_000),
@@ -700,7 +725,7 @@ async function scenarioKeepalive(pkg: Packages): Promise<void> {
   check("this logon is known (whoami /logonid)", logon !== null);
   writeFileSync(quitPath, JSON.stringify({ logon, at: new Date().toISOString() }));
   await noRecovery(sandbox, "quit in this logon", "UserQuit");
-  check("launcher (the user's start) exits 0", runLauncher(sandbox, []).status === 0);
+  check("launcher (the user's start) exits 0", userStartOffDesktop(sandbox) === 0);
   check(
     "the user's start serves and clears the marker",
     (await until(() => sandbox.serviceVersion() === VERSION_A, 30_000)) && !existsSync(quitPath),
@@ -2501,7 +2526,8 @@ async function scenarioV2V3(pkg: Packages): Promise<void> {
   const started = Date.now();
   // Drill-only wait budget (first progress 60 s, stall 5 s, cap 40 s): a stall rule that still
   // applied would end the wait 5 s after the conflict; the cap ends it instead.
-  const code = runSetup(sandbox, pkg3().setup, ["install", pkg3().manifest, "--quiet"], {
+  // 宿主在冲突上把「选择数据来源」端出来：开在隐藏桌面上。
+  const code = runSetupOffDesktop(sandbox, pkg3().setup, ["install", pkg3().manifest, "--quiet"], {
     ATM_SETUP_WAIT_SECS: "60,5,40",
   });
   const waited = (Date.now() - started) / 1000;
@@ -2620,12 +2646,13 @@ async function scenarioV2V3Faults(pkg: Packages): Promise<void> {
       let outcome = planned;
       if (point === "SPAWNED:START") {
         // The host checks its admission right after it is spawned. Setup already gone (the
-        // lock free): it runs its own `atm-setup --recover` (no --quiet) and waits on it — that
+        // lock free): it runs its own `atm-setup --recover --quiet` and waits on it (nothing else
+        // recovers between setup's death and the launcher start below) — that
         // recovery must not take over the host waiting on it (W8b); it undoes. Setup still
         // alive: the host was admitted as this START and converts; the launcher's recovery
         // then takes its wait over and commits (LEASED:START's path).
         const orphan = await until(
-          () => sandbox.since(beforeSetup).includes('["--recover"] root='),
+          () => sandbox.since(beforeSetup).includes('["--recover", "--quiet"] root='),
           15_000,
         );
         exercised ||= orphan;
@@ -2718,6 +2745,8 @@ async function main(): Promise<void> {
     ? process.argv[process.argv.indexOf("--only") + 1]!.split(",")
     : null;
   const pkg = packages(process.argv.includes("--rebuild-packages"));
+  // 开窗的那几步在隐藏桌面上（runSetupOffDesktop、userStartOffDesktop）：桌面攥到演练结束。
+  const desktop = await holdHiddenDesktop(root);
   // 演练用的假 Electron 与 job-runner 是 drill 构建的 examples：构建包之后才一定在。
   if (!existsSync(fakeElectron)) throw new Error(`DRILL_FAKE_ELECTRON_MISSING: ${fakeElectron}`);
   const scenarios: Array<[string, (pkg: Packages) => Promise<void>]> = [
@@ -2764,6 +2793,7 @@ async function main(): Promise<void> {
     `\n${results.length - failed.length}/${results.length} checks passed → ${join(drillRoot, "report.json")}\n`,
   );
   process.exitCode = failed.length === 0 ? 0 : 1;
+  desktop.release();
 }
 
 await main();

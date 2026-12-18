@@ -13,8 +13,16 @@ atm-domain = { path = "../domain" }
 # W5h2：工程指标的扫描（只读 git 与文件）。
 atm-metrics = { path = "../metrics" }
 atm-store = { path = "../store" }
+# 加密密钥库（ADR-020）：常量、本机条目密文、明文类型、keyring 文件。
+atm-vault = { path = "../vault" }
+# 密钥库上云（ATM-D-797）：vrev 里的 HLC 交给 `atm_store::sync::clock::absorb_hlc`。
+atm-sync-protocol = { path = "../sync-protocol" }
 rusqlite = "0.39"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
 unicode-normalization = "0.1"
+
+[dev-dependencies]
+# 守卫①：解开导出的项目包逐条搜索（与 atm-store 同一版本，只要 deflate）。
+zip = { version = "9.9", default-features = false, features = ["deflate"] }

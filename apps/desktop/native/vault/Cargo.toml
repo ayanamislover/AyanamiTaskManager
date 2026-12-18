@@ -1,0 +1,53 @@
+[package]
+name = "atm-vault"
+version = "0.0.0"
+description = "ATM encrypted secret vault (ADR-020, docs/secrets-vault.md): constants, lp/b32c encodings, local item encryption, plaintext types and the DPAPI-sealed keyring file"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[features]
+# 测试用的清零观察点（`plain::observe`，评审 r2 P2-02）：只由其他 crate 的 dev-dependencies 打开，不进正式构建。
+observe = []
+
+[dependencies]
+# 与 atm-sync-protocol 同一版本（AES-256-GCM、HKDF-SHA256、SHA-256）：阶段 A 不新增依赖（ADR-020「后果」）。
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+hkdf = "0.12"
+sha2 = "0.10"
+serde = { workspace = true }
+serde_json = { workspace = true }
+# 明文与钥匙离开作用域清零（ADR-020 §2.3）；已在依赖树里。
+zeroize = "1"
+# base64url 与系统随机源（同步规格 §2.7、密钥库规格 §4.1：取不到随机数就拒绝）。
+atm-sync-protocol = { path = "../sync-protocol" }
+# 遮罩器（规格 §6.8）：最左最长的 Aho–Corasick 自动机（WI-03）。规格 §10 指定的实现。
+aho-corasick = "1"
+
+# keyring 文件的受保护 ACL（当前用户 + SYSTEM）、写穿透改名。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Threading",
+  # 运行器（WI-03）：Job、管道、取消同步读、系统目录。
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
+  "Win32_System_SystemInformation",
+] }
+
+# 批处理验收用的 argv 打印器（规格 §6.11 验收）：把收到的参数逐项写到 stdout。只给 `tests/runner.rs` 用。
+[[bin]]
+name = "atm-vault-test-child"
+path = "src/bin/test_child.rs"
+test = false
+doc = false
+
+[dev-dependencies]
+# 会清零的 JSON 解析器与 serde_json 的差分属性测试（评审 r3 P2-01）：只在测试里用。
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }

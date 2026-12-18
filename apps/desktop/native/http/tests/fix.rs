@@ -78,6 +78,7 @@ fn every_code_yields_an_executable_fix() {
         json!({"candidates": ["S1", "S2"], "resolution": "session"}),
         json!({"did_you_mean": [w.project]}),
         json!({"reasons": [{"code": "CHECKLIST_INCOMPLETE", "checklist_id": "C1", "status": "TODO"}]}),
+        json!({"input": w.task, "candidates": [{"key": "ATM-S1-T-0001", "site": 1, "siteName": null, "title": "t", "version": 4}]}),
     ];
     for details in &hints {
         sweep(&w, &agent, "atm_task_patch", patch.clone(), details.clone());
@@ -85,6 +86,113 @@ fn every_code_yields_an_executable_fix() {
         sweep(&w, &agent, "atm_begin", begin.clone(), details.clone());
         sweep(&w, &agent, "atm_task_get", read.clone(), details.clone());
     }
+}
+
+/// KEY_AMBIGUOUS（规格 §6.7.3）：fix 是原调用把输入的编号换成第一个候选；带 expected_version 的换成候选版本。
+#[test]
+fn an_ambiguous_key_is_retried_with_the_first_candidate() {
+    let w = world("fix-key-ambiguous");
+    let agent = Principal::authenticated_agent(None);
+    let tool = tools::find("atm_task_patch").unwrap();
+    let candidates = json!([
+        {"key": "ATM-S1-T-0001", "site": 1, "siteName": null, "title": "a", "version": 7},
+        {"key": "ATM-T-0002", "site": null, "siteName": null, "title": "b", "version": 3},
+    ]);
+    for (args, want) in [
+        (
+            json!({"session": w.session, "task_key": "atm-t-0001", "operation": "start"}),
+            json!({"session": w.session, "task_key": "ATM-S1-T-0001", "operation": "start"}),
+        ),
+        (
+            json!({"session": w.session, "items": [
+                {"task_key": "ATM-T-0001", "operation": "edit", "expected_version": 2, "title": "ATM-T-0001",
+                 "description": "ATM-T-0001", "acceptance": ["ATM-T-0001"]},
+                {"task_key": "ATM-T-0009", "operation": "start"},
+            ]}),
+            // 只换装编号的参数：标题、正文、验收条件里同样的文字原样保留。
+            json!({"session": w.session, "items": [
+                {"task_key": "ATM-S1-T-0001", "operation": "edit", "expected_version": 7, "title": "ATM-T-0001",
+                 "description": "ATM-T-0001", "acceptance": ["ATM-T-0001"]},
+                {"task_key": "ATM-T-0009", "operation": "start"},
+            ]}),
+        ),
+        (
+            // 编号出现在引用参数里（不是操作目标）：只换引用，expected_version 不动；
+            // 纯文本证据（Evidence::Text）与 url 证据、note 原样（评审第 2 轮 P1-01）。
+            json!({"session": w.session, "task_key": "ATM-T-0009", "operation": "edit", "expected_version": 2,
+                   "depends_on": ["ATM-T-0001"], "note": "ATM-T-0001",
+                   "evidence": [{"kind": "atm_task", "value": "ATM-T-0001"}, {"kind": "url", "value": "ATM-T-0001"}, "ATM-T-0001"]}),
+            json!({"session": w.session, "task_key": "ATM-T-0009", "operation": "edit", "expected_version": 2,
+                   "depends_on": ["ATM-S1-T-0001"], "note": "ATM-T-0001",
+                   "evidence": [{"kind": "atm_task", "value": "ATM-S1-T-0001"}, {"kind": "url", "value": "ATM-T-0001"}, "ATM-T-0001"]}),
+        ),
+        (
+            // 歧义的是操作目标，同一请求里有一模一样的纯文本证据：只换 task_key 与版本。
+            json!({"session": w.session, "task_key": "ATM-T-0001", "operation": "complete", "expected_version": 2,
+                   "evidence": ["ATM-T-0001", "cargo test 全绿"], "note": "ATM-T-0001"}),
+            json!({"session": w.session, "task_key": "ATM-S1-T-0001", "operation": "complete", "expected_version": 7,
+                   "evidence": ["ATM-T-0001", "cargo test 全绿"], "note": "ATM-T-0001"}),
+        ),
+    ] {
+        let args = args.as_object().unwrap().clone();
+        let ctx = Ctx {
+            svc: &w.svc,
+            principal: &agent,
+            tool,
+            args: &args,
+        };
+        let e = DomainError::new(ErrorCode::KEY_AMBIGUOUS, "两种含义")
+            .reason("RENUMBERED")
+            .detail("input", "ATM-T-0001")
+            .detail("candidates", candidates.clone());
+        let envelope = serde_json::to_value(fix::envelope(e, Committed::No, &ctx)).unwrap();
+        fix::check(&envelope).unwrap();
+        assert_eq!(envelope["fix"]["kind"], "call", "{envelope}");
+        assert_eq!(envelope["fix"]["call"]["name"], "atm_task_patch");
+        let mut got = envelope["fix"]["call"]["arguments"].clone();
+        // 调用另外补上的上下文（项目、op_id）不在比较之内。
+        if let Some(m) = got.as_object_mut() {
+            m.remove("op_id");
+            m.remove("project");
+        }
+        assert_eq!(got, want, "{envelope}");
+    }
+}
+
+/// KEY_AMBIGUOUS（`PROJECT_CODE`）：编号本身不变，带上第一个候选的项目重试。
+#[test]
+fn a_project_code_ambiguity_is_retried_with_the_first_project() {
+    let w = world("fix-project-code");
+    let agent = Principal::authenticated_agent(None);
+    let tool = tools::find("atm_task_get").unwrap();
+    let args = json!({"task_key": "ATM-S2-T-0012", "max_chars": 300})
+        .as_object()
+        .unwrap()
+        .clone();
+    let ctx = Ctx {
+        svc: &w.svc,
+        principal: &agent,
+        tool,
+        args: &args,
+    };
+    let e = DomainError::new(ErrorCode::KEY_AMBIGUOUS, "两个项目")
+        .reason("PROJECT_CODE")
+        .detail("input", "ATM-S2-T-0012")
+        .detail(
+            "candidates",
+            json!([
+                {"key": "ATM-S2-T-0012", "project": "ATM", "site": 2, "siteName": null, "title": "a", "version": 1},
+                {"key": "ATM-S2-T-0012", "project": "ATM-S2", "site": null, "siteName": null, "title": "b", "version": 1},
+            ]),
+        );
+    let envelope = serde_json::to_value(fix::envelope(e, Committed::No, &ctx)).unwrap();
+    fix::check(&envelope).unwrap();
+    assert_eq!(envelope["fix"]["kind"], "call", "{envelope}");
+    assert_eq!(envelope["fix"]["call"]["arguments"]["project"], "ATM");
+    assert_eq!(
+        envelope["fix"]["call"]["arguments"]["task_key"],
+        "ATM-S2-T-0012"
+    );
 }
 
 /// 任务相关的错误带 state：当前版本、状态、领取者是不是自己、合法操作。
@@ -1047,4 +1155,37 @@ fn the_atomic_complete_fix_carries_takeover_to_start() {
         json!("DONE"),
         "{done}"
     );
+}
+
+/// ATM-T-1280：会报 SESSION_REQUIRED 的读工具（不带 project 也不带 session），照 fix 补一次就成功。
+/// fix 只指向工具发布了的参数（`fix::check` 的守卫）；atm_task_get 以前把 session 藏起来不发布。
+#[test]
+fn following_the_session_required_fix_once_succeeds() {
+    let w = world("fix-session-required");
+    let cases = [
+        ("core", "atm_brief", json!({})),
+        ("core", "atm_task_list", json!({})),
+        ("core", "atm_task_get", json!({"task_key": w.task})),
+        ("core", "atm_delta", json!({})),
+    ];
+    for (profile, tool, args) in cases {
+        let r = call(&w, profile, tool, args.clone());
+        let e = &r["structuredContent"];
+        assert_eq!(e["code"], json!("SESSION_REQUIRED"), "{tool}: {r}");
+        assert_eq!(e["fix"]["kind"], json!("add_param"), "{tool}: {e}");
+        let param = e["fix"]["param"].as_str().unwrap();
+        let value = match param {
+            "session" => &w.session,
+            "project" => &w.project,
+            other => panic!("{tool}: unexpected param {other}"),
+        };
+        let mut fixed = args.clone();
+        fixed[param] = json!(value);
+        let again = call(&w, profile, tool, fixed);
+        assert_ne!(
+            again["isError"],
+            json!(true),
+            "{tool} after adding {param}: {again}"
+        );
+    }
 }
