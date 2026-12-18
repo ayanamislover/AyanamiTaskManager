@@ -992,10 +992,23 @@ fn a_large_item_is_received_in_one_round_while_every_read_is_rate_limited() {
         relay.state().faults.is_empty(),
         "every limited read was retried"
     );
-    let id = item(&b, "cert.der").expect("received in the join round")["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let Some(received) = item(&b, "cert.der") else {
+        // 只在 CI 上复现过（本机 1/2/32 线程、满负载都过）：失败时把回执、状态与中继请求都打出来。
+        let requests: Vec<String> = relay
+            .state()
+            .requests
+            .iter()
+            .map(|r| format!("{} {} {:?}", r.method, r.url, r.key))
+            .collect();
+        panic!(
+            "not received in the join round\njoined: {joined}\nB status: {}\nB vault_sync: {}\nrequests ({}):\n{}",
+            db.status(&user()).unwrap(),
+            scalar(&b, "SELECT count(*) FROM vault_sync"),
+            requests.len(),
+            requests.join("\n")
+        );
+    };
+    let id = received["id"].as_str().unwrap().to_owned();
     let (got, _) = open_raw(&b, "vault_items", "id", &id);
     assert!(got == value, "B decrypts the same bytes");
 }
