@@ -420,6 +420,7 @@ impl Surface {
         let link = Link {
             code: &code,
             refs: &refs,
+            svc: &self.svc,
         };
         let mut out = Vec::with_capacity(items.len());
         for m in items {
@@ -963,13 +964,15 @@ enum Linked {
 struct Link<'a> {
     code: &'a str,
     refs: &'a [String],
+    svc: &'a atm_service::write::Service,
 }
 
 impl Link<'_> {
-    /// 形如本项目任务 key 的按已有任务；本批的 client_ref 原样；从 1 开始的序号换成那一条的引用名。
+    /// 本项目认得出的任务编号按已有任务（编号查询的公共规则 `Service::task_key_kind`：从未同步的项目只认原来的写法，
+    /// 同步过的另认机器段、`~` 后缀、`CODE~<ULID>`）；本批的 client_ref 原样；从 1 开始的序号换成那一条的引用名。
     fn resolve(&self, v: &str) -> Linked {
         let t = v.trim();
-        if atm_domain::keys::parse_task_key(self.code, t).is_some() {
+        if self.svc.task_key_kind(self.code, t) != atm_service::TaskKeyKind::NotAKey {
             return Linked::Key(t.to_owned());
         }
         if self.refs.iter().any(|r| r == t) {

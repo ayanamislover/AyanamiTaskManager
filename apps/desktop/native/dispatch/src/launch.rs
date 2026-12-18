@@ -20,6 +20,22 @@ pub fn task_key_ok(key: &str) -> bool {
         && number.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// 进命令行的字符安全校验（不是编号语法）：大写字母开头，只有大写字母、数字、`-`、`~`。不限长度：入口拿它
+/// 看原始输入，补零写法（`ATM-S2-T-` 加 60 个 `0` 再加 `1`）照样合法，长短由公共解析判断（评审第 4 轮 P1-02）。
+/// 编号的语义一律由服务的公共查询判断（`Service::task_key_kind`）；这里只保证 `--name "ATM · <key>"` 经
+/// cmd.exe 转发时没有可注入的字符。同步过的项目的服务输出编号（机器段、`~` 后缀、`CODE~<ULID>`，项目代码
+/// 可以含连字符，例如 `A-T-B`、`MY-APP`）都满足。
+pub fn command_safe_key(key: &str) -> bool {
+    let mut b = key.bytes();
+    b.next().is_some_and(|c| c.is_ascii_uppercase())
+        && b.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-' || c == b'~')
+}
+
+/// 进命令行的规范编号最长多少（只约束同步写法；原来的写法照原来不限长）。服务输出的规范编号最长 39 个字符
+/// （代码 12 + `-S` + 机器号 + `-T-` + 号 + `~` 后缀，或 `CODE~<ULID>`），64 留足余量。这条只作用于实际启动用的
+/// 规范编号（派单记录里保存的 `task.key`），不作用于入口的原始输入。
+pub const LAUNCH_KEY_MAX: usize = 64;
+
 /// `^[0-9a-z]{1,16}-[0-9a-f]{8}$`：毫秒时间的 base36 + 8 位随机 hex，按字典序大致就是时间序。
 pub fn run_id_ok(run: &str) -> bool {
     let Some((time, random)) = run.split_once('-') else {
@@ -95,7 +111,9 @@ pub fn claude_arguments(
     key: &str,
     config: &DispatchConfig,
 ) -> Result<Vec<String>, DispatchError> {
-    if !task_key_ok(key) {
+    // 到这里的键是入口准入之后服务按 ProjectKeys 输出的规范编号（派单记录里的 `task.key`）：只做命令行的字符
+    // 安全校验与规范编号的长度上限，不再判断编号语法（原来的写法本来就满足；入口的格式校验见 dispatcher 的 enqueue）。
+    if !task_key_ok(key) && !(command_safe_key(key) && key.len() <= LAUNCH_KEY_MAX) {
         return Err(invalid(format!("任务键格式不合法：{key}")));
     }
     if !uuid_ok(session_id) {
@@ -246,81 +264,8 @@ pub fn launch_command(
     })
 }
 
-/// 从宿主环境继承时要去掉的变量（2.x `HOST_SESSION_ENV`）：它们属于「当前这个 Claude 会话」或 ATM 的用户凭证，
-/// 继承下去会把派单会话串到宿主会话上（或把不该给 Agent 的凭证交出去）。用户配置类变量一律保留。
-pub const HOST_SESSION_ENV: &[(&str, &str)] = &[
-    (
-        "CLAUDECODE",
-        "标记「已在 Claude Code 会话里」，子进程会按嵌套会话处理",
-    ),
-    (
-        "CLAUDE_CODE_ENTRYPOINT",
-        "宿主的入口类型，子会话会冒用宿主的入口身份",
-    ),
-    (
-        "CLAUDE_CODE_SSE_PORT",
-        "宿主会话连着的 IDE 扩展端口，子会话会去连宿主的 IDE",
-    ),
-    (
-        "CLAUDE_CODE_SESSION_ID",
-        "宿主会话 ID；派单会话用自己的 --session-id",
-    ),
-    (
-        "CLAUDE_CODE_HOST_SESSION_ID",
-        "Claude 桌面 App 给宿主会话的绑定 ID",
-    ),
-    (
-        "CLAUDE_CODE_CHILD_SESSION",
-        "标记「由某个宿主会话派生」，派单会话是独立会话",
-    ),
-    (
-        "CLAUDE_CODE_MESSAGING_SOCKET",
-        "宿主会话与桌面 App 之间的 IPC 管道",
-    ),
-    (
-        "CLAUDE_CODE_MESSAGING_TOKEN",
-        "上面那条 IPC 管道的令牌，属于宿主会话的密钥",
-    ),
-    (
-        "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH",
-        "登录态由宿主经 SDK 刷新；派单会话没有宿主，只能用自己的登录态",
-    ),
-    (
-        "CLAUDE_CODE_SESSION_ATTENDED",
-        "宿主会话有人值守；派单会话无人值守",
-    ),
-    ("CLAUDE_CODE_EXECPATH", "宿主 claude 可执行文件的路径"),
-    ("CLAUDE_PID", "宿主 claude 进程的 PID"),
-    (
-        "CLAUDE_AGENT_SDK_VERSION",
-        "宿主经 Agent SDK 拉起；派单会话不是",
-    ),
-    (
-        "CLAUDE_CODE_DESKTOP_APP_VERSION",
-        "宿主嵌在 Claude 桌面 App 里；派单会话不是",
-    ),
-    (
-        "CLAUDE_CODE_TERMINAL_MCP_TOOLS",
-        "桌面 App 终端面板只提供给宿主会话的工具清单",
-    ),
-    (
-        "CLAUDE_CODE_ENABLE_ASK_USER_QUESTION_TOOL",
-        "宿主界面能回答提问；无头会话没人回答，只会卡住",
-    ),
-    (
-        "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING",
-        "SDK 宿主的文件检查点协议，无头会话没有接收方",
-    ),
-    (
-        "SENTRY-TRACE",
-        "宿主的链路追踪上下文，派单会话会被记到宿主的 trace 下",
-    ),
-    ("BAGGAGE", "同上（W3C baggage 追踪上下文）"),
-    (
-        "AYANAMI_TASK_USER_TOKEN",
-        "ATM 用户凭证：交给 Agent 会让 USER_ONLY 形同虚设",
-    ),
-];
+/// 从宿主环境继承时要去掉的变量：清单在 `atm_domain::host_env`，与密钥库运行器共用一份（规格 §6.11）。
+pub use atm_domain::host_env::HOST_SESSION_ENV;
 
 pub const RUN_ENV: &str = "ATM_DISPATCH_RUN";
 
@@ -385,16 +330,27 @@ mod tests {
 
     #[test]
     fn bad_keys_models_and_session_ids_never_reach_the_command_line() {
+        // 命令行这一层只做字符安全校验（编号语法由入口与服务判断，见 dispatcher 的 enqueue）。
         for key in [
             "atm-t-0001",
-            "ATM-T-01",
             "ATM-T-0001 & calc",
             "A-T-0001\"",
             "-T-0001",
-            "A-T-",
+            "ATM-T-0012~7RX4QD & calc",
+            "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2&",
+            "~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+            "",
         ] {
             assert!(claude_arguments(SESSION, key, &config()).is_err(), "{key}");
         }
+        // 长度上限只作用于进命令行的规范编号：入口的字符安全校验不限长（补零的原始输入照样合法）。
+        let long = format!("A{}", "1".repeat(LAUNCH_KEY_MAX));
+        assert!(command_safe_key(&long));
+        assert!(claude_arguments(SESSION, &long, &config()).is_err());
+        assert!(claude_arguments(SESSION, &long[..LAUNCH_KEY_MAX], &config()).is_ok());
+        // 原来的写法照原来不限长。
+        let padded = format!("ATM-T-{}1", "0".repeat(80));
+        assert!(claude_arguments(SESSION, &padded, &config()).is_ok());
         let bad_model = DispatchConfig {
             model: Some("a b".into()),
             ..config()
@@ -402,7 +358,30 @@ mod tests {
         assert!(claude_arguments(SESSION, "A-T-0001", &bad_model).is_err());
         assert!(claude_arguments("x", "A-T-0001", &config()).is_err());
         assert!(claude_arguments(&SESSION.to_uppercase(), "A-T-0001", &config()).is_err());
+        // 入口的原写法校验与原来逐字节相同。
         assert!(task_key_ok("A1-T-00001"));
+        for key in [
+            "atm-t-0001",
+            "ATM-T-01",
+            "-T-0001",
+            "A-T-",
+            "ATM-S2-T-0001",
+            "MY-APP-T-0001",
+        ] {
+            assert!(!task_key_ok(key), "{key}");
+        }
+        // 同步过的项目的服务输出编号（项目代码可以含连字符）都能进命令行。
+        for key in [
+            "ATM-S2-T-0012",
+            "ATM-S2-T-0012~7RX4QD",
+            "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+            "A-T-B-S2-T-0001",
+            "A-T-B~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+            "MY-APP~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+        ] {
+            assert!(command_safe_key(key), "{key}");
+            assert!(claude_arguments(SESSION, key, &config()).is_ok(), "{key}");
+        }
     }
 
     #[test]

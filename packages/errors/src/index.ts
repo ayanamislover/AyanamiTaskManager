@@ -2,8 +2,11 @@ export type AtmBaseErrorDetails = Readonly<Record<string, unknown>>;
 
 const policy = (httpStatus: number, retryable = false) => ({ httpStatus, retryable }) as const;
 
-/** The compile-time and runtime truth source for every typed ATM error code. */
-export const ERROR_POLICIES = Object.freeze({
+/**
+ * 2.x 的策略表（ADR-018 第 1 条：108 项，状态码与可重试照旧，`domain/tests/errors.rs` 逐项对照）。不往这里加码；
+ * 3.x 新增的领域码放在下面各自的表里，再合进 {@link ERROR_POLICIES}。
+ */
+export const LEGACY_ERROR_POLICIES = Object.freeze({
   KNOWLEDGE_UNAVAILABLE: policy(503, true),
   AGENT_DOCS_MISSING: policy(500, true),
   AGENT_GUIDE_MISSING: policy(500, true),
@@ -112,6 +115,35 @@ export const ERROR_POLICIES = Object.freeze({
   VERSION_CONFLICT: policy(409, true),
   WAITING_FOR_REQUIRED: policy(422),
   WORK_ITEM_NOT_FOUND: policy(404),
+} as const);
+
+/**
+ * 加密密钥库的领域码（ADR-020 §7.4、规格 docs/secrets-vault.md §7；ADR-018 附注）：识别与策略一起加，客户端认得
+ * 原码（`AyanamiClientError.code`），构造器也查得到默认的状态码与可重试。与 Rust 目录逐项一致
+ * （`domain/tests/errors.rs`）。
+ */
+export const VAULT_ERROR_POLICIES = Object.freeze({
+  VAULT_UNAVAILABLE: policy(503),
+  VAULT_NAME_TAKEN: policy(409),
+  VAULT_ITEMS_FULL: policy(409),
+  VAULT_ITEM_TOO_LARGE: policy(422),
+  VAULT_AUDIT_UNAVAILABLE: policy(503, true),
+  VAULT_CLIPBOARD_UNAVAILABLE: policy(503, true),
+  VAULT_EXPORT_PATH_REFUSED: policy(422),
+  SECRET_COMMAND_NOT_GRANTED: policy(409),
+  SECRET_COMMAND_INVALID: policy(409),
+  SECRET_ITEM_MISSING: policy(409, true),
+  SECRET_RUN_LIMIT: policy(429, true),
+  SECRET_RUN_NOT_FOUND: policy(404),
+  SECRET_REQUEST_LIMIT: policy(429),
+  SECRET_VALUE_IN_TEXT: policy(422),
+  PROJECT_PATH_UNBOUND: policy(409),
+} as const);
+
+/** The compile-time and runtime truth source for every typed ATM error code. */
+export const ERROR_POLICIES = Object.freeze({
+  ...LEGACY_ERROR_POLICIES,
+  ...VAULT_ERROR_POLICIES,
 } as const);
 
 export type AtmErrorCode = keyof typeof ERROR_POLICIES;

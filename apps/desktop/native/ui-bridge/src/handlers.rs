@@ -116,6 +116,27 @@ fn sync(
     act(&*c).map(Reply::ok).map_err(svc)
 }
 
+/// 多台电脑同步（#116–122，`atm_sync::desk_admin`）：入口自己的错误按 `public_error` 给码与本地文案（不含中继原文
+/// 与密钥）；能力不够这类服务错误照服务错误回。宿主没有起这个功能时与手机同步一样回 404，界面安静地说不可用。
+fn desk(
+    ui: &Ui,
+    act: impl FnOnce(&atm_sync::desk_admin::DeskAdmin) -> Result<Value, atm_sync::errors::Failure>,
+) -> Out {
+    let Some(d) = &ui.desk else {
+        return Err(not_enabled(
+            "DESK_UNAVAILABLE",
+            "当前 ATM 宿主没有启用多台电脑同步",
+        ));
+    };
+    act(d).map(Reply::ok).map_err(|f| match f {
+        atm_sync::errors::Failure::Domain(e) => domain_reply(e),
+        other => {
+            let (status, code, message) = atm_sync::desk_admin::public_error(&other);
+            error_reply(status, &code, &message, status == 502, None)
+        }
+    })
+}
+
 pub(crate) fn handle(ui: &Ui, p: &Principal, route: &UiRoute, i: &Input) -> Reply {
     match route_call(ui, p, route.n, i) {
         Ok(r) | Err(r) => r,
@@ -822,6 +843,22 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
         // 与 e2e 适配器都不缓存），不需要。
         95 => sync(ui, |c| c.create_pairing(p)),
         96 => sync(ui, |c| c.reset_space(p)),
+        // 加密密钥库（规格 §8.3，WI-02）。
+        123..=132 => crate::vault::route(ui, p, n, i),
+        // 多台电脑同步（WI-11 最小）。名字一律取宿主给的本机名；配对码只在应答里，不进日志。
+        116 => desk(ui, |d| d.status(p)),
+        117 => desk(ui, |d| d.enable_with_saved_relay(p, None)),
+        118 => {
+            let code = i.need_str("code")?;
+            desk(ui, |d| d.join(p, code.trim(), None))
+        }
+        119 => desk(ui, |d| d.leave(p)),
+        120 => desk(ui, |d| {
+            let round = d.sync_now(p)?;
+            Ok(atm_sync::desk_admin::round_value(&Ok(round)))
+        }),
+        121 => desk(ui, |d| d.pairing_code(p, None)),
+        122 => desk(ui, |d| d.resume(p)),
         _ => Err(error_reply(
             500,
             ErrorCode::INTERNAL_ERROR.as_str(),

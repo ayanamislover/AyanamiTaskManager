@@ -136,15 +136,15 @@ atm-relay app create other-app --name 另一个应用 --data ./relay-data
 
 所有请求带 `Authorization: Bearer <token>`。错误体统一为 `{"error":{"code":"…","message":"…","retry_after"?:秒}}`。
 
-| 方法   | 路径                                                 | 说明                                                                                                  |
-| ------ | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| GET    | `/v1/apps/{app}`                                     | 应用详情（AyanamiCloud 的 `AppDetail` 全部字段）+ `relay: {name, version, long_poll: true, max_wait}` |
-| GET    | `/v1/apps/{app}/documents?prefix=&cursor=&limit=`    | `{documents: DocumentMeta[], next_cursor}`，按键排序，limit 默认 100、上限 500                        |
-| GET    | `/v1/apps/{app}/documents/{key}`                     | `Document`；不存在 404 `NOT_FOUND`                                                                    |
-| PUT    | `/v1/apps/{app}/documents/{key}`                     | 体 `{expected_revision, data, schema_version?, device_id?}`；新建 201 / 更新 200；不符 409            |
-| DELETE | `/v1/apps/{app}/documents/{key}?expected_revision=N` | 204；不符 409；不存在 404                                                                             |
-| GET    | `/v1/apps/{app}/changes?cursor=&limit=&wait=`        | `{changes, next_cursor, has_more}`；`wait`（秒，≤ 25）为长轮询扩展                                    |
-| GET    | `/health/live`                                       | `{"ok":true}`，不需要 token                                                                           |
+| 方法   | 路径                                                 | 说明                                                                                                                                |
+| ------ | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/v1/apps/{app}`                                     | 应用详情（AyanamiCloud 的 `AppDetail` 全部字段）+ `relay: {name, version, long_poll: true, max_wait, max_documents, max_app_bytes}` |
+| GET    | `/v1/apps/{app}/documents?prefix=&cursor=&limit=`    | `{documents: DocumentMeta[], next_cursor}`，按键排序，limit 默认 100、上限 500                                                      |
+| GET    | `/v1/apps/{app}/documents/{key}`                     | `Document`；不存在 404 `NOT_FOUND`                                                                                                  |
+| PUT    | `/v1/apps/{app}/documents/{key}`                     | 体 `{expected_revision, data, schema_version?, device_id?}`；新建 201 / 更新 200；不符 409                                          |
+| DELETE | `/v1/apps/{app}/documents/{key}?expected_revision=N` | 204；不符 409；不存在 404                                                                                                           |
+| GET    | `/v1/apps/{app}/changes?cursor=&limit=&wait=`        | `{changes, next_cursor, has_more}`；`wait`（秒，≤ 25）为长轮询扩展                                                                  |
+| GET    | `/health/live`                                       | `{"ok":true}`，不需要 token                                                                                                         |
 
 CORS：任何来源都放行（`Access-Control-Allow-Origin: *`，允许 `Authorization`、`Content-Type` 头与
 GET/PUT/DELETE/OPTIONS），但不放行 Cookie。token 不是浏览器自动附带的凭据，别的网页拿不到它，所以没有 CSRF 面。

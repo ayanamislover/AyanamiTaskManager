@@ -21,7 +21,6 @@ use crate::read::views::{PROJECT_UPDATE_COLS, project_update_from_row};
 use crate::write::{Family, FpInput, Service, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
-use atm_domain::keys;
 use atm_domain::principal::Principal;
 use atm_domain::text::{js_trim, utf16_len};
 use rusqlite::{OptionalExtension, params};
@@ -237,14 +236,16 @@ pub(super) fn create_objective(
         &id,
         &json!({ "id": id, "localNo": no, "title": r.title }),
     )?;
-    Ok(json!({
+    let mut view = json!({
         "id": id,
-        "localNo": no,
+        "localNo": w.keys.display_no(no).0,
         "title": r.title,
         "status": "ACTIVE",
         "version": 0,
         "sequence": w.sequence,
-    }))
+    });
+    crate::keyring::put_site(&mut view, &w.keys, no);
+    Ok(view)
 }
 
 pub(super) fn create_milestone(
@@ -301,14 +302,16 @@ pub(super) fn create_milestone(
         &json!({ "id": id, "objectiveId": r.objective_id, "localNo": no, "title": r.title }),
     )?;
     // 回执是 2.x `createMilestone` 的形状：不回 objectiveId（界面与 Agent 都不读）。
-    Ok(json!({
+    let mut view = json!({
         "id": id,
-        "localNo": no,
+        "localNo": w.keys.display_no(no).0,
         "title": r.title,
         "status": "ACTIVE",
         "version": 0,
         "sequence": w.sequence,
-    }))
+    });
+    crate::keyring::put_site(&mut view, &w.keys, no);
+    Ok(view)
 }
 
 /// 2.x `draftProjectUpdate`：从上一次发布之后的完成事件、当前阻塞与等待、排在前面的待办自动汇总。
@@ -574,7 +577,7 @@ fn publish(w: &mut Work<'_>, r: &PublishRequest) -> Result<Value, DomainError> {
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db)?
         .into_iter()
-        .map(|no| keys::task_key(&w.code, no))
+        .map(|no| w.keys.task(no))
         .collect();
     let mut view = project_update_view(w, &id)?;
     let has_completed = completed.as_array().is_some_and(|a| !a.is_empty());

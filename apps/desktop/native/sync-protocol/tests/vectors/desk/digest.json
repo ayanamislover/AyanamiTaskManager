@@ -1,0 +1,72 @@
+{
+  "units": [
+    {
+      "t": "wic",
+      "id": "01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+      "mirror": {
+        "acceptance_json": "[]",
+        "local_no": 2000012,
+        "parent_id": null,
+        "title": "修登录页",
+        "weight": 1
+      },
+      "jcs": "{\"d\":0,\"id\":\"01JFZ8M2Q4G7R5T6Y8V9W0X1Y2\",\"t\":\"wic\",\"v\":{\"acceptance_json\":\"[]\",\"local_no\":2000012,\"parent_id\":null,\"title\":\"修登录页\",\"weight\":1}}",
+      "sha256": "b61399b99d7453d805b354e25ae1b48b0bf2d7a78636c2cdc08195ca6d2dd757"
+    },
+    {
+      "t": "wis",
+      "id": "01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+      "mirror": {
+        "assigned_site": null,
+        "phase": "IN_PROGRESS",
+        "reported_progress": 0.1,
+        "status": "IN_PROGRESS"
+      },
+      "jcs": "{\"d\":0,\"id\":\"01JFZ8M2Q4G7R5T6Y8V9W0X1Y2\",\"t\":\"wis\",\"v\":{\"assigned_site\":null,\"phase\":\"IN_PROGRESS\",\"reported_progress\":0.1,\"status\":\"IN_PROGRESS\"}}",
+      "sha256": "32e2471e2a12b3a9d0fee04775db2d402af3c6fc6a0e00688a8633622bd90486"
+    },
+    {
+      "t": "rel",
+      "id": [
+        "01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+        "01JFZ8M2Q4G7R5T6Y8V9W0X1Y3",
+        "BLOCKS"
+      ],
+      "mirror": null,
+      "jcs": "{\"d\":1,\"id\":[\"01JFZ8M2Q4G7R5T6Y8V9W0X1Y2\",\"01JFZ8M2Q4G7R5T6Y8V9W0X1Y3\",\"BLOCKS\"],\"t\":\"rel\",\"v\":null}",
+      "sha256": "c5eb91ad42daca57fa212f3cad51727c071d10dc0791293ee4cbbd59f6a7621c"
+    },
+    {
+      "t": "kb",
+      "id": "rust-errors",
+      "mirror": {
+        "archived": 0,
+        "snapshot": {
+          "bodyMarkdown": "a\nb",
+          "origin_id": "01JFZ8M2Q4G7R5T6Y8V9W0X1Y4",
+          "title": "错误处理"
+        }
+      },
+      "jcs": "{\"d\":0,\"id\":\"rust-errors\",\"t\":\"kb\",\"v\":{\"archived\":0,\"snapshot\":{\"bodyMarkdown\":\"a\\nb\",\"origin_id\":\"01JFZ8M2Q4G7R5T6Y8V9W0X1Y4\",\"title\":\"错误处理\"}}}",
+      "sha256": "8ad3589e470c2ed4479fe6cc8758fbdc8342fcb9288751a186c370227f36d90f"
+    }
+  ],
+  "checklist": [
+    {
+      "evidence_required": 1,
+      "kind": "ACCEPTANCE",
+      "title": "单元测试通过",
+      "weight": 1,
+      "jcs": "{\"evidence_required\":1,\"kind\":\"ACCEPTANCE\",\"title\":\"单元测试通过\",\"weight\":1}",
+      "sha256": "8e2e0f6da885286499913658b9cc24f9fc1b66c070326d613215def40c1086d5"
+    },
+    {
+      "evidence_required": 0,
+      "kind": "ACCEPTANCE",
+      "title": "Docs updated",
+      "weight": 2.5,
+      "jcs": "{\"evidence_required\":0,\"kind\":\"ACCEPTANCE\",\"title\":\"Docs updated\",\"weight\":2.5}",
+      "sha256": "da49c93191a859dd40dd608fdbc51548c31e6728e2840a0bbf43d059e2a3ab17"
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 /**
  * 界面可能显示的错误码（ADR-018 第 3 节第 1 条）。只用来取文字：没有策略，也不参与任何错误类的构造。
- * `packages/errors` 的 `ERROR_POLICIES` / `AtmErrorCode` 是 2.x 实现的策略表，不扩大。
+ * `packages/errors` 的 `LEGACY_ERROR_POLICIES` 是 2.x 实现的策略表，不扩大；`ERROR_POLICIES` / `AtmErrorCode` 另含
+ * 带策略的 3.x 领域码（ADR-020 的密钥库码，见 ADR-018 附注）。
  *
  * - `DOMAIN_ERROR_CODES`：Rust `ErrorCode::ALL`（`apps/desktop/native/domain/src/error.rs`）。
  *   `domain/tests/errors.rs` 解析这个文件，断言 Rust 目录里的每个码都在这里。
@@ -134,6 +135,22 @@ export const DOMAIN_ERROR_CODES = [
   "NOTIFICATION_MODE_INVALID",
   "MCP_CLIENT_UNSUPPORTED",
   "COMMAND_EXPIRED",
+  "KEY_AMBIGUOUS",
+  "VAULT_UNAVAILABLE",
+  "VAULT_NAME_TAKEN",
+  "VAULT_ITEMS_FULL",
+  "VAULT_ITEM_TOO_LARGE",
+  "VAULT_AUDIT_UNAVAILABLE",
+  "VAULT_CLIPBOARD_UNAVAILABLE",
+  "VAULT_EXPORT_PATH_REFUSED",
+  "SECRET_COMMAND_NOT_GRANTED",
+  "SECRET_COMMAND_INVALID",
+  "SECRET_ITEM_MISSING",
+  "SECRET_RUN_LIMIT",
+  "SECRET_RUN_NOT_FOUND",
+  "SECRET_REQUEST_LIMIT",
+  "SECRET_VALUE_IN_TEXT",
+  "PROJECT_PATH_UNBOUND",
   "REVIEW_REEVALUATION_REQUIRED",
 ] as const;
 
@@ -170,6 +187,34 @@ export const UI_ONLY_ERROR_CODES = [
   "DISPATCH_LEDGER_UNAVAILABLE",
   "DISPATCH_REQUEST_STATE_LOST",
   "DISPATCH_CLOSED",
+  // 多台电脑同步（`sync/src/desk_admin.rs` 的 `public_error`，ui-bridge #116–122 原样回给界面）。
+  "DESK_UNAVAILABLE",
+  "DESK_RELAY_MISSING",
+  "DESK_NOT_ENABLED",
+  "DESK_ALREADY_JOINED",
+  "DESK_REJOIN_UNSUPPORTED",
+  "DESK_CREDENTIALS_MISSING",
+  "DESK_QUOTA_FULL",
+  "DESK_SPACE_TAKEN",
+  "DESK_SPACE_NOT_FOUND",
+  "DESK_NAME_TAKEN",
+  "DESK_LEVEL_INCOMPATIBLE",
+  "DESK_ROSTER_BUSY",
+  "DESK_ROSTER_INVALID",
+  "DESK_MANIFEST_INVALID",
+  "DESK_STREAM_TAKEN",
+  "DESK_RANDOM_UNAVAILABLE",
+  "DESK_RELAY_FAILED",
+  "DESK_FAILED",
+  // 密钥存储的子码：电脑同步当顶层码回（`desk_admin` 的 `fail(e.reason(), …)`，评审 sync-tail R2-6）。
+  "SECRET_STORE_UNAVAILABLE",
+  "SECRET_STORE_UNREADABLE",
+  "SECRET_STORE_WRITE_FAILED",
+  "DPAPI_FAILED",
+  "PAIRING_CODE_INVALID",
+  "PAIRING_CODE_EXPIRED",
+  "PAIRING_CODE_WRONG_PURPOSE",
+  "ROSTER_FULL",
 ] as const;
 
 export const UPDATE_STATUS_CODES = [

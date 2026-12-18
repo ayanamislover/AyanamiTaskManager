@@ -241,7 +241,6 @@ fn object(m: Map<String, Value>) -> JsValue {
 struct Head {
     version: i64,
     archived: bool,
-    head_revision: i64,
     revision_id: String,
 }
 
@@ -251,7 +250,7 @@ fn not_found() -> DomainError {
 
 fn head(tx: &Transaction<'_>, id: &str) -> Result<Head, DomainError> {
     tx.query_row(
-        "SELECT e.version, e.archived, e.head_revision, r.revision_id
+        "SELECT e.version, e.archived, r.revision_id
          FROM knowledge_entries e JOIN knowledge_revisions r ON r.entry_id = e.id AND r.revision = e.head_revision
          WHERE e.id = ?1",
         [id],
@@ -259,8 +258,7 @@ fn head(tx: &Transaction<'_>, id: &str) -> Result<Head, DomainError> {
             Ok(Head {
                 version: r.get(0)?,
                 archived: r.get::<_, i64>(1)? == 1,
-                head_revision: r.get(2)?,
-                revision_id: r.get(3)?,
+                revision_id: r.get(2)?,
             })
         },
     )
@@ -335,7 +333,15 @@ fn save_revision(
         .detail("slug", content.slug.as_str())
         .detail("holder_id", holder));
     }
-    let revision = h.as_ref().map_or(0, |h| h.head_revision) + 1;
+    // 修订号取该条目实际最大的修订号 + 1，不取 head + 1：同步会把较旧的远端版本追加成非头修订（ADR-019 D6），
+    // 那时最大修订号大于 head（乐观锁仍按上面的 head 核对）。
+    let revision: i64 = tx
+        .query_row(
+            "SELECT coalesce(max(revision), 0) + 1 FROM knowledge_revisions WHERE entry_id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
     let revision_id = store_events::ulid(tx).map_err(db)?;
     let mut snapshot = with(
         content_json(content),

@@ -11,7 +11,7 @@ use crate::project::{db, dom_read_error, write_error};
 use crate::write::Service;
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
-use atm_domain::keys;
+use atm_domain::keys::KeyClass;
 use atm_domain::principal::Principal;
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -349,15 +349,16 @@ impl Service {
         let (project, key) = (project.to_owned(), key.to_owned());
         self.store()
             .read(move |tx| {
-                let row: Option<(String, String, String)> = tx
+                type Row = (String, String, String, Option<i64>);
+                let row: Option<Row> = tx
                     .query_row(
-                        "SELECT id, code, name FROM projects WHERE code = ?1 AND lifecycle = 'ACTIVE'",
+                        "SELECT id, code, name, home_site FROM projects WHERE code = ?1 AND lifecycle = 'ACTIVE'",
                         [&project],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
                     .optional()
                     .map_err(db)?;
-                let Some((project_id, code, name)) = row else {
+                let Some((project_id, code, name, home)) = row else {
                     return Ok(None);
                 };
                 let paths: Vec<String> = tx
@@ -370,7 +371,16 @@ impl Service {
                     .map_err(db)?
                     .collect::<rusqlite::Result<_>>()
                     .map_err(db)?;
-                let task = match keys::parse_task_key(&code, &key) {
+                // 派单是对任务的写操作：对照表里的旧编号按写入处理（KEY_AMBIGUOUS），见 ADR-019 §5.3。
+                let pkeys = crate::keyring::with_home(tx, &project_id, code.clone(), home)?;
+                let task = match crate::keyring::resolve(
+                    tx,
+                    &pkeys,
+                    &project_id,
+                    KeyClass::Task,
+                    &key,
+                    crate::keyring::Intent::Write,
+                )? {
                     None => None,
                     Some(local_no) => tx
                         .query_row(
@@ -380,7 +390,7 @@ impl Service {
                             |r| {
                                 Ok(TargetTask {
                                     id: r.get(0)?,
-                                    key: keys::task_key(&code, r.get(1)?),
+                                    key: pkeys.task(r.get(1)?),
                                     title: r.get(2)?,
                                     status: r.get(3)?,
                                     description: r.get(4)?,

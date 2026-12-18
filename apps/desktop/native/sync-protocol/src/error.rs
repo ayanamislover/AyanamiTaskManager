@@ -1,4 +1,7 @@
 //! 协议层的错误（`packages/sync-protocol/src/errors.ts`）：错误码与给用户看的中文逐字相同。
+//!
+//! 前八个码手机与电脑共用；后面七个是多台电脑同步（机器空间，`docs/multi-device-sync.md` §7.2）新增的，
+//! 只有 `PAIRING_CODE_WRONG_PURPOSE` 也进了 TS（手机拒收 `atmd1:`），文字两边逐字相同。
 
 use std::fmt;
 
@@ -12,6 +15,13 @@ pub enum SyncErrorCode {
     ObjectIncomplete,
     ObjectTooLarge,
     SchemaInvalid,
+    PairingCodeExpired,
+    PairingCodeWrongPurpose,
+    RosterFull,
+    StreamConflict,
+    CheckpointManifestFull,
+    RekeyBoundaryTooLarge,
+    CheckpointPartitionFull,
 }
 
 impl SyncErrorCode {
@@ -25,6 +35,13 @@ impl SyncErrorCode {
             Self::ObjectIncomplete => "OBJECT_INCOMPLETE",
             Self::ObjectTooLarge => "OBJECT_TOO_LARGE",
             Self::SchemaInvalid => "SCHEMA_INVALID",
+            Self::PairingCodeExpired => "PAIRING_CODE_EXPIRED",
+            Self::PairingCodeWrongPurpose => "PAIRING_CODE_WRONG_PURPOSE",
+            Self::RosterFull => "ROSTER_FULL",
+            Self::StreamConflict => "STREAM_CONFLICT",
+            Self::CheckpointManifestFull => "CHECKPOINT_MANIFEST_FULL",
+            Self::RekeyBoundaryTooLarge => "REKEY_BOUNDARY_TOO_LARGE",
+            Self::CheckpointPartitionFull => "CHECKPOINT_PARTITION_FULL",
         }
     }
 
@@ -40,6 +57,15 @@ impl SyncErrorCode {
             Self::ObjectIncomplete => "内容正在更新，稍后再试",
             Self::ObjectTooLarge => "内容超过同步上限",
             Self::SchemaInvalid => "内容格式不符合同步协议",
+            Self::PairingCodeExpired => "配对码已过期，请在已加入的电脑上重新生成",
+            Self::PairingCodeWrongPurpose => {
+                "配对码用途不对：手机配对码以 atm1: 开头，多台电脑之间的配对码以 atmd1: 开头"
+            }
+            Self::RosterFull => "同步空间的机器数已到上限，请先撤销不用的机器并换钥",
+            Self::StreamConflict => "这条同步流已被另一个进程写过，可能是克隆出来的数据目录",
+            Self::CheckpointManifestFull => "检查点清单超过上限，这一代不发布",
+            Self::RekeyBoundaryTooLarge => "换钥边界超过上限，撤销没有开始，什么都没改",
+            Self::CheckpointPartitionFull => "检查点分区超过上限，这一代不发布",
         }
     }
 }

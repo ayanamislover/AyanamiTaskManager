@@ -333,10 +333,16 @@ export function dispatchFailureReason(
   return dispatchRunError(run, i18n)?.text ?? null;
 }
 
-/** 桌面端走宿主的剪贴板接口，浏览器预览退回 navigator.clipboard。 */
+/**
+ * 桌面端走宿主的剪贴板接口，浏览器预览退回 navigator.clipboard。宿主写不进剪贴板（被别的程序占着）时回 `false`：
+ * 这里当成失败抛出，调用方照常给出「复制失败」，不提示已复制（评审 min-WI11-r1 R1-6）。
+ */
 export async function copyToClipboard(desktop: DesktopBridge | undefined, text: string) {
-  if (desktop?.copyText) await desktop.copyText(text);
-  else await navigator.clipboard.writeText(text);
+  if (desktop?.copyText) {
+    if (!(await desktop.copyText(text))) {
+      throw Object.assign(new Error("ATM_BRIDGE_FAILED"), { code: "ATM_BRIDGE_FAILED" });
+    }
+  } else await navigator.clipboard.writeText(text);
 }
 
 /** 权限模式：叫法与说明在目录里（`t.dispatch.permission[value]`）。 */

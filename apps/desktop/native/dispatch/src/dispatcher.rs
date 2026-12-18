@@ -20,6 +20,7 @@ use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::{JobId, Principal};
 use atm_domain::time::Timestamp;
+use atm_service::TaskKeyKind;
 use atm_service::dispatch_state::{ConfigRow, DispatchWrite, Target, TargetTask};
 use atm_service::write::Service;
 use atm_sync::host::Log;
@@ -31,7 +32,8 @@ use crate::errors::{
 };
 use crate::failure;
 use crate::launch::{
-    child_env, claude_arguments, launch_command, new_run_id, new_session_id, task_key_ok,
+    child_env, claude_arguments, command_safe_key, launch_command, new_run_id, new_session_id,
+    task_key_ok,
 };
 use crate::ledger::{Gate, Ledger, LedgerLog, Loaded, Reservation, request_id_ok};
 use crate::outcome::{self, Outcome, identity_lost_message, log_has_result};
@@ -394,6 +396,14 @@ impl Dispatcher {
             .collect()
     }
 
+    /// 请求账本里有没有这个 requestId（手机命令 ID）：有就说明这条命令派过单（或被拒过），再调 `enqueue` 只会
+    /// 回放那次的结果。手机命令的恢复据此跳过重新判断（WI-03 评审 R8-P1-01）。账本读不出来时按「没有」。
+    pub fn has_request(&self, request_id: &str) -> bool {
+        let now = (self.inner.now)();
+        let mut s = self.inner.lock();
+        s.ledger.is_available() && s.ledger.find(request_id, now).is_some()
+    }
+
     /// 该任务最近一次派单（进行中的优先）；从没派过是 `None`。
     pub fn run_for_task(&self, project: &str, key: &str) -> Option<Record> {
         let s = self.inner.lock();
@@ -519,7 +529,12 @@ impl Dispatcher {
         if i.is_closed() {
             return Err(closed().into());
         }
-        if !task_key_ok(&input.key) {
+        // 同步过的项目另认机器段、`~` 写法（规格 §2.11）；从未同步的项目（及不存在的项目）只认原来的写法，
+        // 报错与原来相同，也不进账本。
+        if !task_key_ok(&input.key)
+            && !(command_safe_key(&input.key)
+                && i.service.task_key_kind(&input.project, &input.key) == TaskKeyKind::Synced)
+        {
             return Err(invalid(format!("任务键格式不合法：{}", input.key)).into());
         }
         let Some(request_id) = input.request_id.as_deref() else {
@@ -1031,7 +1046,9 @@ impl Inner {
                     .into(),
             );
         };
-        if !input.key.starts_with(&format!("{}-", target.code)) {
+        if !input.key.starts_with(&format!("{}-", target.code))
+            && !input.key.starts_with(&format!("{}~", target.code))
+        {
             return Err(DispatchError::new(
                 Code::DISPATCH_TASK_NOT_FOUND,
                 format!("{} 不属于项目 {}", input.key, target.code),

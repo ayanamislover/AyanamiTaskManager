@@ -37,6 +37,36 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   PURGE_NOT_IN_TRASH: "Only projects in the Trash can be deleted permanently.",
   PURGE_DISPATCH_ACTIVE: "This project still has running or queued dispatches. Stop them first.",
   PURGE_SYNC_ENABLED: "Turn off phone sync before deleting the project permanently.",
+  PURGE_VAULT_RUN_ACTIVE:
+    "This project still has authorized commands running. Cancel them before deleting the project permanently.",
+  VAULT_NOT_CONFIGURED: "The secret vault isn't available in this copy of ATM.",
+  VAULT_DPAPI_UNAVAILABLE:
+    "Windows data protection isn't working right now, so the secret vault is turned off. Nothing was changed.",
+  VAULT_KEYRING_UNSEALABLE:
+    "This Windows account can't open the secret vault's key. It may have been created by another account or computer.",
+  VAULT_KEYRING_CORRUPT: "The secret vault's key file is damaged. Nothing was changed.",
+  VAULT_KEYRING_UNREADABLE: "The secret vault's key file can't be read. Nothing was changed.",
+  VAULT_KEY_MISSING:
+    "The key that protects these secrets isn't on this computer. Nothing was changed.",
+  VAULT_KEYRING_WRITE_FAILED: "The secret vault's key couldn't be saved. Nothing was changed.",
+  VAULT_RANDOM_FAILED: "Windows couldn't supply random numbers. Nothing was changed.",
+  VAULT_STORE_FAILED: "The secret vault couldn't be saved. Nothing was changed.",
+  VAULT_DECRYPT_FAILED: "A stored secret couldn't be decrypted. Nothing was changed.",
+  VAULT_INVARIANT: "The secret vault failed an internal check, so the change was undone.",
+  PURGE_DESK_SYNCED:
+    "This project is still syncing between computers and can't be deleted permanently. To delete it, leave computer sync first (this version can't rejoin after leaving).",
+  RENUMBERED:
+    "This number was moved to another item when computers merged. Pick one of the listed items and use its number.",
+  SUFFIX:
+    "More than one item ends with that suffix. Pick one of the listed items and use its number.",
+  PROJECT_CODE:
+    "This number could belong to two projects. Pick one of the listed items, or name the project.",
+  NUMBER_RANGE_EXHAUSTED:
+    "This computer has used up its numbers in this project. Create the item on another computer in the space.",
+  RESERVED_FOR_SYNC: "This project code is reserved by cross-device sync. Choose a different code.",
+  SYNC_FLUSH_ORDER: "Something went wrong inside ATM, and the change was not saved. Try again.",
+  SLUG_SYNCED:
+    "Knowledge sync is on, so a slug can't change. Create an entry with the new slug, then archive the old one.",
   PURGE_CLEANUP_PENDING:
     "The project was deleted. Its files will be cleaned up the next time ATM starts.",
   PACKAGE_CODE_INVALID:
@@ -61,6 +91,8 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   DPAPI_FAILED:
     "Windows Data Protection (DPAPI) couldn't encrypt the sync key, so it wasn't saved.",
   SECRET_STORE_WRITE_FAILED: "The sync key couldn't be saved.",
+  SECRET_STORE_UNREADABLE:
+    "The sync key file couldn't be read, so it was left untouched to keep the keys already in it (including the other sync's). Check sync\\secrets.dpapi.json in the data folder.",
   RELAY_URL_INSECURE:
     "The relay address must use https. Only local debugging addresses (127.0.0.1 / localhost) may use http.",
   APP_ID_FORMAT: "The app ID can only use lowercase letters, digits, - and _ (2–32 characters).",
@@ -324,6 +356,28 @@ const code: ErrorTexts = {
   NOTIFICATION_MODE_INVALID: say("That notification setting isn't valid."),
   MCP_CLIENT_UNSUPPORTED: say("That MCP client isn't supported."),
   COMMAND_EXPIRED: say("This command has expired."),
+  KEY_AMBIGUOUS: say("That key could mean more than one item. Pick one of the listed keys."),
+  VAULT_UNAVAILABLE: say(
+    "The secret vault can't be opened with this Windows account right now. Nothing was changed.",
+  ),
+  VAULT_NAME_TAKEN: say("Another secret already uses this name."),
+  VAULT_ITEMS_FULL: say("The secret vault is full. Delete a secret you no longer need first."),
+  VAULT_ITEM_TOO_LARGE: say("This secret or its note is too large."),
+  VAULT_AUDIT_UNAVAILABLE: say(
+    "The secret vault couldn't record this use, so it was refused. Try again in a moment.",
+  ),
+  VAULT_CLIPBOARD_UNAVAILABLE: say("The clipboard couldn't be set safely. Try again in a moment."),
+  VAULT_EXPORT_PATH_REFUSED: say(
+    "Choose a file outside the project folders that doesn't exist yet.",
+  ),
+  SECRET_COMMAND_NOT_GRANTED: say("This command isn't approved to use secrets."),
+  SECRET_COMMAND_INVALID: say("This command's program, folder or arguments aren't valid."),
+  SECRET_ITEM_MISSING: say("A secret this command needs isn't available."),
+  SECRET_RUN_LIMIT: say("Too many secret commands are running. Try again in a moment."),
+  SECRET_RUN_NOT_FOUND: say("That secret command run wasn't found."),
+  SECRET_REQUEST_LIMIT: say("This project has too many pending secret requests."),
+  SECRET_VALUE_IN_TEXT: say("This text contains a stored secret. Refer to it by name instead."),
+  PROJECT_PATH_UNBOUND: say("This project has no linked folder."),
   REVIEW_REEVALUATION_REQUIRED: say(
     "Two review rounds in a row asked for changes. Record a re-evaluation before requesting another review.",
   ),
@@ -370,6 +424,50 @@ const code: ErrorTexts = {
   ),
   DISPATCH_REQUEST_STATE_LOST: say("ATM lost track of this phone request, so it won't run."),
   DISPATCH_CLOSED: say("ATM is quitting. Try again after it restarts."),
+  DESK_UNAVAILABLE: say("Computer sync isn't available in this ATM host."),
+  DESK_RELAY_MISSING: say("Save a relay address and token under Phone sync first."),
+  DESK_NOT_ENABLED: say("Computer sync isn't on for this computer."),
+  DESK_ALREADY_JOINED: say("This computer is already syncing."),
+  DESK_REJOIN_UNSUPPORTED: say("This computer left sync before and can't rejoin yet."),
+  DESK_CREDENTIALS_MISSING: say(
+    "This computer is in a sync space, but its sync key is missing, so it can't sync.",
+  ),
+  DESK_QUOTA_FULL: say(
+    "Cloud storage is full. Clear old data on the relay or add space, then sync again.",
+  ),
+  DESK_SPACE_TAKEN: say("That sync space already exists on the relay. Try again."),
+  DESK_SPACE_NOT_FOUND: say(
+    "The relay has no such sync space. The pairing code may be out of date.",
+  ),
+  DESK_NAME_TAKEN: say(
+    "A computer with the same name is already in this sync space. Rename this computer, then join.",
+  ),
+  DESK_LEVEL_INCOMPATIBLE: say(
+    "The two computers run incompatible ATM versions. Update the older one first.",
+  ),
+  DESK_ROSTER_BUSY: say("The computer list on the relay kept changing. Try again later."),
+  DESK_ROSTER_INVALID: say("The computer list on the relay couldn't be read."),
+  DESK_MANIFEST_INVALID: say("The project list on the relay couldn't be read."),
+  DESK_STREAM_TAKEN: say(
+    "The sync records on the relay don't match this computer (was the data folder copied?). Uploads from it are paused.",
+  ),
+  DESK_RANDOM_UNAVAILABLE: say("The system random number source isn't available."),
+  DESK_RELAY_FAILED: say("The relay couldn't be reached or refused the request. Try again later."),
+  DESK_FAILED: say("Sync didn't finish. Try again later."),
+  // 电脑同步把密钥存储的子码直接当顶层码回（`desk_admin` 的 `fail(e.reason(), …)`），与手机同步的子码同一句
+  // （评审 sync-tail R2-6）。
+  SECRET_STORE_UNAVAILABLE: say(reasonTexts.SECRET_STORE_UNAVAILABLE as string),
+  SECRET_STORE_UNREADABLE: say(reasonTexts.SECRET_STORE_UNREADABLE as string),
+  SECRET_STORE_WRITE_FAILED: say(reasonTexts.SECRET_STORE_WRITE_FAILED as string),
+  DPAPI_FAILED: say(reasonTexts.DPAPI_FAILED as string),
+  PAIRING_CODE_INVALID: say(
+    "That pairing code isn't valid. Paste the full code from your other computer.",
+  ),
+  PAIRING_CODE_EXPIRED: say("This pairing code has expired. Get a new one."),
+  PAIRING_CODE_WRONG_PURPOSE: say(
+    "This pairing code is for something else (for example, a phone). Get a computer pairing code.",
+  ),
+  ROSTER_FULL: say("This sync space already has the maximum number of computers."),
 };
 
 export const errors: Messages<typeof zh> = {

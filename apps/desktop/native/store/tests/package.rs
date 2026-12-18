@@ -401,6 +401,14 @@ fn every_table_with_a_project_column_is_packaged_or_excluded() {
         .iter()
         .copied()
         .chain(NOT_PACKAGED.iter().map(|(t, _)| *t))
+        // 多机同步的本机状态不进包（`sync_schema::SYNC_PROJECT_TABLES` 的说明）。
+        .chain(atm_store::sync_schema::SYNC_PROJECT_TABLES.iter().copied())
+        // 密钥库的授权、申请、运行不进包（`vault_schema::VAULT_PROJECT_TABLES` 的说明）。
+        .chain(
+            atm_store::vault_schema::VAULT_PROJECT_TABLES
+                .iter()
+                .copied(),
+        )
         .collect();
     for t in &tables {
         assert!(
@@ -1710,4 +1718,318 @@ fn only_canonical_ulid_staging_entries_are_cleaned() {
     }
     assert!(!staging.join("01J0000000000000000000000C").exists());
     assert!(!staging.join("7ZZZZZZZZZZZZZZZZZZZZZZZZZ").exists());
+}
+
+// ---------- 本程序之前的 schema 写的包：先迁移再导入（WI-02 的回归修复） ----------
+
+/// 把一个库降回只应用了第一条迁移的 schema（v1）：删掉后来迁移加的触发器、表与列，去掉它们的登记。
+fn downgrade_to_v1(db: &Path) {
+    let c = Connection::open(db).unwrap();
+    let later: Vec<(String, String)> = c
+        .prepare(
+            "SELECT type, name FROM sqlite_master
+              WHERE ((name LIKE 'sync\\_%' ESCAPE '\\'
+                      AND name NOT IN ('sync_state', 'sync_processed', 'sync_published'))
+                     -- 密钥库阶段 A 的表（迁移 3）。
+                     OR name LIKE 'vault\\_%' ESCAPE '\\')
+               AND type IN ('trigger', 'table') ORDER BY type = 'table'",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    for (kind, name) in later {
+        c.execute_batch(&format!("DROP {} {name}", kind.to_uppercase()))
+            .unwrap();
+    }
+    c.execute_batch(
+        "ALTER TABLE projects DROP COLUMN home_site;
+         ALTER TABLE work_items DROP COLUMN assigned_site;
+         ALTER TABLE agent_sessions DROP COLUMN origin_site;
+         ALTER TABLE review_requests DROP COLUMN parent_checklist_digest;
+         DELETE FROM schema_migrations WHERE version > 1;
+         VACUUM;",
+    )
+    .unwrap();
+}
+
+/// 表与列（按名字排序），用来核对降级后的库与真正的 v1 库是同一个 schema。
+fn shape(c: &Connection) -> Vec<String> {
+    c.prepare(
+        "SELECT m.name || '.' || group_concat(t.name, ',') FROM sqlite_master m JOIN pragma_table_info(m.name) t
+          WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' AND m.name NOT LIKE '%_fts%'
+          GROUP BY m.name ORDER BY m.name",
+    )
+    .unwrap()
+    .query_map([], |r| r.get(0))
+    .unwrap()
+    .collect::<rusqlite::Result<_>>()
+    .unwrap()
+}
+
+/// 由一个本程序导出的包做出「上一个版本的程序导出的包」：库降到 v1，manifest 与 SHA256SUMS 跟着改。
+fn previous_schema_package(w: &World, exported: &Path, migrations: serde_json::Value) -> PathBuf {
+    let e = entries(exported);
+    let db = w.dir.join("previous.sqlite");
+    let _ = fs::remove_file(&db);
+    fs::write(
+        &db,
+        &e.iter().find(|(n, _)| n == "project.sqlite").unwrap().1,
+    )
+    .unwrap();
+    downgrade_to_v1(&db);
+    let v1 = {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(atm_store::MIGRATIONS[0].sql).unwrap();
+        shape(&c)
+    };
+    let mut got = shape(&Connection::open(&db).unwrap());
+    got.retain(|t| !t.starts_with("schema_migrations."));
+    assert_eq!(got, v1, "the downgraded database has the v1 schema");
+    let bytes = fs::read(&db).unwrap();
+    let mut out = Vec::new();
+    for (name, body) in e {
+        let body = match name.as_str() {
+            "project.sqlite" => bytes.clone(),
+            "manifest.json" => {
+                let mut m: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                m["migrations"] = migrations.clone();
+                m["schemaVersion"] = serde_json::json!(1);
+                m["snapshotSha256"] = serde_json::json!(sha(&bytes));
+                m["sizeBytes"] = serde_json::json!(bytes.len());
+                serde_json::to_vec(&m).unwrap()
+            }
+            "SHA256SUMS.txt" => {
+                let text = String::from_utf8(body).unwrap();
+                text.lines()
+                    .map(|l| match l.split_once("  ") {
+                        Some((_, "project.sqlite")) => {
+                            format!("{}  project.sqlite\n", sha(&bytes))
+                        }
+                        _ => format!("{l}\n"),
+                    })
+                    .collect::<String>()
+                    .into_bytes()
+            }
+            _ => body,
+        };
+        out.push((name, body));
+    }
+    let path = w.dir.join("previous.aytproj");
+    write_zip(&path, &out);
+    path
+}
+
+fn v1_migrations() -> serde_json::Value {
+    let m = &atm_store::MIGRATIONS[0];
+    serde_json::json!([{"version": m.version, "sha256": m.sha256()}])
+}
+
+#[test]
+fn a_package_from_the_previous_schema_is_migrated_then_imported() {
+    let w = world("package-previous-schema");
+    let before_pa: Vec<Vec<String>> = PACKAGED_TABLES
+        .iter()
+        .map(|t| rows(&w, t, "PA", &[]))
+        .collect();
+    let exported = export(&w, "PA", Format::Package, T1);
+    let previous = previous_schema_package(&w, &exported.path, v1_migrations());
+
+    let seen = package::inspect_package(&previous).unwrap();
+    assert_eq!(seen.schema_version, Some(1));
+    let got = import(&w, ImportSource::Package(&previous), Some("ALPHA2")).unwrap();
+    let new = got.project_id.clone();
+    assert_eq!((got.code.as_str(), got.attachments), ("ALPHA2", 2));
+    // 与导入本程序写的包相同：逐表与原项目一致（除了导入约定改写的列），新列都是 NULL。
+    for (t, before) in PACKAGED_TABLES.iter().zip(&before_pa) {
+        let skip: &[&str] = match *t {
+            "agent_sessions" => &[
+                "connection_state",
+                "work_state",
+                "current_work_item_id",
+                "closed_at",
+                "close_reason",
+                "retirement_reason",
+                "client_identity",
+                "updated_at",
+                "version",
+            ],
+            "events" => &["aggregate_id"],
+            "artifacts" => &["local_path"],
+            "work_items" => &["last_session_closed_at"],
+            _ => &[],
+        };
+        let orig = if skip.is_empty() {
+            before.clone()
+        } else {
+            rows(&w, t, "PA", skip)
+        };
+        assert_eq!(rows(&w, t, &new, skip), orig, "{t} differs");
+    }
+    let nulls: i64 = one(
+        &w,
+        "SELECT (SELECT count(*) FROM projects WHERE id = ?1 AND home_site IS NULL)
+              + (SELECT count(*) FROM work_items WHERE project_id = ?1 AND assigned_site IS NOT NULL)",
+        &[&new],
+    )
+    .unwrap();
+    assert_eq!(nulls, 1);
+    assert_eq!(search(&w, "alpha", new.clone()), 2);
+    let ok: String = w
+        .store
+        .write(|tx| {
+            let fk: i64 =
+                tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                    r.get(0)
+                })?;
+            assert_eq!(fk, 0);
+            tx.query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        })
+        .unwrap();
+    assert_eq!(ok, "ok");
+    assert!(
+        fs::read_dir(w.exports.join(".staging"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "the migrated copy is removed with the staging"
+    );
+}
+
+#[test]
+fn a_package_from_a_newer_or_unknown_schema_is_still_refused() {
+    let w = world("package-foreign-schema");
+    let exported = export(&w, "PA", Format::Package, T1);
+    let fp = fingerprint(&w);
+    let m = &atm_store::MIGRATIONS[0];
+    let newer = {
+        let mut list: Vec<serde_json::Value> = atm_store::MIGRATIONS
+            .iter()
+            .map(|m| serde_json::json!({"version": m.version, "sha256": m.sha256()}))
+            .collect();
+        list.push(serde_json::json!({"version": 999, "sha256": "f".repeat(64)}));
+        serde_json::Value::Array(list)
+    };
+    for migrations in [
+        newer,
+        serde_json::json!([{"version": m.version, "sha256": "0".repeat(64)}]),
+        serde_json::json!([]),
+    ] {
+        let path = previous_schema_package(&w, &exported.path, migrations.clone());
+        match import(&w, ImportSource::Package(&path), Some("ALPHA3")) {
+            Err(PackageError::SchemaMismatch(_)) => {}
+            other => panic!("{migrations}: {other:?}"),
+        }
+        assert!(matches!(
+            package::inspect_package(&path),
+            Err(PackageError::SchemaMismatch(_))
+        ));
+        assert_eq!(fingerprint(&w), fp, "nothing was written");
+    }
+}
+
+// ---------- ADR-019 §2.1 出口表：知识导入、项目导入、项目导出（WI-03） ----------
+
+/// 加入机器空间，开 `scopes`（`(项目, 范围)`）。
+fn sync_on(w: &World, scopes: &[(&str, &str)]) {
+    let scopes: Vec<(String, String)> = scopes
+        .iter()
+        .map(|(p, s)| (p.to_string(), s.to_string()))
+        .collect();
+    w.store
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+                 VALUES (1, 'SP', 'pc-000000000001', 1, '0123456789abcdef', 1, '0000000000000000', 'ACTIVE', ?1)",
+                [T0],
+            )?;
+            for (p, s) in &scopes {
+                tx.execute("INSERT INTO sync_scope VALUES (?1, ?2)", params![p, s])?;
+            }
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+}
+
+fn outbox_projects(w: &World) -> Vec<(String, String)> {
+    w.store
+        .read(|tx| {
+            tx.prepare("SELECT project_id, tx_json FROM sync_outbox ORDER BY seq")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_2x_knowledge_import_into_a_synced_knowledge_base_is_captured() {
+    let w = world("package-knowledge-synced");
+    sync_on(&w, &[("", "kb")]);
+    let kdb = w.dir.join("knowledge-backup.sqlite");
+    legacy_knowledge(&kdb);
+    let opts = ImportOptions {
+        exports_dir: &w.exports,
+        at: T2,
+        code: None,
+        source_label: "backup K",
+    };
+    let merged = package::import_legacy_knowledge(&w.store, &kdb, &opts).unwrap();
+    assert_eq!(merged.inserted, ["brand-new"]);
+    let out = outbox_projects(&w);
+    assert_eq!(out.len(), 1, "one record for the knowledge base");
+    assert_eq!(out[0].0, "");
+    let (rec, _) = atm_store::sync::outbox::wire(&out[0].1).unwrap();
+    let ids: Vec<&serde_json::Value> = rec.ops.iter().map(|o| &o.id).collect();
+    assert_eq!(
+        ids,
+        [&serde_json::json!("brand-new")],
+        "only the inserted entry"
+    );
+    let dirty: i64 = one(&w, "SELECT count(*) FROM sync_dirty", &[]).unwrap();
+    assert_eq!(dirty, 0);
+    let paused = w.store.read(|tx| atm_store::sync::paused(tx)).unwrap();
+    assert!(!paused, "the import is ATM's own write");
+}
+
+#[test]
+fn exporting_a_synced_project_and_importing_it_leave_the_sync_log_alone() {
+    let w = world("package-synced-exits");
+    sync_on(&w, &[("PA", "base")]);
+    let before = outbox_projects(&w);
+    // 导出：写的是新建的导出库，在用的库不变；包里没有同步状态。
+    let exported = export(&w, "PA", Format::Package, T1);
+    assert_eq!(outbox_projects(&w), before);
+    let e = entries(&exported.path);
+    let db = e.iter().find(|(n, _)| n == "project.sqlite").unwrap();
+    let staged = w.dir.join("exported-check.sqlite");
+    fs::write(&staged, &db.1).unwrap();
+    let c = Connection::open(&staged).unwrap();
+    for t in [
+        "sync_space",
+        "sync_scope",
+        "sync_outbox",
+        "sync_heads",
+        "sync_known",
+    ] {
+        let n: i64 = c
+            .query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "{t} is not packaged");
+    }
+    drop(c);
+    // 导入：建的是新项目，还没订阅，不标脏；提交不被否决。
+    let imported = import(&w, ImportSource::Package(&exported.path), Some("ALPHA2")).unwrap();
+    assert_ne!(imported.project_id, "PA");
+    assert_eq!(outbox_projects(&w), before);
+    let scoped: i64 = one(
+        &w,
+        "SELECT count(*) FROM sync_scope WHERE project_id = ?1",
+        &[&imported.project_id],
+    )
+    .unwrap();
+    assert_eq!(scoped, 0);
+    // 导入写的行留下的外部修改证据（`sync_touch`）在提交前收回：不是外部修改，不暂停（评审 R7-P1-03）。
+    let paused = w.store.read(|tx| atm_store::sync::paused(tx)).unwrap();
+    assert!(!paused, "the import is ATM's own write");
 }

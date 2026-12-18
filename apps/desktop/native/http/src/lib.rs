@@ -20,6 +20,7 @@ pub mod resolve;
 pub mod rest;
 pub mod schema;
 pub mod tools;
+pub mod vault_routes;
 pub mod workspace;
 pub mod write;
 

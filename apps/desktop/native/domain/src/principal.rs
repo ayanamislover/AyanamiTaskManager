@@ -38,6 +38,8 @@ pub enum JobId {
     AgentsDocs,
     MemoryRelease,
     Keepalive,
+    /// 密钥库的保留与清理（ADR-020 §7.4、规格 §6.13）：启动时与每小时一轮。
+    VaultCleanup,
 }
 
 impl JobId {
@@ -53,6 +55,7 @@ impl JobId {
         JobId::AgentsDocs,
         JobId::MemoryRelease,
         JobId::Keepalive,
+        JobId::VaultCleanup,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -68,6 +71,7 @@ impl JobId {
             JobId::AgentsDocs => "agents.docs",
             JobId::MemoryRelease => "memory.release",
             JobId::Keepalive => "keepalive",
+            JobId::VaultCleanup => "vault.cleanup",
         }
     }
 }

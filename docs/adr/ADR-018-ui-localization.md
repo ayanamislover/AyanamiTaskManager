@@ -602,3 +602,11 @@ r4 批准设计，留下两条 P2 在实施时落实。两条都回到代码核�
 - **视觉验收的截法**：中英 × 明暗 × 29 个画面在浏览器模式（Playwright + `atm-core-e2e`，1440×900）截取；真实宿主（WebView2）另用 `native-screens --backend v3 --lang en` 截 12 个主要页面。托盘菜单、安装器与宿主对话框没有截图：前者要在真实桌面上弹出并保持菜单，后者要构造安装失败，均不在隔离环境里可控；它们的英文由 `tray.rs` / `i18n.rs` 的逐行用例覆盖。
 - **视觉验收顺带改变的中文显示**（都是缺陷修复，各有用例）：备份行按 `backupKindLabel` 显示种类（不再一律「手动备份」或空着）；Agent 页会话工作状态、对账行会话连接状态显示叫法而非原始枚举；记录视图读完后不再显示「已加载 N 项，已全部加载」，与任务列表一致。
 - **措辞拍板后未改的一处**：派单关闭（`DISPATCH_DISABLED`）的中文原话「请先在 ATM 设置里打开『交给 Claude』」与设置页开关名「自动开工」不一致，但这句由 `dispatch` 生成后，除了经 ui-bridge 给桌面界面，还会经 `sync` 的 `dispatch_outcome` → `ack_error` 写进手机命令回执的 `dispatchError.message`（派单台账按命令 ID 持久、重放原样返回），属于对外输出，按第 1 节「对外输出字节不变」不改。英文界面按错误码渲染，已经指向 Claude auto-start。要统一需连同手机端的显示与回执兼容一起评估。
+
+## 附注（ADR-020 密钥库，2026-12-11）
+
+ADR-020 §7.4 要求新的密钥库领域码进入客户端目录与 `isAtmErrorCode`，客户端要认得原码（密钥库 WI-01/02 评审 r1 P1-05）。这与第 3 节第 1 条「策略契约不动」的关系如下，第 1 条担心的情形不会出现：
+
+- 2.x 的 108 项原样留在 `LEGACY_ERROR_POLICIES`，状态码、可重试与输出不变；`domain/tests/errors.rs` 仍逐项对照这 108 项。
+- 密钥库的 15 个码（`VAULT_*`、`SECRET_*`、`PROJECT_PATH_UNBOUND`）**连同策略**放在 `VAULT_ERROR_POLICIES`，与 Rust 目录逐项一致（同一个测试文件的独立用例），再合进 `ERROR_POLICIES`。识别与策略同时加，`AtmError` 构造时查得到默认值，不会出现「识别通过、策略查不到」的二次异常。
+- 界面专有码（`SYNC_UNAVAILABLE` 等）仍不进 `ERROR_POLICIES`，照旧由 `rawCode` 承接。

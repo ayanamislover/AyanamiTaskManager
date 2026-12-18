@@ -11,11 +11,13 @@ use super::views::{
     self, PRIORITY_RANK_SQL, SESSION_COLS, SESSION_FROM, TASK_COLS, TaskRow, TaskView,
 };
 use super::{Ctx, db, too_large};
+use crate::keyring::Lookup;
 use crate::write::Service;
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
-use atm_domain::keys;
+use atm_domain::keys::KeyClass;
 use atm_domain::principal::Principal;
+use atm_domain::project_keys::ProjectKeys;
 use atm_domain::text::js_trim;
 use rusqlite::types::Value as Sql;
 use rusqlite::{OptionalExtension, params, params_from_iter};
@@ -219,18 +221,35 @@ fn text_query(q: &str, clauses: &mut Vec<String>, args: &mut Vec<Sql>) {
 
 /// query 按空白、逗号、顿号切开后每一段都能解析成任务 key 时，返回解析结果（去重、保持顺序）；
 /// 只要有一段不是，就不是 key 列表，照旧按文字搜索（ATM-T-1206）。
-fn key_tokens<T: PartialEq>(query: &str, parse: impl Fn(&str) -> Option<T>) -> Option<Vec<T>> {
+///
+/// `parse` 区分「不像编号」（`Ok(None)`）与「认出是编号但解析失败」（`Err`，同步过的项目里 `~` 后缀匹配到多条、
+/// 项目代码有两种解释）：每一段都认出是编号时，解析失败照样报出，不退回文字搜索（规格 §2.11）。
+fn key_tokens<T: PartialEq>(
+    query: &str,
+    mut parse: impl FnMut(&str) -> Result<Option<T>, DomainError>,
+) -> Result<Option<Vec<T>>, DomainError> {
     let mut out = Vec::new();
+    let mut failed = None;
     for token in query
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、'))
         .filter(|t| !t.is_empty())
     {
-        let v = parse(token)?;
-        if !out.contains(&v) {
-            out.push(v);
+        match parse(token) {
+            Ok(None) => return Ok(None),
+            Ok(Some(v)) => {
+                if !out.contains(&v) {
+                    out.push(v);
+                }
+            }
+            Err(e) => {
+                failed.get_or_insert(e);
+            }
         }
     }
-    (!out.is_empty()).then_some(out)
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    Ok((!out.is_empty()).then_some(out))
 }
 
 struct TaskFilter {
@@ -333,7 +352,15 @@ fn task_filter(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<TaskFilter, DomainEr
     let mut by_keys = false;
     if let Some(q) = query {
         // ATM-T-1206：query 写的全是本项目的任务 key 时按 key 精确列出（一次取多个任务）。
-        match key_tokens(q, |t| keys::parse_task_key(&cx.p.code, t)) {
+        // 认得出是本项目的编号就按编号查（找不到的按 -1，查不到任何任务）；不像编号的段落让整句按文字查。
+        let parsed = key_tokens(q, |t| {
+            Ok(match cx.lookup(&[KeyClass::Task], t)? {
+                Lookup::NotAKey => None,
+                Lookup::Miss { .. } => Some(-1),
+                Lookup::Hit(f) => Some(f.local_no),
+            })
+        })?;
+        match parsed {
             Some(nos) => {
                 by_keys = true;
                 clauses.push(format!(
@@ -587,7 +614,7 @@ impl Service {
                 }
                 let query = r.query.as_deref().map(js_trim).filter(|s| !s.is_empty());
                 if let Some(q) = query {
-                    match key_tokens(q, split_task_key) {
+                    match key_tokens(q, |t| split_task_key(tx, t))? {
                         Some(pairs) => {
                             clauses.push(format!(
                                 "({})",
@@ -659,14 +686,18 @@ impl Service {
                 let has_more = rows.len() > limit;
                 let mut items = Vec::new();
                 let mut item_cursors = Vec::new();
+                let mut keys = crate::keyring::KeysCache::default();
                 for (t, code) in rows.iter().take(limit) {
                     items.push(Value::Object(select(
-                        cross_core(t, code),
+                        cross_core(t, code, keys.get(tx, code)?),
                         &r.field_mask,
                     )));
                     item_cursors.push(seal(json!([t.updated_at, code, t.local_no])));
                 }
-                let shape = rows.first().map(|(t, code)| cross_core(t, code));
+                let shape = match rows.first() {
+                    Some((t, code)) => Some(cross_core(t, code, keys.get(tx, code)?)),
+                    None => None,
+                };
                 let ignored_fields =
                     shape.map_or_else(Vec::new, |s| ignored(&s, &r.field_mask));
                 let (echo, cost) = fit_ignored(&ignored_fields, max_chars);
@@ -693,9 +724,9 @@ impl Service {
 }
 
 /// 跨项目列表的一项：core 视图加项目代码（与单项目 core 同名字段，snake_case）。
-fn cross_core(t: &TaskRow, code: &str) -> Map<String, Value> {
+fn cross_core(t: &TaskRow, code: &str, keys: &ProjectKeys) -> Map<String, Value> {
     let v = json!({
-        "key": keys::task_key(code, t.local_no),
+        "key": keys.task(t.local_no),
         "project": code,
         "status": t.status,
         "phase": t.phase,
@@ -712,12 +743,26 @@ fn cross_core(t: &TaskRow, code: &str) -> Map<String, Value> {
     }
 }
 
-/// 跨项目的任务 key：`<项目代码>-T-<编号>`（项目代码自己也可能带连字符，按最后一个 `-T-` 切）。
-fn split_task_key(token: &str) -> Option<(String, i64)> {
-    let k = keys::normalize(token);
-    let (code, _) = k.rsplit_once("-T-")?;
-    let code = code.to_owned();
-    keys::parse_task_key(&code, &k).map(|n| (code, n))
+/// 跨项目的任务 key，全部交给编号查询的公共规则（[`crate::keyring::lookup`] 的跨项目作用域）：命中按编号查；
+/// 认得出但没命中（包括本机没有这个代码的项目时原来的写法）查不到任何任务；认不出的让整句按文字查。
+/// 同步过的项目拒绝的写法（例如按内部存储编号写的 `ATM-T-3000001`）不会在这里被旧规则重新解释。
+fn split_task_key(
+    tx: &rusqlite::Connection,
+    token: &str,
+) -> Result<Option<(String, i64)>, DomainError> {
+    Ok(
+        match crate::keyring::lookup(
+            tx,
+            crate::keyring::Scope::Cross,
+            &[KeyClass::Task],
+            token,
+            crate::keyring::Intent::Read,
+        )? {
+            Lookup::Hit(f) => Some((f.code, f.local_no)),
+            Lookup::Miss { code, .. } => Some((code, -1)),
+            Lookup::NotAKey => None,
+        },
+    )
 }
 
 fn with_echo(v: Value, echo: Map<String, Value>) -> Value {
@@ -880,9 +925,7 @@ pub(crate) fn session_page(cx: &Ctx<'_>, r: &ListRequest) -> Result<Page, Domain
     }
     if let Some(k) = task_filter {
         sql.push_str(" AND t.local_no = ?");
-        args.push(Sql::Integer(
-            keys::parse_task_key(&cx.p.code, k).unwrap_or(-1),
-        ));
+        args.push(Sql::Integer(cx.resolve(KeyClass::Task, k)?.unwrap_or(-1)));
     }
     sql.push_str(&format!(
         " ORDER BY s.started_at DESC, s.id DESC LIMIT {}",
@@ -893,7 +936,7 @@ pub(crate) fn session_page(cx: &Ctx<'_>, r: &ListRequest) -> Result<Page, Domain
         .prepare(&sql)
         .map_err(db)?
         .query_map(params_from_iter(args), |row| {
-            views::session_from_row(&cx.p.code, row)
+            views::session_from_row(&cx.p.keys, row)
         })
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()

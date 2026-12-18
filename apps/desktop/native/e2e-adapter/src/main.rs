@@ -20,7 +20,7 @@ use std::time::Duration;
 use atm_domain::principal::{Principal, UiSurface};
 use atm_runtime::{BootError, Drill, Event, Options, Started};
 use atm_store::conversion::Quiesce;
-use atm_ui_bridge::{MAX_BODY_BYTES, Request as UiRequest, RuntimeStatus, Ui};
+use atm_ui_bridge::{MAX_ANY_BODY_BYTES, Request as UiRequest, RuntimeStatus, Ui};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
@@ -174,6 +174,10 @@ fn main() {
         Some(m) => bridge.with_mobile(m),
         None => bridge,
     };
+    let bridge = match serving.desk() {
+        Some(d) => bridge.with_desk(d),
+        None => bridge,
+    };
     let adapter = Adapter {
         ui: Arc::new(bridge),
         host: format!("127.0.0.1:{}", c.port).into(),
@@ -296,12 +300,14 @@ async fn ui(State(a): State<Adapter>, request: Request) -> Response {
             cors,
         );
     }
-    let Ok(bytes) = to_bytes(body, MAX_BODY_BYTES + 1).await else {
+    // 传输层只挡 ui-bridge 任何路由都不收的大小（与正式宿主相同，评审 r2 P2-01）：密钥库写入路由收到
+    // `WRITE_BODY_MAX`，其余路由的 2 MiB 由 `Ui::dispatch` 自己判。
+    let Ok(bytes) = to_bytes(body, MAX_ANY_BODY_BYTES + 1).await else {
         return refuse(
             &a,
             StatusCode::PAYLOAD_TOO_LARGE,
             "INVALID_ARGUMENT",
-            "请求体超过 2 MiB",
+            "请求体超过上限",
             cors,
         );
     };

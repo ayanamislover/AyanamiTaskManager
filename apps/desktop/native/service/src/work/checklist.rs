@@ -252,7 +252,7 @@ fn normalized(
 ) -> Result<Option<Vec<Evidence>>, DomainError> {
     let Some(list) = list else { return Ok(None) };
     let list = checked_evidence(path, EvidenceSite::Checklist, list)?;
-    crate::evidence::normalize(w.tx, &w.project, &w.code, path, list).map(Some)
+    crate::evidence::normalize(w.tx, &w.project, &w.keys, path, list).map(Some)
 }
 
 fn evidence_violated(r: &Row, status: ChecklistStatus, evidence: Option<&Vec<Evidence>>) -> bool {
@@ -288,7 +288,15 @@ pub(crate) fn replay_guard(
     let Some(owner) = owner else {
         return Err(checklist_not_found(checklist_id));
     };
-    let given = atm_domain::keys::parse_task_key(&code, task_key);
+    let keys = crate::keyring::load(tx, project)?;
+    let given = crate::keyring::resolve(
+        tx,
+        &keys,
+        project,
+        atm_domain::keys::KeyClass::Task,
+        task_key,
+        crate::keyring::Intent::Write,
+    )?;
     let exists = match given {
         Some(no) => tx
             .query_row(
@@ -310,8 +318,8 @@ pub(crate) fn replay_guard(
         .detail("reference", task_key));
     }
     if given != Some(owner) {
-        let actual = atm_domain::keys::task_key(&code, owner);
-        let expected = given.map(|no| atm_domain::keys::task_key(&code, no));
+        let actual = keys.task(owner);
+        let expected = given.map(|no| keys.task(no));
         return Err(DomainError::new(
             ErrorCode::CHECKLIST_TASK_MISMATCH,
             format!("检查项 {checklist_id} 属于任务 {actual}，不属于 {task_key}"),

@@ -248,6 +248,16 @@ impl Features {
         self.take(Feature::Sync, |s| s.sync.get())
     }
 
+    /// 手机同步已经起来时交出，不等（后台线程用，例如多台电脑同步改了项目要手机快照跟上）。还在启动、起不来或
+    /// 正在退出时是 `None`：连接器起来后的首次同步本来就全量发布。
+    pub fn sync_if_ready(&self) -> Option<Arc<dyn SyncSettings>> {
+        let s = self.lock();
+        if s.closing {
+            return None;
+        }
+        s.sync.get().and_then(Result::ok)
+    }
+
     /// 派单器（设置页与任务抽屉）。
     pub fn dispatch(&self) -> Result<Dispatcher, Unavailable> {
         self.take(Feature::Dispatch, |s| s.dispatch.get())

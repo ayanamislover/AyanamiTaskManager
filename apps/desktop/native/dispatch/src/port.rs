@@ -41,6 +41,10 @@ impl DispatchPort for Dispatcher {
         Dispatcher::run_for_task(self, project, key).map(|r| run_view(&r.view()))
     }
 
+    fn requested(&self, request_id: &str) -> bool {
+        Dispatcher::has_request(self, request_id)
+    }
+
     fn enqueue(&self, principal: &Principal, input: EnqueueInput) -> Result<DispatchRun, Failure> {
         Dispatcher::enqueue(
             self,

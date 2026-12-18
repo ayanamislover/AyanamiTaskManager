@@ -14,7 +14,7 @@ use crate::write::{
 };
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
-use atm_domain::keys;
+use atm_domain::keys::{self, KeyClass};
 use atm_domain::principal::{Principal, PrincipalKind};
 use atm_domain::text::{js_trim, utf16_len};
 use atm_domain::time::Timestamp;
@@ -290,7 +290,7 @@ fn promote_tx(
         .map_err(db)?;
     let mut w = Work::open(tx, ctx)?;
     let (item_id, item_key, adopted) = match existing {
-        Some((id, no)) => (id, keys::task_key(&w.code, no), true),
+        Some((id, no)) => (id, w.keys.task(no), true),
         None => {
             let status = if current["status"] == "IN_PROGRESS" {
                 Status::InProgress
@@ -316,7 +316,8 @@ fn promote_tx(
                 .as_str()
                 .ok_or_else(|| internal("promote: created item has no key"))?
                 .to_owned();
-            let no = keys::parse_task_key(&w.code, &key)
+            let no = w
+                .resolve(KeyClass::Task, &key)?
                 .ok_or_else(|| internal("promote: unparseable key"))?;
             let id: String = tx
                 .query_row(

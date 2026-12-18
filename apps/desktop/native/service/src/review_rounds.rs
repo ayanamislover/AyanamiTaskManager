@@ -4,7 +4,8 @@
 //! 不加列：场景与重新评估都是挂在被审任务上的 REVIEW_AUDIT 记录，`source_ref` 是发起时的请求 key，
 //! 按请求序号定位它们属于哪一轮。
 
-use atm_domain::keys;
+use atm_domain::keys::KeyClass;
+use atm_domain::project_keys::ProjectKeys;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
@@ -40,7 +41,7 @@ pub(crate) fn history(
 fn audit(
     tx: &Transaction<'_>,
     project: &str,
-    code: &str,
+    keys: &ProjectKeys,
     parent: &str,
     topic: &str,
 ) -> rusqlite::Result<Vec<(i64, String)>> {
@@ -53,9 +54,21 @@ fn audit(
             Ok((r.get(0)?, r.get(1)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
+    // 不解析编号（编号解析只有 keyring 一个入口）：把这个被审任务的各个请求按本项目的写法格式化，
+    // 与记录里存下的 key 比对。同步过的项目里写法可能带 `~` 后缀，规范写法也认。
+    let nos: Vec<i64> = tx
+        .prepare_cached("SELECT local_no FROM review_requests WHERE project_id = ?1 AND parent_work_item_id = ?2")?
+        .query_map(params![project, parent], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let no_of = |r: &str| {
+        nos.iter().copied().find(|&n| {
+            keys.review_request(n) == r
+                || keys.canon(KeyClass::ReviewRequest, n).as_deref() == Some(r)
+        })
+    };
     let mut out: Vec<(i64, String)> = rows
         .into_iter()
-        .filter_map(|(r, d)| Some((keys::parse_review_request_key(code, r.as_deref()?)?, d)))
+        .filter_map(|(r, d)| Some((no_of(r.as_deref()?)?, d)))
         .collect();
     out.sort_by_key(|(no, _)| std::cmp::Reverse(*no));
     Ok(out)
@@ -65,11 +78,11 @@ fn audit(
 pub(crate) fn changes_requested(
     tx: &Transaction<'_>,
     project: &str,
-    code: &str,
+    keys: &ProjectKeys,
     parent: &str,
     history: &[(i64, String)],
 ) -> rusqlite::Result<usize> {
-    let floor = audit(tx, project, code, parent, REEVALUATION_TOPIC)?
+    let floor = audit(tx, project, keys, parent, REEVALUATION_TOPIC)?
         .first()
         .map_or(0, |(no, _)| *no);
     Ok(history
@@ -82,11 +95,11 @@ pub(crate) fn changes_requested(
 pub(crate) fn scope(
     tx: &Transaction<'_>,
     project: &str,
-    code: &str,
+    keys: &ProjectKeys,
     parent: &str,
     request_no: i64,
 ) -> rusqlite::Result<Option<Value>> {
-    Ok(audit(tx, project, code, parent, SCOPE_TOPIC)?
+    Ok(audit(tx, project, keys, parent, SCOPE_TOPIC)?
         .into_iter()
         .find(|(no, _)| *no <= request_no)
         .and_then(|(_, d)| serde_json::from_str::<Value>(&d).ok())
@@ -106,7 +119,7 @@ pub(crate) fn scope(
 pub(crate) fn brief_view(
     tx: &Transaction<'_>,
     project: &str,
-    code: &str,
+    keys: &ProjectKeys,
     task: &str,
 ) -> rusqlite::Result<Option<Value>> {
     let request: Option<(i64, String)> = tx
@@ -118,11 +131,11 @@ pub(crate) fn brief_view(
         .optional()?;
     if let Some((no, parent)) = request {
         let round = request_round(tx, project, &parent, no)?;
-        let scope = scope(tx, project, code, &parent, no)?;
+        let scope = scope(tx, project, keys, &parent, no)?;
         if round < 2 && scope.is_none() {
             return Ok(None);
         }
-        let mut v = json!({ "request": keys::review_request_key(code, no), "round": round });
+        let mut v = json!({ "request": keys.review_request(no), "round": round });
         if let (Some(Value::Object(s)), Some(m)) = (scope, v.as_object_mut()) {
             m.extend(s);
         }
@@ -135,8 +148,8 @@ pub(crate) fn brief_view(
         return Ok(Some(v));
     }
     let history = history(tx, project, task)?;
-    let cr = changes_requested(tx, project, code, task, &history)?;
-    let followups = pending_followups(tx, project, code, task)?;
+    let cr = changes_requested(tx, project, keys, task, &history)?;
+    let followups = pending_followups(tx, project, keys, task)?;
     if history.len() < 2 && cr < BUDGET && followups.is_empty() {
         return Ok(None);
     }
@@ -156,7 +169,7 @@ pub(crate) fn brief_view(
 fn pending_followups(
     tx: &Transaction<'_>,
     project: &str,
-    code: &str,
+    keys: &ProjectKeys,
     parent: &str,
 ) -> rusqlite::Result<Vec<String>> {
     tx.prepare_cached(
@@ -170,7 +183,7 @@ fn pending_followups(
          ORDER BY w.local_no LIMIT 20",
     )?
     .query_map(params![project, parent], |r| {
-        Ok(keys::task_key(code, r.get(0)?))
+        Ok(keys.task(r.get(0)?))
     })?
     .collect()
 }

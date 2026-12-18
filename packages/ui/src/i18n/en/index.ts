@@ -2,6 +2,7 @@ import type { Catalog } from "../catalog.js";
 import { agents } from "./agents.js";
 import { common } from "./common.js";
 import { data } from "./data.js";
+import { deskSync } from "./desk-sync.js";
 import { dispatch } from "./dispatch.js";
 import { errors } from "./errors.js";
 import { knowledge } from "./knowledge.js";
@@ -17,6 +18,7 @@ import { shell } from "./shell.js";
 import { status } from "./status.js";
 import { tasks } from "./tasks.js";
 import { timeline } from "./timeline.js";
+import { vault } from "./vault.js";
 
 export const en: Catalog = {
   common,
@@ -36,5 +38,7 @@ export const en: Catalog = {
   settings,
   data,
   mobileSync,
+  deskSync,
   dispatch,
+  vault,
 };

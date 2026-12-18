@@ -81,6 +81,7 @@ pub const PACKAGED_TABLES: &[&str] = &[
 ];
 
 /// 有 `project_id` 列、但不进包的表与理由。新加带 `project_id` 的表必须登记到两处之一（用例核对）。
+/// 多机同步的本机状态表另列在 [`crate::sync_schema::SYNC_PROJECT_TABLES`]，一律不进包。
 pub const NOT_PACKAGED: &[(&str, &str)] = &[
     (
         "global_feed",
@@ -113,6 +114,10 @@ pub enum PackageError {
     BadCode {
         code: String,
     },
+    /// 代码是已同步项目的机器段写法（`X-S<数字>`，ADR §4）：导入时另给一个代码。
+    ReservedCode {
+        code: String,
+    },
     /// 项目代码已被占用；`suggested` 是一个空着的代码。
     CodeTaken {
         code: String,
@@ -136,6 +141,9 @@ impl std::fmt::Display for PackageError {
             PackageError::Invalid(m) => write!(f, "invalid package: {m}"),
             PackageError::SchemaMismatch(m) => write!(f, "schema mismatch: {m}"),
             PackageError::BadCode { code } => write!(f, "project code {code:?} is not valid"),
+            PackageError::ReservedCode { code } => {
+                write!(f, "project code {code} is reserved by cross-device sync")
+            }
             PackageError::CodeTaken { code, suggested } => {
                 write!(f, "project code {code} is taken (try {suggested})")
             }
@@ -310,6 +318,8 @@ fn export_in(
     let recorded = crate::backup::artifacts_root(store.path()).join(project_id);
     let db = staging.join(DB_ENTRY);
     let (code, name) = extract_project(&snapshot, &db, project_id, &recorded)?;
+    // CSV 的任务编号按 ProjectKeys（§6.7.4）；对照表不进包，从快照里读。
+    let keys = crate::numbering::project_keys(&side_reader(&snapshot)?, project_id)?;
     remove_db(&snapshot);
     let stamp = opts.at.replace([':', '.'], "-");
     let stem = file_component(&code);
@@ -330,7 +340,7 @@ fn export_in(
             0
         }
         Format::Csv => {
-            fs::write(&out, csv_export(&db)?)?;
+            fs::write(&out, csv_export(&db, &keys)?)?;
             0
         }
     };
@@ -429,6 +439,24 @@ fn counts(c: &Connection) -> Result<Map<String, Value>> {
         out.insert((*t).to_string(), json!(n));
     }
     Ok(out)
+}
+
+/// 包的 manifest 里的迁移集合与本程序的关系（格式不对按 `Foreign`）。
+fn manifest_fit(m: &Value) -> crate::SchemaFit {
+    let listed: Option<Vec<(i64, String)>> = m
+        .get("migrations")
+        .and_then(Value::as_array)
+        .and_then(|list| {
+            list.iter()
+                .map(|e| {
+                    let version = e.get("version")?.as_i64()?;
+                    let sha = e.get("sha256")?.as_str()?.to_owned();
+                    // 每项只有这两个字段（与 current_migrations 的形状相同）。
+                    (e.as_object()?.len() == 2).then_some((version, sha))
+                })
+                .collect()
+        });
+    listed.map_or(crate::SchemaFit::Foreign, |l| crate::schema_fit(&l))
 }
 
 fn current_migrations() -> Vec<Value> {
@@ -581,7 +609,7 @@ fn csv_cell(v: ValueRef<'_>) -> String {
 }
 
 /// CSV：2.0 的十二列（`manager.ts` 的 csv 分支），BOM 开头，CRLF 换行。
-fn csv_export(db: &Path) -> Result<Vec<u8>> {
+fn csv_export(db: &Path, keys: &atm_domain::project_keys::ProjectKeys) -> Result<Vec<u8>> {
     let c = side_reader(db)?;
     let mut st = c.prepare(
         "SELECT p.code, p.code || '-T-' || printf('%04d', i.local_no),
@@ -589,7 +617,8 @@ fn csv_export(db: &Path) -> Result<Vec<u8>> {
                 i.type, i.title, i.status, i.priority, coalesce(i.assignee_agent_id, ''), coalesce(i.target_date, ''),
                 i.computed_progress, coalesce(i.blocked_reason, ''),
                 coalesce((SELECT u.summary FROM progress_updates u WHERE u.project_id = i.project_id AND u.work_item_id = i.id
-                          ORDER BY u.created_at DESC LIMIT 1), '')
+                          ORDER BY u.created_at DESC LIMIT 1), ''),
+                i.local_no, parent.local_no
          FROM work_items i JOIN projects p ON p.id = i.project_id
          LEFT JOIN work_items parent ON parent.project_id = i.project_id AND parent.id = i.parent_id
          ORDER BY i.local_no",
@@ -597,9 +626,17 @@ fn csv_export(db: &Path) -> Result<Vec<u8>> {
     let mut lines = vec![CSV_COLUMNS.join(",")];
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {
-        let cells: Vec<String> = (0..CSV_COLUMNS.len())
+        let mut cells: Vec<String> = (0..CSV_COLUMNS.len())
             .map(|i| r.get_ref(i).map(csv_cell))
             .collect::<rusqlite::Result<_>>()?;
+        // 同步过的项目：编号由 ProjectKeys 现算（机器段等），其余与原来的 SQL 拼法逐字节相同。
+        if keys.synced() {
+            let n = CSV_COLUMNS.len();
+            cells[1] = keys.task(r.get(n)?);
+            cells[2] = r
+                .get::<_, Option<i64>>(n + 1)?
+                .map_or_else(String::new, |no| keys.task(no));
+        }
         lines.push(cells.join(","));
     }
     let mut out = "\u{FEFF}".as_bytes().to_vec();
@@ -900,8 +937,9 @@ fn verify_scanned(s: &Scanned) -> Result<(i64, PackagedProject)> {
                 "manifest.json: attachments differ from the package",
             ));
         }
-        let migrations = m.get("migrations").cloned().unwrap_or(Value::Null);
-        if migrations != Value::Array(current_migrations()) {
+        // 本程序写的，或本程序之前的 schema 写的（导入前先迁移，[`import_in`]）；比本程序新、文本不同的拒绝。
+        if manifest_fit(m) == crate::SchemaFit::Foreign {
+            let migrations = m.get("migrations").cloned().unwrap_or(Value::Null);
             return Err(PackageError::SchemaMismatch(format!(
                 "the package was written with migrations {migrations}, this build has {}",
                 Value::Array(current_migrations())
@@ -1276,7 +1314,13 @@ fn import_in(
             let (version, project) = verify_scanned(&s)?;
             let (sha, _) = hash_file(path)?;
             let db = if version == FORMAT_VERSION {
-                staging.join(DB_ENTRY)
+                let db = staging.join(DB_ENTRY);
+                // 本程序之前的 schema 写的包：解出来的库是本次的暂存副本，先迁移到本程序的 schema 再导入。
+                if manifest_fit(&s.manifest) == crate::SchemaFit::Older {
+                    crate::backup::migrate_in_place(&db)
+                        .map_err(|e| PackageError::SchemaMismatch(e.to_string()))?;
+                }
+                db
             } else {
                 let converted = convert_legacy(
                     &staging.join(DB_ENTRY),
@@ -1322,7 +1366,16 @@ fn import_in(
         ImportSource::WholeBackupProject { backup, project_id } => {
             let db = staging.join(DB_ENTRY);
             let recorded = crate::backup::artifacts_root(store.path()).join(project_id);
-            extract_project(&backup.source_db(), &db, project_id, &recorded)?;
+            // 本程序之前的 schema 写的整库备份：先在暂存里迁移一份副本，再从副本取出项目。
+            let source = if backup.upgrade {
+                let dir = staging.join("upgraded");
+                fs::create_dir(&dir)?;
+                crate::backup::upgraded_copy(&backup.source_db(), &dir)
+                    .map_err(|e| PackageError::SchemaMismatch(e.to_string()))?
+            } else {
+                backup.source_db()
+            };
+            extract_project(&source, &db, project_id, &recorded)?;
             if let Some(artifacts) = backup.source_artifacts() {
                 let relative = Path::new(project_id);
                 let mut pinned = crate::chain::pin_inside(artifacts, &[relative])?;
@@ -1369,6 +1422,8 @@ fn import_in(
             conn.execute("ATTACH DATABASE ?1 AS pk", [uri])?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let out = import_tx(&tx, &ctx, &placed_in)?;
+            // 别的范围在捕获时，导入新项目写的行也会留外部修改的证据（`sync_touch`）：提交前收回。
+            crate::sync::settle(&tx)?;
             tx.commit()?;
             Ok::<_, PackageError>(out)
         })
@@ -1443,6 +1498,9 @@ fn import_tx(
     if !valid_project_code(&code) {
         return Err(PackageError::BadCode { code });
     }
+    if crate::numbering::reserved_for_sync(tx, &code)? {
+        return Err(PackageError::ReservedCode { code });
+    }
     let taken = |x: &str| -> bool {
         tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM main.projects WHERE code = ?1)",
@@ -1464,6 +1522,9 @@ fn import_tx(
          VALUES (?1, 'PROJECT', ?2, 'IMPORTED', ?3, ?4)",
         params![generation, id, epoch, c.at],
     )?;
+    // `home_site` 不带过来：导入的副本是一个新身份，从未同步。
+    // TODO(WI-09): 源项目同步过时，包里的编号可能带机器段（local_no ≥ NO_SEGMENT）；导入后按「从未同步」原样显示。
+    // 要不要在导入时保留 home_site、改写编号或拒绝，由 WI-09（发布、订阅与项目包）决定。
     tx.execute(
         "INSERT INTO main.projects (id, code, name, description, lifecycle, coordination_mode, health, creation_reason,
                                     creation_signals_json, version, meta_version, project_seq, scope_gen, epoch,
@@ -1605,6 +1666,9 @@ pub fn import_legacy_knowledge(
                 conn.execute("ATTACH DATABASE ?1 AS kb", [uri])?;
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let out = merge_knowledge_tx(&tx, &at, &sha, &label)?;
+                // 知识库同步开启时导入的条目要发出去（ADR-019 §2.1 出口表「2.x 知识导入」）：提交前落账，
+                // 与 run_write 用同一个函数；没开启时连接标志为假，什么都不做。
+                crate::sync::flush(&tx)?;
                 tx.commit()?;
                 Ok::<_, PackageError>(out)
             })
@@ -1742,6 +1806,33 @@ impl ExportStaging {
         drop(self.owned.take());
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// 一个暂存目录：`root` 下的 `.staging/<ULID>`，钉住、排他新建，用完 [`Scratch::remove`]。按范围恢复旧 schema 的
+/// 备份时，迁移过的副本放在备份根下的这里（调用方持有附件锁）。
+/// 任何返回路径（包括中途的 `?`）上都会删掉：`Drop` 里删。
+pub(crate) struct Scratch(Option<ExportStaging>);
+
+impl Scratch {
+    pub(crate) fn dir(&self) -> &Path {
+        self.0.as_ref().map_or(Path::new(""), |s| s.dir.as_path())
+    }
+
+    pub(crate) fn remove(self) {
+        drop(self);
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Some(s) = self.0.take() {
+            s.remove();
+        }
+    }
+}
+
+pub(crate) fn scratch_in(root: &Path) -> Result<Scratch> {
+    fresh_staging(root).map(|s| Scratch(Some(s)))
 }
 
 /// 先清掉上一次中断留下的暂存（调用方持有附件锁，同一时间只有一个导出或导入），再排他新建本次的。
