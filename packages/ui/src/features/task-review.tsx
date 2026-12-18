@@ -13,7 +13,13 @@ type Dispatch = {
 
 type ReviewSource = {
   review?: { rounds?: number; dispatch?: Dispatch } | null;
-  reviewRequest?: { key?: string; round?: number; dispatch?: Dispatch } | null;
+  reviewRequest?: {
+    key?: string;
+    round?: number;
+    dispatch?: Dispatch;
+    /** 真实的提交（不论是派单器代交的还是人工接手的）。 */
+    submission?: { verdict?: string } | null;
+  } | null;
 };
 
 const TONE: Record<string, string> = {
@@ -32,7 +38,11 @@ export function TaskReviewSection({ task }: { task: ReviewSource }) {
   const t = i18n.t.reviewDispatch;
   const request = task.reviewRequest ?? null;
   const summary = task.review ?? null;
-  const dispatch = request?.dispatch ?? summary?.dispatch ?? null;
+  // 已经提交了就以提交为准：人工接手、派单失败后又交上的，都不再显示派单的失败（peer R1-9）。
+  const submitted = request?.submission?.verdict ?? null;
+  const dispatch: Dispatch | null = submitted
+    ? { ...request?.dispatch, state: "SUCCEEDED", verdict: submitted }
+    : (request?.dispatch ?? summary?.dispatch ?? null);
   const round = request?.round ?? null;
   const done = !request && summary?.rounds ? summary.rounds : null;
   if (!dispatch && !round && !done) return null;

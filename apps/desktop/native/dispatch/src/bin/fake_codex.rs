@@ -2,7 +2,8 @@
 //!
 //! - 行为由环境变量 `FAKE_CODEX_MODE` 决定：`report`（默认：把 `FAKE_CODEX_REPORT` 的内容写进报告，没有就写一份
 //!   APPROVED）、`no-report`（正常退出但不写报告）、`fail`（退出码 3，不写报告）、`slow`（睡 120 秒）、
-//!   `tmp`（先在 `%TEMP%` 根下建一个空的 `.tmpXXXXXX` 再写报告）。
+//!   `tmp`（先在 `%TEMP%` 根下建一个空的 `.tmpXXXXXX` 再写报告）、`late`（等 1.5 秒再写报告）、`report-fail`
+//!   （写了报告却以退出码 3 结束）。
 //! - 参数里没有 `--output-last-message` 时（当作 claude 评审方用）报告打到 stdout。
 //! - `FAKE_CODEX_DUMP` 指向的文件里写下收到的参数、stdin、工作目录与环境变量名。
 
@@ -40,6 +41,9 @@ fn main() {
         "no-report" => {}
         "slow" => std::thread::sleep(Duration::from_secs(120)),
         _ => {
+            if mode == "late" {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
             if mode == "tmp" {
                 let root = std::env::temp_dir();
                 let stamp = std::process::id() % 1_000_000;
@@ -53,6 +57,9 @@ fn main() {
                 }
                 // 当作 `claude -p --output-format text` 用时：最终回答就是 stdout。
                 None => print!("{text}"),
+            }
+            if mode == "report-fail" {
+                std::process::exit(3);
             }
         }
     }

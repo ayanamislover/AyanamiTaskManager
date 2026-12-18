@@ -170,6 +170,17 @@ fn the_verdict_is_read_from_the_first_non_empty_line_only() {
         parse_verdict("CHANGES_REQUESTED ← 第一行只写结论"),
         Some(Verdict::ChangesRequested)
     );
+    assert_eq!(parse_verdict("结论：`APPROVED`"), Some(Verdict::Approved));
+    // 没有定论的首行不能当成通过（peer R1-3）。
+    for undecided in [
+        "结论：APPROVED / CHANGES_REQUESTED",
+        "结论：APPROVED？尚未完成审查",
+        "结论：APPROVED123",
+        "APPROVED ← 第一行只写结论",
+        "结论：CHANGES_REQUESTED1",
+    ] {
+        assert_eq!(parse_verdict(undecided), None, "{undecided}");
+    }
     assert_eq!(parse_verdict("结论：APPROVEDX"), None);
     assert_eq!(parse_verdict("结论：APPROVED_"), None);
     assert_eq!(parse_verdict("暂定总结论\n结论：APPROVED"), None);
@@ -332,4 +343,21 @@ fn print_parse_results_for_cross_checking() {
         ));
     }
     std::fs::write(std::env::var("ATM_REVIEW_SAMPLES_OUT").unwrap(), out).unwrap();
+}
+
+/// 跟进项按 UTF-16 码元截到 400（服务端的口径），emoji 不会让它超长，也不会被拆开（peer R1-15）。
+#[test]
+fn a_followup_is_clipped_in_utf16_units_like_the_service_counts() {
+    let title = "😀".repeat(300);
+    let report = format!("结论：APPROVED\n\n**R1-1 · P2 · test：{title}**\n");
+    let a = analyze(&report);
+    let Some(Submit::ApprovedWithFollowups(f)) = &a.submit else {
+        panic!("{:?}", a.submit);
+    };
+    let units: usize = f[0].encode_utf16().count();
+    assert!(
+        units <= atm_dispatch::review_report::FOLLOWUP_CHARS,
+        "{units}"
+    );
+    assert!(f[0].ends_with('😀'), "{}", f[0]);
 }

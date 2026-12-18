@@ -127,10 +127,10 @@ fn suggest(verdict: Verdict, findings: &[Finding], warnings: &mut Vec<String>) -
             .iter()
             .take(FOLLOWUPS_MAX)
             .map(|f| {
-                format!("{} · P{}：{}", f.id, f.severity, f.title)
-                    .chars()
-                    .take(FOLLOWUP_CHARS)
-                    .collect()
+                clip_utf16(
+                    &format!("{} · P{}：{}", f.id, f.severity, f.title),
+                    FOLLOWUP_CHARS,
+                )
             })
             .collect(),
     )
@@ -155,21 +155,30 @@ pub fn parse_verdict(text: &str) -> Option<Verdict> {
         // 复核标准的报告模板：第一行只写结论词。
         None => norm,
     };
-    for (token, verdict) in [
-        ("APPROVED_WITH_FOLLOWUPS", Verdict::Approved),
-        ("APPROVED", Verdict::Approved),
-        ("CHANGES_REQUESTED", Verdict::ChangesRequested),
-    ] {
-        if let Some(after) = word.strip_prefix(token)
-            && !after
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        {
-            return Some(verdict);
-        }
+    let word = word.trim().trim_matches(|c| c == '*' || c == '`').trim();
+    // 通过只认整行恰好是结论词（可以包一层 ** 或反引号）：「APPROVED / CHANGES_REQUESTED」「APPROVED？」之类没有
+    // 定论的不能当成通过提交（peer R1-3）。要求修改照旧认开头（模板里「CHANGES_REQUESTED ← …」照抄也算）：
+    // 认错了也只是多一轮，不会放过阻塞项。
+    if matches!(word, "APPROVED_WITH_FOLLOWUPS" | "APPROVED") {
+        return Some(Verdict::Approved);
     }
-    None
+    let after = word.strip_prefix("CHANGES_REQUESTED")?;
+    (!after
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'))
+    .then_some(Verdict::ChangesRequested)
+}
+
+/// 按 UTF-16 码元截断（服务端的长度口径），不拆开一个字符（peer R1-15）。
+fn clip_utf16(text: &str, max: usize) -> String {
+    let mut used = 0;
+    text.chars()
+        .take_while(|c| {
+            used += c.len_utf16();
+            used <= max
+        })
+        .collect()
 }
 
 pub fn parse_findings(text: &str) -> (Format, Vec<Finding>) {

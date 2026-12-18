@@ -50,7 +50,16 @@ impl PendingReview {
 }
 
 /// 派单记录的一行：`(项目 id, 项目代码, 记录序号, kind, subject_key, detail, REVIEW 任务序号)`。
-type MarkRow = (String, String, i64, String, Option<String>, String, i64);
+type MarkRow = (
+    String,
+    String,
+    i64,
+    String,
+    Option<String>,
+    String,
+    i64,
+    String,
+);
 /// 请求的一行：`(项目 id, 项目代码, 请求序号, REVIEW 任务 id, 被审任务 id, 候选哈希, 发起方 agent)`。
 type RequestRow = (String, String, i64, String, String, String, String);
 
@@ -62,6 +71,8 @@ pub struct Interrupted {
     pub request_key: String,
     pub review_task_key: String,
     pub record_key: String,
+    /// 跑这一轮的 REVIEWER session（它还领着 REVIEW 任务）：收拾时接着用它 block，不去抢领取。
+    pub session: Option<String>,
 }
 
 fn file_evidence(evidence_json: &str) -> Option<String> {
@@ -125,33 +136,37 @@ fn auto(tx: &Transaction<'_>) -> rusqlite::Result<Option<(String, String)>> {
     )))
 }
 
-/// 被审任务最近一轮还没提交的请求的派单进展（brief 的 `currentTask.review.dispatch`）：
-/// 派过的给最新记录；没派过、但开着且请求在打开之后发起的是 `QUEUED`；其余 `None`。
+/// 被审任务最新一轮请求的派单进展（brief 的 `currentTask.review.dispatch`）：已经提交的不显示（以真实的提交为准，
+/// 不回头显示更早一轮的失败，peer R1-9）；派过的给最新记录；没派过、但开着、请求在打开之后发起、REVIEW 任务
+/// 还在 READY 的是 `QUEUED`；其余 `None`。
 pub(crate) fn parent_view(
     tx: &Transaction<'_>,
     project: &str,
     code: &str,
     parent: &str,
 ) -> rusqlite::Result<Option<Value>> {
-    let open: Option<(i64, String)> = tx
+    let latest: Option<(i64, String, bool, String)> = tx
         .query_row(
-            "SELECT r.local_no, r.created_at FROM review_requests r
+            "SELECT r.local_no, r.created_at,
+                    EXISTS (SELECT 1 FROM review_submissions s
+                             WHERE s.project_id = r.project_id AND s.request_id = r.id),
+                    w.status
+               FROM review_requests r
+               JOIN work_items w ON w.project_id = r.project_id AND w.id = r.review_work_item_id
               WHERE r.project_id = ?1 AND r.parent_work_item_id = ?2
-                AND NOT EXISTS (SELECT 1 FROM review_submissions s
-                                 WHERE s.project_id = r.project_id AND s.request_id = r.id)
               ORDER BY r.local_no DESC LIMIT 1",
             params![project, parent],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((no, created)) = open else {
+    let Some((no, created, false, status)) = latest else {
         return Ok(None);
     };
     let request = keys::review_request_key(code, no);
     let mut view = match latest_mark(tx, project, &request)? {
         Some(mark) => mark,
         None => match auto(tx)? {
-            Some((engine, since)) if created >= since => {
+            Some((engine, since)) if created >= since && status == "READY" => {
                 serde_json::json!({ "state": "QUEUED", "engine": engine })
             }
             _ => return Ok(None),
@@ -159,6 +174,13 @@ pub(crate) fn parent_view(
     };
     view["request"] = Value::String(request);
     Ok(Some(view))
+}
+
+/// 请求 key（`<项目代码>-RR-<序号>`）里的项目代码。
+fn code_of(request_key: &str) -> &str {
+    request_key
+        .rsplit_once("-RR-")
+        .map_or(request_key, |(code, _)| code)
 }
 
 /// 一个请求最新的派单记录：`{state, reason?, message?, fix?, report?, verdict?}`。没派过是 `None`。
@@ -169,9 +191,18 @@ pub(crate) fn latest_mark(
 ) -> rusqlite::Result<Option<Value>> {
     let detail: Option<String> = tx
         .query_row(
-            "SELECT detail FROM records WHERE project_id = ?1 AND topic = ?2 AND subject_key = ?3
-               AND status = 'ACTIVE' ORDER BY local_no DESC LIMIT 1",
-            params![project, TOPIC, request_key],
+            "SELECT rec.detail FROM records rec
+               JOIN review_requests r ON r.project_id = rec.project_id
+                                     AND r.review_work_item_id = rec.work_item_id
+              WHERE rec.project_id = ?1 AND rec.topic = ?2 AND rec.subject_key = ?3
+                AND rec.status = 'ACTIVE' AND r.local_no = ?4
+              ORDER BY rec.local_no DESC LIMIT 1",
+            params![
+                project,
+                TOPIC,
+                request_key,
+                keys::parse_review_request_key(code_of(request_key), request_key).unwrap_or(-1)
+            ],
             |r| r.get(0),
         )
         .optional()?;
@@ -204,7 +235,10 @@ impl Service {
                         "SELECT p.id, p.code, r.local_no, r.review_work_item_id, r.parent_work_item_id,
                                 r.expected_candidate_hashes_json, r.created_by_agent_id
                            FROM review_requests r JOIN projects p ON p.id = r.project_id
+                           JOIN work_items rw ON rw.project_id = r.project_id AND rw.id = r.review_work_item_id
                           WHERE p.lifecycle = 'ACTIVE' AND r.created_at >= ?1
+                            -- 只派还在 READY 的 REVIEW 任务：人工阻塞、等待、已领取、已取消的不碰（peer R1-8）。
+                            AND rw.status = 'READY'
                             AND NOT EXISTS (SELECT 1 FROM review_submissions s
                                              WHERE s.project_id = r.project_id AND s.request_id = r.id)
                           ORDER BY r.created_at, r.local_no",
@@ -289,7 +323,8 @@ impl Service {
             .read(|tx| {
                 let rows: Vec<MarkRow> = tx
                     .prepare_cached(
-                        "SELECT p.id, p.code, rec.local_no, rec.kind, rec.subject_key, rec.detail, w.local_no
+                        "SELECT p.id, p.code, rec.local_no, rec.kind, rec.subject_key, rec.detail, w.local_no,
+                                w.id
                            FROM records rec
                            JOIN projects p ON p.id = rec.project_id
                            JOIN work_items w ON w.project_id = rec.project_id AND w.id = rec.work_item_id
@@ -306,36 +341,39 @@ impl Service {
                             r.get(4)?,
                             r.get(5)?,
                             r.get(6)?,
+                            r.get(7)?,
                         ))
                     })
                     .map_err(db)?
                     .collect::<rusqlite::Result<_>>()
                     .map_err(db)?;
                 let mut out = Vec::new();
-                for (pid, code, record_no, kind, subject, detail, review_no) in rows {
+                for (pid, code, record_no, kind, subject, detail, review_no, review_id) in rows {
                     let Some(request_key) = subject else {
                         continue;
                     };
-                    let running = serde_json::from_str::<Value>(&detail)
-                        .ok()
-                        .is_some_and(|d| d["state"] == "RUNNING");
-                    if !running {
+                    let detail = serde_json::from_str::<Value>(&detail).unwrap_or(Value::Null);
+                    if detail["state"] != "RUNNING" {
                         continue;
                     }
                     let Some(request_no) = keys::parse_review_request_key(&code, &request_key)
                     else {
                         continue;
                     };
-                    let submitted: bool = tx
+                    // 记录必须挂在这个请求真正的 REVIEW 任务上，请求还没提交（peer R1-2）。
+                    let open: bool = tx
                         .query_row(
-                            "SELECT EXISTS(SELECT 1 FROM review_submissions s JOIN review_requests r
-                                             ON r.project_id = s.project_id AND r.id = s.request_id
-                                            WHERE r.project_id = ?1 AND r.local_no = ?2)",
-                            params![pid, request_no],
+                            "SELECT EXISTS(SELECT 1 FROM review_requests r
+                                            WHERE r.project_id = ?1 AND r.local_no = ?2
+                                              AND r.review_work_item_id = ?3
+                                              AND NOT EXISTS (SELECT 1 FROM review_submissions s
+                                                               WHERE s.project_id = r.project_id
+                                                                 AND s.request_id = r.id))",
+                            params![pid, request_no, review_id],
                             |r| r.get(0),
                         )
                         .map_err(db)?;
-                    if submitted {
+                    if !open {
                         continue;
                     }
                     let letter = if kind == "DECISION" {
@@ -349,6 +387,7 @@ impl Service {
                         request_key,
                         project_id: pid,
                         project_code: code,
+                        session: detail["session"].as_str().map(str::to_owned),
                     });
                 }
                 Ok(out)

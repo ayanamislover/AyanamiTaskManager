@@ -106,6 +106,20 @@ describe("任务抽屉「复核」", () => {
     expect(markup).toContain("可以新建 REVIEW 任务重新发起复核");
   });
 
+  it("派单失败后人工接手提交了：以提交为准，不再显示失败", () => {
+    const markup = section({
+      reviewRequest: {
+        round: 1,
+        submission: { verdict: "APPROVED" },
+        dispatch: { state: "FAILED", message: "报告第一行没有结论", fix: "可以新建 REVIEW 任务" },
+      },
+    });
+    expect(markup).toContain('data-state="SUCCEEDED"');
+    expect(markup).toContain("APPROVED");
+    expect(markup).not.toContain("报告第一行没有结论");
+    expect(markup).not.toContain("可以新建 REVIEW 任务");
+  });
+
   it("已提交：成功色与结论；成功时不显示怎么办", () => {
     const markup = section({
       reviewRequest: {

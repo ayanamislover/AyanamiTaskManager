@@ -84,7 +84,8 @@ impl Lab {
                 "atm-review-dispatch".into(),
             )),
             dir: self.w.dir.join("data").join("dispatch").join("reviews"),
-            resolve: Arc::new(move |e| (e == Engine::Codex).then(|| codex.clone())),
+            // 两种评审方都是这个假程序（参数不同：claude 没有 --output-last-message，报告打到 stdout）。
+            resolve: Arc::new(move |_: Engine| Some(codex.clone())),
             spawner: Arc::new(Native),
             probe: Arc::new(Native),
             base_env: env,
@@ -202,6 +203,55 @@ impl Lab {
             .unwrap();
         let key = r.result["request"]["key"].as_str().unwrap().to_owned();
         (parent, review, key, r.result)
+    }
+
+    /// 同一个被审任务再发起一轮：新建 REVIEW 任务，用检查项当前的版本。返回 `(REVIEW 任务, 请求 key)`。
+    fn again(&self, parent: &str) -> (String, String) {
+        let full = self.task(parent);
+        let item = &full["checklist"][0];
+        let checklist = item["id"].as_str().unwrap().to_owned();
+        let version = item["version"].as_i64().unwrap();
+        let objective = self.w.service.ui_objectives(&user(), "ATM").unwrap()[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let r = self
+            .w
+            .service
+            .create_work_items(
+                &agent(),
+                &self.target(),
+                vec![CreateItem {
+                    objective_id: Some(objective),
+                    parent_key: Some(parent.into()),
+                    kind: Some("REVIEW".into()),
+                    title: "再评审".into(),
+                    description: Some("改完了，再看一轮。".into()),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        let review = r.result["items"][0]["key"].as_str().unwrap().to_owned();
+        let r = self
+            .w
+            .service
+            .request_review(
+                &agent(),
+                &self.target(),
+                ReviewRequest {
+                    review_task_key: review.clone(),
+                    expected_review_task_version: Some(1),
+                    parent_checklist_id: checklist,
+                    expected_parent_checklist_version: version,
+                    candidate_hashes: vec![("git.head".into(), "def5678".into())],
+                    scenario: None,
+                    risk: None,
+                    note: None,
+                },
+            )
+            .unwrap();
+        let key = r.result["request"]["key"].as_str().unwrap().to_owned();
+        (review, key)
     }
 
     fn task(&self, key: &str) -> Value {
@@ -428,24 +478,33 @@ fn an_interrupted_dispatch_is_marked_failed_on_the_next_start() {
     let d = lab.dispatcher("report", None);
     enable(&d);
     let (_, review, request) = lab.ask();
-    // 上一个宿主写下 RUNNING 之后就退出了：用评审方的身份补这条记录。
+    // 上一个宿主照真实顺序走到一半就退出了：评审方的 session 领取了 REVIEW 任务、写下 RUNNING（peer R1-4）。
     let mut b = BeginRequest::new("atm-reviewer-codex");
     b.selector.code = Some("ATM".into());
     b.role = Some("REVIEWER".into());
     b.mode = Some("project".into());
+    b.resume = Some(atm_service::session::Resume::No);
     b.op_id = Some("begin-old-reviewer".into());
     let old = lab.w.service.begin(&agent(), b).unwrap().result["session"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
+    lab.w
+        .service
+        .patch_work_items(
+            &agent(),
+            &Target::new("P1", Some(&old), "old-start"),
+            vec![PatchItem::new(&review, Operation::Start)],
+        )
+        .unwrap();
+    assert_eq!(lab.task(&review)["status"], "IN_PROGRESS");
     let mut rec = RecordRequest::new("FACT", "评审派单：RUNNING", "codex 评审中");
-    rec.detail = json!({ "state": "RUNNING", "requestKey": request }).to_string();
+    rec.detail = json!({ "state": "RUNNING", "requestKey": request, "session": old }).to_string();
     rec.work_item_key = Some(review.clone());
-    rec.topic = Some("review-dispatch".into());
     rec.subject_key = Some(request.clone());
     lab.w
         .service
-        .create_record(&agent(), &Target::new("P1", Some(&old), "old-running"), rec)
+        .review_dispatch_mark(&agent(), &Target::new("P1", Some(&old), "old-running"), rec)
         .unwrap();
     let fresh = lab.dispatcher("report", None);
     fresh.start();
@@ -565,4 +624,187 @@ fn a_real_codex_reviews_a_small_change_and_atm_submits_for_it() {
     assert_eq!(lab.submissions(), 1, "ATM submitted the verdict");
     assert_eq!(rv["status"], "DONE", "{rv}");
     assert_eq!(marks.last().unwrap().1["state"], "SUCCEEDED");
+}
+
+/// 派单状态是 ATM 自己的记录（peer R1-2）：Agent 写不了这个 topic，也替代不了派单器写的记录。
+#[test]
+fn an_agent_can_neither_write_nor_replace_a_dispatch_mark() {
+    let lab = Lab::new("rd-forge");
+    let d = lab.dispatcher(
+        "report",
+        Some("结论：CHANGES_REQUESTED\n\n**R1-1 · P1 · correctness：x**\n"),
+    );
+    enable(&d);
+    let (_, review, request) = lab.ask();
+    let mut rec = RecordRequest::new("FACT", "评审派单：SUCCEEDED", "伪造");
+    rec.detail = json!({ "state": "SUCCEEDED", "verdict": "APPROVED" }).to_string();
+    rec.work_item_key = Some(review.clone());
+    rec.topic = Some("review-dispatch".into());
+    rec.subject_key = Some(request.clone());
+    let e = lab
+        .w
+        .service
+        .create_record(&agent(), &lab.target(), rec)
+        .unwrap_err();
+    assert_eq!(e.reason, Some("RESERVED_TOPIC"), "{e:?}");
+    assert_eq!(d.tick(), 1);
+    let marks = lab.marks(&request);
+    let mark = lab
+        .w
+        .count("SELECT local_no FROM records WHERE topic = 'review-dispatch' ORDER BY local_no DESC LIMIT 1");
+    let mut over = RecordRequest::new("FACT", "改写", "改写派单结果");
+    over.supersedes = Some(format!("ATM-R-{mark:03}"));
+    let e = lab
+        .w
+        .service
+        .create_record(&agent(), &lab.target(), over)
+        .unwrap_err();
+    assert_eq!(e.code.as_str(), "IMMUTABLE_RECORD", "{e:?}");
+    assert_eq!(lab.marks(&request), marks);
+}
+
+fn as_user(lab: &Lab, op: &str, item: PatchItem) {
+    lab.w
+        .service
+        .patch_work_items(&user(), &Target::new("P1", None, op), vec![item])
+        .unwrap();
+}
+
+/// 只派还在 READY 的 REVIEW 任务（peer R1-8）：用户先把它阻塞了，后台不去领取、不解除阻塞、不花钱跑。
+#[test]
+fn a_review_task_the_user_blocked_is_left_alone() {
+    let lab = Lab::new("rd-user-blocked");
+    let d = lab.dispatcher("report", None);
+    enable(&d);
+    let (parent, review, request) = lab.ask();
+    let mut block = PatchItem::new(&review, Operation::Block);
+    block.blocked_reason = Some("先别审，材料还要补".into());
+    block.expected_version = lab.task(&review)["version"].as_i64();
+    as_user(&lab, "user-block", block);
+    assert_eq!(d.tick(), 0);
+    let rv = lab.task(&review);
+    assert_eq!(
+        (rv["status"].as_str(), rv["blocked_reason"].as_str()),
+        (Some("BLOCKED"), Some("先别审，材料还要补"))
+    );
+    assert!(lab.marks(&request).is_empty());
+    assert!(lab.dump().is_none(), "the reviewer never ran");
+    // 也不再显示「排队中」。
+    assert!(lab.progress(&parent).is_null(), "{}", lab.progress(&parent));
+}
+
+/// 评审期间 REVIEW 任务被改过：报告审的是旧材料，不提交（peer R1-5）。
+#[test]
+fn a_review_task_changed_during_the_review_is_not_submitted() {
+    let lab = Lab::new("rd-changed");
+    let d = lab.dispatcher("late", None);
+    enable(&d);
+    let (_, review, request) = lab.ask();
+    let worker = {
+        let d = d.clone();
+        std::thread::spawn(move || d.tick())
+    };
+    wait_for(
+        || {
+            lab.marks(&request)
+                .last()
+                .is_some_and(|(_, m)| m["state"] == "RUNNING")
+        },
+        "the review is running",
+    );
+    let mut edit = PatchItem::new(&review, Operation::Edit);
+    edit.edit.description = Some("材料包改了：还要看 desk.rs。".into());
+    edit.expected_version = lab.task(&review)["version"].as_i64();
+    as_user(&lab, "user-edit", edit);
+    assert_eq!(worker.join().unwrap(), 1);
+    let last = lab.marks(&request).last().unwrap().1.clone();
+    assert_eq!(
+        (last["state"].as_str(), last["reason"].as_str()),
+        (Some("FAILED"), Some("REVIEW_TASK_CHANGED")),
+        "{last}"
+    );
+    assert_eq!(lab.submissions(), 0);
+}
+
+/// 评审方写了报告却异常退出：报告可能不完整，不提交（peer R1-11）。
+#[test]
+fn a_reviewer_that_fails_after_writing_a_report_is_not_trusted() {
+    let lab = Lab::new("rd-report-fail");
+    let d = lab.dispatcher("report-fail", None);
+    enable(&d);
+    let (_, _, request) = lab.ask();
+    assert_eq!(d.tick(), 1);
+    let last = lab.marks(&request).last().unwrap().1.clone();
+    assert_eq!(last["reason"], "REVIEWER_FAILED", "{last}");
+    assert_eq!(lab.submissions(), 0);
+}
+
+/// Claude 评审方的报告来自 stdout：提交的证据指向一个真实存在、内容就是报告的文件（peer R1-6）。
+#[test]
+fn a_claude_review_submits_a_report_file_that_exists() {
+    let lab = Lab::new("rd-claude");
+    let report = "结论：APPROVED\n\n暂定总结论：可以。\n";
+    let d = lab.dispatcher("report", Some(report));
+    d.update_config(
+        &user(),
+        &json!({ "enabled": true, "engine": "claude", "timeoutMinutes": 5 }),
+    )
+    .unwrap();
+    let (_, _, request) = lab.ask();
+    assert_eq!(d.tick(), 1);
+    assert_eq!(lab.submissions(), 1, "{:?}", lab.marks(&request));
+    let c = Connection::open(&lab.w.db).unwrap();
+    let evidence: String = c
+        .query_row("SELECT evidence_json FROM review_submissions", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let path = serde_json::from_str::<Value>(&evidence).unwrap()[0]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), report, "{path}");
+    assert!(
+        lab.dump().unwrap()["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "-p"),
+        "ran as claude"
+    );
+}
+
+/// 第 2 轮：上一轮的报告由 ATM 摘进提示，不叫评审方去读 ATM 数据目录里的文件（peer R1-7）；上一轮失败、这一轮
+/// 提交了之后，被审任务不再显示旧的失败（peer R1-9）。
+#[test]
+fn the_next_round_carries_the_last_report_and_shows_only_the_latest_request() {
+    let lab = Lab::new("rd-round2");
+    let first = "结论：CHANGES_REQUESTED\n\n**R1-1 · P1 · correctness：分页从 1 开始却按 0 算**\n";
+    let d = lab.dispatcher("report", Some(first));
+    enable(&d);
+    let (parent, _, request) = lab.ask();
+    assert_eq!(d.tick(), 1);
+    assert_eq!(lab.submissions(), 1);
+    let report = lab.marks(&request).last().unwrap().1["report"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let d2 = lab.dispatcher("no-report", None);
+    let (_, second) = lab.again(&parent);
+    assert_eq!(d2.tick(), 1);
+    let prompt = lab.dump().unwrap()["stdin"].as_str().unwrap().to_owned();
+    assert!(prompt.contains("分页从 1 开始却按 0 算"), "{prompt}");
+    assert!(
+        !prompt.contains(&report),
+        "the path is not handed out: {prompt}"
+    );
+    assert_eq!(lab.progress(&parent)["state"], "FAILED");
+    // 失败之后照提示取消旧的、发起新的一轮，这一轮通过：被审任务只看最新的这一轮。
+    let failed = lab.marks(&second).last().unwrap().1.clone();
+    assert_eq!(failed["reason"], "NO_REPORT", "{failed}");
+    let d3 = lab.dispatcher("report", None);
+    let (_, third) = lab.again(&parent);
+    assert_eq!(d3.tick(), 1);
+    assert_eq!(lab.marks(&third).last().unwrap().1["state"], "SUCCEEDED");
+    assert!(lab.progress(&parent).is_null(), "{}", lab.progress(&parent));
 }

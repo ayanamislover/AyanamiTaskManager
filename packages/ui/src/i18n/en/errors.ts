@@ -327,6 +327,7 @@ const code: ErrorTexts = {
   REVIEW_REEVALUATION_REQUIRED: say(
     "Two review rounds in a row asked for changes. Record a re-evaluation before requesting another review.",
   ),
+  RESERVED_TOPIC: say("That record topic is reserved for ATM's own review dispatch."),
   // —— 界面专有码 ——
   SERVICE_BUSY: say("ATM is busy. Try again in a moment."),
   NETWORK_ERROR: say("Couldn't reach the ATM service. Make sure ATM is running, then try again."),

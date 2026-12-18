@@ -295,7 +295,11 @@ fn read_report(path: &Path) -> Option<String> {
     use std::io::Read;
     let file = std::fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
-    file.take(REPORT_MAX).read_to_end(&mut bytes).ok()?;
+    file.take(REPORT_MAX + 1).read_to_end(&mut bytes).ok()?;
+    // 超过上限的报告不截断着用：截掉的部分可能正是阻塞项（peer R1-11）。
+    if bytes.len() as u64 > REPORT_MAX {
+        return None;
+    }
     let text = String::from_utf8_lossy(&bytes).into_owned();
     (!text.trim().is_empty()).then_some(text)
 }
@@ -313,9 +317,15 @@ pub fn run(
     let root = tmp_sweep::temp_root(job.env);
     let window_start = SystemTime::now();
     let before = tmp_sweep::snapshot(&root);
-    // 上一次同名运行的报告不能被当成这一次的。
-    let _ = std::fs::remove_file(job.report_file());
-    let (end, pid) = match job.command() {
+    // 上一次同名运行的报告不能被当成这一次的：删不掉就不跑（peer R1-11）。
+    let stale = match std::fs::remove_file(job.report_file()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(format!(
+            "删不掉上一次留下的报告 {}：{e}",
+            job.report_file().display()
+        )),
+        _ => None,
+    };
+    let (end, pid) = match stale.map_or_else(|| job.command(), |m| Err(invalid(m))) {
         Err(e) => (End::NotStarted(e.message), None),
         Ok(command) => match spawner.spawn(&SpawnRequest {
             command: &command,
