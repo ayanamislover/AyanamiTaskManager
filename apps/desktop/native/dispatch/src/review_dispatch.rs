@@ -414,7 +414,10 @@ impl ReviewDispatcher {
             }
         };
         let report_dir = o.dir.join(&p.project_code);
-        let report = report_dir.join(format!("{}.md", p.request_key));
+        // 每一次运行一份报告与日志（带运行编号）：项目代码与请求编号会被复用（永久删除后同名重建），旧文件不能
+        // 冒充这一次的（peer R2-1）。
+        let stem = format!("{}-{run}", p.request_key);
+        let report = report_dir.join(format!("{stem}.md"));
         let base = json!({
             "engine": config.engine.as_str(),
             "model": config.model,
@@ -423,7 +426,9 @@ impl ReviewDispatcher {
             "run": run,
             "session": s.id,
         });
-        let fail = |code: &str, message: String, running: Option<&str>| {
+        // `block`：把 REVIEW 任务阻塞并写明原因。任务在评审期间被人改过时不碰它（用户设的等待、阻塞照旧，
+        // peer R2-2），只放掉领取。
+        let fail_with = |code: &str, message: String, running: Option<&str>, block: bool| {
             let mut detail = base.clone();
             detail["reason"] = json!(code);
             detail["message"] = json!(message);
@@ -435,12 +440,18 @@ impl ReviewDispatcher {
                     &json!({ "request": p.request_key, "error": e.message }),
                 );
             }
-            let mut block = PatchItem::new(&p.review_task_key, Operation::Block);
-            block.blocked_reason = Some(format!("评审派单失败（{summary}）。{}", fix(&report_dir)));
-            let _ = s
-                .svc
-                .patch_work_items(&s.principal, &s.target(), vec![block]);
+            if block {
+                let mut block = PatchItem::new(&p.review_task_key, Operation::Block);
+                block.blocked_reason =
+                    Some(format!("评审派单失败（{summary}）。{}", fix(&report_dir)));
+                let _ = s
+                    .svc
+                    .patch_work_items(&s.principal, &s.target(), vec![block]);
+            }
             s.end(Outcome::Blocked, format!("评审派单失败：{summary}"));
+        };
+        let fail = |code: &str, message: String, running: Option<&str>| {
+            fail_with(code, message, running, true)
         };
         if p.requester_agent == agent {
             return fail(
@@ -502,8 +513,8 @@ impl ReviewDispatcher {
         let _ = std::fs::create_dir_all(&report_dir);
         let prompt = prompt_for(p, previous_excerpt(&o.dir, p).as_deref());
         let (out, err) = (
-            report_dir.join(format!("{}.out.log", p.request_key)),
-            report_dir.join(format!("{}.err.log", p.request_key)),
+            report_dir.join(format!("{stem}.out.log")),
+            report_dir.join(format!("{stem}.err.log")),
         );
         let env = child_env(&o.base_env, &run);
         let job = ReviewJob {
@@ -584,7 +595,7 @@ impl ReviewDispatcher {
         };
         let now_version = s.version(&p.project_code, &p.review_task_key);
         if pinned.is_none() || now_version != pinned {
-            return fail(
+            return fail_with(
                 reason::TASK_CHANGED,
                 format!(
                     "评审期间 REVIEW 任务被改过（版本 {} → {}），这份报告审的是旧材料，没有提交；报告见 {}",
@@ -593,6 +604,7 @@ impl ReviewDispatcher {
                     report.display()
                 ),
                 r,
+                false,
             );
         }
         let version = pinned;

@@ -611,15 +611,26 @@ pub(crate) fn request(w: &mut Work<'_>, req: &ReviewRequest) -> Result<Value, Do
         extra.insert("reevaluationRecordKey".into(), json!(record));
     }
     // ATM-T-1286：用户打开了评审派单时，这一轮由 ATM 派给评审方，发起方不用再找人审。
+    // 只有 READY 的 REVIEW 任务会被派出去（与后台的挑选同一个条件，peer R2-3）。
     if let Some(engine) = crate::review_dispatch::auto_engine(w.tx).map_err(db)? {
-        extra.insert(
-            "dispatch".into(),
+        let status = w.load(&review.id)?.status().as_str().to_owned();
+        let dispatch = if crate::review_dispatch::dispatchable(&status) {
             json!({
                 "engine": engine,
                 "state": "QUEUED",
                 "next": "ATM 会把这一轮派给评审方并代为提交结论；进展与失败原因在被审任务的 brief（currentTask.review.dispatch）里",
-            }),
-        );
+            })
+        } else {
+            json!({
+                "engine": engine,
+                "state": "NOT_QUEUED",
+                "reason": "REVIEW_TASK_NOT_READY",
+                "next": format!(
+                    "REVIEW 任务现在是 {status}，ATM 只派 READY 的：把它设为 READY 后会自动派；或者自己找评审方"
+                ),
+            })
+        };
+        extra.insert("dispatch".into(), dispatch);
     }
     w.finish()?;
     let row =

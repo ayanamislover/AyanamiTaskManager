@@ -120,6 +120,28 @@ describe("任务抽屉「复核」", () => {
     expect(markup).not.toContain("可以新建 REVIEW 任务");
   });
 
+  it("派单器代交的带跟进通过：显示完整结论，不被提交列的 APPROVED 盖掉（真实数据形状）", () => {
+    const markup = section({
+      reviewRequest: {
+        round: 1,
+        submission: { verdict: "APPROVED" },
+        dispatch: { state: "SUCCEEDED", engine: "codex", verdict: "APPROVED_WITH_FOLLOWUPS" },
+      },
+    });
+    expect(markup).toContain("APPROVED_WITH_FOLLOWUPS");
+    expect(markup).toContain("Codex");
+  });
+
+  it("人工接手提交：不挂评审方的名字", () => {
+    const markup = section({
+      reviewRequest: {
+        submission: { verdict: "APPROVED" },
+        dispatch: { state: "FAILED", engine: "codex", message: "x" },
+      },
+    });
+    expect(markup).not.toContain("Codex");
+  });
+
   it("已提交：成功色与结论；成功时不显示怎么办", () => {
     const markup = section({
       reviewRequest: {

@@ -38,10 +38,12 @@ export function TaskReviewSection({ task }: { task: ReviewSource }) {
   const t = i18n.t.reviewDispatch;
   const request = task.reviewRequest ?? null;
   const summary = task.review ?? null;
-  // 已经提交了就以提交为准：人工接手、派单失败后又交上的，都不再显示派单的失败（peer R1-9）。
+  // 已经提交了就以提交为准：人工接手、派单失败后又交上的，都不再显示派单的失败（peer R1-9）。派单器代交的用它
+  // 记下的完整结论（提交列把 APPROVED_WITH_FOLLOWUPS 存成 APPROVED）；人工交的不挂评审方的名字（peer R2-4）。
   const submitted = request?.submission?.verdict ?? null;
+  const delivered = request?.dispatch?.state === "SUCCEEDED" ? request.dispatch : null;
   const dispatch: Dispatch | null = submitted
-    ? { ...request?.dispatch, state: "SUCCEEDED", verdict: submitted }
+    ? (delivered ?? { state: "SUCCEEDED", verdict: submitted })
     : (request?.dispatch ?? summary?.dispatch ?? null);
   const round = request?.round ?? null;
   const done = !request && summary?.rounds ? summary.rounds : null;

@@ -28,6 +28,7 @@ const fieldLabel = (field: string) => fieldLabels[field] ?? field;
  */
 export const reasonTexts: Record<string, string | ((field: string) => string)> = {
   NON_JSON_RESPONSE: "ATM sent a response that couldn't be read. Try again.",
+  RESERVED_TOPIC: "That record topic is reserved for ATM's own review dispatch.",
   SESSION_TIMEOUT_RANGE: "Session timeout must be a whole number from 1 to 1440 minutes.",
   PROJECT_ORDER_INVALID: "The project order couldn't be saved. Refresh and try again.",
   PROJECT_NAME_LENGTH: "Project name must be 1–200 characters.",
@@ -327,7 +328,6 @@ const code: ErrorTexts = {
   REVIEW_REEVALUATION_REQUIRED: say(
     "Two review rounds in a row asked for changes. Record a re-evaluation before requesting another review.",
   ),
-  RESERVED_TOPIC: say("That record topic is reserved for ATM's own review dispatch."),
   // —— 界面专有码 ——
   SERVICE_BUSY: say("ATM is busy. Try again in a moment."),
   NETWORK_ERROR: say("Couldn't reach the ATM service. Make sure ATM is running, then try again."),

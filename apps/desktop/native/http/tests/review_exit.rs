@@ -206,4 +206,22 @@ fn the_review_request_ack_says_the_round_is_dispatched_only_while_it_is_on() {
         "{on}"
     );
     assert!(on["dispatch"]["next"].is_string(), "{on}");
+
+    // 不是 READY 的 REVIEW 任务不会被派：回执不承诺排队（peer R2-3）。
+    let blocked = review_task(&w, &r);
+    ok(&patch(
+        &w,
+        json!({"session": w.session, "task_key": blocked, "operation": "block", "blocked_reason": "材料没齐"}),
+    ));
+    let mut ask = old_request(&w, &r, &blocked);
+    ask["expected_version"] = json!(3);
+    let not = ok(&patch(&w, ask)).clone();
+    assert_eq!(
+        (
+            not["dispatch"]["state"].as_str(),
+            not["dispatch"]["reason"].as_str()
+        ),
+        (Some("NOT_QUEUED"), Some("REVIEW_TASK_NOT_READY")),
+        "{not}"
+    );
 }

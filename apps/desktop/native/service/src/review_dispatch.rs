@@ -60,8 +60,8 @@ type MarkRow = (
     i64,
     String,
 );
-/// 请求的一行：`(项目 id, 项目代码, 请求序号, REVIEW 任务 id, 被审任务 id, 候选哈希, 发起方 agent)`。
-type RequestRow = (String, String, i64, String, String, String, String);
+/// 请求的一行：`(项目 id, 项目代码, 请求序号, REVIEW 任务 id, 被审任务 id, 候选哈希, 发起方 agent, REVIEW 任务状态)`。
+type RequestRow = (String, String, i64, String, String, String, String, String);
 
 /// 宿主上次退出时还在跑的一次派单：记录停在 RUNNING、请求还没提交。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +108,12 @@ fn previous_report(
         .query_row(params![project, parent, request_no], |r| r.get(0))
         .optional()?;
     Ok(evidence.as_deref().and_then(file_evidence))
+}
+
+/// 自动评审只派这个状态的 REVIEW 任务：人工阻塞、等待、已领取、已取消、已完成的不碰（peer R1-8）。请求回执、
+/// 被审任务的进展与后台的挑选都用它（peer R2-3）。
+pub fn dispatchable(review_task_status: &str) -> bool {
+    review_task_status == "READY"
 }
 
 /// 评审派单开着时的评审方（`codex` / `claude`）；关着、没配置是 `None`。配置的写入与校验在 `atm-dispatch`。
@@ -159,14 +165,15 @@ pub(crate) fn parent_view(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((no, created, false, status)) = latest else {
+    // 最新一轮已经提交、或它的 REVIEW 任务已经取消（发起方放弃了这一轮，peer R2-9）：不显示。
+    let Some((no, created, false, status)) = latest.filter(|l| l.3 != "CANCELLED") else {
         return Ok(None);
     };
     let request = keys::review_request_key(code, no);
     let mut view = match latest_mark(tx, project, &request)? {
         Some(mark) => mark,
         None => match auto(tx)? {
-            Some((engine, since)) if created >= since && status == "READY" => {
+            Some((engine, since)) if created >= since && dispatchable(&status) => {
                 serde_json::json!({ "state": "QUEUED", "engine": engine })
             }
             _ => return Ok(None),
@@ -233,12 +240,11 @@ impl Service {
                 let rows: Vec<RequestRow> = tx
                     .prepare_cached(
                         "SELECT p.id, p.code, r.local_no, r.review_work_item_id, r.parent_work_item_id,
-                                r.expected_candidate_hashes_json, r.created_by_agent_id
+                                r.expected_candidate_hashes_json, r.created_by_agent_id, rw.status
                            FROM review_requests r JOIN projects p ON p.id = r.project_id
                            JOIN work_items rw ON rw.project_id = r.project_id AND rw.id = r.review_work_item_id
                           WHERE p.lifecycle = 'ACTIVE' AND r.created_at >= ?1
-                            -- 只派还在 READY 的 REVIEW 任务：人工阻塞、等待、已领取、已取消的不碰（peer R1-8）。
-                            AND rw.status = 'READY'
+
                             AND NOT EXISTS (SELECT 1 FROM review_submissions s
                                              WHERE s.project_id = r.project_id AND s.request_id = r.id)
                           ORDER BY r.created_at, r.local_no",
@@ -253,15 +259,19 @@ impl Service {
                             r.get(4)?,
                             r.get(5)?,
                             r.get(6)?,
+                            r.get(7)?,
                         ))
                     })
                     .map_err(db)?
                     .collect::<rusqlite::Result<_>>()
                     .map_err(db)?;
                 let mut out = Vec::new();
-                for (pid, code, no, review_id, parent_id, hashes, requester) in rows {
+                for (pid, code, no, review_id, parent_id, hashes, requester, status) in rows {
                     if out.len() >= limit {
                         break;
+                    }
+                    if !dispatchable(&status) {
+                        continue;
                     }
                     let request_key = keys::review_request_key(&code, no);
                     let dispatched: bool = tx

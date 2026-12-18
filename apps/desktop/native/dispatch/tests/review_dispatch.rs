@@ -423,6 +423,12 @@ fn a_report_without_a_verdict_blocks_the_review_task_and_says_why() {
     let p = ui(&parent);
     assert_eq!(p["review"]["dispatch"]["state"], "FAILED", "{p}");
     assert!(p.get("reviewRequest").is_none(), "{p}");
+    // 发起方放弃这一轮（取消 REVIEW 任务）：被审任务不再显示它的失败（peer R2-9）。
+    let mut cancel = PatchItem::new(&review, Operation::Cancel);
+    cancel.cancel_reason = Some("换个方式重新发起".into());
+    cancel.expected_version = lab.task(&review)["version"].as_i64();
+    as_user(&lab, "user-cancel", cancel);
+    assert!(lab.progress(&parent).is_null(), "{}", lab.progress(&parent));
     // 失败的也不重派（重派要花钱，由人决定）；新的 Dispatcher（宿主重启）也一样。
     assert_eq!(d.tick(), 0);
     assert_eq!(lab.dispatcher("report", None).tick(), 0);
@@ -712,11 +718,22 @@ fn a_review_task_changed_during_the_review_is_not_submitted() {
         },
         "the review is running",
     );
-    let mut edit = PatchItem::new(&review, Operation::Edit);
-    edit.edit.description = Some("材料包改了：还要看 desk.rs。".into());
-    edit.expected_version = lab.task(&review)["version"].as_i64();
-    as_user(&lab, "user-edit", edit);
+    // 用户在评审期间把 REVIEW 任务设成等人：版本变了，且等待状态与内容要原样留着（peer R2-2）。
+    let mut wait = PatchItem::new(&review, Operation::WaitUser);
+    wait.waiting_for = Some("等客户确认范围".into());
+    wait.expected_version = lab.task(&review)["version"].as_i64();
+    as_user(&lab, "user-wait", wait);
     assert_eq!(worker.join().unwrap(), 1);
+    let rv = lab.task(&review);
+    assert_eq!(
+        (rv["status"].as_str(), rv["waiting_for"].as_str()),
+        (Some("WAITING_USER"), Some("等客户确认范围")),
+        "{rv}"
+    );
+    assert!(
+        rv["claimed_by_session_id"].is_null(),
+        "the claim is let go: {rv}"
+    );
     let last = lab.marks(&request).last().unwrap().1.clone();
     assert_eq!(
         (last["state"].as_str(), last["reason"].as_str()),
@@ -751,6 +768,20 @@ fn a_claude_review_submits_a_report_file_that_exists() {
     )
     .unwrap();
     let (_, _, request) = lab.ask();
+    // 同名的旧报告（例如永久删除后同代码重建的项目留下的），结论相反：不能被当成这一次的（peer R2-1）。
+    let dir = lab
+        .w
+        .dir
+        .join("data")
+        .join("dispatch")
+        .join("reviews")
+        .join("ATM");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(format!("{request}.md")),
+        "结论：CHANGES_REQUESTED\n",
+    )
+    .unwrap();
     assert_eq!(d.tick(), 1);
     assert_eq!(lab.submissions(), 1, "{:?}", lab.marks(&request));
     let c = Connection::open(&lab.w.db).unwrap();
