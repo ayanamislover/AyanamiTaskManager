@@ -33,6 +33,7 @@ use super::items::{
     check_note, check_value, current, name_taken, next_version, to_history, valid_name,
 };
 use super::keys::{active_or_init, prepare_init, require_keys};
+use super::lk_active;
 use super::{check_invariants, crypto_failed, random_failed, store_failed};
 use crate::project::{dom_read_error, write_error};
 use crate::write::Service;
@@ -332,7 +333,7 @@ impl Service {
             .map_err(dom_read_error)
     }
 
-    /// 接收一个版本（一个写事务）。取较新；本机还没传上去的那一版被盖掉时进历史 RECONCILE。
+    /// 接收一个版本（一个写事务；解密与重新加密在事务外做好，见 [`prepare`]）。取较新；本机还没传上去的那一版被盖掉时进历史 RECONCILE。
     pub fn vault_cloud_apply(
         &self,
         vk: &[u8; 32],
@@ -357,6 +358,27 @@ impl Service {
         let vk = Key32::from_bytes(*vk);
         let space_id = space_id.to_owned();
         let now = self.vault_now();
+        // 解密、校验与用本机 LK 重新加密都放在写事务外面：一个 2 MiB 的条目在调试构建里要几百毫秒，放在里面会
+        // 撞上存储层的写事务预算被回滚（OverBudget），这一轮就无声地收不到它。事务里只用结果；加密时用的 LK
+        // 版本到了事务里若已不是在用的那把（期间换过 LK），就在事务里按新版本重新加密。
+        let prepared: Option<Result<Prepared, ()>> = match &incoming.body {
+            None => None,
+            Some(body) => Some(prepare(
+                &vk,
+                SyncSlot {
+                    space_id: &space_id,
+                    item_id: &incoming.item_id,
+                    vrev: &incoming.vrev,
+                    kind: body.kind,
+                },
+                &body.sealed,
+                &keys,
+                self.store()
+                    .read(lk_active)
+                    .map_err(dom_read_error)?
+                    .or(init),
+            )),
+        };
         self.store()
             .write(move |tx| {
                 require_keys(tx, &v, &keys)?;
@@ -406,32 +428,28 @@ impl Service {
                         return Ok(Applied::Held);
                     }
                 }
-                let slot = SyncSlot {
-                    space_id: &space_id,
-                    item_id: id,
-                    vrev: &incoming.vrev,
-                    kind: body.kind,
-                };
-                let Ok(plain) = open_sync(&vk, slot, &body.sealed) else {
+                let Some(Ok(Prepared {
+                    plain,
+                    binary,
+                    sealed: presealed,
+                })) = prepared
+                else {
                     return Ok(Applied::Rejected);
                 };
-                let Ok(binary) = check_value(body.kind, plain.value.expose_secret()) else {
-                    return Ok(Applied::Rejected);
-                };
-                if check_note(&plain.note).is_err() {
-                    return Ok(Applied::Rejected);
-                }
                 atm_store::sync::clock::absorb_hlc(tx, hlc).map_err(store_failed)?;
                 let lk_ver = active_or_init(tx, init, &now)?;
-                let sealed = seal_item(
-                    keys.get(lk_ver)?,
-                    id,
-                    lk_ver,
-                    body.kind,
-                    plain.value.expose_secret(),
-                    plain.note.expose_secret(),
-                )
-                .map_err(|_| random_failed())?;
+                let sealed = match presealed {
+                    Some((ver, sealed)) if ver == lk_ver => sealed,
+                    _ => seal_item(
+                        keys.get(lk_ver)?,
+                        id,
+                        lk_ver,
+                        body.kind,
+                        plain.value.expose_secret(),
+                        plain.note.expose_secret(),
+                    )
+                    .map_err(|_| random_failed())?,
+                };
                 let version = next_version(tx, &now)?;
                 let size = plain.value.len() as i64;
                 match &old {
@@ -503,4 +521,42 @@ impl Service {
             })
             .map_err(dom_read_error)
     }
+}
+
+/// 事务外准备好的一个版本：解开的明文、`binary` 标记，与用预计在用的 LK 加密好的密文（`(LK 版本, 密文)`）。
+struct Prepared {
+    plain: atm_vault::local::ItemPlain,
+    binary: bool,
+    sealed: Option<(u32, Sealed)>,
+}
+
+/// 解密、校验，并用 `lk_ver` 那把 LK 预先加密。解不开、内容不合规的是 `Err`（事务里按读不懂处理）。
+fn prepare(
+    vk: &Key32,
+    slot: SyncSlot<'_>,
+    incoming: &Sealed,
+    keys: &super::Keys,
+    lk_ver: Option<u32>,
+) -> Result<Prepared, ()> {
+    let plain = open_sync(vk, slot, incoming).map_err(|_| ())?;
+    let binary = check_value(slot.kind, plain.value.expose_secret()).map_err(|_| ())?;
+    check_note(&plain.note).map_err(|_| ())?;
+    let sealed = lk_ver.and_then(|ver| {
+        let lk = keys.get(ver).ok()?;
+        seal_item(
+            lk,
+            slot.item_id,
+            ver,
+            slot.kind,
+            plain.value.expose_secret(),
+            plain.note.expose_secret(),
+        )
+        .ok()
+        .map(|s| (ver, s))
+    });
+    Ok(Prepared {
+        plain,
+        binary,
+        sealed,
+    })
 }
