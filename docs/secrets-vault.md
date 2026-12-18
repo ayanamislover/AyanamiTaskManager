@@ -1815,7 +1815,7 @@ cwd_rel：相对路径；按 \ 与 / 切段；不得有空段、"."（整个值�
 
 ### 9.0 验证方式
 
-机器可读的输入与期望值在仓库里：[`apps/desktop/native/vault/tests/vectors/vectors.json`](../apps/desktop/native/vault/tests/vectors/vectors.json)（`inputs` 与 `expected` 两部分，字段名与本节表格一一对应），独立验证入口是 [`apps/desktop/native/vault/tests/vectors/verify.mjs`](./vectors/vault/verify.mjs)：
+机器可读的输入与期望值在仓库里：`apps/desktop/native/vault/tests/vectors/vectors.json`（`inputs` 与 `expected` 两部分，字段名与本节表格一一对应），独立验证入口是 `apps/desktop/native/vault/tests/vectors/verify.mjs`：
 
 ```text
 node apps/desktop/native/vault/tests/vectors/verify.mjs            # 从 inputs 重算 48 个期望值并比对，另跑 4 项附加检查（3 项拒绝/不匹配、1 项 vrev 排序）；全部通过退出 0
