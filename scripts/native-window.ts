@@ -81,6 +81,8 @@ export class NativeWindowProbe {
   private readonly waiting: Array<(line: string) => void> = [];
   private stderr = "";
   private queue: Promise<unknown> = Promise.resolve();
+  /** 探针自己的 PowerShell 临时根：探针退出（或驱动退出）后删掉。 */
+  readonly scratchDirectory: string;
 
   private constructor(script: string, root: string) {
     // Windows PowerShell 5.1 把不带 BOM 的 .ps1 当 ANSI 读，中文注释会吞掉换行、把 C# 拼坏；
@@ -88,6 +90,7 @@ export class NativeWindowProbe {
     const literal = script.replaceAll("'", "''");
     // Add-Type 的编译目录不落 %TEMP%（见 powershell-scratch.ts），探针进程退出就删。
     const scratch = powershellScratch(root);
+    this.scratchDirectory = scratch.directory;
     try {
       this.child = spawn(
         windowsPowerShell,
