@@ -71,7 +71,7 @@ pub(crate) fn trace(
              WHERE p.project_id = ?1 AND p.op_id = ?2 AND (?3 IS NULL OR p.session_id = ?3) ORDER BY p.created_at, p.id"
         ))
         .map_err(db)?
-        .query_map(params![pid, op, session], |r| views::progress_from_row(&cx.p.code, r))
+        .query_map(params![pid, op, session], |r| views::progress_from_row(&cx.p.keys, r))
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db)?;

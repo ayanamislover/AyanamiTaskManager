@@ -11,7 +11,8 @@ use crate::work::Hashes;
 use crate::work::review::parse_hashes;
 use crate::write::Service;
 use atm_domain::error::DomainError;
-use atm_domain::keys;
+use atm_domain::keys::RecordLetter;
+use atm_domain::project_keys::ProjectKeys;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
@@ -59,9 +60,20 @@ type MarkRow = (
     String,
     i64,
     String,
+    Option<i64>,
 );
 /// 请求的一行：`(项目 id, 项目代码, 请求序号, REVIEW 任务 id, 被审任务 id, 候选哈希, 发起方 agent, REVIEW 任务状态)`。
-type RequestRow = (String, String, i64, String, String, String, String, String);
+type RequestRow = (
+    String,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<i64>,
+);
 
 /// 宿主上次退出时还在跑的一次派单：记录停在 RUNNING、请求还没提交。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,7 +162,7 @@ fn auto(tx: &Transaction<'_>) -> rusqlite::Result<Option<(String, String)>> {
 pub(crate) fn parent_view(
     tx: &Transaction<'_>,
     project: &str,
-    code: &str,
+    keys: &ProjectKeys,
     parent: &str,
 ) -> rusqlite::Result<Option<Value>> {
     let latest: Option<(i64, String, bool, String)> = tx
@@ -171,8 +183,8 @@ pub(crate) fn parent_view(
     let Some((no, created, false, status)) = latest.filter(|l| l.3 != "CANCELLED") else {
         return Ok(None);
     };
-    let request = keys::review_request_key(code, no);
-    let mut view = match latest_mark(tx, project, &request)? {
+    let request = keys.review_request(no);
+    let mut view = match latest_mark(tx, project, keys, no)? {
         Some(mark) => mark,
         None => match auto(tx)? {
             Some((engine, since)) if created >= since && dispatchable(&status) => {
@@ -185,18 +197,12 @@ pub(crate) fn parent_view(
     Ok(Some(view))
 }
 
-/// 请求 key（`<项目代码>-RR-<序号>`）里的项目代码。
-fn code_of(request_key: &str) -> &str {
-    request_key
-        .rsplit_once("-RR-")
-        .map_or(request_key, |(code, _)| code)
-}
-
 /// 一个请求最新的派单记录：`{state, reason?, message?, fix?, report?, verdict?}`。没派过是 `None`。
 pub(crate) fn latest_mark(
     tx: &Transaction<'_>,
     project: &str,
-    request_key: &str,
+    keys: &ProjectKeys,
+    request_no: i64,
 ) -> rusqlite::Result<Option<Value>> {
     let detail: Option<String> = tx
         .query_row(
@@ -206,12 +212,7 @@ pub(crate) fn latest_mark(
               WHERE rec.project_id = ?1 AND rec.topic = ?2 AND rec.subject_key = ?3
                 AND rec.status = 'ACTIVE' AND r.local_no = ?4
               ORDER BY rec.local_no DESC LIMIT 1",
-            params![
-                project,
-                TOPIC,
-                request_key,
-                keys::parse_review_request_key(code_of(request_key), request_key).unwrap_or(-1)
-            ],
+            params![project, TOPIC, keys.review_request(request_no), request_no],
             |r| r.get(0),
         )
         .optional()?;
@@ -243,7 +244,8 @@ impl Service {
                 let rows: Vec<RequestRow> = tx
                     .prepare_cached(
                         "SELECT p.id, p.code, r.local_no, r.review_work_item_id, r.parent_work_item_id,
-                                r.expected_candidate_hashes_json, r.created_by_agent_id, rw.status
+                                r.expected_candidate_hashes_json, r.created_by_agent_id, rw.status,
+                                p.home_site
                            FROM review_requests r JOIN projects p ON p.id = r.project_id
                            JOIN work_items rw ON rw.project_id = r.project_id AND rw.id = r.review_work_item_id
                           WHERE p.lifecycle <> 'TRASHED' AND r.created_at >= ?1
@@ -263,20 +265,22 @@ impl Service {
                             r.get(5)?,
                             r.get(6)?,
                             r.get(7)?,
+                            r.get(8)?,
                         ))
                     })
                     .map_err(db)?
                     .collect::<rusqlite::Result<_>>()
                     .map_err(db)?;
                 let mut out = Vec::new();
-                for (pid, code, no, review_id, parent_id, hashes, requester, status) in rows {
+                for (pid, code, no, review_id, parent_id, hashes, requester, status, home) in rows {
                     if out.len() >= limit {
                         break;
                     }
                     if !dispatchable(&status) {
                         continue;
                     }
-                    let request_key = keys::review_request_key(&code, no);
+                    let keys = crate::keyring::with_home(tx, &pid, code.clone(), home)?;
+                    let request_key = keys.review_request(no);
                     let dispatched: bool = tx
                         .query_row(
                             "SELECT EXISTS(SELECT 1 FROM records WHERE project_id = ?1 AND topic = ?2
@@ -298,7 +302,7 @@ impl Service {
                     };
                     let (review_no, _, review_description) = task(&review_id)?;
                     let (parent_no, parent_title, _) = task(&parent_id)?;
-                    let scope = review_rounds::scope(tx, &pid, &code, &parent_id, no).map_err(db)?;
+                    let scope = review_rounds::scope(tx, &pid, &keys, &parent_id, no).map_err(db)?;
                     let field = |k: &str| {
                         scope
                             .as_ref()
@@ -311,9 +315,9 @@ impl Service {
                         paths: paths(tx, &pid).map_err(db)?,
                         request_key,
                         requester_agent: requester,
-                        review_task_key: keys::task_key(&code, review_no),
+                        review_task_key: keys.task(review_no),
                         review_description,
-                        parent_key: keys::task_key(&code, parent_no),
+                        parent_key: keys.task(parent_no),
                         parent_title,
                         hashes: parse_hashes(&hashes)?,
                         scenario: field("scenario"),
@@ -337,7 +341,7 @@ impl Service {
                 let rows: Vec<MarkRow> = tx
                     .prepare_cached(
                         "SELECT p.id, p.code, rec.local_no, rec.kind, rec.subject_key, rec.detail, w.local_no,
-                                w.id
+                                w.id, p.home_site
                            FROM records rec
                            JOIN projects p ON p.id = rec.project_id
                            JOIN work_items w ON w.project_id = rec.project_id AND w.id = rec.work_item_id
@@ -355,13 +359,14 @@ impl Service {
                             r.get(5)?,
                             r.get(6)?,
                             r.get(7)?,
+                            r.get(8)?,
                         ))
                     })
                     .map_err(db)?
                     .collect::<rusqlite::Result<_>>()
                     .map_err(db)?;
                 let mut out = Vec::new();
-                for (pid, code, record_no, kind, subject, detail, review_no, review_id) in rows {
+                for (pid, code, record_no, kind, subject, detail, review_no, review_id, home) in rows {
                     let Some(request_key) = subject else {
                         continue;
                     };
@@ -369,34 +374,35 @@ impl Service {
                     if detail["state"] != "RUNNING" {
                         continue;
                     }
-                    let Some(request_no) = keys::parse_review_request_key(&code, &request_key)
-                    else {
-                        continue;
-                    };
-                    // 记录必须挂在这个请求真正的 REVIEW 任务上，请求还没提交（peer R1-2）。
-                    let open: bool = tx
+                    let keys = crate::keyring::with_home(tx, &pid, code.clone(), home)?;
+                    // 记录挂在哪个 REVIEW 任务上，就是哪个请求（一个 REVIEW 任务只绑一个请求）；subject 要与它
+                    // 的编号一致、请求还没提交（peer R1-2）。不从 subject 反解编号。
+                    let open: Option<i64> = tx
                         .query_row(
-                            "SELECT EXISTS(SELECT 1 FROM review_requests r
-                                            WHERE r.project_id = ?1 AND r.local_no = ?2
-                                              AND r.review_work_item_id = ?3
-                                              AND NOT EXISTS (SELECT 1 FROM review_submissions s
-                                                               WHERE s.project_id = r.project_id
-                                                                 AND s.request_id = r.id))",
-                            params![pid, request_no, review_id],
+                            "SELECT r.local_no FROM review_requests r
+                              WHERE r.project_id = ?1 AND r.review_work_item_id = ?2
+                                AND NOT EXISTS (SELECT 1 FROM review_submissions s
+                                                 WHERE s.project_id = r.project_id
+                                                   AND s.request_id = r.id)",
+                            params![pid, review_id],
                             |r| r.get(0),
                         )
+                        .optional()
                         .map_err(db)?;
-                    if !open {
+                    let Some(request_no) = open else {
+                        continue;
+                    };
+                    if keys.review_request(request_no) != request_key {
                         continue;
                     }
                     let letter = if kind == "DECISION" {
-                        keys::RecordLetter::Decision
+                        RecordLetter::Decision
                     } else {
-                        keys::RecordLetter::Other
+                        RecordLetter::Other
                     };
                     out.push(Interrupted {
-                        record_key: keys::record_key(&code, letter, record_no),
-                        review_task_key: keys::task_key(&code, review_no),
+                        record_key: keys.record(letter, record_no),
+                        review_task_key: keys.task(review_no),
                         request_key,
                         project_id: pid,
                         project_code: code,

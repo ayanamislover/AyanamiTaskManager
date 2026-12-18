@@ -112,7 +112,8 @@ pub enum UserEvent {
     Ipc {
         generation: u64,
         source: String,
-        body: String,
+        /// 可能带着密钥库的值：离开作用域清零，`Debug` 只给长度。
+        body: bridge::Message,
     },
     PageLoad {
         generation: u64,
@@ -155,7 +156,7 @@ struct QueuedCall {
     epoch: u64,
     js_id: u64,
     method: Method,
-    args: Vec<Value>,
+    args: bridge::Args,
 }
 
 /// Where the in-process service is.
@@ -961,7 +962,7 @@ impl App {
                 source,
                 body,
             } if generation == self.generation => {
-                self.on_ipc(&source, &body);
+                self.on_ipc(&source, body.as_str());
             }
             UserEvent::Ipc { .. } => {}
             UserEvent::PageLoad {
@@ -1309,7 +1310,7 @@ impl App {
 
     /// 要服务的宿主方法。`runtimeRequest` 进 ui-bridge（W5e）；更新（W5g）不要服务，先拦下；
     /// Agent 接入与 MCP 观测（W6d）交给 atm-agents，在工作线程上做。
-    fn on_core(&mut self, id: u64, method: &Method, args: Vec<Value>) {
+    fn on_core(&mut self, id: u64, method: &Method, mut args: bridge::Args) {
         if let Method::Core(name @ ("getUpdateStatus" | "checkForUpdates" | "applyUpdate")) = method
         {
             self.on_update_call(id, name);
@@ -1338,8 +1339,8 @@ impl App {
             return;
         }
         match method {
-            Method::Core("runtimeRequest") => self.dispatch_ui(id, &args[0]),
-            Method::Core(name) => self.dispatch_agents(id, name, args),
+            Method::Core("runtimeRequest") => self.dispatch_ui(id, &mut args[0]),
+            Method::Core(name) => self.dispatch_agents(id, name, args.take()),
             Method::Local(_) => {}
         }
     }
@@ -1403,7 +1404,7 @@ impl App {
 
     /// 界面请求在入口的 tokio 运行时上分发（`spawn_blocking`，与 Agent 入口共用工作线程），主体是这一代
     /// WebView 的 User（`webview(generation, epoch)`）。结果经事件循环交回，投递前再核对代次。
-    fn dispatch_ui(&mut self, id: u64, input: &Value) {
+    fn dispatch_ui(&mut self, id: u64, input: &mut Value) {
         let Service::Serving(serving) = &self.service else {
             return;
         };
@@ -1418,6 +1419,7 @@ impl App {
         let conversion = serving.conversion();
         let mobile = serving.mobile();
         let reviews = serving.reviews();
+        let desk = serving.desk();
         let call = match crate::ui_api::parse(input) {
             Ok(call) => call,
             Err(code) => {
@@ -1441,8 +1443,12 @@ impl App {
                     Some(r) => ui.with_reviews(r),
                     None => ui,
                 };
-                Arc::new(match mobile {
+                let ui = match mobile {
                     Some(m) => ui.with_mobile(m),
+                    None => ui,
+                };
+                Arc::new(match desk {
+                    Some(d) => ui.with_desk(d),
                     None => ui,
                 })
             })
@@ -1471,7 +1477,7 @@ impl App {
                 atm_ui_bridge::Request {
                     method: &call.method,
                     target: &call.target,
-                    body: call.body.as_deref(),
+                    body: call.body.as_deref().map(Vec::as_slice),
                 },
             );
             reply.send(Some(answer));
@@ -1904,10 +1910,12 @@ impl App {
                 assets::serve(&renderer_dir, &request)
             })
             .with_ipc_handler(move |request| {
+                // 接管 wry 交来的那一份正文（不复制，评审 r2 P1-02）。
+                let (source, body) = bridge::Message::from_request(request);
                 let _ = ipc_proxy.send_event(UserEvent::Ipc {
                     generation,
-                    source: request.uri().to_string(),
-                    body: request.body().clone(),
+                    source,
+                    body,
                 });
             })
             .with_navigation_handler(assets::navigation_allowed_owned)

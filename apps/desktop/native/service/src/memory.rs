@@ -315,7 +315,7 @@ fn task_progress(w: &mut Work<'_>, r: &ProgressRequest) -> Result<Value, DomainE
     let ev = evidence::normalize(
         w.tx,
         &w.project,
-        &w.code,
+        &w.keys,
         "evidence",
         atm_domain::evidence::validate("evidence", EvidenceSite::Progress, r.evidence.clone())
             .map_err(DomainError::invalid_argument)?,
@@ -441,7 +441,7 @@ fn project_progress(w: &mut Work<'_>, r: &ProgressRequest) -> Result<Value, Doma
     let ev = evidence::normalize(
         w.tx,
         &w.project,
-        &w.code,
+        &w.keys,
         "evidence",
         atm_domain::evidence::validate("evidence", EvidenceSite::Progress, r.evidence.clone())
             .map_err(DomainError::invalid_argument)?,
@@ -699,15 +699,20 @@ fn record_fp(tx: &Transaction<'_>, project: &str, r: &Record, family: Family) ->
                 m.insert("workItemKey".into(), json!(k));
             }
             if let Some(s) = &r.supersedes {
-                let code: Option<String> = tx
-                    .query_row(
-                        "SELECT code FROM projects WHERE id = ?1",
-                        [project],
-                        |row| row.get(0),
-                    )
-                    .ok();
-                let id = code
-                    .and_then(|c| keys::parse_record_key(&c, s))
+                // 指纹用：解析不了（含歧义）就原样，由业务动作报出准确的错误。
+                let id = crate::keyring::load(tx, project)
+                    .ok()
+                    .and_then(|k| {
+                        crate::keyring::resolve_record(
+                            tx,
+                            &k,
+                            project,
+                            s,
+                            crate::keyring::Intent::Write,
+                        )
+                        .ok()
+                        .flatten()
+                    })
                     .and_then(|(_, no)| {
                         tx.query_row(
                             "SELECT id FROM records WHERE project_id = ?1 AND local_no = ?2",
@@ -765,8 +770,14 @@ fn create_record(w: &mut Work<'_>, r: &Record) -> Result<Value, DomainError> {
     };
     let supersedes = match &r.supersedes {
         Some(reference) => {
-            let (_, no) = keys::parse_record_key(&w.code, reference)
-                .ok_or_else(|| record_not_found(reference))?;
+            let (_, no) = crate::keyring::resolve_record(
+                w.tx,
+                &w.keys,
+                &w.project,
+                reference,
+                crate::keyring::Intent::Write,
+            )?
+            .ok_or_else(|| record_not_found(reference))?;
             let row: Option<(String, String, Option<String>)> =
                 w.tx.query_row(
                     "SELECT id, scope, topic FROM records WHERE project_id = ?1 AND local_no = ?2",
@@ -808,7 +819,7 @@ fn create_record(w: &mut Work<'_>, r: &Record) -> Result<Value, DomainError> {
     } else {
         RecordLetter::Other
     };
-    let key = keys::record_key(&w.code, letter, no);
+    let key = w.keys.record(letter, no);
     let id = w.ulid()?;
     let actor = w.actor().clone();
     w.tx.execute(
@@ -875,7 +886,7 @@ fn create_record(w: &mut Work<'_>, r: &Record) -> Result<Value, DomainError> {
         .into_iter()
         .map(|(n, k)| {
             let l = if k == "DECISION" { RecordLetter::Decision } else { RecordLetter::Other };
-            keys::record_key(&w.code, l, n)
+            w.keys.record(l, n)
         })
         .collect();
     let mut result = json!({

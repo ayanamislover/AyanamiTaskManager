@@ -463,3 +463,235 @@ fn the_damaged_state_reads_the_bytes_the_bridge_reads() {
         );
     }
 }
+
+// ---------- 本程序之前的 schema 写的整库备份：先迁移再恢复（WI-02 的回归修复） ----------
+
+/// 把备份目录里的库降回只应用了第一条迁移的 schema，并让 manifest 照旧描述它（上一个版本的程序写的备份就是这样）。
+fn rewrite_backup(dir: &Path, edit: impl FnOnce(&Connection)) {
+    let db = dir.join("atm.sqlite");
+    {
+        let c = Connection::open(&db).unwrap();
+        edit(&c);
+        c.execute_batch("VACUUM").unwrap();
+    }
+    let bytes = std::fs::read(&db).unwrap();
+    let sha: String = {
+        use sha2::Digest;
+        sha2::Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let c = Connection::open(&db).unwrap();
+    let migrations: String = c
+        .query_row(
+            "SELECT json_group_array(json_object('version', version, 'sha256', sha256))
+               FROM (SELECT version, sha256 FROM schema_migrations ORDER BY version)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(c);
+    let path = dir.join("manifest.json");
+    let mut m: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    m["db"]["sha256"] = serde_json::json!(sha);
+    m["db"]["sizeBytes"] = serde_json::json!(bytes.len());
+    m["migrations"] = serde_json::from_str(&migrations).unwrap();
+    std::fs::write(&path, serde_json::to_vec(&m).unwrap()).unwrap();
+}
+
+fn to_v1(c: &Connection) {
+    let later: Vec<(String, String)> = c
+        .prepare(
+            "SELECT type, name FROM sqlite_master
+              WHERE ((name LIKE 'sync\\_%' ESCAPE '\\'
+                      AND name NOT IN ('sync_state', 'sync_processed', 'sync_published'))
+                     -- 密钥库阶段 A 的表（迁移 3）。
+                     OR name LIKE 'vault\\_%' ESCAPE '\\')
+               AND type IN ('trigger', 'table') ORDER BY type = 'table'",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    for (kind, name) in later {
+        c.execute_batch(&format!("DROP {} {name}", kind.to_uppercase()))
+            .unwrap();
+    }
+    c.execute_batch(
+        "ALTER TABLE projects DROP COLUMN home_site;
+         ALTER TABLE work_items DROP COLUMN assigned_site;
+         ALTER TABLE agent_sessions DROP COLUMN origin_site;
+         ALTER TABLE review_requests DROP COLUMN parent_checklist_digest;
+         DELETE FROM schema_migrations WHERE version > 1;",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_backup_from_the_previous_schema_is_migrated_then_recovered() {
+    let w = world("previous-schema");
+    rewrite_backup(&w.layout.root.join("backups").join(&w.backup), to_v1);
+    let r = recover::recover(&w.layout, &w.backup, options()).unwrap();
+    assert!(!r.ledgers_lost);
+    let c = open(&w.layout);
+    let versions: Vec<i64> = c
+        .prepare("SELECT version FROM schema_migrations ORDER BY version")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let builtin: Vec<i64> = atm_store::MIGRATIONS.iter().map(|m| m.version).collect();
+    assert_eq!(versions, builtin, "the recovered database is migrated");
+    assert_eq!(
+        strings(
+            &c,
+            "SELECT code || '|' || name || '|' || ifnull(home_site, 'NULL') FROM projects"
+        ),
+        ["ATM|任务管理|NULL"]
+    );
+    // 恢复的其余行为与当前 schema 的备份一样：账本取并集，选中的备份按它自己的 schema 版本登记并固定。
+    assert_eq!(
+        strings(&c, "SELECT command_id FROM sync_processed ORDER BY ord"),
+        ["cmd-1", "cmd-2"]
+    );
+    let row: (i64, String) = c
+        .query_row(
+            "SELECT schema_version, pinned_until FROM backups WHERE id = ?1",
+            [&w.backup],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (1, PIN.to_owned()));
+    drop(c);
+    // 已经是最新：启动时不再需要 PRE_MIGRATION，照常打开与收尾。
+    assert!(
+        atm_store::backup_before_migration(
+            &w.layout.database(),
+            &w.layout.root.join("backups"),
+            T2
+        )
+        .unwrap()
+        .is_none()
+    );
+    let store = Store::open(&w.layout.database(), Config::default()).unwrap();
+    assert_eq!(
+        recover::settle(&store, &w.layout, "2026-10-04T00:00:00.000Z").unwrap(),
+        Some(w.backup.clone())
+    );
+}
+
+#[test]
+fn a_backup_from_a_newer_schema_is_still_refused() {
+    let w = world("newer-schema");
+    rewrite_backup(&w.layout.root.join("backups").join(&w.backup), |c| {
+        c.execute(
+            "INSERT INTO schema_migrations VALUES (999, 'from_the_future', 'x', 't')",
+            [],
+        )
+        .unwrap();
+    });
+    let before = tree(&w.layout.data());
+    match recover::recover(&w.layout, &w.backup, options()) {
+        Err(RecoverError::Unusable { why, .. }) => assert!(why.contains("schema"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    let data_files = |t: BTreeMap<String, Vec<u8>>| -> BTreeMap<String, Vec<u8>> {
+        t.into_iter()
+            .filter(|(k, _)| !k.ends_with("-shm"))
+            .collect()
+    };
+    assert_eq!(data_files(tree(&w.layout.data())), data_files(before));
+}
+
+// ---------- ADR-019 §2.1 出口表「整库恢复」（WI-03） ----------
+
+/// 整库恢复不在事务里捕获：恢复出的库就是备份时的同步状态（发件表、范围、头版本），收尾不标脏；
+/// 之后在恢复出的库上写入照常捕获。恢复后换新化身、编号相撞按 §9 处理（WI-09）。
+#[test]
+fn a_whole_store_recovery_restores_the_sync_log_as_backed_up_and_captures_nothing() {
+    let w = world("synced");
+    let store = Store::open(&w.layout.database(), Config::default()).unwrap();
+    let capture = |store: &Store, name: &'static str| {
+        store
+            .write(move |tx| tx.execute("UPDATE projects SET name = ?1 WHERE id = 'PA'", [name]))
+            .unwrap();
+    };
+    store
+        .write(|tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+                   VALUES (1, 'SP', 'pc-000000000001', 1, '0123456789abcdef', 1, '0000000000000000', 'ACTIVE', '{T0}');
+                 INSERT INTO sync_scope VALUES ('PA', 'base');"
+            ))
+        })
+        .unwrap();
+    capture(&store, "first");
+    let backup = create_backup(&store, &w.layout.root.join("backups"), "MANUAL", T1)
+        .unwrap()
+        .id;
+    capture(&store, "second");
+    drop(store);
+    recover::recover(&w.layout, &backup, options()).unwrap();
+    let c = open(&w.layout);
+    assert_eq!(strings(&c, "SELECT name FROM projects"), ["first"]);
+    assert_eq!(
+        strings(&c, "SELECT CAST(q AS TEXT) FROM sync_outbox"),
+        ["1"],
+        "the outbox is the backed-up one"
+    );
+    assert!(strings(&c, "SELECT project_id FROM sync_dirty").is_empty());
+    drop(c);
+    let store = Store::open(&w.layout.database(), Config::default()).unwrap();
+    capture(&store, "third");
+    let n: i64 = store
+        .read(|tx| tx.query_row("SELECT count(*) FROM sync_outbox", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(n, 2);
+}
+
+/// 评审 R8-P2-02：整库恢复的收尾按标记只删自己多出来的那一行外部修改证据；备份里原有的证据（备份前外部工具改过库）
+/// 原样留着，恢复出的库仍然暂停同步出站。
+#[test]
+fn a_whole_store_recovery_keeps_the_evidence_it_did_not_leave() {
+    let w = world("synced-evidence");
+    let store = Store::open(&w.layout.database(), Config::default()).unwrap();
+    store
+        .write(|tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+                   VALUES (1, 'SP', 'pc-000000000001', 1, '0123456789abcdef', 1, '0000000000000000', 'ACTIVE', '{T0}');
+                 INSERT INTO sync_scope VALUES ('PA', 'base');"
+            ))
+        })
+        .unwrap();
+    // 外部工具改了一张不复制的表：留下证据。
+    rusqlite::Connection::open(w.layout.database())
+        .unwrap()
+        .execute(
+            "INSERT INTO settings (key, value_json, updated_at) VALUES ('external', '1', '2026-12-10T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    let evidence = |store: &Store| {
+        store
+            .read(|tx| {
+                tx.query_row("SELECT count(*), max(tbl) FROM sync_touch", [], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+                })
+            })
+            .unwrap()
+    };
+    assert_eq!(evidence(&store), (1, Some("settings".to_string())));
+    let backup = create_backup(&store, &w.layout.root.join("backups"), "MANUAL", T1)
+        .unwrap()
+        .id;
+    drop(store);
+    recover::recover(&w.layout, &backup, options()).unwrap();
+    let store = Store::open(&w.layout.database(), Config::default()).unwrap();
+    assert_eq!(evidence(&store), (1, Some("settings".to_string())));
+    assert!(store.read(|tx| atm_store::sync::paused(tx)).unwrap());
+}

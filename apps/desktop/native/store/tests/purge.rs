@@ -7,8 +7,9 @@ use std::time::Duration;
 fn database() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch("PRAGMA foreign_keys = ON").unwrap();
-    db.execute_batch(include_str!("../migrations/0001_schema_v1.sql"))
-        .unwrap();
+    for m in atm_store::MIGRATIONS {
+        db.execute_batch(m.sql).unwrap();
+    }
     db.execute_batch(
         "INSERT INTO scope_generations(gen, scope_kind, scope_id, reason, epoch, created_at)
          VALUES (1,'PROJECT','OLD','CREATED','E1','2026-01-01'),
@@ -189,6 +190,9 @@ fn every_project_id_table_has_an_explicit_purge_policy() {
         if columns.iter().any(|c| c == "project_id") {
             assert!(
                 PROJECT_ROWS.contains(&table.as_str())
+                    || atm_store::sync_schema::SYNC_PROJECT_TABLES.contains(&table.as_str())
+                    // 密钥库：授权、申请、运行按 `purge.rs` 的 `delete_vault_rows` 处理（tests/vault_outflow.rs）。
+                    || atm_store::vault_schema::VAULT_PROJECT_TABLES.contains(&table.as_str())
                     || handled_elsewhere.contains(&table.as_str()),
                 "new project-scoped table {table} needs a purge policy"
             );
@@ -337,6 +341,44 @@ fn enabled_sync_blocks_purge_without_moving_attachments() {
             )
             .is_ok()
     );
+    drop(store);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// 评审 min-r2 R2-2：项目还在多台电脑同步里（开着同步范围）时不能永久删除：删了它，别的电脑还会把它同步回来。
+/// 范围收掉、项目记为只留在本机（DETACHED）之后照常能删（对照）。
+#[test]
+fn a_project_still_in_multi_computer_sync_cannot_be_purged() {
+    let (store, root, _) = file_world();
+    let attachment = root.join("artifacts").join("OLD");
+    fs::create_dir_all(&attachment).unwrap();
+    fs::write(attachment.join("keep.txt"), "content").unwrap();
+    store
+        .write(|tx| tx.execute("INSERT INTO sync_scope VALUES ('OLD', 'base')", []))
+        .unwrap();
+    assert!(matches!(
+        purge_project(&store, "OLD", "OLD", 0),
+        Err(PurgeError::DeskSynced)
+    ));
+    assert!(attachment.join("keep.txt").exists());
+    assert!(
+        store
+            .read(
+                |tx| tx.query_row("SELECT 1 FROM projects WHERE id='OLD'", [], |r| r
+                    .get::<_, i64>(0))
+            )
+            .is_ok()
+    );
+    store
+        .write(|tx| {
+            tx.execute_batch(
+                "DELETE FROM sync_scope;
+                 INSERT INTO sync_projects (project_id, p_hash, state) VALUES ('OLD', 'h', 'DETACHED')",
+            )
+        })
+        .unwrap();
+    purge_project(&store, "OLD", "OLD", 0).unwrap();
+    assert!(!attachment.exists());
     drop(store);
     fs::remove_dir_all(root).unwrap();
 }

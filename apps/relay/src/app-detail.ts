@@ -88,6 +88,9 @@ export function appDetail(
       version: RELAY_VERSION,
       long_poll: true,
       max_wait: limits.maxWaitSeconds,
+      // 每个 app 的文档数与字节上限：ATM 的多台电脑同步据此在接近上限时提前提示（ADR-019 WI-14）。
+      max_documents: limits.maxDocumentsPerApp,
+      max_app_bytes: limits.maxBytesPerApp,
     },
   };
 }

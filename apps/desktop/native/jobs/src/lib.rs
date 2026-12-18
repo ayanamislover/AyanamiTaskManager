@@ -10,6 +10,7 @@ pub mod maintenance;
 pub mod metrics;
 pub mod notify;
 pub mod update;
+pub mod vault;
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};

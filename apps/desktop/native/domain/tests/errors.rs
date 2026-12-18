@@ -9,14 +9,15 @@ use atm_domain::error::{
 use serde_json::json;
 use std::path::Path;
 
-fn legacy_policies() -> Vec<(String, u16, bool)> {
+/// `packages/errors/src/index.ts` 里名为 `table` 的策略表（`<table> = Object.freeze({ … } as const);`）。
+fn ts_policies(table: &str) -> Vec<(String, u16, bool)> {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../packages/errors/src/index.ts");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let body = text
-        .split("ERROR_POLICIES = Object.freeze({")
+        .split(&format!("export const {table} = Object.freeze({{"))
         .nth(1)
-        .expect("ERROR_POLICIES");
+        .unwrap_or_else(|| panic!("{table}"));
     let body = body.split("} as const);").next().unwrap();
     let mut out = Vec::new();
     for line in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -30,6 +31,43 @@ fn legacy_policies() -> Vec<(String, u16, bool)> {
         out.push((code.to_owned(), http, retryable));
     }
     out
+}
+
+fn legacy_policies() -> Vec<(String, u16, bool)> {
+    ts_policies("LEGACY_ERROR_POLICIES")
+}
+
+/// ADR-020 §7.4（ADR-018 附注）：密钥库的领域码连同策略进了 TS 目录，与 Rust 目录逐项一致；2.x 的 108 项
+/// （上一条）不受影响。反过来，Rust 目录里每个 `VAULT_*` / `SECRET_*` 与 `PROJECT_PATH_UNBOUND` 都在这张表里。
+#[test]
+fn vault_codes_are_typed_in_the_client_catalog_with_the_same_policy() {
+    let vault = ts_policies("VAULT_ERROR_POLICIES");
+    assert_eq!(vault.len(), 15);
+    for (code, http, retryable) in &vault {
+        let c = ErrorCode::parse(code).unwrap_or_else(|| panic!("{code} is not a Rust code"));
+        assert_eq!(
+            (c.http_status(), c.retryable()),
+            (*http, *retryable),
+            "{code}"
+        );
+    }
+    let legacy = legacy_policies();
+    for &c in ErrorCode::ALL {
+        let name = c.as_str();
+        if name.starts_with("VAULT_")
+            || name.starts_with("SECRET_")
+            || name == "PROJECT_PATH_UNBOUND"
+        {
+            assert!(
+                vault.iter().any(|(v, _, _)| v == name),
+                "{name} missing from VAULT_ERROR_POLICIES"
+            );
+            assert!(
+                !legacy.iter().any(|(v, _, _)| v == name),
+                "{name} must not join the 2.x table"
+            );
+        }
+    }
 }
 
 #[test]

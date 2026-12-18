@@ -21,7 +21,7 @@ pub fn check(bytes: &[u8]) -> bool {
 
 fn opens(sealed: &[u8]) -> bool {
     // 明文不留：解出来就抹掉。
-    atm_sync::dpapi::unprotect(sealed).is_some_and(|mut plain| {
+    atm_sync::dpapi::unprotect(sealed, ENTROPY).is_some_and(|mut plain| {
         plain.fill(0);
         true
     })

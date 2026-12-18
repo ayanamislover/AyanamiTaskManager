@@ -1248,6 +1248,8 @@ impl<C: Cipher + Send + Sync + 'static> Connector<C> {
             let mut s = i.lock();
             let space = s.config.space_id.clone();
             s.vault.load(space.as_deref());
+            // 包括严格读一次密钥文件（评审 sync-tail R2-1）：新空间的密钥存不下来时，在清理、撤销旧空间之前就停下，
+            // 旧空间与同步循环原样保留，之后也不会签发已撤销空间的配对码。
             s.vault.assert_writable().map_err(secret_failure)?;
         }
         // 先停循环再认旧空间：循环停下之后不会再建空间，正在建的也已在状态锁里建完，

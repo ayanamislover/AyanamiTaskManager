@@ -55,6 +55,15 @@ pub struct World {
 
 /// 项目：(id, code, 有没有 ACTIVE 目标)。目标 id 是 `O-<id>`。
 pub fn world(name: &str, projects: &[(&str, &str, bool)]) -> World {
+    world_with(name, projects, |svc, _| svc)
+}
+
+/// 同 [`world`]，服务建好后由 `build` 再接上别的部件（例如密钥库）。
+pub fn world_with(
+    name: &str,
+    projects: &[(&str, &str, bool)],
+    build: impl FnOnce(Service, &std::path::Path) -> Service,
+) -> World {
     let dir = test_root().join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -104,9 +113,10 @@ pub fn world(name: &str, projects: &[(&str, &str, bool)]) -> World {
             Ok::<_, rusqlite::Error>(())
         })
         .unwrap();
+    let service = build(Service::new(store), &dir);
     World {
         dir,
-        service: Arc::new(Service::new(store)),
+        service: Arc::new(service),
         relay: MemoryRelay::new(false),
     }
 }
@@ -138,6 +148,8 @@ pub struct Opts {
     pub sleep: Option<Sleeper>,
     /// 用连接器自己的等待（停下时打断），不注入 `sleep`。
     pub real_sleep: bool,
+    /// 连接器的时钟（默认真实时间）。
+    pub now: Option<atm_sync::host::Clock>,
 }
 
 impl Default for Opts {
@@ -148,6 +160,7 @@ impl Default for Opts {
             timings: fast(),
             sleep: None,
             real_sleep: false,
+            now: None,
         }
     }
 }
@@ -165,7 +178,7 @@ impl World {
             dispatch: o.dispatch,
             transport: o.transport.unwrap_or_else(|| Arc::new(self.relay.clone())),
             log: None,
-            now: None,
+            now: o.now,
             device_name: Some("测试电脑".into()),
             timings: o.timings,
             sleep: if o.real_sleep {
@@ -311,16 +324,30 @@ impl Phone {
 /// 派单调用：入参，以及 Phone 主体的（空间、设备、命令）。
 pub type DispatchCall = (EnqueueInput, Option<(String, String, String)>);
 
+/// 请求账本里记下的一次派单结果：派出的运行，或拒绝的 `(码, 说明)`。
+pub type Recorded = Result<DispatchRun, (String, String)>;
+
 /// 记录调用的派单端口替身。
 #[derive(Default)]
 pub struct FakeDispatch {
     pub reject: Option<(String, String)>,
+    /// 派单执行中途要做的事（模拟执行期间别的连接提交了外部改库）。
+    pub during: Option<Box<dyn Fn() + Send + Sync>>,
+    /// 以 requestId 为键的请求账本（同真实派单器：记过的再来只回放，不再调用、不再执行 `during`）。
+    pub ledger: Mutex<std::collections::HashMap<String, Recorded>>,
+    /// 快照读派单状态时要做的事（模拟读的那一刻别的连接提交了外部改库，派单器的状态由它算出）。
+    pub on_lookup: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// head 读派单摘要时要做的事（同上，在 head 构建的那一刻）。
+    pub on_summary: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     pub calls: Mutex<Vec<DispatchCall>>,
     pub runs: Mutex<std::collections::HashMap<String, DispatchRun>>,
 }
 
 impl DispatchPort for FakeDispatch {
     fn summary(&self) -> DispatchSummary {
+        if let Some(hook) = self.on_summary.lock().unwrap().take() {
+            hook();
+        }
         DispatchSummary {
             enabled: self.reject.is_none(),
             mode: "auto".into(),
@@ -328,17 +355,51 @@ impl DispatchPort for FakeDispatch {
         }
     }
     fn run_for_task(&self, project: &str, key: &str) -> Option<DispatchRun> {
+        if let Some(hook) = self.on_lookup.lock().unwrap().take() {
+            hook();
+        }
         self.runs
             .lock()
             .unwrap()
             .get(&format!("{project}/{key}"))
             .cloned()
     }
+    fn requested(&self, request_id: &str) -> bool {
+        self.ledger.lock().unwrap().contains_key(request_id)
+    }
     fn enqueue(&self, principal: &Principal, input: EnqueueInput) -> Result<DispatchRun, Failure> {
+        if let Some(id) = &input.request_id
+            && let Some(recorded) = self.ledger.lock().unwrap().get(id).cloned()
+        {
+            return recorded.map_err(|(code, message)| Failure::Dispatch { code, message });
+        }
+        let result = self.enqueue_new(principal, &input);
+        if let Some(id) = &input.request_id {
+            let recorded = match &result {
+                Ok(run) => Ok(run.clone()),
+                Err(Failure::Dispatch { code, message }) => Err((code.clone(), message.clone())),
+                Err(_) => return result,
+            };
+            self.ledger.lock().unwrap().insert(id.clone(), recorded);
+        }
+        result
+    }
+}
+
+impl FakeDispatch {
+    fn enqueue_new(
+        &self,
+        principal: &Principal,
+        input: &EnqueueInput,
+    ) -> Result<DispatchRun, Failure> {
+        let input = input.clone();
         let phone = principal
             .phone()
             .map(|(s, d, c)| (s.to_owned(), d.to_owned(), c.to_owned()));
         self.calls.lock().unwrap().push((input.clone(), phone));
+        if let Some(during) = &self.during {
+            during();
+        }
         if let Some((code, message)) = &self.reject {
             return Err(Failure::Dispatch {
                 code: code.clone(),
@@ -361,6 +422,24 @@ impl DispatchPort for FakeDispatch {
 }
 
 /// 中继上这个空间里键名片段（`/cmd/`、`/ack/`）的请求：方法与键。
+/// 电脑一侧发给中继的写与删（第 `since` 个请求之后）：除手机自己写的命令、手机自己的设备文档以外的 PUT，以及
+/// 全部 DELETE。同步出站暂停时它必须为空（用户决定 ATM-D-794）。
+pub fn host_changes(relay: &MemoryRelay, since: usize) -> Vec<(String, String)> {
+    relay.state().requests[since..]
+        .iter()
+        .filter_map(|r| {
+            let key = r.key.clone()?;
+            let phone = key.contains("/cmd/") || key.contains("/dev/m-");
+            ((r.method == "PUT" && !phone) || r.method == "DELETE")
+                .then(|| (r.method.to_owned(), key))
+        })
+        .collect()
+}
+
+pub fn request_count(relay: &MemoryRelay) -> usize {
+    relay.state().requests.len()
+}
+
 pub fn requests_for(relay: &MemoryRelay, fragment: &str) -> Vec<(String, String)> {
     relay
         .state()

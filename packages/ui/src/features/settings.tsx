@@ -21,10 +21,12 @@ import { McpBridgePanel } from "../mcp-bridge-panel.js";
 import { agentClientLabel, formatTime } from "../presentation.js";
 import { ServiceStatus } from "../shell/service-status.js";
 import { AgentIntegrationCard } from "./agent-integration-card.js";
+import { DeskSyncPanel } from "./desk-sync-panel.js";
 import { DispatchPanel } from "./dispatch-panel.js";
 import { ReviewDispatchPanel } from "./review-dispatch-panel.js";
 import { KnowledgeBackupPanel } from "./knowledge-backup-panel.js";
 import { MobileSyncPanel } from "./mobile-sync-panel.js";
+import { VaultPanel } from "./vault-panel.js";
 import { NotificationPolicy, updateStatusText } from "./settings-panels.js";
 import { LanguageSetting } from "./language-setting.js";
 
@@ -316,6 +318,8 @@ export function SettingsPage({
           </div>
         </section>
         <MobileSyncPanel client={client} notify={notify} {...(desktop ? { desktop } : {})} />
+        <DeskSyncPanel client={client} notify={notify} {...(desktop ? { desktop } : {})} />
+        <VaultPanel client={client} notify={notify} />
         <DispatchPanel client={client} notify={notify} {...(desktop ? { desktop } : {})} />
         <ReviewDispatchPanel client={client} notify={notify} />
         <section className="atm-panel atm-settings-maintenance">

@@ -1165,6 +1165,14 @@ fn every_table_with_a_project_column_is_accounted_for() {
         .iter()
         .copied()
         .chain(PROJECT_TABLES_HANDLED_ELSEWHERE.iter().map(|(t, _)| *t))
+        // 多机同步的本机状态：按范围恢复不碰（`sync_schema::SYNC_PROJECT_TABLES` 的说明）。
+        .chain(atm_store::sync_schema::SYNC_PROJECT_TABLES.iter().copied())
+        // 密钥库：按范围恢复不碰（`vault_schema::VAULT_PROJECT_TABLES` 的说明）。
+        .chain(
+            atm_store::vault_schema::VAULT_PROJECT_TABLES
+                .iter()
+                .copied(),
+        )
         .collect();
     for t in &tables {
         assert!(
@@ -2274,4 +2282,66 @@ fn the_pending_count_is_bounded_and_says_how_it_was_counted() {
     // 隔离区的位置上是个文件：读不出来。
     fs::write(&quarantine, b"not a directory").unwrap();
     assert_eq!(withdrawn_pending(&w.backups), (1, PendingCount::ScanFailed));
+}
+
+// ---------- ADR-019 §2.1 出口表「按范围恢复」、N7（WI-03） ----------
+
+#[test]
+fn a_synced_project_or_knowledge_base_cannot_be_restored_by_scope() {
+    let w = world("restore-synced");
+    task(&w, "PA", "one", "op-1", None, T0);
+    task(&w, "PB", "uno", "op-b", None, T0);
+    let b = backup(&w);
+    task(&w, "PA", "two", "op-2", None, T1);
+    w.store
+        .write(|tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+                   VALUES (1, 'SP', 'pc-000000000001', 1, '0123456789abcdef', 1, '0000000000000000', 'ACTIVE', '{T0}');
+                 INSERT INTO sync_scope VALUES ('PA', 'base'), ('', 'kb');"
+            ))
+        })
+        .unwrap();
+    // 拒绝在任何副作用之前：不固定备份、不做 PRE_RESTORE 备份，库一个字节都不变。
+    let before = fingerprint(&w);
+    let e = restore_project(&w.store, &b, "PA", &opts(&w)).unwrap_err();
+    assert!(
+        matches!(&e, BackupError::SyncRestoreRefused(s) if s == "project PA"),
+        "{e:?}"
+    );
+    let e = restore_knowledge(&w.store, &b, &opts(&w)).unwrap_err();
+    assert!(
+        matches!(&e, BackupError::SyncRestoreRefused(s) if s == "knowledge"),
+        "{e:?}"
+    );
+    assert_eq!(fingerprint(&w), before);
+    // 退出同步（`LEFT`，范围已关）之后可以恢复；没同步的项目照常恢复。
+    w.store
+        .write(|tx| {
+            tx.execute_batch(
+                "DELETE FROM sync_scope WHERE project_id = 'PA';
+                 INSERT INTO sync_projects (project_id, p_hash, state) VALUES ('PA', 'p', 'LEFT');",
+            )
+        })
+        .unwrap();
+    restore_project(&w.store, &b, "PB", &opts(&w)).unwrap();
+    // 知识库还在捕获：恢复写的行留下的外部修改证据（`sync_touch`）在提交前收回，不暂停（评审 R7-P1-03）。
+    let paused = w.store.read(|tx| atm_store::sync::paused(tx)).unwrap();
+    assert!(!paused, "a restore is ATM's own write");
+    // 原有的外部证据（外部工具改过库）不被恢复顺手收走（评审 R8-P2-02）。
+    rusqlite::Connection::open(w.store.path())
+        .unwrap()
+        .execute(
+            "INSERT INTO settings (key, value_json, updated_at) VALUES ('external', '1', ?1)",
+            [T1],
+        )
+        .unwrap();
+    restore_project(&w.store, &b, "PB", &opts(&w)).unwrap();
+    let left: i64 = i(&w, "SELECT count(*) FROM sync_touch", &[]);
+    assert_eq!(left, 1, "the external evidence stays");
+    let paused = w.store.read(|tx| atm_store::sync::paused(tx)).unwrap();
+    assert!(paused);
+    restore_project(&w.store, &b, "PA", &opts(&w)).unwrap();
+    let n: i64 = i(&w, "SELECT count(*) FROM sync_outbox", &[]);
+    assert_eq!(n, 0, "a restore is never captured");
 }

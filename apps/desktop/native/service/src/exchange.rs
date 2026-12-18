@@ -118,6 +118,13 @@ pub(crate) fn package_error(e: PackageError) -> DomainError {
         .detail("field", "code")
         .detail("packageCode", code.as_str())
         .reason("PACKAGE_CODE_INVALID"),
+        PackageError::ReservedCode { code } => DomainError::new(
+            ErrorCode::INVALID_PROJECT_CODE,
+            format!("项目代码 {code} 是已同步项目的机器段写法，留给跨设备同步：导入时另给一个代码"),
+        )
+        .detail("code", code.as_str())
+        .reason("RESERVED_FOR_SYNC")
+    .detail("reason", "RESERVED_FOR_SYNC"),
         PackageError::CodeTaken { code, suggested } => DomainError::new(
             ErrorCode::PROJECT_CODE_CONFLICT,
             format!("项目代码 {code} 已被占用：换一个代码再导入（例如 {suggested}）"),

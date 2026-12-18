@@ -22,7 +22,13 @@ pub enum PurgeError {
     NotTrashed,
     VersionChanged,
     ActiveDispatch,
+    /// The project still has a vault run waiting for the User, starting or running (ADR-020,
+    /// docs/secrets-vault.md §3.3). The User cancels it first.
+    ActiveVaultRun,
     SyncEnabled,
+    /// 项目还在多台电脑同步里（[`crate::sync::is_synced`]）：删了它，别的电脑还会把它同步回来，
+    /// 这台的同步记账也跟着没了（评审 min-r2 R2-2）。
+    DeskSynced,
     Storage(String),
     /// The SQL commit succeeded. Startup will retry the remaining file cleanup before exposing
     /// the service. A caller must never describe this as a rolled-back deletion.
@@ -36,9 +42,17 @@ impl std::fmt::Display for PurgeError {
             Self::NotTrashed => write!(f, "project must be in the trash"),
             Self::VersionChanged => write!(f, "project changed after confirmation"),
             Self::ActiveDispatch => write!(f, "project still has a queued or running dispatch"),
+            Self::ActiveVaultRun => write!(
+                f,
+                "cancel the running authorized commands of this project first"
+            ),
             Self::SyncEnabled => write!(
                 f,
                 "disable mobile sync before permanently deleting a project"
+            ),
+            Self::DeskSynced => write!(
+                f,
+                "leave multi-computer sync before permanently deleting a project that is still syncing"
             ),
             Self::Storage(e) => write!(f, "project deletion storage error: {e}"),
             Self::CleanupPending(e) => write!(f, "project was deleted; cleanup pending: {e}"),
@@ -417,12 +431,18 @@ pub fn purge_project(
         if sync_enabled == Some(1) {
             return Err(PurgeError::SyncEnabled);
         }
+        if crate::sync::is_synced(tx, &id_owned).map_err(storage)? {
+            return Err(PurgeError::DeskSynced);
+        }
         let active_run: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM dispatch_runs WHERE project_code = ?1 AND state IN ('queued','running'))",
             [&actual_code], |r| r.get(0),
         ).map_err(storage)?;
         if active_run {
             return Err(PurgeError::ActiveDispatch);
+        }
+        if active_vault_run(tx, &id_owned).map_err(storage)? {
+            return Err(PurgeError::ActiveVaultRun);
         }
         delete_live_rows(tx, &id_owned).map_err(storage)?;
         Ok(())
@@ -513,6 +533,12 @@ pub fn delete_live_rows(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
     if active_run {
         return Err(rusqlite::Error::InvalidParameterName(
             "project has an active dispatch run".into(),
+        ));
+    }
+    // Same for a vault run (docs/secrets-vault.md §3.3): its process may still be alive.
+    if active_vault_run(tx, project_id)? {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "project has an active vault run".into(),
         ));
     }
 
@@ -615,12 +641,16 @@ pub fn delete_live_rows(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
         "DELETE FROM global_feed WHERE project_id = ?1 OR aggregate_id = ?1",
         [project_id],
     )?;
-    for table in PROJECT_ROWS {
+    for table in PROJECT_ROWS
+        .iter()
+        .chain(crate::sync_schema::SYNC_PROJECT_TABLES)
+    {
         tx.execute(
             &format!("DELETE FROM {table} WHERE project_id = ?1"),
             [project_id],
         )?;
     }
+    delete_vault_rows(tx, project_id)?;
     tx.execute("DELETE FROM projects WHERE id = ?1", params![project_id])?;
     // A source directory may be disconnected while the user deletes the project. Its old marker
     // can reappear later. This non-identifying tombstone lets begin ignore only markers that ATM
@@ -633,4 +663,34 @@ pub fn delete_live_rows(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
     // `scope_generations` remains as an opaque high-water/timeline ledger. It contains no name,
     // code or content and prevents old generation numbers from being reused.
     Ok(true)
+}
+
+/// A vault run of this project that is waiting for the User, starting or running.
+fn active_vault_run(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM vault_runs WHERE project_id = ?1
+                       AND state IN ('WAITING_USER','STARTING','RUNNING'))",
+        [project_id],
+        |r| r.get(0),
+    )
+}
+
+/// The project's vault rows (docs/secrets-vault.md §3.3): its grants and requests go; runs whose
+/// private directory is gone (`NONE`, `REMOVED`) go; a run whose directory is planned, present or
+/// failed to be removed stays (`project_id` has no foreign key) until the host's startup sweep
+/// or the hourly cleanup removes the directory. Vault items do not belong to a project.
+fn delete_vault_rows(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM vault_grants WHERE project_id = ?1",
+        [project_id],
+    )?;
+    tx.execute(
+        "DELETE FROM vault_requests WHERE project_id = ?1",
+        [project_id],
+    )?;
+    tx.execute(
+        "DELETE FROM vault_runs WHERE project_id = ?1 AND dir_state IN ('NONE','REMOVED')",
+        [project_id],
+    )?;
+    Ok(())
 }

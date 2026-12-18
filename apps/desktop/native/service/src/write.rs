@@ -166,6 +166,8 @@ pub struct Service {
     pub(crate) metrics_sink: std::sync::Mutex<Option<crate::metrics::SignalSink>>,
     /// 扫描与落库逐个进行：后开始的后落库。
     pub(crate) metrics_lock: std::sync::Mutex<()>,
+    /// 加密密钥库的钥匙（ADR-020；[`crate::vault::Vault`]）。没接时密钥库的入口都是 `VAULT_UNAVAILABLE`。
+    pub(crate) vault: Option<std::sync::Arc<crate::vault::Vault>>,
 }
 
 /// 见 [`Service::set_after_commit_read_fault`]：参数是读的位置（`knowledge.result`、`mutation.ack`）。
@@ -180,6 +182,8 @@ pub fn after_commit_failure(e: DomainError, written: Value) -> DomainError {
 
 impl Service {
     pub fn new(store: Store) -> Self {
+        // 应用远端修改后的派生重算（WI-05）：进程里装一次，只在应用器运行时起作用。
+        crate::sync_project::install();
         Service {
             store,
             clock: None,
@@ -191,6 +195,7 @@ impl Service {
             after_commit_fault: Default::default(),
             metrics_sink: Default::default(),
             metrics_lock: Default::default(),
+            vault: None,
         }
     }
 
@@ -351,7 +356,44 @@ fn now() -> Timestamp {
 }
 
 pub(crate) fn internal(e: impl std::fmt::Display) -> DomainError {
-    DomainError::new(ErrorCode::INTERNAL_ERROR, format!("服务内部错误：{e}"))
+    let text = e.to_string();
+    // 远端会话守卫（`atm_store::sync_schema::REMOTE_SESSION_GUARD`）中止了这笔写入：不是内部错误，是不能改别的
+    // 电脑的会话。所有入口的数据库错误都经过这里，映射只写这一处（多台电脑同步评审 min-r3）。
+    if text.contains(atm_store::sync_schema::REMOTE_SESSION) {
+        return remote_session(None);
+    }
+    DomainError::new(ErrorCode::INTERNAL_ERROR, format!("服务内部错误：{text}"))
+}
+
+/// 别的电脑同步过来的会话（`origin_site` 非空）在这台电脑上只读：不能接回、不能拿它写、不能关闭或刷新
+/// （多台电脑同步评审 min-r2 R2-5、min-r3 R3-1、R3-3）。
+pub(crate) fn remote_session(session: Option<&str>) -> DomainError {
+    let e = DomainError::new(
+        ErrorCode::SESSION_NOT_FOUND,
+        match session {
+            Some(s) => format!(
+                "session {s} 是另一台电脑上的：这台电脑只能查看，不能接回、写入、关闭或刷新它；要接着做，在这台电脑上用 atm_begin 开一个新的 session（可带 predecessor_session_id 接续）"
+            ),
+            None => "这是另一台电脑上的 session：这台电脑只能查看，不能修改它".to_owned(),
+        },
+    )
+    .detail("reason", "REMOTE_SESSION")
+    .committed(atm_domain::error::Committed::No);
+    match session {
+        Some(s) => e.detail("session_id", s).detail(
+            "next",
+            serde_json::json!({ "operation": "begin", "predecessor_session_id": s, "resume": false }),
+        ),
+        None => e,
+    }
+}
+
+/// §7.1：`SYNC_FLUSH_ORDER` 不外显细节——Agent 信封不变（通用 `INTERNAL_ERROR`，没有 `details`）。原因写进
+/// 只给界面与诊断的子码 [`DomainError::reason`]（Agent 信封不序列化它），并明确这笔写入没有提交（评审 R1-P2-02）。
+fn flush_order() -> DomainError {
+    DomainError::new(ErrorCode::INTERNAL_ERROR, "服务内部错误")
+        .reason("SYNC_FLUSH_ORDER")
+        .committed(atm_domain::error::Committed::No)
 }
 
 fn run<A>(
@@ -548,6 +590,13 @@ where
     let result = action(tx, &ctx)?;
     if let (Some(s), Some(effective)) = (&session, ctx.actor.session.as_deref()) {
         crate::rebind::heartbeat(tx, &s.project_id, effective, now)?;
+    }
+    // 规格 §6.1.1 ④：存回执之前再 flush 一次。心跳只续租，不改变投影；这次 flush 报告投影又变了，说明 action
+    // 读完返回视图之后还写了影响投影的行，回执会与提交的状态不符，所以整笔回滚（SYNC_FLUSH_ORDER）。
+    // 从未开启同步时什么都不做。
+    let flushed = atm_store::sync::flush(tx).map_err(internal)?;
+    if flushed.changed {
+        return Err(flush_order());
     }
     let receipt_json = serde_json::to_string(&result).map_err(internal)?;
     let created_at = ctx.now.to_string();

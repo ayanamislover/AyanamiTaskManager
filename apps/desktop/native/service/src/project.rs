@@ -385,6 +385,15 @@ pub(crate) fn create_tx(
         Some(c) => c.clone(),
         None => allocate_code(&s.name, &existing)?,
     };
+    if atm_store::numbering::reserved_for_sync(tx, &code).map_err(db)? {
+        return Err(DomainError::new(
+            ErrorCode::INVALID_PROJECT_CODE,
+            format!("项目代码 {code} 是已同步项目的机器段写法，留给跨设备同步：换一个代码"),
+        )
+        .detail("code", code.as_str())
+        .reason("RESERVED_FOR_SYNC")
+        .detail("reason", "RESERVED_FOR_SYNC"));
+    }
     let id = store_events::ulid(tx).map_err(db)?;
     let (generation, epoch) =
         atm_store::restore::allocate_generation(tx).map_err(|e| internal(format!("{e:?}")))?;
@@ -858,11 +867,21 @@ impl Service {
                 "项目还有正在执行或排队的派单，请先停止",
             )
             .reason("PURGE_DISPATCH_ACTIVE"),
+            PurgeError::ActiveVaultRun => DomainError::new(
+                ErrorCode::PROJECT_LIFECYCLE_CONFLICT,
+                "项目还有正在运行的授权命令，请先取消",
+            )
+            .reason("PURGE_VAULT_RUN_ACTIVE"),
             PurgeError::SyncEnabled => DomainError::new(
                 ErrorCode::PROJECT_LIFECYCLE_CONFLICT,
                 "请先关闭手机同步，再永久删除项目",
             )
             .reason("PURGE_SYNC_ENABLED"),
+            PurgeError::DeskSynced => DomainError::new(
+                ErrorCode::PROJECT_LIFECYCLE_CONFLICT,
+                "这个项目还在多台电脑同步中，不能永久删除。要删除，先退出多台电脑同步（注意：当前版本退出之后暂时不能重新加入）",
+            )
+            .reason("PURGE_DESK_SYNCED"),
             PurgeError::CleanupPending(message) => DomainError::new(
                 ErrorCode::INTERNAL_ERROR,
                 format!("项目已删除，文件清理会在启动时重试：{message}"),

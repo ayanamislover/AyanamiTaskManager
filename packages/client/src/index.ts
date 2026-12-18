@@ -5,6 +5,8 @@ import { createTasksSurface } from "./surfaces/tasks.js";
 import { createKnowledgeSurface } from "./surfaces/knowledge.js";
 import { createSyncSurface } from "./surfaces/sync.js";
 import { createDispatchSurface } from "./surfaces/dispatch.js";
+import { createVaultSurface } from "./surfaces/vault.js";
+import { createDeskSurface } from "./surfaces/desk.js";
 import type {
   AgentRecordCreateInput,
   AyanamiClientOptions,
@@ -20,6 +22,8 @@ export { AyanamiClientError } from "./http.js";
 export type * from "./types.js";
 export type * from "./surfaces/sync.js";
 export type * from "./surfaces/dispatch.js";
+export type * from "./surfaces/vault.js";
+export type * from "./surfaces/desk.js";
 
 /** 一个可导入的来源：导出目录里的 `.aytproj`（按文件名点名），或一份 2.x 备份登记。 */
 export type ImportSourceRef =
@@ -28,6 +32,8 @@ export type ImportSourceRef =
 
 type SyncSurface = ReturnType<typeof createSyncSurface>;
 type DispatchSurface = ReturnType<typeof createDispatchSurface>;
+type VaultSurface = ReturnType<typeof createVaultSurface>;
+type DeskSurface = ReturnType<typeof createDeskSurface>;
 
 export class AyanamiClient {
   readonly #endpoint: string;
@@ -35,6 +41,8 @@ export class AyanamiClient {
   readonly #fetch: typeof fetch;
   readonly #sync: SyncSurface = createSyncSurface(this.request.bind(this));
   readonly #dispatch: DispatchSurface = createDispatchSurface(this.request.bind(this));
+  readonly #vault: VaultSurface = createVaultSurface(this.request.bind(this));
+  readonly #desk: DeskSurface = createDeskSurface(this.request.bind(this));
 
   constructor(options: AyanamiClientOptions) {
     this.#endpoint = options.endpoint.replace(/\/$/u, "");
@@ -43,7 +51,7 @@ export class AyanamiClient {
   }
 
   // 手机同步与 Claude 派单平铺在客户端上（docs/mobile-sync.md §7），实现各在 surfaces/ 里。
-  // 字段按声明顺序初始化，#sync / #dispatch 在上面先建好。
+  // 字段按声明顺序初始化，#sync / #dispatch / #vault 在上面先建好。
   readonly getSyncStatus = this.#sync.getSyncStatus;
   readonly updateSyncConfig = this.#sync.updateSyncConfig;
   readonly testSyncRelay = this.#sync.testSyncRelay;
@@ -55,6 +63,25 @@ export class AyanamiClient {
   readonly updateReviewDispatch = this.#dispatch.updateReviewDispatch;
   readonly dispatchTask = this.#dispatch.dispatchTask;
   readonly cancelDispatchRun = this.#dispatch.cancelDispatchRun;
+  // 加密密钥库（docs/secrets-vault.md §8.3）：只经 ui-bridge 的 User。
+  readonly getVaultStatus = this.#vault.getVaultStatus;
+  readonly listVaultItems = this.#vault.listVaultItems;
+  readonly createVaultItem = this.#vault.createVaultItem;
+  readonly updateVaultItem = this.#vault.updateVaultItem;
+  readonly deleteVaultItem = this.#vault.deleteVaultItem;
+  readonly listVaultItemHistory = this.#vault.listVaultItemHistory;
+  readonly listDeletedVaultItems = this.#vault.listDeletedVaultItems;
+  readonly restoreVaultHistory = this.#vault.restoreVaultHistory;
+  readonly listVaultAudit = this.#vault.listVaultAudit;
+  readonly rotateVaultKey = this.#vault.rotateVaultKey;
+  // 多台电脑同步（ADR-019 WI-11）。
+  readonly getDeskStatus = this.#desk.getDeskStatus;
+  readonly enableDesk = this.#desk.enableDesk;
+  readonly joinDesk = this.#desk.joinDesk;
+  readonly leaveDesk = this.#desk.leaveDesk;
+  readonly syncDeskNow = this.#desk.syncDeskNow;
+  readonly createDeskPairing = this.#desk.createDeskPairing;
+  readonly resumeDesk = this.#desk.resumeDesk;
 
   request<T>(method: string, path: string, body?: unknown): Promise<T> {
     return requestJson<T>({

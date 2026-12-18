@@ -111,8 +111,28 @@ pub const UI_ROUTES: &[UiRoute] = &[
     r(113, "POST", "/api/v1/projects/:code/purge"),
     r(114, "GET", "/api/v1/backups/:id/deleted-projects"),
     r(115, "POST", "/api/v1/backups/:id/import-project"),
-    r(116, "GET", "/api/v1/review-dispatch/config"),
-    r(117, "PUT", "/api/v1/review-dispatch/config"),
+    // 多台电脑同步（ADR-019 WI-11 最小）
+    r(116, "GET", "/api/v1/desk/status"),
+    r(117, "POST", "/api/v1/desk/enable"),
+    r(118, "POST", "/api/v1/desk/join"),
+    r(119, "POST", "/api/v1/desk/leave"),
+    r(120, "POST", "/api/v1/desk/sync"),
+    r(121, "POST", "/api/v1/desk/pairing"),
+    r(122, "POST", "/api/v1/desk/resume"),
+    // 加密密钥库的用户路由（ADR-020 §7.4；规格 §8.3；WI-02）。
+    r(123, "GET", "/api/v1/vault/status"),
+    r(124, "GET", "/api/v1/vault/items"),
+    r(125, "POST", "/api/v1/vault/items"),
+    r(126, "PATCH", "/api/v1/vault/items/:id"),
+    r(127, "DELETE", "/api/v1/vault/items/:id"),
+    r(128, "GET", "/api/v1/vault/items/:id/history"),
+    r(129, "GET", "/api/v1/vault/history"),
+    r(130, "POST", "/api/v1/vault/items/:id/history/:hid/restore"),
+    r(131, "GET", "/api/v1/vault/audit"),
+    r(132, "POST", "/api/v1/vault/lk/rotate"),
+    // 评审派单（ATM-T-1286）。
+    r(133, "GET", "/api/v1/review-dispatch/config"),
+    r(134, "PUT", "/api/v1/review-dispatch/config"),
 ];
 
 /// 路径参数：`(名字, 已解码的值)`。

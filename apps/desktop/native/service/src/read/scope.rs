@@ -112,21 +112,37 @@ impl Service {
                           ORDER BY COALESCE(s.heartbeat_at, s.started_at) DESC, s.id DESC LIMIT ?2",
                     )
                     .map_err(db)?;
-                stmt.query_map(rusqlite::params![group, limit as i64], |r| {
-                    let code: String = r.get(1)?;
-                    let no: Option<i64> = r.get(3)?;
-                    Ok(serde_json::json!({
-                        "session": r.get::<_, String>(0)?,
-                        "project": code,
-                        "cwd": r.get::<_, Option<String>>(2)?,
-                        "task": no.map(|n| atm_domain::keys::task_key(&code, n)),
-                        "task_title": r.get::<_, Option<String>>(4)?,
-                        "last_seen_at": r.get::<_, String>(5)?,
-                    }))
-                })
-                .map_err(db)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(db)
+                let rows = stmt
+                    .query_map(rusqlite::params![group, limit as i64], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<i64>>(3)?,
+                            r.get::<_, Option<String>>(4)?,
+                            r.get::<_, String>(5)?,
+                        ))
+                    })
+                    .map_err(db)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(db)?;
+                let mut keys = crate::keyring::KeysCache::default();
+                rows.into_iter()
+                    .map(|(session, code, cwd, no, title, seen)| {
+                        let task = match no {
+                            Some(n) => Some(keys.get(tx, &code)?.task(n)),
+                            None => None,
+                        };
+                        Ok(serde_json::json!({
+                            "session": session,
+                            "project": code,
+                            "cwd": cwd,
+                            "task": task,
+                            "task_title": title,
+                            "last_seen_at": seen,
+                        }))
+                    })
+                    .collect::<Result<Vec<_>, DomainError>>()
             })
             .map_err(super::read_error)
     }
@@ -183,7 +199,9 @@ impl Service {
                 .detail("entity", "WORK_ITEM")
                 .detail("reference", task_key.as_str())
             };
-            let no = atm_domain::keys::parse_task_key(&c.p.code, &task_key).ok_or_else(not_found)?;
+            let no = c
+                .resolve(atm_domain::keys::KeyClass::Task, &task_key)?
+                .ok_or_else(not_found)?;
             let id: String = c
                 .tx
                 .query_row(

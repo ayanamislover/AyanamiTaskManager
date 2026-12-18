@@ -4,6 +4,8 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   AtmError,
   ERROR_POLICIES,
+  LEGACY_ERROR_POLICIES,
+  VAULT_ERROR_POLICIES,
   isAtmErrorCode,
   noteSuppressed,
   type AtmErrorCode,
@@ -48,6 +50,21 @@ describe("AtmError registry", () => {
       current_status: string;
       requested_status: string;
     }>();
+  });
+
+  it("keeps the 2.x table frozen and adds the vault codes with their policies (ADR-018 note)", () => {
+    expect(Object.keys(LEGACY_ERROR_POLICIES)).toHaveLength(108);
+    expect(Object.keys(ERROR_POLICIES).sort()).toEqual(
+      [...Object.keys(LEGACY_ERROR_POLICIES), ...Object.keys(VAULT_ERROR_POLICIES)].sort(),
+    );
+    for (const code of Object.keys(VAULT_ERROR_POLICIES)) {
+      expect(Object.hasOwn(LEGACY_ERROR_POLICIES, code)).toBe(false);
+      expect(isAtmErrorCode(code)).toBe(true);
+    }
+    // 识别与策略一起加：构造器查得到默认值，不会二次抛错（ADR-018 第 1 条担心的情形）。
+    const e = new AtmError("VAULT_UNAVAILABLE");
+    expect([e.httpStatus, e.retryable]).toEqual([503, false]);
+    expect(new AtmError("SECRET_RUN_LIMIT").retryable).toBe(true);
   });
 
   it("detects an unregistered production code in its positive control", () => {

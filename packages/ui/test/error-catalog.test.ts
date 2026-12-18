@@ -125,6 +125,25 @@ describe("错误目录", () => {
     expect(new Set(dispatch).size).toBe(5);
   });
 
+  it("电脑同步的密钥错误（顶层码，没有子码）英文命中专门的说法（评审 sync-tail R2-6）", () => {
+    for (const code of [
+      "SECRET_STORE_UNREADABLE",
+      "SECRET_STORE_UNAVAILABLE",
+      "SECRET_STORE_WRITE_FAILED",
+      "DPAPI_FAILED",
+    ]) {
+      // ui-bridge `desk()` → `error_reply(409, code, message, false, None)`：只有顶层码。
+      // 客户端不认识的码落成 INVALID_RESPONSE，原码在 rawCode（`packages/client/src/http.ts`）。
+      const error = new AyanamiClientError({
+        code: "INVALID_RESPONSE",
+        rawCode: code,
+        message: "宿主的中文",
+        status: 409,
+      });
+      expect(i18nFor("en").errorText(error), code).toBe(reasonTexts[code]);
+    }
+  });
+
   it("连不上服务：中文显示客户端的说法，英文按 NETWORK_ERROR", () => {
     const error = new AyanamiClientError({
       code: "INVALID_RESPONSE",

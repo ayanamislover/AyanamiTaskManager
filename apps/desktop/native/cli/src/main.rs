@@ -685,6 +685,10 @@ fn group_usage(group: &str) -> Words {
 }
 
 /// `ATM-T-0001` → `ATM`（与 2.0 一样按任务键拆出项目代码）。
+///
+/// TODO(WI-13): 同步过的项目的 `~` 后缀、`CODE~<ULID>` 与机器段写法（规格 §2.11）。CLI 在本地拆项目代码，
+/// 不知道项目有没有同步过；放宽这里会改变从未同步项目的本地校验，所以留给 CLI 与手机入口的 WI-13
+/// （例如先问服务项目状态，或由服务按编号定位项目）。
 fn project_of(key: &str) -> Result<String, String> {
     let upper = key.to_ascii_uppercase();
     match upper.rfind("-T-") {
@@ -1228,6 +1232,14 @@ mod tests {
         assert_eq!(project_of("atm-T-0816"), Ok("ATM".into()));
         assert_eq!(project_of("MY-APP-T-12"), Ok("MY-APP".into()));
         for bad in ["ATM", "ATM-T-", "-T-1", "ATM-T-1a"] {
+            assert!(project_of(bad).is_err(), "{bad}");
+        }
+        // 本地校验与原来逐字节相同（同步写法留给 WI-13）。
+        for bad in [
+            "ATM-T-0001 ",
+            "ATM-T-0012~K3XA9Q",
+            "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2",
+        ] {
             assert!(project_of(bad).is_err(), "{bad}");
         }
     }

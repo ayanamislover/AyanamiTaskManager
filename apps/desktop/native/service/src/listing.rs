@@ -13,8 +13,9 @@ use crate::read::delta::events;
 use crate::write::{Service, internal};
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
-use atm_domain::keys;
+use atm_domain::keys::KeyClass;
 use atm_domain::principal::Principal;
+use atm_domain::project_keys::ProjectKeys;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
@@ -150,9 +151,10 @@ impl Service {
                 .detail("project", cx.p.code.clone())
                 .detail("request_key", request_key)
             };
-            let no =
-                keys::parse_review_request_key(&cx.p.code, request_key).ok_or_else(not_found)?;
-            review_request(cx.tx, &cx.p.id, &cx.p.code, no)?.ok_or_else(not_found)
+            let no = cx
+                .resolve(KeyClass::ReviewRequest, request_key)?
+                .ok_or_else(not_found)?;
+            review_request(cx.tx, &cx.p.id, &cx.p.keys, no)?.ok_or_else(not_found)
         })
     }
 
@@ -194,7 +196,7 @@ impl Service {
 fn review_request(
     tx: &Transaction<'_>,
     project_id: &str,
-    code: &str,
+    keys: &ProjectKeys,
     local_no: i64,
 ) -> Result<Option<Value>, DomainError> {
     let task_key = |id: &str| -> Result<String, DomainError> {
@@ -205,7 +207,7 @@ fn review_request(
                 |r| r.get(0),
             )
             .map_err(db)?;
-        Ok(keys::task_key(code, no))
+        Ok(keys.task(no))
     };
     let row = tx
         .query_row(
@@ -245,7 +247,7 @@ fn review_request(
             params![project_id, id],
             |r| {
                 Ok(json!({
-                    "key": keys::review_submission_key(code, r.get::<_, i64>(0)?),
+                    "key": keys.review_submission(r.get::<_, i64>(0)?),
                     "verdict": r.get::<_, String>(1)?,
                     "reviewed_hashes": parse(&r.get::<_, String>(2)?),
                     "evidence": parse(&r.get::<_, String>(3)?),
@@ -261,7 +263,7 @@ fn review_request(
         .optional()
         .map_err(db)?;
     Ok(Some(json!({
-        "key": keys::review_request_key(code, local_no),
+        "key": keys.review_request(local_no),
         "review_task_key": task_key(&review)?,
         "parent_task_key": task_key(&parent)?,
         "parent_checklist_id": checklist,

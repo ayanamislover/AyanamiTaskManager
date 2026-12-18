@@ -76,8 +76,11 @@ pub struct Entries {
     scheduler: Option<atm_jobs::Scheduler>,
     notifier: Option<atm_jobs::notify::Notifier>,
     maintenance: Option<atm_jobs::maintenance::Maintenance>,
+    vault_cleanup: Option<atm_jobs::vault::VaultCleanup>,
     metrics: Option<atm_jobs::metrics::MetricsCapture>,
     mobile: Option<Arc<atm_dispatch::mobile::Features>>,
+    /// 多台电脑同步（WI-09 宿主接线）：开着同步就在轮询；退出时停。
+    desk: Option<Arc<atm_sync::desk_admin::DeskAdmin>>,
     reviews: Option<atm_dispatch::review_dispatch::ReviewDispatcher>,
     runtime_dir: PathBuf,
     instance_id: String,
@@ -115,6 +118,15 @@ fn next_lease_generation(runtime_dir: &Path) -> u64 {
 pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
     let runtime_dir = p.layout.runtime();
     std::fs::create_dir_all(&runtime_dir).map_err(|e| e.to_string())?;
+    // 库要套用新迁移时先做 PRE_MIGRATION 备份（ADR-009、ADR-019 §12）；做不成就不迁移、不开入口。
+    let at = atm_install_state::startup::iso_utc(atm_install_state::handoff::now_ms());
+    atm_store::backup_before_migration(&p.layout.database(), &p.layout.root.join("backups"), &at)
+        .map_err(|e| {
+        format!(
+            "back up {} before migrating: {e}",
+            p.layout.database().display()
+        )
+    })?;
     let store = Store::open(&p.layout.database(), Config::default())
         .map_err(|e| format!("open {}: {e}", p.layout.database().display()))?;
     // 离线恢复之后的第一次启动（R4）：推进各范围的 scope generation，记 `database.recovered`，删标记。
@@ -143,8 +155,15 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
                 legacy_exports: Some(p.legacy.join("exports")),
                 app_version: p.version.to_string(),
             })
-            .with_liveness(Arc::new(atm_jobs::liveness::alive)),
+            .with_liveness(Arc::new(atm_jobs::liveness::alive))
+            // 加密密钥库（ADR-020）：DPAPI 自检与 keyring 在这里读；不可用时密钥库整体不可用，别的功能照常。
+            .with_vault(crate::vault_keys::open(&p.layout.data())),
     );
+    // 密钥库运行器的启动回收（规格 §6.7）：上一个宿主留下的运行改成 INTERRUPTED（其中的进程已随它的 Job 句柄关闭而
+    // 结束），删掉私有目录。持有 service.lock 的只有本进程，入口还没开放，不会有本宿主的运行。
+    if let Err(code) = atm_jobs::vault::recover_runs(&svc) {
+        eprintln!("atm-runtime: vault run recovery failed: {code}");
+    }
     let token = crate::rng::hex(32);
     let instance_id = crate::rng::hex(16);
     let lease_generation = next_lease_generation(&runtime_dir);
@@ -228,8 +247,10 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
         scheduler: None,
         notifier: None,
         maintenance: None,
+        vault_cleanup: None,
         metrics: None,
         mobile: None,
+        desk: None,
         reviews: None,
         runtime_dir,
         instance_id,
@@ -298,6 +319,12 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
             atm_jobs::maintenance::FIRST_RUN,
             atm_jobs::maintenance::EVERY,
         ));
+        // 密钥库的保留与清理（ADR-020 §7.4、规格 §6.13）：同一个开关，启动后一轮、之后每小时。
+        entries.vault_cleanup = Some(atm_jobs::vault::VaultCleanup::start(
+            entries.svc.clone(),
+            atm_jobs::vault::FIRST_RUN,
+            atm_jobs::vault::EVERY,
+        ));
     }
     // 8. 工程指标采集（W5h2）：任务操作提交之后由服务把信号交过来。
     if p.metrics_capture {
@@ -308,6 +335,9 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
     // 9. 手机同步与 Claude 派单（W7e）：后台起，慢了不耽误入口；起好之前界面拿到的是 503 STARTING。
     if let Some(m) = p.mobile {
         entries.mobile = Some(start_mobile(m, &entries.svc, p.layout, p.legacy, p.version));
+        // 10. 多台电脑同步（ADR-019 WI-09 最小）：开着同步就起轮询；没开就只建出管理入口（界面在 WI-11 接）。
+        let features = entries.mobile.clone();
+        entries.desk = Some(start_desk(m, &entries.svc, p.layout, p.version, features));
         // 评审派单（ATM-T-1286）：默认关着，打开之后才会拉起评审方。
         if let Some(resolve) = &m.resolve_reviewer {
             let reviews = atm_dispatch::review_dispatch::ReviewDispatcher::new(
@@ -399,6 +429,38 @@ fn start_mobile(
     features
 }
 
+fn start_desk(
+    m: &Mobile,
+    svc: &Arc<Service>,
+    layout: &Layout,
+    version: &str,
+    mobile: Option<Arc<atm_dispatch::mobile::Features>>,
+) -> Arc<atm_sync::desk_admin::DeskAdmin> {
+    let desk = Arc::new(atm_sync::desk_admin::DeskAdmin::new(
+        atm_sync::desk_admin::DeskAdminOptions {
+            service: svc.clone(),
+            secrets: atm_sync::connector::default_secrets(&layout.data()),
+            transport: m.transport.clone(),
+            app_version: version.to_string(),
+            device_name: m.device_name.clone(),
+            poll: None,
+        },
+    ));
+    // 同步改了哪个项目，手机快照就重建哪个（远端事务不一定带事件，手机同步的观察线程看不到，评审 min-r1 R1-13）。
+    if let Some(features) = mobile {
+        desk.on_change(Arc::new(move |code: &str| {
+            if let Some(sync) = features.sync_if_ready() {
+                sync.mark_dirty(Some(code));
+            }
+        }));
+    }
+    if let Err(e) = desk.start() {
+        m.log
+            .warn("多台电脑同步没有起来", &json!({ "error": e.to_string() }));
+    }
+    desk
+}
+
 impl Entries {
     pub fn port(&self) -> u16 {
         self.port
@@ -423,6 +485,11 @@ impl Entries {
     /// 手机同步与派单的状态槽（起了这两个功能时）。
     pub fn mobile(&self) -> Option<Arc<atm_dispatch::mobile::Features>> {
         self.mobile.clone()
+    }
+
+    /// 多台电脑同步的管理入口（开启、加入、退出、立即同步、状态；起了手机同步资源时）。
+    pub fn desk(&self) -> Option<Arc<atm_sync::desk_admin::DeskAdmin>> {
+        self.desk.clone()
     }
 
     /// 评审派单（起了时）：设置页读写它的配置。
@@ -454,11 +521,17 @@ impl Entries {
         if let Some(f) = self.mobile.take() {
             f.close();
         }
+        if let Some(d) = self.desk.take() {
+            d.stop();
+        }
         if let Some(m) = self.metrics.take() {
             m.stop();
         }
         if let Some(m) = self.maintenance.take() {
             m.stop();
+        }
+        if let Some(c) = self.vault_cleanup.take() {
+            c.stop();
         }
         if let Some(n) = self.notifier.take() {
             n.stop();

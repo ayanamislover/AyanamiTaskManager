@@ -6,7 +6,8 @@
 use super::{Ctx, db};
 use crate::review_rounds;
 use atm_domain::error::{DomainError, ErrorCode};
-use atm_domain::keys::{self, RecordLetter};
+use atm_domain::keys::{KeyClass, RecordLetter};
+use atm_domain::project_keys::ProjectKeys;
 use rusqlite::{OptionalExtension, Row, params};
 use serde_json::{Map, Value, json};
 
@@ -164,7 +165,7 @@ pub(crate) fn not_found(cx: &Ctx<'_>, reference: &str) -> DomainError {
 
 /// 按公开 key 读任务行（大小写与首尾空白不敏感，00 01 C-15）。
 pub(crate) fn task_by_key(cx: &Ctx<'_>, reference: &str) -> Result<TaskRow, DomainError> {
-    let Some(no) = keys::parse_task_key(&cx.p.code, reference) else {
+    let Some(no) = cx.resolve(KeyClass::Task, reference)? else {
         return Err(not_found(cx, reference));
     };
     cx.tx
@@ -179,7 +180,7 @@ pub(crate) fn task_by_key(cx: &Ctx<'_>, reference: &str) -> Result<TaskRow, Doma
 }
 
 pub(crate) fn task_key(cx: &Ctx<'_>, local_no: i64) -> String {
-    keys::task_key(&cx.p.code, local_no)
+    cx.p.keys.task(local_no)
 }
 
 fn checklist_summary(cx: &Ctx<'_>, task: &str) -> Result<Value, DomainError> {
@@ -301,7 +302,7 @@ fn review_request(cx: &Ctx<'_>, task: &str) -> Result<Option<Value>, DomainError
         .map_err(db)?
         .query_row(params![cx.p.id, id], |r| {
             let mut v = json!({
-                "key": keys::review_submission_key(&cx.p.code, r.get::<_, i64>(0)?),
+                "key": cx.p.keys.review_submission(r.get::<_, i64>(0)?),
                 "verdict": r.get::<_, String>(1)?,
                 "reviewerAgentId": r.get::<_, String>(2)?,
                 "createdAt": r.get::<_, String>(3)?,
@@ -325,7 +326,7 @@ fn review_request(cx: &Ctx<'_>, task: &str) -> Result<Option<Value>, DomainError
         .filter_map(|h| Some((h.get("name")?.as_str()?.to_owned(), h.get("value")?.clone())))
         .collect();
     let mut v = json!({
-        "key": keys::review_request_key(&cx.p.code, no),
+        "key": cx.p.keys.review_request(no),
         "parentTaskKey": task_key(cx, parent),
         "parentChecklistId": checklist,
         "parentChecklistVersion": checklist_version,
@@ -335,7 +336,7 @@ fn review_request(cx: &Ctx<'_>, task: &str) -> Result<Option<Value>, DomainError
     });
     // ATM-T-1278：发起方声明过场景、或已经不是第一轮时，复核方在这里看到场景、风险与轮次。
     let round = review_rounds::request_round(cx.tx, &cx.p.id, &parent_id, no).map_err(db)?;
-    let scope = review_rounds::scope(cx.tx, &cx.p.id, &cx.p.code, &parent_id, no).map_err(db)?;
+    let scope = review_rounds::scope(cx.tx, &cx.p.id, &cx.p.keys, &parent_id, no).map_err(db)?;
     if round > 1 || scope.is_some() {
         v["round"] = json!(round);
     }
@@ -343,9 +344,8 @@ fn review_request(cx: &Ctx<'_>, task: &str) -> Result<Option<Value>, DomainError
         extend(&mut v, Value::Object(s));
     }
     // ATM-T-1286：这一轮派给了评审方时，派单进展（进行中、失败原因与怎么办、提交的结论）。
-    let request_key = keys::review_request_key(&cx.p.code, no);
     if let Some(mark) =
-        crate::review_dispatch::latest_mark(cx.tx, &cx.p.id, &request_key).map_err(db)?
+        crate::review_dispatch::latest_mark(cx.tx, &cx.p.id, &cx.p.keys, no).map_err(db)?
     {
         v["dispatch"] = mark;
     }
@@ -391,7 +391,7 @@ pub(crate) fn task_view(cx: &Ctx<'_>, t: &TaskRow, view: TaskView) -> Result<Val
         if let Some(request) = review_request(cx, &t.id)? {
             extend(&mut v, json!({ "reviewRequest": request }));
         } else if let Some(review) =
-            review_rounds::brief_view(cx.tx, &cx.p.id, &cx.p.code, &t.id).map_err(db)?
+            review_rounds::brief_view(cx.tx, &cx.p.id, &cx.p.keys, &t.id).map_err(db)?
         {
             // 被审任务：复核轮次、连续 CHANGES_REQUESTED、跟进与派单进展（与 brief 的 currentTask.review 同源）。
             extend(&mut v, json!({ "review": review }));
@@ -452,7 +452,14 @@ pub(crate) fn record_id(cx: &Ctx<'_>, reference: &str) -> Result<String, DomainE
     if let Some(id) = by_id {
         return Ok(id);
     }
-    let Some((letter, no)) = keys::parse_record_key(&cx.p.code, trimmed) else {
+    let Some((letter, no)) = crate::keyring::resolve_record(
+        cx.tx,
+        &cx.p.keys,
+        &cx.p.id,
+        trimmed,
+        crate::keyring::Intent::Read,
+    )?
+    else {
         return Err(record_not_found(reference));
     };
     let row: Option<(String, String)> = cx
@@ -465,7 +472,7 @@ pub(crate) fn record_id(cx: &Ctx<'_>, reference: &str) -> Result<String, DomainE
         .optional()
         .map_err(db)?;
     match row {
-        Some((id, kind)) if record_letter(&kind) == letter => Ok(id),
+        Some((id, kind)) if letter.is_none_or(|l| record_letter(&kind) == l) => Ok(id),
         _ => Err(record_not_found(reference)),
     }
 }
@@ -480,7 +487,7 @@ fn record_key_of(cx: &Ctx<'_>, id: &str) -> Result<Option<String>, DomainError> 
         )
         .optional()
         .map_err(db)?;
-    Ok(row.map(|(no, kind)| keys::record_key(&cx.p.code, record_letter(&kind), no)))
+    Ok(row.map(|(no, kind)| cx.p.keys.record(record_letter(&kind), no)))
 }
 
 fn task_key_of(cx: &Ctx<'_>, id: &str) -> Result<Option<String>, DomainError> {
@@ -517,7 +524,7 @@ pub(crate) fn related_records(
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })
         .map_err(db)?
-        .map(|row| row.map(|(no, kind)| keys::record_key(&cx.p.code, record_letter(&kind), no)))
+        .map(|row| row.map(|(no, kind)| cx.p.keys.record(record_letter(&kind), no)))
         .collect::<rusqlite::Result<_>>()
         .map_err(db)
 }
@@ -576,7 +583,7 @@ pub(crate) fn record(cx: &Ctx<'_>, id: &str) -> Result<Value, DomainError> {
     let related = related_records(cx, &id, topic.as_deref(), subject.as_deref())?;
     Ok(json!({
         "id": id,
-        "key": keys::record_key(&cx.p.code, record_letter(&kind), no),
+        "key": cx.p.keys.record(record_letter(&kind), no),
         "kind": kind,
         "title": title,
         "summary": summary,
@@ -612,7 +619,7 @@ pub(crate) const SESSION_FROM: &str = "agent_sessions s
     LEFT JOIN work_items t ON t.project_id = s.project_id AND t.id = s.current_work_item_id";
 
 /// 2.x `compactSession`（snake_case）。
-pub(crate) fn session_from_row(code: &str, r: &Row<'_>) -> rusqlite::Result<Value> {
+pub(crate) fn session_from_row(keys: &ProjectKeys, r: &Row<'_>) -> rusqlite::Result<Value> {
     let tri = |i: usize| -> rusqlite::Result<Value> {
         Ok(r.get::<_, Option<i64>>(i)?
             .map_or(Value::Null, |v| json!(v != 0)))
@@ -632,7 +639,7 @@ pub(crate) fn session_from_row(code: &str, r: &Row<'_>) -> rusqlite::Result<Valu
         "cwd": r.get::<_, Option<String>>(9)?,
         "work_state": r.get::<_, String>(10)?,
         "connection_state": r.get::<_, String>(11)?,
-        "current_task_key": r.get::<_, Option<i64>>(12)?.map(|n| keys::task_key(code, n)),
+        "current_task_key": r.get::<_, Option<i64>>(12)?.map(|n| keys.task(n)),
         "heartbeat_at": heartbeat,
         "last_seen_at": heartbeat.clone().unwrap_or_else(|| updated.clone()),
         "version": r.get::<_, i64>(14)?,
@@ -663,7 +670,7 @@ pub(crate) fn session(cx: &Ctx<'_>, id: &str) -> Result<Value, DomainError> {
                 "SELECT {SESSION_COLS} FROM {SESSION_FROM} WHERE s.project_id = ?1 AND s.id = ?2"
             ),
             params![cx.p.id, id],
-            |r| session_from_row(&cx.p.code, r),
+            |r| session_from_row(&cx.p.keys, r),
         )
         .optional()
         .map_err(db)?
@@ -709,10 +716,10 @@ fn completed_entries(v: Value) -> Value {
 }
 
 /// 2.x `compactProgress`（snake_case）。
-pub(crate) fn progress_from_row(code: &str, r: &Row<'_>) -> rusqlite::Result<Value> {
+pub(crate) fn progress_from_row(keys: &ProjectKeys, r: &Row<'_>) -> rusqlite::Result<Value> {
     Ok(json!({
         "id": r.get::<_, String>(0)?,
-        "task_key": keys::task_key(code, r.get(1)?),
+        "task_key": keys.task(r.get(1)?),
         "percent": r.get::<_, Option<f64>>(2)?,
         "progress_bucket": r.get::<_, Option<i64>>(3)?,
         "summary": r.get::<_, String>(4)?,
@@ -734,7 +741,7 @@ pub(crate) fn progress(cx: &Ctx<'_>, id: &str) -> Result<Value, DomainError> {
                 "SELECT {PROGRESS_COLS} FROM {PROGRESS_FROM} WHERE p.project_id = ?1 AND p.id = ?2"
             ),
             params![cx.p.id, id],
-            |r| progress_from_row(&cx.p.code, r),
+            |r| progress_from_row(&cx.p.keys, r),
         )
         .optional()
         .map_err(db)?
@@ -756,7 +763,7 @@ pub(crate) fn recent_progress(cx: &Ctx<'_>, task: &str, n: i64) -> Result<Vec<Va
              ORDER BY p.created_at DESC, p.id DESC LIMIT ?3"
         ))
         .map_err(db)?
-        .query_map(params![cx.p.id, task, n], |r| progress_from_row(&cx.p.code, r))
+        .query_map(params![cx.p.id, task, n], |r| progress_from_row(&cx.p.keys, r))
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db)

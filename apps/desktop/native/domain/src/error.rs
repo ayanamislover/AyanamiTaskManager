@@ -179,6 +179,32 @@ catalog! {
     NOTIFICATION_MODE_INVALID => 422, false, None;
     MCP_CLIENT_UNSUPPORTED => 422, false, None;
     COMMAND_EXPIRED => 410, false, None;
+    // ADR-019 §5.3、规格 §7.1：编号有不止一种含义（对照表里的旧编号写入、项目代码与机器段、`~` 后缀多个候选）。
+    KEY_AMBIGUOUS => 409, false, Call;
+    // —— 加密密钥库（ADR-020 §7.4；规格 docs/secrets-vault.md §7）——
+    // DPAPI 自检失败、keyring 解不开或缺被引用的钥匙：整个密钥库不可用（§3.2）。
+    VAULT_UNAVAILABLE => 503, false, AskUser;
+    // 以下只由 User 路由返回（§7.2）。
+    VAULT_NAME_TAKEN => 409, false, AskUser;
+    VAULT_ITEMS_FULL => 409, false, AskUser;
+    VAULT_ITEM_TOO_LARGE => 422, false, AskUser;
+    // 使用记录写不进去：拒绝显示、复制、导出、运行（§6.12、§6.14）。
+    VAULT_AUDIT_UNAVAILABLE => 503, true, Wait;
+    // 剪贴板格式设置失败（§6.12）。
+    VAULT_CLIPBOARD_UNAVAILABLE => 503, true, Wait;
+    // 导出目标在项目路径之内或已存在。
+    VAULT_EXPORT_PATH_REFUSED => 422, false, AskUser;
+    // 以下 Agent 可见（§7.1）：授权命令与运行。
+    SECRET_COMMAND_NOT_GRANTED => 409, false, Call;
+    SECRET_COMMAND_INVALID => 409, false, AskUser;
+    SECRET_ITEM_MISSING => 409, true, Wait;
+    SECRET_RUN_LIMIT => 429, true, Wait;
+    SECRET_RUN_NOT_FOUND => 404, false, Reread;
+    SECRET_REQUEST_LIMIT => 429, false, AskUser;
+    // 写入的文字含已知密钥值（§6.9，写入防线 WI-04）。
+    SECRET_VALUE_IN_TEXT => 422, false, Call;
+    // 运行时项目没有任何绑定路径。
+    PROJECT_PATH_UNBOUND => 409, false, AskUser;
     // ATM-T-1278：同一任务连续两轮 CHANGES_REQUESTED 之后，重提前要先写一次重新评估（review_request 的 note）。
     REVIEW_REEVALUATION_REQUIRED => 409, false, Call;
 }
@@ -436,13 +462,23 @@ impl Envelope {
             .get("retryable")
             .and_then(Value::as_bool)
             .unwrap_or_else(|| error.code.retryable());
+        let committed = error.committed.unwrap_or(committed);
+        // 内部错误的子码只进日志（规格 §7.1），Agent 拿到的信封不变（评审 R2-P2-03）。
+        if error.code == ErrorCode::INTERNAL_ERROR
+            && let Some(reason) = error.reason
+        {
+            crate::diag::emit(&format!(
+                "request failed: {} reason={reason} committed={committed:?}",
+                error.code
+            ));
+        }
         Envelope {
             problems,
             ok: false,
             code: error.code,
             retryable,
             message: error.message,
-            committed: error.committed.unwrap_or(committed),
+            committed,
             state,
             fix,
             details,

@@ -21,7 +21,7 @@ use crate::write::internal;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::evidence::{self, Evidence, EvidenceSite, diff_hashes};
 use atm_domain::gate::ChecklistStatus;
-use atm_domain::keys::{self, RecordLetter};
+use atm_domain::keys::{KeyClass, RecordLetter};
 use atm_domain::ownership;
 use atm_domain::text::{js_trim, utf16_len};
 use atm_domain::work::{Operation, Status, resolve};
@@ -213,7 +213,7 @@ fn audit_record(
     } else {
         RecordLetter::Other
     };
-    let key = keys::record_key(&w.code, letter, no);
+    let key = w.keys.record(letter, no);
     let id = w.ulid()?;
     let agent = w.actor().id.clone();
     w.tx.execute(
@@ -363,7 +363,7 @@ fn load_request(
 fn request_view(w: &Work<'_>, r: &RequestRow, submission: Value) -> Result<Value, DomainError> {
     Ok(json!({
         "id": r.id,
-        "key": keys::review_request_key(&w.code, r.local_no),
+        "key": w.keys.review_request(r.local_no),
         "reviewTaskKey": w.task_key(&w.load(&r.review_work_item_id)?),
         "parentTaskKey": w.task_key(&w.load(&r.parent_work_item_id)?),
         "parentChecklistId": r.parent_checklist_id,
@@ -490,7 +490,7 @@ pub(crate) fn request(w: &mut Work<'_>, req: &ReviewRequest) -> Result<Value, Do
     }
     // 8. 一个 Review 任务只绑定一个请求。
     if let Some(existing) = load_request(w, "review_work_item_id = ?2", &review.id)? {
-        let existing_key = keys::review_request_key(&w.code, existing.local_no);
+        let existing_key = w.keys.review_request(existing.local_no);
         return Err(DomainError::new(
             ErrorCode::REVIEW_REQUEST_CONFLICT,
             format!("Review 任务 {review_key} 已经有请求 {existing_key}：再审需要新建 REVIEW 任务"),
@@ -501,7 +501,7 @@ pub(crate) fn request(w: &mut Work<'_>, req: &ReviewRequest) -> Result<Value, Do
     // 8½. 轮次预算（ATM-T-1278）：连续两轮 CHANGES_REQUESTED 之后，重提要带重新评估（note）。
     let history = review_rounds::history(w.tx, &w.project, &item.work_item_id).map_err(db)?;
     let streak =
-        review_rounds::changes_requested(w.tx, &w.project, &w.code, &item.work_item_id, &history)
+        review_rounds::changes_requested(w.tx, &w.project, &w.keys, &item.work_item_id, &history)
             .map_err(db)?;
     if streak >= review_rounds::BUDGET && req.note.is_none() {
         return Err(DomainError::new(
@@ -555,7 +555,7 @@ pub(crate) fn request(w: &mut Work<'_>, req: &ReviewRequest) -> Result<Value, Do
         )
         .map_err(db)?;
     }
-    let key = keys::review_request_key(&w.code, no);
+    let key = w.keys.review_request(no);
     w.emit(
         "review.requested",
         "REVIEW_REQUEST",
@@ -658,7 +658,7 @@ fn begin_reviewer() -> Value {
 
 pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, DomainError> {
     let evidence =
-        crate::evidence::normalize(w.tx, &w.project, &w.code, "evidence", req.evidence.clone())?;
+        crate::evidence::normalize(w.tx, &w.project, &w.keys, "evidence", req.evidence.clone())?;
 
     // 1–2. 提交者：ONLINE 的同 agent REVIEWER session。
     let Some(session) = w.actor().session.clone() else {
@@ -711,9 +711,11 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
         .detail("entity", "REVIEW_REQUEST")
         .detail("reference", req.request_key.as_str())
     };
-    let no = keys::parse_review_request_key(&w.code, &req.request_key).ok_or_else(not_found)?;
+    let no = w
+        .resolve(KeyClass::ReviewRequest, &req.request_key)?
+        .ok_or_else(not_found)?;
     let request = load_request(w, "local_no = ?2", &no.to_string())?.ok_or_else(not_found)?;
-    let request_key = keys::review_request_key(&w.code, request.local_no);
+    let request_key = w.keys.review_request(request.local_no);
     let submitted: Option<i64> =
         w.tx.query_row(
             "SELECT local_no FROM review_submissions WHERE project_id = ?1 AND request_id = ?2",
@@ -728,7 +730,7 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
             format!("Review 请求 {request_key} 已经提交过：再审需要新建 REVIEW 任务并发起新请求"),
         )
         .detail("request_key", request_key.as_str())
-        .detail("submission_key", keys::review_submission_key(&w.code, sub)));
+        .detail("submission_key", w.keys.review_submission(sub)));
     }
 
     // 4. 请求绑定的 Review 任务。
@@ -881,7 +883,7 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
 
     // ---------- 写入（W-060）----------
     let submission_no = w.next_number("review_submission")?;
-    let submission_key = keys::review_submission_key(&w.code, submission_no);
+    let submission_key = w.keys.review_submission(submission_no);
     let verdict = req.verdict.as_str();
     let evidence_json = crate::evidence::to_json(&evidence);
 

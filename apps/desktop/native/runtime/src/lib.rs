@@ -13,6 +13,7 @@ pub mod guard;
 pub mod progress;
 pub mod rng;
 pub mod secrets;
+pub mod vault_keys;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -300,6 +301,15 @@ impl Serving {
             Err(poisoned) => poisoned.into_inner(),
         };
         guard.as_ref().and_then(|e| e.mobile())
+    }
+
+    /// 多台电脑同步的管理入口（入口开着、且起了它时）：设置页「多台电脑」经它开启、加入、退出（WI-11）。
+    pub fn desk(&self) -> Option<Arc<atm_sync::desk_admin::DeskAdmin>> {
+        let guard = match self.entries.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.as_ref().and_then(|e| e.desk())
     }
 
     /// Agent 入口的地址与令牌（入口开着时）：设置页「复制配置」里的 HTTP 配置要它们。只在内存里传，不进日志。

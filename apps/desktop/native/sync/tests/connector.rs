@@ -7,10 +7,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use atm_sync::connector::{Phase, Timings};
+use atm_sync::dispatch::DispatchPort;
 use atm_sync::transport::{Cancel, HttpRequest, HttpResponse, NetFailure, Transport};
 use serde_json::{Value, json};
 use support::MemoryRelay;
-use support::world::{Opts, RELAY_URL, agent, connect, fast, phone_for, user, wait_for, world};
+use support::world::{
+    FakeDispatch, Opts, RELAY_URL, agent, connect, fast, host_changes, phone_for, request_count,
+    requests_for, user, wait_for, world,
+};
 
 fn head_projects(phone: &support::world::Phone) -> Vec<Value> {
     phone
@@ -132,6 +136,339 @@ fn an_archived_project_leaves_the_head_and_its_document_is_deleted() {
     wait_for(|| head_projects(&phone).len() == 1, "head 去掉 BETA");
     assert!(phone.store.read_project(&beta_hash).unwrap().is_none());
     assert!(!c.config().published.contains_key("BETA"));
+    c.stop();
+}
+
+/// 用户决定（WI-03 r4）：手机同步也遵守「直接改库不同步」。多台电脑同步里暂扣中的项目（库里有外部直接改库留下的
+/// 标脏）当作不再活动：head 去掉它、已发布的文档删掉（撤回可能已带出去的外部修改）；解除后按新项目重新发布。
+/// 从未开启同步时 `sync_dirty` 永远为空，上面的用例照旧。
+/// 用户决定 ATM-D-794：库里有外部直接改库留下的标脏时，同步出站整体暂停，手机什么都收不到：外部改了 BETA 的
+/// 任务标题，BETA 收到变化通知，但它的快照和 head 一次都没写（没有 PUT），已发布的内容原样留着（那是暂停之前、
+/// 检查过才写出去的）。解除（TODO(WI-11) 的出口）之后照常发布。
+#[test]
+fn a_paused_store_sends_nothing_to_the_phone_until_released() {
+    let w = world("pub-paused", &[("PA", "ALPHA", true), ("PB", "BETA", true)]);
+    w.seed_task("BETA", "原标题");
+    let c = w.connector();
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    wait_for(|| head_projects(&phone).len() == 2, "首次发布");
+    let beta_hash = head_projects(&phone)[1]["h"].as_str().unwrap().to_owned();
+    let puts = || {
+        w.relay
+            .state()
+            .requests
+            .iter()
+            .filter(|r| r.method == "PUT")
+            .count()
+    };
+    let before = puts();
+    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+    raw.execute(
+        "UPDATE work_items SET title = '外部标题' WHERE project_id = 'PB'",
+        [],
+    )
+    .unwrap();
+    raw.execute(
+        "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PB', 'wic', '\"X\"')",
+        [],
+    )
+    .unwrap();
+    c.mark_dirty(Some("BETA"));
+    c.sync_now();
+    assert_eq!(puts(), before, "nothing written while paused");
+    assert_eq!(head_projects(&phone).len(), 2);
+    assert!(phone.store.read_project(&beta_hash).unwrap().is_some());
+    raw.execute("DELETE FROM sync_dirty", []).unwrap();
+    drop(raw);
+    c.mark_dirty(Some("BETA"));
+    c.sync_now();
+    wait_for(|| puts() > before, "解除后照常发布");
+    c.stop();
+}
+
+/// 评审 R6-P1-02：快照里的派单状态来自派单器的内存，不在数据库读事务里。构建快照、读派单状态的那一刻，别的连接
+/// 提交了外部改库（派单器的状态可能正是由它算出来的）。出口在写之前再查一次暂停：这份快照一次都没写出去。
+#[test]
+fn a_change_committed_while_the_snapshot_is_built_keeps_it_off_the_relay() {
+    let w = world("pub-paused-mid", &[("PA", "ALPHA", true)]);
+    let key = w.seed_task("ALPHA", "原标题");
+    let dispatch = Arc::new(FakeDispatch::default());
+    dispatch.runs.lock().unwrap().insert(
+        format!("ALPHA/{key}"),
+        atm_sync::dispatch::DispatchRun {
+            run: "run-1".into(),
+            state: "cancelled".into(),
+            at: atm_sync::time::iso(atm_sync::time::now_ms()),
+            error: None,
+        },
+    );
+    let c = w.connector_with(Opts {
+        dispatch: Some(dispatch.clone() as Arc<dyn DispatchPort>),
+        ..Opts::default()
+    });
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    wait_for(|| head_projects(&phone).len() == 1, "首次发布");
+    let alpha_hash = head_projects(&phone)[0]["h"].as_str().unwrap().to_owned();
+    let puts = || {
+        requests_for(&w.relay, &alpha_hash)
+            .into_iter()
+            .filter(|(m, _)| m == "PUT")
+            .count()
+    };
+    let before = puts();
+    let path = w.dir.join("atm.sqlite");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    // 这次改动本身不留标脏（测试里没开同步范围），只是让 ALPHA 的快照有变化、要重写。
+    raw.execute(
+        "UPDATE work_items SET title = '新标题' WHERE title = '原标题'",
+        [],
+    )
+    .unwrap();
+    drop(raw);
+    *dispatch.on_lookup.lock().unwrap() = Some(Box::new(move || {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute(
+            "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PA', 'wic', '\"X\"')",
+            [],
+        )
+        .unwrap();
+    }));
+    c.mark_dirty(Some("ALPHA"));
+    c.sync_now();
+    assert!(
+        dispatch.on_lookup.lock().unwrap().is_none(),
+        "the snapshot read the run"
+    );
+    assert_eq!(
+        puts(),
+        before,
+        "the snapshot built across the change was not written"
+    );
+    c.stop();
+}
+
+/// 同上，发生在 head 构建的那一刻（项目快照已经写完，读派单摘要时外部改库提交）：head 写之前再查一次，不写。
+#[test]
+fn a_change_committed_while_the_head_is_built_keeps_it_off_the_relay() {
+    let w = world("pub-paused-head", &[("PA", "ALPHA", true)]);
+    w.seed_task("ALPHA", "原标题");
+    let dispatch = Arc::new(FakeDispatch::default());
+    let c = w.connector_with(Opts {
+        dispatch: Some(dispatch.clone() as Arc<dyn DispatchPort>),
+        ..Opts::default()
+    });
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    wait_for(|| head_projects(&phone).len() == 1, "首次发布");
+    let heads = || {
+        requests_for(&w.relay, "/head")
+            .into_iter()
+            .filter(|(m, _)| m == "PUT")
+            .count()
+    };
+    let before = heads();
+    let path = w.dir.join("atm.sqlite");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    // ALPHA 的快照变了（任务改名），head 里的项目条目随之变化、要重写。
+    raw.execute(
+        "UPDATE work_items SET title = '新标题' WHERE title = '原标题'",
+        [],
+    )
+    .unwrap();
+    raw.execute("UPDATE projects SET name = '新名字' WHERE id = 'PA'", [])
+        .unwrap();
+    drop(raw);
+    *dispatch.on_summary.lock().unwrap() = Some(Box::new(move || {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute(
+            "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PA', 'wic', '\"X\"')",
+            [],
+        )
+        .unwrap();
+    }));
+    c.mark_dirty(Some("ALPHA"));
+    c.sync_now();
+    assert!(
+        dispatch.on_summary.lock().unwrap().is_none(),
+        "the head read the summary"
+    );
+    assert_eq!(
+        heads(),
+        before,
+        "the head built across the change was not written"
+    );
+    c.stop();
+}
+
+/// 评审 R7-P1-02：发布开始时没暂停；BETA 已不再活动（要从中继删掉），构建 ALPHA 快照的那一刻外部改库提交。
+/// 删 BETA 文档之前出口再查一次：不删，发布缓存不动，head 也不写，电脑对中继一个写、删请求都没有。
+#[test]
+fn a_retraction_after_the_pause_began_is_not_sent() {
+    let w = world(
+        "pub-paused-retract",
+        &[("PA", "ALPHA", true), ("PB", "BETA", true)],
+    );
+    let key = w.seed_task("ALPHA", "原标题");
+    let dispatch = Arc::new(FakeDispatch::default());
+    dispatch.runs.lock().unwrap().insert(
+        format!("ALPHA/{key}"),
+        atm_sync::dispatch::DispatchRun {
+            run: "run-1".into(),
+            state: "queued".into(),
+            at: "2026-12-11T00:00:00.000Z".into(),
+            error: None,
+        },
+    );
+    let c = w.connector_with(Opts {
+        dispatch: Some(dispatch.clone() as Arc<dyn DispatchPort>),
+        ..Opts::default()
+    });
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    wait_for(|| head_projects(&phone).len() == 2, "首次发布");
+    let beta_hash = head_projects(&phone)[1]["h"].as_str().unwrap().to_owned();
+    let path = w.dir.join("atm.sqlite");
+    // BETA 归档（测试里没开同步范围，这次改动本身不留证据）。
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE projects SET lifecycle = 'ARCHIVED' WHERE id = 'PB'",
+            [],
+        )
+        .unwrap();
+    *dispatch.on_lookup.lock().unwrap() = Some(Box::new(move || {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PA', 'wic', '\"X\"')",
+                [],
+            )
+            .unwrap();
+    }));
+    let since = request_count(&w.relay);
+    c.mark_dirty(Some("ALPHA"));
+    c.sync_now();
+    assert!(
+        dispatch.on_lookup.lock().unwrap().is_none(),
+        "the pause began mid-publish"
+    );
+    assert_eq!(
+        host_changes(&w.relay, since),
+        Vec::<(String, String)>::new()
+    );
+    assert!(phone.store.read_project(&beta_hash).unwrap().is_some());
+    assert!(c.config().published.contains_key("BETA"));
+    assert_eq!(head_projects(&phone).len(), 2);
+    c.stop();
+}
+
+/// 评审 R7-P1-03：外部工具只改已有进度的正文（进度是只增的事实，复制单元不监听它的更新，`sync_dirty` 不会多一行）。
+/// 外部修改的证据按表覆盖（`sync_touch`）：出站暂停，带着外部正文的快照一次都没写出去，中继上的仍是原正文。
+#[test]
+fn an_external_edit_of_an_existing_progress_note_keeps_it_off_the_relay() {
+    let w = world("pub-paused-progress", &[("PA", "ALPHA", true)]);
+    w.seed_task("ALPHA", "原标题");
+    let path = w.dir.join("atm.sqlite");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "INSERT INTO progress_updates (project_id, id, work_item_id, percent, summary, summary_hash, actor, created_at)
+           SELECT 'PA', 'PG1', id, 10, '原正文', 'h', 'claude', '2026-12-10T00:00:00.000Z'
+           FROM work_items WHERE project_id = 'PA' LIMIT 1;
+         INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+           VALUES (1, 'SP', 'pc-000000000001', 2, '0123456789abcdef', 1, '0000000000000000', 'ACTIVE', '2026-12-10T00:00:00.000Z');
+         INSERT INTO sync_scope VALUES ('PA', 'base');",
+    )
+    .unwrap();
+    let c = w.connector();
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    wait_for(|| head_projects(&phone).len() == 1, "首次发布");
+    let hash = head_projects(&phone)[0]["h"].as_str().unwrap().to_owned();
+    let doc = || {
+        phone
+            .store
+            .read_project(&hash)
+            .unwrap()
+            .unwrap()
+            .to_string()
+    };
+    assert!(doc().contains("原正文"));
+    let since = request_count(&w.relay);
+    raw.execute(
+        "UPDATE progress_updates SET summary = '外部正文' WHERE id = 'PG1'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        raw.query_row("SELECT count(*) FROM sync_dirty", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0,
+        "no unit was marked"
+    );
+    c.mark_dirty(Some("ALPHA"));
+    c.sync_now();
+    assert_eq!(
+        host_changes(&w.relay, since),
+        Vec::<(String, String)>::new()
+    );
+    assert!(doc().contains("原正文") && !doc().contains("外部正文"));
+    c.stop();
+}
+
+/// 评审 R8-P1-02：BETA 已不再活动。先发不再引用它的 head、再删它的文档；暂停发生在构建 head 的那一刻（删除之前）。
+/// head 不写、文档不删、发布缓存不动：中继上 head 引用的每个项目文档都还在，不会出现指向已删文档的 head。
+#[test]
+fn a_pause_while_the_head_is_built_never_leaves_a_head_pointing_at_a_deleted_document() {
+    let w = world(
+        "pub-paused-dangling",
+        &[("PA", "ALPHA", true), ("PB", "BETA", true)],
+    );
+    let dispatch = Arc::new(FakeDispatch::default());
+    let c = w.connector_with(Opts {
+        dispatch: Some(dispatch.clone() as Arc<dyn DispatchPort>),
+        ..Opts::default()
+    });
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    wait_for(|| head_projects(&phone).len() == 2, "首次发布");
+    let path = w.dir.join("atm.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE projects SET lifecycle = 'ARCHIVED' WHERE id = 'PB'",
+            [],
+        )
+        .unwrap();
+    *dispatch.on_summary.lock().unwrap() = Some(Box::new(move || {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PA', 'wic', '\"X\"')",
+                [],
+            )
+            .unwrap();
+    }));
+    c.mark_dirty(None);
+    c.sync_now();
+    assert!(
+        dispatch.on_summary.lock().unwrap().is_none(),
+        "the head was being built"
+    );
+    for entry in head_projects(&phone) {
+        let hash = entry["h"].as_str().unwrap();
+        assert!(
+            phone.store.read_project(hash).unwrap().is_some(),
+            "the head points at {} whose document is gone",
+            entry["code"]
+        );
+    }
+    assert!(
+        c.config().published.contains_key("BETA"),
+        "kept for cleanup"
+    );
     c.stop();
 }
 
@@ -793,6 +1130,59 @@ fn reset_space_leaves_only_a_revocation_and_the_new_code_works() {
         .filter(|k| k.starts_with(&prefix))
         .collect();
     assert_eq!(left, [format!("{prefix}revoked")]);
+    assert!(old_phone.store.read_revoked().unwrap().is_some());
+    let fresh = c.create_pairing(&user()).unwrap();
+    let new_phone = phone_for(&w.relay, fresh["pairingCode"].as_str().unwrap());
+    wait_for(|| !head_projects(&new_phone).is_empty(), "新空间发布");
+    c.stop();
+}
+
+/// 重置配对时密钥文件读不出来（被别的进程独占打开）：在清理、撤销旧空间之前就报 `SECRET_STORE_UNREADABLE`，
+/// 旧空间没被撤销、同步循环照跑，配对码仍是能用的旧空间；文件恢复后再重置照常（评审 sync-tail R2-1）。
+#[test]
+fn a_reset_with_an_unreadable_secret_file_leaves_the_old_space_alone() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let w = world("pair-reset-locked", &[("PA", "ALPHA", true)]);
+    let c = w.connector();
+    let old = connect(&c, &w.relay);
+    let old_phone = phone_for(&w.relay, &old);
+    wait_for(|| !head_projects(&old_phone).is_empty(), "首次发布");
+    let state = c.status(&user()).unwrap()["state"].clone();
+    let keys_before = w.relay.keys();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(w.dir.join("sync").join(atm_sync::secrets::FILE_NAME))
+        .unwrap();
+    let e = c.reset_space(&user()).unwrap_err();
+    drop(held);
+    assert!(
+        format!("{e:?}").contains("SECRET_STORE_UNREADABLE"),
+        "{e:?}"
+    );
+    assert!(
+        old_phone.store.read_revoked().unwrap().is_none(),
+        "not revoked"
+    );
+    let prefix = format!("atm1/{}/", old_phone.space_id);
+    let kept = |keys: &[String]| keys.iter().filter(|k| k.starts_with(&prefix)).count();
+    assert_eq!(
+        kept(&w.relay.keys()),
+        kept(&keys_before),
+        "old space untouched"
+    );
+    assert_eq!(
+        c.status(&user()).unwrap()["state"],
+        state,
+        "loop still running"
+    );
+    // 这时拿到的码还是旧空间的，而且它没被撤销。
+    let again = c.create_pairing(&user()).unwrap();
+    let same = phone_for(&w.relay, again["pairingCode"].as_str().unwrap());
+    assert_eq!(same.space_id, old_phone.space_id);
+    // 文件恢复：重置照常，旧空间撤销，新码能用。
+    let result = c.reset_space(&user()).unwrap();
+    assert_ne!(result["spaceId"], json!(old_phone.space_id));
     assert!(old_phone.store.read_revoked().unwrap().is_some());
     let fresh = c.create_pairing(&user()).unwrap();
     let new_phone = phone_for(&w.relay, fresh["pairingCode"].as_str().unwrap());

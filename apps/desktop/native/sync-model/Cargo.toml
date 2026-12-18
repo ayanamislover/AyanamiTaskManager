@@ -1,0 +1,13 @@
+[package]
+name = "atm-sync-model"
+version = "0.0.0"
+description = "ATM multi-device sync reference model (docs/multi-device-sync.md §8): pure merge, applicability, materialization and coverage, plus a seeded generator"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# 只依赖 serde_json：模型与生产代码无关（规格 §8），不依赖 store、service，也不依赖 sync-protocol。
+[dependencies]
+serde_json = { workspace = true }

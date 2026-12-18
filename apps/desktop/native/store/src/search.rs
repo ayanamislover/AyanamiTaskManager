@@ -110,7 +110,8 @@ pub struct Doc<'a> {
 }
 
 /// 新增或更新一份文档（2.0 `upsertSearchDocument` 的语义：同一实体的 key、标题、正文、时间整体替换）。
-pub fn upsert_doc(tx: &Transaction<'_>, d: &Doc<'_>) -> rusqlite::Result<()> {
+/// 收 `&Connection`：应用远端修改后的投影（WI-05）在应用器的写事务里、只拿得到连接时也用它。
+pub fn upsert_doc(tx: &Connection, d: &Doc<'_>) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO search_docs (project_id, entity_type, entity_id, entity_key, title, body, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)

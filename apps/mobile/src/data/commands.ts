@@ -51,9 +51,13 @@ export type CommandEvent =
 export const FINISHED_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
 export const MAX_LOCAL_COMMANDS = 50;
 
+/**
+ * 7 天没等到回执就结束为失败；之后到的回执不再改结果（WI-03 评审 R9-P1-02）。电脑可能已经执行过（例如同步暂停期间
+ * 执行、回执迟到），所以只说「没收到结果」，不说「电脑没接收」，也不劝重发。
+ */
 const EXPIRED: CommandError = {
   code: "COMMAND_EXPIRED",
-  message: "7 天内电脑都没有接收这条命令，已作废。需要的话请重新发送",
+  message: "7 天内没有收到电脑的结果，已作废。电脑可能已经执行，重发前请先确认",
 };
 
 function update(
@@ -130,7 +134,15 @@ export function reduceCommands(list: LocalCommand[], event: CommandEvent): Local
         if (!isOpen(command)) return command;
         if (event.now - Date.parse(command.doc.at) <= COMMAND_MAX_AGE_MS) return command;
         changed = true;
-        return { ...command, state: "failed" as const, error: EXPIRED, ackCleared: true };
+        // 结局时间记为作废的这一刻：保留期从这里算，不能按发送时间算——否则第 8 天打开时作废与清理在同一次加载里
+        // 先后发生，用户看不到这条失败（WI-03 评审 R10-P1-01）。
+        return {
+          ...command,
+          state: "failed" as const,
+          error: EXPIRED,
+          ackAt: new Date(event.now).toISOString(),
+          ackCleared: true,
+        };
       });
       return changed ? next : list;
     }
