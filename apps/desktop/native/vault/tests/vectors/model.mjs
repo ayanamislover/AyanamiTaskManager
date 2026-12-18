@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // 密钥库规格第 II 部分（同步与恢复码）的小范围穷举模型。Node ≥ 18，无依赖。
 //
-//   node docs/vectors/vault/model.mjs          新规则下全部场景全绿；每条旧规则在它的场景里变红（先验红）
-//   node docs/vectors/vault/model.mjs --list   列出场景、不变量、旧规则与评审反例的对照
-//   node docs/vectors/vault/model.mjs --trace  变红时打印最短反例路径
-//   node docs/vectors/vault/model.mjs --deep   每个场景的崩溃与响应丢失各多 1 次（慢）
+//   node apps/desktop/native/vault/tests/vectors/model.mjs          新规则下全部场景全绿；每条旧规则在它的场景里变红（先验红）
+//   node apps/desktop/native/vault/tests/vectors/model.mjs --list   列出场景、不变量、旧规则与评审反例的对照
+//   node apps/desktop/native/vault/tests/vectors/model.mjs --trace  变红时打印最短反例路径
+//   node apps/desktop/native/vault/tests/vectors/model.mjs --deep   每个场景的崩溃与响应丢失各多 1 次（慢）
 //
 // 抽象（与规格 §5.6 一一对应）：
 // - 钥匙是字符串名字；认证 = 手里有那把钥匙。成员封装的发送方由静态 DH 认证，所以封装的 from 不可伪造。

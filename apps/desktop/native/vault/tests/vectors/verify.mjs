@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 // Independent check of docs/secrets-vault.md §9: recomputes every expected value from inputs with Node crypto.
-// Usage: node docs/vectors/vault/verify.mjs [vectors.json]
+// Usage: node apps/desktop/native/vault/tests/vectors/verify.mjs [vectors.json]
 const H = (b) => Buffer.from(b).toString("hex");
 const B64U = (b) => Buffer.from(b).toString("base64url");
 const u8 = (s) => Buffer.from(s, "utf8");
