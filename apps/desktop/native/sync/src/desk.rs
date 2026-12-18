@@ -119,7 +119,7 @@ struct Inner {
     progress: Mutex<crate::desk_vault::Progress>,
     /// 密钥库这一步最近一次被当成「这一轮不做」的本机错误（码与原文）；之后成功一轮就清掉。
     /// 不算这一轮失败（项目的同步已经做完），但不能无声：设置页的状态里看得到。
-    vault_problem: Mutex<Option<String>>,
+    secrets_problem: Mutex<Option<String>>,
     /// 同一时刻只有一轮；里面是本进程读过的批键 → 它的末尾 `q`（不用每轮重读已经收下的最后一批）。
     round: Mutex<HashMap<String, u64>>,
     last: Mutex<Option<Result<Round, Failure>>>,
@@ -171,7 +171,7 @@ impl DeskConnector {
                 name: o.name.unwrap_or_default(),
                 held: Mutex::new(crate::desk_vault::Held::new()),
                 progress: Mutex::new(crate::desk_vault::Progress::default()),
-                vault_problem: Mutex::new(None),
+                secrets_problem: Mutex::new(None),
                 round: Mutex::new(HashMap::new()),
                 last: Mutex::new(None),
                 last_at: Mutex::new(None),
@@ -198,8 +198,8 @@ impl DeskConnector {
     }
 
     /// 密钥库这一步最近一次没做成的本机原因；最近一轮做成了是 `None`。
-    pub fn vault_problem(&self) -> Option<String> {
-        lock(&self.inner.vault_problem).clone()
+    pub fn secrets_problem(&self) -> Option<String> {
+        lock(&self.inner.secrets_problem).clone()
     }
 
     /// 最近一次读到的云端用量；还没读到（或中继答不出）是 `None`。
@@ -314,7 +314,7 @@ impl Inner {
             from: &self.name,
         };
         let r = crate::desk_vault::round(&ctx, &mut lock(&self.held), &mut lock(&self.progress));
-        *lock(&self.vault_problem) = match &r {
+        *lock(&self.secrets_problem) = match &r {
             Err(Failure::Domain(e)) => Some(format!("{}: {}", e.code.as_str(), e.message)),
             _ => None,
         };
