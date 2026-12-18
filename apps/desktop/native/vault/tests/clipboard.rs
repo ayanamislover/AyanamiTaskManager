@@ -152,6 +152,19 @@ fn a_copied_value_is_marked_private_and_cleared_only_while_it_is_still_ours() {
     assert!(quick.put(&secret("held")));
     with_open(|| std::thread::sleep(SHORT + Duration::from_millis(2_500)));
     wait_gone();
+    // 退出时同样：占着的程序放手之前一直试（评审 r2 R2-1）。
+    assert!(slow.put(&secret("quitting")));
+    let (held, holding) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        with_open(|| {
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(2_500));
+        })
+    });
+    holding.recv().unwrap();
+    slow.clear_now();
+    holder.join().unwrap();
+    assert_eq!(text(), None);
     assert!(slow.put(&secret("second")));
 
     // 放不了的值不动剪贴板。

@@ -69,7 +69,8 @@ export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: 
   const clearErrors = () => {
     setCreateError(null);
     setUseError(null);
-    remove.reset();
+    // 删除还在路上时不碰它：reset 会丢掉它的进行中状态与之后的结果（评审 r2 R2-3）。
+    if (remove.isError) remove.reset();
   };
   /** 取值只经过这一次调用：响应直接交给那一行，不进任何缓存。 */
   const reveal = async (item: VaultItemView): Promise<Shown | null> => {

@@ -29,7 +29,7 @@ mod win {
     use crate::secret::SecretBytes;
     use std::ptr::{null, null_mut};
     use std::sync::{Arc, Mutex, PoisonError, mpsc};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{GlobalFree, HWND};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
@@ -50,6 +50,8 @@ mod win {
     const OPEN_WAIT: Duration = Duration::from_millis(20);
     /// 到点清不掉时多久再试一次。
     const CLEAR_RETRY: Duration = Duration::from_secs(1);
+    /// 退出时为清空至多多等多久。
+    const QUIT_RETRY: Duration = Duration::from_secs(5);
 
     /// 打开着的剪贴板，离开作用域关上。打开时带一个自己的消息窗口：空句柄的两次打开互不排斥（实测两个线程能同时
     /// 打开），写到一半会被别人插进来。
@@ -157,11 +159,13 @@ mod win {
             }
         }
 
-        /// 宿主正常退出时：剪贴板里还是最近放上去的那一份就清空。
+        /// 宿主正常退出时：剪贴板里还是最近放上去的那一份就清空。别的程序正占着就多试几次，至多
+        /// [`QUIT_RETRY`]：进程没了就没有人再来清（评审 r2 R2-1）。
         pub fn clear_now(&self) {
             let ours = *self.ours.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(sequence) = ours {
-                clear_if(&self.ours, sequence);
+                let until = Instant::now() + QUIT_RETRY;
+                while !clear_if(&self.ours, sequence) && Instant::now() < until {}
             }
         }
     }

@@ -310,7 +310,12 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   await row.getByRole("button", { name: "复制 E2E_DESK_SECRET" }).click();
   await expect(page.getByText("已复制，30 秒后从剪贴板清除").first()).toBeVisible();
   // 显示、复制之后本机的数据根里照样没有值。
-  expect(scanFor(resolve("output", "e2e", "data"), marker), "host data after reveal").toEqual([]);
+  const lockedAfter: string[] = [];
+  expect(
+    scanFor(resolve("output", "e2e", "data"), marker, lockedAfter),
+    "host data after reveal",
+  ).toEqual([]);
+  expect(lockedAfter.filter((path) => /\.sqlite(-wal)?$/u.test(path))).toEqual([]);
   // 到时间自动遮回：把页面的时钟拨过去，不真等 30 秒。
   await page.clock.install();
   await row.getByRole("button", { name: "显示 E2E_DESK_SECRET" }).click();
