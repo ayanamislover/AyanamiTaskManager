@@ -499,9 +499,11 @@ impl DeskAdmin {
                 ))
             })
             .map_err(local)?;
-        let (last, last_at, usage) = lock(&self.connector)
+        let (last, last_at, usage, vault_problem) = lock(&self.connector)
             .as_ref()
-            .map_or((None, None, None), |c| (c.last(), c.last_at(), c.usage()));
+            .map_or((None, None, None, None), |c| {
+                (c.last(), c.last_at(), c.usage(), c.vault_problem())
+            });
         Ok(json!({
             "enabled": enabled,
             "problem": problem,
@@ -525,7 +527,15 @@ impl DeskAdmin {
                 "maxBytes": u.max_bytes,
             })),
             // 密钥库随同步一起走（ATM-D-797）：开着同步、宿主有密钥库时是已同步的条目数与待传数。
-            "vault": if enabled { crate::desk_vault::summary(&self.o.service) } else { Value::Null },
+            "vault": if enabled {
+                let mut v = crate::desk_vault::summary(&self.o.service);
+                if let (Value::Object(m), Some(p)) = (&mut v, vault_problem) {
+                    m.insert("problem".into(), Value::String(p));
+                }
+                v
+            } else {
+                Value::Null
+            },
         }))
     }
 
