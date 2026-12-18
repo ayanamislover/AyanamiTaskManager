@@ -938,6 +938,11 @@ fn reveal_and_copy_are_recorded_before_the_value_is_used() {
     };
     let e = w.svc.vault_copy_item(&p, &made.id, &refusing).unwrap_err();
     assert_eq!(e.code, ErrorCode::VAULT_CLIPBOARD_UNAVAILABLE);
+    // 没复制成的那一条不说成功（评审 r1 R1-3）。
+    assert_eq!(
+        audit(&w).last().unwrap(),
+        &format!("ITEM_COPY REFUSED:VAULT_CLIPBOARD_UNAVAILABLE {ids}")
+    );
     // 不是文本：显示给 base64url，复制拒绝，剪贴板没碰。
     let binary = w
         .svc
@@ -960,6 +965,10 @@ fn reveal_and_copy_are_recorded_before_the_value_is_used() {
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::INVALID_ARGUMENT);
     assert!(untouched.put.lock().unwrap().is_empty());
+    assert_eq!(
+        audit(&w).last().unwrap(),
+        &format!("ITEM_COPY REFUSED:INVALID_ARGUMENT [\"{}\"]", binary.id)
+    );
 
     // 没有这个条目：拒绝也留记录。
     let gone = "01JFZ8M2Q4G7R5T6Y8V9W0X1V1";

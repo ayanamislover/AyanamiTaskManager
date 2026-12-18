@@ -27,16 +27,19 @@ mod win {
     use super::{SecretClipboard, copyable};
     use crate::limits::CLIPBOARD_CLEAR_S;
     use crate::secret::SecretBytes;
-    use std::ptr::null_mut;
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::ptr::{null, null_mut};
+    use std::sync::{Arc, Mutex, PoisonError, mpsc};
     use std::time::Duration;
-    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::Foundation::{GlobalFree, HWND};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
         RegisterClipboardFormatW, SetClipboardData,
     };
     use windows_sys::Win32::System::Memory::{
         GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE,
     };
     use windows_sys::w;
     use zeroize::{DefaultIsZeroes, Zeroize, Zeroizing};
@@ -45,21 +48,46 @@ mod win {
     /// 别的程序正开着剪贴板时等它放手：总共至多半秒。
     const OPEN_TRIES: u32 = 25;
     const OPEN_WAIT: Duration = Duration::from_millis(20);
+    /// 到点清不掉时多久再试一次。
+    const CLEAR_RETRY: Duration = Duration::from_secs(1);
 
-    /// 打开着的剪贴板，离开作用域关上。
-    struct Open;
+    /// 打开着的剪贴板，离开作用域关上。打开时带一个自己的消息窗口：空句柄的两次打开互不排斥（实测两个线程能同时
+    /// 打开），写到一半会被别人插进来。
+    struct Open(HWND);
 
     impl Open {
         fn new() -> Option<Open> {
+            // SAFETY: 系统自带的窗口类，只收消息、不显示；由 `Drop` 或下面的失败路径销毁（同一个线程）。
+            let window = unsafe {
+                CreateWindowExW(
+                    0,
+                    w!("STATIC"),
+                    null(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                )
+            };
+            if window.is_null() {
+                return None;
+            }
             for n in 0..OPEN_TRIES {
-                // SAFETY: 没有窗口参数；成功后由 `Drop` 关上。
-                if unsafe { OpenClipboard(null_mut()) } != 0 {
-                    return Some(Open);
+                // SAFETY: 窗口是本线程刚建的；成功后由 `Drop` 关上。
+                if unsafe { OpenClipboard(window) } != 0 {
+                    return Some(Open(window));
                 }
                 if n + 1 < OPEN_TRIES {
                     std::thread::sleep(OPEN_WAIT);
                 }
             }
+            // SAFETY: 本线程建的窗口。
+            unsafe { DestroyWindow(window) };
             None
         }
 
@@ -100,8 +128,11 @@ mod win {
 
     impl Drop for Open {
         fn drop(&mut self) {
-            // SAFETY: 由 `Open::new` 打开。
-            unsafe { CloseClipboard() };
+            // SAFETY: 都由 `Open::new` 在这个线程上打开、建好。内容已经交给系统，窗口没了也还在。
+            unsafe {
+                CloseClipboard();
+                DestroyWindow(self.0);
+            }
         }
     }
 
@@ -135,20 +166,22 @@ mod win {
         }
     }
 
-    /// 序列号还是 `sequence` 才清空。打开之后再比：开着的时候别人改不了。
-    fn clear_if(ours: &Mutex<Option<u32>>, sequence: u32) {
+    /// 序列号还是 `sequence` 才清空。打开之后再比：开着的时候别人改不了。清掉了或者已经是别人的，返回 `true`；
+    /// 打不开、清不动是 `false`，`ours` 留着，之后再试（评审 r1 R1-2）。
+    fn clear_if(ours: &Mutex<Option<u32>>, sequence: u32) -> bool {
         let Some(open) = Open::new() else {
-            return;
+            return false;
         };
         // SAFETY: 没有参数。
-        if unsafe { GetClipboardSequenceNumber() } == sequence {
-            open.empty();
+        if unsafe { GetClipboardSequenceNumber() } == sequence && !open.empty() {
+            return false;
         }
         drop(open);
         let mut ours = ours.lock().unwrap_or_else(PoisonError::into_inner);
         if *ours == Some(sequence) {
             *ours = None;
         }
+        true
     }
 
     fn write(text: &SecretBytes) -> bool {
@@ -186,24 +219,32 @@ mod win {
 
     impl SecretClipboard for SystemClipboard {
         fn put(&self, text: &SecretBytes) -> bool {
-            if !copyable(text) || !write(text) {
+            if !copyable(text) {
+                return false;
+            }
+            // 先起好到点清空的线程再写：起不来就不放上去，不会留下没人清的一份。
+            let (ours, after) = (Arc::clone(&self.ours), self.clear_after);
+            let (written, sequence) = mpsc::channel::<u32>();
+            let timer = std::thread::Builder::new()
+                .name("atm-clipboard-clear".into())
+                .spawn(move || {
+                    // 没写成：发送端直接丢掉，线程结束。
+                    let Ok(sequence) = sequence.recv() else {
+                        return;
+                    };
+                    std::thread::sleep(after);
+                    // 别的程序正占着剪贴板：隔一会儿再来，直到清掉或者已经不是这一份。
+                    while !clear_if(&ours, sequence) {
+                        std::thread::sleep(CLEAR_RETRY);
+                    }
+                });
+            if timer.is_err() || !write(text) {
                 return false;
             }
             // SAFETY: 没有参数。
             let sequence = unsafe { GetClipboardSequenceNumber() };
             *self.ours.lock().unwrap_or_else(PoisonError::into_inner) = Some(sequence);
-            let (ours, after) = (Arc::clone(&self.ours), self.clear_after);
-            let timer = std::thread::Builder::new()
-                .name("atm-clipboard-clear".into())
-                .spawn(move || {
-                    std::thread::sleep(after);
-                    clear_if(&ours, sequence);
-                });
-            if timer.is_err() {
-                // 到点没人清：不留在剪贴板里。
-                clear_if(&self.ours, sequence);
-                return false;
-            }
+            let _ = written.send(sequence);
             true
         }
     }

@@ -65,9 +65,15 @@ export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: 
     await refresh();
   };
   const [useError, setUseError] = useState<unknown>(null);
+  /** 面板只显示一条错误：开始下一个操作就把上一个的收起来，免得挡住新的。 */
+  const clearErrors = () => {
+    setCreateError(null);
+    setUseError(null);
+    remove.reset();
+  };
   /** 取值只经过这一次调用：响应直接交给那一行，不进任何缓存。 */
   const reveal = async (item: VaultItemView): Promise<Shown | null> => {
-    setUseError(null);
+    clearErrors();
     try {
       const shown = await client.revealVaultItem(item.id);
       return "value" in shown ? { value: shown.value, seconds: shown.revealSeconds } : null;
@@ -77,7 +83,7 @@ export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: 
     }
   };
   const copy = async (item: VaultItemView): Promise<void> => {
-    setUseError(null);
+    clearErrors();
     try {
       const { clearAfterSeconds } = await client.copyVaultItem(item.id);
       notify(t.notify.copied(clearAfterSeconds));
@@ -132,7 +138,8 @@ export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: 
                     <div className="atm-list atm-scroll-list">
                       {items.data.map((item) => (
                         <VaultRow
-                          key={item.id}
+                          // 值在别处改过就换一行：旧值、还没回来的旧响应都不留。
+                          key={`${item.id}:${item.version}`}
                           item={item}
                           syncing={syncing}
                           busy={remove.isPending}
@@ -279,8 +286,6 @@ function VaultRow({
     const timer = window.setTimeout(() => setShown(null), shown.seconds * 1000);
     return () => window.clearTimeout(timer);
   }, [shown]);
-  // 值在别处改过（本机或另一台电脑）：遮回，不留着旧值。
-  useEffect(() => setShown(null), [item.version]);
   const use = async (work: () => Promise<void>) => {
     setUsing(true);
     await work();

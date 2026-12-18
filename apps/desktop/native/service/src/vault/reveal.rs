@@ -16,9 +16,9 @@ use serde_json::{Value, json};
 
 use super::allowed::{self, Allowed};
 use super::audit::{self, Action, Entry, Outcome};
-use super::items::{current, not_found};
+use super::items::{Current, current, not_found};
 use super::keys::require_keys;
-use super::{crypto_failed, store_failed};
+use super::{Keys, crypto_failed, store_failed};
 use crate::project::write_error;
 use crate::write::Service;
 
@@ -44,13 +44,14 @@ impl Service {
     /// `POST /items/:id/reveal`：`{value | valueBase64, revealSeconds}`。文本给 `value`，不是 UTF-8 的给
     /// `valueBase64`（base64url，不带补位）。
     pub fn vault_reveal_item(&self, principal: &Principal, id: &str) -> Result<Value, DomainError> {
-        let value = self.vault_use_item(principal, id, Action::ItemReveal)?;
-        let bytes = value.expose_secret();
-        Ok(match std::str::from_utf8(bytes) {
-            Ok(text) => json!({ "value": text, "revealSeconds": REVEAL_SECONDS }),
-            Err(_) => {
-                json!({ "valueBase64": to_base64url(bytes), "revealSeconds": REVEAL_SECONDS })
-            }
+        self.vault_use_item(principal, id, Action::ItemReveal, |value| {
+            let bytes = value.expose_secret();
+            Ok(match std::str::from_utf8(bytes) {
+                Ok(text) => json!({ "value": text, "revealSeconds": REVEAL_SECONDS }),
+                Err(_) => {
+                    json!({ "valueBase64": to_base64url(bytes), "revealSeconds": REVEAL_SECONDS })
+                }
+            })
         })
     }
 
@@ -61,73 +62,88 @@ impl Service {
         id: &str,
         clipboard: &dyn SecretClipboard,
     ) -> Result<Value, DomainError> {
-        let value = self.vault_use_item(principal, id, Action::ItemCopy)?;
-        if !copyable(&value) {
-            return Err(allowed::error(
-                ErrorCode::INVALID_ARGUMENT,
-                "这个条目不是文本，不能复制",
-                Some("NOT_TEXT"),
-                vec![("field", Allowed::word("value"))],
-            ));
-        }
-        if !clipboard.put(&value) {
-            return Err(unavailable(
-                ErrorCode::VAULT_CLIPBOARD_UNAVAILABLE,
-                "剪贴板现在写不进去，可以改用「显示」",
-            ));
-        }
-        Ok(json!({ "clearAfterSeconds": CLIPBOARD_CLEAR_S }))
+        self.vault_use_item(principal, id, Action::ItemCopy, |value| {
+            if !copyable(&value) {
+                return Err(allowed::error(
+                    ErrorCode::INVALID_ARGUMENT,
+                    "这个条目不是文本，不能复制",
+                    Some("NOT_TEXT"),
+                    vec![("field", Allowed::word("value"))],
+                ));
+            }
+            if !clipboard.put(&value) {
+                return Err(unavailable(
+                    ErrorCode::VAULT_CLIPBOARD_UNAVAILABLE,
+                    "剪贴板现在写不进去，可以改用「显示」",
+                ));
+            }
+            Ok(json!({ "clearAfterSeconds": CLIPBOARD_CLEAR_S }))
+        })
     }
 
+    /// 先记录、再解密、再交给 `with`。没做成（解不开、放不上剪贴板）时把那条记录改成 `REFUSED:<错误码>`
+    /// （评审 r1 R1-3）；改不动就留着「用过」，宁可多记。
     fn vault_use_item(
         &self,
         principal: &Principal,
         id: &str,
         action: Action,
-    ) -> Result<SecretBytes, DomainError> {
+        with: impl FnOnce(SecretBytes) -> Result<Value, DomainError>,
+    ) -> Result<Value, DomainError> {
         capability::require(principal, Capability::VaultReveal)?;
-        let result = (|| {
-            let vault = self.vault()?.clone();
-            let v = vault.clone();
-            let keys = vault.snapshot()?;
-            let who = audit::principal_kind(principal);
-            let now = self.vault_now();
-            let item_id = id.to_owned();
-            let (item, keys) = self
+        let recorded = self.vault_record_use(principal, id, action);
+        let (record, item, keys) =
+            self.vault_refusal_audit(principal, action, Some(id), recorded)?;
+        let used = keys
+            .get(item.lk_ver)
+            .and_then(|key| {
+                open_item(key, id, item.lk_ver, item.kind, &item.sealed)
+                    .map_err(|_| crypto_failed())
+            })
+            .and_then(|plain| with(plain.value));
+        if let Err(e) = &used {
+            let outcome = Outcome::Refused(e.code);
+            let _ = self
                 .store()
-                .write(move |tx| {
-                    require_keys(tx, &v, &keys)?;
-                    let item = current(tx, &item_id)?.ok_or_else(not_found)?;
-                    tx.execute(
-                        "UPDATE vault_items SET last_used_at = ?2 WHERE id = ?1",
-                        params![item_id, now],
-                    )
-                    .map_err(store_failed)?;
-                    audit::write(
-                        tx,
-                        who,
-                        &now,
-                        &Entry {
-                            action,
-                            item_ids: std::slice::from_ref(&item_id),
-                            outcome: Outcome::Ok,
-                        },
-                    )
-                    .map_err(store_failed)?;
-                    Ok((item, keys))
-                })
-                .map_err(write_error)
-                .map_err(not_recorded)?;
-            open_item(
-                keys.get(item.lk_ver)?,
-                id,
-                item.lk_ver,
-                item.kind,
-                &item.sealed,
-            )
-            .map(|plain| plain.value)
-            .map_err(|_| crypto_failed())
-        })();
-        self.vault_refusal_audit(principal, action, Some(id), result)
+                .write(move |tx| audit::settle(tx, &record, outcome));
+        }
+        used
+    }
+
+    fn vault_record_use(
+        &self,
+        principal: &Principal,
+        id: &str,
+        action: Action,
+    ) -> Result<(String, Current, Keys), DomainError> {
+        let vault = self.vault()?.clone();
+        let keys = vault.snapshot()?;
+        let who = audit::principal_kind(principal);
+        let now = self.vault_now();
+        let item_id = id.to_owned();
+        self.store()
+            .write(move |tx| {
+                require_keys(tx, &vault, &keys)?;
+                let item = current(tx, &item_id)?.ok_or_else(not_found)?;
+                tx.execute(
+                    "UPDATE vault_items SET last_used_at = ?2 WHERE id = ?1",
+                    params![item_id, now],
+                )
+                .map_err(store_failed)?;
+                let record = audit::write_returning_id(
+                    tx,
+                    who,
+                    &now,
+                    &Entry {
+                        action,
+                        item_ids: std::slice::from_ref(&item_id),
+                        outcome: Outcome::Ok,
+                    },
+                )
+                .map_err(store_failed)?;
+                Ok((record, item, keys))
+            })
+            .map_err(write_error)
+            .map_err(not_recorded)
     }
 }

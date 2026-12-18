@@ -295,10 +295,22 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   await row.getByRole("button", { name: "显示 E2E_DESK_SECRET" }).click();
   await expect(row.locator(".atm-vault-value")).toHaveText(marker);
   await shoot(vault, "vault-reveal-zh.png");
+  // 选不中：全选之后的选区里也没有它，Ctrl+C 带不走。
+  await page.keyboard.press("Control+A");
+  const selected = await page.evaluate(() => {
+    const box = document.querySelector(".atm-vault-value")!;
+    getSelection()!.selectAllChildren(box.closest("article")!);
+    return getSelection()!.toString();
+  });
+  expect(selected).toContain("E2E_DESK_SECRET");
+  expect(selected).not.toContain(marker);
+  await page.evaluate(() => getSelection()!.removeAllRanges());
   await row.getByRole("button", { name: "隐藏 E2E_DESK_SECRET" }).click();
   await expect(page.getByText(marker)).toHaveCount(0);
   await row.getByRole("button", { name: "复制 E2E_DESK_SECRET" }).click();
   await expect(page.getByText("已复制，30 秒后从剪贴板清除").first()).toBeVisible();
+  // 显示、复制之后本机的数据根里照样没有值。
+  expect(scanFor(resolve("output", "e2e", "data"), marker), "host data after reveal").toEqual([]);
   // 到时间自动遮回：把页面的时钟拨过去，不真等 30 秒。
   await page.clock.install();
   await row.getByRole("button", { name: "显示 E2E_DESK_SECRET" }).click();

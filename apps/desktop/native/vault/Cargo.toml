@@ -42,6 +42,7 @@ windows-sys = { workspace = true, features = [
   # 复制到剪贴板（§6.12）。
   "Win32_System_DataExchange",
   "Win32_System_Memory",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 
 # 批处理验收用的 argv 打印器（规格 §6.11 验收）：把收到的参数逐项写到 stdout。只给 `tests/runner.rs` 用。
@@ -57,4 +58,7 @@ proptest = { version = "1", default-features = false, features = ["std", "bit-se
 
 # 剪贴板用例在自己新建的窗口站里跑，不碰用户的剪贴板。
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }
+windows-sys = { workspace = true, features = [
+  "Win32_Graphics_Gdi",
+  "Win32_System_StationsAndDesktops",
+] }

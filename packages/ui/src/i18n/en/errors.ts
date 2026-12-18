@@ -368,7 +368,9 @@ const code: ErrorTexts = {
   VAULT_AUDIT_UNAVAILABLE: say(
     "The secret vault couldn't record this use, so it was refused. Try again in a moment.",
   ),
-  VAULT_CLIPBOARD_UNAVAILABLE: say("The clipboard couldn't be set safely. Try again in a moment."),
+  VAULT_CLIPBOARD_UNAVAILABLE: say(
+    "The clipboard couldn't be set safely. Try again in a moment, or use Show instead.",
+  ),
   VAULT_EXPORT_PATH_REFUSED: say(
     "Choose a file outside the project folders that doesn't exist yet.",
   ),

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::StationsAndDesktops::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
 use windows_sys::w;
 
 const TEXT: u32 = 13;
@@ -19,12 +20,32 @@ fn secret(text: &str) -> SecretBytes {
 
 fn with_open<T>(f: impl FnOnce() -> T) -> T {
     let until = Instant::now() + Duration::from_secs(5);
-    while unsafe { OpenClipboard(null_mut()) } == 0 {
+    let window = unsafe {
+        CreateWindowExW(
+            0,
+            w!("STATIC"),
+            null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            null_mut(),
+            null(),
+        )
+    };
+    assert!(!window.is_null(), "{}", std::io::Error::last_os_error());
+    while unsafe { OpenClipboard(window) } == 0 {
         assert!(Instant::now() < until, "the clipboard stays open");
         std::thread::sleep(Duration::from_millis(5));
     }
     let out = f();
-    unsafe { CloseClipboard() };
+    unsafe {
+        assert_ne!(CloseClipboard(), 0, "someone else opened it meanwhile");
+        DestroyWindow(window);
+    }
     out
 }
 
@@ -78,6 +99,10 @@ fn a_copied_value_is_marked_private_and_cleared_only_while_it_is_still_ours() {
         let station = CreateWindowStationW(null(), 0, 0x37F, null());
         assert!(!station.is_null(), "{}", std::io::Error::last_os_error());
         assert_ne!(SetProcessWindowStation(station), 0);
+        // 建窗口要有桌面；之后起的线程也落在这个窗口站的 Default 上。
+        let desktop = CreateDesktopW(w!("Default"), null(), null(), 0, 0x1FF, null());
+        assert!(!desktop.is_null(), "{}", std::io::Error::last_os_error());
+        assert_ne!(SetThreadDesktop(desktop), 0);
     }
     const LONG: Duration = Duration::from_secs(600);
     const SHORT: Duration = Duration::from_millis(300);
@@ -122,6 +147,12 @@ fn a_copied_value_is_marked_private_and_cleared_only_while_it_is_still_ours() {
     assert!(slow.put(&secret("second")));
     std::thread::sleep(SHORT * 3);
     assert_eq!(text().as_deref(), Some("second"));
+
+    // 到点时别的程序正占着剪贴板（比一次尝试等得久）：放手之后照样清掉（评审 r1 R1-2）。
+    assert!(quick.put(&secret("held")));
+    with_open(|| std::thread::sleep(SHORT + Duration::from_millis(2_500)));
+    wait_gone();
+    assert!(slow.put(&secret("second")));
 
     // 放不了的值不动剪贴板。
     for bad in [&b"a\0b"[..], &b"\xff\xfe"[..]] {
