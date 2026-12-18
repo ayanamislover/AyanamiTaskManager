@@ -76,11 +76,12 @@ describe("任务抽屉「复核」", () => {
     expect(section({ review: { rounds: 0 } })).toBe("");
   });
 
-  it("被审任务：轮次与排队中", () => {
+  it("被审任务：已结束的轮数与排队中", () => {
     const markup = section({
       review: { rounds: 1, dispatch: { state: "QUEUED", engine: "codex" } },
     });
-    expect(markup).toContain("第 1 轮");
+    expect(markup).toContain("已复核 1 轮");
+    expect(markup).not.toContain("第 1 轮");
     expect(markup).toContain('data-state="QUEUED"');
     expect(markup).toContain(">排队中</span>");
     expect(markup).toContain("Codex");

@@ -25,7 +25,10 @@ export const reviewDispatch = {
   /** 任务抽屉：复核轮次与派单进展。 */
   drawer: {
     title: "复核",
-    rounds: (n: number) => `第 ${n} 轮`,
+    /** REVIEW 任务：这是第几轮。 */
+    round: (n: number) => `第 ${n} 轮`,
+    /** 被审任务：已经结束了几轮。 */
+    done: (n: number) => `已复核 ${n} 轮`,
     state: {
       QUEUED: "排队中",
       RUNNING: "评审中",

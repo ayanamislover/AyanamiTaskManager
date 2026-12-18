@@ -121,6 +121,11 @@ impl Lab {
     }
 
     fn ask_with_receipt(&self) -> (String, String, String, Value) {
+        self.ask_with("0000000", "abc1234")
+    }
+
+    /// 同上，候选版本用给定的提交。
+    fn ask_with(&self, base: &str, head: &str) -> (String, String, String, Value) {
         let objective = self.w.service.ui_objectives(&user(), "ATM").unwrap()[0]["id"]
             .as_str()
             .unwrap()
@@ -186,8 +191,8 @@ impl Lab {
                     parent_checklist_id: checklist,
                     expected_parent_checklist_version: 0,
                     candidate_hashes: vec![
-                        ("git.head".into(), "abc1234".into()),
-                        ("git.base".into(), "0000000".into()),
+                        ("git.head".into(), head.into()),
+                        ("git.base".into(), base.into()),
                     ],
                     scenario: Some("两台电脑之间同步".into()),
                     risk: Some("HIGH".into()),
@@ -482,4 +487,82 @@ fn the_reviewer_never_reviews_its_own_request() {
         lab.marks(&request).last().unwrap().1["reason"],
         "REVIEWER_IS_REQUESTER"
     );
+}
+
+/// 真实 codex（ATM-T-1298 验收）：手动跑 `cargo test -p atm-dispatch --test review_dispatch -- --ignored --nocapture`。
+/// 环境与宿主一样取整个进程环境（真实 %TEMP%：codex 留下的空 .tmp 目录由派单器自己收拾）。
+/// 被审的是一个两次提交的小仓库，第二次提交故意写了一个边界错误。
+#[test]
+#[ignore = "调用真实 codex：花时间也花钱，手动跑"]
+fn a_real_codex_reviews_a_small_change_and_atm_submits_for_it() {
+    let lab = Lab::new("rd-real-codex");
+    let repo = &lab.w.work;
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=atm-test",
+                "-c",
+                "user.email=atm-test@example.invalid",
+            ])
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(
+        repo.join("pages.py"),
+        "def page(items, n, size):\n    \"\"\"第 n 页（从 0 开始），每页 size 条。\"\"\"\n    return items[n * size:(n + 1) * size]\n",
+    )
+    .unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "pages"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    std::fs::write(
+        repo.join("pages.py"),
+        "def page(items, n, size):\n    \"\"\"第 n 页（从 1 开始），每页 size 条。\"\"\"\n    return items[n * size:(n + 1) * size]\n",
+    )
+    .unwrap();
+    git(&["commit", "-q", "-am", "pages are numbered from 1"]);
+    let head = git(&["rev-parse", "HEAD"]);
+
+    // 与宿主找的第一个位置相同（atm_agents::env::find_codex_cli）。
+    let codex = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
+        .join(r"Programs\OpenAI\Codex\bin\codex.exe");
+    assert!(codex.is_file(), "codex is installed at {}", codex.display());
+    let d = ReviewDispatcher::new(ReviewOptions {
+        service: lab.w.service.clone(),
+        principal: atm_domain::principal::Principal::authenticated_agent(Some(
+            "atm-review-dispatch".into(),
+        )),
+        dir: lab.w.dir.join("data").join("dispatch").join("reviews"),
+        resolve: Arc::new(move |e| (e == Engine::Codex).then(|| codex.clone())),
+        spawner: Arc::new(Native),
+        probe: Arc::new(Native),
+        base_env: std::env::vars_os().collect(),
+        comspec: std::env::var_os("ComSpec").map(PathBuf::from),
+        now: Arc::new(atm_sync::time::now_ms),
+        log: lab.w.log.clone(),
+        poll: Duration::from_millis(50),
+    });
+    d.update_config(&user(), &json!({ "enabled": true, "timeoutMinutes": 30 }))
+        .unwrap();
+    let (parent, review, request, _) = lab.ask_with(&base, &head);
+    let started = std::time::Instant::now();
+    assert_eq!(d.tick(), 1);
+    let marks = lab.marks(&request);
+    let rv = lab.task(&review);
+    println!(
+        "elapsed {:?}\nmarks {}\nreview task {}\nparent brief {}",
+        started.elapsed(),
+        serde_json::to_string_pretty(&marks.iter().map(|m| &m.1).collect::<Vec<_>>()).unwrap(),
+        rv,
+        lab.progress(&parent)
+    );
+    assert_eq!(lab.submissions(), 1, "ATM submitted the verdict");
+    assert_eq!(rv["status"], "DONE", "{rv}");
+    assert_eq!(marks.last().unwrap().1["state"], "SUCCEEDED");
 }

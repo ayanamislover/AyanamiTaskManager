@@ -3,8 +3,13 @@
 
 mod support;
 
+use atm_domain::principal::{Principal, UiSurface};
 use serde_json::{Value, json};
 use support::*;
+
+fn user() -> Principal {
+    Principal::trusted_ui(UiSurface::Tray)
+}
 
 fn ok(r: &Value) -> &Value {
     assert_ne!(r["isError"], json!(true), "{r}");
@@ -173,4 +178,32 @@ fn followups_are_listed_in_the_ack_and_the_lookup() {
     .clone();
     let text = found.to_string();
     assert!(text.contains(&followup), "{found}");
+}
+
+/// ATM-T-1286：自动评审开着时，review_request 的 ACK 顶层带 dispatch（engine、QUEUED、下一步）；
+/// 关着时没有这个字段，老回执不变。发起方经 MCP 只看得到 ACK，服务回执里的字段要带上来。
+#[test]
+fn the_review_request_ack_says_the_round_is_dispatched_only_while_it_is_on() {
+    let w = world("rx-mcp-dispatch");
+    let r = rig(&w);
+    let off = ok(&patch(&w, old_request(&w, &r, &review_task(&w, &r)))).clone();
+    assert!(off.get("dispatch").is_none(), "{off}");
+
+    w.svc
+        .set_review_dispatch(
+            &user(),
+            json!({"enabled": true, "engine": "codex", "enabledAt": "2000-01-01T00:00:00Z"}),
+            "rx-dispatch-on",
+        )
+        .unwrap();
+    let on = ok(&patch(&w, old_request(&w, &r, &review_task(&w, &r)))).clone();
+    assert_eq!(
+        (
+            on["dispatch"]["engine"].as_str(),
+            on["dispatch"]["state"].as_str()
+        ),
+        (Some("codex"), Some("QUEUED")),
+        "{on}"
+    );
+    assert!(on["dispatch"]["next"].is_string(), "{on}");
 }

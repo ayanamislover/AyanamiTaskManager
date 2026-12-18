@@ -6,6 +6,7 @@ export const samples: SamplesOf<typeof zh> = {
   notFoundDetail: [["Codex"]],
   minutes: [[60]],
   drawer: {
-    rounds: [[2]],
+    round: [[2]],
+    done: [[1], [3]],
   },
 };

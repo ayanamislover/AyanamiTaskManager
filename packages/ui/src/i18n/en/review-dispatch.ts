@@ -27,7 +27,8 @@ export const reviewDispatch: Messages<typeof zh> = {
   minutes: (n) => `${n} min`,
   drawer: {
     title: "Review",
-    rounds: (n) => `Round ${n}`,
+    round: (n) => `Round ${n}`,
+    done: (n) => (n === 1 ? "1 round done" : `${n} rounds done`),
     state: {
       QUEUED: "Queued",
       RUNNING: "Reviewing",

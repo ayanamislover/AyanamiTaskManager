@@ -33,8 +33,9 @@ export function TaskReviewSection({ task }: { task: ReviewSource }) {
   const request = task.reviewRequest ?? null;
   const summary = task.review ?? null;
   const dispatch = request?.dispatch ?? summary?.dispatch ?? null;
-  const round = request?.round ?? (summary?.rounds ? summary.rounds : null);
-  if (!dispatch && !round) return null;
+  const round = request?.round ?? null;
+  const done = !request && summary?.rounds ? summary.rounds : null;
+  if (!dispatch && !round && !done) return null;
   const state = dispatch?.state ?? "";
   const label = (t.drawer.state as Record<string, string>)[state];
   const engine =
@@ -45,7 +46,8 @@ export function TaskReviewSection({ task }: { task: ReviewSource }) {
     <section className="atm-section atm-task-review" data-testid="task-review">
       <h3>{t.drawer.title}</h3>
       <div className="atm-task-review-line">
-        {round ? <span className="atm-badge">{t.drawer.rounds(round)}</span> : null}
+        {round ? <span className="atm-badge">{t.drawer.round(round)}</span> : null}
+        {done ? <span className="atm-badge">{t.drawer.done(done)}</span> : null}
         {label ? (
           <span className={`atm-badge ${TONE[state] ?? ""}`} data-state={state}>
             {label}
