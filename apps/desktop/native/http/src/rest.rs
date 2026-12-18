@@ -539,6 +539,19 @@ pub const ROUTES: &[Route] = &[
         "/api/v1/review-dispatch/config",
         UStar(Cap(C::DispatchConfigure)),
     ),
+    // 密钥库的显示与复制（ATM-T-1302）：只给用户本人。
+    r(
+        135,
+        "POST",
+        "/api/v1/vault/items/:id/reveal",
+        UStar(Cap(C::VaultReveal)),
+    ),
+    r(
+        136,
+        "POST",
+        "/api/v1/vault/items/:id/copy",
+        UStar(Cap(C::VaultReveal)),
+    ),
 ];
 
 /// 运行时补进 `/api/v1/system/status` 的部分（产品版本、启动时间、转换状态……）。服务层不知道这些。

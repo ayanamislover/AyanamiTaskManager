@@ -88,6 +88,25 @@ describe("密钥库面板", () => {
     expect(source).not.toMatch(/mutateAsync|console\./u);
   });
 
+  it("文本条目有显示与复制，不是文本的没有；默认看不到值", () => {
+    const html = render([item("TEXT"), item("cert.der", { kind: "file", binary: true })]);
+    expect(html).toContain('aria-label="显示 TEXT"');
+    expect(html).toContain('aria-label="复制 TEXT"');
+    expect(html).not.toMatch(/(显示|复制) cert\.der/u);
+    expect(html).toContain('aria-label="删除 cert.der"');
+    expect(html).not.toContain("atm-vault-value");
+  });
+
+  it("显示与复制直接调客户端，不经 react-query（响应会留在缓存里）", () => {
+    expect(source).toMatch(/await client\.revealVaultItem\(item\.id\)/u);
+    expect(source).toMatch(/await client\.copyVaultItem\(item\.id\)/u);
+    const cached = source.match(/use(?:Mutation|Query)\(\{[\s\S]*?\n {2}\}\);/gu) ?? [];
+    expect(cached.length).toBeGreaterThanOrEqual(3);
+    for (const block of cached) expect(block).not.toMatch(/reveal|copyVaultItem/u);
+    // 不走网页的剪贴板接口：那样会进剪贴板历史与云剪贴板。
+    expect(source).not.toMatch(/navigator\.clipboard|copyToClipboard|copyText/u);
+  });
+
   it("保存成功先清空这次提交的表单、再放开按钮与刷新；请求在路上时改过的字段不清（评审 R2-5）", () => {
     expect(clearIfSubmitted("A_TOKEN", "A_TOKEN")).toBe("");
     expect(clearIfSubmitted("B_TOKEN", "A_TOKEN")).toBe("B_TOKEN");

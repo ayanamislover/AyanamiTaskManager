@@ -290,6 +290,22 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
     { timeout: 15_000 },
   );
   await shoot(enVault, "vault-sync-panel-en.png");
+  // 显示：点了才出现，再点收起；页面重新加载后也不留着。复制：提示多久后清除（适配器不碰本机剪贴板）。
+  await expect(page.getByText(marker)).toHaveCount(0);
+  await row.getByRole("button", { name: "显示 E2E_DESK_SECRET" }).click();
+  await expect(row.locator(".atm-vault-value")).toHaveText(marker);
+  await shoot(vault, "vault-reveal-zh.png");
+  await row.getByRole("button", { name: "隐藏 E2E_DESK_SECRET" }).click();
+  await expect(page.getByText(marker)).toHaveCount(0);
+  await row.getByRole("button", { name: "复制 E2E_DESK_SECRET" }).click();
+  await expect(page.getByText("已复制，30 秒后从剪贴板清除").first()).toBeVisible();
+  // 到时间自动遮回：把页面的时钟拨过去，不真等 30 秒。
+  await page.clock.install();
+  await row.getByRole("button", { name: "显示 E2E_DESK_SECRET" }).click();
+  await expect(row.locator(".atm-vault-value")).toHaveText(marker);
+  await page.clock.runFor(31_000);
+  await expect(page.getByText(marker)).toHaveCount(0);
+  await page.clock.resume();
   // 删除要二次确认。
   await row.getByRole("button", { name: "删除 E2E_DESK_SECRET" }).click();
   await page

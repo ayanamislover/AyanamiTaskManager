@@ -133,6 +133,8 @@ pub const UI_ROUTES: &[UiRoute] = &[
     // 评审派单（ATM-T-1286）。
     r(133, "GET", "/api/v1/review-dispatch/config"),
     r(134, "PUT", "/api/v1/review-dispatch/config"),
+    r(135, "POST", "/api/v1/vault/items/:id/reveal"),
+    r(136, "POST", "/api/v1/vault/items/:id/copy"),
 ];
 
 /// 路径参数：`(名字, 已解码的值)`。

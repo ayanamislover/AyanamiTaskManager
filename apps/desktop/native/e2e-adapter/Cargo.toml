@@ -24,6 +24,7 @@ atm-install-state = { path = "../install-state" }
 atm-runtime = { path = "../runtime" }
 atm-store = { path = "../store" }
 atm-ui-bridge = { path = "../ui-bridge" }
+atm-vault = { path = "../vault" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }

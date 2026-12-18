@@ -1,6 +1,9 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AyanamiClient, VaultItemView } from "@ayanami-task/client";
+import { CopyIcon as Copy } from "@phosphor-icons/react/dist/icons/Copy";
+import { EyeIcon as Eye } from "@phosphor-icons/react/dist/icons/Eye";
+import { EyeSlashIcon as EyeSlash } from "@phosphor-icons/react/dist/icons/EyeSlash";
 import { InfoIcon as Info } from "@phosphor-icons/react/dist/icons/Info";
 import { TrashIcon as Trash } from "@phosphor-icons/react/dist/icons/Trash";
 import { useDialogs } from "../components/atm-dialogs.js";
@@ -14,11 +17,11 @@ export const VAULT_QUERY_KEY = ["vault"] as const;
 const VAULT_REFRESH_MS = 5_000;
 
 /**
- * 设置页「密钥库」的最小界面（ATM-D-797）：新建、列表、删除。值只在新建的请求里，列表与任何响应都不回值。
+ * 设置页「密钥库」的最小界面（ATM-D-797）：新建、列表、显示、复制、删除。值只在新建的请求与「显示」的响应里。
  * 开着多台电脑同步时，条目传上去之后标「已同步」（还没传上去时标「待上传」），另一台电脑传来的写上来自哪台电脑。
  * 补充说明在 info 图标的悬停提示里。
  *
- * 新建直接调客户端，提交中与错误放在面板自己的 state 里：不经 react-query 的 mutation——它会把请求参数（含值）
+ * 新建、显示、复制直接调客户端，提交中与错误放在面板自己的 state 里：不经 react-query 的 mutation——它会把请求参数与响应（含值）
  * 留在 mutation 缓存里好几分钟（评审 R1-4）。react-query 只管不含值的状态与列表。
  */
 export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: Notify }) {
@@ -60,6 +63,27 @@ export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: 
     setCreating(false);
     notify(t.notify.created);
     await refresh();
+  };
+  const [useError, setUseError] = useState<unknown>(null);
+  /** 取值只经过这一次调用：响应直接交给那一行，不进任何缓存。 */
+  const reveal = async (item: VaultItemView): Promise<Shown | null> => {
+    setUseError(null);
+    try {
+      const shown = await client.revealVaultItem(item.id);
+      return "value" in shown ? { value: shown.value, seconds: shown.revealSeconds } : null;
+    } catch (error) {
+      setUseError(error);
+      return null;
+    }
+  };
+  const copy = async (item: VaultItemView): Promise<void> => {
+    setUseError(null);
+    try {
+      const { clearAfterSeconds } = await client.copyVaultItem(item.id);
+      notify(t.notify.copied(clearAfterSeconds));
+    } catch (error) {
+      setUseError(error);
+    }
   };
   const remove = useMutation({
     mutationFn: (item: VaultItemView) => client.deleteVaultItem(item.id, item.version),
@@ -112,6 +136,8 @@ export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: 
                           item={item}
                           syncing={syncing}
                           busy={remove.isPending}
+                          onReveal={() => reveal(item)}
+                          onCopy={() => copy(item)}
                           onRemove={() => void askRemove(item)}
                         />
                       ))}
@@ -126,7 +152,7 @@ export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: 
                 )}
               </div>
             </div>
-            <MutationErrorAlert errors={[createError, remove.error]} />
+            <MutationErrorAlert errors={[createError, useError, remove.error]} />
           </div>
         ) : status.error && featureUnavailable(status.error) ? (
           <p className="atm-sync-note">{t.hostWithout}</p>
@@ -226,18 +252,40 @@ function CreateForm({
   );
 }
 
+/** 显示出来的值与多少秒后遮回。 */
+type Shown = { value: string; seconds: number };
+
 function VaultRow({
   item,
   syncing,
   busy,
+  onReveal,
+  onCopy,
   onRemove,
 }: {
   item: VaultItemView;
   syncing: boolean;
   busy: boolean;
+  onReveal: () => Promise<Shown | null>;
+  onCopy: () => Promise<void>;
   onRemove: () => void;
 }) {
   const t = useI18n().t.vault.items;
+  const [shown, setShown] = useState<Shown | null>(null);
+  const [using, setUsing] = useState(false);
+  // 到时间自动遮回。
+  useEffect(() => {
+    if (!shown) return;
+    const timer = window.setTimeout(() => setShown(null), shown.seconds * 1000);
+    return () => window.clearTimeout(timer);
+  }, [shown]);
+  // 值在别处改过（本机或另一台电脑）：遮回，不留着旧值。
+  useEffect(() => setShown(null), [item.version]);
+  const use = async (work: () => Promise<void>) => {
+    setUsing(true);
+    await work();
+    setUsing(false);
+  };
   const inSync = syncing && item.state === "SYNCED";
   // 传上去之前不说「已同步」：这时换到另一台电脑还找不到它（评审 R1-5）。
   const badge = !inSync
@@ -254,11 +302,42 @@ function VaultRow({
         <div className="atm-row-sub">
           {item.syncedFrom ? t.from(item.syncedFrom) : t.kind[item.kind]}
         </div>
+        {shown ? <pre className="atm-vault-value">{shown.value}</pre> : null}
       </div>
       <div className="atm-vault-row-end">
         <span className={`atm-badge ${badge.tone}`} data-vault-state={badge.state}>
           {badge.label}
         </span>
+        {item.binary ? null : (
+          <>
+            <button
+              className="atm-button atm-icon-button"
+              type="button"
+              aria-label={shown ? t.hide(item.name) : t.show(item.name)}
+              title={shown ? t.hide(item.name) : t.show(item.name)}
+              disabled={using}
+              onClick={() =>
+                shown ? setShown(null) : void use(async () => setShown(await onReveal()))
+              }
+            >
+              {shown ? (
+                <EyeSlash size={16} aria-hidden="true" />
+              ) : (
+                <Eye size={16} aria-hidden="true" />
+              )}
+            </button>
+            <button
+              className="atm-button atm-icon-button"
+              type="button"
+              aria-label={t.copy(item.name)}
+              title={t.copy(item.name)}
+              disabled={using}
+              onClick={() => void use(onCopy)}
+            >
+              <Copy size={16} aria-hidden="true" />
+            </button>
+          </>
+        )}
         <button
           className="atm-button atm-icon-button"
           type="button"

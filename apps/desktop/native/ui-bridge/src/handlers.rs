@@ -865,7 +865,7 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
         95 => sync(ui, |c| c.create_pairing(p)),
         96 => sync(ui, |c| c.reset_space(p)),
         // 加密密钥库（规格 §8.3，WI-02）。
-        123..=132 => crate::vault::route(ui, p, n, i),
+        123..=132 | 135 | 136 => crate::vault::route(ui, p, n, i),
         // 多台电脑同步（WI-11 最小）。名字一律取宿主给的本机名；配对码只在应答里，不进日志。
         116 => desk(ui, |d| d.status(p)),
         117 => desk(ui, |d| d.enable_with_saved_relay(p, None)),

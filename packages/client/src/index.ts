@@ -69,6 +69,8 @@ export class AyanamiClient {
   readonly createVaultItem = this.#vault.createVaultItem;
   readonly updateVaultItem = this.#vault.updateVaultItem;
   readonly deleteVaultItem = this.#vault.deleteVaultItem;
+  readonly revealVaultItem = this.#vault.revealVaultItem;
+  readonly copyVaultItem = this.#vault.copyVaultItem;
   readonly listVaultItemHistory = this.#vault.listVaultItemHistory;
   readonly listDeletedVaultItems = this.#vault.listDeletedVaultItems;
   readonly restoreVaultHistory = this.#vault.restoreVaultHistory;

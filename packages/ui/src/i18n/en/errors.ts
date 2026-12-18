@@ -53,6 +53,7 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   VAULT_RANDOM_FAILED: "Windows couldn't supply random numbers. Nothing was changed.",
   VAULT_STORE_FAILED: "The secret vault couldn't be saved. Nothing was changed.",
   VAULT_DECRYPT_FAILED: "A stored secret couldn't be decrypted. Nothing was changed.",
+  NOT_TEXT: "This item isn't text, so it can't be copied.",
   VAULT_INVARIANT: "The secret vault failed an internal check, so the change was undone.",
   PURGE_DESK_SYNCED:
     "This project is still syncing between computers and can't be deleted permanently. To delete it, leave computer sync first (this version can't rejoin after leaving).",

@@ -171,7 +171,7 @@ fn main() {
     // 进度条（#61）的 since：本次服务启动的时间，与宿主一样取进程启动时刻。
     let started_at = atm_install_state::startup::iso_utc(atm_runtime::Me::current().started_at_ms);
     let runtime: RuntimeStatus = Arc::new(|| json!({ "version": "3.0.0-e2e" }));
-    let bridge = Ui::new(svc, runtime, started_at);
+    let bridge = Ui::new(svc, runtime, started_at).with_clipboard(Arc::new(NoClipboard));
     let bridge = match serving.reviews() {
         Some(r) => bridge.with_reviews(r),
         None => bridge,
@@ -206,6 +206,15 @@ fn main() {
     if let Err(e) = served {
         eprintln!("atm-core-e2e: 127.0.0.1:{port}: {e}");
         std::process::exit(6);
+    }
+}
+
+/// e2e 不碰本机的剪贴板：一律当作放上去了。
+struct NoClipboard;
+
+impl atm_vault::clipboard::SecretClipboard for NoClipboard {
+    fn put(&self, _: &atm_vault::secret::SecretBytes) -> bool {
+        true
     }
 }
 

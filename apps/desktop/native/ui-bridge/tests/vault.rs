@@ -665,3 +665,24 @@ fn write_bodies_are_scrubbed_on_every_path() {
         );
     }
 }
+
+/// #135、#136：显示给值，复制不给值；没接上剪贴板的宿主拒绝，而且不留「复制过」的记录。
+#[test]
+fn reveal_answers_the_value_and_copy_never_does() {
+    let w = vault_world("vault-reveal");
+    let made = w.ok(
+        "POST",
+        "/api/v1/vault/items",
+        Some(json!({"name": "API_KEY", "kind": "env", "valueBase64": b64(SENTINEL)})),
+        201,
+    );
+    let item = format!("/api/v1/vault/items/{}", made["id"].as_str().unwrap());
+    let shown = w.ok("POST", &format!("{item}/reveal"), None, 200);
+    assert_eq!(shown, json!({"value": SENTINEL, "revealSeconds": 30}));
+    let copied = w.call("POST", &format!("{item}/copy"), None);
+    error(&copied, 503, "VAULT_CLIPBOARD_UNAVAILABLE");
+    assert!(!leaks(&copied.body));
+    let audit = w.get("/api/v1/vault/audit");
+    assert_eq!(audit["entries"][0]["action"], "ITEM_REVEAL");
+    assert!(!leaks(&audit) && !leaks(&w.get("/api/v1/vault/items")));
+}

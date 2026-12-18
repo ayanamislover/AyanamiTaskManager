@@ -24,6 +24,7 @@ pub mod hooks;
 pub mod items;
 pub mod keys;
 pub mod restore;
+pub mod reveal;
 pub mod run_views;
 pub mod runs;
 pub mod views;
