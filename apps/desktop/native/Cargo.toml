@@ -17,6 +17,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 windows-sys = { version = "0.61" }
 
+# 调试构建里也优化密钥库：2 MiB 的条目加密一次从约 390 ms 降到 30 ms（正式构建 13 ms）。不优化时 CI 慢机器上
+# 「修改最大条目」会超过写事务 2 秒的上限。断言与溢出检查照旧。
+[profile.dev.package.atm-vault]
+opt-level = 2
+
 [profile.release]
 opt-level = "s"
 lto = true
