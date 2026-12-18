@@ -28,6 +28,9 @@ pub struct ReviewBrief<'a> {
     pub risk: &'a str,
     /// diff 基线（提交或分支）；没有时按「本轮说明」界定范围。
     pub base: Option<&'a str>,
+    /// 候选提交（`git.head`）。给了就审 `git diff <base> <head>`，并提醒工作区不一定检出在它上面；
+    /// 不给时是 `git diff <base> HEAD`（codex-peer 原型的写法）。
+    pub head: Option<&'a str>,
     /// 上一轮报告的路径（第 2 轮起）。
     pub previous_report: Option<&'a str>,
     /// 本轮说明：发起方写的重点、改了什么、上一轮各项怎么处理的。
@@ -71,9 +74,10 @@ pub fn render(b: &ReviewBrief<'_>) -> String {
          需要外部恶意破坏或极端并发时序才能触发的、纯属守卫或测试强度不足的、措辞与文档表述类的，判 P2/P3。"
             .into(),
     );
-    let diff = match b.base {
-        Some(base) => format!("`git diff {base} HEAD`"),
-        None => "本轮改动（见「本轮说明」）".to_owned(),
+    let diff = match (b.base, b.head) {
+        (Some(base), head) => format!("`git diff {base} {}`", head.unwrap_or("HEAD")),
+        (None, Some(head)) => format!("`git show {head}`"),
+        (None, None) => "本轮改动（见「本轮说明」）".to_owned(),
     };
     if round <= 1 {
         out.push(format!("- **审查范围**：{diff} 的全部改动。"));
@@ -107,6 +111,11 @@ pub fn render(b: &ReviewBrief<'_>) -> String {
         "- 不要读取：{}，%LOCALAPPDATA%\\AyanamiTaskManager* 下的任何东西，以及任何真实密钥或 keyring 文件。",
         forbidden.join("、")
     ));
+    if let Some(head) = b.head {
+        out.push(format!(
+            "- 候选版本是提交 `{head}`：工作区不一定检出在它上面，读代码用 `git show {head}:<路径>`，不要按工作区里的文件下结论。"
+        ));
+    }
     out.push("- 先写一段「暂定总结论」再展开（中途被打断时，这一段就是保底结论）。".into());
     out.push(String::new());
     out.push("## 输出".into());

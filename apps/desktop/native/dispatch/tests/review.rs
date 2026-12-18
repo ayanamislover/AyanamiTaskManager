@@ -63,6 +63,7 @@ fn the_prompt_matches_the_codex_peer_prototype_word_for_word() {
         scenario: "两台电脑之间同步加密密钥库",
         risk: "HIGH",
         base: Some("origin/main"),
+        head: None,
         previous_report: None,
         focus: "  密钥库上云最小实现。\n先看 desk_vault.rs。  ",
         extra_forbidden: &[],
@@ -74,6 +75,7 @@ fn the_prompt_matches_the_codex_peer_prototype_word_for_word() {
         scenario: "场景",
         risk: "NORMAL",
         base: Some("903ac555"),
+        head: None,
         previous_report: Some("output/peer-vault-sync-r2.md"),
         focus: "R2-1 已修。",
         extra_forbidden: &[],
@@ -90,6 +92,7 @@ fn unknown_risk_reads_as_normal_and_project_paths_join_the_forbidden_list() {
         scenario: "s",
         risk: "weird",
         base: None,
+        head: None,
         previous_report: None,
         focus: "",
         extra_forbidden: &extra,
@@ -109,6 +112,7 @@ fn unknown_risk_reads_as_normal_and_project_paths_join_the_forbidden_list() {
             scenario: "s",
             risk: "LOW",
             base: Some("abc"),
+            head: None,
             previous_report: None,
             focus: "f",
             extra_forbidden: &[],
@@ -117,6 +121,33 @@ fn unknown_risk_reads_as_normal_and_project_paths_join_the_forbidden_list() {
     assert!(
         p2.contains("只审 `git diff abc HEAD` 与上一轮的阻塞项；"),
         "{p2}"
+    );
+    assert!(!p2.contains("git show"), "{p2}");
+}
+
+#[test]
+fn a_bound_candidate_is_reviewed_by_commit_not_by_the_working_tree() {
+    let brief = ReviewBrief {
+        task: "ATM-T-9",
+        round: 1,
+        scenario: "s",
+        risk: "NORMAL",
+        base: Some("1111111"),
+        head: Some("2222222"),
+        previous_report: None,
+        focus: "f",
+        extra_forbidden: &[],
+    };
+    let p = render(&brief);
+    assert!(p.contains("`git diff 1111111 2222222` 的全部改动"), "{p}");
+    assert!(p.contains("读代码用 `git show 2222222:<路径>`"), "{p}");
+    let only_head = render(&ReviewBrief {
+        base: None,
+        ..brief
+    });
+    assert!(
+        only_head.contains("`git show 2222222` 的全部改动"),
+        "{only_head}"
     );
 }
 

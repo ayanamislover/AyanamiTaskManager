@@ -21,6 +21,9 @@ pub const NOTIFICATION_MODE_OPERATION: &str = "notification.mode-set";
 pub const BACKUP_POLICY_OPERATION: &str = "backup.policy-set";
 pub const MEMORY_PROFILE_OPERATION: &str = "agents.profile-switch";
 pub const MEMORY_PROFILE: &str = "mcp.memory-profile-enabled";
+pub const REVIEW_DISPATCH_OPERATION: &str = "review.dispatch-set";
+/// 评审派单的配置（ATM-T-1286）：值的形状与校验在 `atm-dispatch` 的 `ReviewerConfig`，这里只存。
+pub const REVIEW_DISPATCH: &str = "review.dispatch";
 
 pub const PROJECT_ORDER: &str = "projects.order";
 pub const SESSION_TIMEOUT: &str = "recovery.sessionTimeoutMinutes";
@@ -88,6 +91,10 @@ fn check_key(key: &str) -> Result<(), DomainError> {
         MEMORY_PROFILE => Some((
             "agents.profile_switch",
             "memory profile 要用 Agent 集成里的开关切换，那里会同步客户端配置并在失败时回滚",
+        )),
+        REVIEW_DISPATCH => Some((
+            "review.dispatch_set",
+            "评审派单要在设置 → 派单里改，那里会校验评审方与推理强度",
         )),
         _ => None,
     };
@@ -527,6 +534,35 @@ impl Service {
             None,
             op_id,
         )
+    }
+
+    /// 评审派单配置（User；ATM-T-1286）。`value` 由调用方（`atm-dispatch`）校验过。
+    pub fn set_review_dispatch(
+        &self,
+        principal: &Principal,
+        value: Value,
+        op_id: &str,
+    ) -> Result<Written, DomainError> {
+        capability::require(principal, Capability::DispatchConfigure)?;
+        self.put_setting(
+            principal,
+            Slot {
+                capability: Capability::DispatchConfigure,
+                operation: REVIEW_DISPATCH_OPERATION,
+                key: REVIEW_DISPATCH,
+            },
+            value,
+            None,
+            op_id,
+        )
+    }
+
+    /// 存着的评审派单配置；没有、读不了时是 `None`（按默认：关闭）。宿主内部用。
+    pub fn review_dispatch_value(&self) -> Option<Value> {
+        self.store()
+            .read(|tx| Ok::<_, DomainError>(row(tx, REVIEW_DISPATCH)?.map(|r| r.0)))
+            .ok()
+            .flatten()
     }
 
     /// 存着的 memory profile 开关：只有布尔 false 才是关（2.0 `memoryProfileEnabledValue`），缺了、读不了、

@@ -145,6 +145,7 @@ fn main() {
             device_name: Some("ATM e2e".into()),
             feature_wait: atm_runtime::dispatch::mobile::FEATURE_WAIT,
             track_every: atm_runtime::dispatch::dispatcher::TRACK_INTERVAL,
+            resolve_reviewer: None,
         }),
         may_open: None,
     };

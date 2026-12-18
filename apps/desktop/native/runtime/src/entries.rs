@@ -42,6 +42,9 @@ pub struct Mobile {
     pub feature_wait: Duration,
     /// 派单跟踪的间隔（正式 [`atm_dispatch::dispatcher::TRACK_INTERVAL`]）。
     pub track_every: Duration,
+    /// 找评审派单用的评审方（ATM-T-1286）。`None`：不起评审派单（演练与用例）。
+    pub resolve_reviewer:
+        Option<Arc<dyn Fn(atm_dispatch::reviewer::Engine) -> Option<PathBuf> + Send + Sync>>,
 }
 
 pub struct Publish<'a> {
@@ -75,6 +78,7 @@ pub struct Entries {
     maintenance: Option<atm_jobs::maintenance::Maintenance>,
     metrics: Option<atm_jobs::metrics::MetricsCapture>,
     mobile: Option<Arc<atm_dispatch::mobile::Features>>,
+    reviews: Option<atm_dispatch::review_dispatch::ReviewDispatcher>,
     runtime_dir: PathBuf,
     instance_id: String,
     lease_generation: u64,
@@ -226,6 +230,7 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
         maintenance: None,
         metrics: None,
         mobile: None,
+        reviews: None,
         runtime_dir,
         instance_id,
         lease_generation,
@@ -303,6 +308,26 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
     // 9. 手机同步与 Claude 派单（W7e）：后台起，慢了不耽误入口；起好之前界面拿到的是 503 STARTING。
     if let Some(m) = p.mobile {
         entries.mobile = Some(start_mobile(m, &entries.svc, p.layout, p.legacy, p.version));
+        // 评审派单（ATM-T-1286）：默认关着，打开之后才会拉起评审方。
+        if let Some(resolve) = &m.resolve_reviewer {
+            let reviews = atm_dispatch::review_dispatch::ReviewDispatcher::new(
+                atm_dispatch::review_dispatch::ReviewOptions {
+                    service: entries.svc.clone(),
+                    principal: atm_http::review_dispatch_agent(),
+                    dir: p.layout.data().join("dispatch").join("reviews"),
+                    resolve: resolve.clone(),
+                    spawner: Arc::new(atm_dispatch::process::Native),
+                    probe: Arc::new(atm_dispatch::process::Native),
+                    base_env: m.base_env.clone(),
+                    comspec: m.comspec.clone(),
+                    now: Arc::new(atm_sync::time::now_ms),
+                    log: m.log.clone(),
+                    poll: atm_dispatch::review_dispatch::POLL,
+                },
+            );
+            reviews.start();
+            entries.reviews = Some(reviews);
+        }
     }
 
     Ok(entries)
@@ -400,6 +425,11 @@ impl Entries {
         self.mobile.clone()
     }
 
+    /// 评审派单（起了时）：设置页读写它的配置。
+    pub fn reviews(&self) -> Option<atm_dispatch::review_dispatch::ReviewDispatcher> {
+        self.reviews.clone()
+    }
+
     /// 入口所在的 tokio 运行时：同进程的界面派发（W5）在它上面跑，与 Agent 入口共用同一组工作线程。
     pub fn handle(&self) -> tokio::runtime::Handle {
         self.rt.handle().clone()
@@ -415,6 +445,10 @@ impl Entries {
     fn close(&mut self) {
         if std::mem::replace(&mut self.closed, true) {
             return;
+        }
+        // 评审派单先停：正在跑的评审结束进程树并记下中断（写记录要在关库之前）。
+        if let Some(r) = self.reviews.take() {
+            r.close();
         }
         // 手机同步先停（写离线状态要在关库之前；冲突时不再消费手机命令），派单器随后关。
         if let Some(f) = self.mobile.take() {
