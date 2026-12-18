@@ -357,6 +357,17 @@ fn a_report_without_a_verdict_blocks_the_review_task_and_says_why() {
         (Some("FAILED"), Some("NO_VERDICT"))
     );
     assert!(last["fix"].as_str().unwrap().contains("重新发起复核"));
+    // 界面的任务抽屉（full 视图）：REVIEW 任务的 reviewRequest、被审任务的 review 里都有这次派单。
+    let ui = |key: &str| lab.w.service.ui_task_full(&user(), "ATM", key).unwrap();
+    let r = ui(&review);
+    assert_eq!(r["reviewRequest"]["dispatch"]["state"], "FAILED", "{r}");
+    assert_eq!(
+        r["reviewRequest"]["dispatch"]["reason"], "NO_VERDICT",
+        "{r}"
+    );
+    let p = ui(&parent);
+    assert_eq!(p["review"]["dispatch"]["state"], "FAILED", "{p}");
+    assert!(p.get("reviewRequest").is_none(), "{p}");
     // 失败的也不重派（重派要花钱，由人决定）；新的 Dispatcher（宿主重启）也一样。
     assert_eq!(d.tick(), 0);
     assert_eq!(lab.dispatcher("report", None).tick(), 0);

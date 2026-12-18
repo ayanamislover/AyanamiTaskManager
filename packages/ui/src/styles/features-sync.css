@@ -1,12 +1,13 @@
 /*
- * 设置页「手机同步」「Claude 自动开工」两张面板与「添加手机」对话框（ATM-T-0546）。
+ * 设置页「手机同步」「Claude 自动开工」「自动评审」三张面板与「添加手机」对话框（ATM-T-0546）。
  *
  * 两张面板和「Agent 接入」「维护与 Windows」一样横跨整行，里面左右两栏：左边设置，右边列表。
  * 面板里所有东西都落在同一条竖线上（面板内边距 20px）：说明、字段标签、行标题、列表行的字。
  * 通用的 .atm-row 自带 12px 内缩，放进这里的行用负外边距抵掉，行的分隔线仍然只画在文字区。
  */
 .atm-settings-grid > .atm-settings-sync,
-.atm-settings-grid > .atm-settings-dispatch {
+.atm-settings-grid > .atm-settings-dispatch,
+.atm-settings-grid > .atm-settings-review-dispatch {
   grid-column: 1 / -1;
 }
 .atm-sync-layout,

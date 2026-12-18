@@ -22,6 +22,7 @@ import { agentClientLabel, formatTime } from "../presentation.js";
 import { ServiceStatus } from "../shell/service-status.js";
 import { AgentIntegrationCard } from "./agent-integration-card.js";
 import { DispatchPanel } from "./dispatch-panel.js";
+import { ReviewDispatchPanel } from "./review-dispatch-panel.js";
 import { KnowledgeBackupPanel } from "./knowledge-backup-panel.js";
 import { MobileSyncPanel } from "./mobile-sync-panel.js";
 import { NotificationPolicy, updateStatusText } from "./settings-panels.js";
@@ -316,6 +317,7 @@ export function SettingsPage({
         </section>
         <MobileSyncPanel client={client} notify={notify} {...(desktop ? { desktop } : {})} />
         <DispatchPanel client={client} notify={notify} {...(desktop ? { desktop } : {})} />
+        <ReviewDispatchPanel client={client} notify={notify} />
         <section className="atm-panel atm-settings-maintenance">
           <div className="atm-panel-head">
             <h2>{t.maintenance.title}</h2>

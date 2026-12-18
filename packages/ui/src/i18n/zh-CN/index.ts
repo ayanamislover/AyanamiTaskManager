@@ -2,6 +2,7 @@ import { agents } from "./agents.js";
 import { common } from "./common.js";
 import { data } from "./data.js";
 import { dispatch } from "./dispatch.js";
+import { reviewDispatch } from "./review-dispatch.js";
 import { errors } from "./errors.js";
 import { knowledge } from "./knowledge.js";
 import { language } from "./language.js";
@@ -37,4 +38,5 @@ export const zhCN = {
   data,
   mobileSync,
   dispatch,
+  reviewDispatch,
 };

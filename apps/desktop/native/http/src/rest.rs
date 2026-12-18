@@ -443,6 +443,14 @@ pub const ROUTES: &[Route] = &[
         "/api/v1/backups/:id/import-project",
         UStar(Cap(C::BackupRestoreScope)),
     ),
+    // 评审派单（ATM-T-1286）：配置只在设置页读写；Agent 只能经 review_request 用它，改不了开关。
+    r(116, "GET", "/api/v1/review-dispatch/config", U),
+    r(
+        117,
+        "PUT",
+        "/api/v1/review-dispatch/config",
+        UStar(Cap(C::DispatchConfigure)),
+    ),
 ];
 
 /// 运行时补进 `/api/v1/system/status` 的部分（产品版本、启动时间、转换状态……）。服务层不知道这些。

@@ -16,6 +16,7 @@ import { compactPath, Status } from "../presentation.js";
 import { workItemUiActions } from "../task-actions.js";
 import { phaseBadgeLabel, taskProgressPresentation } from "../task-progress.js";
 import { TaskDispatchBadge, TaskDispatchButton } from "./task-dispatch.js";
+import { TaskReviewSection } from "./task-review.js";
 
 export function TaskDrawer({
   client,
@@ -240,6 +241,9 @@ export function TaskDrawer({
                 <div className="atm-description">{String(query.data!.description)}</div>
               </section>
             ) : null}
+            <TaskReviewSection
+              task={query.data as Parameters<typeof TaskReviewSection>[0]["task"]}
+            />
             {/*
               计划日只有真设了才出现。任务列表里原来常驻一整列，可实际上一条都没设过，
               整列全是「—」，白占一列宽度。字段本身 MCP 还能写，所以留在这里。

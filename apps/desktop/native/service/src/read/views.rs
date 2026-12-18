@@ -331,6 +331,13 @@ fn review_request(cx: &Ctx<'_>, task: &str) -> Result<Option<Value>, DomainError
     if let Some(Value::Object(s)) = scope {
         extend(&mut v, Value::Object(s));
     }
+    // ATM-T-1286：这一轮派给了评审方时，派单进展（进行中、失败原因与怎么办、提交的结论）。
+    let request_key = keys::review_request_key(&cx.p.code, no);
+    if let Some(mark) =
+        crate::review_dispatch::latest_mark(cx.tx, &cx.p.id, &request_key).map_err(db)?
+    {
+        v["dispatch"] = mark;
+    }
     Ok(Some(v))
 }
 
@@ -372,6 +379,11 @@ pub(crate) fn task_view(cx: &Ctx<'_>, t: &TaskRow, view: TaskView) -> Result<Val
         extend(&mut v, full);
         if let Some(request) = review_request(cx, &t.id)? {
             extend(&mut v, json!({ "reviewRequest": request }));
+        } else if let Some(review) =
+            review_rounds::brief_view(cx.tx, &cx.p.id, &cx.p.code, &t.id).map_err(db)?
+        {
+            // 被审任务：复核轮次、连续 CHANGES_REQUESTED、跟进与派单进展（与 brief 的 currentTask.review 同源）。
+            extend(&mut v, json!({ "review": review }));
         }
     }
     Ok(v)

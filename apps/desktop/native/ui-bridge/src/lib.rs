@@ -63,6 +63,8 @@ pub struct Ui {
     pub(crate) started_at: String,
     /// 手机同步与 Claude 派单（W7e，#88–96）。`None`：这个宿主没有启用（2.0 的独立 daemon 也是这样）。
     pub(crate) mobile: Option<Arc<atm_dispatch::mobile::Features>>,
+    /// 评审派单（ATM-T-1286，#116–117）。`None`：这个宿主没有启用。
+    pub(crate) reviews: Option<atm_dispatch::review_dispatch::ReviewDispatcher>,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -205,7 +207,14 @@ impl Ui {
             runtime,
             started_at: started_at.into(),
             mobile: None,
+            reviews: None,
         }
+    }
+
+    /// 接上评审派单（宿主在入口发布后起的那一份）。
+    pub fn with_reviews(mut self, reviews: atm_dispatch::review_dispatch::ReviewDispatcher) -> Ui {
+        self.reviews = Some(reviews);
+        self
     }
 
     /// 接上手机同步与派单（宿主在入口发布后起的那一份）。

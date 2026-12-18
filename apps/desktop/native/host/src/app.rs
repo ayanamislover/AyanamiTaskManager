@@ -1417,6 +1417,7 @@ impl App {
         };
         let conversion = serving.conversion();
         let mobile = serving.mobile();
+        let reviews = serving.reviews();
         let call = match crate::ui_api::parse(input) {
             Ok(call) => call,
             Err(code) => {
@@ -1436,6 +1437,10 @@ impl App {
                 let runtime: atm_ui_bridge::RuntimeStatus =
                     Arc::new(move || json!({ "version": version, "conversion": conversion }));
                 let ui = Ui::new(svc, runtime, started_at);
+                let ui = match reviews {
+                    Some(r) => ui.with_reviews(r),
+                    None => ui,
+                };
                 Arc::new(match mobile {
                     Some(m) => ui.with_mobile(m),
                     None => ui,

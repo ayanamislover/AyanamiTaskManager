@@ -145,7 +145,8 @@ fn main() {
             device_name: Some("ATM e2e".into()),
             feature_wait: atm_runtime::dispatch::mobile::FEATURE_WAIT,
             track_every: atm_runtime::dispatch::dispatcher::TRACK_INTERVAL,
-            resolve_reviewer: None,
+            // 评审派单的设置界面要能显示；评审方一律「找不到」，e2e 里不会拉起任何程序。
+            resolve_reviewer: Some(Arc::new(|_| None)),
         }),
         may_open: None,
     };
@@ -171,6 +172,10 @@ fn main() {
     let started_at = atm_install_state::startup::iso_utc(atm_runtime::Me::current().started_at_ms);
     let runtime: RuntimeStatus = Arc::new(|| json!({ "version": "3.0.0-e2e" }));
     let bridge = Ui::new(svc, runtime, started_at);
+    let bridge = match serving.reviews() {
+        Some(r) => bridge.with_reviews(r),
+        None => bridge,
+    };
     let bridge = match serving.mobile() {
         Some(m) => bridge.with_mobile(m),
         None => bridge,

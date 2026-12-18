@@ -51,6 +51,8 @@ export class AyanamiClient {
   readonly resetSyncSpace = this.#sync.resetSyncSpace;
   readonly getDispatchStatus = this.#dispatch.getDispatchStatus;
   readonly updateDispatchConfig = this.#dispatch.updateDispatchConfig;
+  readonly getReviewDispatch = this.#dispatch.getReviewDispatch;
+  readonly updateReviewDispatch = this.#dispatch.updateReviewDispatch;
   readonly dispatchTask = this.#dispatch.dispatchTask;
   readonly cancelDispatchRun = this.#dispatch.cancelDispatchRun;
 

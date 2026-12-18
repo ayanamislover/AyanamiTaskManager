@@ -18,6 +18,7 @@ import { samples as settings } from "./settings.js";
 import { samples as data } from "./data.js";
 import { samples as mobileSync } from "./mobile-sync.js";
 import { samples as dispatch } from "./dispatch.js";
+import { samples as reviewDispatch } from "./review-dispatch.js";
 
 type Zh = typeof zhCN;
 
@@ -43,4 +44,5 @@ export const samples: {
   data,
   mobileSync,
   dispatch,
+  reviewDispatch,
 };
