@@ -366,6 +366,14 @@ fn one_review_request_is_dispatched_reviewed_and_submitted() {
         .collect();
     assert_eq!(states, [("SUPERSEDED", "RUNNING"), ("ACTIVE", "SUCCEEDED")]);
     assert_eq!(marks[1].1["verdict"], "APPROVED_WITH_FOLLOWUPS");
+    // full 视图的提交带上完整结论的标记（提交列存的是 APPROVED，peer R3-3）。
+    let full = lab.w.service.ui_task_full(&user(), "ATM", &review).unwrap();
+    let sub = &full["reviewRequest"]["submission"];
+    assert_eq!(
+        (sub["verdict"].as_str(), sub["withFollowups"].as_bool()),
+        (Some("APPROVED"), Some(true)),
+        "{full}"
+    );
     assert!(PathBuf::from(marks[1].1["report"].as_str().unwrap()).is_file());
     // 已经派过：不会再派。
     assert_eq!(d.tick(), 0);
@@ -478,9 +486,9 @@ fn nothing_is_dispatched_while_off_or_for_requests_made_before_turning_it_on() {
     assert_eq!(d.tick(), 0, "turned off again");
 }
 
-#[test]
-fn an_interrupted_dispatch_is_marked_failed_on_the_next_start() {
-    let lab = Lab::new("rd-restart");
+/// 上一个宿主跑到一半退出、新的宿主起来收拾；`meanwhile` 在两者之间执行。
+fn interrupted(name: &str, meanwhile: impl Fn(&Lab, &str)) -> (Lab, String, String) {
+    let lab = Lab::new(name);
     let d = lab.dispatcher("report", None);
     enable(&d);
     let (_, review, request) = lab.ask();
@@ -505,13 +513,17 @@ fn an_interrupted_dispatch_is_marked_failed_on_the_next_start() {
         .unwrap();
     assert_eq!(lab.task(&review)["status"], "IN_PROGRESS");
     let mut rec = RecordRequest::new("FACT", "评审派单：RUNNING", "codex 评审中");
-    rec.detail = json!({ "state": "RUNNING", "requestKey": request, "session": old }).to_string();
+    let version = lab.task(&review)["version"].as_i64();
+    rec.detail =
+        json!({ "state": "RUNNING", "requestKey": request, "session": old, "version": version })
+            .to_string();
     rec.work_item_key = Some(review.clone());
     rec.subject_key = Some(request.clone());
     lab.w
         .service
         .review_dispatch_mark(&agent(), &Target::new("P1", Some(&old), "old-running"), rec)
         .unwrap();
+    meanwhile(&lab, &review);
     let fresh = lab.dispatcher("report", None);
     fresh.start();
     wait_for(
@@ -523,11 +535,38 @@ fn an_interrupted_dispatch_is_marked_failed_on_the_next_start() {
         "the interrupted dispatch is marked failed",
     );
     fresh.close();
+    (lab, review, request)
+}
+
+#[test]
+fn an_interrupted_dispatch_is_marked_failed_on_the_next_start() {
+    let (lab, review, request) = interrupted("rd-restart", |_, _| {});
     let last = lab.marks(&request).last().unwrap().1.clone();
     assert_eq!(last["reason"], "HOST_RESTARTED");
     assert_eq!(lab.task(&review)["status"], "BLOCKED");
     assert_eq!(lab.submissions(), 0);
     assert!(lab.dump().is_none(), "not re-run");
+}
+
+/// 中断期间用户把 REVIEW 任务设成了等人：收拾时只记失败，任务原样不动（peer R3-1）。
+#[test]
+fn recovery_leaves_a_review_task_the_user_changed_meanwhile() {
+    let (lab, review, request) = interrupted("rd-restart-wait", |lab, review| {
+        let mut wait = PatchItem::new(review, Operation::WaitUser);
+        wait.waiting_for = Some("等客户确认范围".into());
+        wait.expected_version = lab.task(review)["version"].as_i64();
+        as_user(lab, "user-wait", wait);
+    });
+    assert_eq!(
+        lab.marks(&request).last().unwrap().1["reason"],
+        "HOST_RESTARTED"
+    );
+    let rv = lab.task(&review);
+    assert_eq!(
+        (rv["status"].as_str(), rv["waiting_for"].as_str()),
+        (Some("WAITING_USER"), Some("等客户确认范围")),
+        "{rv}"
+    );
 }
 
 #[test]
@@ -699,48 +738,54 @@ fn a_review_task_the_user_blocked_is_left_alone() {
     assert!(lab.progress(&parent).is_null(), "{}", lab.progress(&parent));
 }
 
-/// 评审期间 REVIEW 任务被改过：报告审的是旧材料，不提交（peer R1-5）。
+/// 评审期间 REVIEW 任务被改过：报告审的是旧材料，不提交（peer R1-5）；不论这一轮是交回了报告还是失败了，用户设的
+/// 等待都原样留着、领取放掉（peer R2-2、R3-1）。
 #[test]
-fn a_review_task_changed_during_the_review_is_not_submitted() {
-    let lab = Lab::new("rd-changed");
-    let d = lab.dispatcher("late", None);
-    enable(&d);
-    let (_, review, request) = lab.ask();
-    let worker = {
-        let d = d.clone();
-        std::thread::spawn(move || d.tick())
-    };
-    wait_for(
-        || {
-            lab.marks(&request)
-                .last()
-                .is_some_and(|(_, m)| m["state"] == "RUNNING")
-        },
-        "the review is running",
-    );
-    // 用户在评审期间把 REVIEW 任务设成等人：版本变了，且等待状态与内容要原样留着（peer R2-2）。
-    let mut wait = PatchItem::new(&review, Operation::WaitUser);
-    wait.waiting_for = Some("等客户确认范围".into());
-    wait.expected_version = lab.task(&review)["version"].as_i64();
-    as_user(&lab, "user-wait", wait);
-    assert_eq!(worker.join().unwrap(), 1);
-    let rv = lab.task(&review);
-    assert_eq!(
-        (rv["status"].as_str(), rv["waiting_for"].as_str()),
-        (Some("WAITING_USER"), Some("等客户确认范围")),
-        "{rv}"
-    );
-    assert!(
-        rv["claimed_by_session_id"].is_null(),
-        "the claim is let go: {rv}"
-    );
-    let last = lab.marks(&request).last().unwrap().1.clone();
-    assert_eq!(
-        (last["state"].as_str(), last["reason"].as_str()),
-        (Some("FAILED"), Some("REVIEW_TASK_CHANGED")),
-        "{last}"
-    );
-    assert_eq!(lab.submissions(), 0);
+fn a_review_task_changed_during_the_review_is_left_as_the_user_set_it() {
+    for (name, report, reason) in [
+        ("rd-changed", None, "REVIEW_TASK_CHANGED"),
+        (
+            "rd-changed-no-verdict",
+            Some("看了，还行。\n"),
+            "NO_VERDICT",
+        ),
+    ] {
+        let lab = Lab::new(name);
+        let d = lab.dispatcher("late", report);
+        enable(&d);
+        let (_, review, request) = lab.ask();
+        let worker = {
+            let d = d.clone();
+            std::thread::spawn(move || d.tick())
+        };
+        wait_for(
+            || {
+                lab.marks(&request)
+                    .last()
+                    .is_some_and(|(_, m)| m["state"] == "RUNNING")
+            },
+            "the review is running",
+        );
+        let mut wait = PatchItem::new(&review, Operation::WaitUser);
+        wait.waiting_for = Some("等客户确认范围".into());
+        wait.expected_version = lab.task(&review)["version"].as_i64();
+        as_user(&lab, "user-wait", wait);
+        assert_eq!(worker.join().unwrap(), 1);
+        let rv = lab.task(&review);
+        assert_eq!(
+            (rv["status"].as_str(), rv["waiting_for"].as_str()),
+            (Some("WAITING_USER"), Some("等客户确认范围")),
+            "{name}: {rv}"
+        );
+        assert!(rv["claimed_by_session_id"].is_null(), "{name}: {rv}");
+        let last = lab.marks(&request).last().unwrap().1.clone();
+        assert_eq!(
+            (last["state"].as_str(), last["reason"].as_str()),
+            (Some("FAILED"), Some(reason)),
+            "{name}: {last}"
+        );
+        assert_eq!(lab.submissions(), 0);
+    }
 }
 
 /// 评审方写了报告却异常退出：报告可能不完整，不提交（peer R1-11）。
@@ -838,4 +883,24 @@ fn the_next_round_carries_the_last_report_and_shows_only_the_latest_request() {
     assert_eq!(d3.tick(), 1);
     assert_eq!(lab.marks(&third).last().unwrap().1["state"], "SUCCEEDED");
     assert!(lab.progress(&parent).is_null(), "{}", lab.progress(&parent));
+}
+
+/// 归档的项目照样能发起复核（写入口只拒绝回收站），回执说了排队就要派出去（peer R3-2）。
+#[test]
+fn a_review_in_an_archived_project_is_dispatched() {
+    let lab = Lab::new("rd-archived");
+    let d = lab.dispatcher("report", None);
+    enable(&d);
+    Connection::open(&lab.w.db)
+        .unwrap()
+        .execute(
+            "UPDATE projects SET lifecycle = 'ARCHIVED' WHERE code = 'ATM'",
+            [],
+        )
+        .unwrap();
+    let (parent, _, _, receipt) = lab.ask_with_receipt();
+    assert_eq!(receipt["dispatch"]["state"], "QUEUED", "{receipt}");
+    assert_eq!(lab.progress(&parent)["state"], "QUEUED");
+    assert_eq!(d.tick(), 1);
+    assert_eq!(lab.submissions(), 1);
 }

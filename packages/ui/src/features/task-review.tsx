@@ -18,7 +18,8 @@ type ReviewSource = {
     round?: number;
     dispatch?: Dispatch;
     /** 真实的提交（不论是派单器代交的还是人工接手的）。 */
-    submission?: { verdict?: string } | null;
+    /** `withFollowups`：带跟进的通过（提交列存成 APPROVED，完整结论在 VERIFICATION 记录里）。 */
+    submission?: { verdict?: string; withFollowups?: boolean } | null;
   } | null;
 };
 
@@ -40,7 +41,9 @@ export function TaskReviewSection({ task }: { task: ReviewSource }) {
   const summary = task.review ?? null;
   // 已经提交了就以提交为准：人工接手、派单失败后又交上的，都不再显示派单的失败（peer R1-9）。派单器代交的用它
   // 记下的完整结论（提交列把 APPROVED_WITH_FOLLOWUPS 存成 APPROVED）；人工交的不挂评审方的名字（peer R2-4）。
-  const submitted = request?.submission?.verdict ?? null;
+  const submitted = request?.submission?.withFollowups
+    ? "APPROVED_WITH_FOLLOWUPS"
+    : (request?.submission?.verdict ?? null);
   const delivered = request?.dispatch?.state === "SUCCEEDED" ? request.dispatch : null;
   const dispatch: Dispatch | null = submitted
     ? (delivered ?? { state: "SUCCEEDED", verdict: submitted })

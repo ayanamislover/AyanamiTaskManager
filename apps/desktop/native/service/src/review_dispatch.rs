@@ -73,6 +73,8 @@ pub struct Interrupted {
     pub record_key: String,
     /// 跑这一轮的 REVIEWER session（它还领着 REVIEW 任务）：收拾时接着用它 block，不去抢领取。
     pub session: Option<String>,
+    /// 这一轮领取之后 REVIEW 任务的版本：收拾时只在任务还是这一版时才动它。
+    pub version: Option<i64>,
 }
 
 fn file_evidence(evidence_json: &str) -> Option<String> {
@@ -228,7 +230,8 @@ pub(crate) fn latest_mark(
 }
 
 impl Service {
-    /// `since` 及以后发起、还没提交、也没派过的复核请求，按发起时间先后，最多 `limit` 个。只看活跃项目。
+    /// `since` 及以后发起、还没提交、也没派过的复核请求，按发起时间先后，最多 `limit` 个。回收站里的项目不看；
+    /// 归档的照看（与写入口一致：归档项目里 Agent 照样能发起复核，回执说了排队就得派，peer R3-2）。
     pub fn pending_review_dispatches(
         &self,
         since: &str,
@@ -243,7 +246,7 @@ impl Service {
                                 r.expected_candidate_hashes_json, r.created_by_agent_id, rw.status
                            FROM review_requests r JOIN projects p ON p.id = r.project_id
                            JOIN work_items rw ON rw.project_id = r.project_id AND rw.id = r.review_work_item_id
-                          WHERE p.lifecycle = 'ACTIVE' AND r.created_at >= ?1
+                          WHERE p.lifecycle <> 'TRASHED' AND r.created_at >= ?1
 
                             AND NOT EXISTS (SELECT 1 FROM review_submissions s
                                              WHERE s.project_id = r.project_id AND s.request_id = r.id)
@@ -338,7 +341,7 @@ impl Service {
                            FROM records rec
                            JOIN projects p ON p.id = rec.project_id
                            JOIN work_items w ON w.project_id = rec.project_id AND w.id = rec.work_item_id
-                          WHERE p.lifecycle = 'ACTIVE' AND rec.topic = ?1 AND rec.status = 'ACTIVE'
+                          WHERE p.lifecycle <> 'TRASHED' AND rec.topic = ?1 AND rec.status = 'ACTIVE'
                           ORDER BY rec.created_at, rec.local_no",
                     )
                     .map_err(db)?
@@ -398,6 +401,7 @@ impl Service {
                         project_id: pid,
                         project_code: code,
                         session: detail["session"].as_str().map(str::to_owned),
+                        version: detail["version"].as_i64(),
                     });
                 }
                 Ok(out)

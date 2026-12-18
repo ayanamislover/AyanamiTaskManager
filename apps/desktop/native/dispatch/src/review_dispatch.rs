@@ -426,8 +426,10 @@ impl ReviewDispatcher {
             "run": run,
             "session": s.id,
         });
-        // `block`：把 REVIEW 任务阻塞并写明原因。任务在评审期间被人改过时不碰它（用户设的等待、阻塞照旧，
-        // peer R2-2），只放掉领取。
+        // 领取之后的版本（见下面的 `pinned`）。失败时阻塞 REVIEW 任务都带着它：评审期间用户改过任务（设了等待、
+        // 自己阻塞了……）版本就对不上，任务原样不动，只放掉领取（peer R2-2、R3-1）。
+        let held = std::cell::Cell::new(None::<i64>);
+        // `block`：把 REVIEW 任务阻塞并写明原因。
         let fail_with = |code: &str, message: String, running: Option<&str>, block: bool| {
             let mut detail = base.clone();
             detail["reason"] = json!(code);
@@ -444,6 +446,7 @@ impl ReviewDispatcher {
                 let mut block = PatchItem::new(&p.review_task_key, Operation::Block);
                 block.blocked_reason =
                     Some(format!("评审派单失败（{summary}）。{}", fix(&report_dir)));
+                block.expected_version = held.get();
                 let _ = s
                     .svc
                     .patch_work_items(&s.principal, &s.target(), vec![block]);
@@ -473,6 +476,7 @@ impl ReviewDispatcher {
         }
         // 领取之后的版本就是送审的这一版：提交时带它，评审期间材料被改过就不提交（peer R1-5）。
         let pinned = s.version(&p.project_code, &p.review_task_key);
+        held.set(pinned);
         let Some(cwd) = cwd else {
             return fail(
                 reason::NO_WORKDIR,
@@ -493,11 +497,13 @@ impl ReviewDispatcher {
                 None,
             );
         };
+        let mut running_detail = base.clone();
+        running_detail["version"] = json!(pinned);
         let running = match s.mark(
             p,
             "RUNNING",
             format!("{} 评审中", config.engine.as_str()),
-            base.clone(),
+            running_detail,
             None,
         ) {
             Ok(k) => k,
@@ -703,6 +709,7 @@ impl ReviewDispatcher {
             json!({ "reason": reason::HOST_RESTARTED, "message": message, "fix": fix(&report_dir) }),
             Some(&i.record_key),
         );
+        // 只在任务还是这一轮领取时的那一版时才动它（peer R3-1）：之后用户改过的（等待、自己阻塞……）原样留着。
         let block = || {
             let mut block = PatchItem::new(&i.review_task_key, Operation::Block);
             block.blocked_reason = Some(format!(
@@ -710,6 +717,7 @@ impl ReviewDispatcher {
                 reason::HOST_RESTARTED,
                 fix(&report_dir)
             ));
+            block.expected_version = i.version;
             block
         };
         // REVIEW 任务还领在上次跑这一轮的 session 手里（peer R1-4）：接着用它 block，再结束它。
@@ -729,11 +737,11 @@ impl ReviewDispatcher {
         if let Some(old) = &old {
             old.end(Outcome::Blocked, format!("评审派单中断：{}", i.request_key));
         }
-        if !blocked {
-            // 旧 session 用不了（没记下、已经关了）：领取过期了才能接管，带上当前版本。
+        if !blocked && i.session.is_none() && i.version.is_some() {
+            // 旧 session 没记下：领取过期了才能接管，带上这一轮领取时的版本。
             let mut start = PatchItem::new(&i.review_task_key, Operation::Start);
             start.takeover_stale = true;
-            start.expected_version = s.version(&i.project_code, &i.review_task_key);
+            start.expected_version = i.version;
             let taken = s
                 .svc
                 .patch_work_items(&s.principal, &s.target(), vec![start])

@@ -626,7 +626,7 @@ pub(crate) fn request(w: &mut Work<'_>, req: &ReviewRequest) -> Result<Value, Do
                 "state": "NOT_QUEUED",
                 "reason": "REVIEW_TASK_NOT_READY",
                 "next": format!(
-                    "REVIEW 任务现在是 {status}，ATM 只派 READY 的：把它设为 READY 后会自动派；或者自己找评审方"
+                    "REVIEW 任务现在是 {status}，ATM 只派 READY 的：它回到 READY 后会自动派；要人工评审，就让另一个 Agent 以 REVIEWER 身份 atm_begin(role:\"reviewer\") 后领取它并 review_submit"
                 ),
             })
         };

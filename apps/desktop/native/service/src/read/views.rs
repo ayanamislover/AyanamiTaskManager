@@ -293,17 +293,28 @@ fn review_request(cx: &Ctx<'_>, task: &str) -> Result<Option<Value>, DomainError
     let submission = cx
         .tx
         .prepare_cached(
-            "SELECT local_no, verdict, reviewer_agent_id, created_at FROM review_submissions
-             WHERE project_id = ?1 AND request_id = ?2",
+            "SELECT s.local_no, s.verdict, s.reviewer_agent_id, s.created_at, rec.detail
+               FROM review_submissions s
+               LEFT JOIN records rec ON rec.project_id = s.project_id AND rec.id = s.record_id
+             WHERE s.project_id = ?1 AND s.request_id = ?2",
         )
         .map_err(db)?
         .query_row(params![cx.p.id, id], |r| {
-            Ok(json!({
+            let mut v = json!({
                 "key": keys::review_submission_key(&cx.p.code, r.get::<_, i64>(0)?),
                 "verdict": r.get::<_, String>(1)?,
                 "reviewerAgentId": r.get::<_, String>(2)?,
                 "createdAt": r.get::<_, String>(3)?,
-            }))
+            });
+            // 提交列把带跟进的通过存成 APPROVED；完整结论在这次提交的 VERIFICATION 记录里（peer R3-3）。
+            let full = r
+                .get::<_, Option<String>>(4)?
+                .and_then(|d| serde_json::from_str::<Value>(&d).ok())
+                .and_then(|d| d["verdict"].as_str().map(str::to_owned));
+            if full.as_deref() == Some("APPROVED_WITH_FOLLOWUPS") {
+                v["withFollowups"] = json!(true);
+            }
+            Ok(v)
         })
         .optional()
         .map_err(db)?;

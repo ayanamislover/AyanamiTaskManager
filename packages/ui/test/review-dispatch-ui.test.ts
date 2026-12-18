@@ -132,6 +132,16 @@ describe("任务抽屉「复核」", () => {
     expect(markup).toContain("Codex");
   });
 
+  it("人工接手提交带跟进的通过：显示完整结论（peer R3-3）", () => {
+    const markup = section({
+      reviewRequest: {
+        submission: { verdict: "APPROVED", withFollowups: true },
+        dispatch: { state: "FAILED", engine: "codex", message: "x" },
+      },
+    });
+    expect(markup).toContain("APPROVED_WITH_FOLLOWUPS");
+  });
+
   it("人工接手提交：不挂评审方的名字", () => {
     const markup = section({
       reviewRequest: {
