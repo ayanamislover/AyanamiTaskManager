@@ -166,6 +166,7 @@ impl Lab {
                     objective_id: Some(objective),
                     parent_key: Some(parent.clone()),
                     kind: Some("REVIEW".into()),
+                    assignee_agent_id: Some("codex".into()),
                     title: "评审".into(),
                     description: Some("看 desk_vault.rs 的取较新逻辑。".into()),
                     ..Default::default()
