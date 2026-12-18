@@ -1,4 +1,4 @@
-//! 规格 §9 的向量（`docs/vectors/vault/vectors.json`，WI-00 交付）里 WI-01 负责的部分：
+//! 规格 §9 的向量（`apps/desktop/native/vault/tests/vectors/vectors.json`，WI-00 交付）里 WI-01 负责的部分：
 //! §9.2 的 `K_local`、§9.3 的本机条目 AAD、§9.4 的本机条目明文与密文、§9.9 的 `lp` 空字段。
 
 use atm_vault::codec::{Field, lp, to_hex};
@@ -10,8 +10,7 @@ use serde_json::Value;
 use std::path::Path;
 
 fn vectors() -> Value {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../docs/vectors/vault/vectors.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/vectors.json");
     serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
 }
 
