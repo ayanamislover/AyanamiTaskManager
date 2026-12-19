@@ -14,8 +14,7 @@ use atm_locale::{
     FirstRun, Lang, LanguageNotice, Preference, PrefsRead, Resolved, Source, first_run, read_prefs,
     settle_notice,
 };
-use atm_runtime::Started;
-use atm_store::conversion::{self as cv, Layout, ManifestState};
+use atm_store::publication::{self as cv, Layout, ManifestState};
 use support::*;
 
 const SYSTEM_EN: Resolved = Resolved {
@@ -32,10 +31,7 @@ fn host_first_run(n: &std::path::Path) -> FirstRun {
 /// 启动一次，必须进入 `Serving`；返回清单的 `source_root` 是否不为空（宿主第二步的 `converted`）。
 fn boot_to_serving(n: &std::path::Path, legacy: &std::path::Path) -> bool {
     let events = Events::default();
-    let serving = match atm_runtime::start(&options(n, legacy, &events)).expect("the boot fails") {
-        Started::Serving(s) => s,
-        Started::Conflict(c) => panic!("not serving: conflict {}", c.state.reason),
-    };
+    let serving = atm_runtime::start(&options(n, legacy, &events)).expect("the boot fails");
     let converted = match cv::read_manifest(&Layout::new(n)) {
         ManifestState::Present(m) => m.source_root.is_some(),
         _ => panic!("serving without a manifest"),
@@ -197,71 +193,29 @@ fn a_publication_with_a_corrupt_manifest_is_quarantined_and_still_prompted() {
     );
 }
 
-/// 2.x 转换来的英文系统：`N` 是空的（`hadData` 为假），资格靠清单的 `source_root`。
+/// 2.x 转换来的英文系统（3.5.0 之前转换的，清单带着 `source_root`）：第一步时 `N` 是空的、后来才有数据的，
+/// 资格靠清单的 `source_root`。
 #[test]
-fn a_conversion_from_2x_is_prompted() {
+fn a_converted_root_is_prompted() {
     let d = dir("lang-converted");
-    let n = d.join("N");
-    let l = legacy_root(&d);
+    let (n, l) = (d.join("N"), legacy_root(&d));
+    let layout = Layout::new(&n);
     assert_eq!(host_first_run(&n), FirstRun::Written { had_data: false });
+    let done = cv::fresh_install(&layout, "g-converted", T).unwrap();
+    cv::write_manifest(
+        &layout,
+        &cv::Manifest {
+            source_root: Some(l.to_string_lossy().into_owned()),
+            ..done
+        },
+    )
+    .unwrap();
     let converted = boot_to_serving(&n, &l);
-    assert!(converted, "a conversion writes source_root");
+    assert!(converted, "the manifest keeps source_root");
     assert_eq!(
         settle_notice(&n, SYSTEM_EN, converted).unwrap(),
         Some(LanguageNotice::Pending)
     );
-}
-
-/// 评审 r1 P2-04：2.x 转换被打断（导入中、改名之后），下次启动恢复转换。
-/// 顺序断言：恢复后进入 Serving → 来源是 2.x 转换（source_root 不为空）、hadData 是第一步记下的假 → pending。
-#[test]
-fn an_interrupted_conversion_is_prompted_after_it_resumes() {
-    for (name, stop_at) in [
-        ("lang-conversion-importing", cv::Step::Importing),
-        ("lang-conversion-renamed", cv::Step::Renamed),
-    ] {
-        let d = dir(name);
-        let n = d.join("N");
-        let l = legacy_root(&d);
-        assert_eq!(
-            host_first_run(&n),
-            FirstRun::Written { had_data: false },
-            "{name}"
-        );
-        // 上一次启动的转换在这一步被杀（不做任何收尾）。
-        let mut hook = |step: cv::Step| step != stop_at;
-        let interrupted = cv::run(
-            &Layout::new(&n),
-            cv::RunOptions {
-                at: T,
-                generation: "g-interrupted",
-                legacy_root: &l,
-                allow_real_data_root: false,
-                real_data_root: None,
-                secrets_check: Some(atm_runtime::secrets::check),
-                accept_unconvertible: &[],
-                hook: &mut hook,
-                progress: None,
-            },
-        );
-        assert!(
-            matches!(interrupted, Err(cv::Error::Interrupted(_))),
-            "{name}: {interrupted:?}"
-        );
-        // 再次启动：偏好文件已有，第一步不改它。
-        assert_eq!(host_first_run(&n), FirstRun::Existing, "{name}");
-        let converted = boot_to_serving(&n, &l);
-        assert!(
-            converted,
-            "{name}: the resumed conversion writes source_root"
-        );
-        assert_eq!(had_data(&n), Some(false), "{name}");
-        assert_eq!(
-            settle_notice(&n, SYSTEM_EN, converted).unwrap(),
-            Some(LanguageNotice::Pending),
-            "{name}"
-        );
-    }
 }
 
 /// 已有 3.x 数据（正常发布过）的英文系统：提示；处理之前每次启动都还是 pending。

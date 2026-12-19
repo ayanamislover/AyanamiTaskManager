@@ -376,6 +376,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use atm_domain::principal::{Principal, UiSurface};
-use atm_runtime::{Background, Observation, Started, TrayCounts};
+use atm_runtime::{Observation, TrayCounts};
 use support::*;
 
 #[test]
@@ -21,14 +21,8 @@ fn the_entries_run_the_observer_and_stop_it_on_withdrawal() {
     opts.notify = Some(Arc::new(move |o| {
         let _ = tx.lock().unwrap().send(o);
     }));
-    let Started::Serving(s) = atm_runtime::start(&opts).unwrap() else {
-        panic!("conflict")
-    };
+    let s = atm_runtime::start(&opts).unwrap();
     drop(opts);
-    assert_eq!(
-        s.background(Duration::from_secs(60)),
-        Some(Background::Unchanged)
-    );
     let wait = || rx.recv_timeout(Duration::from_secs(20));
     assert_eq!(
         wait().unwrap(),

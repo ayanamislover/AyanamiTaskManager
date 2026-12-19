@@ -1,5 +1,5 @@
-//! 项目包：导出 `.aytproj` v2 / JSON / CSV，导入 `.aytproj` v2 与 v1、2.x 的项目与知识库备份（方案 §4、
-//! 00 C-07 v6、05 §7-3、r2 A4）。
+//! 项目包：导出 `.aytproj` v2 / JSON / CSV，导入 `.aytproj` v2（方案 §4、
+//! 00 C-07 v6）。2.x 导出的 v1 包不再支持（ATM-D-806），明确拒绝（[`PackageError::From2x`]）。
 //!
 //! **导出**（只有 User，00 C-07 v6：不建 EXPORT 备份、不修剪）：
 //! - 先 `VACUUM INTO` 得到一致的读快照；新建一个同 schema 的空库，只把这个项目的行抄进去（[`PACKAGED_TABLES`]），
@@ -13,10 +13,7 @@
 //!
 //! **导入**（预览 A+U 只读、零副作用；应用只有 User）：一律作为**新项目**导入——新的项目 id、新的 scope generation
 //! （`IMPORTED`）与 epoch；项目代码被占用时拒绝并给出建议代码，由用户换一个再来。
-//! - v2：逐项核对 SHA256SUMS、manifest 的快照 sha256 与附件摘要、迁移集合与本程序一致；
-//! - v1（2.0 导出的包）与 2.x 的项目备份：先用转换器（[`crate::legacy::convert`]，配一份只含这个项目的合成 registry）
-//!   转成 3.0 的单项目库，再走同一条导入路径；
-//! - 2.x 的知识库备份：同样转换后**合并**进知识库，id 或 slug 已存在的条目跳过（不覆盖），跳过的列在结果里。
+//! - v2：逐项核对 SHA256SUMS、manifest 的快照 sha256 与附件摘要、迁移集合与本程序一致。
 //!
 //! 导入的副本里，原项目仍在线的 session 全部关闭（FORCE_CLOSE，清掉客户端身份），认领保留但成为需要接管的旧认领：
 //! 同一台电脑上导入自己的导出时，副本不会冒充原项目里正在工作的 Agent。
@@ -27,12 +24,9 @@ use crate::backup::{
     hash_file, list_tree, path_str, side_reader,
 };
 use crate::events::ulid;
-use crate::legacy::{ConvertError, ConvertOptions, Home, LegacySources};
 use crate::restore::{allocate_generation, readonly_uri};
 use rusqlite::types::ValueRef;
-use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
-};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -110,7 +104,7 @@ pub enum PackageError {
     Invalid(String),
     /// v2 包的迁移集合与本程序不同。
     SchemaMismatch(String),
-    /// 导入后的项目代码不合格（包或 2.x 库里带来的，没有另给代码）：不导入（peer W6 r1 P1-01）。
+    /// 导入后的项目代码不合格（包里带来的，没有另给代码）：不导入（peer W6 r1 P1-01）。
     BadCode {
         code: String,
     },
@@ -123,8 +117,8 @@ pub enum PackageError {
         code: String,
         suggested: String,
     },
-    /// 2.x 库的转换失败。
-    Legacy(ConvertError),
+    /// 2.x 导出的包（formatVersion 1）：这个版本读不了。
+    From2x,
     Backup(BackupError),
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
@@ -147,7 +141,7 @@ impl std::fmt::Display for PackageError {
             PackageError::CodeTaken { code, suggested } => {
                 write!(f, "project code {code} is taken (try {suggested})")
             }
-            PackageError::Legacy(e) => write!(f, "2.x conversion: {e}"),
+            PackageError::From2x => write!(f, "the package was exported by 2.x"),
             PackageError::Backup(e) => write!(f, "{e}"),
             PackageError::Sqlite(e) => write!(f, "sqlite: {e}"),
             PackageError::Io(e) => write!(f, "io: {e}"),
@@ -193,12 +187,6 @@ impl From<crate::chain::ChainError> for PackageError {
             }
             crate::chain::ChainError::Io(e) => PackageError::Io(e),
         }
-    }
-}
-
-impl From<ConvertError> for PackageError {
-    fn from(e: ConvertError) -> Self {
-        PackageError::Legacy(e)
     }
 }
 
@@ -862,7 +850,7 @@ pub struct Inspection {
     pub created_at: Option<String>,
     pub application_version: Option<String>,
     pub schema_version: Option<i64>,
-    /// v2 的 manifest 里的行数（已由快照 sha256 绑定）；v1 没有。
+    /// manifest 里的行数（已由快照 sha256 绑定）。
     pub counts: Option<Value>,
     pub attachments: Vec<FileEntry>,
     pub sha256: String,
@@ -877,9 +865,9 @@ fn text_field(v: &Value, pointer: &str) -> Result<String> {
         .ok_or_else(|| invalid(format!("manifest.json: {pointer} is missing")))
 }
 
-/// 核对一个读完的包：SHA256SUMS 与实际条目一一对应且哈希相等；manifest 的格式、版本、快照 sha256；
-/// v2 另核对附件摘要与清单、迁移集合。
-fn verify_scanned(s: &Scanned) -> Result<(i64, PackagedProject)> {
+/// 核对一个读完的包：SHA256SUMS 与实际条目一一对应且哈希相等；manifest 的格式、版本、快照 sha256、
+/// 附件摘要与清单、迁移集合。
+fn verify_scanned(s: &Scanned) -> Result<PackagedProject> {
     let m = &s.manifest;
     if m.get("format").and_then(Value::as_str) != Some(FORMAT) {
         return Err(invalid(
@@ -890,9 +878,12 @@ fn verify_scanned(s: &Scanned) -> Result<(i64, PackagedProject)> {
         .get("formatVersion")
         .and_then(Value::as_i64)
         .ok_or_else(|| invalid("manifest.json: formatVersion is missing"))?;
-    if version != 1 && version != FORMAT_VERSION {
+    if version == 1 {
+        return Err(PackageError::From2x);
+    }
+    if version != FORMAT_VERSION {
         return Err(invalid(format!(
-            "formatVersion {version} is not supported (1 and {FORMAT_VERSION} are)"
+            "formatVersion {version} is not supported ({FORMAT_VERSION} is)"
         )));
     }
     let mut actual = BTreeMap::new();
@@ -924,39 +915,37 @@ fn verify_scanned(s: &Scanned) -> Result<(i64, PackagedProject)> {
         code: text_field(m, "/project/code")?,
         name: text_field(m, "/project/name")?,
     };
-    if version == FORMAT_VERSION {
-        let digest = attachments_digest(&s.artifacts);
-        let listed = m
-            .pointer("/attachments/files")
-            .cloned()
-            .unwrap_or(Value::Null);
-        if m.pointer("/attachments/sha256").and_then(Value::as_str) != Some(digest.as_str())
-            || listed != Value::Array(files_view(&s.artifacts))
-        {
-            return Err(invalid(
-                "manifest.json: attachments differ from the package",
-            ));
-        }
-        // 本程序写的，或本程序之前的 schema 写的（导入前先迁移，[`import_in`]）；比本程序新、文本不同的拒绝。
-        if manifest_fit(m) == crate::SchemaFit::Foreign {
-            let migrations = m.get("migrations").cloned().unwrap_or(Value::Null);
-            return Err(PackageError::SchemaMismatch(format!(
-                "the package was written with migrations {migrations}, this build has {}",
-                Value::Array(current_migrations())
-            )));
-        }
+    let digest = attachments_digest(&s.artifacts);
+    let listed = m
+        .pointer("/attachments/files")
+        .cloned()
+        .unwrap_or(Value::Null);
+    if m.pointer("/attachments/sha256").and_then(Value::as_str) != Some(digest.as_str())
+        || listed != Value::Array(files_view(&s.artifacts))
+    {
+        return Err(invalid(
+            "manifest.json: attachments differ from the package",
+        ));
     }
-    Ok((version, project))
+    // 本程序写的，或本程序之前的 schema 写的（导入前先迁移，[`import_in`]）；比本程序新、文本不同的拒绝。
+    if manifest_fit(m) == crate::SchemaFit::Foreign {
+        let migrations = m.get("migrations").cloned().unwrap_or(Value::Null);
+        return Err(PackageError::SchemaMismatch(format!(
+            "the package was written with migrations {migrations}, this build has {}",
+            Value::Array(current_migrations())
+        )));
+    }
+    Ok(project)
 }
 
 /// 预览一个 `.aytproj`：只读，不写任何文件（流式核对）。
 pub fn inspect_package(package: &Path) -> Result<Inspection> {
     let s = scan(package, None)?;
-    let (format_version, project) = verify_scanned(&s)?;
+    let project = verify_scanned(&s)?;
     let (sha256, size_bytes) = hash_file(package)?;
     let m = &s.manifest;
     Ok(Inspection {
-        format_version,
+        format_version: FORMAT_VERSION,
         project,
         created_at: m
             .get("createdAt")
@@ -972,216 +961,6 @@ pub fn inspect_package(package: &Path) -> Result<Inspection> {
         sha256,
         size_bytes,
     })
-}
-
-// ---------- 2.x 单库 ----------
-
-/// 2.x 的一个项目库或知识库（2.x 备份、v1 包里的 `project.sqlite`）里有什么：只读打开（immutable），不写源。
-#[derive(Clone, Debug)]
-pub struct LegacyInspection {
-    pub project: Option<PackagedProject>,
-    pub schema_version: Option<i64>,
-    pub counts: Value,
-}
-
-/// 只读、不改源文件（`immutable=1`，不建 -wal / -shm）。
-fn open_immutable(path: &Path) -> Result<Connection> {
-    let uri = format!("{}&immutable=1", readonly_uri(path)?);
-    let c = Connection::open_with_flags(
-        uri,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_URI
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    crate::harden(&c)?;
-    c.pragma_update(None, "query_only", true)?;
-    Ok(c)
-}
-
-fn count_if(c: &Connection, table: &str) -> Result<Option<i64>> {
-    let exists: bool = c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-        [table],
-        |r| r.get(0),
-    )?;
-    if !exists {
-        return Ok(None);
-    }
-    Ok(Some(c.query_row(
-        &format!("SELECT count(*) FROM {table}"),
-        [],
-        |r| r.get(0),
-    )?))
-}
-
-/// 预览 2.x 的项目库（`home` 为 Project）或知识库（Knowledge）。源文件不动。
-pub fn inspect_legacy(path: &Path, home: Home) -> Result<LegacyInspection> {
-    if !path.is_file() {
-        return Err(PackageError::NotFound(path.display().to_string()));
-    }
-    let c = open_immutable(path)?;
-    let quick: String = c.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-    if quick != "ok" {
-        return Err(invalid(format!("{}: quick_check: {quick}", path.display())));
-    }
-    let schema_version: Option<i64> = c
-        .query_row("SELECT max(version) FROM schema_migrations", [], |r| {
-            r.get(0)
-        })
-        .optional()
-        .ok()
-        .flatten()
-        .flatten();
-    let (project, tables): (_, &[&str]) = match home {
-        Home::Project => {
-            let p = c
-                .query_row(
-                    "SELECT project_id, project_code, name FROM project_meta",
-                    [],
-                    |r| {
-                        Ok(PackagedProject {
-                            id: r.get(0)?,
-                            code: r.get(1)?,
-                            name: r.get(2)?,
-                        })
-                    },
-                )
-                .optional()
-                .map_err(|e| invalid(format!("not a 2.x project database: {e}")))?
-                .ok_or_else(|| invalid("not a 2.x project database: project_meta is empty"))?;
-            (
-                Some(p),
-                &["work_items", "records", "progress_updates", "events"],
-            )
-        }
-        Home::Knowledge => {
-            count_if(&c, "knowledge_entries")?
-                .ok_or_else(|| invalid("not a 2.x knowledge database"))?;
-            (None, &["knowledge_entries", "knowledge_revisions"])
-        }
-        _ => {
-            return Err(invalid(
-                "only 2.x project and knowledge databases can be imported",
-            ));
-        }
-    };
-    let mut counts = Map::new();
-    for t in tables {
-        if let Some(n) = count_if(&c, t)? {
-            counts.insert((*t).to_string(), json!(n));
-        }
-    }
-    Ok(LegacyInspection {
-        project,
-        schema_version,
-        counts: Value::Object(counts),
-    })
-}
-
-/// 2.x 知识库备份里的条目与当前知识库的重叠（给预览用）：`(会插入的 slug, 已存在而会跳过的 slug)`。
-/// 与合并的判断相同：id 或 slug 已在知识库里就跳过。源文件只读打开。
-pub fn knowledge_overlap(store: &Store, path: &Path) -> Result<(Vec<String>, Vec<String>)> {
-    inspect_legacy(path, Home::Knowledge)?;
-    let c = open_immutable(path)?;
-    let entries: Vec<(String, String)> = c
-        .prepare("SELECT id, slug FROM knowledge_entries ORDER BY slug, id")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    drop(c);
-    let present: BTreeSet<String> = store
-        .read(|tx| {
-            tx.prepare("SELECT id FROM knowledge_entries UNION SELECT 'slug:' || slug FROM knowledge_entries")?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()
-        })
-        .map_err(|e| PackageError::Write(format!("{e:?}")))?;
-    let (mut new, mut existing) = (Vec::new(), Vec::new());
-    for (id, slug) in entries {
-        if present.contains(&id) || present.contains(&format!("slug:{slug}")) {
-            existing.push(slug);
-        } else {
-            new.push(slug);
-        }
-    }
-    Ok((new, existing))
-}
-
-/// 一份只有 2.x 迁移、没有别的内容的 registry（合成，给转换器当来源）；给了项目就登记这一个。
-fn synthetic_registry(path: &Path, project: Option<&Connection>, at: &str) -> Result<()> {
-    let c = Connection::open(path)?;
-    crate::harden(&c)?;
-    c.execute_batch(
-        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL,
-           content_sha256 TEXT NOT NULL, hash_origin TEXT NOT NULL CHECK(hash_origin IN ('APPLIED','LEGACY_BASELINE_UNVERIFIED')))",
-    )?;
-    for m in crate::legacy::MIGRATIONS
-        .iter()
-        .filter(|m| m.home == Home::Registry)
-    {
-        c.execute_batch(m.sql)?;
-        c.execute(
-            "INSERT INTO schema_migrations VALUES (?1, ?2, ?3, ?4, 'APPLIED')",
-            params![m.version, m.name, at, m.sha256],
-        )?;
-    }
-    c.execute(
-        "INSERT INTO app_meta (singleton, current_sequence, data_version, created_at, updated_at) VALUES (1, 0, 1, ?1, ?1)",
-        [at],
-    )?;
-    if let Some(p) = project {
-        let row: (String, String, String, String, String, String, String) = p.query_row(
-            "SELECT project_id, project_code, name, description, coordination_mode, created_at, updated_at FROM project_meta",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
-        )?;
-        c.execute(
-            "INSERT INTO projects (id, code, name, description, db_path, lifecycle, coordination_mode, version, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, NULL, 'ACTIVE', ?5, 0, ?6, ?7)",
-            params![row.0, row.1, row.2, row.3, row.4, row.5, row.6],
-        )?;
-    }
-    Ok(())
-}
-
-/// 把一个 2.x 的项目库或知识库转成 3.0 的库（在 `work` 里）。源先复制进 `work`：转换器不读真实数据根，
-/// 源文件本身也不打开写。
-fn convert_legacy(source: &Path, home: Home, work: &Path, at: &str) -> Result<PathBuf> {
-    fs::create_dir_all(work)?;
-    let copy = work.join("source.sqlite");
-    fs::copy(source, &copy)?;
-    let registry = work.join("registry.sqlite");
-    {
-        let src = open_immutable(&copy)?;
-        synthetic_registry(&registry, (home == Home::Project).then_some(&src), at)?;
-    }
-    let target_dir = work.join("converted");
-    fs::create_dir_all(&target_dir)?;
-    let target = target_dir.join("atm.sqlite");
-    let sources = LegacySources {
-        registry,
-        knowledge: (home == Home::Knowledge).then(|| copy.clone()),
-        projects: if home == Home::Project {
-            vec![copy.clone()]
-        } else {
-            Vec::new()
-        },
-        root: None,
-    };
-    crate::legacy::convert(
-        &sources,
-        &target,
-        &ConvertOptions {
-            at,
-            allow_real_data_root: false,
-            real_data_root: None,
-            generation: None,
-            secrets_check: None,
-            accept_unconvertible: &[],
-            origin_root: None,
-            progress: None,
-        },
-    )?;
-    Ok(target)
 }
 
 // ---------- 导入 ----------
@@ -1212,10 +991,8 @@ pub struct Imported {
 /// 导入要从哪里来。
 #[derive(Clone, Copy, Debug)]
 pub enum ImportSource<'a> {
-    /// `.aytproj`（v1 或 v2）。
+    /// `.aytproj`。
     Package(&'a Path),
-    /// 2.x 的项目备份（单个项目库文件）。
-    LegacyProject(&'a Path),
     /// One project inside a verified ATM 3 whole-database backup. Import it as a *new* identity;
     /// never roll back another current project or let the source's old Agent sessions resume.
     WholeBackupProject {
@@ -1224,7 +1001,7 @@ pub enum ImportSource<'a> {
     },
 }
 
-/// 项目代码的规则（04 L-012，2.x `domain/src/index.ts`）：大写字母开头，2–12 位大写字母、数字或连字符。
+/// 项目代码的规则（04 L-012）：大写字母开头，2–12 位大写字母、数字或连字符。
 /// 服务的新建、导入时给的代码与这里的导入、导出共用这一条。
 pub fn valid_project_code(code: &str) -> bool {
     let b = code.as_bytes();
@@ -1287,7 +1064,7 @@ pub fn code_status(store: &Store, code: &str) -> Result<Option<String>> {
         .then(|| suggest_code(code, &|c| codes.contains(c))))
 }
 
-/// 导入一个项目包或 2.x 项目备份，成为新项目。
+/// 导入一个项目包，成为新项目。
 pub fn import_project(
     store: &Store,
     source: ImportSource<'_>,
@@ -1311,33 +1088,15 @@ fn import_in(
     let (db, artifacts, format, package_sha) = match source {
         ImportSource::Package(path) => {
             let s = scan(path, Some(staging))?;
-            let (version, project) = verify_scanned(&s)?;
+            let project = verify_scanned(&s)?;
             let (sha, _) = hash_file(path)?;
-            let db = if version == FORMAT_VERSION {
-                let db = staging.join(DB_ENTRY);
-                // 本程序之前的 schema 写的包：解出来的库是本次的暂存副本，先迁移到本程序的 schema 再导入。
-                if manifest_fit(&s.manifest) == crate::SchemaFit::Older {
-                    crate::backup::migrate_in_place(&db)
-                        .map_err(|e| PackageError::SchemaMismatch(e.to_string()))?;
-                }
-                db
-            } else {
-                let converted = convert_legacy(
-                    &staging.join(DB_ENTRY),
-                    Home::Project,
-                    &staging.join("legacy"),
-                    opts.at,
-                )?;
-                let id = single_project(&converted)?;
-                if id != project.id {
-                    return Err(invalid(format!(
-                        "manifest.json names project {}, project.sqlite holds {id}",
-                        project.id
-                    )));
-                }
-                converted
-            };
-            if version == FORMAT_VERSION && single_project(&db)? != project.id {
+            let db = staging.join(DB_ENTRY);
+            // 本程序之前的 schema 写的包：解出来的库是本次的暂存副本，先迁移到本程序的 schema 再导入。
+            if manifest_fit(&s.manifest) == crate::SchemaFit::Older {
+                crate::backup::migrate_in_place(&db)
+                    .map_err(|e| PackageError::SchemaMismatch(e.to_string()))?;
+            }
+            if single_project(&db)? != project.id {
                 return Err(invalid(
                     "manifest.json names another project than project.sqlite",
                 ));
@@ -1345,21 +1104,7 @@ fn import_in(
             (
                 db,
                 staging.join("artifacts"),
-                format!("aytproj-v{version}"),
-                Some(sha),
-            )
-        }
-        ImportSource::LegacyProject(path) => {
-            if !path.is_file() {
-                return Err(PackageError::NotFound(path.display().to_string()));
-            }
-            let converted = convert_legacy(path, Home::Project, &staging.join("legacy"), opts.at)?;
-            single_project(&converted)?;
-            let (sha, _) = hash_file(path)?;
-            (
-                converted,
-                staging.join("artifacts"),
-                "2.x-project-backup".to_string(),
+                format!("aytproj-v{FORMAT_VERSION}"),
                 Some(sha),
             )
         }
@@ -1494,7 +1239,7 @@ fn import_tx(
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?;
     let code = c.code.clone().unwrap_or_else(|| src_code.clone());
-    // 包或 2.x 库带来的代码不可信：与给定的代码同一条规则，不合格就不导入（导出会拿它拼文件名）。
+    // 包带来的代码不可信：与给定的代码同一条规则，不合格就不导入（导出会拿它拼文件名）。
     if !valid_project_code(&code) {
         return Err(PackageError::BadCode { code });
     }
@@ -1632,137 +1377,6 @@ fn import_tx(
         attachments,
         sessions_closed,
     })
-}
-
-// ---------- 2.x 知识库备份 ----------
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KnowledgeMerged {
-    pub inserted: Vec<String>,
-    /// id 或 slug 已在知识库里的条目（slug）：不覆盖。
-    pub skipped: Vec<String>,
-}
-
-/// 把 2.x 的知识库备份合并进知识库：新条目连同全部修订插入；已有的（同 id 或同 slug）跳过。
-pub fn import_legacy_knowledge(
-    store: &Store,
-    source: &Path,
-    opts: &ImportOptions<'_>,
-) -> Result<KnowledgeMerged> {
-    if !source.is_file() {
-        return Err(PackageError::NotFound(source.display().to_string()));
-    }
-    let _lock = attachments_lock(store, "import_knowledge")?;
-    let work = fresh_staging(&store.rebase(opts.exports_dir)?)?;
-    let staging = work.dir.clone();
-    let result = (|| {
-        let converted = convert_legacy(source, Home::Knowledge, &staging.join("legacy"), opts.at)?;
-        let (sha, _) = hash_file(source)?;
-        let uri = readonly_uri(&converted)?;
-        let at = opts.at.to_string();
-        let label = opts.source_label.to_string();
-        store
-            .submit_exclusive(IMPORT_BUDGET, move |conn| {
-                conn.execute("ATTACH DATABASE ?1 AS kb", [uri])?;
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let out = merge_knowledge_tx(&tx, &at, &sha, &label)?;
-                // 知识库同步开启时导入的条目要发出去（ADR-019 §2.1 出口表「2.x 知识导入」）：提交前落账，
-                // 与 run_write 用同一个函数；没开启时连接标志为假，什么都不做。
-                crate::sync::flush(&tx)?;
-                tx.commit()?;
-                Ok::<_, PackageError>(out)
-            })
-            .map_err(|e| PackageError::Write(format!("{e:?}")))?
-            .wait()
-            .map_err(|e| match e {
-                crate::WriteError::Rejected(e) => e,
-                other => PackageError::Write(format!("{other:?}")),
-            })
-    })();
-    work.remove();
-    result
-}
-
-fn merge_knowledge_tx(
-    tx: &Transaction<'_>,
-    at: &str,
-    sha: &str,
-    label: &str,
-) -> Result<KnowledgeMerged> {
-    let existing: Option<String> = tx
-        .query_row("SELECT database_id FROM main.knowledge_meta", [], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    // 新库还没有写过知识：与第一次写知识一样，在这个事务里建知识库的身份（新世代，reason CREATED）。
-    let database_id = match existing {
-        Some(id) => id,
-        None => {
-            let id = ulid(tx)?;
-            let generation_id = ulid(tx)?;
-            let (generation, epoch) = allocate_generation(tx)?;
-            tx.execute(
-                "INSERT INTO main.scope_generations (gen, scope_kind, scope_id, reason, epoch, created_at)
-                 VALUES (?1, 'KNOWLEDGE', ?2, 'CREATED', ?3, ?4)",
-                params![generation, id, epoch, at],
-            )?;
-            tx.execute(
-                "INSERT INTO main.knowledge_meta (singleton, database_id, generation, sequence, scope_gen) VALUES (1, ?1, ?2, 0, ?3)",
-                params![id, generation_id, generation],
-            )?;
-            id
-        }
-    };
-    let entries: Vec<(String, String)> = tx
-        .prepare("SELECT id, slug FROM kb.knowledge_entries ORDER BY slug, id")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut merged = KnowledgeMerged {
-        inserted: Vec::new(),
-        skipped: Vec::new(),
-    };
-    for (id, slug) in entries {
-        let clash: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM main.knowledge_entries WHERE id = ?1 OR slug = ?2)
-                 OR EXISTS (SELECT 1 FROM main.knowledge_revisions r JOIN kb.knowledge_revisions b
-                            ON b.revision_id = r.revision_id WHERE b.entry_id = ?1)",
-            params![id, slug],
-            |r| r.get(0),
-        )?;
-        if clash {
-            merged.skipped.push(slug);
-            continue;
-        }
-        tx.execute(
-            "INSERT INTO main.knowledge_revisions SELECT * FROM kb.knowledge_revisions WHERE entry_id = ?1",
-            [&id],
-        )?;
-        tx.execute(
-            "INSERT INTO main.knowledge_entries SELECT * FROM kb.knowledge_entries WHERE id = ?1",
-            [&id],
-        )?;
-        crate::search::index_knowledge_entry(tx, &id)?;
-        merged.inserted.push(slug);
-    }
-    if !merged.inserted.is_empty() {
-        tx.execute("UPDATE main.knowledge_meta SET sequence = sequence + 1", [])?;
-    }
-    let payload = json!({
-        "inserted": merged.inserted,
-        "skipped": merged.skipped,
-        "sourceSha256": sha,
-        "source": label,
-    });
-    crate::events::append_global(
-        tx,
-        "knowledge.imported",
-        &database_id,
-        "USER",
-        &payload.to_string(),
-        None,
-        at,
-    )?;
-    Ok(merged)
 }
 
 // ---------- 暂存 ----------

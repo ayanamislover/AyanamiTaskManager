@@ -1,12 +1,11 @@
-//! ATM 3 的新根 `N` 与 setup 之间的交接（07 §8）：启动进度协议、setup 的等待判定、按持久阶段回滚。
+//! ATM 3 的新根 `N` 与 setup 之间的交接（07 §8）：启动进度协议、setup 的等待判定。
 //!
-//! 写进度的是新进程（转换循环每处理一批写一次 `N\runtime\startup-progress.json`），
-//! 读进度并判定的是 setup。两边共用这里的格式与规则，免得各写一份、慢慢对不上。
+//! 写进度的是 3.0～3.5 的新进程（转换循环每处理一批写一次 `N\runtime\startup-progress.json`）；转换已移除
+//! （ATM-D-806），现在的版本不写。setup 仍然读：一次失败的升级要退回 3.0～3.5 的宿主时，它可能在比较、在等用户选
+//! 数据来源。格式与规则因此照旧。
 //!
 //! - 进度只说明「还在干活」，**永远不是健康证明**：健康只认 SERVICE_HEALTHY 见证。
 //! - setup 只接受与本次 txn、本次进程身份（pid + 创建时间）一致的进度；旧进程、旧事务留下的一律不算。
-//! - 失败、取消或超时后，setup 先确认新进程已退出并放掉了 `N` 的准入，再按实际持久阶段处理：
-//!   还没到 PUBLISHED 回滚时不写 `A`；已经 PUBLISHED 就先写 `A=legacy by setup-rollback`，再切回 2.x。
 
 use crate::ProcessIdentity;
 use serde::{Deserialize, Serialize};
@@ -21,10 +20,6 @@ pub const PROGRESS_FILE: &str = "startup-progress.json";
 /// 进入数据源冲突（07 §7）的新进程写的阶段：它在等用户在窗口里选数据来源，不是卡住。
 /// setup 这时不按「多久没动」判卡住，只按总上限等（用户可能不在机器前）。
 pub const AWAITING_USER: &str = "SOURCE_CONFLICT";
-const MANIFEST: &str = "conversion.json";
-const AUTHORITY: &str = "authority.json";
-/// `N\runtime\startup-state.json`：数据源冲突的启动状态（07 §7，由 3.x 写）。
-const STARTUP_STATE: &str = "startup-state.json";
 /// 这几个文件都很小；大得离谱就是坏了。
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -37,7 +32,7 @@ pub fn v3_root() -> Result<PathBuf, String> {
     Ok(PathBuf::from(local).join(V3_DIR_NAME))
 }
 
-/// `3.0.0`、`3.1.2-beta` 这类版本带转换状态机（主版本号 ≥ 3）。`legacy:1.x`、`2.0.0` 不是。
+/// `3.0.0`、`3.1.2-beta` 这类版本的数据在新根 `N`（主版本号 ≥ 3）。`legacy:1.x`、`2.0.0` 不是。
 pub fn is_v3(version: &str) -> bool {
     version
         .split(['.', '-', '+'])
@@ -55,7 +50,7 @@ pub fn progress_path(n: &Path) -> PathBuf {
 }
 
 /// `{done, total, work}`：`done / total` 给人看；`work` 是转换做完的有界工作批次数，单调递增，
-/// 只随真实的工作增加（见 `atm_store::progress`）。旧文件没有 `work` 时按 0 读。
+/// 只随真实的工作增加。旧文件没有 `work` 时按 0 读。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counter {
     pub done: u64,
@@ -77,17 +72,6 @@ pub struct StartupProgress {
     pub progress: Counter,
     /// Unix 毫秒。只给人看，判定不用（判定只看 phase / done / total 有没有动）。
     pub updated_at: u64,
-}
-
-/// 进度与 `A` 都按共用的持久化契约写（[`crate::durable`]；W3 peer r1 P2-04）。
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    crate::durable::write_atomic(path, bytes)
-}
-
-/// 新进程写进度。写不成功调用方可以忽略：进度只是让 setup 多等一会儿的依据。
-pub fn write_progress(n: &Path, progress: &StartupProgress) -> io::Result<()> {
-    let bytes = serde_json::to_vec(progress).map_err(io::Error::other)?;
-    write_atomic(&progress_path(n), &bytes)
 }
 
 fn read_small(path: &Path) -> Option<Vec<u8>> {
@@ -310,47 +294,6 @@ impl ProgressWatch {
     }
 }
 
-/// `N` 里转换实际走到了哪一步（读 `M`；不打开任何库）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DurablePhase {
-    /// 没有 `M`：没开始转换，或 `N` 不存在。
-    None,
-    /// `M` 在，但还没到 PUBLISHED（SNAPSHOT / IMPORT / VERIFY / PUBLISHING / FAILED）。
-    Unpublished(String),
-    Published {
-        generation: String,
-    },
-    /// `M` 读不出或形状不对。下次启动按 S5 隔离，与 `A` 无关。
-    Unreadable,
-}
-
-pub fn durable_phase(n: &Path) -> DurablePhase {
-    let path = n.join(MANIFEST);
-    match fs::metadata(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return DurablePhase::None,
-        Err(_) => return DurablePhase::Unreadable,
-        Ok(_) => {}
-    }
-    let Some(manifest) =
-        read_small(&path).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-    else {
-        return DurablePhase::Unreadable;
-    };
-    let text = |key: &str| {
-        manifest
-            .get(key)
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-    };
-    match (text("phase"), text("generation")) {
-        (Some(phase), Some(generation)) if phase == "PUBLISHED" => {
-            DurablePhase::Published { generation }
-        }
-        (Some(phase), Some(_)) => DurablePhase::Unpublished(phase),
-        _ => DurablePhase::Unreadable,
-    }
-}
-
 /// 新进程放掉了 `N` 的准入（`N\runtime\service.lock` 没人持有）。锁文件不存在也算放掉了。
 pub fn admission_released(n: &Path) -> bool {
     let path = runtime(n).join("service.lock");
@@ -362,7 +305,7 @@ pub fn admission_released(n: &Path) -> bool {
 }
 
 /// 进程结束之后，系统释放它持有的文件锁是异步的（`LockFileEx` 的文档如此），刚确认进程退出时锁可能还在。
-/// 写 `A` 之前给它这么久放掉准入（W4i 的真实进程用例里实测到过）。
+/// 给它这么久放掉准入（W4i 的真实进程用例里实测到过）。
 pub const ADMISSION_GRACE: Duration = Duration::from_secs(10);
 
 /// 在 `timeout` 内等 [`admission_released`] 成立。
@@ -377,15 +320,6 @@ pub fn await_admission_released(n: &Path, timeout: Duration) -> bool {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-/// [`settle_for_rollback`] 做了什么。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RollbackAuthority {
-    /// 不写 `A`（还没发布、没转换过，或 `M` 读不出），附原因。
-    NotWritten(String),
-    /// 写了 `A=legacy by setup-rollback`，绑定这个 generation。
-    Written { generation: String },
 }
 
 /// Unix 毫秒 → `2026-10-07T01:02:03.004Z`（与 `toISOString` 同形）。
@@ -408,67 +342,6 @@ pub fn iso_utc(ms: u64) -> String {
         rem % 3600 / 60,
         rem % 60
     )
-}
-
-/// 07 §8：setup 回滚到 2.x、切换版本目录之前调用。
-///
-/// 1. 新进程必须已经放掉 `N` 的准入（给 [`ADMISSION_GRACE`] 等系统释放锁），否则拒绝（它可能还在写 `M`）。
-/// 2. 按 `M` 的实际阶段：没到 PUBLISHED（或没转换过）不写 `A`；PUBLISHED 了写
-///    `A={authority: legacy, by: setup-rollback, txn, at, generation}`，并带上原来 `A` 里同一个 generation
-///    下用户接受过的摘要——否则回滚后没动过 2.x 也会被当成「变了」而重转（07 §6，W3e）。
-///
-/// 可以重复调用：同一个 txn 再写一次结果相同。
-pub fn settle_for_rollback(n: &Path, txn: &str, at_ms: u64) -> Result<RollbackAuthority, String> {
-    if !await_admission_released(n, ADMISSION_GRACE) {
-        return Err(
-            "V3_STILL_ADMITTED: the new process still holds N\\runtime\\service.lock".into(),
-        );
-    }
-    let generation = match durable_phase(n) {
-        DurablePhase::None => {
-            return Ok(RollbackAuthority::NotWritten("no conversion in N".into()));
-        }
-        DurablePhase::Unpublished(phase) => {
-            return Ok(RollbackAuthority::NotWritten(format!(
-                "the conversion stopped at {phase}"
-            )));
-        }
-        DurablePhase::Unreadable => {
-            return Ok(RollbackAuthority::NotWritten(
-                "the manifest is unreadable; the next start quarantines the publication".into(),
-            ));
-        }
-        DurablePhase::Published { generation } => generation,
-    };
-    let previous: Option<serde_json::Value> =
-        read_small(&n.join(AUTHORITY)).and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    let accepted = previous
-        .as_ref()
-        .filter(|a| a.get("generation").and_then(|g| g.as_str()) == Some(generation.as_str()))
-        .and_then(|a| a.get("accepted_source_digest"))
-        .filter(|d| d.is_object())
-        .cloned()
-        .unwrap_or(serde_json::Value::Null);
-    let record = serde_json::json!({
-        "authority": "legacy",
-        "by": "setup-rollback",
-        "txn": txn,
-        "at": iso_utc(at_ms),
-        "generation": generation,
-        "accepted_source_digest": accepted,
-    });
-    let bytes = serde_json::to_vec(&record).map_err(|error| error.to_string())?;
-    write_atomic(&n.join(AUTHORITY), &bytes)
-        .map_err(|error| format!("AUTHORITY_WRITE: {error}"))?;
-    // 回到 2.x 就是以 2.x 为准：之前那次数据源冲突（等用户在 3.0 里选）随之了结。留着它，再升级时
-    // 3.0 会直接再问一次，而不是按 `A=legacy` 正常判定（没动过就接回、动过就重转、比较不了才再问）。
-    match fs::remove_file(runtime(n).join(STARTUP_STATE)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            return Err(format!("STARTUP_STATE_CLEAR: {error}"));
-        }
-        _ => {}
-    }
-    Ok(RollbackAuthority::Written { generation })
 }
 
 #[cfg(test)]
@@ -922,7 +795,8 @@ mod tests {
         let n = dir("progress");
         assert_eq!(read_progress(&n), None);
         let p = progress("T1", &me(), "SNAPSHOT", 2);
-        write_progress(&n, &p).unwrap();
+        fs::create_dir_all(runtime(&n)).unwrap();
+        fs::write(progress_path(&n), serde_json::to_vec(&p).unwrap()).unwrap();
         assert_eq!(read_progress(&n), Some(p));
         let text = fs::read_to_string(progress_path(&n)).unwrap();
         for key in [
@@ -941,100 +815,8 @@ mod tests {
         assert_eq!(read_progress(&n), None);
     }
 
-    fn manifest(n: &Path, phase: &str, generation: &str) {
-        fs::write(
-            n.join(MANIFEST),
-            serde_json::json!({"schema": 1, "phase": phase, "generation": generation}).to_string(),
-        )
-        .unwrap();
-    }
-
-    /// 回滚前按持久阶段：没转换、没发布、`M` 坏了都不写 `A`；发布了写 `A=legacy`，带上同一个 generation
-    /// 下接受过的摘要（别的 generation 的不带）；新进程还拿着准入就拒绝。
     #[test]
-    fn rollback_writes_the_authority_only_after_publish() {
-        let n = dir("rollback");
-        assert!(matches!(
-            settle_for_rollback(&n, "T1", 0),
-            Ok(RollbackAuthority::NotWritten(_))
-        ));
-        manifest(&n, "VERIFY", "G1");
-        assert_eq!(
-            durable_phase(&n),
-            DurablePhase::Unpublished("VERIFY".into())
-        );
-        assert!(
-            matches!(settle_for_rollback(&n, "T1", 0), Ok(RollbackAuthority::NotWritten(ref w)) if w.contains("VERIFY"))
-        );
-        assert!(!n.join(AUTHORITY).exists());
-        fs::write(n.join(MANIFEST), b"{").unwrap();
-        assert_eq!(durable_phase(&n), DurablePhase::Unreadable);
-        assert!(matches!(
-            settle_for_rollback(&n, "T1", 0),
-            Ok(RollbackAuthority::NotWritten(_))
-        ));
-        assert!(!n.join(AUTHORITY).exists());
-
-        manifest(&n, "PUBLISHED", "G1");
-        fs::write(
-            n.join(AUTHORITY),
-            serde_json::json!({"authority": "v3", "by": "user-choice", "txn": null, "at": "x",
-                "generation": "G1", "accepted_source_digest": {"r/projects": "ab"}})
-            .to_string(),
-        )
-        .unwrap();
-        let lock = fs::create_dir_all(runtime(&n))
-            .and_then(|()| fs::File::create(runtime(&n).join("service.lock")))
-            .unwrap();
-        lock.lock().unwrap();
-        assert!(!admission_released(&n));
-        assert!(
-            settle_for_rollback(&n, "T1", 0)
-                .unwrap_err()
-                .starts_with("V3_STILL_ADMITTED")
-        );
-        drop(lock);
-        assert!(admission_released(&n));
-        // W8b：之前那次数据源冲突随回滚了结（以 2.x 为准）；写 `A` 之后清掉启动状态。
-        fs::write(
-            runtime(&n).join(STARTUP_STATE),
-            br#"{"state":"SOURCE_CONFLICT","since":"x","generation":"G1","reason":"r"}"#,
-        )
-        .unwrap();
-        // W3 peer r1 P2-04：`A` 走共用的持久化契约——刷盘后 MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)，
-        // 是这次写入里唯一的一次改名。
-        let (written, ops) =
-            crate::durable::record(|| settle_for_rollback(&n, "T1", 1_790_000_000_004));
-        assert_eq!(
-            written.unwrap(),
-            RollbackAuthority::Written {
-                generation: "G1".into()
-            }
-        );
-        assert!(
-            matches!(&ops[..], [crate::durable::Op::Move { to, flags: 0x9, .. }] if *to == n.join(AUTHORITY)),
-            "{ops:?}"
-        );
-        assert!(!runtime(&n).join(STARTUP_STATE).exists());
-        let a: serde_json::Value =
-            serde_json::from_slice(&fs::read(n.join(AUTHORITY)).unwrap()).unwrap();
-        assert_eq!(a["authority"], "legacy");
-        assert_eq!(a["by"], "setup-rollback");
-        assert_eq!(a["txn"], "T1");
-        assert_eq!(a["generation"], "G1");
-        assert_eq!(a["at"], "2026-09-21T14:13:20.004Z");
-        assert_eq!(a["accepted_source_digest"]["r/projects"], "ab");
-
-        manifest(&n, "PUBLISHED", "G2");
-        settle_for_rollback(&n, "T2", 0).unwrap();
-        let a: serde_json::Value =
-            serde_json::from_slice(&fs::read(n.join(AUTHORITY)).unwrap()).unwrap();
-        assert_eq!(a["generation"], "G2");
-        assert!(a["accepted_source_digest"].is_null(), "{a}");
-    }
-
-    #[test]
-    fn only_major_3_and_later_carry_the_conversion() {
+    fn only_major_3_and_later_live_in_the_new_root() {
         for v3 in ["3.0.0", "3.1.2-beta.1", "10.0.0"] {
             assert!(is_v3(v3), "{v3}");
         }

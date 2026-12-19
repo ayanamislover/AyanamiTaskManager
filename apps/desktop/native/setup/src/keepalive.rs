@@ -171,7 +171,7 @@ pub fn settle(env: &Env, version: &str) {
     }
 }
 
-/// An undo, a reverse migration: put back what SNAPSHOT saw. `back_to` is the version the
+/// An undo: put back what SNAPSHOT saw. `back_to` is the version the
 /// pointer returns to (`None`: nothing was installed before).
 pub fn restore(env: &Env, kept: &Kept, back_to: Option<&str>) -> Result<(), String> {
     let s = scheduler(env);

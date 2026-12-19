@@ -10,7 +10,7 @@
 //! 不构造任何 Principal，不连服务。`--list` 只读，不取准入。
 
 use crate::{FAILED, OK, Out, USAGE, i18n, show};
-use atm_store::conversion::{self as cv, Layout, Quiesce};
+use atm_store::publication::{self as cv, Layout, Quiesce};
 use atm_store::recover::{self, RecoverError, RecoverOptions};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};

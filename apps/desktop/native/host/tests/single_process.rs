@@ -474,8 +474,7 @@ fn no_entry_opens_while_the_legacy_service_holds_its_lease() {
         "no 3.x lease either"
     );
 
-    // 2.x 退出（lease 放掉）：宿主下一次检查时开起来。这个旧根只有 lease、没有 registry，转换会按不支持的源拒绝，
-    // 所以连旧根一起移走，走全新安装；真实 2.x 根的转换在 runtime 的 `tests/handoff.rs`。
+    // 2.x 退出（lease 放掉）：宿主下一次检查时开起来。这个旧根没有数据，连它一起移走，走全新安装。
     std::fs::remove_dir_all(sandbox.legacy()).unwrap();
     let started = wait_for(Duration::from_secs(60), || descriptor(&sandbox.n()));
     assert!(
@@ -484,4 +483,38 @@ fn no_entry_opens_while_the_legacy_service_holds_its_lease() {
         sandbox.host_log()
     );
     assert_eq!(quit_and_wait(&sandbox, &mut child), Some(0));
+}
+
+/// 只有 2.x 的数据（ATM-D-806）：宿主停下、写下给桥与 CLI 看的原因，不开入口、不建库，旧数据一个字节不动。
+#[test]
+fn only_2x_data_stops_the_service_and_leaves_the_old_root_alone() {
+    let sandbox = Sandbox::new("legacy-data");
+    let registry = sandbox.legacy().join("registry").join("registry.sqlite");
+    std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    std::fs::write(&registry, b"2.x data").unwrap();
+
+    let mut child = sandbox.start();
+    let notice = sandbox.n().join("runtime").join("legacy-data.json");
+    assert!(
+        wait_for(Duration::from_secs(60), || notice.is_file().then_some(())).is_some(),
+        "{}",
+        sandbox.host_log()
+    );
+    assert!(
+        wait_for(Duration::from_secs(10), || sandbox
+            .host_log()
+            .contains("LEGACY_DATA_ONLY")
+            .then_some(()))
+        .is_some(),
+        "{}",
+        sandbox.host_log()
+    );
+    assert!(descriptor(&sandbox.n()).is_none(), "no entry");
+    assert!(!sandbox.n().join("data").exists(), "no empty database");
+    assert_eq!(quit_and_wait(&sandbox, &mut child), Some(0));
+    assert_eq!(
+        files_under(&sandbox.legacy()),
+        std::slice::from_ref(&registry)
+    );
+    assert_eq!(std::fs::read(&registry).unwrap(), b"2.x data");
 }

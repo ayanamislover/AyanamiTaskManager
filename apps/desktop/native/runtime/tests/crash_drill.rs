@@ -27,7 +27,6 @@ use std::time::{Duration, Instant};
 use atm_domain::principal::{Principal, UiSurface};
 use atm_runtime::dispatch::process::{Native, Probe as _};
 use atm_runtime::sync::transport::{HttpRequest, Transport as _};
-use atm_runtime::{Background, Started};
 use relay::MemoryRelay;
 use relay::world::{Phone, phone_for};
 use serde_json::{Value, json};
@@ -217,15 +216,7 @@ fn launch(n: &Path, l: &Path, claude: &Path, log: &Path) -> Child {
 }
 
 fn in_process(o: &atm_runtime::Options) -> atm_runtime::Serving {
-    let s = match atm_runtime::start(o).unwrap() {
-        Started::Serving(s) => s,
-        Started::Conflict(c) => panic!("conflict: {}", c.state.reason),
-    };
-    assert_eq!(
-        s.background(Duration::from_secs(120)),
-        Some(Background::Unchanged)
-    );
-    s
+    atm_runtime::start(o).unwrap()
 }
 
 fn mobile(relay: &MemoryRelay, claude: &Path) -> atm_runtime::entries::Mobile {
@@ -286,7 +277,7 @@ fn dump_of(path: &Path) -> Value {
 #[test]
 fn a_hard_crash_mid_dispatch_and_mid_ack_recovers_sync_acks_and_the_queue() {
     let d = dir("crash-drill");
-    let (n, l) = (d.join("N"), legacy_root(&d));
+    let (n, l) = (d.join("N"), d.join("L-missing"));
     let work = d.join("work");
     std::fs::create_dir_all(&work).unwrap();
     // 每个用例一份假 claude 的副本：没结束干净的会话只锁住它，锁不住 cargo 要重写的那个 exe。

@@ -14,7 +14,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use serde_json::Value;
 use sha2::Digest;
 
@@ -141,76 +141,28 @@ fn fingerprint(roots: &[&Path]) -> BTreeMap<PathBuf, (u64, std::time::SystemTime
     out
 }
 
-/// 按仓库里 2.x 自己的迁移文件建库并登记（同 store 的 `tests/probe.rs`）。
-fn legacy_db(path: &Path, kind: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../migrations")
-        .join(kind);
-    let mut files: Vec<PathBuf> = fs::read_dir(&root)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    files.sort();
-    let c = Connection::open(path).unwrap();
-    c.execute_batch(
-        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL,
-           content_sha256 TEXT NOT NULL, hash_origin TEXT NOT NULL CHECK(hash_origin IN ('APPLIED','LEGACY_BASELINE_UNVERIFIED')))",
-    )
-    .unwrap();
-    for f in files {
-        let name = f.file_name().unwrap().to_string_lossy().into_owned();
-        let version: i64 = name[..4].parse().unwrap();
-        let sql = fs::read(&f).unwrap();
-        let sha: String = sha2::Sha256::digest(&sql)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        c.execute_batch(std::str::from_utf8(&sql).unwrap()).unwrap();
-        c.execute(
-            "INSERT INTO schema_migrations VALUES (?1, ?2, ?3, ?4, 'APPLIED')",
-            params![version, name, T, sha],
-        )
-        .unwrap();
-    }
-}
-
-/// 标准 base64（带补位），同步密文文件里的写法。
-fn base64(bytes: &[u8]) -> String {
-    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(A[((n >> (18 - 6 * i)) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
+/// 2.x 的数据根：探测只看有没有 `registry\registry.sqlite`，内容不读。
 fn legacy_root(l: &Path) {
-    legacy_db(&l.join("registry").join("registry.sqlite"), "registry");
-    legacy_db(&l.join("knowledge").join("knowledge.sqlite"), "knowledge");
-    legacy_db(
-        &l.join("projects").join("P1").join("project.sqlite"),
-        "project",
-    );
+    fs::create_dir_all(l.join("registry")).unwrap();
+    fs::write(l.join("registry").join("registry.sqlite"), b"2.x data").unwrap();
+}
+
+/// 已发布的 3.x 数据根。
+fn published(n: &Path) -> atm_store::publication::Layout {
+    let layout = atm_store::publication::Layout::new(n);
+    atm_store::publication::fresh_install(&layout, "01GENERATION", T).unwrap();
+    layout
 }
 
 #[test]
-fn a_bound_probe_checks_the_2x_root_in_process_and_writes_only_its_report() {
+fn a_bound_probe_checks_the_data_in_process_and_writes_only_its_report() {
     let install = Install::new("ok");
+    // 旁边留着转换过的旧 2.x 目录：不影响升级。
     legacy_root(&install.legacy());
+    published(&install.n());
     install.journal("txn-1", VERSION, "PROBE");
     let lock = install.hold_lock();
-    assert_eq!(install.probe("txn-1"), 0);
+    assert_eq!(install.probe("txn-1"), 0, "{:?}", install.report("txn-1"));
     drop(lock);
     let report = install.report("txn-1").expect("the report");
     assert_eq!(
@@ -228,15 +180,8 @@ fn a_bound_probe_checks_the_2x_root_in_process_and_writes_only_its_report() {
         ),
         "{report}"
     );
-    assert_eq!(report["startup"], "FIRST_CONVERSION");
-    let scopes: Vec<&str> = report["databases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| d["scope"].as_str().unwrap())
-        .collect();
-    assert_eq!(scopes, ["registry", "knowledge", "project"]);
-    assert!(!install.n().exists(), "the probe created N");
+    assert_eq!(report["startup"], "PUBLISHED");
+    assert_eq!(report["databases"][0]["scope"], "v3", "{report}");
     // 安装根里除了报告也没多出东西（没有日志、没有租约）。
     let state: Vec<String> = fs::read_dir(install.install_root().join("state"))
         .unwrap()
@@ -245,16 +190,35 @@ fn a_bound_probe_checks_the_2x_root_in_process_and_writes_only_its_report() {
     assert_eq!(state.len(), 3, "{state:?}");
 }
 
+/// 只有 2.x 的数据（ATM-D-806）：这个版本不能转换，探测就拒绝，setup 因此不切换版本。
+#[test]
+fn only_2x_data_fails_the_probe_and_creates_nothing() {
+    let install = Install::new("legacy-only");
+    legacy_root(&install.legacy());
+    install.journal("txn-1", VERSION, "PROBE");
+    let lock = install.hold_lock();
+    assert_eq!(install.probe("txn-1"), 4);
+    drop(lock);
+    let report = install.report("txn-1").expect("the report");
+    assert_eq!(
+        (&report["ok"], &report["code"], &report["scope"]),
+        (
+            &Value::Bool(false),
+            &Value::from("LEGACY_DATA_ONLY"),
+            &Value::from("legacy")
+        ),
+        "{report}"
+    );
+    assert!(!install.n().exists(), "the probe created N");
+}
+
 #[test]
 fn data_this_version_cannot_open_fails_the_probe_with_a_code_and_a_scope() {
     let install = Install::new("future");
-    legacy_root(&install.legacy());
-    Connection::open(install.legacy().join("registry").join("registry.sqlite"))
+    let layout = published(&install.n());
+    Connection::open(layout.database())
         .unwrap()
-        .execute(
-            "INSERT INTO schema_migrations VALUES (99, '0099_from_the_future.sql', ?1, 'ab', 'APPLIED')",
-            [T],
-        )
+        .execute_batch("UPDATE schema_migrations SET version = 99 WHERE version = (SELECT max(version) FROM schema_migrations)")
         .unwrap();
     install.journal("txn-1", VERSION, "PROBE");
     let lock = install.hold_lock();
@@ -265,41 +229,8 @@ fn data_this_version_cannot_open_fails_the_probe_with_a_code_and_a_scope() {
         (&report["ok"], &report["code"], &report["scope"]),
         (
             &Value::Bool(false),
-            &Value::from("LEGACY_SCHEMA_UNKNOWN"),
-            &Value::from("registry")
-        ),
-        "{report}"
-    );
-
-    // 同步密文用的是这个 Windows 账户真实的 DPAPI 自检：这个账户封的放行，解不开的拒绝。
-    let install = Install::new("secrets");
-    legacy_root(&install.legacy());
-    fs::create_dir_all(install.legacy().join("sync")).unwrap();
-    let secrets = install.legacy().join("sync").join("secrets.dpapi.json");
-    let sealed =
-        base64(&atm_sync::dpapi::protect(b"relay token", atm_sync::dpapi::ENTROPY).unwrap());
-    fs::write(
-        &secrets,
-        serde_json::json!({ "relayToken": sealed }).to_string(),
-    )
-    .unwrap();
-    install.journal("txn-2", VERSION, "PROBE");
-    let lock = install.hold_lock();
-    assert_eq!(install.probe("txn-2"), 0, "{:?}", install.report("txn-2"));
-    let other = base64(b"not sealed by this account");
-    fs::write(
-        &secrets,
-        serde_json::json!({ "relayToken": sealed, "deviceKey": other }).to_string(),
-    )
-    .unwrap();
-    assert_eq!(install.probe("txn-2"), 4);
-    drop(lock);
-    let report = install.report("txn-2").expect("the report");
-    assert_eq!(
-        (&report["code"], &report["scope"]),
-        (
-            &Value::from("SYNC_SECRETS_UNREADABLE"),
-            &Value::from("sync")
+            &Value::from("V3_SCHEMA_UNKNOWN"),
+            &Value::from("v3")
         ),
         "{report}"
     );

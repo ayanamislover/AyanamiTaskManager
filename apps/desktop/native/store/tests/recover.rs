@@ -2,7 +2,7 @@
 //! 换新 instance_epoch、固定选中的备份、中断后续做、服务启动时收尾。
 
 use atm_store::backup::create_backup;
-use atm_store::conversion::{self as cv, Layout, ManifestState, Startup};
+use atm_store::publication::{self as cv, Layout, ManifestState, Startup};
 use atm_store::recover::{self, RecoverError, RecoverOptions, Step};
 use atm_store::{Config, Store};
 use rusqlite::Connection;
@@ -462,9 +462,30 @@ fn the_damaged_state_round_trips_and_a_broken_file_still_counts() {
     }
     cv::clear_damaged(&layout).unwrap();
     assert_eq!(cv::read_damaged(&layout), None);
-    // 损坏状态不进启动状态：store 与 CLI 把那里不认识的状态都当作数据源冲突。
+}
+
+/// ATM-D-806：`runtime\legacy-data.json` 的读写，规则与损坏状态相同：再记保留最早的时间；文件在却读不出或内容不对
+/// 仍算有；删掉之后才是没有。两份记录互不影响。
+#[test]
+fn the_legacy_data_record_round_trips_and_a_broken_file_still_counts() {
+    let layout = Layout::new(dir("legacy-data-state"));
+    assert_eq!(cv::read_legacy_data(&layout), None);
+    cv::clear_legacy_data(&layout).unwrap();
+    let first = cv::enter_legacy_data(&layout, "not converted", T0).unwrap();
+    assert_eq!(cv::read_legacy_data(&layout), Some(first));
+    let again = cv::enter_legacy_data(&layout, "stopped at IMPORT", T1).unwrap();
+    assert_eq!(
+        (again.since.as_str(), again.reason.as_str()),
+        (T0, "stopped at IMPORT")
+    );
+    for broken in [&b"{not json"[..], b"[]", b""] {
+        std::fs::write(layout.runtime().join(cv::LEGACY_DATA), broken).unwrap();
+        assert!(cv::read_legacy_data(&layout).is_some());
+    }
     cv::enter_damaged(&layout, GEN, "x", T0, None).unwrap();
-    assert_eq!(cv::read_startup_state(&layout), None);
+    cv::clear_legacy_data(&layout).unwrap();
+    assert_eq!(cv::read_legacy_data(&layout), None);
+    assert!(cv::read_damaged(&layout).is_some());
 }
 
 /// W8 关口 peer r11 P2-01d：atm-mcp 的用例读同一批字节（`atm_damaged_state::corpus`），

@@ -1,4 +1,4 @@
-//! atm-setup: install, update, migrate from Squirrel, roll back, repair, recover, uninstall
+//! atm-setup: install, update, roll back, repair, recover, uninstall
 //! (de-electron plan v9 §6). Replaces Squirrel's Update.exe and electron-winstaller.
 #![windows_subsystem = "windows"]
 
@@ -16,7 +16,6 @@ mod procs;
 mod quiesce;
 mod register;
 mod registry;
-mod reverse;
 mod runtime;
 mod shortcut;
 mod snapshot;
@@ -215,6 +214,16 @@ fn real_main() -> i32 {
             return EXIT_FAILED;
         }
     };
+    // Anything before 3.0 is refused here, before the log, the lock or `state\` exist (ATM-D-806).
+    if matches!(
+        args.command.as_str(),
+        "install" | "recover" | "rollback" | "repair"
+    ) && let Some(why) = legacy::refuse(&env)
+    {
+        log::set_quiet(args.quiet);
+        log::warn(&why);
+        return EXIT_FAILED;
+    }
     // The temporary uninstall copy logs next to itself only; the root is going away.
     if !args.from_temp {
         log::init(&env.state_dir(), args.quiet);

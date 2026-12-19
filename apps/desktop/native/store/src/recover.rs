@@ -25,8 +25,8 @@ use crate::backup::{
     BackupError, FileEntry, MANIFEST_FORMAT, attachments_digest, copy_tree, hash_file, list_tree,
     side_reader,
 };
-use crate::conversion::{Layout, ManifestState, clear_damaged, read_manifest};
 use crate::events::{EventError, append_global, ulid};
+use crate::publication::{Layout, ManifestState, clear_damaged, read_manifest};
 use crate::restore::allocate_generation;
 use atm_install_state::is_path_name;
 use rusqlite::{Connection, OptionalExtension, params};

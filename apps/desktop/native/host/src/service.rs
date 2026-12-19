@@ -1,36 +1,32 @@
 //! 进程内的 ATM 3 服务（W5a）：宿主链接 `atm-runtime`，在自己的工作线程上跑 [`atm_runtime::start`]，
-//! 事件循环与托盘不等它（转换可能要几分钟）。不再拉起 Node core，宿主与服务之间也没有进程间的帧协议。
+//! 事件循环与托盘不等它。不再拉起 Node core，宿主与服务之间也没有进程间的帧协议。
 //!
-//! - 开着的入口（[`Serving`]）与数据源冲突时的准入（[`Conflicted`]）都由宿主持有到退出；
-//!   丢弃 `Serving` 走 runtime 的有序关闭：后台比较不再动手 → 撤入口 → 最后放准入。
+//! - 开着的入口（`Serving`）由宿主持有到退出；丢弃它走 runtime 的有序关闭：撤入口 → 最后放准入。
 //! - 文件归属：服务的一切在新根 `N`；宿主自己的日志、`host.json`、WebView2 数据也在 `N`（06 §8、05 §2 R 类）。
 //!   旧根 `L` 只用它的路径给单实例互斥与管道起名（setup 的 QUIT、launcher 的 SHOW / WAKE 照旧找得到），不写任何文件。
 
 use std::sync::Arc;
-use std::sync::mpsc;
 use std::time::Duration;
 
-use atm_runtime::{Background, BootError, Event, Handoff, Options, Started};
+use atm_runtime::{BootError, Event, Handoff, Options, Serving};
 use tao::event_loop::EventLoopProxy;
 
 use crate::app::UserEvent;
 use crate::paths::Layout;
 
 /// 一次启动的结果，经事件循环交回宿主。
-pub struct Booted(pub Result<Started, BootError>);
+pub struct Booted(pub Result<Serving, BootError>);
 
 impl std::fmt::Debug for Booted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.0 {
-            Ok(Started::Serving(s)) => write!(f, "Serving(127.0.0.1:{})", s.port()),
-            Ok(Started::Conflict(c)) => write!(f, "Conflict({})", c.state.reason),
+            Ok(s) => write!(f, "Serving(127.0.0.1:{})", s.port()),
             Err(e) => write!(f, "Failed({e})"),
         }
     }
 }
 
 /// 启动参数。`L` 是宿主一直用的数据根（`ATM_DATA_DIR` 可覆盖），`N` 是 3.x 根（`ATM3_DATA_DIR` 可覆盖）。
-/// 正式宿主允许转换真实的 2.x 根（conversion 的真实根保护只拦开发与演练入口）。
 ///
 /// 托盘计数与通知经 `proxy` 交回事件循环（观察器在服务的线程上，toast 与托盘菜单在 UI 线程上做）。
 pub fn options(
@@ -53,11 +49,7 @@ pub fn options(
         version: version.to_string(),
         handoff,
         quiesce: Box::new(move || atm_runtime::legacy_quiesce(&quiesce_root)),
-        allow_real_data_root: true,
-        real_data_root: None,
-        secrets_check: Some(atm_runtime::secrets::check),
         sweep_every: Duration::from_secs(60),
-        drill: atm_runtime::Drill::default(),
         observe,
         notify: Some(Arc::new(move |observation| {
             let _ = proxy.send_event(UserEvent::Observed(observation));
@@ -107,7 +99,7 @@ fn mobile(layout: &Layout, version: &str) -> atm_runtime::entries::Mobile {
 }
 
 /// 退出时等一个已经开始开放入口的启动做完的上限。开放入口的几步（lease、HTTP、daemon.json、调度器）正常
-/// 是毫秒级；转换不算在内（还没开始开放入口的启动不等，转换的每一步都能续做，07 §4）。
+/// 是毫秒级；还没开始开放入口的启动不等，它的每一步都能续做（07 §4）。
 pub const OPENING_WAIT: Duration = Duration::from_secs(30);
 
 /// 启动线程与事件循环之间的交接（peer W6 r8）。结果放在这里，事件只是通知；退出这一侧也从这里拿。
@@ -219,9 +211,9 @@ impl<T> BootSlot<T> {
     }
 }
 
-/// 收掉一个没人接手的启动结果：开着的入口按顺序撤下，冲突时的准入放掉。
+/// 收掉一个没人接手的启动结果：开着的入口按顺序撤下。
 pub fn settle(booted: Booted, log_root: &std::path::Path) {
-    if let Ok(Started::Serving(serving)) = booted.0 {
+    if let Ok(serving) = booted.0 {
         let root = log_root.to_path_buf();
         serving.stop(&move |e| crate::log(&root, &format!("runtime: {e:?}")));
     }
@@ -253,49 +245,6 @@ pub fn spawn(
     }
 }
 
-/// 用户对数据源冲突的选择（W8h）：在启动线程上落下选择，再照常启动一次，结果同样交给交接槽。
-/// `held` 是还持有准入的冲突；后台比较才发现的冲突（入口已撤、服务已停）没有它，这时先启动一次拿到冲突。
-/// 选择做不成（比如沿用 3.0 但它是从别的数据根转换来的）就以启动失败交回：下一次启动还是冲突，再问一次。
-pub fn spawn_choice(
-    mut options: Options,
-    attempt: u64,
-    proxy: EventLoopProxy<UserEvent>,
-    slot: Arc<BootSlot<Booted>>,
-    held: Option<atm_runtime::Conflicted>,
-    choice: atm_runtime::SourceChoice,
-) {
-    let fallback = (proxy.clone(), slot.clone());
-    gate(&mut options, &slot);
-    let started = std::thread::Builder::new()
-        .name("atm-boot".into())
-        .spawn(move || {
-            let conflicted = match held {
-                Some(held) => held,
-                None => match atm_runtime::start(&options) {
-                    Ok(Started::Conflict(c)) => c,
-                    // 冲突已经不在了（别处做了决定）：照常交回这次启动的结果。
-                    other => {
-                        if hand_over(&options, &slot, Booted(other)) {
-                            let _ = proxy.send_event(UserEvent::Booted(attempt));
-                        }
-                        return;
-                    }
-                },
-            };
-            let result = Booted(conflicted.choose(&options, choice));
-            if hand_over(&options, &slot, result) {
-                let _ = proxy.send_event(UserEvent::Booted(attempt));
-            }
-        });
-    if let Err(error) = started {
-        let failed = BootError::Failed(format!("spawn the boot thread: {error}"));
-        let (proxy, slot) = fallback;
-        if slot.finish(Booted(Err(failed))).is_none() {
-            let _ = proxy.send_event(UserEvent::Booted(attempt));
-        }
-    }
-}
-
 /// 让 runtime 开放入口之前先问交接槽：已经在退出就不开（[`BootSlot::begin_opening`]）。
 fn gate(options: &mut Options, slot: &Arc<BootSlot<Booted>>) {
     let slot = slot.clone();
@@ -304,12 +253,7 @@ fn gate(options: &mut Options, slot: &Arc<BootSlot<Booted>>) {
 
 /// 在当前线程上启动一次，结果交给交接槽；正在退出就自己收尾。返回 true 时调用方要通知事件循环。
 fn boot(options: &Options, slot: &BootSlot<Booted>) -> bool {
-    hand_over(options, slot, Booted(atm_runtime::start(options)))
-}
-
-/// 把一次启动的结果交给交接槽；正在退出就自己收尾。返回 true 时调用方要通知事件循环。
-fn hand_over(options: &Options, slot: &BootSlot<Booted>, result: Booted) -> bool {
-    match slot.finish(result) {
+    match slot.finish(Booted(atm_runtime::start(options))) {
         None => true,
         Some(left) => {
             settle(left, &options.n);
@@ -317,17 +261,6 @@ fn hand_over(options: &Options, slot: &BootSlot<Booted>, result: Booted) -> bool
             false
         }
     }
-}
-
-/// 等后台比较的结论（入口开着、比较还在跑），交回事件循环。
-pub fn watch_background(receiver: mpsc::Receiver<Background>, proxy: EventLoopProxy<UserEvent>) {
-    let _ = std::thread::Builder::new()
-        .name("atm-compare-watch".into())
-        .spawn(move || {
-            if let Ok(outcome) = receiver.recv() {
-                let _ = proxy.send_event(UserEvent::Background(outcome));
-            }
-        });
 }
 
 #[cfg(test)]
@@ -458,11 +391,7 @@ mod tests {
             version: "3.0.0-test".into(),
             handoff: None,
             quiesce: Box::new(move || atm_runtime::legacy_quiesce(&quiesce_root)),
-            allow_real_data_root: false,
-            real_data_root: None,
-            secrets_check: Some(atm_runtime::secrets::check),
             sweep_every: Duration::from_secs(3600),
-            drill: atm_runtime::Drill::default(),
             observe: Arc::new(move |e| {
                 if !after_gate && e == atm_runtime::Event::Descriptor {
                     std::process::exit(0);

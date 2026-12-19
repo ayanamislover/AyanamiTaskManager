@@ -61,7 +61,7 @@ pub fn preview(n: &Path) {
 /// language. Only the primary instance calls this.
 pub fn start(n: &Path) -> Language {
     match atm_locale::first_run(n, || {
-        atm_store::conversion::had_data(&atm_store::conversion::Layout::new(n))
+        atm_store::publication::had_data(&atm_store::publication::Layout::new(n))
     }) {
         Ok(FirstRun::Written { had_data }) => crate::log(
             n,
@@ -102,8 +102,8 @@ pub fn settle(n: &Path, language: &mut Language) {
         return;
     }
     let converted =
-        match atm_store::conversion::read_manifest(&atm_store::conversion::Layout::new(n)) {
-            atm_store::conversion::ManifestState::Present(m) => m.source_root.is_some(),
+        match atm_store::publication::read_manifest(&atm_store::publication::Layout::new(n)) {
+            atm_store::publication::ManifestState::Present(m) => m.source_root.is_some(),
             _ => false,
         };
     match atm_locale::settle_notice(n, language.resolved, converted) {

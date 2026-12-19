@@ -1,14 +1,8 @@
-//! QUIESCE / UNDO_STOP / R_QUIESCE: stop the running service before the pointer moves.
+//! QUIESCE / UNDO_STOP: stop the running service before the pointer moves.
 //!
 //! New-style: QUIT over the second-instance pipe, the host shuts the core down gracefully
-//! (lease released, daemon.json cleared). Electron 1.x does not know that pipe: the user is
-//! asked to quit it from the tray, and only an explicit `--force` terminates it — by pid
-//! *and* creation time, never by name.
-//!
-//! Electron-as-node MCP bridges left over from old Agent sessions are not waited for: they
-//! hold no lease, read daemon.json on every call, and wake through `current`, which by then
-//! is the root launcher. Waiting for them would wait on Agent sessions (plan v9 deviation,
-//! recorded in ATM).
+//! (lease released, daemon.json cleared); `--force` terminates what does not — by pid *and*
+//! creation time, never by name.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -17,9 +11,9 @@ use atm_install_state::ProcessIdentity;
 use atm_install_state::ipc::{self, Command};
 
 use crate::env::Env;
+use crate::fsx;
 use crate::procs::{self, Proc};
 use crate::runtime::Layout;
-use crate::{fsx, legacy, log, runtime};
 
 fn file_name_is(path: &Option<std::path::PathBuf>, name: &str) -> bool {
     path.as_ref()
@@ -191,94 +185,6 @@ pub fn stop_new_style(env: &Env, force: bool, timeout: Duration) -> Result<(), S
         Err("QUIESCE_PRIMARY_UNKNOWN: a host holds the single-instance lock and is not the recorded one".into())
     } else {
         Err("QUIESCE_TERMINATE_FAILED".into())
-    }
-}
-
-/// Electron 1.x app processes (main + renderer/GPU helpers), told apart from lingering
-/// Electron-as-node MCP bridges by the process tree: the app has helpers or holds the lease,
-/// a bridge is a lone child of an Agent.
-pub fn legacy_app(env: &Env, before_ms: u64) -> Vec<Proc> {
-    let all = procs::snapshot();
-    let current_exe = env.current_link().join(crate::env::LAUNCHER);
-    let isolated = legacy::isolated_dir(&env.rollback_dir());
-    // Squirrel's updater: no lease, no helpers, not under an app dir — and it rebuilds
-    // `app-*` directories and entries while it runs, so it is always part of the app.
-    let updater = env.install_root.join("Update.exe");
-    let is_updater = |proc: &Proc| {
-        proc.image.as_ref().is_some_and(|image| {
-            fsx::same_path(image, &updater)
-                || (fsx::is_within(image, &isolated) && file_name_is(&proc.image, "Update.exe"))
-        })
-    };
-    let is_candidate = |proc: &Proc| {
-        let Some(image) = &proc.image else {
-            return false;
-        };
-        let in_electron_dir = fsx::list_dir(&env.install_root)
-            .iter()
-            .filter(|dir| legacy::is_electron_dir(dir))
-            .any(|dir| fsx::is_within(image, dir));
-        let via_current = fsx::same_path(image, &current_exe) && proc.started_at_ms() < before_ms;
-        in_electron_dir || via_current || fsx::is_within(image, &isolated)
-    };
-    let candidates: Vec<&Proc> = all.iter().filter(|proc| is_candidate(proc)).collect();
-    let lease = runtime::lease_holder(&env.runtime_dir());
-    candidates
-        .iter()
-        .filter(|proc| {
-            Some(proc.pid) == lease
-                || candidates.iter().any(|other| other.pid == proc.parent)
-                || candidates.iter().any(|other| other.parent == proc.pid)
-        })
-        .map(|proc| (*proc).clone())
-        .chain(all.iter().filter(|proc| is_updater(proc)).cloned())
-        .collect()
-}
-
-pub fn stop_legacy(
-    env: &Env,
-    force: bool,
-    before_ms: u64,
-    timeout: Duration,
-) -> Result<(), String> {
-    let deadline = Instant::now() + timeout;
-    let mut asked = false;
-    loop {
-        let app = legacy_app(env, before_ms);
-        if app.is_empty() {
-            return Ok(());
-        }
-        if force {
-            say!(
-                "quiesce legacy: --force, terminating {} process(es)",
-                app.len()
-            );
-            // Main process first (it has no candidate parent), helpers follow it down.
-            for proc in app
-                .iter()
-                .filter(|proc| !app.iter().any(|other| other.pid == proc.parent))
-            {
-                procs::terminate(&proc.identity());
-            }
-            for proc in &app {
-                procs::terminate(&proc.identity());
-            }
-            let identities: Vec<ProcessIdentity> = app.iter().map(Proc::identity).collect();
-            if !procs::wait_all_gone(&identities, Duration::from_secs(10)) {
-                return Err("QUIESCE_TERMINATE_FAILED".into());
-            }
-            continue;
-        }
-        if Instant::now() >= deadline {
-            return Err(crate::i18n::LEGACY_STILL_RUNNING.get().into());
-        }
-        if !asked || Instant::now() + Duration::from_secs(1) >= deadline {
-            asked = true;
-            if !log::confirm(crate::i18n::LEGACY_QUIT_PROMPT.get()) {
-                return Err("LEGACY_QUIT_DECLINED".into());
-            }
-        }
-        std::thread::sleep(Duration::from_millis(500));
     }
 }
 

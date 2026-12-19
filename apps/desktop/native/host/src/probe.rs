@@ -1,6 +1,6 @@
 //! `--health-probe --txn <id>` (de-electron §6 step 4; 3.0: 方案 §6 PROBE): can this staged version run on
 //! this machine and this data? Setup runs it while the old version keeps serving, so it is read-only end to
-//! end: no window, tray, pipe or lease, no service, no conversion, and nothing written under either data root —
+//! end: no window, tray, pipe or lease, no service, and nothing written under either data root —
 //! not even logs. The data check runs in this process (`atm_store::probe`, W8a: there is no Node core to
 //! ask). The only output is the report in `<installRoot>\state\health\probe-<txn>.json` and the exit code.
 
@@ -68,12 +68,7 @@ pub fn run(layout: &Layout, install_root: &Path, version: &str, txn: &str) -> i3
         .join(atm_install_state::STATE_DIR)
         .join("health")
         .join(format!("probe-read-{txn}"));
-    let data = atm_store::probe::run(
-        &layout.v3_root,
-        &layout.data_dir,
-        &scratch,
-        Some(atm_runtime::secrets::check),
-    );
+    let data = atm_store::probe::run(&layout.v3_root, &layout.data_dir, &scratch);
     let _ = std::fs::remove_dir_all(&scratch);
     let report = report(txn, version, &webview, &data);
     let ok = report["ok"] == Value::Bool(true);

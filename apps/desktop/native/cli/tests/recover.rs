@@ -6,7 +6,7 @@
 mod support;
 
 use atm_store::backup::create_backup;
-use atm_store::conversion::{self as cv, Layout};
+use atm_store::publication::{self as cv, Layout};
 use atm_store::{Config, Store};
 use serde_json::Value;
 use std::io::{Read, Write};

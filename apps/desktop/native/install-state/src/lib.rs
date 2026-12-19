@@ -52,11 +52,13 @@ pub enum TxnKind {
     /// First install or an update between new-style versions.
     #[default]
     Install,
-    /// From a Squirrel/Electron 1.x install to the new layout (§6 steps 6–8).
+    /// From a Squirrel/Electron 1.x install to the new layout. Only the setups up to 3.5.0 write
+    /// it (ATM-D-806); like `Legacy` and the states of both, it stays readable so an unfinished
+    /// one is recognised and refused instead of read as a corrupt journal.
     Migrate,
     /// Active rollback to `app.json.previous`: an ordinary activation (§6).
     Activate,
-    /// Back to Electron: the reverse migration with its own steps and UNDO_LEGACY.
+    /// Back to Electron, the reverse of `Migrate`.
     Legacy,
     /// Removing the install (user data stays). Its journal entry is the barrier that keeps
     /// every start out while files are deleted, and what a re-run resumes from.
@@ -296,7 +298,7 @@ fn is_version(version: &str) -> bool {
 }
 
 /// setup 记下的 Electron 1.x 安装：`legacy:<1.x 版本>`（迁移前的 `from`、迁移后的 `previous`、
-/// 反向迁移的 `to` 与之后的 `current`）。setup 的 `legacy::LEGACY_PREFIX` 就是它。
+/// 反向迁移的 `to` 与之后的 `current`）。3.5.0 之后的 setup 只认得、不再写。
 pub const LEGACY_PREFIX: &str = "legacy:";
 
 /// 版本引用：普通版本号，或恰好一个 [`LEGACY_PREFIX`] 加普通版本号（W4i peer r4 P1-01：setup 自己写出的

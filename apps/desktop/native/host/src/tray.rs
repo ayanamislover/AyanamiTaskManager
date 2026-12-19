@@ -15,9 +15,9 @@ pub struct Snapshot {
     pub waiting: u64,
     pub pending_update: Option<String>,
     pub notification_mode: String,
-    /// 数据源冲突，等用户选（07 §7）。宿主自己设，不来自核心的快照。
+    /// 只有 2.x 的数据，要先装能转换的版本（ATM-D-806）。宿主自己设，不来自核心的快照。
     #[serde(skip)]
-    pub needs_source: bool,
+    pub legacy_data: bool,
     /// 已发布的库读不出，等用户恢复（W8f-3）。宿主自己设。
     #[serde(skip)]
     pub damaged: bool,
@@ -34,7 +34,7 @@ pub enum Action {
 }
 
 pub const OPEN: &str = "atm.open";
-pub const SOURCE: &str = "atm.source";
+pub const NOTICE: &str = "atm.notice";
 pub const QUICK: &str = "atm.quick";
 pub const SETTINGS: &str = "atm.settings";
 pub const UPDATE: &str = "atm.update";
@@ -47,7 +47,7 @@ const MODES: [(&str, &str, Text); 3] = [
 
 pub fn action(id: &MenuId) -> Option<Action> {
     Some(match id.as_ref() {
-        OPEN | SOURCE => Action::Open,
+        OPEN | NOTICE => Action::Open,
         QUICK => Action::QuickTask,
         SETTINGS => Action::Settings,
         UPDATE => Action::InstallUpdate,
@@ -82,15 +82,15 @@ fn lines(snapshot: &Snapshot, lang: Lang) -> Vec<Line> {
     let mut lines = Vec::new();
     if snapshot.damaged {
         lines.push(Line::Item(
-            Some(SOURCE),
+            Some(NOTICE),
             i18n::TRAY_DAMAGED.pick(lang).into(),
             true,
         ));
         lines.push(Line::Separator);
-    } else if snapshot.needs_source {
+    } else if snapshot.legacy_data {
         lines.push(Line::Item(
-            Some(SOURCE),
-            i18n::TRAY_NEEDS_SOURCE.pick(lang).into(),
+            Some(NOTICE),
+            i18n::TRAY_LEGACY_DATA.pick(lang).into(),
             true,
         ));
         lines.push(Line::Separator);
@@ -175,13 +175,13 @@ pub fn icon() -> Option<Icon> {
     Icon::from_resource(1, Some((20, 20))).ok()
 }
 
-/// 托盘提示：数据源冲突时直接说要做什么（07 §7）。
+/// 托盘提示：服务停下等用户时直接说要做什么（07 §7）。
 pub fn tooltip(snapshot: &Snapshot) -> String {
     let lang = atm_locale::current();
     if snapshot.damaged {
         i18n::TOOLTIP_DAMAGED.pick(lang).into()
-    } else if snapshot.needs_source {
-        i18n::TOOLTIP_NEEDS_SOURCE.pick(lang).into()
+    } else if snapshot.legacy_data {
+        i18n::TOOLTIP_LEGACY_DATA.pick(lang).into()
     } else {
         "AyanamiTaskManager".into()
     }
@@ -206,7 +206,7 @@ mod tests {
     fn menu_ids_map_to_actions() {
         assert_eq!(action(&MenuId::new(OPEN)), Some(Action::Open));
         assert_eq!(action(&MenuId::new(UPDATE)), Some(Action::InstallUpdate));
-        assert_eq!(action(&MenuId::new(SOURCE)), Some(Action::Open));
+        assert_eq!(action(&MenuId::new(NOTICE)), Some(Action::Open));
         assert_eq!(
             action(&MenuId::new("atm.mode.critical")),
             Some(Action::NotificationMode("CRITICAL"))
@@ -217,12 +217,12 @@ mod tests {
         assert_eq!(mode_label(Lang::En, "BOGUS"), "All notifications");
     }
 
-    /// 库读不出时托盘先说要做什么（W8f-3），盖过数据源冲突的提示。
+    /// 库读不出时托盘先说要做什么（W8f-3），盖过旧数据的提示。
     #[test]
     fn a_damaged_database_is_named_first() {
         let damaged = Snapshot {
             damaged: true,
-            needs_source: true,
+            legacy_data: true,
             ..Snapshot::default()
         };
         assert_eq!(
@@ -255,13 +255,13 @@ mod tests {
             waiting: 1,
             pending_update: Some("3.3.1".into()),
             notification_mode: "CRITICAL".into(),
-            needs_source: true,
+            legacy_data: true,
             damaged: false,
         };
         assert_eq!(
             texts(&lines(&snapshot, Lang::ZhCn)),
             [
-                "需要选择数据来源，点击打开",
+                "只有 2.x 的数据，需要先转换，点击查看",
                 "-",
                 "打开绫波任务管理器",
                 "新建临时任务",
@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(
             texts(&lines(&snapshot, Lang::En)),
             [
-                "Choose which data to keep. Click to open",
+                "Only 2.x data found. It needs converting first. Click to see",
                 "-",
                 "Open AyanamiTaskManager",
                 "New quick task",
