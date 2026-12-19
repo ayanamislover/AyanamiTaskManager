@@ -2116,7 +2116,7 @@ iv/1|<逻辑键的字节长度>:<逻辑键>|1:<压缩标志>|64:<摘要>
 | 用户路由   | #137 `GET /api/v1/vault/access`（`vault.read`）、#138 `PUT /api/v1/vault/access/:code` `{allow}`（`vault.grant`）                                                                                                                                                                                                      |
 | Agent 路由 | #139 `GET /api/v1/secrets` → `{project, names}`；#140 `POST /api/v1/secrets/use` `{names, project?, cwd?, agent_id?}` → `{project, values}`。能力 `vault.use`。项目用 `project` 写明，或由 `cwd` 认（规则同 `atm_begin`）                                                                                              |
 | 命令行     | `atm secret list`；`atm secret run -e <名字> [-e <变量>=<名字>]… -- <命令> [参数…]`                                                                                                                                                                                                                                    |
-| MCP        | 没有工具给值。项目已授权、密钥库里有文本条目时，`atm_begin` 回执多一个 `secrets: {names, run, more?}`（至多 20 个、合计 400 个字符的名字，与可以照抄的命令）；否则回执逐字节不变                                                                                                                                       |
+| MCP        | 没有工具给值。项目已授权时，`atm_begin` 回执多一个 `secrets: {names, run, set, more?}`（至多 20 个、合计 400 个字符的名字，与可以照抄的命令）；否则回执逐字节不变                                                                                                                                                      |
 | 使用记录   | 先记录后使用：一个写事务核对授权、写 `vault_audit`（`ITEM_USE`，条目 ID、Agent、项目 ID 记在 `grant_id` 列）、更新 `last_used_at`、读出密文；提交之后才解密，没做成就把那一条改成 `REFUSED:<错误码>`。授权与撤销记 `PROJECT_ALLOW`、`PROJECT_REVOKE`                                                                   |
 
 `atm secret run` 的执行（`atm_vault::inject`）：
@@ -2125,6 +2125,14 @@ iv/1|<逻辑键的字节长度>:<逻辑键>|1:<压缩标志>|64:<摘要>
 - 标准输出与标准错误里出现的值换成 `[REDACTED]`（原文与 base64、hex、百分号、JSON 转义、本机代码页这些常见写法），其余字节原样转出。有输出写不出去（磁盘满）时说明输出不完整，命令成功也返回 1。短于 `MASK_MIN` 的值不遮。
 - 命令与它的后代在一个关闭即结束的 Job 里：`atm` 结束，它们也结束。主进程退出后最多再等 `PIPE_GRACE_S` 秒，让后代放开输出；已经输出的内容照常交完。
 - `PATH`、`TEMP` 这类会改变命令怎么跑的变量名不能用来放密钥。
+
+Agent 存密钥（ATM-D-807，ATM-T-1308），用户原话（2026-12-19）：「我目的就是让 agent 能自己存，而不是让我来代存」：
+
+- `atm secret set <名字>`，来源是 `--from-file <文件>`（可加 `--key <键>` 取 `.env` / `.properties` 的一行，规则同 §6.12；或加 `--base64` 存二进制文件）、`--from-env <变量>`，不写时是标准输入。只有一行的内容去掉行尾换行，多行的原样保存。写在命令行里的值不收，看不懂的参数不回显。读值在 `atm_vault::intake`。
+- 路由 #141 `POST /api/v1/secrets` `{name, value, replace?, project?, cwd?, agent_id?}` → `{name, replaced}`，能力 `vault.store`。存成 `env` 条目，走 §6.1 的同一个写事务。错误信封不带回值（`without_value`）。没有 MCP 工具。
+- **新建不用授权**，也不要求在某个项目里；认得出项目时记进使用记录（`ITEM_CREATE`，Agent 与项目 ID）。同名时报 `INVALID_ARGUMENT`，`fix` 指向 `replace`。
+- **覆盖**要 `replace: true`，并在写事务里核对项目授权（同取用）；旧值进历史，记 `ITEM_UPDATE`。
+- 已获准的项目，`atm_begin` 回执的 `secrets` 多一个 `set`（可以照抄的命令）；还没有条目时 `names` 是空的，也给。
 
 不承诺：
 
