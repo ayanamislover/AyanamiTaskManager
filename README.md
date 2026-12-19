@@ -218,7 +218,7 @@ ATM 把计划、任务、进度、阻塞、长期记录、证据和交接放进�
 - **从 1.x**：先装 [v2.0.0](https://github.com/ayanamislover/AyanamiTaskManager/releases/tag/v2.0.0)，再按上一条做。
 - **Agent 配置不用改**：新版把 `atm-mcp.exe` 放在原来的位置，启动时也会修正指向旧版本的条目。升级后重启客户端即可。
 
-回退与重新升级的细节见[用户指南](./docs/user-guide.md#从-2x-升级与回退)。
+步骤见[排障指南](./docs/troubleshooting.md#只有-2x-的数据)。
 
 ## 本地开发
 
