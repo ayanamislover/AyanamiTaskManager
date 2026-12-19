@@ -3,7 +3,7 @@
 //! 项目由当前目录认（同 begin），或用 `--project` 写明；用户在设置里授权过这个项目才给。值只进那条命令的环境变量，
 //! 不打印；命令输出里出现的值替换成 `[REDACTED]`。`run` 成功起了命令时，退出码就是命令的退出码。
 
-use crate::{Failure, OK, Out, call, discover, fail, i18n, show, unavailable, with_query};
+use crate::{FAILED, Failure, OK, Out, call, discover, fail, i18n, show, unavailable, with_query};
 use atm_vault::inject;
 use atm_vault::secret::SecretText;
 use serde_json::{Value, json};
@@ -121,7 +121,13 @@ pub fn run(out: Out, request: Request) -> i32 {
     atm_vault::plain::scrub_json(&mut answer);
     let argv: Vec<OsString> = request.command.iter().map(OsString::from).collect();
     match inject::run(&argv, &vars) {
-        Ok(code) => code,
+        Ok(done) => match done.lost {
+            None => done.code,
+            Some(e) => {
+                eprintln!("{}", i18n::output_lost(&e.to_string()));
+                if done.code == 0 { FAILED } else { done.code }
+            }
+        },
         Err(e) => {
             let message = i18n::command_failed(&request.command[0], &e.to_string());
             if out.json {

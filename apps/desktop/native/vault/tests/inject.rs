@@ -28,7 +28,10 @@ fn go(argv: &[&str], vars: &[(&str, &str)]) -> (io::Result<i32>, Vec<u8>, Vec<u8
         .iter()
         .map(|(k, v)| ((*k).to_owned(), SecretText::copy_from(v)))
         .collect();
-    let r = run_to(&argv, &vars, out.clone(), err.clone());
+    let r = run_to(&argv, &vars, out.clone(), err.clone()).map(|done| {
+        assert!(done.lost.is_none(), "{:?}", done.lost);
+        done.code
+    });
     let take = |s: Sink| s.0.lock().unwrap().clone();
     (r, take(out), take(err))
 }
@@ -94,6 +97,57 @@ fn json_escapes_of_control_characters_are_masked() {
             "<\"[REDACTED]\">",
             "{secret:?}"
         );
+    }
+}
+
+/// 非 ASCII 的值（评审 r2）：Python 默认的 JSON 转义（含代理对）与本机代码页的字节也遮；旁边的普通中文不动。
+#[test]
+fn non_ascii_values_are_masked_in_json_escapes_and_the_local_code_page() {
+    let secret = "密钥-中文😀";
+    let (code, out, err) = ps(
+        r"[Console]::Out.Write('<\u5bc6\u94a5-\u4e2d\u6587\ud83d\ude00>')",
+        &[("K", secret)],
+    );
+    assert_eq!(code.unwrap(), 0, "{}", String::from_utf8_lossy(&err));
+    assert_eq!(String::from_utf8(out).unwrap(), "<[REDACTED]>");
+
+    let (code, out, err) = ps(
+        "$a=[Text.Encoding]::Default; $b=$a.GetBytes('[' + $env:K + ']');\
+         $o=[Console]::OpenStandardOutput(); $o.Write($b,0,$b.Length); $o.Flush()",
+        &[("K", "caf\u{e9}-\u{4e2d}\u{6587}-value")],
+    );
+    assert_eq!(code.unwrap(), 0, "{}", String::from_utf8_lossy(&err));
+    assert_eq!(String::from_utf8(out).unwrap(), "[[REDACTED]]");
+}
+
+/// 输出写不出去（磁盘满）：命令照常跑完，报告输出不完整；读的人先走了（断管）不算。
+#[test]
+fn a_failed_write_is_reported_and_a_closed_reader_is_not() {
+    struct Full(usize, io::ErrorKind);
+    impl Write for Full {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            if self.0 == 0 {
+                return Err(self.1.into());
+            }
+            let n = b.len().min(self.0);
+            self.0 -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let argv: Vec<OsString> = [PS, "-NoProfile", "-Command", "'x' * 300000; exit 4"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    for (kind, reported) in [
+        (io::ErrorKind::StorageFull, true),
+        (io::ErrorKind::BrokenPipe, false),
+    ] {
+        let done = run_to(&argv, &[], Full(1000, kind), Sink::default()).unwrap();
+        assert_eq!(done.code, 4);
+        assert_eq!(done.lost.map(|e| e.kind()), reported.then_some(kind));
     }
 }
 

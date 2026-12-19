@@ -59,7 +59,8 @@ fn locate(name: &str) -> PathBuf {
 }
 
 /// 值与 [`crate::enc`] 之外、常用语言默认会打出来的写法：保留 `/` 的百分号编码（Python `quote`）、保留 `!'()*` 的
-/// （JS `encodeURIComponent`）、JSON 字符串里的转义（`JSON.stringify(process.env)`）。
+/// （JS `encodeURIComponent`）、JSON 字符串里的转义（`JSON.stringify(process.env)`，以及把非 ASCII 写成 `\uXXXX` 的 Python `json.dumps`）、本机
+/// 代码页的字节（传统程序在中文 Windows 上打印的 GBK）。
 fn spellings(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
     let percent = |keep: &[u8]| {
         let mut out = Zeroizing::new(Vec::with_capacity(value.len() * 3));
@@ -80,16 +81,74 @@ fn spellings(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
         json.pop();
         json.remove(0);
     }
-    vec![
+    let mut out = vec![
         Zeroizing::new(value.to_vec()),
         percent(b"/"),
         percent(b"!'()*"),
-        json,
-    ]
+    ];
+    if !value.is_ascii() {
+        let mut ascii = Zeroizing::new(Vec::with_capacity(json.len() * 3));
+        for c in std::str::from_utf8(&json).unwrap_or_default().chars() {
+            if c.is_ascii() {
+                ascii.push(c as u8);
+            } else {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    ascii.extend_from_slice(format!("\\u{unit:04x}").as_bytes());
+                }
+            }
+        }
+        out.push(ascii);
+        out.extend(code_pages(value));
+    }
+    out.push(json);
+    out
 }
 
-/// 跑 `argv`，环境里多出 `vars`。返回命令的退出码。
-pub fn run(argv: &[OsString], vars: &[(String, SecretText)]) -> io::Result<i32> {
+/// 值在本机 ANSI 与 OEM 代码页里的字节。
+#[cfg(windows)]
+fn code_pages(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
+    use windows_sys::Win32::Globalization::{CP_ACP, CP_OEMCP, WideCharToMultiByte};
+    let text = std::str::from_utf8(value).unwrap_or_default();
+    let wide: Zeroizing<Vec<u16>> = Zeroizing::new(text.encode_utf16().collect());
+    [CP_ACP, CP_OEMCP]
+        .into_iter()
+        .filter_map(|page| {
+            let mut out = Zeroizing::new(vec![0u8; wide.len() * 4]);
+            // SAFETY: 两个缓冲的长度如实给出；默认字符按系统的来。
+            let n = unsafe {
+                WideCharToMultiByte(
+                    page,
+                    0,
+                    wide.as_ptr(),
+                    wide.len() as i32,
+                    out.as_mut_ptr(),
+                    out.len() as i32,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                )
+            };
+            out.truncate(usize::try_from(n).ok()?);
+            Some(out)
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn code_pages(_: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
+    Vec::new()
+}
+
+/// 命令跑完了。
+#[derive(Debug)]
+pub struct Finished {
+    /// 命令的退出码。
+    pub code: i32,
+    /// 有输出没能写出去（例如重定向到的磁盘满了）：调用方拿到的输出不完整。读的人先走了（断管）不算。
+    pub lost: Option<io::Error>,
+}
+
+/// 跑 `argv`，环境里多出 `vars`。`Err` 只表示命令没起来。
+pub fn run(argv: &[OsString], vars: &[(String, SecretText)]) -> io::Result<Finished> {
     run_to(argv, vars, raw(io::stdout())?, raw(io::stderr())?)
 }
 
@@ -111,7 +170,7 @@ pub fn run_to(
     vars: &[(String, SecretText)],
     out: impl Write + Send + 'static,
     err: impl Write + Send + 'static,
-) -> io::Result<i32> {
+) -> io::Result<Finished> {
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no command"))?;
@@ -159,32 +218,44 @@ pub fn run_to(
         std::thread::sleep(Duration::from_millis(5));
     }
     job.terminate();
+    let mut lost = None;
     for reader in readers {
-        let _ = reader.join();
+        let failed = reader
+            .join()
+            .unwrap_or_else(|_| Some(io::Error::other("the output thread stopped")));
+        lost = lost.or(failed);
     }
-    Ok(status.code().unwrap_or(1))
+    Ok(Finished {
+        code: status.code().unwrap_or(1),
+        lost,
+    })
 }
 
 fn pump(
     mut from: impl Read + Send + 'static,
     mut masker: ByteMasker,
     mut to: impl Write + Send + 'static,
-) -> std::thread::JoinHandle<()> {
+) -> std::thread::JoinHandle<Option<io::Error>> {
     std::thread::spawn(move || {
         let mut buf = Zeroizing::new(vec![0u8; 65_536]);
-        // 写不出去（读的人走了）也要把管道读空，命令才不会卡在写上。
-        while let Ok(n) = from.read(&mut buf) {
-            if n == 0 {
-                break;
+        // 第一次写失败就不再写，但仍把管道读空，命令才不会卡在写上。
+        let mut failed: Option<io::Error> = None;
+        let mut put = |bytes: &[u8]| {
+            if failed.is_none() {
+                failed = to.write_all(bytes).and_then(|()| to.flush()).err();
             }
-            masker.feed(&buf[..n], &mut |bytes| {
-                let _ = to.write_all(bytes);
-            });
-            let _ = to.flush();
-        }
-        masker.finish(&mut |bytes| {
-            let _ = to.write_all(bytes);
-        });
-        let _ = to.flush();
+        };
+        let read = loop {
+            match from.read(&mut buf) {
+                Ok(0) => break None,
+                Ok(n) => masker.feed(&buf[..n], &mut put),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => break Some(e),
+            }
+        };
+        masker.finish(&mut put);
+        failed
+            .or(read)
+            .filter(|e| e.kind() != io::ErrorKind::BrokenPipe)
     })
 }

@@ -220,6 +220,15 @@ pub fn available_line(names: &str) -> String {
     }
 }
 
+pub fn output_lost(why: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("命令跑完了，但有输出没能写出去，内容不完整：{why}"),
+        Lang::En => format!(
+            "The command finished, but some of its output couldn't be written, so it's incomplete: {why}"
+        ),
+    }
+}
+
 pub fn command_failed(program: &str, why: &str) -> String {
     match current() {
         Lang::ZhCn => format!("没能启动 {program}：{why}"),
