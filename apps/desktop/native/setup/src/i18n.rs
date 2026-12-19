@@ -215,10 +215,10 @@ pub fn legacy_data_only(converting: &str) -> String {
 pub fn data_untrusted(root: &str) -> String {
     match current() {
         Lang::ZhCn => format!(
-            "V3_DATA_UNTRUSTED: {root} 里的数据和它的清单对不上，装上这个版本也打不开。没有改动任何文件：请先把这个文件夹整个复制一份留存，再用 atm recover --offline 从备份恢复，然后重新安装"
+            "V3_DATA_UNTRUSTED: {root} 里的数据和它的清单对不上，装上这个版本也打不开。数据和已安装的版本都没有改动：请先把这个文件夹整个复制一份留存，再用 atm recover --offline 从备份恢复，然后重新安装"
         ),
         Lang::En => format!(
-            "V3_DATA_UNTRUSTED: the data in {root} doesn't match its manifest, so this version couldn't open it either. Nothing was changed. Copy that whole folder somewhere safe, recover from a backup with atm recover --offline, then install again"
+            "V3_DATA_UNTRUSTED: the data in {root} doesn't match its manifest, so this version couldn't open it either. Your data and the installed version are unchanged. Copy that whole folder somewhere safe, recover from a backup with atm recover --offline, then install again"
         ),
     }
 }

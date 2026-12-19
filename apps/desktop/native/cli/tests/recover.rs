@@ -5,6 +5,7 @@
 
 mod support;
 
+use atm_install_state::{Outcome, Transaction, TxnKind, TxnState};
 use atm_store::backup::create_backup;
 use atm_store::publication::{self as cv, Layout};
 use atm_store::{Config, Store};
@@ -246,8 +247,22 @@ fn recover_is_refused_while_anything_holds_the_admission() {
     assert_eq!(run.code, 5, "{}{}", run.stdout, run.stderr);
     assert!(run.stdout.contains("正在安装或更新"), "{}", run.stdout);
     assert_eq!(tree(&f.root), held);
-    // 阳性对照：事务结束后同一个 atm.exe 能恢复。
-    std::fs::remove_file(install.join("state").join("install.json")).unwrap();
+    // 没结束的、撤回失败的同样拒绝。
+    let mut txn = Transaction::new("t1".into(), None, "3.0.0".into(), TxnKind::Install);
+    let journal = install.join("state").join("install.json");
+    for (state, outcome) in [
+        (TxnState::Start, None),
+        (TxnState::Done, Some(Outcome::RecoveryFailed)),
+    ] {
+        (txn.state, txn.outcome) = (state, outcome);
+        std::fs::write(&journal, serde_json::to_vec(&txn).unwrap()).unwrap();
+        let run = atm_full(&exe, &f.root, &args, &[TEST_MODE], None);
+        assert_eq!(run.code, 5, "{state:?} {}{}", run.stdout, run.stderr);
+        assert_eq!(tree(&f.root), held);
+    }
+    // 阳性对照：装完的安装一直留着终态的事务日志，同一个 atm.exe 照样能恢复（评审 r2 R2-1）。
+    (txn.state, txn.outcome) = (TxnState::Done, Some(Outcome::Committed));
+    std::fs::write(&journal, serde_json::to_vec(&txn).unwrap()).unwrap();
     let run = atm_full(&exe, &f.root, &args, &[TEST_MODE], None);
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     assert_eq!(project_name(&f.root), "备份时的名字");

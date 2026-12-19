@@ -27,7 +27,8 @@ use crate::backup::{
 };
 use crate::events::{EventError, append_global, ulid};
 use crate::publication::{
-    Layout, ManifestState, authority_generation, clear_damaged, read_manifest, rewrite_manifest,
+    Layout, ManifestState, authority_generation, clear_damaged, own_generation, read_manifest,
+    rewrite_manifest,
 };
 use crate::restore::allocate_generation;
 use atm_install_state::is_path_name;
@@ -129,8 +130,24 @@ struct Checked {
     generation: String,
 }
 
+/// 用哪一代的备份。做了一半的恢复认意图里记下的；清单与权威记录不一致、而库自己是权威记录那一代时，错的是清单。
 fn published_generation(layout: &Layout) -> Result<String> {
+    if let Some(generation) = read_intent(layout)
+        .ok()
+        .flatten()
+        .and_then(|i| i.generation)
+    {
+        return Ok(generation);
+    }
     match read_manifest(layout) {
+        ManifestState::Present(m)
+            if m.phase.as_str() == "PUBLISHED"
+                && authority_generation(layout).is_some_and(|a| {
+                    a != m.generation && own_generation(layout).as_deref() == Some(&a)
+                }) =>
+        {
+            Ok(authority_generation(layout).unwrap_or(m.generation))
+        }
         ManifestState::Present(m) if m.phase.as_str() == "PUBLISHED" => Ok(m.generation),
         ManifestState::Present(m) => Err(RecoverError::NotPublished(format!(
             "generation {} is {}",
@@ -329,17 +346,21 @@ struct Intent {
     at: String,
     quarantine: String,
     ledgers_lost: bool,
+    /// 恢复到哪一代；3.5.0 及更早写的意图里没有。
+    generation: Option<String>,
 }
 
 fn write_intent(layout: &Layout, i: &Intent) -> Result<()> {
     let mem = Connection::open_in_memory()?;
     let text: String = mem.query_row(
-        "SELECT json_object('backupId', ?1, 'at', ?2, 'quarantine', ?3, 'ledgersLost', json(?4))",
+        "SELECT json_object('backupId', ?1, 'at', ?2, 'quarantine', ?3, 'ledgersLost', json(?4),
+                            'generation', ?5)",
         params![
             i.backup_id,
             i.at,
             i.quarantine,
-            if i.ledgers_lost { "true" } else { "false" }
+            if i.ledgers_lost { "true" } else { "false" },
+            i.generation
         ],
         |r| r.get(0),
     )?;
@@ -355,22 +376,27 @@ fn read_intent(layout: &Layout) -> Result<Option<Intent>> {
         Err(e) => return Err(e.into()),
     };
     let mem = Connection::open_in_memory()?;
-    let row: Option<(String, String, String, bool)> = mem
+    #[allow(clippy::type_complexity)]
+    let row: Option<(String, String, String, bool, Option<String>)> = mem
         .query_row(
-            "SELECT ?1 ->> '$.backupId', ?1 ->> '$.at', ?1 ->> '$.quarantine', coalesce(?1 ->> '$.ledgersLost', 0)",
+            "SELECT ?1 ->> '$.backupId', ?1 ->> '$.at', ?1 ->> '$.quarantine', coalesce(?1 ->> '$.ledgersLost', 0),
+                    ?1 ->> '$.generation'",
             [&text],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()
         .ok()
         .flatten();
     match row {
-        Some((backup_id, at, quarantine, ledgers_lost)) if is_path_name(&quarantine) => {
+        Some((backup_id, at, quarantine, ledgers_lost, generation))
+            if is_path_name(&quarantine) =>
+        {
             Ok(Some(Intent {
                 backup_id,
                 at,
                 quarantine,
                 ledgers_lost,
+                generation: generation.filter(|g| is_path_name(g)),
             }))
         }
         _ => Err(RecoverError::Io(std::io::Error::other(
@@ -406,6 +432,11 @@ pub enum Step {
     Quarantined,
 }
 
+/// 清单读不出，或记的不是要恢复的这一代：换进来之后要重写。
+fn manifest_is_wrong(layout: &Layout, generation: &str) -> bool {
+    !matches!(read_manifest(layout), ManifestState::Present(m) if m.generation == generation)
+}
+
 /// 把 `N` 恢复到备份 `backup_id`。调用方已经取得独占准入。有没做完的恢复时，`backup_id` 必须是同一份，按意图续做。
 pub fn recover(layout: &Layout, backup_id: &str, o: RecoverOptions<'_>) -> Result<Recovered> {
     recover_with(layout, backup_id, o, &mut |_| true)
@@ -419,6 +450,12 @@ pub fn recover_with(
     go: &mut dyn FnMut(Step) -> bool,
 ) -> Result<Recovered> {
     let at = o.at;
+    if layout.seal_intent().exists() {
+        // 启动判定会先续做那次隔离，把刚恢复出来的库又移走。
+        return Err(RecoverError::NotPublished(
+            "an unfinished quarantine of the 3.x data must be completed first".into(),
+        ));
+    }
     let generation = published_generation(layout)?;
     let dir = backups_dir(layout).join(backup_id);
     if !is_path_name(backup_id) || !dir.is_dir() {
@@ -440,6 +477,7 @@ pub fn recover_with(
             at: at.to_owned(),
             quarantine: format!("{generation}-{}-recover", stamp(at)),
             ledgers_lost: false,
+            generation: Some(generation.clone()),
         },
     };
     let quarantine = layout.root.join("quarantine").join(&intent.quarantine);
@@ -455,6 +493,11 @@ pub fn recover_with(
                 id: backup_id.to_owned(),
                 why,
             })?;
+        // 要重写的清单先留一份：读不了就在动任何数据之前停下。
+        if manifest_is_wrong(layout, &generation) && layout.manifest().exists() {
+            fs::create_dir_all(&quarantine)?;
+            fs::copy(layout.manifest(), quarantine.join("conversion.json"))?;
+        }
         write_intent(layout, &intent)?;
         stage(&checked, &staging)?;
         keep_vault_keys(&data, &staging.join("data"))?;
@@ -483,12 +526,7 @@ pub fn recover_with(
         fs::rename(staging.join("data"), &data)?;
     }
     let _ = fs::remove_dir_all(&staging);
-    if !matches!(read_manifest(layout), ManifestState::Present(_)) {
-        // 读不出的那份留在隔离目录里，再按换进来的这一代重写。
-        let broken = layout.manifest();
-        if broken.exists() {
-            fs::copy(&broken, quarantine.join("conversion.json"))?;
-        }
+    if manifest_is_wrong(layout, &generation) {
         rewrite_manifest(layout, &generation, &intent.at)?;
     }
     write_marker(layout, &intent)?;

@@ -364,6 +364,7 @@ fn unusable_backups_are_listed_with_the_reason_and_refused_without_changes() {
     };
     m.generation = "01J0000000000000000OTHERGEN".into();
     cv::write_manifest(&w.layout, &m).unwrap();
+    std::fs::remove_file(w.layout.authority()).unwrap();
     let list = recover::candidates(&w.layout).unwrap();
     let good = list.iter().find(|c| c.id == w.backup).unwrap();
     assert!(
@@ -474,6 +475,60 @@ fn a_store_with_a_broken_manifest_is_recovered_by_its_authority_record() {
     let w = world("manifest-and-authority");
     std::fs::write(w.layout.manifest(), b"{half").unwrap();
     std::fs::remove_file(w.layout.authority()).unwrap();
+    let before = tree(&w.layout.root);
+    assert!(matches!(
+        recover::recover(&w.layout, &w.backup, options()),
+        Err(RecoverError::NotPublished(_))
+    ));
+    assert!(tree(&w.layout.root) == before);
+}
+
+/// 清单读得出、记的却是另一代，权威记录与库都是原来那一代：错的是清单。按库的这一代选备份，换进来之后改对清单，
+/// 其余字段留着；中断在任何一步都续得完（评审 r2 R2-2）。
+#[test]
+fn a_manifest_of_another_generation_does_not_hide_the_right_backup() {
+    for step in [None, Some(Step::Staged), Some(Step::Quarantined)] {
+        let w = world(&format!("wrong-manifest-{step:?}"));
+        let ManifestState::Present(mut m) = cv::read_manifest(&w.layout) else {
+            panic!("no manifest")
+        };
+        m.generation = "01J0000000000000000OTHERGEN".into();
+        m.source_root = Some(r"C:\old".into());
+        cv::write_manifest(&w.layout, &m).unwrap();
+        let wrong = std::fs::read(w.layout.manifest()).unwrap();
+        let list = recover::candidates(&w.layout).unwrap();
+        assert!(list.iter().all(|c| c.problem.is_none()), "{list:?}");
+        if let Some(step) = step {
+            recover::recover_with(&w.layout, &w.backup, options(), &mut |s| s != step).unwrap_err();
+            let list = recover::candidates(&w.layout).unwrap();
+            assert!(
+                list.iter().all(|c| c.problem.is_none()),
+                "{step:?} {list:?}"
+            );
+        }
+        let r = recover::recover(&w.layout, &w.backup, options()).unwrap();
+        assert_eq!(
+            std::fs::read(r.quarantine.join("conversion.json")).unwrap(),
+            wrong
+        );
+        match cv::decide(&w.layout, true) {
+            Startup::Published(m) => {
+                assert_eq!(
+                    (m.generation.as_str(), m.source_root.as_deref()),
+                    (GEN, Some(r"C:\old"))
+                );
+            }
+            other => panic!("{step:?}: {other:?}"),
+        }
+    }
+}
+
+/// 有没做完的隔离：不恢复，什么都不改（启动会先续做它，把恢复出来的库移走）。
+#[test]
+fn an_unfinished_quarantine_is_not_recovered_over() {
+    let w = world("seal-pending");
+    std::fs::create_dir_all(w.layout.runtime()).unwrap();
+    std::fs::write(w.layout.runtime().join("seal.json"), "{}").unwrap();
     let before = tree(&w.layout.root);
     assert!(matches!(
         recover::recover(&w.layout, &w.backup, options()),

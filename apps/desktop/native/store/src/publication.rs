@@ -58,7 +58,7 @@ impl Layout {
     pub fn runtime(&self) -> PathBuf {
         self.root.join("runtime")
     }
-    fn seal_intent(&self) -> PathBuf {
+    pub(crate) fn seal_intent(&self) -> PathBuf {
         self.runtime().join("seal.json")
     }
 }
@@ -890,11 +890,22 @@ pub(crate) fn authority_generation(layout: &Layout) -> Option<String> {
     }
 }
 
-/// 离线恢复换进了 `generation` 的备份、而 `M` 缺失或损坏：按换进来的发布物重写一份 PUBLISHED 的 `M`。
+/// 发布的库自己记着的那一代；读不出是 `None`。
+pub(crate) fn own_generation(layout: &Layout) -> Option<String> {
+    published_generation(layout, &layout.runtime().join("detached-read"))
+}
+
+/// 离线恢复换进了 `generation` 的备份、而 `M` 缺失、损坏或记着另一代：按换进来的发布物写一份 PUBLISHED 的 `M`。
+/// 还读得出的 `M` 留着转换来源与摘要：回退到还会比较 2.x 的版本时要用。
 pub(crate) fn rewrite_manifest(layout: &Layout, generation: &str, at: &str) -> std::io::Result<()> {
-    write_manifest(
-        layout,
-        &Manifest {
+    let publication_digest = Some(publication_digest(&layout.data())?);
+    let m = match read_manifest(layout) {
+        ManifestState::Present(m) => Manifest {
+            generation: generation.to_string(),
+            publication_digest,
+            ..m
+        },
+        _ => Manifest {
             converter_version: CONVERTER_VERSION.to_string(),
             source_root: None,
             source_files: Vec::new(),
@@ -903,12 +914,13 @@ pub(crate) fn rewrite_manifest(layout: &Layout, generation: &str, at: &str) -> s
             generation: generation.to_string(),
             phase: Phase::Published,
             verify_digest: None,
-            publication_digest: Some(publication_digest(&layout.data())?),
+            publication_digest,
             started_at: at.to_string(),
             published_at: Some(at.to_string()),
             failure: None,
         },
-    )
+    };
+    write_manifest(layout, &m)
 }
 
 // ---------------------------------------------------------------- 封存与隔离
