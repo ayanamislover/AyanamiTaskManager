@@ -36,16 +36,15 @@ const LAUNCHES: Record<string, { target: number; args: number }> = {
   execFileSync: { target: 0, args: 1 },
   run: { target: 0, args: 1 },
   runSetup: { target: 1, args: 2 },
-  runSetupOffDesktop: { target: 1, args: 2 },
   runOnHiddenDesktop: { target: 0, args: 1 },
   spawnOnHiddenDesktop: { target: 0, args: 1 },
 };
 /**
  * 只把参数表原样转给 setup 的封装：它们体内的启动不查，查的是它们的每个调用点（参数表在第几个参数）。
- * install-drill 的 `runSetup(sandbox, setup, args)`、`runSetupOffDesktop`（同样的参数，开在隐藏桌面上）；
+ * install-drill 的 `runSetup(sandbox, setup, args)`、`refused(sandbox, args)`；
  * `inJob(extra, args)` 经 job-runner 拉起 setup。
  */
-const FORWARDERS: Record<string, number> = { runSetup: 2, runSetupOffDesktop: 2, inJob: 1 };
+const FORWARDERS: Record<string, number> = { runSetup: 2, inJob: 1 };
 
 export type Finding = { line: number; text: string };
 
@@ -181,7 +180,7 @@ describe("演练与冒烟不往用户桌面上弹窗", () => {
   it("扫描确实看到了拉起 setup 的地方（规则没有空转）", () => {
     const drill = read("scripts/install-drill.ts");
     const setupCalls = (drill.match(/\brunSetup\(/gu) ?? []).length;
-    expect(setupCalls).toBeGreaterThan(50);
+    expect(setupCalls).toBeGreaterThan(40);
     // 把每个 --quiet 拿掉，install-drill 里每一个启动点都应当被报出来。
     const stripped = setupLaunchesWithoutQuiet(
       "scripts/install-drill.ts",

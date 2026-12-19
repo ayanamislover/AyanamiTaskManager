@@ -11,8 +11,7 @@ import {
   type VerdictInput,
 } from "../../../scripts/budget-verdicts.js";
 
-// ATM 3 规格 08 §3 的验收线。每一条都对应一种「量了却没量对」的穿法：W8d-5 的第一版报告把每轮
-// 冷启动都量成了首次转换（约 13 s），Agent 负载打的是 2.x 的路由、拿 404 的空回包量内存。
+// ATM 3 规格 08 §3 的验收线。每一条都对应一种「量了却没量对」的穿法：W8d-5 的第一版报告里，Agent 负载打的是 2.x 的路由、拿 404 的空回包量内存。
 const MIB = 1024 * 1024;
 const series = (privateBytes: number) => ({
   median: { hostPrivate: privateBytes, totalPrivate: privateBytes },
@@ -21,11 +20,6 @@ const series = (privateBytes: number) => ({
 function passing(): VerdictInput {
   return {
     sizes: { payloadBytes: 16 * MIB, updateZipBytes: 8 * MIB },
-    conversion: {
-      healthMs: 12_000,
-      converted: true,
-      progress: [{ phase: "SNAPSHOT" }, { phase: "IMPORT" }, { phase: "PUBLISHED" }],
-    },
     memory: {
       idle: series(10 * MIB),
       afterAgent: series(12 * MIB),
@@ -50,7 +44,6 @@ describe("预算判定（08 §3）", () => {
     expect(BUDGET).toEqual({
       payloadBytes: 20 * MIB,
       updateZipBytes: 10 * MIB,
-      conversionMs: 60_000,
       idlePrivate: 40 * MIB,
       agentPrivate: 60 * MIB,
       closedOverIdle: 50 * MIB,
@@ -66,7 +59,6 @@ describe("预算判定（08 §3）", () => {
     expect(verdicts.map((verdict) => verdict.item)).toEqual([
       "payload",
       "更新 zip",
-      "首次转换（样本库）",
       "后台空闲 Private",
       "Agent 负载后 Private",
       "关窗后 Private",
@@ -90,13 +82,10 @@ describe("预算判定（08 §3）", () => {
     expect(failing(input)).toEqual([]);
   });
 
-  it("体积、转换、内存每一条越线都点名", () => {
+  it("体积、内存、冷启动每一条越线都点名", () => {
     const cases: Array<[string, (input: VerdictInput) => void]> = [
       ["payload", (input) => (input.sizes.payloadBytes = BUDGET.payloadBytes + 1)],
       ["更新 zip", (input) => (input.sizes.updateZipBytes = BUDGET.updateZipBytes + 1)],
-      ["首次转换（样本库）", (input) => (input.conversion!.healthMs = 60_001)],
-      ["首次转换（样本库）", (input) => (input.conversion!.progress = [{ phase: "SNAPSHOT" }])],
-      ["首次转换（样本库）", (input) => (input.conversion!.converted = false)],
       ["后台空闲 Private", (input) => (input.memory!.idle = series(41 * MIB))],
       ["Agent 负载后 Private", (input) => (input.memory!.afterAgent = series(61 * MIB))],
       [
@@ -160,14 +149,12 @@ describe("预算判定（08 §3）", () => {
     ).toEqual(["后台空闲 Private", "Agent 负载后 Private"]);
   });
 
-  it("没量到就不算达标：缺转换、缺内存、缺冷启动样本都红", () => {
+  it("没量到就不算达标：缺内存、缺冷启动样本都红", () => {
     const none = passing();
-    none.conversion = undefined;
     none.memory = undefined;
     none.foreground = [];
     none.background = [];
     expect(failing(none)).toEqual([
-      "首次转换（样本库）",
       "后台空闲 Private",
       "Agent 负载后 Private",
       "关窗后 Private",
@@ -188,25 +175,17 @@ describe("预算判定（08 §3）", () => {
 describe("budget-measure 按 08 的口径量", () => {
   const source = readFileSync(join(process.cwd(), "scripts", "budget-measure.ts"), "utf8");
 
-  it("首次转换只量一次；冷启动与内存都从转换后的快照开始", () => {
-    // 只有首次转换那一处用样本副本（N 空着）；其余都从快照开始。
-    expect(source.match(/^\s+freshRunData\(\);$/gmu)).toHaveLength(1);
+  it("候选自己建一份样本库；冷启动与内存都从它的快照开始", () => {
     const main = source.slice(source.indexOf("const probe = new ProcessProbe();"));
-    expect(main.indexOf("conversion = await firstConversion(production, probe);")).toBeLessThan(
-      main.indexOf("snapshotConverted();"),
+    expect(main.indexOf("await seedSampleLibrary(production, probe);")).toBeGreaterThan(0);
+    expect(main.indexOf("await seedSampleLibrary(production, probe);")).toBeLessThan(
+      main.indexOf("snapshotSampleLibrary();"),
     );
-    expect(main.indexOf("snapshotConverted();")).toBeLessThan(
+    expect(main.indexOf("snapshotSampleLibrary();")).toBeLessThan(
       main.indexOf("memory = await measureMemory("),
     );
-    expect(main.match(/convertedRunData\(true\);/gu)).toHaveLength(3);
-    expect(source).toMatch(/async function measureMemory\([^)]*\) \{\s+convertedRunData\(\);/u);
-  });
-
-  it("首次转换记录 startup-progress.json 的每一次推进", () => {
-    expect(source).toContain(
-      'const progressPath = join(v3Dir, "runtime", "startup-progress.json");',
-    );
-    expect(source).toContain("if (key !== last) {");
+    expect(main.match(/sampleRunData\(true\);/gu)).toHaveLength(3);
+    expect(source).toMatch(/async function measureMemory\([^)]*\) \{\s+sampleRunData\(\);/u);
   });
 
   it("Agent 负载走 3.x 路由、深分页按 cursor 翻，任何一个不是 200 都不算", () => {
@@ -227,7 +206,7 @@ describe("budget-measure 按 08 的口径量", () => {
     expect(source).toMatch(/failedVerdicts\.length > 0\) \{[\s\S]{0,200}process\.exitCode = 1;/u);
   });
 
-  it("组装与发布入口只认十条全部达标、样本数够的报告", () => {
+  it("组装与发布入口只认九条全部达标、样本数够的报告", () => {
     const assemble = readFileSync(join(process.cwd(), "scripts", "assemble-release.ts"), "utf8");
     expect(assemble).toMatch(
       /const budgetProblems = budgetReportProblems\(budget\);\s+if \(budgetProblems\.length > 0\)\s+throw new Error\(`BUDGET_REPORT_INPUT_FAILED: /u,
@@ -261,7 +240,7 @@ describe("budget-measure 按 08 的口径量", () => {
 
     it("allPass 写成 true、某一条却没过：拒绝", () => {
       const r = report();
-      r.summary.verdicts[6]!.pass = false;
+      r.summary.verdicts[5]!.pass = false;
       expect(budgetReportProblems(r).join(" | ")).toContain("关开窗不上涨 does not pass");
     });
 
@@ -279,7 +258,7 @@ describe("budget-measure 按 08 的口径量", () => {
 
     it("样本数不够：拒绝（即使那一条写着 pass）", () => {
       const r = report();
-      r.summary.verdicts[8]!.samples = 3;
+      r.summary.verdicts[7]!.samples = 3;
       expect(budgetReportProblems(r).join(" | ")).toContain(
         "冷启动 · 后台健康（中位） has 3 samples, needs 5",
       );

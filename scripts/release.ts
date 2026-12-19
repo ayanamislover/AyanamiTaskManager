@@ -47,7 +47,7 @@ const commands: Array<{ name: string; args: string[] }> = [
   { name: "package", args: ["exec", "tsx", "scripts/package-native.ts", "--release"] },
   { name: "packaged-smoke", args: ["smoke:packaged"] },
   { name: "distribution-smoke", args: ["exec", "tsx", "scripts/distribution-smoke.ts"] },
-  // 安装、更新、回滚、2.x→3.0 转换与保活的沙箱演练；2.x 场景要 output/drill/package-2.0.0。
+  // 安装、更新、回滚、对旧版本的拒绝与保活的沙箱演练。
   // 演练包从这次构建重打：上回留下的包里是旧的 exe，演练就不是在测候选。
   {
     name: "install-drill",
@@ -58,7 +58,7 @@ const commands: Array<{ name: string; args: string[] }> = [
     name: "budget",
     args: ["exec", "tsx", "scripts/budget-measure.ts", "--json", "output/budget-report.json"],
   },
-  // 掉电演练（W8f）：转换各阶段、日常写入时强杀，坏库与 recover --offline；用 budget 留下的样本库。
+  // 掉电演练（W8f）：日常写入时强杀，坏库与 recover --offline。
   { name: "power-loss", args: ["exec", "tsx", "scripts/power-loss-drill.ts"] },
 ];
 

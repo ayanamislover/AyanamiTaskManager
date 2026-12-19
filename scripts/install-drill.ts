@@ -1,5 +1,5 @@
 /**
- * 安装/更新/迁移/回滚演练（ATM-T-0554，de-electron §6、§9）。全部在沙箱里：
+ * 安装/更新/回滚演练（ATM-T-0554，de-electron §6、§9）。全部在沙箱里：
  *
  *   output/drill/<场景>/install     安装根（ATM_SETUP_SANDBOX 把它、快捷方式目录一起换走）
  *   output/drill/<场景>/data        数据根 L（ATM_DATA_DIR）
@@ -8,16 +8,10 @@
  *   HKCU\Software\AyanamiTaskManagerDrill\<hash>\  Uninstall 与 Run（结束时删掉）
  *
  * 用的是 drill 构建的 setup（带沙箱与故障注入）；真实安装根、真实注册表和用户正在跑的 ATM
- * 都碰不到。Electron 1.x 用 setup/examples/fake-electron.rs 代替：真 Electron 在沙箱里会和
- * 用户在跑的那一份抢同一把单实例锁。
+ * 都碰不到。
  *
  *   pnpm exec tsx scripts/install-drill.ts            # 需要已构建的原生产物与 renderer/core
  *   pnpm exec tsx scripts/install-drill.ts --only update,faults
- *
- * 2.0 ⇄ 3.0 的场景（v2-v3、v2-v3-faults）还要一份 2.0 时代 drill 构建的包：
- * output/drill/package-2.0.0/{atm-setup.exe, atm-2.0.0-win-x64.json, atm-2.0.0-win-x64.zip}。
- * 它不在仓库里：`pnpm exec tsx scripts/build-drill-package-20.ts` 从 2.0.0 的提交打一份（CI 在
- * release 之前跑它）。生产 2.0 的 setup 没有沙箱，不能用。
  */
 // 先于一切：这里拉起的宿主窗口不抢焦点、压在最底层（scripts/test-windows.ts）。
 import "./test-windows.js";
@@ -34,10 +28,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { get as httpGet } from "node:http";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
-import { legacyBusiness, sameBusiness, v3Business, type Business } from "./business-summary.js";
+import { isDeepStrictEqual } from "node:util";
 import {
   BINARY_KEYS,
   binariesOf,
@@ -60,8 +54,8 @@ import {
   readShortcut,
   readShortcutIdentity,
   registryValues,
-  writeShortcut,
   type ShortcutFields,
+  writeShortcut,
 } from "./windows-text.js";
 import { languageArg, withLanguage, type ScriptLanguage } from "./language-env.js";
 import { holdHiddenDesktop, runOnHiddenDesktop } from "./hidden-desktop.js";
@@ -71,20 +65,12 @@ const root = resolve(process.cwd());
 const drillRoot = resolve(root, "output", "drill");
 const VERSION_A = "9.0.0";
 const VERSION_B = "9.0.1";
-/** The fake Electron install; any version below the drill packages (not the real one). */
-const LEGACY = "1.9.0";
-/** An older Electron version directory Squirrel leaves behind, produced mid-migration. */
-const SQUIRREL_ADDED = "app-1.8.9";
+/** The last release that converts 2.x data: setup's constant, not a second copy of the number. */
+const LAST_CONVERTING_VERSION = /LAST_CONVERTING_VERSION: &str = "([^"]+)"/u.exec(
+  readFileSync(join(root, NATIVE_CRATE_DIR, "setup", "src", "legacy.rs"), "utf8"),
+)![1]!;
 const AUMID = "com.squirrel.AyanamiTaskManagerDesktop.AyanamiTaskManager";
 const TOAST_CLSID = "{69f12b18-2bbb-5b7a-98b5-b8f0246b08a6}";
-const fakeElectron = join(
-  root,
-  NATIVE_CRATE_DIR,
-  "target-drill",
-  "release",
-  "examples",
-  "fake-electron.exe",
-);
 const jobRunner = join(
   root,
   NATIVE_CRATE_DIR,
@@ -167,7 +153,6 @@ class Sandbox {
       "ATM_SETUP_DIE_AFTER",
       "ATM_SETUP_FAIL_AT",
       "ATM_SETUP_FAIL_UNDO",
-      "ATM_SETUP_SQUIRREL_ADDS",
       "ATM_SETUP_PAUSE_UNLOCKED",
       "ATM_SETUP_WAIT_SECS",
     ])
@@ -183,26 +168,22 @@ class Sandbox {
     return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Journal) : null;
   }
   /**
-   * Version the running service publishes: a 2.x core in `L\runtime\daemon.json`, a 3.x
-   * host in `N\runtime\daemon.json`. Only a descriptor whose pid is alive in the sandbox
-   * counts (the other root may keep a stale one). The token field is never read out.
+   * Version the running service publishes in `N\runtime\daemon.json`. Only a descriptor
+   * whose pid is alive in the sandbox counts (a killed host leaves a stale one). The token
+   * field is never read out.
    */
   serviceVersion(): string | null {
-    const alive = processes(this.dir);
-    for (const runtime of [join(this.v3, "runtime"), join(this.data, "runtime")]) {
-      const path = join(runtime, "daemon.json");
-      if (!existsSync(path)) continue;
-      try {
-        const { version, pid } = JSON.parse(readFileSync(path, "utf8")) as {
-          version: string;
-          pid: number;
-        };
-        if (alive.some((proc) => proc.pid === pid)) return version;
-      } catch {
-        // Being rewritten; the next poll reads it.
-      }
+    const path = join(this.v3, "runtime", "daemon.json");
+    if (!existsSync(path)) return null;
+    try {
+      const { version, pid } = JSON.parse(readFileSync(path, "utf8")) as {
+        version: string;
+        pid: number;
+      };
+      return processes(this.dir).some((proc) => proc.pid === pid) ? version : null;
+    } catch {
+      return null; // Being rewritten; the next poll reads it.
     }
-    return null;
   }
   log(lines = 12): string {
     const path = join(this.install, "state", "setup.log");
@@ -255,21 +236,9 @@ function runSetup(
 }
 
 /**
- * 这一步拉起的宿主会自己开窗（setup 事务里数据来源冲突，宿主把「选择数据来源」端出来）：setup 与它拉起的
- * 进程都开在隐藏桌面上（scripts/hidden-desktop.ts），用户桌面上不出窗口。
+ * 用户自己启动（根启动器、不带参数）：宿主开窗。开在隐藏桌面上（scripts/hidden-desktop.ts），
+ * 用户桌面上不出窗口。
  */
-function runSetupOffDesktop(
-  sandbox: Sandbox,
-  setup: string,
-  args: string[],
-  extra: Record<string, string> = {},
-): number {
-  return (
-    runOnHiddenDesktop(setup, args, { cwd: root, env: sandbox.env(extra), timeout: 240_000 }) ?? -1
-  );
-}
-
-/** 用户自己启动（根启动器、不带参数）：宿主开窗。开在隐藏桌面上，见 {@link runSetupOffDesktop}。 */
 function userStartOffDesktop(sandbox: Sandbox): number | null {
   return runOnHiddenDesktop(join(sandbox.install, "AyanamiTaskManager.exe"), [], {
     cwd: root,
@@ -1300,13 +1269,7 @@ async function scenarioReview(pkg: Packages): Promise<void> {
     { pointer: sandbox.pointer(), service: sandbox.serviceVersion() },
   );
   check(`staged app-${VERSION_B} removed`, !existsSync(join(sandbox.install, `app-${VERSION_B}`)));
-  // Undoing a 3.x → 3.x update stays on 3.x: N is still the source (07 §8 settles N only when
-  // leaving for an older line).
-  check(
-    "a 3.x → 3.x undo leaves A=v3 (no setup-rollback)",
-    authorityOf(sandbox)?.authority === "v3",
-    authorityOf(sandbox),
-  );
+  check("the undo leaves A=v3", authorityOf(sandbox) === "v3", authorityOf(sandbox));
   keepaliveOn(sandbox, "after the repair finished the undo: ");
 
   process.stdout.write(
@@ -1666,401 +1629,184 @@ async function scenarioFaults(pkg: Packages): Promise<void> {
   teardown(sandbox);
 }
 
-/**
- * A Squirrel 1.x layout with its registrations, served by the fake Electron.
- *
- * 1.x and 2.x share the data root L (same registry and project databases), and a real 1.x
- * user's L always holds them. The fake Electron writes none, and 3.x converts L, so the
- * data comes first: the real 2.0 writes it (2.0's format) and is uninstalled again, which
- * keeps L. Then the 1.x layout goes on top.
- */
-async function squirrelLayout(sandbox: Sandbox): Promise<void> {
-  if (await install20(sandbox)) {
-    runSetup(sandbox, join(sandbox.install, "atm-setup.exe"), ["--uninstall", "--quiet"]);
-    check(
-      "1.x data root seeded (written by 2.0, which was uninstalled again)",
-      (await until(() => !existsSync(sandbox.install), 60_000)) &&
-        existsSync(join(sandbox.data, "registry", "registry.sqlite")),
-      existsSync(sandbox.install) ? readdirSync(sandbox.install) : readdirSync(sandbox.data),
-    );
-    killAll(sandbox.dir);
-    reg(["delete", sandbox.registry, "/f"]);
+/** Every file under `dir` with its hash: two equal listings mean nothing was touched. */
+function tree(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir, { withFileTypes: true, recursive: true })) {
+    const path = join(entry.parentPath, entry.name);
+    out[path] = entry.isDirectory() ? "dir" : sha256File(path);
   }
-  const app = join(sandbox.install, `app-${LEGACY}`);
-  mkdirSync(join(app, "resources"), { recursive: true });
-  copyFileSync(fakeElectron, join(app, "AyanamiTaskManager.exe"));
-  writeFileSync(join(app, "resources", "app.asar"), "drill");
-  copyFileSync(fakeElectron, join(sandbox.install, "AyanamiTaskManager.exe"));
-  copyFileSync(fakeElectron, join(sandbox.install, "Update.exe"));
-  mkdirSync(join(sandbox.install, "packages"), { recursive: true });
-  writeFileSync(join(sandbox.install, "packages", "RELEASES"), "drill");
-  writeFileSync(join(sandbox.install, "app.ico"), "drill");
-  const key = `${sandbox.registry}\\Uninstall\\AyanamiTaskManagerDesktop`;
-  const update = `"${join(sandbox.install, "Update.exe")}"`;
-  for (const [name, value] of <Array<[string, string]>>[
-    ["DisplayName", "AyanamiTaskManager"],
-    ["DisplayVersion", LEGACY],
-    ["InstallLocation", sandbox.install],
-    ["UninstallString", `${update} --uninstall`],
-    ["QuietUninstallString", `${update} --uninstall -s`],
-    ["InstallDate", "20260930"],
-  ])
-    reg(["add", key, "/v", name, "/t", "REG_SZ", "/d", value, "/f"]);
-  reg([
-    "add",
-    `${sandbox.registry}\\Run`,
-    "/v",
-    AUMID,
-    "/t",
-    "REG_SZ",
-    "/d",
-    `"${join(sandbox.data, "current", "AyanamiTaskManager.exe")}" --background --random-startup-delay`,
-    "/f",
-  ]);
-  for (const dir of [join(sandbox.dir, "start-menu", "ayanami"), join(sandbox.dir, "desktop")]) {
-    mkdirSync(dir, { recursive: true });
-    // IShellLinkW, not WScript.Shell: the file name is ASCII, but the parent directories come
-    // from the repository root and may not fit the ANSI code page (W8 gate, peer r16 P2-01).
-    writeShortcut(join(dir, "AyanamiTaskManager.lnk"), {
-      target: join(sandbox.install, "AyanamiTaskManager.exe"),
-      workdir: app,
-      args: "",
-    });
-  }
-  spawn(join(app, "AyanamiTaskManager.exe"), ["--background"], {
-    env: sandbox.env(),
-    stdio: "ignore",
-    windowsHide: true,
-    detached: true,
-  }).unref();
-  await until(() => existsSync(join(sandbox.data, "runtime", "daemon.json")), 15_000);
+  return out;
 }
 
-async function scenarioMigration(pkg: Packages): Promise<void> {
-  currentScenario = "migration";
-  const sandbox = new Sandbox("migration");
-  reset(sandbox);
-  process.stdout.write(
-    `\n[${currentScenario}] Squirrel ${LEGACY} layout with a running (fake) Electron\n`,
-  );
-  await squirrelLayout(sandbox);
-  const seeded = legacyBusiness(sandbox.data);
-  const stub = readFileSync(join(sandbox.install, "AyanamiTaskManager.exe"));
-  check(
-    `fake Electron serves ${LEGACY}`,
-    await until(() => sandbox.serviceVersion() === LEGACY),
-    sandbox.serviceVersion(),
-  );
-  check(
-    "old app points current at its own app dir",
-    samePath(junctionTarget(join(sandbox.data, "current")), join(sandbox.install, `app-${LEGACY}`)),
-    junctionTarget(join(sandbox.data, "current")),
-  );
-  check(
-    "without --force a running Electron blocks migration (quiet = no prompt)",
-    runSetup(sandbox, pkg.a.setup, ["install", pkg.a.manifest, "--quiet"]) !== 0,
-    sandbox.log(4),
-  );
-  check(
-    "…ABORTED, Electron untouched",
-    sandbox.journal()?.outcome === "ABORTED" &&
-      sandbox.serviceVersion() === LEGACY &&
-      existsSync(join(sandbox.install, `app-${LEGACY}`)),
-    { journal: sandbox.journal(), log: sandbox.log(4) },
-  );
+const sameTree = (left: Record<string, string>, right: Record<string, string>) =>
+  isDeepStrictEqual(left, right);
 
-  process.stdout.write(
-    `[${currentScenario}] migrate → ${VERSION_A} (--force); Squirrel adds ${SQUIRREL_ADDED} after the snapshot\n`,
-  );
-  check(
-    "migration exit 0",
-    runSetup(sandbox, pkg.a.setup, ["install", pkg.a.manifest, "--quiet", "--force", "--retry"], {
-      ATM_SETUP_SQUIRREL_ADDS: SQUIRREL_ADDED,
-    }) === 0,
-    sandbox.log(),
-  );
-  await installed(sandbox, VERSION_A, `legacy:${LEGACY}`);
-  const rollback = join(sandbox.install, "state", "rollback");
-  const migrationItems = (
-    JSON.parse(readFileSync(join(rollback, "migration.json"), "utf8")) as {
-      legacy: { items: string[] };
-    }
-  ).legacy.items;
-  check(
-    `${SQUIRREL_ADDED} (appeared after the snapshot) recorded for a reverse migration`,
-    migrationItems.includes(SQUIRREL_ADDED),
-    migrationItems,
-  );
-  for (const item of [`app-${LEGACY}`, SQUIRREL_ADDED, "Update.exe", "packages"])
-    check(
-      `${item} isolated in state\\rollback\\legacy`,
-      existsSync(join(rollback, "legacy", item)) && !existsSync(join(sandbox.install, item)),
+/** A 2.x data root as far as 3.x looks at one: the registry with its project list. */
+function seedLegacyData(dir: string): void {
+  mkdirSync(join(dir, "registry"), { recursive: true });
+  const db = new DatabaseSync(join(dir, "registry", "registry.sqlite"));
+  try {
+    db.exec(
+      "CREATE TABLE projects (id TEXT PRIMARY KEY, code TEXT); INSERT INTO projects VALUES ('p', 'DRL');",
     );
-  check(
-    "Squirrel stub saved for a reverse migration",
-    readFileSync(join(rollback, "legacy-stub", "AyanamiTaskManager.exe")).equals(stub),
-  );
-  check("migration.json written", existsSync(join(rollback, "migration.json")));
-  check(
-    "no fake Electron left",
-    processes(join(sandbox.install, "state")).length === 0 &&
-      processes(join(sandbox.install, `app-${LEGACY}`)).length === 0,
-  );
-  const run = regValue(`${sandbox.registry}\\Run`, AUMID);
-  check(
-    "Run value kept, now straight at the root launcher, arguments kept",
-    run ===
-      `"${join(sandbox.install, "AyanamiTaskManager.exe")}" --background --random-startup-delay`,
-    run,
-  );
-  const key = `${sandbox.registry}\\Uninstall\\AyanamiTaskManagerDesktop`;
-  check(
-    "Uninstall key rewritten for atm-setup, InstallDate kept",
-    (regValue(key, "UninstallString") ?? "").includes("atm-setup.exe") &&
-      regValue(key, "InstallDate") === "20260930",
-    { u: regValue(key, "UninstallString"), d: regValue(key, "InstallDate") },
-  );
-  const desktop = shortcut(join(sandbox.dir, "desktop", "AyanamiTaskManager.lnk"));
-  check(
-    `existing desktop shortcut rewritten: workdir no longer app-${LEGACY}`,
-    samePath(desktop?.workdir ?? null, sandbox.install),
-    desktop,
-  );
-  check(
-    "N holds the 1.x root's business content; L untouched",
-    seeded !== null &&
-      sameBusiness(v3Business(sandbox.v3), seeded) &&
-      sameBusiness(legacyBusiness(sandbox.data), seeded),
-    { seeded, n: v3Business(sandbox.v3), l: legacyBusiness(sandbox.data) },
-  );
-
-  process.stdout.write(`[${currentScenario}] back to Electron\n`);
-  check(
-    "reverse migration exit 0",
-    runSetup(sandbox, join(sandbox.install, "atm-setup.exe"), ["--rollback", "--quiet"]) === 0,
-    sandbox.log(),
-  );
-  check(
-    "app.json = legacy pointer",
-    sandbox.pointer()?.current === `legacy:${LEGACY}` && sandbox.pointer()?.previous === VERSION_A,
-    sandbox.pointer(),
-  );
-  check(
-    "Electron serving again",
-    await until(() => sandbox.serviceVersion() === LEGACY, 20_000),
-    sandbox.serviceVersion(),
-  );
-  check(
-    "stub back at the root",
-    readFileSync(join(sandbox.install, "AyanamiTaskManager.exe")).equals(stub),
-  );
-  check(
-    `app-${LEGACY}, ${SQUIRREL_ADDED}, Update.exe, packages back in place`,
-    [`app-${LEGACY}`, SQUIRREL_ADDED, "Update.exe", "packages"].every((item) =>
-      existsSync(join(sandbox.install, item)),
-    ),
-  );
-  check(
-    "new-style versions moved out of the stub's reach",
-    !existsSync(join(sandbox.install, `app-${VERSION_A}`)) &&
-      existsSync(join(rollback, "newstyle", `app-${VERSION_A}`)),
-  );
-  check(
-    "Squirrel Uninstall string restored",
-    (regValue(key, "UninstallString") ?? "").includes("Update.exe"),
-  );
-  check(
-    "Run value restored to the current\\ form",
-    (regValue(`${sandbox.registry}\\Run`, AUMID) ?? "").includes(
-      `${join(sandbox.data, "current")}`,
-    ),
-  );
-  check(
-    "no new-style process left",
-    processes(join(sandbox.install, "state", "rollback", "newstyle")).length === 0,
-  );
-  keepaliveOff(sandbox, "back on Electron: the root exe is Squirrel's stub");
-
-  process.stdout.write(`[${currentScenario}] migrate again, then die after ISOLATE and recover\n`);
-  const code = runSetup(
-    sandbox,
-    pkg.a.setup,
-    ["install", pkg.a.manifest, "--quiet", "--force", "--retry"],
-    { ATM_SETUP_DIE_AFTER: "ISOLATE" },
-  );
-  check("died after ISOLATE (99)", code === 99, sandbox.log(3));
-  check(
-    "recover exit (ABORTED = 1)",
-    runSetup(sandbox, pkg.a.setup, ["--recover", "--quiet"]) === 1,
-    sandbox.log(4),
-  );
-  check(
-    "Electron restored and serving",
-    await until(() => sandbox.serviceVersion() === LEGACY, 20_000),
-    { v: sandbox.serviceVersion(), log: sandbox.log(6) },
-  );
-  check(
-    "stub restored after the aborted migration",
-    readFileSync(join(sandbox.install, "AyanamiTaskManager.exe")).equals(stub),
-  );
-  check(
-    "current points at the Electron app again",
-    samePath(junctionTarget(join(sandbox.data, "current")), join(sandbox.install, `app-${LEGACY}`)),
-    junctionTarget(join(sandbox.data, "current")),
-  );
-
-  process.stdout.write(
-    `[${currentScenario}] migrate, then a reverse migration that fails at R_START_LEGACY\n`,
-  );
-  check(
-    "migrate again exit 0",
-    runSetup(sandbox, pkg.a.setup, ["install", pkg.a.manifest, "--quiet", "--force", "--retry"]) ===
-      0,
-    sandbox.log(4),
-  );
-  runSetup(sandbox, join(sandbox.install, "atm-setup.exe"), ["--rollback", "--quiet"], {
-    ATM_SETUP_FAIL_AT: "R_START_LEGACY",
-  });
-  check(
-    "UNDO_LEGACY → ABORTED",
-    sandbox.journal()?.outcome === "ABORTED" && sandbox.journal()?.kind === "LEGACY",
-    { j: sandbox.journal(), log: sandbox.log(6) },
-  );
-  check(
-    `still on ${VERSION_A}, serving`,
-    sandbox.pointer()?.current === VERSION_A &&
-      (await until(() => sandbox.serviceVersion() === VERSION_A, 20_000)),
-    { p: sandbox.pointer(), v: sandbox.serviceVersion() },
-  );
-  check(
-    "Electron assets isolated again",
-    existsSync(join(rollback, "legacy", `app-${LEGACY}`)) &&
-      !existsSync(join(sandbox.install, `app-${LEGACY}`)),
-  );
-  teardown(sandbox);
+  } finally {
+    db.close();
+  }
 }
 
-/**
- * Codex r2 P1-1: both reverse-migration paths that bring B back through ROLLBACK_START —
- * UNDO_LEGACY step 5 and the R_QUIESCE recovery — killed with the host already started:
- * right after it was spawned and recorded (SPAWNED), once it is the primary instance but
- * before any lease (PRIMARY), and once its core holds the lease but before setup saw the
- * witness (LEASED). The replay must take that host over and wait for its witness, never
- * start a second one, and never take a lease as "B is serving".
- */
-async function scenarioReverseReplay(pkg: Packages): Promise<void> {
-  currentScenario = "reverse-replay";
-  const sandbox = new Sandbox("reverse-replay");
-  reset(sandbox);
-  process.stdout.write(
-    `\n[${currentScenario}] Squirrel ${LEGACY} layout, migrate → ${VERSION_A}\n`,
-  );
-  await squirrelLayout(sandbox);
-  check(
-    "migration exit 0",
-    runSetup(sandbox, pkg.a.setup, ["install", pkg.a.manifest, "--quiet", "--force"]) === 0,
-    sandbox.log(),
-  );
-  await installed(sandbox, VERSION_A, `legacy:${LEGACY}`);
-  const setup = join(sandbox.install, "atm-setup.exe");
-  const appA = join(sandbox.install, `app-${VERSION_A}`);
-
-  const replay = async (label: string, point: string, step: number): Promise<void> => {
-    const journal = sandbox.journal();
-    check(
-      `${label}: died at ROLLBACK_START (step ${step}), journal unfinished`,
-      journal?.state === "ROLLBACK_START" &&
-        journal.kind === "LEGACY" &&
-        journal.undo?.step === step &&
-        journal.outcome == null,
-      journal,
-    );
-    const died = sandbox.log(6);
-    check(
-      `${label}: the fault point was really reached`,
-      died.includes(`ATM_SETUP_DRILL_DIE ${point}:ROLLBACK_START reached=true`) &&
-        (point !== "PRIMARY" || died.includes("primary=true lease=false")) &&
-        (point !== "LEASED" || died.includes("lease=true")),
-      died,
-    );
-    const started = journal?.started?.pid ?? -1;
-    const mark = sandbox.logMark();
-    // SPAWNED: the orphaned host was not admitted with its --txn-start (the lock was free)
-    // and runs its own --recover, racing this one for the lock. Either may win.
-    const code = runSetup(sandbox, setup, ["--recover", "--quiet"]);
-    check(
-      `${label}: recovered to ABORTED`,
-      (code === 1 || sandbox.since(mark).includes("INSTALL_LOCK_BUSY")) &&
-        (await until(() => sandbox.journal()?.outcome === "ABORTED", 90_000)),
-      { code, journal: sandbox.journal(), log: sandbox.since(mark).slice(-1500) },
-    );
-    const log = sandbox.since(mark);
-    // SPAWNED: when the orphan's own --recover wins the lock, the host it would take over is
-    // its parent, blocked on it — it is replaced at once rather than waited for.
-    check(
-      `${label}: the replay took over the host started earlier`,
-      log.includes(`ROLLBACK_START: taking over host ${started}`) ||
-        (point === "SPAWNED" &&
-          log.includes(
-            `ROLLBACK_START: host ${started} never served (it started this recovery and waits for it)`,
-          )),
-      log.slice(-1500),
-    );
-    if (point !== "SPAWNED")
-      check(
-        `${label}: …and verified its witness instead of starting a second host`,
-        log.includes(`SERVICE_HEALTHY (host ${started})`) && !log.includes("never served"),
-        log.slice(-1500),
-      );
-    else
-      check(
-        `${label}: B confirmed by a witness`,
-        /START \S+ SERVICE_HEALTHY \(host \d+\)/u.test(log),
-        log.slice(-1500),
-      );
-    check(
-      `${label}: still on ${VERSION_A}`,
-      sandbox.pointer()?.current === VERSION_A &&
-        sandbox.pointer()?.previous === `legacy:${LEGACY}`,
-      sandbox.pointer(),
-    );
-    check(
-      `${label}: exactly one ${VERSION_A} host, serving`,
-      (await until(() => sandbox.serviceVersion() === VERSION_A, 30_000)) &&
-        (await until(() => hostsUnder(appA).length === 1, 15_000)),
-      { service: sandbox.serviceVersion(), hosts: hostsUnder(sandbox.install) },
-    );
+/** The files of an install from before 3.0. None of them may ever be started. */
+function olderLayout(sandbox: Sandbox, kind: "electron" | "2.x"): void {
+  const put = (path: string, text: string) => {
+    mkdirSync(dirname(join(sandbox.install, path)), { recursive: true });
+    writeFileSync(join(sandbox.install, path), text);
   };
-
-  for (const point of ["SPAWNED", "PRIMARY", "LEASED"]) {
-    const label = `UNDO_LEGACY ${point}`;
-    process.stdout.write(`[${currentScenario}] ${label}\n`);
-    const code = runSetup(sandbox, setup, ["--rollback", "--quiet"], {
-      ATM_SETUP_FAIL_AT: "R_START_LEGACY",
-      ATM_SETUP_DIE_AFTER: `${point}:ROLLBACK_START`,
-    });
-    check(`${label}: setup died (99)`, code === 99, { code, log: sandbox.log(6) });
-    await replay(label, point, 5);
+  const version = kind === "electron" ? "1.9.0" : "2.0.0";
+  put("AyanamiTaskManager.exe", "drill: not a program");
+  put(join(`app-${version}`, "AyanamiTaskManager.exe"), "drill: not a program");
+  if (kind === "electron") {
+    put(join(`app-${version}`, "resources", "app.asar"), "drill");
+    put("Update.exe", "drill: not a program");
+    put(join("packages", "RELEASES"), "drill");
+  } else {
+    put(join(`app-${version}`, "runtime", "core.mjs"), "drill");
+    put("app.json", JSON.stringify({ current: version, previous: null }));
+    put("atm-setup.exe", "drill: not a program");
   }
+  const dir = join(sandbox.dir, "desktop");
+  mkdirSync(dir, { recursive: true });
+  writeShortcut(join(dir, "AyanamiTaskManager.lnk"), {
+    target: join(sandbox.install, "AyanamiTaskManager.exe"),
+    workdir: join(sandbox.install, `app-${version}`),
+    args: "",
+  });
+  const key = `${sandbox.registry}\\Uninstall\\AyanamiTaskManagerDesktop`;
+  reg(["add", key, "/v", "DisplayVersion", "/t", "REG_SZ", "/d", version, "/f"]);
+  reg(["add", `${sandbox.registry}\\Run`, "/v", AUMID, "/t", "REG_SZ", "/d", "drill", "/f"]);
+}
 
-  for (const point of ["SPAWNED", "PRIMARY", "LEASED"]) {
-    const label = `R_QUIESCE ${point}`;
-    process.stdout.write(`[${currentScenario}] ${label}\n`);
-    const first = runSetup(sandbox, setup, ["--rollback", "--quiet"], {
-      ATM_SETUP_DIE_AFTER: "R_QUIESCE",
+/**
+ * ATM-D-806: 3.x no longer converts 2.x data nor updates those installs. Over an Electron 1.x
+ * or a 2.x install every mode refuses and names the last version that can; with nothing but
+ * 2.x data neither an install nor a start makes an empty library; and a machine that was
+ * converted long ago, the old root still beside it, keeps working.
+ */
+async function scenarioOlder(pkg: Packages): Promise<void> {
+  currentScenario = "older";
+  const refused = (sandbox: Sandbox, args: string[]) => {
+    const result = spawnSync(pkg.a.setup, [...args, "--quiet"], {
+      env: sandbox.env(),
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 120_000,
     });
+    return { status: result.status, stderr: result.stderr.slice(0, 600) };
+  };
+  for (const kind of ["electron", "2.x"] as const) {
+    process.stdout.write(`\n[${currentScenario}] every setup mode over an installed ${kind}\n`);
+    const sandbox = new Sandbox(`older-${kind === "electron" ? "electron" : "2x"}`);
+    reset(sandbox);
+    olderLayout(sandbox, kind);
+    seedLegacyData(sandbox.data);
+    const key = `${sandbox.registry}\\Uninstall\\AyanamiTaskManagerDesktop`;
+    const registrations = () => ({
+      uninstall: registryValues(key),
+      run: registryValues(`${sandbox.registry}\\Run`),
+    });
+    const before = { files: tree(sandbox.dir), registry: registrations() };
+    for (const args of [
+      ["install", pkg.a.manifest],
+      ["install", pkg.a.manifest, "--force"],
+      ["--repair"],
+      ["--recover"],
+      ["--rollback"],
+    ]) {
+      const label = args.map((arg) => (arg === pkg.a.manifest ? "<manifest>" : arg)).join(" ");
+      const result = refused(sandbox, args);
+      check(
+        `${kind}: ${label} refuses and says to install ${LAST_CONVERTING_VERSION} first`,
+        result.status === 1 &&
+          result.stderr.includes("OLDER_INSTALL:") &&
+          result.stderr.includes(LAST_CONVERTING_VERSION),
+        result,
+      );
+    }
+    const after = { files: tree(sandbox.dir), registry: registrations() };
     check(
-      `${label}: reverse migration died at R_QUIESCE (99)`,
-      first === 99 && sandbox.journal()?.state === "R_QUIESCE",
-      { first, journal: sandbox.journal() },
+      `${kind}: files, shortcut, data root, Uninstall and Run are exactly as they were`,
+      sameTree(before.files, after.files) && isDeepStrictEqual(before.registry, after.registry),
+      { before: Object.keys(before.files).length, after: Object.keys(after.files).length },
     );
-    // The recovery of R_QUIESCE restarts B — and dies with that host started.
-    const second = runSetup(sandbox, setup, ["--recover", "--quiet"], {
-      ATM_SETUP_DIE_AFTER: `${point}:ROLLBACK_START`,
-    });
-    check(`${label}: its recovery died (99)`, second === 99, { second, log: sandbox.log(6) });
-    await replay(label, point, 3);
+    teardown(sandbox);
   }
+
+  process.stdout.write(`[${currentScenario}] a fresh install next to 2.x data only\n`);
+  const sandbox = new Sandbox("older-data");
+  reset(sandbox);
+  seedLegacyData(sandbox.data);
+  const legacy = tree(join(sandbox.data, "registry"));
+  const library = join(sandbox.v3, "data", "atm.sqlite");
+  const install = refused(sandbox, ["install", pkg.a.manifest]);
+  check(
+    "install is refused, naming the version that converts",
+    install.status !== 0 &&
+      `${install.stderr}${sandbox.log(20)}`.includes("LEGACY_DATA_ONLY") &&
+      `${install.stderr}${sandbox.log(20)}`.includes(LAST_CONVERTING_VERSION),
+    { install, log: sandbox.log(6) },
+  );
+  check("no version is current", sandbox.pointer() === null, sandbox.pointer());
+  check("no empty library was made", !existsSync(library));
+  check("the 2.x data is untouched", sameTree(legacy, tree(join(sandbox.data, "registry"))));
+
+  process.stdout.write(`[${currentScenario}] 3.x installed, the old 2.x root beside it\n`);
+  rmSync(join(sandbox.data, "registry"), { recursive: true, force: true });
+  check(
+    "install exit 0",
+    runSetup(sandbox, pkg.a.setup, ["install", pkg.a.manifest, "--quiet", "--retry"]) === 0,
+    sandbox.log(),
+  );
+  await installed(sandbox, VERSION_A, null);
+  killAll(sandbox.dir);
+  seedLegacyData(sandbox.data);
+  const beside = tree(join(sandbox.data, "registry"));
+  check("launcher start exits 0", runLauncher(sandbox, ["--background"]).status === 0);
+  check(
+    `${VERSION_A} serves with the old root beside it`,
+    await until(() => sandbox.serviceVersion() === VERSION_A, 30_000),
+    sandbox.serviceVersion(),
+  );
+  check("the old root is untouched", sameTree(beside, tree(join(sandbox.data, "registry"))));
+
+  process.stdout.write(`[${currentScenario}] 3.x installed, only the 2.x data left\n`);
+  killAll(sandbox.dir);
+  rmSync(sandbox.v3, { recursive: true, force: true, maxRetries: 5 });
+  check("the user's start exits 0", userStartOffDesktop(sandbox) === 0);
+  const hostLog = () => {
+    const path = join(sandbox.v3, "logs", "host.log");
+    return existsSync(path) ? readFileSync(path, "utf8") : "";
+  };
+  check(
+    "the host stops at the 2.x data",
+    await until(() => hostLog().includes("LEGACY_DATA_ONLY"), 30_000),
+    hostLog().slice(-800),
+  );
+  check("it does not serve", sandbox.serviceVersion() === null, sandbox.serviceVersion());
+  check("no empty library was made by the start", !existsSync(library));
+  check("the 2.x data is still untouched", sameTree(beside, tree(join(sandbox.data, "registry"))));
+
+  process.stdout.write(`[${currentScenario}] rollback to a 2.x previous\n`);
+  killAll(sandbox.dir);
+  const pointerPath = join(sandbox.install, "app.json");
+  writeFileSync(pointerPath, JSON.stringify({ current: VERSION_A, previous: "2.0.0" }));
+  const pointer = readFileSync(pointerPath);
+  const back = refused(sandbox, ["--rollback"]);
+  check(
+    "rollback to 2.x is refused",
+    back.status !== 0 && back.stderr.includes("ROLLBACK_TO_OLDER:"),
+    back,
+  );
+  check(`still on ${VERSION_A}`, readFileSync(pointerPath).equals(pointer), sandbox.pointer());
   teardown(sandbox);
 }
 
@@ -2195,549 +1941,16 @@ async function scenarioUninstallRace(pkg: Packages): Promise<void> {
   teardown(sandbox);
 }
 
-// ---------------------------------------------------------------- 2.0 ⇄ 3.0（W8b）
-
-/**
- * The 2.0 package and its drill setup (sandbox and fault injection), from the 2.0-era drill
- * build: `output/drill/package-2.0.0`. The production 2.0 setup has no sandbox, so it must
- * never be used here.
- */
-const PACKAGE_20 = {
-  setup: join(drillRoot, "package-2.0.0", "atm-setup.exe"),
-  manifest: join(drillRoot, "package-2.0.0", "atm-2.0.0-win-x64.json"),
-};
-// The version comes from the package itself, not a literal: the release chain treats a literal of
-// the current version outside the version sites as a leftover of a version bump.
-const V20 = existsSync(PACKAGE_20.manifest)
-  ? (JSON.parse(readFileSync(PACKAGE_20.manifest, "utf8")) as { version: string }).version
-  : "2.x (package missing)";
-
-type Step = {
-  scenario: string;
-  step: string;
-  current: string | null;
-  L: Business | null;
-  N: Business | null;
-  authority: { authority: string; by: string; generation: string | null } | null;
-  generation: string | null;
-};
-const business: Step[] = [];
-
-function authorityOf(sandbox: Sandbox): Step["authority"] {
+function authorityOf(sandbox: Sandbox): string | null {
   const path = join(sandbox.v3, "authority.json");
   if (!existsSync(path)) return null;
-  const a = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-  return {
-    authority: String(a.authority),
-    by: String(a.by),
-    generation: (a.generation as string | null) ?? null,
-  };
+  return String((JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>).authority);
 }
 
-function generationOf(sandbox: Sandbox): string | null {
-  const path = join(sandbox.v3, "conversion.json");
-  if (!existsSync(path)) return null;
-  const m = JSON.parse(readFileSync(path, "utf8")) as { phase?: string; generation?: string };
-  return m.phase === "PUBLISHED" ? (m.generation ?? null) : null;
-}
-
-/** Both roots' business content, the authority record and the generation, for the report. */
-function summarize(sandbox: Sandbox, step: string): Step {
-  const row: Step = {
-    scenario: currentScenario,
-    step,
-    current: sandbox.pointer()?.current ?? null,
-    L: legacyBusiness(sandbox.data),
-    N: v3Business(sandbox.v3),
-    authority: authorityOf(sandbox),
-    generation: generationOf(sandbox),
-  };
-  business.push(row);
-  process.stdout.write(
-    `    · ${step}: L ${row.L?.records.length ?? "-"} records, N ${row.N?.records.length ?? "-"} records, A ${row.authority ? `${row.authority.authority}/${row.authority.by}` : "-"}, g ${row.generation ?? "-"}\n`,
-  );
-  return row;
-}
-
-/** The 2.0 command line (`runtime\atm-core.exe runtime\cli.mjs`); its service must be up. */
-function cli20(sandbox: Sandbox, args: string[]): SpawnSyncReturns<string> {
-  const app = join(sandbox.install, `app-${V20}`, "runtime");
-  return spawnSync(join(app, "atm-core.exe"), [join(app, "cli.mjs"), "--json", ...args], {
-    env: sandbox.env(),
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 60_000,
-  });
-}
-
-/** The 3.x command line of `version` (`resources\atm.exe`), through N\runtime\daemon.json. */
-function cli3(sandbox: Sandbox, version: string, args: string[]): SpawnSyncReturns<string> {
-  return spawnSync(
-    join(sandbox.install, `app-${version}`, "resources", "atm.exe"),
-    ["--json", ...args],
-    { env: sandbox.env(), encoding: "utf8", windowsHide: true, timeout: 60_000 },
-  );
-}
-
-function record(
-  run: (args: string[]) => SpawnSyncReturns<string>,
-  title: string,
-  summary: string,
-): boolean {
-  const result = run([
-    "record",
-    "DRL",
-    "--kind",
-    "DECISION",
-    "--title",
-    title,
-    "--summary",
-    summary,
-  ]);
-  return result.status === 0;
-}
-
-const hasRecord = (side: Business | null, title: string) =>
-  side?.records.some((row) => row.includes(` ${title} `)) ?? false;
-
-async function install20(sandbox: Sandbox): Promise<boolean> {
-  if (!existsSync(PACKAGE_20.setup) || !existsSync(PACKAGE_20.manifest)) {
-    check(
-      "the 2.0 drill package is in output/drill/package-2.0.0 (see the header)",
-      false,
-      PACKAGE_20,
-    );
-    return false;
-  }
-  const code = runSetup(sandbox, PACKAGE_20.setup, ["install", PACKAGE_20.manifest, "--quiet"]);
-  check(`2.0 install exit 0 (${code})`, code === 0, sandbox.log(4));
-  check(
-    "2.0 serving (two-process, L\\runtime)",
-    await until(() => sandbox.serviceVersion() === V20, 30_000),
-    sandbox.serviceVersion(),
-  );
-  const source = join(sandbox.dir, "src");
-  mkdirSync(source, { recursive: true });
-  const created = cli20(sandbox, [
-    "project",
-    "create",
-    source,
-    "--name",
-    "演练项目",
-    "--code",
-    "DRL",
-  ]);
-  // 2.0 没装上时 atm-core.exe 不在，spawnSync 只有 error、没有输出：照样记成失败的检查项，不让整个演练中断。
-  check(
-    "2.0 CLI creates project DRL",
-    created.status === 0,
-    String(created.stderr ?? created.error ?? "").slice(0, 300),
-  );
-  check(
-    "2.0 CLI writes DRL-D-001",
-    record((args) => cli20(sandbox, args), "升级前写入", "2.0 写的"),
-  );
-  // 真实用户的 2.0 跑过一阵：新项目当天的自动备份已经做过。2.0 每次启动先做当天还没做的 DAILY / WEEKLY
-  // 备份（backup_catalog + global_events 的 backup.created），这些都在回滚检测摘要里（05 §5.2，保守方向）；
-  // 不先让它做完，回滚后 2.0 一重启就会写这一笔，「没动过 2.x」就不成立。
-  killAll(sandbox.dir);
-  check("2.0 restarts", runLauncher(sandbox, ["--background"]).status === 0);
-  check(
-    "2.0 made the new project's daily backup",
-    await until(() => projectBackups(sandbox.data) >= 1, 60_000),
-    projectBackups(sandbox.data),
-  );
-  check(
-    "2.0 serving after the restart",
-    await until(() => sandbox.serviceVersion() === V20, 30_000),
-    sandbox.serviceVersion(),
-  );
-  return sandbox.serviceVersion() === V20;
-}
-
-/** 2.x 的项目备份条数（只读打开 registry）。 */
-function projectBackups(root: string): number {
-  const path = join(root, "registry", "registry.sqlite");
-  if (!existsSync(path)) return 0;
-  const db = new DatabaseSync(path, { readOnly: true });
-  try {
-    const row = db
-      .prepare("SELECT count(*) AS n FROM backup_catalog WHERE scope = 'PROJECT'")
-      .get() as { n: number };
-    return Number(row.n);
-  } finally {
-    db.close();
-  }
-}
-
-/** registry 的全局事件条数：2.0 在两次比较之间有没有自己写过东西。 */
-function globalEvents(root: string): number {
-  const db = new DatabaseSync(join(root, "registry", "registry.sqlite"), { readOnly: true });
-  try {
-    return Number((db.prepare("SELECT count(*) AS n FROM global_events").get() as { n: number }).n);
-  } finally {
-    db.close();
-  }
-}
-
-async function rollbackTo20(sandbox: Sandbox, label: string): Promise<void> {
-  const code = runSetup(sandbox, join(sandbox.install, "atm-setup.exe"), ["--rollback", "--quiet"]);
-  check(`${label}: rollback exit 0 (${code})`, code === 0, sandbox.log(6));
-  check(
-    `${label}: app.json.current = ${V20}`,
-    sandbox.pointer()?.current === V20,
-    sandbox.pointer(),
-  );
-  check(
-    `${label}: 2.0 serving again`,
-    await until(() => sandbox.serviceVersion() === V20, 30_000),
-    sandbox.serviceVersion(),
-  );
-  const a = authorityOf(sandbox);
-  check(
-    `${label}: A=legacy by setup-rollback, bound to ${generationOf(sandbox)}`,
-    a?.authority === "legacy" &&
-      a.by === "setup-rollback" &&
-      a.generation === generationOf(sandbox),
-    a,
-  );
-  check(
-    `${label}: no 3.x process left under app-${VERSION_A}`,
-    processes(join(sandbox.install, `app-${VERSION_A}`)).length === 0,
-  );
-  keepaliveOff(sandbox, "2.0 does not know --ensure-running", `${label}: `);
-}
-
-async function upgradeTo3(sandbox: Sandbox, label: string): Promise<number> {
-  const code = runSetup(sandbox, pkg3().setup, ["install", pkg3().manifest, "--quiet"]);
-  check(`${label}: upgrade exit 0 (${code})`, code === 0, sandbox.log(8));
-  await installed(sandbox, VERSION_A, V20);
-  return code;
-}
-
-let packagesForV3: Packages | null = null;
-const pkg3 = () => packagesForV3!.a;
-
-/**
- * 2.0 (two processes) → 3.x (single process, converts L into N) → undo → rollback to 2.0 →
- * re-upgrade, in the three ways 07 §6 tells apart after a rollback: 2.x untouched (resume
- * with nothing lost), 2.x written (reconvert from 2.x), 2.x not comparable (SOURCE_CONFLICT:
- * setup waits for the user's choice, not for "progress"; nobody chooses, the cap ends the
- * wait, setup confirms the process exited and rolls back). Each step records both roots'
- * business content.
- */
-async function scenarioV2V3(pkg: Packages): Promise<void> {
-  currentScenario = "v2-v3";
-  packagesForV3 = pkg;
-  const sandbox = new Sandbox("v2-v3");
-  reset(sandbox);
-  process.stdout.write(`\n[${currentScenario}] 2.0 installed, data written by 2.0\n`);
-  if (!(await install20(sandbox))) return teardown(sandbox);
-  const before = summarize(sandbox, "2.0 installed");
-  check("L has DRL and DRL-D-001", hasRecord(before.L, "升级前写入"), before.L);
-  check("no N yet", before.N === null && before.authority === null, before);
-
-  process.stdout.write(`[${currentScenario}] upgrade 2.0 → ${VERSION_A} (conversion)\n`);
-  await upgradeTo3(sandbox, "upgrade");
-  const upgraded = summarize(sandbox, `upgraded to ${VERSION_A}`);
-  const g1 = upgraded.generation;
-  check("N has exactly L's business content", sameBusiness(upgraded.L, upgraded.N), upgraded);
-  check("L is unchanged by the conversion", sameBusiness(upgraded.L, before.L), upgraded.L);
-  check(
-    "A=v3 by publish, bound to the published generation",
-    upgraded.authority?.authority === "v3" &&
-      upgraded.authority.by === "publish" &&
-      upgraded.authority.generation === g1 &&
-      g1 !== null,
-    upgraded.authority,
-  );
-  check(
-    "2.0 no longer serves (L\\runtime lease released)",
-    processes(join(sandbox.install, `app-${V20}`)).length === 0,
-  );
-  check(
-    "3.x CLI writes DRL-D-002 into N",
-    record((args) => cli3(sandbox, VERSION_A, args), "升级后写入", "3.0 写的"),
-  );
-  const written3 = summarize(sandbox, "written in 3.x");
-  check(
-    "the 3.x write is in N, not in L",
-    hasRecord(written3.N, "升级后写入") && !hasRecord(written3.L, "升级后写入"),
-  );
-
-  process.stdout.write(`[${currentScenario}] roll back to 2.0\n`);
-  const eventsBefore = globalEvents(sandbox.data);
-  await rollbackTo20(sandbox, "rollback 1");
-  const back1 = summarize(sandbox, "rolled back to 2.0");
-  check(
-    "2.0 restarted by the rollback wrote nothing of its own (no new global event)",
-    globalEvents(sandbox.data) === eventsBefore,
-    { before: eventsBefore, after: globalEvents(sandbox.data) },
-  );
-  check("2.0 serves L as it was before the upgrade", sameBusiness(back1.L, before.L), back1.L);
-  check("N is kept as it was (3.x write included)", sameBusiness(back1.N, written3.N), back1.N);
-
-  process.stdout.write(`[${currentScenario}] re-upgrade, 2.x untouched → resume\n`);
-  await upgradeTo3(sandbox, "re-upgrade unchanged");
-  const resumed = summarize(sandbox, "re-upgraded, 2.x untouched");
-  check(
-    "same generation (resumed, not reconverted)",
-    resumed.generation === g1,
-    resumed.generation,
-  );
-  check(
-    "A=v3 by resume-after-rollback",
-    resumed.authority?.authority === "v3" && resumed.authority.by === "resume-after-rollback",
-    resumed.authority,
-  );
-  check("nothing lost: N still has the 3.x write", sameBusiness(resumed.N, written3.N), resumed.N);
-
-  process.stdout.write(`[${currentScenario}] roll back, write in 2.0, re-upgrade → reconvert\n`);
-  await rollbackTo20(sandbox, "rollback 2");
-  check(
-    "2.0 CLI writes DRL-D-002 after the rollback",
-    record((args) => cli20(sandbox, args), "回滚后写入", "回到 2.0 之后写的"),
-  );
-  const written2 = summarize(sandbox, "written in 2.0 after the rollback");
-  await upgradeTo3(sandbox, "re-upgrade changed");
-  const reconverted = summarize(sandbox, "re-upgraded, 2.x written");
-  const g2 = reconverted.generation;
-  check("a new generation (reconverted from 2.x)", g2 !== null && g2 !== g1, { g1, g2 });
-  check("N is 2.x's content now", sameBusiness(reconverted.N, written2.L), reconverted);
-  check(
-    "the 2.x write is in, the superseded 3.x-only write is not",
-    hasRecord(reconverted.N, "回滚后写入") && !hasRecord(reconverted.N, "升级后写入"),
-    reconverted.N,
-  );
-  check(
-    "the superseded generation is sealed under N\\superseded, not deleted",
-    existsSync(join(sandbox.v3, "superseded")) &&
-      readdirSync(join(sandbox.v3, "superseded")).length > 0,
-    readdirSync(sandbox.v3),
-  );
-
-  process.stdout.write(
-    `[${currentScenario}] roll back, 2.x not comparable, re-upgrade → SOURCE_CONFLICT\n`,
-  );
-  await rollbackTo20(sandbox, "rollback 3");
-  const back3 = summarize(sandbox, "rolled back again");
-  writeFileSync(join(sandbox.data, "stray.bin"), "not a 2.x file");
-  const mark = sandbox.logMark();
-  const started = Date.now();
-  // Drill-only wait budget (first progress 60 s, stall 5 s, cap 40 s): a stall rule that still
-  // applied would end the wait 5 s after the conflict; the cap ends it instead.
-  // 宿主在冲突上把「选择数据来源」端出来：开在隐藏桌面上。
-  const code = runSetupOffDesktop(sandbox, pkg3().setup, ["install", pkg3().manifest, "--quiet"], {
-    ATM_SETUP_WAIT_SECS: "60,5,40",
-  });
-  const waited = (Date.now() - started) / 1000;
-  const log = sandbox.since(mark);
-  check(
-    `unknown: setup did not commit (exit ${code}, ${waited.toFixed(0)} s)`,
-    code !== 0,
-    log.slice(-600),
-  );
-  check(
-    "unknown: setup saw the conflict and waited for the user's choice",
-    /SOURCE_CONFLICT, waiting for the user to choose the data source/u.test(log),
-    log.slice(-800),
-  );
-  check(
-    "unknown: the cap ended the wait, not the stall rule",
-    /START_TIMEOUT: the data source was not chosen within/u.test(log) && !/START_STUCK/u.test(log),
-    log.slice(-800),
-  );
-  check(
-    "unknown: journal ROLLED_BACK",
-    sandbox.journal()?.outcome === "ROLLED_BACK",
-    sandbox.journal(),
-  );
-  check(
-    `unknown: app.json.current = ${V20}`,
-    sandbox.pointer()?.current === V20,
-    sandbox.pointer(),
-  );
-  check(
-    "unknown: 2.0 serving again",
-    await until(() => sandbox.serviceVersion() === V20, 30_000),
-    sandbox.serviceVersion(),
-  );
-  check(
-    `unknown: the 3.x host exited before the rollback (no process under app-${VERSION_A})`,
-    processes(join(sandbox.install, `app-${VERSION_A}`)).length === 0,
-  );
-  const conflicted = summarize(sandbox, "re-upgrade with 2.x not comparable, rolled back");
-  check("unknown: L untouched", sameBusiness(conflicted.L, back3.L), conflicted.L);
-  check(
-    "unknown: N untouched (same generation, same content)",
-    conflicted.generation === g2 && sameBusiness(conflicted.N, back3.N),
-    conflicted,
-  );
-  check(
-    "unknown: A=legacy by setup-rollback again",
-    conflicted.authority?.authority === "legacy" && conflicted.authority.by === "setup-rollback",
-    conflicted.authority,
-  );
-  check(
-    "unknown: the rollback cleared the conflict state (2.x is the source again)",
-    !existsSync(join(sandbox.v3, "runtime", "startup-state.json")),
-  );
-
-  process.stdout.write(`[${currentScenario}] 2.x readable again, re-upgrade → resume\n`);
-  rmSync(join(sandbox.data, "stray.bin"));
-  await upgradeTo3(sandbox, "re-upgrade after the conflict");
-  const last = summarize(sandbox, "re-upgraded after the conflict");
-  check("resumed the same generation", last.generation === g2, last.generation);
-  check("N is what it was", sameBusiness(last.N, back3.N), last.N);
-  teardown(sandbox);
-}
-
-/**
- * 2.0 → 3.x with setup killed at every commit point (and in the middle of the undo a failed
- * START began, and right after it spawned the converting host). The next ordinary start —
- * whichever launcher the root has at that moment — recovers: committed with N holding L's
- * business content, or back on 2.0 with L untouched and `A` matching how far the
- * conversion durably got (not published: no `A`; published: `A=legacy by setup-rollback`).
- */
-async function scenarioV2V3Faults(pkg: Packages): Promise<void> {
-  currentScenario = "v2-v3-faults";
-  packagesForV3 = pkg;
-  const sandbox = new Sandbox("v2-v3-faults");
-  const expected: Array<[string, "ABORTED" | "ROLLED_BACK" | "COMMITTED"]> = [
-    ["STAGE", "ABORTED"],
-    ["PROBE", "ABORTED"],
-    ["SNAPSHOT", "ABORTED"],
-    ["FENCE", "ABORTED"],
-    ["QUIESCE", "ABORTED"],
-    ["SEAL", "ABORTED"],
-    ["SWITCH", "ROLLED_BACK"],
-    ["START", "ROLLED_BACK"],
-    // 刚拉起转换宿主就死：宿主准入时自己跑 --recover 并等它；那一轮 recover 不接管这个卡在准入的宿主，
-    // 先确认它退出再回滚（以前是互等到首条进度期限 60 s）。
-    ["SPAWNED:START", "ROLLED_BACK"],
-    // 宿主已经转换完、拿到 lease 才死：下一次启动的 recover 接管同一个宿主的等待，提交。
-    ["LEASED:START", "COMMITTED"],
-    ["UNDO:2", "ROLLED_BACK"],
-    ["COMMIT", "COMMITTED"],
-  ];
-  // 只复现其中几点：ATM_DRILL_POINTS=SPAWNED:START,COMMIT。
-  // An empty value means "all": a wrapper that clears the variable may leave it empty, and
-  // [""] would silently skip every point.
-  const points = process.env.ATM_DRILL_POINTS?.split(",").filter(Boolean);
-  for (const [point, planned] of expected) {
-    if (points?.length && !points.includes(point)) continue;
-    // SPAWNED:START races setup's death against the host's admission (see below): repeat until
-    // a round meets the case this point exists for.
-    const rounds = point === "SPAWNED:START" ? 4 : 1;
-    let exercised = point !== "SPAWNED:START";
-    for (let round = 1; round <= rounds; round += 1) {
-      const label = rounds > 1 ? `${point} round ${round}` : point;
-      process.stdout.write(`\n[${currentScenario}] 2.0 → ${VERSION_A}, die after ${label}\n`);
-      reset(sandbox);
-      if (!(await install20(sandbox))) break;
-      const before = legacyBusiness(sandbox.data);
-      const extra: Record<string, string> =
-        point === "UNDO:2"
-          ? { ATM_SETUP_FAIL_AT: "START", ATM_SETUP_DIE_AFTER: "UNDO:2" }
-          : { ATM_SETUP_DIE_AFTER: point };
-      const beforeSetup = sandbox.logMark();
-      const code = runSetup(sandbox, pkg.a.setup, ["install", pkg.a.manifest, "--quiet"], extra);
-      check(`${label}: setup died (99)`, code === 99, { code, log: sandbox.log(4) });
-      let outcome = planned;
-      if (point === "SPAWNED:START") {
-        // The host checks its admission right after it is spawned. Setup already gone (the
-        // lock free): it runs its own `atm-setup --recover --quiet` and waits on it (nothing else
-        // recovers between setup's death and the launcher start below) — that
-        // recovery must not take over the host waiting on it (W8b); it undoes. Setup still
-        // alive: the host was admitted as this START and converts; the launcher's recovery
-        // then takes its wait over and commits (LEASED:START's path).
-        const orphan = await until(
-          () => sandbox.since(beforeSetup).includes('["--recover", "--quiet"] root='),
-          15_000,
-        );
-        exercised ||= orphan;
-        outcome = orphan ? "ROLLED_BACK" : "COMMITTED";
-        process.stdout.write(
-          `    · ${orphan ? "the orphaned host recovered itself" : "admitted before setup died: a takeover"}\n`,
-        );
-      } else
-        check(
-          `${label}: journal left unfinished`,
-          sandbox.journal()?.outcome == null,
-          sandbox.journal(),
-        );
-      const mark = sandbox.logMark();
-      const begun = Date.now();
-      const start = runLauncher(sandbox, ["--background"]);
-      check(
-        `${label}: the root launcher's start exits 0 within 90 s (${((Date.now() - begun) / 1000).toFixed(1)} s)`,
-        start.status === 0 && Date.now() - begun < 90_000,
-        { status: start.status, err: start.stderr.slice(0, 300) },
-      );
-      check(
-        `${label}: recovered to ${outcome}`,
-        await until(
-          () => sandbox.journal()?.state === "DONE" && sandbox.journal()?.outcome === outcome,
-          240_000,
-        ),
-        { journal: sandbox.journal(), log: sandbox.since(mark).slice(-800) },
-      );
-      const version = outcome === "COMMITTED" ? VERSION_A : V20;
-      check(
-        `${label}: app.json.current = ${version}`,
-        sandbox.pointer()?.current === version,
-        sandbox.pointer(),
-      );
-      check(
-        `${label}: service running ${version}`,
-        await until(() => sandbox.serviceVersion() === version, 60_000),
-        sandbox.serviceVersion(),
-      );
-      const after = summarize(sandbox, `die after ${label} → ${outcome}`);
-      check(`${label}: L untouched`, sameBusiness(after.L, before), after.L);
-      if (outcome === "COMMITTED") {
-        check(`${label}: N holds L's business content`, sameBusiness(after.N, before), after.N);
-        check(
-          `${label}: A=v3, bound to the published generation`,
-          after.authority?.authority === "v3" && after.authority.generation === after.generation,
-          after.authority,
-        );
-      } else {
-        check(
-          `${label}: no 3.x process left`,
-          processes(join(sandbox.install, `app-${VERSION_A}`)).length === 0,
-        );
-        check(
-          `${label}: A matches the durable phase (published → legacy, otherwise none)`,
-          after.generation === null
-            ? after.authority === null
-            : after.authority?.authority === "legacy" &&
-                after.authority.generation === after.generation,
-          { generation: after.generation, authority: after.authority },
-        );
-      }
-      if (point === "LEASED:START")
-        check(
-          `${label}: the recovery took over the same host's wait`,
-          /taking over the wait for host/u.test(sandbox.since(mark)),
-          sandbox.since(mark).slice(-600),
-        );
-      if (exercised) break;
-    }
-    check(`${point}: a round met the case the point is about`, exercised);
-  }
-  teardown(sandbox);
-}
-
-/** What the drill actually installed (package A), and which 2.0 drill package the 2.x scenarios used. */
+/** What the drill actually installed (package A). */
 function drillBinaries(): Record<string, unknown> {
   const app = join(drillRoot, `package-${VERSION_A}`, `app-${VERSION_A}`);
-  return {
-    ...(existsSync(app) ? binariesOf(app) : {}),
-    package20: existsSync(PACKAGE_20.setup)
-      ? { setup: sha256File(PACKAGE_20.setup), manifest: sha256File(PACKAGE_20.manifest) }
-      : null,
-  };
+  return existsSync(app) ? binariesOf(app) : {};
 }
 
 async function main(): Promise<void> {
@@ -2745,10 +1958,8 @@ async function main(): Promise<void> {
     ? process.argv[process.argv.indexOf("--only") + 1]!.split(",")
     : null;
   const pkg = packages(process.argv.includes("--rebuild-packages"));
-  // 开窗的那几步在隐藏桌面上（runSetupOffDesktop、userStartOffDesktop）：桌面攥到演练结束。
+  // 开窗的那一步在隐藏桌面上（userStartOffDesktop）：桌面攥到演练结束。
   const desktop = await holdHiddenDesktop(root);
-  // 演练用的假 Electron 与 job-runner 是 drill 构建的 examples：构建包之后才一定在。
-  if (!existsSync(fakeElectron)) throw new Error(`DRILL_FAKE_ELECTRON_MISSING: ${fakeElectron}`);
   const scenarios: Array<[string, (pkg: Packages) => Promise<void>]> = [
     ["lifecycle", scenarioLifecycle],
     ["update", scenarioUpdate],
@@ -2758,13 +1969,10 @@ async function main(): Promise<void> {
     ["job", scenarioJob],
     ["uninstall-busy", scenarioUninstallBusy],
     ["faults", scenarioFaults],
-    ["migration", scenarioMigration],
-    ["reverse-replay", scenarioReverseReplay],
+    ["older", scenarioOlder],
     ["legacy-record", scenarioLegacyRecord],
     ["uninstall-race", scenarioUninstallRace],
     ["keepalive", scenarioKeepalive],
-    ["v2-v3", scenarioV2V3],
-    ["v2-v3-faults", scenarioV2V3Faults],
   ];
   for (const [name, run] of scenarios) if (!only || only.includes(name)) await run(pkg);
   // A scenario that ran without a single check skipped itself (an empty filter once did):
@@ -2781,7 +1989,6 @@ async function main(): Promise<void> {
     total: results.length,
     failed: failed.length,
     results,
-    business,
     // B1: crash → back = trigger wait (≤ the task's PT5M) + decision + start → healthy.
     keepalive: { triggerWaitMaxMs: 5 * 60_000, recoveries },
     // Candidate binding (L6): the drill packages carry the release host, launcher, CLI and shim

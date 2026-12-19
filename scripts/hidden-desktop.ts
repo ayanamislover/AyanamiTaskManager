@@ -13,8 +13,8 @@ import { powershellArgs } from "./windows-text.js";
  * 桌面上什么都没有。宿主的二进制、参数、环境一样都没改——正式版宿主的行为原样受检，发布版里也不用多认
  * 一个「演练时别开窗」的开关。
  *
- * 安装演练里同理：setup 事务拉起的宿主在 2.x 数据对不上时把「选择数据来源」端出来，用户自己启动（根启动器、
- * 不带参数）时宿主开窗。这些启动点经 {@link runOnHiddenDesktop}，setup、启动器与它们再拉起的宿主都在隐藏桌面上。
+ * 安装演练里同理：用户自己启动（根启动器、不带参数）时宿主开窗。这个启动点经 {@link runOnHiddenDesktop}，
+ * 启动器与它再拉起的宿主都在隐藏桌面上。
  *
  * 拉起它的是一个 PowerShell：建桌面、CreateProcessW、在 stdout 打印宿主的 PID，然后等宿主退出、以宿主的
  * 退出码退出（桌面句柄攥到那时）。所以 `child` 是这个 PowerShell，它退出就是宿主退出了；要「掉电」，按
@@ -210,7 +210,7 @@ export async function holdHiddenDesktop(cwd: string): Promise<{ release(): void 
 
 /**
  * 在隐藏桌面上跑 `executable` 并等它退出，返回它的退出码（PowerShell 起不来、超时为 null）。
- * 它再拉起的进程（setup 启动的宿主、启动器转交的宿主）继承这个桌面。
+ * 它再拉起的进程（启动器转交的宿主）继承这个桌面。
  */
 export function runOnHiddenDesktop(
   executable: string,

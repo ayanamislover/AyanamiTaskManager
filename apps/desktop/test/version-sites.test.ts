@@ -32,7 +32,15 @@ describe("版本号站点清单", () => {
     expect(missing).toEqual([]);
   });
 
-  // 3.x 的 install-state `is_v3`：主版本 ≥ 3。2.0.0 的候选装上去会被当成 2.x（升级、转换、保活都按它分支）。
+  // 升版把用户指南里的当前版本号整篇替换：写死的旧版本（例如最后一个能转换 2.x 数据的版本）写进来会被改错，
+  // 那些说明放在 docs/troubleshooting.md。
+  it("用户指南里只有「当前版本」那一处版本号", () => {
+    const guide = readFileSync(join(root, "docs/user-guide.md"), "utf8");
+    expect(guide.split(currentVersion)).toHaveLength(2);
+    expect(guide).toContain(`（当前版本 ${currentVersion}）`);
+  });
+
+  // 3.x 的 install-state `is_v3`：主版本 ≥ 3。2.0.0 的候选装上去会被当成 2.x（升级、保活都按它分支）。
   it("当前产品版本是 3.x，2.x 的 Node 实现钉在 2.0.0", () => {
     expect(Number(currentVersion.split(".")[0])).toBeGreaterThanOrEqual(3);
     expect(LEGACY_VERSION).toBe("2.0.0");

@@ -2,15 +2,14 @@
  * 3.0 预算实测（ATM 3 规格 08：协议 §1、验收线 §3）：在 output/ 下的沙箱里量当前构建。
  *
  *   pnpm exec tsx scripts/budget-measure.ts [--json output/budget-report.json]
- *     [--memory-only]   只量首次转换与内存（调内存时反复跑用），不量冷启动
+ *     [--memory-only]   只量内存（调内存时反复跑用），不量冷启动
  *     [--cycles N]      关开窗轮数（默认 5）；看有没有缓慢上涨时加大
  *     [--cold-runs N]   生产包前台、后台冷启动各几轮（默认 5；smoke 取 min(N, 3)）
  *
  * 量什么、怎么量：
  *   - 体积：output/package/app-<version> 递归字节（payload）、更新 zip、便携 zip、atm-setup.exe。
- *   - 首次转换：2.x 根 L 是真实规模样本库的副本，N 空着，生产便携包 --background 拉起；量 spawn →
- *     服务健康，期间轮询 N\runtime\startup-progress.json 记下每一次推进（「有进度」）。转换完成、
- *     宿主退出后，把 L 与 N 存成快照；之后每一轮都从这份快照开始——冷启动不含首次转换（08 §3）。
+ *   - 样本库：生产便携包在全新的数据根上建一份真实规模的（sample-library.ts），宿主退出后存成快照；之后
+ *     每一轮都从这份快照开始。
  *   - 内存（主进程 Private Bytes 为主、Working Set 为辅；WebView2 树单独报）：每个场景静置 ≥10 s，
  *     每 2 s 采一次、共 5 次，取中位数。场景：后台空闲；Agent 负载之后（项目列表、brief、深分页、
  *     中文检索、events、system/status，都是 Agent HTTP 上的 3.x 路由）；开窗稳定；关窗后（WebView2
@@ -51,7 +50,7 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { chromium } from "@playwright/test";
-import { copySampleLibrary, ensureSampleLibrary } from "./sample-library.js";
+import { SAMPLE, seedProjects, seedSearchDocuments } from "./sample-library.js";
 import { unpackPortable } from "./portable-unpack.js";
 import { NativeWindowProbe } from "./native-window.js";
 import {
@@ -103,12 +102,10 @@ const cycles = Number(
 );
 const memoryOnly = process.argv.includes("--memory-only");
 
-const seedDir = assertSandboxDataDir(join(outputRoot, "budget-seed-data"));
 const runDir = assertSandboxDataDir(join(outputRoot, "budget-run-data"));
 const homeDir = assertSandboxDataDir(join(outputRoot, "budget-run-home"));
-/** 首次转换完成时的 L 与 N：冷启动与内存的每一轮都从这里恢复。 */
-const convertedLDir = assertSandboxDataDir(join(outputRoot, "budget-converted-data"));
-const convertedNDir = assertSandboxDataDir(join(outputRoot, "budget-converted-n"));
+/** 样本库建好时的 N：冷启动与内存的每一轮都从这里恢复。 */
+const sampleDir = assertSandboxDataDir(join(outputRoot, "budget-sample-n"));
 /** 3.0 根 N（smokeHostEnvironment 把 ATM3_DATA_DIR 指到这里）：运行文件、WebView 数据与 lifecycle 日志。 */
 const v3Dir = v3Root(homeDir);
 const portableRoot = assertSandboxDataDir(join(outputRoot, "budget-portable"));
@@ -142,38 +139,40 @@ function directoryBytes(path: string): { bytes: number; files: number } {
 
 // ---------------------------------------------------------------- 样本库
 
-/** 首次转换用的数据：L 换回样本副本，N 清空。 */
-function freshRunData(): void {
-  copySampleLibrary(seedDir, runDir);
+/** 生产包在空的 N 上建样本库里的项目与任务，然后退出。 */
+async function seedSampleLibrary(executable: string, probe: ProcessProbe) {
+  rmSync(runDir, { recursive: true, force: true, maxRetries: 2 });
+  mkdirSync(runDir, { recursive: true });
   resetHome(false);
+  const host = startHost(executable, ["--background"]);
+  try {
+    const seededMs = await seedProjects(await until(healthy, 60_000, "服务健康", 50));
+    return { ...SAMPLE, seededMs, quit: await quitHost(host, probe) };
+  } finally {
+    if (!childExited(host.child)) killProcessTree(host.pid);
+  }
 }
 
-/** 转换完成、宿主退出之后：L 与 N 存成快照（N 的运行文件、WebView 数据与日志不进快照）。 */
-function snapshotConverted(): void {
-  if (!existsSync(join(v3Dir, "conversion.json")))
-    throw new Error("N 里没有 conversion.json：转换没完成");
-  rmSync(convertedLDir, { recursive: true, force: true, maxRetries: 2 });
-  cpSync(runDir, convertedLDir, { recursive: true });
+/** 宿主退出之后：补上检索文档，N 存成快照（运行文件、WebView 数据与日志不进快照）。 */
+function snapshotSampleLibrary(): void {
+  seedSearchDocuments(join(v3Dir, "data", "atm.sqlite"));
   const transient = ["runtime", "webview", "logs"].map((name) => join(v3Dir, name).toLowerCase());
-  rmSync(convertedNDir, { recursive: true, force: true, maxRetries: 2 });
-  cpSync(v3Dir, convertedNDir, {
+  rmSync(sampleDir, { recursive: true, force: true, maxRetries: 2 });
+  cpSync(v3Dir, sampleDir, {
     recursive: true,
     filter: (source) => !transient.includes(source.toLowerCase()),
   });
 }
 
 /**
- * 冷启动与内存的每一轮：L 与 N 换回首次转换完成时的快照，冷启动就不含首次转换（08 §3）。
- * keepWebview 时留下 N\webview（和用户日常登录一样，WebView2 的用户数据目录已经在）。
- * 两份快照都在同一组固定路径上转出来，里面记的绝对路径原样可用。
+ * 冷启动与内存的每一轮：N 换回样本库的快照。keepWebview 时留下 N\webview（和用户日常登录一样，
+ * WebView2 的用户数据目录已经在）。快照还原在同一组固定路径上，里面记的绝对路径原样可用。
  */
-function convertedRunData(keepWebview = false): void {
-  if (!existsSync(join(convertedNDir, "conversion.json")))
-    throw new Error("没有转换后的快照：先量首次转换");
-  rmSync(runDir, { recursive: true, force: true, maxRetries: 2 });
-  cpSync(convertedLDir, runDir, { recursive: true });
+function sampleRunData(keepWebview = false): void {
+  if (!existsSync(join(sampleDir, "data", "atm.sqlite")))
+    throw new Error("没有样本库的快照：先建样本库");
   resetHome(keepWebview);
-  cpSync(convertedNDir, v3Dir, { recursive: true });
+  cpSync(sampleDir, v3Dir, { recursive: true });
 }
 
 /** 合成 home 清空（keepWebview 时只留 N\webview）。 */
@@ -541,62 +540,6 @@ const SAMPLE_INTERVAL_MS = 2_000;
 /** 深分页翻到第几页：100 条一页，第 40 页 ≈ 2.x 口径的 offset 4000。 */
 const DEEP_PAGES = 40;
 
-type ProgressStep = { atMs: number; phase: string; done: number; total: number };
-
-/**
- * 首次转换（08 §3：样本库 ≤ 60 s，并且有进度）：L 是样本副本、N 空着，--background 拉起生产包，
- * 量 spawn → 服务健康；期间轮询 startup-progress.json，记下每一次推进。完成后宿主退出、存快照。
- */
-async function firstConversion(executable: string, probe: ProcessProbe) {
-  freshRunData();
-  const progressPath = join(v3Dir, "runtime", "startup-progress.json");
-  const host = startHost(executable, ["--background"]);
-  const started = performance.now();
-  const progress: ProgressStep[] = [];
-  let last = "";
-  try {
-    await until(
-      async () => {
-        try {
-          const current = JSON.parse(readFileSync(progressPath, "utf8")) as {
-            phase: string;
-            progress: { done: number; total: number };
-          };
-          const key = `${current.phase}:${current.progress.done}/${current.progress.total}`;
-          if (key !== last) {
-            last = key;
-            progress.push({
-              atMs: Math.round(performance.now() - started),
-              phase: current.phase,
-              done: current.progress.done,
-              total: current.progress.total,
-            });
-          }
-        } catch {
-          // 还没写，或正在原子替换：下一轮再读。
-        }
-        return (await healthy()) ? true : null;
-      },
-      180_000,
-      "首次转换完成并健康",
-      50,
-    );
-    const healthMs = Math.round(performance.now() - started);
-    await sleep(3_000);
-    const quit = await quitHost(host, probe);
-    const converted = existsSync(join(v3Dir, "conversion.json"));
-    return {
-      healthMs,
-      converted,
-      progress,
-      phases: [...new Set(progress.map((step) => step.phase))],
-      quit,
-    };
-  } finally {
-    if (!childExited(host.child)) killProcessTree(host.pid);
-  }
-}
-
 /**
  * Agent 负载（08 §1 场景 2，都走 Agent HTTP 的 3.x 路由）：项目列表、brief（3.x 里 overview 只给
  * 界面）、深分页（按 next_cursor 翻 DEEP_PAGES 页）、中文检索、events、system/status。
@@ -642,7 +585,7 @@ async function agentLoad(runtime: { endpoint: string; token: string }) {
 }
 
 async function measureMemory(executable: string, probe: ProcessProbe, windows: NativeWindowProbe) {
-  convertedRunData();
+  sampleRunData();
   const host = startHost(executable, ["--background"]);
   try {
     const runtime = await until(healthy, 60_000, "服务健康", 100);
@@ -836,7 +779,7 @@ async function coldStartSmoke(executable: string, probe: ProcessProbe, windows: 
  * 后台空闲先量一轮作对照 → 开窗、经 bridge 导出主项目 → 关窗、WebView2 退干净、静置后再量。
  */
 async function measureExport(executable: string, probe: ProcessProbe, windows: NativeWindowProbe) {
-  convertedRunData(true);
+  sampleRunData(true);
   rmSync(devToolsPortFile(v3Dir), { force: true });
   const host = startHost(executable, ["--background"]);
   let browser: Awaited<ReturnType<typeof chromium.connectOverCDP>> | null = null;
@@ -928,7 +871,6 @@ report.sizes = {
 };
 save();
 
-report.seed = await ensureSampleLibrary(seedDir, repoRoot);
 const production = unpackPortable(packageDir, portableRoot);
 const smoke = smokeExecutable();
 report.executables = { production, smoke };
@@ -941,7 +883,6 @@ save();
 
 const probe = new ProcessProbe();
 let windows: NativeWindowProbe | null = null;
-let conversion: Awaited<ReturnType<typeof firstConversion>> | undefined;
 let memory: Awaited<ReturnType<typeof measureMemory>> | undefined;
 const foreground: Array<Awaited<ReturnType<typeof coldStartProduction>>> = [];
 const background: Array<Awaited<ReturnType<typeof coldStartProduction>>> = [];
@@ -952,12 +893,11 @@ try {
   const nativeWindows = windows;
   await nativeWindows.windows(process.pid);
   await withLoginItemsRestored(async () => {
-    // 首次转换只量一次：之后每一轮都从它转出来的快照开始，冷启动不含首次转换。
-    conversion = await firstConversion(production, probe);
-    report.conversion = conversion;
+    const sample = await seedSampleLibrary(production, probe);
+    report.seed = sample;
     save();
-    requireExitConfirmed("首次转换", conversion.quit);
-    snapshotConverted();
+    requireExitConfirmed("建样本库", sample.quit);
+    snapshotSampleLibrary();
 
     memory = await measureMemory(production, probe, nativeWindows);
     report.memory = memory;
@@ -967,7 +907,7 @@ try {
 
     // 第一轮带着内存测量那次运行留下的 WebView2 用户数据目录，和用户日常登录一致。
     for (let run = 0; run < coldRuns; run += 1) {
-      convertedRunData(true);
+      sampleRunData(true);
       const result = await coldStartProduction(production, probe, nativeWindows, false);
       foreground.push(result);
       report.coldStartProduction = { foreground };
@@ -975,7 +915,7 @@ try {
       requireExitConfirmed(`前台冷启动第 ${run + 1} 轮`, result.quit);
     }
     for (let run = 0; run < coldRuns; run += 1) {
-      convertedRunData(true);
+      sampleRunData(true);
       const result = await coldStartProduction(production, probe, nativeWindows, true);
       background.push(result);
       report.coldStartProduction = { foreground, background };
@@ -984,7 +924,7 @@ try {
     }
 
     for (let run = 0; run < Math.min(coldRuns, 3); run += 1) {
-      convertedRunData(true);
+      sampleRunData(true);
       const result = await coldStartSmoke(smoke, probe, nativeWindows);
       smokeRuns.push(result);
       report.coldStartSmoke = smokeRuns;
@@ -1004,7 +944,6 @@ try {
   windows?.close();
   const verdicts = budgetVerdicts({
     sizes: report.sizes as { payloadBytes: number; updateZipBytes: number },
-    conversion,
     memory,
     foreground,
     background,

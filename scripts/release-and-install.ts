@@ -1,15 +1,11 @@
 /**
- * 一条命令走完：升版本号 → 十阶段流水线 → 安装（首次安装 / 3.x 更新 / 从 2.x 升级 / 从
- * Electron 1.x 迁移）→ 对运行实例实测。
+ * 一条命令走完：升版本号 → 十阶段流水线 → 安装（首次安装 / 3.x 更新）→ 对运行实例实测。
  *
  * 3.x 起不再清场：distribution-smoke 的安装验收写真实的卸载项、开始菜单与任务计划程序，只在
  * 声明了 ATM_DISTRIBUTION_CLEAN_MACHINE=1 的干净机器上跑（distribution-installed.ts）；本机
- * 永远跳过它，也就没有理由先卸掉用户的安装。机器上已有的安装原样保留，按它的世代走：
- *   3.x       投递进本地更新源（N\updates），安装根里的 setup --update 装上——和用户点
- *             「立即更新」是同一条路。
- *   2.x       用候选自己的 setup install：停 2.0、切换、3.0 首次启动把 L 转换进 N，失败撤回
- *             （install-drill 的 v2-v3 场景验的就是这条）。
- *   Electron  候选的 setup install --force：迁移事务，可回到 Electron。
+ * 永远跳过它，也就没有理由先卸掉用户的安装。已有的 3.x 原样保留：投递进本地更新源（N\updates），
+ * 由安装根里的 setup --update 装上——和用户点「立即更新」是同一条路。3.0 之前的安装（Electron 1.x、2.x）
+ * 装不了这一版，开跑前就拒绝：先装 3.5.0（ATM-D-806）。
  * 这样装出来的候选没有 INSTALLED 层：最后对运行实例的实测只写 output/release-and-install.json，
  * GitHub 发布入口会拒绝这种候选。要签发稳定版，得在干净机器上跑一轮带安装验收的全量发布。
  *
@@ -92,7 +88,7 @@ const packageJsonPath = join(root, "package.json");
 const currentVersion = JSON.parse(readFileSync(packageJsonPath, "utf8")).version as string;
 const target = value("version") ?? currentVersion;
 
-// 3.x 的升级、转换、保活都按主版本认 3.x：版本号不是 3.x 的候选装上去会被当成 2.x。
+// 3.x 的升级与保活都按主版本认 3.x：版本号不是 3.x 的候选装上去会被当成 2.x。
 if (!isV3(target)) throw new Error(`TARGET_NOT_V3: ${target}（3.x 的发布链只发 3.x）`);
 
 if (target !== currentVersion) {
@@ -127,23 +123,22 @@ const installRoot = join(localAppData, "AyanamiTaskManagerDesktop");
 /** 3.0 根 N：运行文件、lifecycle 日志与本地更新源都在这里（安装出来的应用用产品默认的根）。 */
 const v3Root = join(localAppData, "AyanamiTaskManager3");
 
-/**
- * 机器上现有的安装：
- *   v3        atm-setup 装的 3.x（安装根 app.json 的 current 主版本 ≥ 3）
- *   v2        atm-setup 装的 2.x
- *   electron  Squirrel 装的 1.x（安装根有 Update.exe）
- *   none      没装过
- */
-function existingInstall(): "v3" | "v2" | "electron" | "none" {
+/** 机器上现有的安装：`v3`（app.json 的 current 主版本 ≥ 3）、`older`（2.x 与 Electron 1.x）、`none`。 */
+function existingInstall(): "v3" | "older" | "none" {
   const pointer = join(installRoot, "app.json");
   if (existsSync(pointer)) {
     const current = (JSON.parse(readFileSync(pointer, "utf8")) as { current?: unknown }).current;
-    return typeof current === "string" && isV3(current) ? "v3" : "v2";
+    return typeof current === "string" && isV3(current) ? "v3" : "older";
   }
-  return existsSync(join(installRoot, "Update.exe")) ? "electron" : "none";
+  return existsSync(join(installRoot, "Update.exe")) ? "older" : "none";
 }
 const existing = existingInstall();
-if (existing !== "none") step(`机器上已有安装（${existing}）：保留，最后按它的世代装上 ${target}`);
+// setup 自己也会拒绝（setup/src/legacy.rs）；这里在跑流水线之前就说，免得白等。
+if (existing === "older" && !flag("skip-install"))
+  throw new Error(
+    "OLDER_INSTALL: 机器上装的是 3.0 之前的版本，这一版不能直接装上去。先安装 3.5.0 并打开一次，再运行这个脚本；只要产物就加 --skip-install。",
+  );
+if (existing === "v3") step(`机器上已有 3.x：保留，最后更新到 ${target}`);
 
 const releaseFingerprint = await computeReleaseFingerprint(root);
 
@@ -215,26 +210,8 @@ if (existing === "v3") {
   ]);
   if (updated !== 0) throw new Error(`UPDATE_EXIT: ${updated}`);
 } else {
-  step(
-    existing === "electron"
-      ? `迁移 Electron 1.x → ${target}`
-      : existing === "v2"
-        ? `从 2.x 升级到 ${target}（3.0 首次启动把 2.x 数据转换进 N）`
-        : `首次安装 ${target}`,
-  );
-  if (existing === "v2") {
-    process.stdout.write(
-      "  若弹出「选择数据来源」窗口，按窗口里的说明选；无人选择时安装会等到上限后撤回。\n",
-    );
-  }
-  // 迁移要先停掉正在运行的 1.x（它没有退出管道），所以带 --force；数据根保持原样，
-  // 旧版本隔离进 state\rollback，开始菜单里的「ATM 修复」可以回到它。
-  const install = run(releaseFile("setup"), [
-    "install",
-    releaseFile("manifest"),
-    "--quiet",
-    ...(existing === "electron" ? ["--force"] : []),
-  ]);
+  step(`首次安装 ${target}`);
+  const install = run(releaseFile("setup"), ["install", releaseFile("manifest"), "--quiet"]);
   if (install !== 0) throw new Error(`SETUP_EXIT: ${install}`);
 }
 const pointer = JSON.parse(readFileSync(join(installRoot, "app.json"), "utf8")) as {
@@ -329,14 +306,7 @@ const summary = {
   candidateSha256: candidate.candidateSha256,
   version: target,
   gitHead: candidate.gitHead,
-  installPath:
-    existing === "electron"
-      ? "migrated-from-electron"
-      : existing === "v2"
-        ? "upgraded-from-2.x"
-        : existing === "v3"
-          ? "updated"
-          : "installed",
+  installPath: existing === "v3" ? "updated" : "installed",
   setupSha256: candidate.artifacts.setup.sha256,
   packageSha256: candidate.artifacts.package.sha256,
   manifestSha256: candidate.artifacts.manifest.sha256,
