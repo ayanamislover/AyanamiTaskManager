@@ -14,13 +14,9 @@ import {
 } from "../../../scripts/powershell-scratch.js";
 
 const outputRoot = join(process.cwd(), "output");
-const scratchDirectories = () =>
-  existsSync(outputRoot)
-    ? readdirSync(outputRoot).filter((name) => name.startsWith(POWERSHELL_SCRATCH_PREFIX))
-    : [];
-/** .NET 编译 Add-Type 时在 %TEMP% 下建的随机 8 字符目录。 */
-const compilerDirectories = () =>
-  readdirSync(tmpdir(), { withFileTypes: true })
+/** .NET 编译 Add-Type 时在 TEMP（默认 %TEMP%）下建的随机 8 字符目录。 */
+const compilerDirectories = (directory = tmpdir()) =>
+  readdirSync(directory, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && /^[a-z0-9]{8}$/u.test(entry.name))
     .map((entry) => entry.name);
 
@@ -55,14 +51,18 @@ describe("PowerShell 的编译临时目录不落 %TEMP%", () => {
     "真起一次原生窗口探针：%TEMP% 不多目录，探针退出后临时根也删了",
     async () => {
       const before = new Set(compilerDirectories());
-      const scratchBefore = new Set(scratchDirectories());
       const probe = NativeWindowProbe.start();
+      // 只认这次探针自己的临时根：整目录并行跑时别的测试也在 output/ 下建同前缀的目录。
+      const own = probe.scratchDirectory;
+      expect(own.startsWith(join(outputRoot, POWERSHELL_SCRATCH_PREFIX))).toBe(true);
       await probe.windows(process.pid);
+      // Add-Type 的编译目录落进了这个临时根，而不是 %TEMP%。
+      expect(compilerDirectories(own).length).toBeGreaterThan(0);
       probe.close();
       const deadline = Date.now() + 10_000;
-      while (scratchDirectories().some((name) => !scratchBefore.has(name)) && Date.now() < deadline)
+      while (existsSync(own) && Date.now() < deadline)
         await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(scratchDirectories().filter((name) => !scratchBefore.has(name))).toEqual([]);
+      expect(existsSync(own)).toBe(false);
       expect(compilerDirectories().filter((name) => !before.has(name))).toEqual([]);
     },
     60_000,
@@ -108,16 +108,23 @@ describe("PowerShell 的编译临时目录不落 %TEMP%", () => {
     "驱动忘了 close 还崩了：探针与临时根照样被带走，%TEMP% 不多目录",
     () => {
       const before = new Set(compilerDirectories());
-      const scratchBefore = new Set(scratchDirectories());
       const loader = pathToFileURL(join(process.cwd(), "node_modules/tsx/dist/loader.mjs")).href;
       const result = spawnSync(
         process.execPath,
         ["--import", loader, "apps/desktop/test/fixtures/probe-forgotten.mts", process.cwd()],
         { encoding: "utf8", timeout: 60_000, windowsHide: true },
       );
-      expect(result.stdout).toContain("probe-ready");
+      const ready = result.stdout.split(/\r?\n/u).find((line) => line.startsWith("probe-ready "));
+      expect(ready, result.stderr).toBeDefined();
       expect(result.status).not.toBe(0);
-      expect(scratchDirectories().filter((name) => !scratchBefore.has(name))).toEqual([]);
+      // 只认子进程报出的那一个临时根，不拿 output/ 下同前缀的目录做差（会混进并行测试的）。
+      const reported = JSON.parse(ready!.slice("probe-ready ".length)) as {
+        directory: string;
+        contents: string[];
+      };
+      expect(reported.directory.startsWith(join(outputRoot, POWERSHELL_SCRATCH_PREFIX))).toBe(true);
+      expect(reported.contents.some((name) => /^[a-z0-9]{8}$/u.test(name))).toBe(true);
+      expect(existsSync(reported.directory)).toBe(false);
       expect(compilerDirectories().filter((name) => !before.has(name))).toEqual([]);
     },
     90_000,
