@@ -39,42 +39,13 @@ export function KnowledgeBackupPanel({
       notify(t.restored);
     },
   });
-  // 2.x 的知识库备份留在旧数据目录里，只读：合并进知识库，已有的条目不覆盖（W6c）。
-  const legacy = useQuery({
-    queryKey: ["import-sources"],
-    queryFn: () => client.data.importSources(),
-  });
-  const legacyKnowledge = (legacy.data?.legacyBackups ?? []).filter(
-    (backup) => backup.importable === "AS_KNOWLEDGE",
-  );
-  const importLegacy = useMutation({
-    mutationFn: async (id: string) => {
-      const source = { kind: "LEGACY_BACKUP" as const, id };
-      const preview = await client.data.previewImport(source);
-      const fresh = (preview.newEntries as string[] | undefined) ?? [];
-      const existing = (preview.existingEntries as string[] | undefined) ?? [];
-      const confirmed = await dialogs.confirm({
-        title: t.legacy.confirmTitle,
-        message: t.legacy.confirmMessage(fresh.length, existing.length),
-        confirmLabel: t.legacy.confirm,
-      });
-      return confirmed ? client.data.applyImport(source) : null;
-    },
-    onSuccess: async (result) => {
-      if (!result) return;
-      await queryClient.invalidateQueries();
-      const inserted = (result.inserted as string[] | undefined)?.length ?? 0;
-      const skipped = (result.skipped as string[] | undefined)?.length ?? 0;
-      notify(t.legacy.merged(inserted, skipped));
-    },
-  });
   // 2.0 的知识库备份是 KNOWLEDGE；3.0 的备份是整库的（STORE），知识库在里面，按知识库范围恢复（peer W5 r2）。
   const knowledgeBackups = (backups.data ?? []).filter(
     (backup) => backup.scope === "KNOWLEDGE" || backup.scope === "STORE",
   );
   return (
     <section className="atm-panel" data-testid="knowledge-backup-panel">
-      <MutationErrorAlert errors={[create.error, restore.error, importLegacy.error]} />
+      <MutationErrorAlert errors={[create.error, restore.error]} />
       {/* 说明放在标题与按钮那一行下面、占满卡片宽度，不和按钮抢宽度（英文说明更长，挤在按钮左边会折成五行小字）。 */}
       <div className="atm-panel-head atm-panel-head-hinted">
         <h2>{t.title}</h2>
@@ -150,39 +121,6 @@ export function KnowledgeBackupPanel({
       ) : (
         <Empty title={t.emptyTitle} text={shared.emptyText} />
       )}
-      {legacyKnowledge.length ? (
-        <>
-          <div className="atm-panel-body">
-            <h3>{t.legacy.title}</h3>
-            <div className="atm-row-sub">{t.legacy.hint}</div>
-          </div>
-          <div className="atm-list" data-testid="legacy-knowledge-backups">
-            {legacyKnowledge.map((backup) => (
-              <div className="atm-row" key={String(backup.id)}>
-                <div>
-                  <div className="atm-row-title">
-                    {t.legacy.rowTitle(
-                      String(backup.reason ?? t.legacy.fallbackReason),
-                      (Number(backup.sizeBytes ?? 0) / 1024).toFixed(1),
-                    )}
-                  </div>
-                  <div className="atm-row-sub">
-                    {formatTime(String(backup.createdAt ?? ""), i18n)}
-                  </div>
-                </div>
-                <button
-                  className="atm-button"
-                  type="button"
-                  disabled={importLegacy.isPending}
-                  onClick={() => importLegacy.mutate(String(backup.id))}
-                >
-                  {t.legacy.merge}
-                </button>
-              </div>
-            ))}
-          </div>
-        </>
-      ) : null}
     </section>
   );
 }

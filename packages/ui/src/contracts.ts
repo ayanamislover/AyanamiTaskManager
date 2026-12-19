@@ -73,27 +73,16 @@ export type McpBridgeObservation = {
   }>;
 };
 
-/** 数据源冲突的原因归类（宿主按运行时的原因原文归的类，07 §7）。 */
-export type DataSourceConflictCause =
-  | "CHANGED"
-  | "UNREADABLE"
-  | "LEGACY_GONE"
-  | "OTHER_SOURCE"
-  | "RECORD";
-
-export type DataSourceChoice = "KEEP_V3" | "RECONVERT";
-
-/** 宿主里服务走到了哪一步。`error` 是上一次选择没能做成的原因。 */
+/** 宿主里服务走到了哪一步。 */
 export type DataSourceState =
   | {
-      state: "SOURCE_CONFLICT";
-      cause: DataSourceConflictCause;
+      /** 只有 2.x 的数据（ATM-D-806）：不服务、不动文件，要用户先装 `version` 转换一次。 */
+      state: "LEGACY_DATA";
       reason: string;
-      since: string;
-      error: string | null;
+      version: string;
+      dataDir: string;
     }
-  | { state: "STARTING"; choosing: boolean; error?: string | null }
-  | { state: "SERVING" | "UNAVAILABLE"; choosing: false; error: string | null }
+  | { state: "STARTING" | "SERVING" | "UNAVAILABLE" }
   | {
       /** 已发布的库读不出（W8f-3）：不服务、不动文件，等用户退出后运行 `command`（atm.exe 的完整路径）。 */
       state: "DAMAGED";
@@ -144,8 +133,6 @@ export type DesktopBridge = {
   copyText?: (text: string) => Promise<boolean>;
   onNavigate?: (listener: (route: string) => void) => () => void;
   getDataSource?: () => Promise<DataSourceState>;
-  /** 只有桌面窗口里的用户能选（07 §7）；返回选择之后的状态。 */
-  chooseDataSource?: (choice: DataSourceChoice) => Promise<DataSourceState>;
   onDataSourceChange?: (listener: (state: DataSourceState) => void) => () => void;
 } & LanguageBridge;
 

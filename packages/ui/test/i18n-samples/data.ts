@@ -9,30 +9,12 @@ export const samples: SamplesOf<typeof zh> = {
       [false, "MANUAL", "2.0"],
     ],
   },
-  knowledgeBackup: {
-    legacy: {
-      rowTitle: [["KNOWLEDGE_DAILY", "2.0"]],
-      confirmMessage: [
-        [1, 1],
-        [3, 2],
-      ],
-      merged: [[2, 1]],
-    },
-  },
   projectData: {
     export: {
       done: [["C:/Users/me/exports/ATM.aytproj"]],
     },
     packages: {
-      packageSub: [
-        [true, "Dec 8, 14:05", "4.0"],
-        [false, "Dec 8, 14:05", "2.0"],
-      ],
-      legacyTitle: [
-        ["LEG", "DAILY"],
-        [null, "DAILY"],
-      ],
-      sizeSub: [["Dec 8, 14:05", "1.0"]],
+      packageSub: [["Dec 8, 14:05", "4.0"]],
       summary: [
         ["ATM", "Task manager", 1, 1],
         ["ATM", "Task manager", 12, 3],
@@ -49,11 +31,10 @@ export const samples: SamplesOf<typeof zh> = {
       warning: [["The file has no headings."]],
     },
   },
-  sourceChoice: {
-    description: [["The 2.x data changed after it was converted to 3.0."]],
-    confirmTitle: [["Keep 3.0"]],
-    previousFailed: [["SOURCE_KEEP_UNAVAILABLE: no publication"]],
-    continue: [["Keep 3.0"]],
+  legacyData: {
+    convert: [["9.9.9"]],
+    stepInstall: [["9.9.9"]],
+    stepOpen: [["9.9.9"]],
   },
   damaged: {
     listFailed: [["io: Access is denied."]],
