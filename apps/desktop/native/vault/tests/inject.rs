@@ -114,10 +114,18 @@ fn non_ascii_values_are_masked_in_json_escapes_and_the_local_code_page() {
     let (code, out, err) = ps(
         "$a=[Text.Encoding]::Default; $b=$a.GetBytes('[' + $env:K + ']');\
          $o=[Console]::OpenStandardOutput(); $o.Write($b,0,$b.Length); $o.Flush()",
-        &[("K", "caf\u{e9}-\u{4e2d}\u{6587}-value")],
+        &[("K", "caf\u{e9}-value-\u{e9}")],
     );
     assert_eq!(code.unwrap(), 0, "{}", String::from_utf8_lossy(&err));
     assert_eq!(String::from_utf8(out).unwrap(), "[[REDACTED]]");
+
+    // 代码页表示不了的字不拿 `?` 去匹配：普通输出里的 `??` 不动（评审 r3）。
+    let (code, out, _) = ps(
+        "[Console]::Out.Write('???? ?? new-file.ts')",
+        &[("K", "😀😀")],
+    );
+    assert_eq!(code.unwrap(), 0);
+    assert_eq!(String::from_utf8(out).unwrap(), "???? ?? new-file.ts");
 }
 
 /// 输出写不出去（磁盘满）：命令照常跑完，报告输出不完整；读的人先走了（断管）不算。

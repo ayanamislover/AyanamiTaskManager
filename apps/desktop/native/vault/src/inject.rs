@@ -86,10 +86,10 @@ fn spellings(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
         percent(b"/"),
         percent(b"!'()*"),
     ];
-    if !value.is_ascii() {
+    if value.iter().any(|b| *b >= 0x7f) {
         let mut ascii = Zeroizing::new(Vec::with_capacity(json.len() * 3));
         for c in std::str::from_utf8(&json).unwrap_or_default().chars() {
-            if c.is_ascii() {
+            if c < '\x7f' {
                 ascii.push(c as u8);
             } else {
                 for unit in c.encode_utf16(&mut [0; 2]) {
@@ -104,10 +104,13 @@ fn spellings(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
     out
 }
 
-/// 值在本机 ANSI 与 OEM 代码页里的字节。
+/// 值在本机 ANSI 与 OEM 代码页里的字节。只收能原样还原的：表示不了的字会变成 `?`，拿去匹配会遮掉无关的输出（`git status`
+/// 的 `??`）。
 #[cfg(windows)]
 fn code_pages(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
-    use windows_sys::Win32::Globalization::{CP_ACP, CP_OEMCP, WideCharToMultiByte};
+    use windows_sys::Win32::Globalization::{
+        CP_ACP, CP_OEMCP, MultiByteToWideChar, WideCharToMultiByte,
+    };
     let text = std::str::from_utf8(value).unwrap_or_default();
     let wide: Zeroizing<Vec<u16>> = Zeroizing::new(text.encode_utf16().collect());
     [CP_ACP, CP_OEMCP]
@@ -128,7 +131,20 @@ fn code_pages(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
                 )
             };
             out.truncate(usize::try_from(n).ok()?);
-            Some(out)
+            let mut back = Zeroizing::new(vec![0u16; wide.len() + 1]);
+            // SAFETY: 同上。
+            let m = unsafe {
+                MultiByteToWideChar(
+                    page,
+                    0,
+                    out.as_ptr(),
+                    n,
+                    back.as_mut_ptr(),
+                    back.len() as i32,
+                )
+            };
+            back.truncate(usize::try_from(m).ok()?);
+            (*back == *wide && out.len() >= MASK_MIN).then_some(out)
         })
         .collect()
 }

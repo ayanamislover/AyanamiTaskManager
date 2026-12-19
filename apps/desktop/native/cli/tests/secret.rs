@@ -219,3 +219,30 @@ fn the_project_is_found_from_the_current_directory() {
     let outside = at(std::path::Path::new(&std::env::var("SystemRoot").unwrap()));
     assert!(outside["error"]["code"].is_string(), "{outside}");
 }
+
+/// 命令的 stderr 写不出去（这里是只读句柄，同磁盘写满）：提示也写不出去，但不崩溃，退出码照旧（评审 r3）。
+#[test]
+fn an_unwritable_stderr_keeps_the_exit_code() {
+    let w = secret_world("cli-secret-stderr");
+    w.svc
+        .vault_set_project_access(&user(), &w.project, true)
+        .unwrap();
+    for (code, expected) in [(0, 1), (6, 6)] {
+        let script = format!("[Console]::Error.Write('x'); exit {code}");
+        let readonly = std::fs::File::open(env!("CARGO_MANIFEST_PATH")).unwrap();
+        let status = std::process::Command::new(env!("CARGO_BIN_EXE_atm"))
+            .args(run_args(
+                &w.project,
+                &["powershell.exe", "-NoProfile", "-Command", &script],
+            ))
+            .env("ATM3_DATA_DIR", &w.root)
+            .env("LOCALAPPDATA", w.root.join("localappdata"))
+            .env_remove("ATM_ENDPOINT")
+            .env_remove("ATM_TOKEN")
+            .stdout(std::process::Stdio::null())
+            .stderr(readonly)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(expected));
+    }
+}

@@ -8,6 +8,7 @@ use atm_vault::inject;
 use atm_vault::secret::SecretText;
 use serde_json::{Value, json};
 use std::ffi::OsString;
+use std::io::Write;
 
 /// 命令没起来（与 shell 的「找不到命令」同一个数）。
 const NOT_STARTED: i32 = 127;
@@ -124,7 +125,8 @@ pub fn run(out: Out, request: Request) -> i32 {
         Ok(done) => match done.lost {
             None => done.code,
             Some(e) => {
-                eprintln!("{}", i18n::output_lost(&e.to_string()));
+                // 写不出去的可能正是 stderr：`eprintln!` 这时会崩溃，把命令的退出码也丢了。
+                let _ = writeln!(std::io::stderr(), "{}", i18n::output_lost(&e.to_string()));
                 if done.code == 0 { FAILED } else { done.code }
             }
         },
