@@ -59,6 +59,8 @@ export class AyanamiClient {
   readonly resetSyncSpace = this.#sync.resetSyncSpace;
   readonly getDispatchStatus = this.#dispatch.getDispatchStatus;
   readonly updateDispatchConfig = this.#dispatch.updateDispatchConfig;
+  readonly getReviewDispatch = this.#dispatch.getReviewDispatch;
+  readonly updateReviewDispatch = this.#dispatch.updateReviewDispatch;
   readonly dispatchTask = this.#dispatch.dispatchTask;
   readonly cancelDispatchRun = this.#dispatch.cancelDispatchRun;
   // 加密密钥库（docs/secrets-vault.md §8.3）：只经 ui-bridge 的 User。
@@ -67,6 +69,8 @@ export class AyanamiClient {
   readonly createVaultItem = this.#vault.createVaultItem;
   readonly updateVaultItem = this.#vault.updateVaultItem;
   readonly deleteVaultItem = this.#vault.deleteVaultItem;
+  readonly revealVaultItem = this.#vault.revealVaultItem;
+  readonly copyVaultItem = this.#vault.copyVaultItem;
   readonly listVaultItemHistory = this.#vault.listVaultItemHistory;
   readonly listDeletedVaultItems = this.#vault.listDeletedVaultItems;
   readonly restoreVaultHistory = this.#vault.restoreVaultHistory;

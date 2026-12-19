@@ -209,6 +209,8 @@ pub struct App {
     queued: Vec<QueuedCall>,
     /// 进程内的界面 API（W5e），服务开始服务后第一次界面请求时建好。
     ui: Option<Arc<Ui>>,
+    /// 密钥库「复制」用的剪贴板；宿主退出时把还留在上面的那一份清掉（密钥库规格 §6.12）。
+    clipboard: Arc<atm_vault::clipboard::SystemClipboard>,
     /// Agent 接入（W6d），服务开始服务时建好。
     agents: Option<Arc<atm_agents::integrations::Agents>>,
     ui_in_flight: usize,
@@ -572,6 +574,7 @@ pub fn run(
         legacy_wait: None,
         queued: Vec::new(),
         ui: None,
+        clipboard: Arc::default(),
         agents: None,
         ui_in_flight: 0,
         mode_writes: 0,
@@ -1418,6 +1421,7 @@ impl App {
         };
         let conversion = serving.conversion();
         let mobile = serving.mobile();
+        let reviews = serving.reviews();
         let desk = serving.desk();
         let call = match crate::ui_api::parse(input) {
             Ok(call) => call,
@@ -1430,6 +1434,7 @@ impl App {
             return;
         }
         let version = self.version.clone();
+        let clipboard = self.clipboard.clone();
         let ui = self
             .ui
             .get_or_insert_with(|| {
@@ -1437,7 +1442,11 @@ impl App {
                     atm_install_state::startup::iso_utc(crate::health::process_started_at_ms());
                 let runtime: atm_ui_bridge::RuntimeStatus =
                     Arc::new(move || json!({ "version": version, "conversion": conversion }));
-                let ui = Ui::new(svc, runtime, started_at);
+                let ui = Ui::new(svc, runtime, started_at).with_clipboard(clipboard);
+                let ui = match reviews {
+                    Some(r) => ui.with_reviews(r),
+                    None => ui,
+                };
                 let ui = match mobile {
                     Some(m) => ui.with_mobile(m),
                     None => ui,
@@ -2038,6 +2047,8 @@ impl App {
             let log_root = self.layout.v3_root.clone();
             serving.stop(&move |e| crate::log(&log_root, &format!("runtime: {e:?}")));
         }
+        // 服务停了，不会再有新的复制。
+        self.clipboard.clear_now();
         // A boot whose result has not reached the event loop yet: if it already began opening the
         // entries, wait for it and withdraw them here (or the boot thread does, seeing the quit);
         // otherwise daemon.json would outlive the process (peer W6 r8).

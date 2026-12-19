@@ -2,7 +2,7 @@ import { queryString, type ClientRequest } from "../http.js";
 
 /**
  * 加密密钥库的用户路由（docs/secrets-vault.md §8.3；只经 ui-bridge 的 User，Agent 凭证一律 403）。
- * 值只出现在 `createVaultItem` / `updateVaultItem` 的请求里，任何响应都不回值；调用方不要缓存、不要落日志。
+ * 值只出现在 `createVaultItem` / `updateVaultItem` 的请求与 `revealVaultItem` 的响应里；调用方不要缓存、不要落日志。
  */
 
 export type VaultItemKind = "env" | "file";
@@ -124,6 +124,9 @@ function onTheWire<T extends object>(input: T): Omit<T, "value"> & { valueBase64
   }
 }
 
+/** 「显示」的响应：文本给 `value`，不是 UTF-8 的给 `valueBase64`。`revealSeconds` 之后界面要遮回。 */
+export type VaultRevealed = VaultItemValue & { revealSeconds: number };
+
 export function createVaultSurface(request: ClientRequest) {
   return {
     getVaultStatus: () => request<VaultStatus>("GET", "/api/v1/vault/status"),
@@ -140,6 +143,15 @@ export function createVaultSurface(request: ClientRequest) {
       request<Record<string, never>>(
         "DELETE",
         `/api/v1/vault/items/${encodeURIComponent(id)}${queryString({ version })}`,
+      ),
+    /** 先记使用记录再给值；直接调用，不经 react-query（它会把响应留在缓存里）。 */
+    revealVaultItem: (id: string) =>
+      request<VaultRevealed>("POST", `/api/v1/vault/items/${encodeURIComponent(id)}/reveal`),
+    /** 宿主把值放进剪贴板，响应里没有值；`clearAfterSeconds` 之后宿主清掉。 */
+    copyVaultItem: (id: string) =>
+      request<{ clearAfterSeconds: number }>(
+        "POST",
+        `/api/v1/vault/items/${encodeURIComponent(id)}/copy`,
       ),
     listVaultItemHistory: (id: string) =>
       request<VaultHistoryEntry[]>("GET", `/api/v1/vault/items/${encodeURIComponent(id)}/history`),

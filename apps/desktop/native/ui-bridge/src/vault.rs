@@ -1,7 +1,8 @@
 //! 密钥库的界面路由（规格 §8.3 用户路由；WI-02）。只经 ui-bridge 的 User；Agent HTTP 上同一批路径是拒绝桩
 //! （`atm_http::rest`、`atm_http::vault_routes`）。
 //!
-//! - 值只出现在请求里（`POST /items`、`PATCH /items/:id`），响应不回值；错误只有常量说明与允许字段（§6.14）：
+//! - 值只出现在写入的请求里（`POST /items`、`PATCH /items/:id`）与「显示」的响应里（#135，规格 §6.12），其余响应
+//!   不回值；「复制」（#136）交给宿主的剪贴板，响应里没有值。错误只有常量说明与允许字段（§6.14）：
 //!   这里的参数错误不回显输入。
 //! - **值的写法**：`valueBase64`（RFC 4648 §5 base64url，不带补位）。只有这一种；客户端把文本值先按 UTF-8 编成它。
 //! - **明文的生命周期**（评审 r1 P1-02、r2 P1-03）：这两条路由不经通用的 [`Input`] 正文（那会把整份正文复制进
@@ -197,7 +198,7 @@ fn need_version(i: &Input) -> Result<i64, Reply> {
     i.i64("version").ok_or_else(|| invalid("version"))
 }
 
-/// 路由编号见 `atm_http::rest::ROUTES` 的 #123～#132（#125、#126 带值，走 [`write`]，不经通用正文）。
+/// 路由编号见 `atm_http::rest::ROUTES` 的 #123～#132、#135、#136（#125、#126 带值，走 [`write`]，不经通用正文）。
 pub(crate) fn route(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
     let s = &ui.svc;
     match n {
@@ -226,6 +227,16 @@ pub(crate) fn route(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
         }
         131 => svc(s.vault_audit(p, i.q("cursor"))).map(Reply::ok),
         132 => svc(s.vault_rotate_lk(p)).map(|v| Reply::ok(json!({ "lkVer": v }))),
+        135 => svc(s.vault_reveal_item(p, i.param("id"))).map(Reply::ok),
+        136 => match &ui.clipboard {
+            Some(clipboard) => {
+                svc(s.vault_copy_item(p, i.param("id"), clipboard.as_ref())).map(Reply::ok)
+            }
+            None => Err(domain_reply(DomainError::new(
+                ErrorCode::VAULT_CLIPBOARD_UNAVAILABLE,
+                "这个 ATM 宿主没有接上剪贴板",
+            ))),
+        },
         _ => Err(unwired()),
     }
 }

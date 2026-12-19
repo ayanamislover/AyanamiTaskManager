@@ -27,6 +27,9 @@ export const vault: Messages<typeof zh> = {
     local: "This computer only",
     from: (machine) => `From ${machine}`,
     kind: { env: "Environment variable", file: "File" },
+    show: (name) => `Show ${name}`,
+    hide: (name) => `Hide ${name}`,
+    copy: (name) => `Copy ${name}`,
     remove: (name) => `Delete ${name}`,
   },
   confirmRemove: {
@@ -38,5 +41,6 @@ export const vault: Messages<typeof zh> = {
   notify: {
     created: "Saved",
     removed: "Deleted",
+    copied: (seconds) => `Copied. It clears from the clipboard in ${seconds} seconds`,
   },
 };

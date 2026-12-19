@@ -71,6 +71,20 @@ impl SyncHooks for Recorder {
     }
 }
 
+/// 假剪贴板：记下放上去的；`refuse` 时放不上去。
+#[derive(Default)]
+struct Board {
+    put: Mutex<Vec<Vec<u8>>>,
+    refuse: bool,
+}
+
+impl atm_vault::clipboard::SecretClipboard for Board {
+    fn put(&self, text: &SecretBytes) -> bool {
+        self.put.lock().unwrap().push(text.expose_secret().to_vec());
+        !self.refuse
+    }
+}
+
 fn vault_dir(dir: &Path) -> PathBuf {
     dir.join("vault")
 }
@@ -609,6 +623,11 @@ fn every_entry_of(
             ),
         ),
         ("delete", code(s.vault_delete_item(p, "X", 1).unwrap_err())),
+        ("reveal", code(s.vault_reveal_item(p, "X").unwrap_err())),
+        (
+            "copy",
+            code(s.vault_copy_item(p, "X", &Board::default()).unwrap_err()),
+        ),
         ("list", code(s.vault_list_items(p).unwrap_err())),
         ("history", code(s.vault_item_history(p, "X").unwrap_err())),
         ("rotate", code(s.vault_rotate_lk(p).unwrap_err())),
@@ -868,4 +887,119 @@ fn the_invariant_check_stops_a_write_on_a_broken_database() {
         assert_eq!((e.code, e.details["invariant"].as_str()), (ErrorCode::INTERNAL_ERROR, Some(which)), "{name}");
         assert_eq!(vault_rows(&w), before, "{name}: rolled back");
     }
+}
+
+/// 规格 §6.12：显示与复制先记使用记录；记录写不进去就不解密、不给值。
+#[test]
+fn reveal_and_copy_are_recorded_before_the_value_is_used() {
+    let w = vault_world("vault-reveal");
+    let p = user();
+    let made = w
+        .svc
+        .vault_create_item(&p, new_item("A", "键-value".as_bytes(), "a note"))
+        .unwrap();
+    let shown = w.svc.vault_reveal_item(&p, &made.id).unwrap();
+    assert_eq!(
+        shown,
+        serde_json::json!({ "value": "键-value", "revealSeconds": 30 })
+    );
+    let board = Board::default();
+    let copied = w.svc.vault_copy_item(&p, &made.id, &board).unwrap();
+    assert_eq!(copied, serde_json::json!({ "clearAfterSeconds": 30 }));
+    assert_eq!(*board.put.lock().unwrap(), ["键-value".as_bytes()]);
+    let audit = |w: &World| {
+        qs(
+            w,
+            "SELECT action || ' ' || result || ' ' || item_ids_json FROM vault_audit ORDER BY rowid",
+        )
+    };
+    let ids = format!("[\"{}\"]", made.id);
+    assert_eq!(
+        audit(&w),
+        [
+            format!("ITEM_CREATE OK {ids}"),
+            format!("ITEM_REVEAL OK {ids}"),
+            format!("ITEM_COPY OK {ids}"),
+        ]
+    );
+    // 只更新「最近使用」，不推进版本：界面手里的 version 还能用来改、删。
+    assert_eq!(
+        q::<i64>(
+            &w,
+            "SELECT version FROM vault_items WHERE last_used_at IS NOT NULL"
+        ),
+        made.version
+    );
+
+    // 剪贴板放不上去。
+    let refusing = Board {
+        refuse: true,
+        ..Default::default()
+    };
+    let e = w.svc.vault_copy_item(&p, &made.id, &refusing).unwrap_err();
+    assert_eq!(e.code, ErrorCode::VAULT_CLIPBOARD_UNAVAILABLE);
+    // 没复制成的那一条不说成功（评审 r1 R1-3）。
+    assert_eq!(
+        audit(&w).last().unwrap(),
+        &format!("ITEM_COPY REFUSED:VAULT_CLIPBOARD_UNAVAILABLE {ids}")
+    );
+    // 不是文本：显示给 base64url，复制拒绝，剪贴板没碰。
+    let binary = w
+        .svc
+        .vault_create_item(
+            &p,
+            NewItem {
+                kind: Kind::File,
+                ..new_item("der", &[0, 0xff, 3], "")
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        w.svc.vault_reveal_item(&p, &binary.id).unwrap(),
+        serde_json::json!({ "valueBase64": "AP8D", "revealSeconds": 30 })
+    );
+    let untouched = Board::default();
+    let e = w
+        .svc
+        .vault_copy_item(&p, &binary.id, &untouched)
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::INVALID_ARGUMENT);
+    assert!(untouched.put.lock().unwrap().is_empty());
+    assert_eq!(
+        audit(&w).last().unwrap(),
+        &format!("ITEM_COPY REFUSED:INVALID_ARGUMENT [\"{}\"]", binary.id)
+    );
+
+    // 没有这个条目：拒绝也留记录。
+    let gone = "01JFZ8M2Q4G7R5T6Y8V9W0X1V1";
+    let e = w.svc.vault_reveal_item(&p, gone).unwrap_err();
+    assert_eq!(e.code, ErrorCode::NOT_FOUND);
+    assert_eq!(
+        audit(&w).last().unwrap(),
+        &format!("ITEM_REVEAL REFUSED:NOT_FOUND [\"{gone}\"]")
+    );
+
+    // 使用记录写不进去：两条路都拒绝，值没有出来，「最近使用」也一起回滚。
+    w.svc
+        .store()
+        .write(|tx| {
+            tx.execute_batch(
+                "UPDATE vault_items SET last_used_at = NULL;
+                 CREATE TRIGGER no_audit BEFORE INSERT ON vault_audit
+                 BEGIN SELECT RAISE(ABORT, 'full'); END;",
+            )
+        })
+        .unwrap();
+    let e = w.svc.vault_reveal_item(&p, &made.id).unwrap_err();
+    assert_eq!(e.code, ErrorCode::VAULT_AUDIT_UNAVAILABLE);
+    let e = w.svc.vault_copy_item(&p, &made.id, &untouched).unwrap_err();
+    assert_eq!(e.code, ErrorCode::VAULT_AUDIT_UNAVAILABLE);
+    assert!(untouched.put.lock().unwrap().is_empty());
+    assert_eq!(
+        q::<i64>(
+            &w,
+            "SELECT count(*) FROM vault_items WHERE last_used_at IS NOT NULL"
+        ),
+        0
+    );
 }

@@ -87,8 +87,13 @@ impl atm_sync::host::Log for MobileLog {
 /// W7e：手机同步与 Claude 派单。claude 按 Agent 环境找（烟测里是合成的家目录，找不到真的 claude）。
 fn mobile(layout: &Layout, version: &str) -> atm_runtime::entries::Mobile {
     let env = crate::agents::agent_env(layout);
+    let reviewer_env = env.clone();
     atm_runtime::entries::Mobile {
         resolve_claude: Arc::new(move || env.find_claude_cli()),
+        resolve_reviewer: Some(Arc::new(move |engine| match engine {
+            atm_runtime::dispatch::reviewer::Engine::Codex => reviewer_env.find_codex_cli(),
+            atm_runtime::dispatch::reviewer::Engine::Claude => reviewer_env.find_claude_cli(),
+        })),
         transport: Arc::new(atm_sync::winhttp::WinHttp::new(format!(
             "AyanamiTaskManager/{version}"
         ))),

@@ -235,3 +235,51 @@ test("设置页的 Claude 自动开工经真实派单器开关并保存", async 
   await expect(toggle).toHaveText("已关闭");
   await shoot(dispatch, "w7e-dispatch-off-dark.png");
 });
+
+test("设置页的自动评审经真实评审派单器开关、换评审方并保存", async ({ page }) => {
+  await openSettings(page, "light");
+  const review = page.locator("section.atm-settings-review-dispatch");
+  await expect(review.getByRole("heading", { name: "自动评审" })).toBeVisible();
+  // e2e 宿主的评审方一律「找不到」：不会拉起任何程序。
+  await expect(review.locator(".atm-badge.warning")).toHaveText("未找到");
+
+  const toggle = review.getByRole("button", { name: /^(已开启|已关闭)$/ });
+  await expect(toggle).toHaveText("已关闭");
+  await shoot(review, "rd-review-off-light.png");
+  await toggle.click();
+  await expect(page.getByText("自动评审已开启").first()).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+
+  // 换成 Claude Code：模型与推理强度回到它的默认；时限改成 30 分钟。
+  const save = review.getByRole("button", { name: "保存设置" });
+  await expect(save).toBeDisabled();
+  await review.getByRole("combobox", { name: "评审方" }).click();
+  await page.getByRole("option", { name: "Claude Code" }).click();
+  await expect(review.locator("#review-dispatch-model")).toHaveAttribute(
+    "placeholder",
+    "跟随 Claude Code 默认",
+  );
+  await review.getByRole("combobox", { name: "时限" }).click();
+  await page.getByRole("option", { name: "30 分钟" }).click();
+  await save.click();
+  await expect(page.getByText("评审派单设置已保存").first()).toBeVisible();
+
+  // 写进了设置：重新载入仍是开着的 Claude Code、30 分钟。
+  await openSettings(page, "dark");
+  await expect(toggle).toHaveText("已开启");
+  await expect(review.getByRole("combobox", { name: "评审方" })).toHaveText(/Claude Code/u);
+  await expect(review.getByRole("combobox", { name: "时限" })).toHaveText(/30 分钟/u);
+  await shoot(review, "rd-review-on-dark.png");
+  await openSettings(page, "light");
+  await shoot(review, "rd-review-on-light.png");
+
+  // 关回去，并把评审方换回 codex，免得影响别的用例。
+  await toggle.click();
+  await expect(page.getByText("自动评审已关闭").first()).toBeVisible();
+  await review.getByRole("combobox", { name: "评审方" }).click();
+  await page.getByRole("option", { name: "Codex" }).click();
+  await review.getByRole("combobox", { name: "时限" }).click();
+  await page.getByRole("option", { name: "60 分钟" }).click();
+  await save.click();
+  await expect(page.getByText("评审派单设置已保存").first()).toBeVisible();
+});

@@ -259,6 +259,12 @@ pub const OPS: &[Op] = &[
         indexed: false,
     },
     Op {
+        operation: crate::settings::REVIEW_DISPATCH_OPERATION,
+        capabilities: &[C::DispatchConfigure],
+        targets: &[NoTarget],
+        indexed: false,
+    },
+    Op {
         operation: crate::views::CREATE_OPERATION,
         capabilities: &[C::SavedViewManage],
         targets: &[NoTarget],

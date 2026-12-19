@@ -84,11 +84,37 @@ export type DispatchStatus = DispatchConfigView & {
   requestLedger?: DispatchLedgerStatus;
 };
 
+/** 评审派单（ATM-T-1286）：打开后，Agent 发起的复核由 ATM 派给评审方并代为提交结论。默认关闭。 */
+export type ReviewEngine = "codex" | "claude";
+
+export type ReviewDispatchConfig = {
+  enabled: boolean;
+  engine: ReviewEngine;
+  /** null = 评审方默认（codex 是 gpt-6.3-astra，claude 跟随 Claude Code）。 */
+  model: string | null;
+  /** null = 评审方默认（codex 是 xhigh）。 */
+  effort: string | null;
+  /** 单轮评审的时限，5–240 分钟。 */
+  timeoutMinutes: number;
+};
+
+export type ReviewDispatchView = ReviewDispatchConfig & {
+  /** 打开的时刻：只派这之后发起的复核。关着是 null。 */
+  enabledAt: string | null;
+  /** 当前评审方的命令行找不找得到。 */
+  available: boolean;
+};
+
+export type ReviewDispatchPatch = Partial<ReviewDispatchConfig>;
+
 export function createDispatchSurface(request: ClientRequest) {
   return {
     getDispatchStatus: () => request<DispatchStatus>("GET", "/api/v1/dispatch/status"),
     updateDispatchConfig: (patch: DispatchConfigPatch) =>
       request<DispatchStatus>("PUT", "/api/v1/dispatch/config", patch),
+    getReviewDispatch: () => request<ReviewDispatchView>("GET", "/api/v1/review-dispatch/config"),
+    updateReviewDispatch: (patch: ReviewDispatchPatch) =>
+      request<ReviewDispatchView>("PUT", "/api/v1/review-dispatch/config", patch),
     /** 桌面端「交给 Claude」：任务必须是 READY / BACKLOG 且没有有效领取。 */
     dispatchTask: (projectCode: string, taskKey: string) =>
       request<DispatchRunView>(

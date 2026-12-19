@@ -778,15 +778,23 @@ fn create_record(w: &mut Work<'_>, r: &Record) -> Result<Value, DomainError> {
                 crate::keyring::Intent::Write,
             )?
             .ok_or_else(|| record_not_found(reference))?;
-            let row: Option<(String, String)> =
+            let row: Option<(String, String, Option<String>)> =
                 w.tx.query_row(
-                    "SELECT id, scope FROM records WHERE project_id = ?1 AND local_no = ?2",
+                    "SELECT id, scope, topic FROM records WHERE project_id = ?1 AND local_no = ?2",
                     params![w.project, no],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()
                 .map_err(db)?;
-            let (id, scope) = row.ok_or_else(|| record_not_found(reference))?;
+            let (id, scope, topic) = row.ok_or_else(|| record_not_found(reference))?;
+            let dispatch = Some(crate::review_dispatch::TOPIC);
+            if topic.as_deref() == dispatch && r.topic.as_deref() != dispatch {
+                return Err(DomainError::new(
+                    ErrorCode::IMMUTABLE_RECORD,
+                    format!("记录 {reference} 是 ATM 评审派单的状态记录，不能被替代"),
+                )
+                .detail("record_key", reference.as_str()));
+            }
             if scope == "REVIEW_AUDIT" {
                 return Err(DomainError::new(
                     ErrorCode::IMMUTABLE_RECORD,
@@ -983,6 +991,29 @@ impl Service {
         target: &Target,
         req: RecordRequest,
     ) -> Result<Written, DomainError> {
+        let r = normalize_record(&req, &KINDS)?;
+        if r.topic.as_deref() == Some(crate::review_dispatch::TOPIC) {
+            return Err(invalid_argument(
+                "topic",
+                format!(
+                    "topic「{}」留给 ATM 评审派单自己写：派单状态由 ATM 记录，Agent 不能写或替代",
+                    crate::review_dispatch::TOPIC
+                ),
+            )
+            .reason("RESERVED_TOPIC"));
+        }
+        self.record_write(principal, target, Capability::RecordCreate, r)
+    }
+
+    /// 评审派单的进展记录（topic [`crate::review_dispatch::TOPIC`]）：只给宿主里的评审派单循环用，不经 HTTP / MCP
+    /// 暴露（peer R1-2）。公开的 [`Service::create_record`] 拒绝这个 topic，也不能替代这种记录。
+    pub fn review_dispatch_mark(
+        &self,
+        principal: &Principal,
+        target: &Target,
+        mut req: RecordRequest,
+    ) -> Result<Written, DomainError> {
+        req.topic = Some(crate::review_dispatch::TOPIC.into());
         let r = normalize_record(&req, &KINDS)?;
         self.record_write(principal, target, Capability::RecordCreate, r)
     }

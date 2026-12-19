@@ -150,10 +150,15 @@ pub(crate) fn brief_view(
     let history = history(tx, project, task)?;
     let cr = changes_requested(tx, project, keys, task, &history)?;
     let followups = pending_followups(tx, project, keys, task)?;
-    if history.len() < 2 && cr < BUDGET && followups.is_empty() {
+    // ATM-T-1286：这一轮派给了评审方时，进展（排队、进行中、失败原因与怎么办）也在这里。
+    let dispatch = crate::review_dispatch::parent_view(tx, project, keys, task)?;
+    if history.len() < 2 && cr < BUDGET && followups.is_empty() && dispatch.is_none() {
         return Ok(None);
     }
     let mut v = json!({ "rounds": history.len(), "changesRequested": cr });
+    if let Some(d) = dispatch {
+        v["dispatch"] = d;
+    }
     if cr >= BUDGET {
         v["reevaluationRequired"] = json!(true);
         v["next"] = json!(REEVALUATE);

@@ -215,6 +215,15 @@ impl Lab {
         }
     }
 
+    /// 并发名额都还回来了。监督线程先落终态、再归还名额，看到终态的那一刻名额可能还没还（CI 上红过一次），等一小会儿。
+    fn slots_come_back(&self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.vault.active_runs() != 0 {
+            assert!(Instant::now() < deadline, "a run kept its slot");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn col(&self, run_id: &str, column: &str) -> rusqlite::types::Value {
         let sql = format!("SELECT {column} FROM vault_runs WHERE id = ?1");
         let id = run_id.to_owned();
@@ -319,7 +328,7 @@ fn a_run_injects_bindings_masks_output_and_cleans_up() {
         lab.count("SELECT count(*) FROM vault_items WHERE last_used_at IS NOT NULL"),
         2
     );
-    assert_eq!(lab.vault.active_runs(), 0);
+    lab.slots_come_back();
     // 输出的分页：上限截在字符边界，`next` 是本次交付的末尾。
     let page = lab
         .svc
@@ -713,7 +722,7 @@ fn concurrency_timeout_and_cancel() {
             .unwrap();
         assert_eq!(v.state, "CANCELLED");
     }
-    assert_eq!(lab.vault.active_runs(), 0);
+    lab.slots_come_back();
     let started = Instant::now();
     let v = lab.run(&user(), "slow", None, &[]).unwrap();
     let (end, _) = lab.finish(&v.run_id);
@@ -772,7 +781,7 @@ fn failures_in_steps_3_to_7_are_recorded_with_their_reason() {
             ]
         );
     }
-    assert_eq!(lab.vault.active_runs(), 0);
+    lab.slots_come_back();
     // 工作目录上有 junction：FAILED(CWD)。
     lab.faults(Faults::default());
     let real = lab.proj.join("real");

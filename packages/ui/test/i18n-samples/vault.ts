@@ -5,7 +5,13 @@ import type { SamplesOf } from "../../src/i18n/types.js";
 export const samples: SamplesOf<typeof zh> = {
   items: {
     from: [["Laptop"], ["Office PC"]],
+    show: [["OPENAI_API_KEY"]],
+    hide: [["OPENAI_API_KEY"]],
+    copy: [["OPENAI_API_KEY"]],
     remove: [["OPENAI_API_KEY"]],
+  },
+  notify: {
+    copied: [[30]],
   },
   confirmRemove: {
     message: [["OPENAI_API_KEY"]],

@@ -239,6 +239,7 @@ fn mobile(relay: &MemoryRelay, claude: &Path) -> atm_runtime::entries::Mobile {
         device_name: Some("演练电脑".into()),
         feature_wait: atm_runtime::dispatch::mobile::FEATURE_WAIT,
         track_every: Duration::from_millis(200),
+        resolve_reviewer: None,
     }
 }
 

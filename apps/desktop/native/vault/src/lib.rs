@@ -5,7 +5,8 @@
 //! - [`secret`]：明文与钥匙类型（ADR-020 §2.3：不打印、不序列化、离开作用域清零）；[`plain`]：明文只写进一次分配、
 //!   大小正好的缓冲区；
 //! - [`local`]：本机条目密文（§4.1、§4.3、§4.4）；[`sync`]：经电脑同步通道上云的 VK 密文（ATM-D-797，规格勘误 E-1）；
-//! - [`keyring`]、[`keyfile`]：`keyring.dpapi` 的格式与读写（§3.2）；[`acl`]：受保护 ACL。
+//! - [`keyring`]、[`keyfile`]：`keyring.dpapi` 的格式与读写（§3.2）；[`acl`]：受保护 ACL；
+//! - [`clipboard`]：复制到剪贴板（§6.12，Windows）。
 //!
 //! 运行器（WI-03）：
 //!
@@ -17,6 +18,7 @@
 //! 条目、授权、使用记录这些「服务」在 `atm-service` 的 `vault` 模块；本 crate 不碰库。
 
 pub mod acl;
+pub mod clipboard;
 pub mod codec;
 pub mod digest;
 pub mod enc;

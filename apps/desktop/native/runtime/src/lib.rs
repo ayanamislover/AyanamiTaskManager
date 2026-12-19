@@ -285,6 +285,15 @@ impl Serving {
         guard.as_ref().map(|e| (e.service().clone(), e.handle()))
     }
 
+    /// 评审派单（入口开着、且起了时）：设置页读写评审方配置（ATM-T-1286）。
+    pub fn reviews(&self) -> Option<atm_dispatch::review_dispatch::ReviewDispatcher> {
+        let guard = match self.entries.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.as_ref().and_then(|e| e.reviews())
+    }
+
     /// 手机同步与派单的状态槽（入口开着、且起了这两个功能时）：设置页与任务抽屉经它拿功能（W7e）。
     pub fn mobile(&self) -> Option<Arc<atm_dispatch::mobile::Features>> {
         let guard = match self.entries.lock() {
