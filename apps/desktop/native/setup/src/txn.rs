@@ -34,6 +34,9 @@ const TAKEOVER_TIMEOUT: Duration = Duration::from_secs(20);
 const QUIESCE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SEAL_ROUNDS: u8 = 3;
 const MAX_ATTEMPTS: u32 = 2;
+/// Refusals over the data on this machine, not failures of the package: once the user has dealt
+/// with the data the same package installs, so these never count as attempts.
+const DATA_REFUSALS: [&str; 2] = ["LEGACY_DATA_ONLY", "V3_DATA_UNTRUSTED"];
 
 pub struct Options {
     /// Terminate a service that will not quit (the user said so explicitly).
@@ -200,12 +203,18 @@ impl Setup {
         self.enter(&mut txn, TxnState::Lock)?;
         self.cleanup_before(&txn);
         let outcome = self.forward(&mut txn, Some(package), reuse);
-        self.record_attempt(
-            &to,
-            outcome
-                .as_ref()
-                .is_ok_and(|outcome| *outcome == Outcome::Committed),
-        );
+        let refused = txn
+            .error
+            .as_deref()
+            .is_some_and(|code| DATA_REFUSALS.contains(&code));
+        if !refused {
+            self.record_attempt(
+                &to,
+                outcome
+                    .as_ref()
+                    .is_ok_and(|outcome| *outcome == Outcome::Committed),
+            );
+        }
         outcome
     }
 
@@ -415,12 +424,15 @@ impl Setup {
                 .get("code")
                 .and_then(|code| code.as_str())
                 .unwrap_or("PROBE_FAILED");
-            if code == "LEGACY_DATA_ONLY" {
-                return Err(crate::i18n::legacy_data_only(
-                    legacy::LAST_CONVERTING_VERSION,
-                ));
-            }
-            return Err(format!("PROBE_FAILED: {code}"));
+            return Err(match code {
+                "LEGACY_DATA_ONLY" => {
+                    crate::i18n::legacy_data_only(legacy::LAST_CONVERTING_VERSION)
+                }
+                "V3_DATA_UNTRUSTED" => {
+                    crate::i18n::data_untrusted(&self.env.v3_root.display().to_string())
+                }
+                _ => format!("PROBE_FAILED: {code}"),
+            });
         }
         Ok(())
     }

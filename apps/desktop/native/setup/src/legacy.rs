@@ -100,6 +100,13 @@ pub fn refuse_rollback(previous: &str) -> Option<String> {
     is_older(previous).then(|| crate::i18n::rollback_to_older(shown(previous)))
 }
 
+/// `--rollback` asked from `main`, before the log, the lock or a pending commit is touched. Reads
+/// only; [`crate::txn::Setup::rollback`] asks again under the lock.
+pub fn refuse_rollback_here(env: &Env) -> Option<String> {
+    let pointer = atm_install_state::read_pointer(&env.install_root).ok()??;
+    refuse_rollback(&pointer.previous?)
+}
+
 /// What an earlier migration kept under `state\rollback\` for a way back to Electron.
 pub fn leftovers(rollback: &Path) -> [PathBuf; 4] {
     ["legacy", "newstyle", "legacy-stub", "migration.json"].map(|name| rollback.join(name))
@@ -247,6 +254,15 @@ mod tests {
         assert!(refuse_rollback("2.0.0").is_some_and(|why| why.contains("2.0.0")));
         assert!(refuse_rollback("legacy:1.4.0").is_some_and(|why| why.contains(" 1.4.0")));
         assert_eq!(refuse_rollback("3.4.0"), None);
+        // As `main` asks for `--rollback`, before anything is written.
+        let before = tree(&env.install_root);
+        assert!(refuse_rollback_here(&env).is_some_and(|why| why.contains("2.0.0")));
+        assert!(tree(&env.install_root) == before);
+        point(&env, "3.5.0", Some("3.4.0"));
+        assert_eq!(refuse_rollback_here(&env), None);
+        point(&env, "3.5.0", None);
+        assert_eq!(refuse_rollback_here(&env), None);
+        assert_eq!(refuse_rollback_here(&env_in(&dir.join("none"))), None);
     }
 
     /// Only an unfinished transaction around an older version is refused; the same record once

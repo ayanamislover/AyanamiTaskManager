@@ -211,6 +211,18 @@ pub fn legacy_data_only(converting: &str) -> String {
     }
 }
 
+/// 3.x 的数据对不上它的清单、旁边又有 2.x 数据：PROBE 拒绝，版本没有切换。`root` 是 3.x 数据根。
+pub fn data_untrusted(root: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "V3_DATA_UNTRUSTED: {root} 里的数据和它的清单对不上，装上这个版本也打不开。没有改动任何文件：请先把这个文件夹整个复制一份留存，再用 atm recover --offline 从备份恢复，然后重新安装"
+        ),
+        Lang::En => format!(
+            "V3_DATA_UNTRUSTED: the data in {root} doesn't match its manifest, so this version couldn't open it either. Nothing was changed. Copy that whole folder somewhere safe, recover from a backup with atm recover --offline, then install again"
+        ),
+    }
+}
+
 /// 修复入口快捷方式的说明：跟随快捷方式自己的名字（中文名配中文说明），不跟随这次运行的语言。
 pub const REPAIR_SHORTCUT_DESCRIPTION: Text = Text::new(
     "修复 AyanamiTaskManager 的安装",
@@ -274,6 +286,7 @@ mod tests {
                     older_unfinished("3.5.0"),
                     rollback_to_older("2.0.0"),
                     legacy_data_only("3.5.0"),
+                    data_untrusted(r"C:\n"),
                 ]
             }));
         }
@@ -311,6 +324,7 @@ mod tests {
                     (older_unfinished("3.5.0"), "OLDER_INSTALL_UNFINISHED:"),
                     (rollback_to_older("2.0.0"), "ROLLBACK_TO_OLDER:"),
                     (legacy_data_only("3.5.0"), "LEGACY_DATA_ONLY:"),
+                    (data_untrusted(r"C:\n"), "V3_DATA_UNTRUSTED:"),
                 ] {
                     assert!(text.starts_with(code), "{text}");
                 }
