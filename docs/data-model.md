@@ -1,6 +1,6 @@
 # 数据模型边界
 
-3.0 只有一个库 `data\atm.sqlite`（位于 `%LOCALAPPDATA%\AyanamiTaskManager3`）：全局实体、各项目数据（以 `project_id` 区分）与知识表同库，表结构见 `apps/desktop/native/store/migrations/0001_schema_v1.sql`。每个项目与知识库各是一个范围，有独立的范围世代（`scope_generations`），按范围恢复时只换这一个范围的数据。2.x 的 Registry 库与每项目一个库的划分、outbox 与投影缓存在 3.0 都不存在；转换时 2.x 的数据逐值并入这一个库。
+3.0 只有一个库 `data\atm.sqlite`（位于 `%LOCALAPPDATA%\AyanamiTaskManager3`）：全局实体、各项目数据（以 `project_id` 区分）与知识表同库，表结构见 `apps/desktop/native/store/migrations/0001_schema_v1.sql`。每个项目与知识库各是一个范围，有独立的范围世代（`scope_generations`），按范围恢复时只换这一个范围的数据。2.x 的 Registry 库与每项目一个库的划分、outbox 与投影缓存在 3.0 都不存在。
 
 ## 全局
 
@@ -24,7 +24,7 @@
 
 更新与归档同时校验 `expectedVersion` 和 `expectedRevisionId`，防止恢复旧备份后版本号回退、再增长到相同数字时让旧编辑请求绕过冲突检测。幂等重试仍先于版本校验；客户端保留同一草稿请求的 opId，直到保存成功或内容改变。
 
-知识库没有单独的备份：整库备份同时含知识表，恢复时选择“知识库”范围，只换知识表、在一个事务里完成。项目导出（`.aytproj`）不包含知识库；2.x 的知识库备份可以导入，合并进知识库，id 或 slug 已存在的条目跳过。应用打包仅包含迁移与通用 Skill，不含用户知识。
+知识库没有单独的备份：整库备份同时含知识表，恢复时选择“知识库”范围，只换知识表、在一个事务里完成。项目导出（`.aytproj`）不包含知识库。应用打包仅包含迁移与通用 Skill，不含用户知识。
 
 ## Session Git Context
 

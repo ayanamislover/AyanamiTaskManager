@@ -7,26 +7,29 @@
 & "$env:LOCALAPPDATA\AyanamiTaskManager\current\AyanamiTaskManager.exe" --cli doctor
 ```
 
-`status` 从 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json` 发现并探测当前服务，报告 SQLite 版本、项目总数与按 lifecycle（`ACTIVE`、`ARCHIVED`、`TRASHED`）的计数和转换状态；`doctor` 在此之外只读检查本地文件：转换清单 `conversion.json`、是否在等用户选择数据来源或从备份恢复、`runtime\daemon.json`、单库 `data\atm.sqlite` 的 `quick_check`、`backups\` 下的整库备份数和保活状态，发现的问题列在 `problems` 里。服务没在运行时用 `--cli doctor --offline`：不连服务，不改数据目录里的任何文件。服务连不上时 `status`、`doctor` 以退出码 4 结束，并附上同一份本地检查。CLI 没有 endpoint/token 命令行参数，也不要把 token 粘贴到 issue、日志或命令行。
+`status` 从 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json` 发现并探测当前服务，报告 SQLite 版本、项目总数与按 lifecycle（`ACTIVE`、`ARCHIVED`、`TRASHED`）的计数；`doctor` 在此之外只读检查本地文件：发布清单 `conversion.json`、是不是只有 2.x 的数据、是否在等用户从备份恢复、`runtime\daemon.json`、单库 `data\atm.sqlite` 的 `quick_check`、`backups\` 下的整库备份数和保活状态，发现的问题列在 `problems` 里。服务没在运行时用 `--cli doctor --offline`：不连服务，不改数据目录里的任何文件。服务连不上时 `status`、`doctor` 以退出码 4 结束，并附上同一份本地检查。CLI 没有 endpoint/token 命令行参数，也不要把 token 粘贴到 issue、日志或命令行。
 
 ## 应用无法启动
 
 1. 确认 Windows 版本和磁盘可写；
-2. 检查 `%LOCALAPPDATA%\AyanamiTaskManager3\logs`（`host.log`、`lifecycle.ndjson`）与 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime` 下的 `daemon.json`、`startup-state.json`；
+2. 检查 `%LOCALAPPDATA%\AyanamiTaskManager3\logs`（`host.log`、`lifecycle.ndjson`）与 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime` 下的 `daemon.json`；
 3. 确认没有另一个实例占用运行时端口；第二实例正常情况下会唤起现有窗口；
-4. 若最近升级后的数据转换失败，或窗口提示数据库读不出，先把 `%LOCALAPPDATA%\AyanamiTaskManager3` 整个复制一份留存，不要删除数据库；读不出时按下文[数据库读不出](#数据库读不出)处理；
+4. 窗口提示数据库读不出时，先把 `%LOCALAPPDATA%\AyanamiTaskManager3` 整个复制一份留存，不要删除数据库，再按下文[数据库读不出](#数据库读不出)处理；
 5. portable 包请确认完整解压，`resources\atm.exe`、`resources\atm-mcp.exe` 未被杀毒软件隔离。
 
 `pnpm test:e2e` 用的 Vite 开发服务器固定使用 `127.0.0.1:9999`。若 Vite 报端口占用，先关闭占用 9999 的旧进程；不要把生产服务的动态端口改成 9999。
 
-## 需要选择数据来源
+## 只有 2.x 的数据
 
-经安装器回退到 2.x 并在 2.x 中改过数据后再升级，ATM 会自动以 2.x 为准重新转换，当前 3.0 的数据封存在 `%LOCALAPPDATA%\AyanamiTaskManager3\superseded\`，不会询问；回退后没在 2.x 写过则无损接回 3.0（见[用户指南](user-guide.md#从-2x-升级与回退)）。只有 3.0 判断不了该用哪一边的数据时（例如没经安装器回退就运行了 2.x、2.x 的数据目录里多了不认识的文件、数据无法比较），窗口才会显示「需要选择数据来源」，托盘也会提示。选之前 ATM 不读写任何项目数据，Agent 连不上（报 `ATM_SOURCE_CONFLICT`）。
+3.5.0 是最后一个能转换 2.x 数据的版本。之后的版本在 `%LOCALAPPDATA%\AyanamiTaskManager` 里只找到 2.x 的数据、`%LOCALAPPDATA%\AyanamiTaskManager3` 里没有转换好的数据时会停下：不服务，不建空库，旧数据不动。窗口和托盘说明原因，Agent 与 CLI 得到 `ATM_LEGACY_DATA`。
 
-- 「沿用 3.0」：继续用 3.0 里的数据，2.x 期间的修改不会带过来；2.x 的数据原样留着。
-- 「从 2.x 重新转换」：以 2.x 为准重新转换；当前 3.0 的数据封存在 `%LOCALAPPDATA%\AyanamiTaskManager3\superseded\`，不删除。
+1. 安装 [v3.5.0](https://github.com/ayanamislover/AyanamiTaskManager/releases/tag/v3.5.0)；
+2. 打开一次，等转换完成、看到原来的项目；
+3. 再安装最新版。
 
-两边的数据在选之前都不会被改。页面下方的「原因（原文）」是诊断用的原文，求助时可以附上。
+机器上装的是 2.x 或 1.x 时，新的安装程序同样拒绝，报 `OLDER_INSTALL`，什么都不改。1.x 先装 [v2.0.0](https://github.com/ayanamislover/AyanamiTaskManager/releases/tag/v2.0.0)，再从第 1 步开始。2.x 导出的 `.aytproj` 与 2.x 的备份也只能由 3.5.0 导入；导入之后在 3.5.0 里重新导出的包，新版可以导入。
+
+已经转换过的电脑不受影响，旧的 2.x 目录留在旁边也照常启动。回退不能回到 3.0 之前的版本。
 
 ## 数据库读不出
 
@@ -48,7 +51,7 @@
 | 情况                                         | 结果                                                 |
 | -------------------------------------------- | ---------------------------------------------------- |
 | 安装、更新、修复或卸载还没结束（事务屏障在） | 什么都不做，不跑恢复，不弹窗                         |
-| 当前安装的不是 3.x（回滚到了 2.x）           | 什么都不做；setup 回滚时会删除或恢复这个任务         |
+| 当前安装的不是 3.x                           | 什么都不做                                           |
 | ATM 在运行                                   | 什么都不做（不记日志）                               |
 | 本次登录里用户从托盘“完全退出”过             | 不启动，直到用户自己启动 ATM 或重新登录              |
 | 30 分钟内异常退出 3 次（熔断）               | 不启动，直到用户自己启动 ATM；那一次会弹通知说明原因 |
@@ -123,7 +126,7 @@ ATM 的最后一条心跳在 28 秒前，退出链没走完，下次启动就记
 - 若 `atm-mcp.exe` 不见了（常见于被杀毒软件隔离），先从隔离区还原，再重启 Agent 客户端；3.0 没有别的 stdio 入口可以回落，Agent 配置里的路径不用改；
 - 2.x 写进配置的旧入口（`AyanamiTaskManager.exe --mcp-stdio`、`mcp-stdio.cjs`、`ayanami-task-manager-actions`、没有 `--profile` 的 `ayanami-task-manager`）会在 ATM 启动时被改成 `atm-mcp.exe --profile core|memory`，改之前留一份 `.bak-` 备份；没接入过 ATM 的客户端不会被改。改完要重启 Agent 客户端；
 - bridge 的 stderr 里 `ATM_RUNTIME_UNAVAILABLE` 表示 45 秒内没等到 daemon 发布，`ATM_RUNTIME_DESCRIPTOR_INVALID` 表示 `runtime/daemon.json` 内容不合法（不会等待），`MCP_PROFILE_INVALID` 表示 `--profile` 写错；
-- `ATM_SOURCE_CONFLICT` 表示 ATM 在等用户在窗口里选择数据来源（见[需要选择数据来源](#需要选择数据来源)），bridge 不等待、直接返回；写调用得到的错误信封是 `SERVICE_UNAVAILABLE`，说明里写明在等用户选择，用户处理后原样重发；
+- `ATM_LEGACY_DATA` 表示这台电脑上只有 2.x 的数据（见[只有 2.x 的数据](#只有-2x-的数据)），bridge 不等待、直接返回；写调用得到的错误信封是 `SERVICE_UNAVAILABLE`，重试没有用，要用户先转换；
 - `DATABASE_DAMAGED` 表示数据库读不出、要用户先从备份恢复（见[数据库读不出](#数据库读不出)）。写下它的 ATM 还在运行时 bridge 立刻报、不等待；上一次运行留下的，bridge 先唤醒 ATM、等它重新判定（拉不起 ATM 时直接报）。重试没有用；
 - 设置了 `ATM3_DATA_DIR` 时，bridge 读取的是该目录下的 `runtime/daemon.json`，须与桌面端一致；
 - `401` 表示 token 错误或已随 daemon 重启过期；优先重载 stdio bridge，手工 HTTP 配置需从设置重新复制；

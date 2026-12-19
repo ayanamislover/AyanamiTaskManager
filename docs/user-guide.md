@@ -4,7 +4,7 @@
 
 运行 Release 里的 `atm-setup.exe`（当前版本 3.5.0）完成当前用户安装，或解压 portable ZIP 后运行 `AyanamiTaskManager.exe`。界面由系统自带的 Microsoft Edge WebView2 运行时渲染，Windows 10/11 一般已预装；缺失或版本过旧时安装器会停在预检，报 `WEBVIEW2_RUNTIME_MISSING` 或 `WEBVIEW2_RUNTIME_TOO_OLD`，不改动任何文件。应用在本机启动内置服务，不需要云端账号。
 
-正式数据默认位于 `%LOCALAPPDATA%\AyanamiTaskManager3`，所有项目、共享知识与设置都在数据库 `data\atm.sqlite` 里。`%LOCALAPPDATA%\AyanamiTaskManager` 只保留 2.x 的旧数据（3.0 只读不写，供回退）以及 ATM 同步过去的 Agent Guide、文档与 Skills。portable 包与安装版使用同一个数据目录；如需完全隔离，启动前同时设置 `ATM3_DATA_DIR`（3.0 数据目录）与 `ATM_DATA_DIR`（2.x 数据目录）。旧版 `AYANAMI_TASK_DATA_DIR` 仅作为定位 2.x 数据的兼容 fallback，不应写入新配置。
+正式数据默认位于 `%LOCALAPPDATA%\AyanamiTaskManager3`，所有项目、共享知识与设置都在数据库 `data\atm.sqlite` 里。`%LOCALAPPDATA%\AyanamiTaskManager` 保存 ATM 同步过去的 Agent Guide、文档与 Skills，从 2.x 升级来的电脑上还留着 2.x 的旧数据（不再读写）。portable 包与安装版使用同一个数据目录；如需完全隔离，启动前同时设置 `ATM3_DATA_DIR`（3.0 数据目录）与 `ATM_DATA_DIR`（Agent 文档与 Skills 的目录）。旧版 `AYANAMI_TASK_DATA_DIR` 仅作为后者的兼容 fallback，不应写入新配置。
 
 源码开发时，`pnpm test:e2e` 用的 Vite 开发服务器固定使用 `http://127.0.0.1:9999`。该端口只服务前端；本地服务 API 继续使用运行时发现文件声明的独立本机端口。
 
@@ -12,15 +12,9 @@
 
 安装版还会注册一个当前用户的计划任务「AyanamiTaskManager 保活」：ATM 意外退出（崩溃、被结束）后，约 5 分钟内会在后台自动重新启动，窗口关着、也没有 Agent 调用时，手机同步、通知和备份照样能恢复。从托盘“完全退出”后，本次登录内不会自动启动；30 分钟内异常退出 3 次也会停止自动启动，等你自己启动一次（届时会弹通知说明）。便携版不注册这个任务。详见[排障指南](troubleshooting.md#崩溃后自动恢复)。
 
-## 从 2.x 升级与回退
+## 从 2.x 升级
 
-- 3.0 只从 2.x 的数据转换。仍在用 1.x 时，先升级到 2.x，再升级到 3.0。
-- 升级后第一次启动时，3.0 把 `%LOCALAPPDATA%\AyanamiTaskManager` 里的 2.x 数据转换到 `%LOCALAPPDATA%\AyanamiTaskManager3`；2.x 的数据目录保持不动。
-- 经安装器回退到 2.x（回到升级前的版本）后，2.x 的数据原样可用，但 3.0 期间的写入不会带回 2.x。
-- 回退之后再升级到 3.0：
-  - 回退期间没在 2.x 里写过数据：无损接回 3.0 的数据；
-  - 回退期间在 2.x 里改过数据：ATM 自动以 2.x 为准重新转换，当前 3.0 的数据整体封存在 `%LOCALAPPDATA%\AyanamiTaskManager3\superseded\`，不删除。
-- 只有判断不了该用哪一边时（例如没经安装器回退就运行了 2.x、2.x 的数据目录里出现不认识的文件、两边的数据无法比较），窗口才会显示「需要选择数据来源」，见[排障指南](troubleshooting.md#需要选择数据来源)。
+这个版本不再转换 2.x 的数据，也不能直接装在 2.x 或 1.x 上面：遇到时会停下说明，旧数据不动。先装最后一个能转换的版本、打开一次，再装最新版，步骤见[排障指南](troubleshooting.md#只有-2x-的数据)。已经转换过的电脑直接更新即可。
 
 ## 总览
 
@@ -97,4 +91,4 @@ Markdown 导入会创建待确认草稿；导出得到普通 Markdown 文件，�
 
 ## 数据工具
 
-项目页“数据工具”支持手动备份（整库备份）、按项目恢复、`.aytproj`/JSON/CSV 导出，以及旧 `agenttask.md` 预览和应用。`.aytproj` 包与 2.x 留下的项目备份一律作为新项目导入；2.x 的知识库备份合并进知识库，id 或 slug 已存在的条目跳过、不覆盖。导入先显示目标、里程碑、任务、参考记录和警告；相同 SHA-256 重复导入不会再次写入。
+项目页“数据工具”支持手动备份（整库备份）、按项目恢复、`.aytproj`/JSON/CSV 导出，以及旧 `agenttask.md` 预览和应用。`.aytproj` 包一律作为新项目导入。导入先显示目标、里程碑、任务、参考记录和警告；相同 SHA-256 重复导入不会再次写入。

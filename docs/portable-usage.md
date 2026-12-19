@@ -9,4 +9,4 @@
 - MCP stdio：建议直接在“设置 → Agent 接入”复制或安装配置。便携版手工配置时，命令指向解压目录下的 `resources\atm-mcp.exe`，参数为 `--profile core`（另一个 server 为 `--profile memory`；`actions` 只是旧配置用的 core 别名），不需要环境变量。便携版没有版本无关的 `current` 链接：换到新的解压目录后，应用启动时的配置修复会把已安装的 Agent 配置改到新路径
 - Streamable HTTP：在应用“设置 → Agent 接入”中复制带本地令牌的配置
 
-数据默认保存在 `%LOCALAPPDATA%\AyanamiTaskManager3`，与安装版相同；首次运行会把 `%LOCALAPPDATA%\AyanamiTaskManager` 里的 2.x 数据转换过来，旧目录不改。升级或解压新版不会删除数据。备份、恢复、导出和 Agent 配置安装均在应用设置或项目“数据工具”中完成。
+数据默认保存在 `%LOCALAPPDATA%\AyanamiTaskManager3`，与安装版相同。只有 2.x 的数据时便携版会停下并说明，见[排障指南](troubleshooting.md#只有-2x-的数据)。升级或解压新版不会删除数据。备份、恢复、导出和 Agent 配置安装均在应用设置或项目“数据工具”中完成。
