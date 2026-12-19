@@ -139,6 +139,9 @@ fn parse_set(args: &[String]) -> Result<Request, String> {
             }
             _ => return Err(i18n::SECRET_SET_UNEXPECTED.get().to_owned()),
         };
+        if slot.is_some() {
+            return Err(i18n::given_twice(option.trim_start_matches('-')));
+        }
         let given = inline.or_else(|| {
             i += 1;
             args.get(i - 1).cloned()
@@ -188,9 +191,10 @@ fn read_value(set: &Set) -> Result<SecretText, String> {
     };
     let (taken, from) = match &set.source {
         Source::Variable(name) => {
-            return std::env::var(name)
+            let value = std::env::var(name)
                 .map(SecretText::new)
-                .map_err(|_| i18n::secret_no_variable(name));
+                .map_err(|_| i18n::secret_no_variable(name))?;
+            (intake::text(&value), name.clone())
         }
         Source::File { path, .. } => {
             let from = path.display().to_string();
@@ -210,6 +214,7 @@ fn read_value(set: &Set) -> Result<SecretText, String> {
         Refusal::Io(e) => i18n::file_unreadable(&from, &e.to_string()),
         Refusal::TooLarge => i18n::SECRET_TOO_LARGE.get().to_owned(),
         Refusal::NotText => i18n::SECRET_NOT_TEXT.get().to_owned(),
+        Refusal::Unclosed(key) => i18n::secret_unclosed(&key),
         Refusal::NoEntry(key) => i18n::secret_no_key(&key),
     })
 }
@@ -420,6 +425,7 @@ mod tests {
             &["set", "A", "-s3cret"],
             &["set", "A", "--replace=s3cret"],
             &["set", "A", "--from-file", "x", "--from-env", "B"],
+            &["set", "A", "--from-file", "x", "--from-file", "s3cret"],
             &["set", "A", "--key", "B"],
             &["set", "A", "--from-env", "B", "--base64"],
             &["set", "A", "--from-file"],

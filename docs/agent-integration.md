@@ -256,8 +256,8 @@ Agent 可以自己存，不用授权，也不用用户代劳。值来自文件�
 <atm.exe> secret set API_KEY --from-env API_KEY
 ```
 
-- 整个文件就是值时不写 `--key`：只有一行的去掉行尾换行，多行的（PEM 私钥）原样保存。值至多 64 KiB。
-- 同名的已经在时报错；`--replace` 换掉旧值，这要项目已获准取用，旧值在本机历史里留 30 天。
+- 整个文件就是值时不写 `--key`：只有一行的去掉行尾换行，多行的（PEM 私钥）原样保存。值至多 64 KiB（`--base64` 的文件至多 48 KiB）。`--key` 只认一行的 `键=值`（`.env` 的引号与注释规则），不解 Java properties 的 `\` 转义。
+- 同名的已经在时报错；`--replace` 换掉旧值，这要项目已获准取用，旧值在本机历史里一般留 30 天（历史总量超限时更早清理）。
 - 输出只有名字。存进去之后，取用仍按上面的授权。
 - 项目没获准时回执里没有 `secrets`，`atm.exe` 在 `%LOCALAPPDATA%\AyanamiTaskManagerDesktop\app-<最新版本>\resources\atm.exe`。
 

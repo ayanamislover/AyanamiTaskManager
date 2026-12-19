@@ -57,6 +57,7 @@ AyanamiTaskManager 命令行
   secret run -e <名字> [-e <变量>=<名字>]… [--project <代码>] -- <命令> [参数…]
                                            带着密钥跑命令：值只进它的环境变量，输出里的值遮掉
   secret set <名字> [--from-file <文件> [--key <键>|--base64] | --from-env <变量>] [--replace]
+            [--project <代码>]
                                            存一个密钥，不写来源时从标准输入读；--replace 换掉旧值
 
 只能由用户在 ATM 桌面端操作（本地拒绝，不发请求，退出码 3）：
@@ -104,6 +105,7 @@ Usage: atm [--json] [--compact] <command> [arguments]
                                            Run a command with secrets in its environment only;
                                            the values are masked in its output
   secret set <name> [--from-file <file> [--key <key>|--base64] | --from-env <variable>] [--replace]
+            [--project <code>]
                                            Save a secret, read from standard input if no source
                                            is given; --replace overwrites the old value
 
@@ -243,6 +245,17 @@ pub fn secret_no_key(key: &str) -> String {
     match current() {
         Lang::ZhCn => format!("文件里没有 {key}=… 这一行"),
         Lang::En => format!("The file has no {key}=... line"),
+    }
+}
+
+pub fn secret_unclosed(key: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "{key} 的引号没有在这一行收尾，像是多行的值：把值单独放进一个文件，用 --from-file 存"
+        ),
+        Lang::En => format!(
+            "The quote in {key} isn't closed on its line, so the value looks multi-line: put the value in its own file and use --from-file"
+        ),
     }
 }
 
@@ -870,6 +883,7 @@ mod tests {
                     available_line("A_KEY, B_KEY"),
                     secret_no_variable("A_KEY"),
                     secret_no_key("A_KEY"),
+                    secret_unclosed("A_KEY"),
                     secret_saved("A_KEY", false),
                     secret_saved("A_KEY", true),
                     output_lost("os error 112"),

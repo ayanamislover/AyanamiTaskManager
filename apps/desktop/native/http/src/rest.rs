@@ -927,19 +927,27 @@ fn secret_place(a: &Args<'_>) -> atm_service::session::ProjectSelector {
     crate::workspace::selector(a.str("project"), a.str("cwd").as_deref())
 }
 
-/// 存密钥（#141）的错误不把值带回去：出路里的调用换成占位，问题里不写收到了什么。
+/// 存密钥（#141）的错误不把值带回去，也不给带占位的调用（照着重发会把占位存进去）：出路是重新带上值；问题里不写收到了什么。
 fn without_value(n: u16, mut e: Envelope) -> Envelope {
     if n != 141 {
         return e;
     }
-    let call = match &mut e.fix {
-        Fix::Call { call, .. } | Fix::Reread { call, .. } => Some(call),
-        Fix::Wait { call, .. } => call.as_mut(),
-        _ => None,
+    e.fix = match e.fix {
+        Fix::Call { call, why } | Fix::Reread { call, why }
+            if call.arguments.get("value").is_some() =>
+        {
+            Fix::AddParam {
+                tool: call.name,
+                param: "value".to_owned(),
+                why: format!("{why}（值不回显：重新带上）"),
+            }
+        }
+        Fix::Wait { retry_after_ms, .. } => Fix::Wait {
+            retry_after_ms,
+            call: None,
+        },
+        other => other,
     };
-    if let Some(value) = call.and_then(|c| c.arguments.get_mut("value")) {
-        *value = json!("<value>");
-    }
     for p in e
         .problems
         .iter_mut()

@@ -26,6 +26,8 @@ pub enum Refusal {
     NotText,
     /// 没有这个键。
     NoEntry(String),
+    /// 这一行的引号没有收尾：值跨了多行，只取得到第一行。
+    Unclosed(String),
 }
 
 pub fn read(source: impl Read, form: Form<'_>) -> Result<SecretText, Refusal> {
@@ -43,9 +45,14 @@ pub fn read(source: impl Read, form: Form<'_>) -> Result<SecretText, Refusal> {
     let text = std::str::from_utf8(bytes.expose_secret()).map_err(|_| Refusal::NotText)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     match form {
-        Form::Entry(key) => entry(text, key).ok_or_else(|| Refusal::NoEntry(key.to_owned())),
+        Form::Entry(key) => entry(text, key),
         _ => Ok(SecretText::copy_from(whole(text))),
     }
+}
+
+/// 已经在手上的文字（环境变量）：同整个文件。
+pub fn text(value: &SecretText) -> Result<SecretText, Refusal> {
+    read(value.expose_secret().as_bytes(), Form::Whole)
 }
 
 /// 放进请求体；发完用 [`crate::plain::scrub_json`] 清零。
@@ -62,22 +69,25 @@ fn whole(text: &str) -> &str {
 }
 
 /// `key` 的值（规则同 docs/secrets-vault.md §6.12 的 `.env`）：同名的后者胜出。
-fn entry(text: &str, key: &str) -> Option<SecretText> {
+fn entry(text: &str, key: &str) -> Result<SecretText, Refusal> {
     let raw = text
         .lines()
         .filter_map(|line| {
             let line = line.trim();
             let line = line.strip_prefix("export ").unwrap_or(line);
             let (name, value) = line.split_once('=')?;
-            (!line.starts_with('#') && name.trim() == key).then_some(value.trim())
+            (!line.starts_with('#') && name.trim() == key).then_some(value)
         })
-        .next_back()?;
+        .next_back()
+        .ok_or_else(|| Refusal::NoEntry(key.to_owned()))?;
+    let unquoted = raw;
+    let raw = raw.trim();
     let quoted = |q: char| {
         let rest = raw.strip_prefix(q)?;
         closing(rest, q).map(|end| &rest[..end])
     };
     if let Some(inner) = quoted('\'') {
-        return Some(SecretText::copy_from(inner));
+        return Ok(SecretText::copy_from(inner));
     }
     if let Some(inner) = quoted('"') {
         let mut value = String::with_capacity(inner.len());
@@ -95,10 +105,20 @@ fn entry(text: &str, key: &str) -> Option<SecretText> {
             }
             value.push(escaped.unwrap_or(c));
         }
-        return Some(SecretText::new(value));
+        return Ok(SecretText::new(value));
     }
-    let end = raw.find(" #").unwrap_or(raw.len());
-    Some(SecretText::copy_from(raw[..end].trim_end()))
+    if let Some(quote @ ('"' | '\'')) = raw.chars().next()
+        && !raw[1..].contains(quote)
+    {
+        return Err(Refusal::Unclosed(key.to_owned()));
+    }
+    // 注释是空白后面的 `#`：在去掉首尾空白之前找，`键= # 待填写` 才是空的。
+    let end = unquoted
+        .char_indices()
+        .zip(unquoted.chars().skip(1))
+        .find(|((_, before), c)| *c == '#' && before.is_whitespace())
+        .map_or(unquoted.len(), |((at, _), _)| at);
+    Ok(SecretText::copy_from(unquoted[..end].trim()))
 }
 
 /// 收尾引号的位置：后面只能是空白或注释，否则这个引号是值的一部分。双引号里的 `\"` 不算。
@@ -142,8 +162,9 @@ mod tests {
     #[test]
     fn a_value_is_read_from_env_and_properties_lines() {
         let text = "\u{feff}# K=no\r\nexport K = first\r\nstorePassword=a=b#c\\d\nQ=\"x\\\"y\\nz\" # note\n\
-                    S='a\\n\"b' \nO=\"a\"b\nC=v # note\nK=last\nE=\n";
-        let get = |key| entry(text, key).map(|v| v.expose_secret().to_owned());
+                    S='a\\n\"b' \nO=\"a\"b\nC=v # note\nK=last\nE=\n\
+                    T= # later\nH=#lit\nM=\"-----BEGIN\nTAB=v\t# note\n";
+        let get = |key| entry(text, key).ok().map(|v| v.expose_secret().to_owned());
         assert_eq!(get("K").as_deref(), Some("last"));
         assert_eq!(get("storePassword").as_deref(), Some("a=b#c\\d"));
         assert_eq!(get("Q").as_deref(), Some("x\"y\nz"));
@@ -151,7 +172,11 @@ mod tests {
         assert_eq!(get("O").as_deref(), Some("\"a\"b"));
         assert_eq!(get("C").as_deref(), Some("v"));
         assert_eq!(get("E").as_deref(), Some(""));
-        assert_eq!(get("missing"), None);
+        assert_eq!(get("T").as_deref(), Some(""));
+        assert_eq!(get("H").as_deref(), Some("#lit"));
+        assert_eq!(get("TAB").as_deref(), Some("v"));
+        assert!(matches!(entry(text, "M"), Err(Refusal::Unclosed(_))));
+        assert!(matches!(entry(text, "missing"), Err(Refusal::NoEntry(_))));
         assert_eq!(whole("tok\r\n"), "tok");
         assert_eq!(whole("tok"), "tok");
         assert_eq!(whole("-----BEGIN\nx\n"), "-----BEGIN\nx\n");

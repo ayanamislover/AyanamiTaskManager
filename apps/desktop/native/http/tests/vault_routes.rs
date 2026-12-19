@@ -345,6 +345,9 @@ fn begin_names_the_secrets_only_in_an_allowed_project() {
         let (status, text) = http(w.port, "POST", "/api/v1/secrets", &body.to_string());
         assert_eq!(status, 400, "{text}");
         assert!(!text.contains("tok-echoed"), "{body} {text}");
+        // 没有能照着重发、却缺了真值的调用（评审 r1 R1-3）。
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(v["fix"]["call"].is_null(), "{body} {text}");
     }
 
     // 回执提示与取用同一套判断（评审 r1 R1-2、R1-3）：在垃圾箱里、库里在用的钥匙不在时都不给。

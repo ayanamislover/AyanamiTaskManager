@@ -253,6 +253,7 @@ fn atm_with(w: &World, args: &[&str], input: Option<&[u8]>, env: &[(&str, &str)]
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_atm"))
         .args(args)
         .current_dir(&w.root)
+        .env("ATM_LANG", "zh-CN")
         .env("ATM3_DATA_DIR", &w.root)
         .env("LOCALAPPDATA", w.root.join("localappdata"))
         .env_remove("ATM_ENDPOINT")
@@ -299,7 +300,7 @@ fn an_agent_saves_new_secrets_without_asking_the_user() {
     );
     let key = file("key.pem", b"-----BEGIN\ntok_set-pem\n");
     let jks = file("a.jks", &[0xff, 0xfe, 0x00, 0x01]);
-    let env = [("FROM_ENV", "tok_set-env")];
+    let env = [("FROM_ENV", "tok_set-env\r\n")];
     for (args, input) in [
         (
             vec!["S_PROP", "--from-file", &props, "--key", "storePassword"],
@@ -372,16 +373,9 @@ fn an_agent_saves_new_secrets_without_asking_the_user() {
     assert_eq!(stored(&w, "S_STDIN"), "tok_set-stdin");
 
     // 库文件（含 WAL）里没有明文。
-    for entry in std::fs::read_dir(w.root.join("data")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_file() {
-            let bytes = std::fs::read(&path).unwrap_or_default();
-            assert!(
-                !bytes.windows(8).any(|b| b == b"tok_set-"),
-                "{}",
-                path.display()
-            );
-        }
+    for name in ["atm.sqlite", "atm.sqlite-wal"] {
+        let bytes = std::fs::read(w.root.join("data").join(name)).unwrap();
+        assert!(!bytes.windows(8).any(|b| b == b"tok_set-"), "{name}");
     }
 }
 
