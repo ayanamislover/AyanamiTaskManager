@@ -151,6 +151,8 @@ capabilities! {
     // Agent 也有：本项目授权命令的名字与状态；运行、查询、取消自己会话发起的运行；提出授权申请。
     // 取用密钥：Agent 只能在用户授权过的项目里用（ATM-D-805），授权在服务里核对。
     VaultUse => "vault.use", Read, U true, A true, P false, session false, S [];
+    // 存密钥：Agent 可以新建条目；覆盖已有的要项目已获准取用，在服务里核对（ATM-D-807）。
+    VaultStore => "vault.store", Write, U true, A true, P false, session false, S [];
     VaultCommandsRead => "vault.commands_read", Read, U true, A true, P false, session false, S [];
     VaultRun => "vault.run", Write, U true, A true, P false, session true, S [];
     VaultRequest => "vault.request", Write, U false, A true, P false, session false, S [];

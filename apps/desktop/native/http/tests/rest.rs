@@ -61,10 +61,10 @@ fn parse(text: &str) -> Value {
 #[test]
 fn the_route_table_is_06_section_2_with_c07() {
     let ns: Vec<u16> = ROUTES.iter().map(|r| r.n).collect();
-    assert_eq!(ns, (1..=140).collect::<Vec<u16>>());
+    assert_eq!(ns, (1..=141).collect::<Vec<u16>>());
     assert_eq!(
         numbers(|d| *d == Disp::A),
-        [16, 51, 52, 64, 65, 66, 70, 74, 75, 80, 81, 139, 140]
+        [16, 51, 52, 64, 65, 66, 70, 74, 75, 80, 81, 139, 140, 141]
     );
     assert_eq!(
         numbers(|d| *d == Disp::Au),

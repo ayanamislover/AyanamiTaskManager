@@ -54,6 +54,9 @@ AyanamiTaskManager 命令行
   secret list [--project <代码>]           这个项目能取用的密钥名字
   secret run -e <名字> [-e <变量>=<名字>]… [--project <代码>] -- <命令> [参数…]
                                            带着密钥跑命令：值只进它的环境变量，输出里的值遮掉
+  secret set <名字> [--from-file <文件> [--key <键>|--base64] | --from-env <变量>] [--replace]
+            [--project <代码>]
+                                           存一个密钥，不写来源时从标准输入读；--replace 换掉旧值
 
 只能由用户在 ATM 桌面端操作（本地拒绝，不发请求，退出码 3）：
   project archive / restore、backup create / restore、export、import（不带 --preview）
@@ -97,6 +100,10 @@ Usage: atm [--json] [--compact] <command> [arguments]
   secret run -e <name> [-e <variable>=<name>]... [--project <code>] -- <command> [args...]
                                            Run a command with secrets in its environment only;
                                            the values are masked in its output
+  secret set <name> [--from-file <file> [--key <key>|--base64] | --from-env <variable>] [--replace]
+            [--project <code>]
+                                           Save a secret, read from standard input if no source
+                                           is given; --replace overwrites the old value
 
 Only the user can do these, in the ATM desktop app (refused locally, no request sent, exit code 3):
   project archive / restore, backup create / restore, export, import (without --preview)
@@ -197,6 +204,65 @@ pub const SECRET_RUN_NEEDS: Text = Text::new(
     "secret run 要写明至少一个 -e <名字>，并在 -- 之后写要跑的命令",
     "secret run needs at least one -e <name>, and the command after --",
 );
+
+pub const SECRET_NAME_RULE: Text = Text::new(
+    "secret set 要写明名字：英文字母、数字、下划线、点和连字符，至多 128 个",
+    "secret set needs a name: letters, digits, underscores, dots and hyphens, 128 at most",
+);
+pub const SECRET_SET_UNEXPECTED: Text = Text::new(
+    "secret set 有看不懂的参数。值不写在命令行里：用 --from-file、--from-env，或从标准输入给",
+    "secret set got an argument it doesn't know. Don't put the value on the command line: use --from-file or --from-env, or pipe it in",
+);
+pub const SECRET_ONE_SOURCE: Text = Text::new(
+    "值只能来自一处：--from-file <文件>（可加 --key <键> 或 --base64）、--from-env <变量>，或者用管道从标准输入给",
+    "Give one source for the value: --from-file <file> (with --key <key> or --base64), --from-env <variable>, or pipe it in",
+);
+pub const SECRET_NOT_TEXT: Text = Text::new(
+    "内容不是 UTF-8 文字：二进制文件加 --base64，存成 base64",
+    "The content is not UTF-8 text: add --base64 to store a binary file as base64",
+);
+pub const SECRET_TOO_LARGE: Text = Text::new(
+    "文件超过 1 MiB，不像是密钥",
+    "The file is larger than 1 MiB, which doesn't look like a secret",
+);
+pub const SECRET_EMPTY: Text = Text::new(
+    "值是空的，没有存",
+    "The value is empty, so nothing was saved",
+);
+
+pub fn secret_no_variable(name: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("这个终端里没有环境变量 {name}，或者它不是文字"),
+        Lang::En => format!("This terminal has no environment variable {name}, or it isn't text"),
+    }
+}
+
+pub fn secret_no_key(key: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("文件里没有 {key}=… 这一行"),
+        Lang::En => format!("The file has no {key}=... line"),
+    }
+}
+
+pub fn secret_unclosed(key: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "{key} 的引号没有在这一行收尾，像是多行的值：把值单独放进一个文件，用 --from-file 存"
+        ),
+        Lang::En => format!(
+            "The quote in {key} isn't closed on its line, so the value looks multi-line: put the value in its own file and use --from-file"
+        ),
+    }
+}
+
+pub fn secret_saved(name: &str, replaced: bool) -> String {
+    match (current(), replaced) {
+        (Lang::ZhCn, false) => format!("已存进密钥库：{name}"),
+        (Lang::ZhCn, true) => format!("已换掉密钥库里的 {name}"),
+        (Lang::En, false) => format!("Saved to the vault: {name}"),
+        (Lang::En, true) => format!("Replaced {name} in the vault"),
+    }
+}
 
 pub fn bad_variable(name: &str) -> String {
     match current() {
@@ -316,8 +382,8 @@ pub mod usage {
     pub const DOCTOR: Words = Same("atm doctor [--offline]");
     pub const HELP: Words = Same("atm --help");
     pub const SECRET: Words = Pair(Text::new(
-        "atm secret run -e <名字> [-e <变量>=<名字>] [--project <代码>] -- <命令> [参数]，或 atm secret list [--project <代码>]",
-        "atm secret run -e <name> [-e <variable>=<name>] [--project <code>] -- <command> [args], or atm secret list [--project <code>]",
+        "atm secret run -e <名字> [-e <变量>=<名字>] [--project <代码>] -- <命令> [参数]，atm secret set <名字> [--from-file <文件> [--key <键>|--base64] | --from-env <变量>] [--replace]，或 atm secret list [--project <代码>]",
+        "atm secret run -e <name> [-e <variable>=<name>] [--project <code>] -- <command> [args], atm secret set <name> [--from-file <file> [--key <key>|--base64] | --from-env <variable>] [--replace], or atm secret list [--project <code>]",
     ));
     pub const RECOVER: Words = Pair(Text::new(
         "atm recover --offline [--from <备份 id>] [--list]",
@@ -767,6 +833,11 @@ mod tests {
                     unknown_command("task nope"),
                     bad_variable("PATH"),
                     available_line("A_KEY, B_KEY"),
+                    secret_no_variable("A_KEY"),
+                    secret_no_key("A_KEY"),
+                    secret_unclosed("A_KEY"),
+                    secret_saved("A_KEY", false),
+                    secret_saved("A_KEY", true),
                     output_lost("os error 112"),
                     command_failed("nope", "os error 2"),
                     not_an_integer("limit", "x"),
