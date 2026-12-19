@@ -5,7 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AyanamiClient, VaultItemView, VaultStatus } from "@ayanami-task/client";
 import { describe, expect, it, vi } from "vitest";
-import { VAULT_QUERY_KEY, VaultPanel, clearIfSubmitted } from "../src/features/vault-panel.js";
+import { VaultPanel, clearIfSubmitted } from "../src/features/vault-panel.js";
+import { VAULT_QUERY_KEY } from "../src/features/vault-parts.js";
 import { deskPending } from "../src/features/desk-sync-support.js";
 import { LanguageProvider, type LanguageState } from "../src/i18n/index.js";
 import { CJK } from "./i18n-guard.js";
@@ -44,10 +45,20 @@ function item(name: string, overrides: Partial<VaultItemView> = {}): VaultItemVi
   };
 }
 
+const PROJECTS = [
+  { id: "p1", code: "ATM", name: "Task Manager" },
+  { id: "p2", code: "WEB", name: "Website" },
+];
+
 function render(items: VaultItemView[], lang: "zh-CN" | "en" = "zh-CN"): string {
   const queryClient = new QueryClient();
   queryClient.setQueryData([...VAULT_QUERY_KEY, "status"], status);
   queryClient.setQueryData([...VAULT_QUERY_KEY, "items"], items);
+  queryClient.setQueryData(["projects"], PROJECTS);
+  queryClient.setQueryData(
+    [...VAULT_QUERY_KEY, "access"],
+    [{ projectId: "p1", code: "ATM", name: "Task Manager", grantedAt: "2026-12-19T00:00:00.000Z" }],
+  );
   const language: LanguageState = { preference: lang, resolved: lang, source: "preference" };
   return renderToStaticMarkup(
     createElement(
@@ -78,6 +89,14 @@ describe("密钥库面板", () => {
     expect(en).toContain(">Waiting to upload<");
     expect(en).toContain(">Synced<");
     expect(en).not.toMatch(CJK);
+  });
+
+  it("已授权的项目列出来能撤销，没选项目时不能授权", () => {
+    const html = render([]);
+    const access = html.slice(html.indexOf("可取用的项目"));
+    expect(access).toMatch(/data-vault-access=""[\s\S]*Task Manager[\s\S]*aria-label="撤销 ATM"/u);
+    expect(access).not.toContain('aria-label="撤销 WEB"');
+    expect(access).toMatch(/<button[^>]*disabled=""[^>]*>授权</u);
   });
 
   it("新建的值不经 react-query 的 mutation（它会把参数留在缓存里，评审 R1-4）", () => {

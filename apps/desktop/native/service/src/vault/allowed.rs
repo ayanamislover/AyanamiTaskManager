@@ -41,6 +41,15 @@ impl Allowed {
         ok.then(|| Self(Value::String(text.to_owned())))
     }
 
+    /// 项目代码（大写字母、数字与 `-_~`）。
+    pub fn project_code(text: &str) -> Option<Self> {
+        let ok = (1..=64).contains(&text.len())
+            && text
+                .bytes()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || b"-_~".contains(&c));
+        ok.then(|| Self(Value::String(text.to_owned())))
+    }
+
     /// 状态、原因、字段名这类枚举值：只能是编译期常量。
     pub fn word(text: &'static str) -> Self {
         Self(Value::String(text.to_owned()))
@@ -95,5 +104,7 @@ mod tests {
         assert!(Allowed::grant_name("deploy-prod").is_some());
         assert!(Allowed::grant_name("Deploy").is_none());
         assert!(Allowed::grant_name("").is_none());
+        assert!(Allowed::project_code("ATM").is_some());
+        assert!(Allowed::project_code("tok secret").is_none());
     }
 }

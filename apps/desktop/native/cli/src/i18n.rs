@@ -53,6 +53,9 @@ AyanamiTaskManager 命令行
   search <关键词> [--project <代码>]
   backup list [--limit <数量>]
   import <文件> --project <代码> --preview
+  secret list [--project <代码>]           这个项目能取用的密钥名字
+  secret run -e <名字> [-e <变量>=<名字>]… [--project <代码>] -- <命令> [参数…]
+                                           带着密钥跑命令：值只进它的环境变量，输出里的值遮掉
 
 只能由用户在 ATM 桌面端操作（本地拒绝，不发请求，退出码 3）：
   project archive / restore、backup create / restore、export、import（不带 --preview）
@@ -61,7 +64,7 @@ AyanamiTaskManager 命令行
 --compact 省略空字段与列表字段
 
 退出码：0 成功；1 服务回了错误；2 用法错误；3 只能由用户操作；4 服务不可用；
-5 recover 时 ATM 或安装程序在跑。
+5 recover 时 ATM 或安装程序在跑。secret run 起了命令时是命令的退出码，没起成是 127。
 发现服务：ATM_ENDPOINT + ATM_TOKEN（只允许 http://127.0.0.1），否则读 ATM3_DATA_DIR 或
 %LOCALAPPDATA%\\AyanamiTaskManager3 下的 runtime\\daemon.json。
 ",
@@ -94,6 +97,10 @@ Usage: atm [--json] [--compact] <command> [arguments]
   search <query> [--project <code>]
   backup list [--limit <count>]
   import <file> --project <code> --preview
+  secret list [--project <code>]           Names of the secrets this project can use
+  secret run -e <name> [-e <variable>=<name>]... [--project <code>] -- <command> [args...]
+                                           Run a command with secrets in its environment only;
+                                           the values are masked in its output
 
 Only the user can do these, in the ATM desktop app (refused locally, no request sent, exit code 3):
   project archive / restore, backup create / restore, export, import (without --preview)
@@ -103,7 +110,8 @@ Only the user can do these, in the ATM desktop app (refused locally, no request 
 --compact Leave out empty and list fields
 
 Exit codes: 0 success; 1 the service returned an error; 2 usage error; 3 user only;
-4 service unavailable; 5 ATM or the installer is running (recover).
+4 service unavailable; 5 ATM or the installer is running (recover). secret run returns
+the command's own exit code, or 127 if it couldn't start.
 Finding the service: ATM_ENDPOINT + ATM_TOKEN (http://127.0.0.1 only), otherwise
 runtime\\daemon.json under ATM3_DATA_DIR or %LOCALAPPDATA%\\AyanamiTaskManager3.
 ",
@@ -186,6 +194,29 @@ pub fn usage_error(message: &str, usage: &str) -> String {
     match current() {
         Lang::ZhCn => format!("用法错误：{message}\n用法：{usage}\n完整说明：atm --help"),
         Lang::En => format!("Usage error: {message}\nUsage: {usage}\nFull help: atm --help"),
+    }
+}
+
+pub const SECRET_RUN_NEEDS: Text = Text::new(
+    "secret run 要写明至少一个 -e <名字>，并在 -- 之后写要跑的命令",
+    "secret run needs at least one -e <name>, and the command after --",
+);
+
+pub fn bad_variable(name: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "{name} 不能当环境变量名：用 -e <变量>=<名字> 另起一个（不能是 PATH 这类系统变量）"
+        ),
+        Lang::En => format!(
+            "{name} can't be an environment variable name: choose one with -e <variable>=<name> (not a system variable such as PATH)"
+        ),
+    }
+}
+
+pub fn command_failed(program: &str, why: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("没能启动 {program}：{why}"),
+        Lang::En => format!("Couldn't start {program}: {why}"),
     }
 }
 
@@ -277,6 +308,10 @@ pub mod usage {
     pub const STATUS: Words = Same("atm status");
     pub const DOCTOR: Words = Same("atm doctor [--offline]");
     pub const HELP: Words = Same("atm --help");
+    pub const SECRET: Words = Pair(Text::new(
+        "atm secret run -e <名字> [-e <变量>=<名字>] [--project <代码>] -- <命令> [参数]，或 atm secret list [--project <代码>]",
+        "atm secret run -e <name> [-e <variable>=<name>] [--project <code>] -- <command> [args], or atm secret list [--project <code>]",
+    ));
     pub const MIGRATE: Words = Pair(Text::new(
         "atm migrate --dry-run --source <2.x 根> --out <目录> [--keep-data]",
         "atm migrate --dry-run --source <2.x-root> --out <folder> [--keep-data]",

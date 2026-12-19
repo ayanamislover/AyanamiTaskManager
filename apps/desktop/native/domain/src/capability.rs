@@ -149,6 +149,8 @@ capabilities! {
     VaultGrant => "vault.grant", Write, U true, A false, P false, session false, S [];
     VaultSyncConfigure => "vault.sync_configure", Write, U true, A false, P false, session false, S [];
     // Agent 也有：本项目授权命令的名字与状态；运行、查询、取消自己会话发起的运行；提出授权申请。
+    // 取用密钥：Agent 只能在用户授权过的项目里用（ATM-D-805），授权在服务里核对。
+    VaultUse => "vault.use", Read, U true, A true, P false, session false, S [];
     VaultCommandsRead => "vault.commands_read", Read, U true, A true, P false, session false, S [];
     VaultRun => "vault.run", Write, U true, A true, P false, session true, S [];
     VaultRequest => "vault.request", Write, U false, A true, P false, session false, S [];

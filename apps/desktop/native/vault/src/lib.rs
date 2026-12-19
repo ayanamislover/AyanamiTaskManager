@@ -6,6 +6,7 @@
 //!   大小正好的缓冲区；
 //! - [`local`]：本机条目密文（§4.1、§4.3、§4.4）；[`sync`]：经电脑同步通道上云的 VK 密文（ATM-D-797，规格勘误 E-1）；
 //! - [`keyring`]、[`keyfile`]：`keyring.dpapi` 的格式与读写（§3.2）；[`acl`]：受保护 ACL；
+//! - [`inject`]：带着密钥跑一条命令（`atm secret run`，§13）；
 //! - [`clipboard`]：复制到剪贴板（§6.12，Windows）。
 //!
 //! 运行器（WI-03）：
@@ -22,6 +23,7 @@ pub mod clipboard;
 pub mod codec;
 pub mod digest;
 pub mod enc;
+pub mod inject;
 pub mod json;
 pub mod keyfile;
 pub mod keyring;

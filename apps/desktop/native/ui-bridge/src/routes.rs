@@ -135,6 +135,8 @@ pub const UI_ROUTES: &[UiRoute] = &[
     r(134, "PUT", "/api/v1/review-dispatch/config"),
     r(135, "POST", "/api/v1/vault/items/:id/reveal"),
     r(136, "POST", "/api/v1/vault/items/:id/copy"),
+    r(137, "GET", "/api/v1/vault/access"),
+    r(138, "PUT", "/api/v1/vault/access/:code"),
 ];
 
 /// 路径参数：`(名字, 已解码的值)`。

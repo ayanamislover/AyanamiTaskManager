@@ -473,6 +473,7 @@ impl RunRow {
     /// 这一行的使用记录附加字段（§6.14 允许字段）。
     pub(crate) fn extra(&self) -> Extra<'_> {
         Extra {
+            project_id: None,
             item_ids: &[],
             grant: Some((&self.grant_id, &self.grant_digest)),
             run_id: Some(&self.id),
@@ -853,6 +854,7 @@ struct AuditIds {
 impl AuditIds {
     fn extra(&self) -> Extra<'_> {
         Extra {
+            project_id: None,
             item_ids: &[],
             grant: Some((&self.grant_id, &self.digest)),
             run_id: Some(&self.run_id),

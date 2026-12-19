@@ -1,0 +1,138 @@
+//! `atm secret run` 的执行部分（规格 §13）：注入、遮罩、字节原样、退出码、进程树收尾。
+#![cfg(windows)]
+
+use atm_vault::inject::{run_to, variable_ok};
+use atm_vault::secret::SecretText;
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Default)]
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Sink {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn go(argv: &[&str], vars: &[(&str, &str)]) -> (io::Result<i32>, Vec<u8>, Vec<u8>) {
+    let (out, err) = (Sink::default(), Sink::default());
+    let argv: Vec<OsString> = argv.iter().map(OsString::from).collect();
+    let vars: Vec<(String, SecretText)> = vars
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), SecretText::copy_from(v)))
+        .collect();
+    let r = run_to(&argv, &vars, out.clone(), err.clone());
+    let take = |s: Sink| s.0.lock().unwrap().clone();
+    (r, take(out), take(err))
+}
+
+const PS: &str = "powershell.exe";
+
+fn ps(script: &str, vars: &[(&str, &str)]) -> (io::Result<i32>, Vec<u8>, Vec<u8>) {
+    go(
+        &[PS, "-NoProfile", "-NonInteractive", "-Command", script],
+        vars,
+    )
+}
+
+#[test]
+fn the_command_gets_the_value_and_its_output_is_masked() {
+    let secret = "tok_Inject-0123456789/+x";
+    let (code, out, err) = ps(
+        "$b=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($env:INJECTED_KEY));\
+         [Console]::Out.Write(\"len=$($env:INJECTED_KEY.Length) raw=$env:INJECTED_KEY b64=$b end\");\
+         [Console]::Error.Write(\"err=$env:INJECTED_KEY\"); exit 7",
+        &[("INJECTED_KEY", secret)],
+    );
+    let (out, err) = (
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    );
+    assert_eq!(code.unwrap(), 7, "{err}");
+    assert!(
+        out.starts_with(&format!("len={} raw=[REDACTED] b64=", secret.len())),
+        "{out}"
+    );
+    assert!(out.ends_with(" end"), "{out}");
+    assert!(!out.contains("Inject") && !out.contains("aW5qZWN0") && !err.contains(secret));
+    assert_eq!(err, "err=[REDACTED]");
+    // 只给这条命令：本进程的环境没有变。
+    assert!(std::env::var_os("INJECTED_KEY").is_none());
+}
+
+#[test]
+fn other_bytes_pass_through_untouched_and_short_values_are_not_masked() {
+    // GBK 的「中文」、裸 CR、NUL、一行很长的输出：都不解码、不按行切。
+    let (code, out, _) = ps(
+        "$o=[Console]::OpenStandardOutput(); $a=[byte[]](0xD6,0xD0,0xCE,0xC4,13,0,0xFF);\
+         $o.Write($a,0,7); $l=[byte[]]::new(200000); for($i=0;$i -lt 200000;$i++){$l[$i]=49};\
+         $o.Write($l,0,200000); $o.Flush()",
+        &[("SHORT", "1")],
+    );
+    assert_eq!(code.unwrap(), 0);
+    assert_eq!(out.len(), 200_007);
+    assert_eq!(out[..7], [0xD6, 0xD0, 0xCE, 0xC4, 13, 0, 0xFF]);
+    assert!(out[7..].iter().all(|b| *b == b'1'));
+}
+
+#[test]
+fn batch_files_on_path_start_by_bare_name_and_a_missing_program_is_an_error() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("inject-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("hello tool.cmd"),
+        "@echo arg=%1 key=%BATCH_KEY%\r\n@exit /b 3\r\n",
+    )
+    .unwrap();
+    let path = dir.join("hello tool");
+    let (code, out, _) = go(
+        &[path.to_str().unwrap(), "a b"],
+        &[("BATCH_KEY", "batch-secret-value")],
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(code.unwrap(), 3);
+    assert_eq!(
+        String::from_utf8_lossy(&out).trim_end(),
+        "arg=\"a b\" key=[REDACTED]"
+    );
+    assert!(go(&["no-such-program-atm"], &[]).0.is_err());
+}
+
+/// 主进程退出后，仍占着输出的后代不会让命令一直挂着，也不会带着密钥留下来。
+#[test]
+fn a_descendant_holding_the_output_ends_with_the_command() {
+    let started = Instant::now();
+    let (code, out, _) = ps(
+        "$p=Start-Process powershell.exe -NoNewWindow -PassThru -ArgumentList \
+         '-NoProfile','-Command','Start-Sleep 120'; [Console]::Out.Write($p.Id); exit 0",
+        &[("K", "descendant-secret")],
+    );
+    assert_eq!(code.unwrap(), 0);
+    assert!(started.elapsed() < Duration::from_secs(60));
+    let pid = String::from_utf8(out).unwrap();
+    let alive = std::process::Command::new("tasklist.exe")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .output()
+        .unwrap();
+    let listed = String::from_utf8_lossy(&alive.stdout).into_owned();
+    assert!(
+        !listed.contains(&format!("\"{pid}\"")),
+        "still running: {listed}"
+    );
+}
+
+#[test]
+fn reserved_and_malformed_variable_names_are_refused() {
+    assert!(variable_ok("OPENAI_API_KEY") && variable_ok("_x1"));
+    for bad in ["", "1A", "a.b", "a-b", "Path", "TEMP", "A=B", "A B"] {
+        assert!(!variable_ok(bad), "{bad:?}");
+    }
+}

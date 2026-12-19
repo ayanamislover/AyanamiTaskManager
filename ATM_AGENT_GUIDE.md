@@ -164,6 +164,17 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 - 来源 `source_refs` 的 `type` 只能是 `file`、`url`、`manual`、`project_record`。不写秘密，不把项目流水账灌进知识库；项目 Record 只存项目事实并引用 `id@revisionId`。
 - 回执直接给出 `id`、`revisionId`、`reference`；它是知识库自己的事务回执，不走项目写入回执。
 
+## 取用密钥
+
+`atm_begin` 回执里有 `secrets` 时，这个项目获准取用密钥库：`names` 是名字，`run` 是可以照抄的命令。需要密钥的命令都这样跑：
+
+```text
+<atm.exe> secret run -e OPENAI_API_KEY -- python app.py
+<atm.exe> secret run -e TOKEN=DEPLOY_TOKEN -- npm publish
+```
+
+值只进那条命令的环境变量，输出里出现的值显示为 `[REDACTED]`，退出码就是命令的退出码。`secret list` 重新列出名字；不在项目目录里时加 `--project <代码>`。命令行里要写到变量时让子 shell 展开它（`-- pwsh -Command '… $env:TOKEN …'`）。不要打印值、写进文件或 ATM 记录。报 `USER_AUTHORIZATION_REQUIRED` 时请用户到「设置 → 密钥库」授权一次，不要去别处找密钥。
+
 ## 遇到 ATM 的问题时反馈
 
 `atm_record(kind: "ATM_FEEDBACK", title, summary, detail)`：存成当前项目里 topic 为 `atm-agent-feedback` 的一条 RISK 记录，在项目「记录」页可以看到。反馈只写本机 ATM 数据库，不会自动上传到 GitHub 或任何外部服务。`importance` 填真实严重度。

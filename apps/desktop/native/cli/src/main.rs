@@ -18,6 +18,7 @@ mod i18n;
 mod migrate;
 mod offline;
 mod recover;
+mod secret;
 mod ulid;
 
 use atm_domain::capability::Capability;
@@ -81,6 +82,12 @@ fn run(argv: Vec<String>) -> i32 {
     // 先判本地拒绝，再做任何别的事：参数对不对都不发请求。
     if let Some((name, capability)) = user_only(&rest) {
         return refuse(out, name, capability);
+    }
+    if rest[0] == "secret" {
+        return match secret::parse(&rest[1..]) {
+            Ok(request) => secret::run(out, request),
+            Err(message) => usage_error(out, &message, usage::SECRET.get()),
+        };
     }
     let plan = match plan(&rest) {
         Ok(plan) => plan,
