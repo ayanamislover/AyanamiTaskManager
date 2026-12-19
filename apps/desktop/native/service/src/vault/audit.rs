@@ -93,6 +93,24 @@ pub fn write(
     at: &str,
     entry: &Entry<'_>,
 ) -> rusqlite::Result<()> {
+    write_returning_id(tx, principal, at, entry).map(drop)
+}
+
+/// 先记录后使用的那些（§6.12）：使用没做成时用 [`settle`] 把这一条改成真实结果。
+pub fn settle(tx: &Transaction<'_>, id: &str, outcome: Outcome) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE vault_audit SET result = ?2 WHERE id = ?1",
+        params![id, outcome.render()],
+    )
+    .map(drop)
+}
+
+pub fn write_returning_id(
+    tx: &Transaction<'_>,
+    principal: &'static str,
+    at: &str,
+    entry: &Entry<'_>,
+) -> rusqlite::Result<String> {
     // 允许字段（§6.14）：条目只记 ID。不是 ID 的东西（名字、值、参数……）进不来：整个写入失败，事务回滚。
     if let Some(bad) = entry
         .item_ids
@@ -117,7 +135,7 @@ pub fn write(
             entry.outcome.render()
         ],
     )?;
-    Ok(())
+    Ok(id)
 }
 
 /// 运行与授权的使用记录多出的允许字段（§6.14）：授权 ID 与摘要、运行 ID、追加参数的**个数**（不是内容）、

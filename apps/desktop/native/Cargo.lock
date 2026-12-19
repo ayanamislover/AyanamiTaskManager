@@ -147,6 +147,7 @@ dependencies = [
  "atm-runtime",
  "atm-store",
  "atm-ui-bridge",
+ "atm-vault",
  "axum",
  "serde_json",
  "tokio",

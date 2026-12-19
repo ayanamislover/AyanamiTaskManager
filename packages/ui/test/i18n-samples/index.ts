@@ -20,6 +20,7 @@ import { samples as mobileSync } from "./mobile-sync.js";
 import { samples as deskSync } from "./desk-sync.js";
 import { samples as dispatch } from "./dispatch.js";
 import { samples as vault } from "./vault.js";
+import { samples as reviewDispatch } from "./review-dispatch.js";
 
 type Zh = typeof zhCN;
 
@@ -47,4 +48,5 @@ export const samples: {
   deskSync,
   dispatch,
   vault,
+  reviewDispatch,
 };

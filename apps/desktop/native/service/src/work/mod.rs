@@ -14,7 +14,7 @@ mod graph;
 pub(crate) mod import;
 mod patch;
 pub(crate) mod planning;
-mod review;
+pub(crate) mod review;
 
 pub use checklist::{
     ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle, CompleteChecklist,

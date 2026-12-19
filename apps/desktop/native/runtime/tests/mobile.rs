@@ -41,6 +41,7 @@ fn with_transport(
         device_name: Some("测试电脑".into()),
         feature_wait: atm_runtime::dispatch::mobile::FEATURE_WAIT,
         track_every: Duration::from_millis(50),
+        resolve_reviewer: None,
     }
 }
 

@@ -22,6 +22,7 @@ pub mod read;
 mod rebind;
 pub mod receipts;
 pub mod resolve;
+pub mod review_dispatch;
 pub(crate) mod review_rounds;
 pub mod session;
 pub mod settings;

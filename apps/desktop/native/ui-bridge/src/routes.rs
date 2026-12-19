@@ -130,6 +130,11 @@ pub const UI_ROUTES: &[UiRoute] = &[
     r(130, "POST", "/api/v1/vault/items/:id/history/:hid/restore"),
     r(131, "GET", "/api/v1/vault/audit"),
     r(132, "POST", "/api/v1/vault/lk/rotate"),
+    // 评审派单（ATM-T-1286）。
+    r(133, "GET", "/api/v1/review-dispatch/config"),
+    r(134, "PUT", "/api/v1/review-dispatch/config"),
+    r(135, "POST", "/api/v1/vault/items/:id/reveal"),
+    r(136, "POST", "/api/v1/vault/items/:id/copy"),
 ];
 
 /// 路径参数：`(名字, 已解码的值)`。

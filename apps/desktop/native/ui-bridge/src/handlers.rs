@@ -101,6 +101,21 @@ fn dispatcher(
     act(&d).map_err(dispatch_error)
 }
 
+fn reviews(
+    ui: &Ui,
+    act: impl FnOnce(
+        &atm_dispatch::review_dispatch::ReviewDispatcher,
+    ) -> Result<Value, atm_dispatch::errors::Error>,
+) -> Result<Value, Reply> {
+    let Some(r) = &ui.reviews else {
+        return Err(not_enabled(
+            "DISPATCH_UNAVAILABLE",
+            "当前 ATM 宿主没有启用评审派单",
+        ));
+    };
+    act(r).map_err(dispatch_error)
+}
+
 /// 连接器自己的错误是服务错误（INVALID_ARGUMENT、VALIDATION_ERROR……），与 2.0 交给全局处理一致。
 fn sync(
     ui: &Ui,
@@ -829,6 +844,12 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
             dispatcher(ui, |d| d.enqueue(p, &input).map(Value::Object)).map(Reply::created)
         }
         91 => dispatcher(ui, |d| d.cancel(p, i.param("run")).map(Value::Object)).map(Reply::ok),
+        // 评审派单（ATM-T-1286）。
+        133 => reviews(ui, |r| r.config_view(p)).map(Reply::ok),
+        134 => {
+            let patch = Value::Object(i.body.clone());
+            reviews(ui, |r| r.update_config(p, &patch)).map(Reply::ok)
+        }
         // 手机同步（2.x `apps/daemon/src/sync-routes.ts`）。
         92 => sync(ui, |c| c.status(p)),
         93 => {
@@ -844,7 +865,7 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
         95 => sync(ui, |c| c.create_pairing(p)),
         96 => sync(ui, |c| c.reset_space(p)),
         // 加密密钥库（规格 §8.3，WI-02）。
-        123..=132 => crate::vault::route(ui, p, n, i),
+        123..=132 | 135 | 136 => crate::vault::route(ui, p, n, i),
         // 多台电脑同步（WI-11 最小）。名字一律取宿主给的本机名；配对码只在应答里，不进日志。
         116 => desk(ui, |d| d.status(p)),
         117 => desk(ui, |d| d.enable_with_saved_relay(p, None)),

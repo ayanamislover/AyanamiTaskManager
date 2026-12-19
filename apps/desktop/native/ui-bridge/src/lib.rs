@@ -73,6 +73,10 @@ pub struct Ui {
     pub(crate) mobile: Option<Arc<atm_dispatch::mobile::Features>>,
     /// 多台电脑同步的管理入口（#116–122）。`None`：这个宿主没有起（界面按「功能不可用」安静处理）。
     pub(crate) desk: Option<Arc<atm_sync::desk_admin::DeskAdmin>>,
+    /// 评审派单（ATM-T-1286，#133–134）。`None`：这个宿主没有启用。
+    pub(crate) reviews: Option<atm_dispatch::review_dispatch::ReviewDispatcher>,
+    /// 密钥库「复制」用的剪贴板（#136）。`None`：这个宿主没有接上。
+    pub(crate) clipboard: Option<Arc<dyn atm_vault::clipboard::SecretClipboard>>,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -226,7 +230,24 @@ impl Ui {
             started_at: started_at.into(),
             mobile: None,
             desk: None,
+            reviews: None,
+            clipboard: None,
         }
+    }
+
+    /// 接上剪贴板（密钥库的「复制」，规格 §6.12）。宿主给系统剪贴板。
+    pub fn with_clipboard(
+        mut self,
+        clipboard: Arc<dyn atm_vault::clipboard::SecretClipboard>,
+    ) -> Ui {
+        self.clipboard = Some(clipboard);
+        self
+    }
+
+    /// 接上评审派单（宿主在入口发布后起的那一份）。
+    pub fn with_reviews(mut self, reviews: atm_dispatch::review_dispatch::ReviewDispatcher) -> Ui {
+        self.reviews = Some(reviews);
+        self
     }
 
     /// 接上手机同步与派单（宿主在入口发布后起的那一份）。

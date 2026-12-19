@@ -299,7 +299,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Agent {
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
         let group = client_group(&parts.headers).map_err(reply)?;
-        Ok(Agent(Principal::authenticated_agent(group)))
+        Ok(Agent(agent_principal(group)))
     }
 }
 
@@ -373,6 +373,17 @@ fn too_large(over_by: usize) -> Envelope {
 }
 
 /// 还没执行就拒绝的信封。
+/// 宿主自己的评审方（ATM-T-1286 评审派单）：一个 Agent，等同于经本机令牌鉴权的连接——宿主本来就持有这个令牌。
+/// 只给评审派单用：它以这个身份开 REVIEWER session、领取 REVIEW 任务、代为提交结论，与外部 Agent 走同一套写入规则。
+pub fn review_dispatch_agent() -> Principal {
+    agent_principal(Some("atm-review-dispatch".into()))
+}
+
+/// Agent 主体的唯一构造点（鉴权入口与宿主自己的评审方共用）。
+fn agent_principal(group: Option<String>) -> Principal {
+    Principal::authenticated_agent(group)
+}
+
 pub fn refuse(error: DomainError, fix: Fix) -> Envelope {
     Envelope::new(error, Committed::No, None, fix)
 }

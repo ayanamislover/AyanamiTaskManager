@@ -210,6 +210,7 @@ fn drill_mobile_config() -> atm_runtime::entries::Mobile {
         device_name: Some("ATM drill".into()),
         feature_wait: atm_runtime::dispatch::mobile::FEATURE_WAIT,
         track_every: atm_runtime::dispatch::dispatcher::TRACK_INTERVAL,
+        resolve_reviewer: None,
     }
 }
 

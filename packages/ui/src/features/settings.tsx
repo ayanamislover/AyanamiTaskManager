@@ -23,6 +23,7 @@ import { ServiceStatus } from "../shell/service-status.js";
 import { AgentIntegrationCard } from "./agent-integration-card.js";
 import { DeskSyncPanel } from "./desk-sync-panel.js";
 import { DispatchPanel } from "./dispatch-panel.js";
+import { ReviewDispatchPanel } from "./review-dispatch-panel.js";
 import { KnowledgeBackupPanel } from "./knowledge-backup-panel.js";
 import { MobileSyncPanel } from "./mobile-sync-panel.js";
 import { VaultPanel } from "./vault-panel.js";
@@ -320,6 +321,7 @@ export function SettingsPage({
         <DeskSyncPanel client={client} notify={notify} {...(desktop ? { desktop } : {})} />
         <VaultPanel client={client} notify={notify} />
         <DispatchPanel client={client} notify={notify} {...(desktop ? { desktop } : {})} />
+        <ReviewDispatchPanel client={client} notify={notify} />
         <section className="atm-panel atm-settings-maintenance">
           <div className="atm-panel-head">
             <h2>{t.maintenance.title}</h2>

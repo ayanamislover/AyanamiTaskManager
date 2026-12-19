@@ -106,7 +106,7 @@ fn the_vault_route_table_is_user_exclusive_and_matches_the_inventory() {
         assert_eq!(spec.capability, cap, "#{}", r.n);
         in_inventory += 1;
     }
-    assert_eq!(in_inventory, 10, "WI-02 wires #123–#132");
+    assert_eq!(in_inventory, 12, "#123–#132, #135 and #136 are wired");
 }
 
 fn concrete(path: &str, id: &str, hid: &str) -> String {

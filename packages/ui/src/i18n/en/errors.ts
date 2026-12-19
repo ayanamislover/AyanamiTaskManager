@@ -28,6 +28,7 @@ const fieldLabel = (field: string) => fieldLabels[field] ?? field;
  */
 export const reasonTexts: Record<string, string | ((field: string) => string)> = {
   NON_JSON_RESPONSE: "ATM sent a response that couldn't be read. Try again.",
+  RESERVED_TOPIC: "That record topic is reserved for ATM's own review dispatch.",
   SESSION_TIMEOUT_RANGE: "Session timeout must be a whole number from 1 to 1440 minutes.",
   PROJECT_ORDER_INVALID: "The project order couldn't be saved. Refresh and try again.",
   PROJECT_NAME_LENGTH: "Project name must be 1–200 characters.",
@@ -52,6 +53,7 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   VAULT_RANDOM_FAILED: "Windows couldn't supply random numbers. Nothing was changed.",
   VAULT_STORE_FAILED: "The secret vault couldn't be saved. Nothing was changed.",
   VAULT_DECRYPT_FAILED: "A stored secret couldn't be decrypted. Nothing was changed.",
+  NOT_TEXT: "This item isn't text, so it can't be copied.",
   VAULT_INVARIANT: "The secret vault failed an internal check, so the change was undone.",
   PURGE_DESK_SYNCED:
     "This project is still syncing between computers and can't be deleted permanently. To delete it, leave computer sync first (this version can't rejoin after leaving).",
@@ -366,7 +368,9 @@ const code: ErrorTexts = {
   VAULT_AUDIT_UNAVAILABLE: say(
     "The secret vault couldn't record this use, so it was refused. Try again in a moment.",
   ),
-  VAULT_CLIPBOARD_UNAVAILABLE: say("The clipboard couldn't be set safely. Try again in a moment."),
+  VAULT_CLIPBOARD_UNAVAILABLE: say(
+    "The clipboard couldn't be set safely. Try again in a moment, or use Show instead.",
+  ),
   VAULT_EXPORT_PATH_REFUSED: say(
     "Choose a file outside the project folders that doesn't exist yet.",
   ),

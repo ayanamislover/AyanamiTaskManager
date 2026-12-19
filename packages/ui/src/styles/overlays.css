@@ -261,6 +261,17 @@
   align-items: center;
   gap: 8px;
 }
+/* 抽屉「复核」一节（ATM-T-1286）：轮次与派单进展一行排开，失败原因与怎么办在下面。 */
+.atm-task-review-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.atm-task-review-fix {
+  margin-top: 4px;
+  line-height: 1.55;
+}
 .atm-drawer-status-label {
   min-width: 48px;
   color: var(--atm-text-faint);

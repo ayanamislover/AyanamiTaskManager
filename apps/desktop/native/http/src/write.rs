@@ -301,6 +301,12 @@ impl Surface {
                 let keys: Vec<Value> = followups.iter().map(|f| f["key"].clone()).collect();
                 m.insert("followups".into(), Value::Array(keys));
             }
+            // ATM-T-1286：自动评审开着时，这一轮会派给评审方（engine、QUEUED、下一步怎么看进展）。
+            if operation == "review.request.create"
+                && let Some(d) = r.get("dispatch").filter(|v| !v.is_null())
+            {
+                m.insert("dispatch".into(), d.clone());
+            }
             if let Some(d) = r.get("deprecations").filter(|v| !v.is_null()) {
                 m.insert("deprecations".into(), d.clone());
             }

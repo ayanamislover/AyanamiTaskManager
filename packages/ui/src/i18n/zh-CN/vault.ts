@@ -25,6 +25,9 @@ export const vault = {
     local: "仅本机",
     from: (machine: string) => `来自 ${machine}`,
     kind: { env: "环境变量", file: "文件" } as Record<string, string>,
+    show: (name: string) => `显示 ${name}`,
+    hide: (name: string) => `隐藏 ${name}`,
+    copy: (name: string) => `复制 ${name}`,
     remove: (name: string) => `删除 ${name}`,
   },
   confirmRemove: {
@@ -36,5 +39,6 @@ export const vault = {
   notify: {
     created: "已保存",
     removed: "已删除",
+    copied: (seconds: number) => `已复制，${seconds} 秒后从剪贴板清除`,
   },
 };
