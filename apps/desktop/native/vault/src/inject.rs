@@ -57,6 +57,35 @@ fn locate(name: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// 值与 [`crate::enc`] 之外、常用语言默认会打出来的写法：保留 `/` 的百分号编码（Python `quote`）、保留 `!'()*` 的
+/// （JS `encodeURIComponent`）、JSON 字符串里的转义（`JSON.stringify(process.env)`）。
+fn spellings(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
+    let percent = |keep: &[u8]| {
+        let mut out = Zeroizing::new(Vec::with_capacity(value.len() * 3));
+        for b in value {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(b) || keep.contains(b) {
+                out.push(*b);
+            } else {
+                out.extend_from_slice(format!("%{b:02X}").as_bytes());
+            }
+        }
+        out
+    };
+    let mut json = Zeroizing::new(Vec::with_capacity(value.len() + 8));
+    for b in value {
+        if matches!(b, b'"' | b'\\') {
+            json.push(b'\\');
+        }
+        json.push(*b);
+    }
+    vec![
+        Zeroizing::new(value.to_vec()),
+        percent(b"/"),
+        percent(b"!'()*"),
+        json,
+    ]
+}
+
 /// 跑 `argv`，环境里多出 `vars`。返回命令的退出码。
 pub fn run(argv: &[OsString], vars: &[(String, SecretText)]) -> io::Result<i32> {
     run_to(argv, vars, io::stdout(), io::stderr())
@@ -73,12 +102,15 @@ pub fn run_to(
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no command"))?;
-    let values: Vec<&[u8]> = vars
+    let spelled: Vec<Zeroizing<Vec<u8>>> = vars
         .iter()
         .map(|(_, v)| v.expose_secret().as_bytes())
         .filter(|v| v.len() >= MASK_MIN)
+        .flat_map(spellings)
         .collect();
+    let values: Vec<&[u8]> = spelled.iter().map(|v| v.as_slice()).collect();
     let patterns = Patterns::build(&values)?;
+    drop(spelled);
     let mut command = Command::new(program.to_str().map_or_else(|| program.into(), locate));
     command
         .args(args)

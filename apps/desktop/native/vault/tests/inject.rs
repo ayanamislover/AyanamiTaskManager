@@ -67,6 +67,19 @@ fn the_command_gets_the_value_and_its_output_is_masked() {
     assert!(std::env::var_os("INJECTED_KEY").is_none());
 }
 
+/// 常用语言默认会打出来的写法也遮：Python `quote` 保留 `/`，JS `encodeURIComponent` 保留 `!'()*`，JSON 转义引号与反斜杠。
+#[test]
+fn the_usual_spellings_of_a_value_are_masked_too() {
+    let secret = r#"p/q+r!s"t\u=0123"#;
+    let script = r#"[Console]::Out.Write('p/q%2Br%21s%22t%5Cu%3D0123 p%2Fq%2Br!s%22t%5Cu%3D0123 p/q+r!s\"t\\u=0123 p/q+r ok')"#;
+    let (code, out, err) = ps(script, &[("K", secret)]);
+    assert_eq!(code.unwrap(), 0, "{}", String::from_utf8_lossy(&err));
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "[REDACTED] [REDACTED] [REDACTED] p/q+r ok"
+    );
+}
+
 #[test]
 fn other_bytes_pass_through_untouched_and_short_values_are_not_masked() {
     // GBK 的「中文」、裸 CR、NUL、一行很长的输出：都不解码、不按行切。

@@ -167,6 +167,24 @@ fn an_allowed_project_runs_commands_with_masked_secrets_and_every_use_is_recorde
     assert!(!r.stdout.contains("started"));
     assert_eq!(uses(&w).len(), 2);
 
+    let r = w.atm(&[
+        "secret",
+        "run",
+        "--project",
+        &w.project,
+        "-e",
+        "X=NO_SUCH",
+        "--",
+        "cmd.exe",
+    ]);
+    assert!(
+        r.stderr.contains("可用：DEPLOY_TOKEN, other.key"),
+        "{}",
+        r.stderr
+    );
+    let r = w.atm(&["secret", "list", "--project", &w.project]);
+    assert_eq!(r.stdout, "DEPLOY_TOKEN\nother.key\n");
+
     // 命令不存在：127，不打印值。
     let r = w.atm(&run_args(&w.project, &["no-such-program-atm"]));
     assert_eq!(r.code, 127, "{}{}", r.stdout, r.stderr);

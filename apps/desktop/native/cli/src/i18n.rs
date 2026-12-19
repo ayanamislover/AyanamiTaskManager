@@ -213,6 +213,13 @@ pub fn bad_variable(name: &str) -> String {
     }
 }
 
+pub fn available_line(names: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("可用：{names}"),
+        Lang::En => format!("Available: {names}"),
+    }
+}
+
 pub fn command_failed(program: &str, why: &str) -> String {
     match current() {
         Lang::ZhCn => format!("没能启动 {program}：{why}"),
