@@ -8,14 +8,28 @@ use atm_http::mcp::routes;
 use atm_http::tools::PROFILES;
 use atm_http::{AppState, Calls, Token, app, bind, serve};
 use atm_service::session::BeginRequest;
+use atm_service::vault::Vault;
 use atm_service::work::{CreateItem, Target};
 use atm_service::write::Service;
 use atm_store::{Config, Store};
+use atm_vault::keyfile::Sealer;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// 测试用的「DPAPI」：可逆变换（不碰这台机器的 DPAPI）。
+struct Fake;
+
+impl Sealer for Fake {
+    fn protect(&self, data: &[u8]) -> Option<Vec<u8>> {
+        Some(data.iter().map(|b| b ^ 0x5a).collect())
+    }
+    fn unprotect(&self, sealed: &[u8]) -> Option<Vec<u8>> {
+        Some(sealed.iter().map(|b| b ^ 0x5a).collect())
+    }
+}
 
 pub const TOKEN: &str = "test-token-0123456789abcdef0123456789abcdef";
 
@@ -64,7 +78,8 @@ pub fn world(name: &str) -> World {
     let svc = Arc::new(
         Service::new(store)
             .with_backups_root(root.join("backups"))
-            .with_liveness(Arc::new(atm_jobs::liveness::alive)),
+            .with_liveness(Arc::new(atm_jobs::liveness::alive))
+            .with_vault(Vault::open(&data.join("vault"), Box::new(Fake))),
     );
     let agent = Principal::authenticated_agent(None);
     let mut begin = BeginRequest::new("claude-code");

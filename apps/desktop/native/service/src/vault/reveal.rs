@@ -27,7 +27,7 @@ fn unavailable(code: ErrorCode, message: &'static str) -> DomainError {
 }
 
 /// 使用记录的事务没成：库的问题都归到「记录写不进去」（§6.12）；条目不存在、密钥库不可用原样。
-fn not_recorded(e: DomainError) -> DomainError {
+pub(super) fn not_recorded(e: DomainError) -> DomainError {
     if matches!(
         e.code,
         ErrorCode::INTERNAL_ERROR | ErrorCode::STORE_BUSY | ErrorCode::SERVICE_UNAVAILABLE
@@ -38,6 +38,30 @@ fn not_recorded(e: DomainError) -> DomainError {
         );
     }
     e
+}
+
+/// 事务外解密一个条目的值。
+pub(super) fn open_value(
+    keys: &Keys,
+    id: &str,
+    item: &Current,
+) -> Result<SecretBytes, DomainError> {
+    open_item(
+        keys.get(item.lk_ver)?,
+        id,
+        item.lk_ver,
+        item.kind,
+        &item.sealed,
+    )
+    .map(|plain| plain.value)
+    .map_err(|_| crypto_failed())
+}
+
+/// 值的文本；不是 UTF-8 时 `None`。
+pub(super) fn text_of(value: &SecretBytes) -> Option<String> {
+    std::str::from_utf8(value.expose_secret())
+        .ok()
+        .map(str::to_owned)
 }
 
 impl Service {
@@ -94,20 +118,19 @@ impl Service {
         let recorded = self.vault_record_use(principal, id, action);
         let (record, item, keys) =
             self.vault_refusal_audit(principal, action, Some(id), recorded)?;
-        let used = keys
-            .get(item.lk_ver)
-            .and_then(|key| {
-                open_item(key, id, item.lk_ver, item.kind, &item.sealed)
-                    .map_err(|_| crypto_failed())
-            })
-            .and_then(|plain| with(plain.value));
+        let used = open_value(&keys, id, &item).and_then(with);
         if let Err(e) = &used {
-            let outcome = Outcome::Refused(e.code);
-            let _ = self
-                .store()
-                .write(move |tx| audit::settle(tx, &record, outcome));
+            self.vault_settle_use(record, e.code);
         }
         used
+    }
+
+    /// 没做成的使用：把先记的那一条改成 `REFUSED:<错误码>`。
+    pub(super) fn vault_settle_use(&self, record: String, code: ErrorCode) {
+        let outcome = Outcome::Refused(code);
+        let _ = self
+            .store()
+            .write(move |tx| audit::settle(tx, &record, outcome));
     }
 
     fn vault_record_use(

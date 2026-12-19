@@ -127,6 +127,14 @@ function onTheWire<T extends object>(input: T): Omit<T, "value"> & { valueBase64
 /** 「显示」的响应：文本给 `value`，不是 UTF-8 的给 `valueBase64`。`revealSeconds` 之后界面要遮回。 */
 export type VaultRevealed = VaultItemValue & { revealSeconds: number };
 
+/** 获准取用密钥库的项目（ATM-D-805）。 */
+export type VaultProjectAccess = {
+  projectId: string;
+  code: string;
+  name: string;
+  grantedAt: string;
+};
+
 export function createVaultSurface(request: ClientRequest) {
   return {
     getVaultStatus: () => request<VaultStatus>("GET", "/api/v1/vault/status"),
@@ -153,6 +161,11 @@ export function createVaultSurface(request: ClientRequest) {
         "POST",
         `/api/v1/vault/items/${encodeURIComponent(id)}/copy`,
       ),
+    listVaultAccess: () => request<VaultProjectAccess[]>("GET", "/api/v1/vault/access"),
+    setVaultAccess: (code: string, allow: boolean) =>
+      request<Record<string, never>>("PUT", `/api/v1/vault/access/${encodeURIComponent(code)}`, {
+        allow,
+      }),
     listVaultItemHistory: (id: string) =>
       request<VaultHistoryEntry[]>("GET", `/api/v1/vault/items/${encodeURIComponent(id)}/history`),
     listDeletedVaultItems: () =>

@@ -166,6 +166,63 @@ impl Patterns {
     }
 }
 
+/// 只做第 1 段（替换）的遮罩器：其余字节原样放出，不按行切、不解码（`inject`）。
+pub struct ByteMasker {
+    patterns: Arc<Patterns>,
+    pending: Zeroizing<Vec<u8>>,
+}
+
+impl ByteMasker {
+    pub fn new(patterns: Arc<Patterns>) -> Self {
+        Self {
+            patterns,
+            pending: Zeroizing::new(Vec::new()),
+        }
+    }
+
+    pub fn feed(&mut self, bytes: &[u8], out: &mut dyn FnMut(&[u8])) {
+        self.pending.extend_from_slice(bytes);
+        replace(&self.patterns, &mut self.pending, false, out);
+    }
+
+    pub fn finish(&mut self, out: &mut dyn FnMut(&[u8])) {
+        replace(&self.patterns, &mut self.pending, true, out);
+    }
+}
+
+/// 第 1 段：把 `pending` 里能定案的部分替换后放出，还可能长成匹配的尾巴留着。
+fn replace(
+    patterns: &Patterns,
+    pending: &mut Zeroizing<Vec<u8>>,
+    eof: bool,
+    out: &mut dyn FnMut(&[u8]),
+) {
+    let Some(ac) = patterns.keys.as_ref() else {
+        let all = Zeroizing::new(std::mem::take(&mut **pending));
+        if !all.is_empty() {
+            out(&all);
+        }
+        return;
+    };
+    let hold = if eof { 0 } else { patterns.held(pending) };
+    let cut = pending.len() - hold;
+    if cut == 0 {
+        return;
+    }
+    let taken = Zeroizing::new(std::mem::take(&mut **pending));
+    let mut pos = 0;
+    for (start, end) in patterns.matches(ac, &taken, cut) {
+        out(&taken[pos..start]);
+        out(REDACTED);
+        pos = end;
+    }
+    if pos < cut {
+        out(&taken[pos..cut]);
+        pos = cut;
+    }
+    pending.extend_from_slice(&taken[pos..]);
+}
+
 /// 一条输出流的遮罩器（stdout、stderr 各一个）。
 pub struct Masker {
     patterns: Arc<Patterns>,
@@ -214,30 +271,11 @@ impl Masker {
 
     fn stage1(&mut self, eof: bool, out: &mut dyn FnMut(&str)) {
         let patterns = self.patterns.clone();
-        let Some(ac) = patterns.keys.as_ref() else {
-            let all = std::mem::take(&mut *self.pending);
-            self.stage2(&all, out);
-            let _ = Zeroizing::new(all);
-            return;
-        };
-        let hold = if eof { 0 } else { patterns.held(&self.pending) };
-        let cut = self.pending.len() - hold;
-        if cut == 0 {
-            return;
-        }
-        let pending = std::mem::take(&mut *self.pending);
-        let mut pos = 0;
-        for (start, end) in patterns.matches(ac, &pending, cut) {
-            self.stage2(&pending[pos..start], out);
-            self.stage2(REDACTED, out);
-            pos = end;
-        }
-        if pos < cut {
-            self.stage2(&pending[pos..cut], out);
-            pos = cut;
-        }
-        self.pending.extend_from_slice(&pending[pos..]);
-        let _ = Zeroizing::new(pending);
+        let mut pending = std::mem::take(&mut self.pending);
+        replace(&patterns, &mut pending, eof, &mut |bytes| {
+            self.stage2(bytes, out)
+        });
+        self.pending = pending;
     }
 
     fn stage2(&mut self, bytes: &[u8], out: &mut dyn FnMut(&str)) {

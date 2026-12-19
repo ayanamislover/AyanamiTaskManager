@@ -163,6 +163,41 @@ thread_local! {
     pub(crate) static RAW: std::cell::RefCell<Option<Option<Value>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// 开工回执里的 `secrets`：开头几个名字（至多 20 个、合计至多 400 个字符），与能直接照抄的命令。
+fn secrets_hint(names: &[String]) -> Value {
+    let mut chars = 0;
+    let shown = names
+        .iter()
+        .take(20)
+        .take_while(|n| {
+            chars += n.len();
+            chars <= 400
+        })
+        .count();
+    let cli = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("resources").join("atm.exe")))
+        .filter(|p| p.is_file())
+        // 正斜杠、没空格就不加引号：同一行在 PowerShell 与 bash 里都能直接跑。
+        .map_or_else(
+            || "atm".to_owned(),
+            |p| p.display().to_string().replace('\\', "/"),
+        );
+    let cli = if cli.contains(' ') {
+        format!("\"{cli}\"")
+    } else {
+        cli
+    };
+    let mut hint = json!({
+        "names": &names[..shown],
+        "run": format!("{cli} secret run -e <NAME> -- <command>"),
+    });
+    if names.len() > shown {
+        hint["more"] = json!(names.len() - shown);
+    }
+    hint
+}
+
 impl Surface {
     pub(crate) fn write(
         &self,
@@ -403,6 +438,13 @@ impl Surface {
             })?;
         if let (Some(ok), Value::Object(m)) = (marker_written, &mut out) {
             m.insert("marker_written".into(), json!(ok));
+        }
+        // 项目获准取用密钥库时，直接给名字与命令（ATM-D-805）；没授权时回执逐字节不变。
+        if let Some(code) = written.result["project"]["code"].as_str()
+            && let Some(names) = self.svc.vault_names_for_begin(code)
+            && let Value::Object(m) = &mut out
+        {
+            m.insert("secrets".into(), secrets_hint(&names));
         }
         Ok(out)
     }

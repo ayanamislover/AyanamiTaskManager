@@ -14,6 +14,9 @@ pub const MIGRATION_NAME: &str = "vault_local";
 /// 上云最小记账的迁移（`NNNN_vault_sync.sql`，ATM-D-797）：一张 `vault_sync`，不存值、也不存密文。
 pub const SYNC_MIGRATION_NAME: &str = "vault_sync";
 
+/// 按项目授权 Agent 取用密钥的迁移（`NNNN_vault_project_access.sql`，ATM-D-805）。
+pub const ACCESS_MIGRATION_NAME: &str = "vault_project_access";
+
 /// 密钥库的全部表（阶段 A，加上上云的最小记账 `vault_sync`）。
 pub const VAULT_TABLES: &[&str] = &[
     "vault_local",
@@ -24,11 +27,17 @@ pub const VAULT_TABLES: &[&str] = &[
     "vault_runs",
     "vault_audit",
     "vault_sync",
+    "vault_project_access",
 ];
 
-/// 带 `project_id` 列的密钥库表（授权命令、申请、运行）：
+/// 带 `project_id` 列的密钥库表（授权命令、申请、运行、项目授权）：
 /// - 按范围恢复：不碰（密钥库不随项目回滚；授权回滚会让用户撤销过的授权复活）；
 /// - 项目包：不进包（授权绑定的是这台电脑的程序路径与条目）；
 /// - 项目永久删除：有活动运行时拒绝；删授权与申请；目录已清完（`dir_state ∈ {NONE, REMOVED}`）的运行行删除，
 ///   其余运行行保留到目录删掉（§3.3，`purge.rs`）。
-pub const VAULT_PROJECT_TABLES: &[&str] = &["vault_grants", "vault_requests", "vault_runs"];
+pub const VAULT_PROJECT_TABLES: &[&str] = &[
+    "vault_grants",
+    "vault_requests",
+    "vault_runs",
+    "vault_project_access",
+];

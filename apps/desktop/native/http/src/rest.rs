@@ -552,6 +552,16 @@ pub const ROUTES: &[Route] = &[
         "/api/v1/vault/items/:id/copy",
         UStar(Cap(C::VaultReveal)),
     ),
+    // 按项目授权 Agent 取用密钥（ATM-D-805）：授权只给用户；取用给 Agent（命令行 `atm secret`），不进 MCP。
+    r(137, "GET", "/api/v1/vault/access", UStar(Cap(C::VaultRead))),
+    r(
+        138,
+        "PUT",
+        "/api/v1/vault/access/:code",
+        UStar(Cap(C::VaultGrant)),
+    ),
+    r(139, "GET", "/api/v1/secrets", A),
+    r(140, "POST", "/api/v1/secrets/use", A),
 ];
 
 /// 运行时补进 `/api/v1/system/status` 的部分（产品版本、启动时间、转换状态……）。服务层不知道这些。
@@ -833,7 +843,23 @@ static T_REVIEW: Tool = rest_tool(
     true,
 );
 
-static OWN_TOOLS: [&Tool; 13] = [
+static T_SECRETS: Tool = rest_tool(
+    "GET /api/v1/secrets",
+    &[PROJECT, Field::new("cwd", Ty::Text { max: 4096 })],
+    true,
+);
+static T_SECRETS_USE: Tool = rest_tool(
+    "POST /api/v1/secrets/use",
+    &[
+        PROJECT,
+        Field::new("cwd", Ty::Text { max: 4096 }),
+        Field::new("names", Ty::List { of: &STR, max: 32 }).required(),
+        Field::new("agent_id", Ty::Text { max: 128 }),
+    ],
+    false,
+);
+
+static OWN_TOOLS: [&Tool; 15] = [
     &T_STATUS,
     &T_PROJECTS,
     &T_PROJECT,
@@ -847,6 +873,8 @@ static OWN_TOOLS: [&Tool; 13] = [
     &T_QUICK_LIST,
     &T_QUICK_CREATE,
     &T_QUICK_PROMOTE,
+    &T_SECRETS,
+    &T_SECRETS_USE,
 ];
 
 /// 按名字（`方法 路径模板`）找没有工具的路由的参数表：这些路由的 fix 指向自己（例如缺 session 时
@@ -871,8 +899,15 @@ fn own_tool(n: u16) -> Option<&'static Tool> {
         84 => &T_QUICK_LIST,
         85 => &T_QUICK_CREATE,
         87 => &T_QUICK_PROMOTE,
+        139 => &T_SECRETS,
+        140 => &T_SECRETS_USE,
         _ => return None,
     })
+}
+
+/// 取用密钥的项目：显式代码，否则按 cwd 认（与 begin 同一套规则）。
+fn secret_place(a: &Args<'_>) -> atm_service::session::ProjectSelector {
+    crate::workspace::selector(a.str("project"), a.str("cwd").as_deref())
 }
 
 /// 路径参数 → 参数名（没有工具的路由）。
@@ -1396,6 +1431,13 @@ impl Surface {
                 &a.strs("types"),
             )),
             84 => read(self.svc.quick_list(p, a.str("status").as_deref())),
+            139 => read(self.svc.vault_usable_names(p, secret_place(&a))),
+            140 => read(self.svc.vault_use_items(
+                p,
+                secret_place(&a),
+                a.strs("names"),
+                a.str("agent_id"),
+            )),
             15 => {
                 let mut r = CreateProjectRequest::new(a.str("name").unwrap_or_default());
                 r.code = a.str("code");

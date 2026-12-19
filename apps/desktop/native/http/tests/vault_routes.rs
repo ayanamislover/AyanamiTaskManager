@@ -106,7 +106,7 @@ fn the_vault_route_table_is_user_exclusive_and_matches_the_inventory() {
         assert_eq!(spec.capability, cap, "#{}", r.n);
         in_inventory += 1;
     }
-    assert_eq!(in_inventory, 12, "#123–#132, #135 and #136 are wired");
+    assert_eq!(in_inventory, 14, "#123–#132 and #135–#138 are wired");
 }
 
 fn concrete(path: &str, id: &str, hid: &str) -> String {
@@ -278,4 +278,75 @@ fn an_agent_is_refused_on_every_vault_user_route_without_side_effects() {
     );
     w.svc.vault_rotate_lk(&user()).unwrap();
     assert!(print(&w).1 != after.1, "rotation did not touch the keyring");
+}
+
+/// 开工回执（ATM-D-805）：项目没获准取用时与没有密钥库时一样，没有 `secrets`；获准后给名字与命令，不给值。
+#[test]
+fn begin_names_the_secrets_only_in_an_allowed_project() {
+    let w = vault_world("vault-begin-hint");
+    for name in ["B_TOKEN", "A_TOKEN"] {
+        w.svc
+            .vault_create_item(
+                &user(),
+                NewItem {
+                    name: name.into(),
+                    kind: Kind::Env,
+                    value: SecretBytes::new(b"tok-begin-hint-value".to_vec()),
+                    note: Default::default(),
+                    sync: false,
+                },
+            )
+            .unwrap();
+    }
+    let begin = || {
+        call(
+            &w,
+            "core",
+            "atm_begin",
+            serde_json::json!({"project": w.project, "cwd": w.dir.to_string_lossy(), "agent_id": "claude-code"}),
+        )["structuredContent"]
+            .clone()
+    };
+    let before = begin();
+    assert!(before.get("project").is_some(), "{before}");
+    assert!(before.get("secrets").is_none(), "{before}");
+    w.svc
+        .vault_set_project_access(&user(), &w.project, true)
+        .unwrap();
+    let after = begin();
+    assert_eq!(
+        after["secrets"]["names"],
+        serde_json::json!(["A_TOKEN", "B_TOKEN"]),
+        "{after}"
+    );
+    assert!(
+        after["secrets"]["run"]
+            .as_str()
+            .unwrap()
+            .ends_with(" secret run -e <NAME> -- <command>")
+    );
+    assert!(!after.to_string().contains("tok-begin-hint"));
+
+    // 回执提示与取用同一套判断（评审 r1 R1-2、R1-3）：在垃圾箱里、库里在用的钥匙不在时都不给。
+    let hint = || w.svc.vault_names_for_begin(&w.project);
+    let set = |sql: &'static str| {
+        w.svc
+            .store()
+            .write(move |tx| tx.execute_batch(sql))
+            .unwrap()
+    };
+    assert!(hint().is_some());
+    set("UPDATE projects SET lifecycle = 'TRASHED'");
+    assert!(hint().is_none());
+    set("UPDATE projects SET lifecycle = 'ACTIVE'");
+    assert!(hint().is_some());
+    set("UPDATE vault_local SET lk_active = 99");
+    assert!(hint().is_none());
+    let (status, text) = http(
+        w.port,
+        "GET",
+        &format!("/api/v1/secrets?project={}", w.project),
+        "",
+    );
+    assert!(text.contains("VAULT_UNAVAILABLE"), "{status} {text}");
 }

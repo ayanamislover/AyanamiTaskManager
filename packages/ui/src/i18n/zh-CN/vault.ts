@@ -36,7 +36,18 @@ export const vault = {
       `删除「${name}」？开着同步时，另一台电脑上的也会删除。旧值留在本机历史里。`,
     confirm: "删除",
   },
+  access: {
+    title: "可取用的项目",
+    tip: "授权一次，直到撤销。这个项目里的 Agent 跑命令时可以带上密钥库里的全部文本条目（包括以后新加的），不再逐次询问，每次都有使用记录。输出里的值会遮掉，但挡不住有意的读取，只授权信得过的项目。",
+    pick: "选择项目",
+    allow: "授权",
+    empty: "还没有项目",
+    revoke: (project: string) => `撤销 ${project}`,
+    revokeShort: "撤销",
+  },
   notify: {
+    allowed: "已授权",
+    revoked: "已撤销",
     created: "已保存",
     removed: "已删除",
     copied: (seconds: number) => `已复制，${seconds} 秒后从剪贴板清除`,

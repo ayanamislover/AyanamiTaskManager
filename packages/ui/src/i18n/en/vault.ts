@@ -38,7 +38,18 @@ export const vault: Messages<typeof zh> = {
       `Delete "${name}"? With sync on, it's deleted on your other computer too. The old value stays in this computer's history.`,
     confirm: "Delete",
   },
+  access: {
+    title: "Projects with access",
+    tip: "Allowed once, until you revoke it. Agents in this project can run commands with any text item in the vault, including ones you add later, without asking each time. Every use is recorded. Values are masked in the output, but that can't stop deliberate reading, so allow only projects you trust.",
+    pick: "Choose a project",
+    allow: "Allow",
+    empty: "No projects yet",
+    revoke: (project) => `Revoke ${project}`,
+    revokeShort: "Revoke",
+  },
   notify: {
+    allowed: "Allowed",
+    revoked: "Revoked",
     created: "Saved",
     removed: "Deleted",
     copied: (seconds) => `Copied. It clears from the clipboard in ${seconds} seconds`,

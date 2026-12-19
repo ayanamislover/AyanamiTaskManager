@@ -15,6 +15,7 @@
 //! 轮换，[`cleanup`] 保留与清理（系统任务 `vault.cleanup`），[`audit`] 使用记录，[`hooks`] 第 II 部分的接触点，[`allowed`] 允许字段（错误只经它构造）。
 //! 运行器（WI-03）：[`grants`] 授权命令，[`runs`] 起运行（§6.7 第 1～9 步），[`run_views`] 状态、输出、取消与回收。
 
+pub mod access;
 pub mod allowed;
 pub mod audit;
 pub mod cleanup;

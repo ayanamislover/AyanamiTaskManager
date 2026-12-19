@@ -232,6 +232,20 @@ $atm = "$env:LOCALAPPDATA\AyanamiTaskManager\current\AyanamiTaskManager.exe"
 
 CLI 从 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json` 找到服务，带的是 Agent 凭证；备份新建与恢复、导出、不带 `--preview` 的导入、项目归档与恢复在本地直接拒绝（退出码 3）。仓库里的 `pnpm atm` 是 2.x 的 TS CLI，找不到 3.0 的服务。CLI 写操作会创建短生命周期会话并在结束时关闭。需要持续领取、交接或多 Agent 协作时，应使用 MCP 或 REST 的正式会话。
 
+## 取用密钥
+
+用户在「设置 → 密钥库 → 可取用的项目」授权这个项目之后（一次，直到撤销），`atm_begin` 的回执会带 `secrets`：条目名字，与可以照抄的命令。
+
+```text
+<atm.exe> secret list
+<atm.exe> secret run -e OPENAI_API_KEY -- python app.py
+<atm.exe> secret run -e TOKEN=DEPLOY_TOKEN -- npm publish
+```
+
+`atm.exe` 的位置在回执的 `secrets.run` 里（安装目录的 `app-<版本>\resources\atm.exe`，更新后会变，以最新的回执为准；路径带引号时，PowerShell 里前面加 `&`）。在项目目录里运行；不在时加 `--project <代码>`。值只进那条命令的环境变量，命令输出里出现的值显示为 `[REDACTED]`，退出码就是命令的退出码。不要打印值、写进文件或 ATM 记录。没授权时报 `USER_AUTHORIZATION_REQUIRED`：请用户去授权，不要改用别的办法找密钥。
+
+在命令行里要用到变量本身时，让子 shell 展开它，例如 `-- pwsh -Command 'curl -H "Authorization: Bearer $env:TOKEN" …'`：写在外面会被自己的 shell 先展开成空的。
+
 ## 多 Agent
 
 主 Agent 使用 `PRIMARY`，子任务执行者使用 `SUBAGENT`，独立验证使用 `REVIEWER`。子代理和复核会话即使开在同一个客户端进程里，也不会顶替主会话成为默认会话，它们的写入要显式带自己的 `session`。每个 Agent 必须领取不同 WorkItem；不要用同一任务模拟并行。父子关系通过 `parent_session_id` 记录，交接通过 predecessor/handoff 记录。复核提交者的 `agent_id` 不能和发起请求的相同（`REVIEW_SELF_NOT_ALLOWED`），这只防同名自审，不能证明审查独立。UI 的 Agent 页可以显式关闭异常在线会话并释放领取。

@@ -25,6 +25,10 @@ pub enum Action {
     RunStart,
     RunEnd,
     LkRotate,
+    /// Agent 取用（ATM-D-805）。
+    ItemUse,
+    ProjectAllow,
+    ProjectRevoke,
 }
 
 impl Action {
@@ -49,6 +53,9 @@ impl Action {
             Action::RunStart => "RUN_START",
             Action::RunEnd => "RUN_END",
             Action::LkRotate => "LK_ROTATE",
+            Action::ItemUse => "ITEM_USE",
+            Action::ProjectAllow => "PROJECT_ALLOW",
+            Action::ProjectRevoke => "PROJECT_REVOKE",
         }
     }
 }
@@ -144,6 +151,8 @@ pub fn write_returning_id(
 pub struct Extra<'a> {
     pub item_ids: &'a [String],
     pub grant: Option<(&'a str, &'a str)>,
+    /// 按项目授权（ATM-D-805）的那个项目：它就是授权，ID 记在 `grant_id` 列，没有摘要。不与 `grant` 同时给。
+    pub project_id: Option<&'a str>,
     pub run_id: Option<&'a str>,
     pub extra_args: Option<usize>,
     pub agent_id: Option<&'a str>,
@@ -172,6 +181,18 @@ pub fn write_with(
     extra: &Extra<'_>,
     outcome: Outcome,
 ) -> rusqlite::Result<()> {
+    write_with_returning_id(tx, principal, at, action, extra, outcome).map(drop)
+}
+
+/// 同 [`write_with`]，返回这一条的 ID（先记录后使用的那些用它改结果，[`settle`]）。
+pub fn write_with_returning_id(
+    tx: &Transaction<'_>,
+    principal: &'static str,
+    at: &str,
+    action: Action,
+    extra: &Extra<'_>,
+    outcome: Outcome,
+) -> rusqlite::Result<String> {
     let refuse = |what: &str| {
         Err(rusqlite::Error::InvalidParameterName(format!(
             "vault_audit.{what} is not allowed"
@@ -184,6 +205,12 @@ pub fn write_with(
         && (!super::allowed::is_ulid(g) || !is_digest(d))
     {
         return refuse("grant");
+    }
+    if extra
+        .project_id
+        .is_some_and(|p| !is_plain_id(p) || extra.grant.is_some())
+    {
+        return refuse("project_id");
     }
     if extra.run_id.is_some_and(|r| !super::allowed::is_ulid(r)) {
         return refuse("run_id");
@@ -207,12 +234,12 @@ pub fn write_with(
             extra.session_id,
             action.as_str(),
             items,
-            extra.grant.map(|(g, _)| g),
+            extra.grant.map(|(g, _)| g).or(extra.project_id),
             extra.grant.map(|(_, d)| d),
             extra.run_id,
             extra.extra_args.map(|n| n as i64),
             outcome.render()
         ],
     )?;
-    Ok(())
+    Ok(id)
 }

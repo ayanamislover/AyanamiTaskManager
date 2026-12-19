@@ -18,6 +18,7 @@ mod i18n;
 mod migrate;
 mod offline;
 mod recover;
+mod secret;
 mod ulid;
 
 use atm_domain::capability::Capability;
@@ -81,6 +82,12 @@ fn run(argv: Vec<String>) -> i32 {
     // 先判本地拒绝，再做任何别的事：参数对不对都不发请求。
     if let Some((name, capability)) = user_only(&rest) {
         return refuse(out, name, capability);
+    }
+    if rest[0] == "secret" {
+        return match secret::parse(&rest[1..]) {
+            Ok(request) => secret::run(out, request),
+            Err(message) => usage_error(out, &message, usage::SECRET.get()),
+        };
     }
     let plan = match plan(&rest) {
         Ok(plan) => plan,
@@ -1019,6 +1026,13 @@ fn fail(out: Out, failure: Failure) -> i32 {
     if let Some(problems) = body.get("problems").filter(|p| !p.is_null()) {
         eprintln!("{}", i18n::problems_line(&problems.to_string()));
     }
+    // 有哪些可用（名字写错时）。
+    if let Some(names) = body["details"]["available"].as_array() {
+        let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
+        if !names.is_empty() {
+            eprintln!("{}", i18n::available_line(&names.join(", ")));
+        }
+    }
     if let Some(fix) = body.get("fix").and_then(Value::as_object) {
         for key in ["why", "message"] {
             if let Some(text) = fix.get(key).and_then(Value::as_str) {
@@ -1080,6 +1094,10 @@ fn rows_into(buf: &mut String, rows: &[Value]) {
             .map(str::to_owned)
     };
     for row in rows {
+        if let Some(name) = row.as_str() {
+            buf.push_str(&format!("{name}\n"));
+            continue;
+        }
         let key = text(row, &["code", "key", "entity_key", "id"]).unwrap_or_else(|| "•".into());
         let label = text(row, &["name", "title", "summary"]).unwrap_or_else(|| {
             [

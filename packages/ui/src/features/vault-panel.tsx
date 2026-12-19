@@ -4,15 +4,15 @@ import type { AyanamiClient, VaultItemView } from "@ayanami-task/client";
 import { CopyIcon as Copy } from "@phosphor-icons/react/dist/icons/Copy";
 import { EyeIcon as Eye } from "@phosphor-icons/react/dist/icons/Eye";
 import { EyeSlashIcon as EyeSlash } from "@phosphor-icons/react/dist/icons/EyeSlash";
-import { InfoIcon as Info } from "@phosphor-icons/react/dist/icons/Info";
 import { TrashIcon as Trash } from "@phosphor-icons/react/dist/icons/Trash";
 import { useDialogs } from "../components/atm-dialogs.js";
 import { LoadingRows, MutationErrorAlert, SectionLoadError } from "../components/async-state.js";
 import type { Notify } from "../contracts.js";
 import { useI18n } from "../i18n/index.js";
 import { featureUnavailable } from "./mobile-sync-support.js";
+import { VaultAccess } from "./vault-access.js";
+import { InfoTip, VAULT_QUERY_KEY } from "./vault-parts.js";
 
-export const VAULT_QUERY_KEY = ["vault"] as const;
 /** 开着同步时，另一台电脑传来的条目要能自己出现：与「多台电脑」的状态同一个节奏。 */
 const VAULT_REFRESH_MS = 5_000;
 
@@ -159,6 +159,7 @@ export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: 
                   <LoadingRows count={2} />
                 )}
               </div>
+              <VaultAccess client={client} notify={notify} />
             </div>
             <MutationErrorAlert errors={[createError, useError, remove.error]} />
           </div>
@@ -171,14 +172,6 @@ export function VaultPanel({ client, notify }: { client: AyanamiClient; notify: 
         )}
       </div>
     </section>
-  );
-}
-
-function InfoTip({ text }: { text: string }) {
-  return (
-    <span className="atm-info-tip" role="img" aria-label={text} title={text}>
-      <Info size={15} aria-hidden="true" />
-    </span>
   );
 }
 
