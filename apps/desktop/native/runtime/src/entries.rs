@@ -1,7 +1,6 @@
 //! 发布 Agent 入口（07 §2 第 3 条之后、§6 判定放行之后）：lease 记录 → HTTP → daemon.json → 见证 → 调度器
-//! → 观察器、维护、指标 → 手机同步与派单（W7e）。撤下（后台比较发现数据源冲突，07 §6 末行）按相反的顺序：
-//! 先停手机同步与派单（冲突时不再消费手机命令，07 §7），再停调度器与 HTTP，再撤 daemon.json，
-//! 之后才由调用方写启动状态；撤下之后不会再有任何业务写入。
+//! → 观察器、维护、指标 → 手机同步与派单（W7e）。撤下按相反的顺序：
+//! 先停手机同步与派单，再停调度器与 HTTP，再撤 daemon.json；撤下之后不会再有任何业务写入。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,7 +12,7 @@ use atm_http::tools::PROFILES;
 use atm_http::{AppState, Calls, Token, app, bind, serve};
 use atm_install_state::durable;
 use atm_service::write::Service;
-use atm_store::conversion::Layout;
+use atm_store::publication::Layout;
 use atm_store::{Config, Store};
 use serde_json::{Value, json};
 
@@ -49,7 +48,7 @@ pub struct Mobile {
 
 pub struct Publish<'a> {
     pub layout: &'a Layout,
-    /// 旧根 `L`：只读。2.0 导出的 `.aytproj` v1 在它的 `exports\` 里，可以导入（W6c）。
+    /// 旧根 `L`：只读（转换时还在运行的 2.x 派单会话，日志在它的 `dispatch\logs\` 里）。
     pub legacy: &'a std::path::Path,
     pub version: &'a str,
     /// 发布物的 generation（`M.generation`），给 `/api/v1/system/status`。
@@ -91,7 +90,7 @@ pub struct Entries {
     svc: Arc<Service>,
 }
 
-/// 入口开着时的转换状态（07 §7）：开得起入口就是已发布。数据源冲突时入口不开，答不到这里。
+/// 入口开着时的转换状态（07 §7）：开得起入口就是已发布。别的情形入口不开，答不到这里。
 pub fn conversion_status(generation: &str) -> Value {
     json!({"phase": "PUBLISHED", "generation": generation})
 }
@@ -152,7 +151,6 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
             .with_backups_root(p.layout.root.join("backups"))
             .with_exchange(atm_service::exchange::ExchangeConfig {
                 exports: p.layout.root.join("exports"),
-                legacy_exports: Some(p.legacy.join("exports")),
                 app_version: p.version.to_string(),
             })
             .with_liveness(Arc::new(atm_jobs::liveness::alive))
@@ -373,7 +371,7 @@ fn start_mobile(
     use atm_dispatch::mobile::{self, MakeSync, SyncSettings};
     use atm_dispatch::process::Native;
     let features = mobile::Features::new(m.feature_wait);
-    // 转换把 `sync\` 与非运行中会话的 `dispatch\logs\` 复制到了库旁边；运行中的会话还在往旧根写。
+    // 从 2.x 转换来的数据根：转换把 `sync\` 与非运行中会话的 `dispatch\logs\` 复制到了库旁边，当时运行中的会话写在旧根。
     let data = layout.data();
     let dispatch = atm_dispatch::Options {
         service: svc.clone(),
@@ -517,7 +515,7 @@ impl Entries {
         if let Some(r) = self.reviews.take() {
             r.close();
         }
-        // 手机同步先停（写离线状态要在关库之前；冲突时不再消费手机命令），派单器随后关。
+        // 手机同步先停（写离线状态要在关库之前），派单器随后关。
         if let Some(f) = self.mobile.take() {
             f.close();
         }

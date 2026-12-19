@@ -36,21 +36,6 @@ export const data: Messages<typeof zh> = {
     showAll: "Show all backups",
     loadMore: "Load more backups",
     emptyTitle: "No knowledge base backups",
-    legacy: {
-      title: "2.x knowledge base backups",
-      hint: "Read-only backups left by the old version. Importing merges them into the knowledge base and leaves existing entries unchanged.",
-      rowTitle: (reason, kb) => `${reason} · ${kb} KB`,
-      fallbackReason: "2.x backup",
-      merge: "Merge into knowledge base",
-      confirmTitle: "Import 2.x knowledge base backup",
-      confirmMessage: (fresh, existing) =>
-        `${plural(fresh, { one: "Adds # entry", other: "Adds # entries" })}. ${plural(existing, {
-          one: "# entry is already in the knowledge base and stays unchanged",
-          other: "# entries are already in the knowledge base and stay unchanged",
-        })}. Continue?`,
-      confirm: "Import",
-      merged: (inserted, skipped) => `Knowledge base merged: ${inserted} added, ${skipped} skipped`,
-    },
   },
   projectData: {
     title: "Backup, restore and data exchange",
@@ -75,11 +60,8 @@ export const data: Messages<typeof zh> = {
     },
     packages: {
       title: "Import project package",
-      hint: ".aytproj files in the exports folder (including 2.0 exports) and 2.x project backups are imported as new projects. Existing projects are not affected.",
-      packageSub: (legacy, time, kb) => `${legacy ? "2.x export · " : ""}${time} · ${kb} KB`,
-      legacyTitle: (project, reason) =>
-        `2.x project backup${project ? ` · ${project}` : ""} · ${reason}`,
-      sizeSub: (time, kb) => `${time} · ${kb} KB`,
+      hint: ".aytproj files in the exports folder are imported as new projects. Existing projects are not affected.",
+      packageSub: (time, kb) => `${time} · ${kb} KB`,
       preview: "Preview",
       emptyTitle: "No project packages to import",
       emptyText:
@@ -112,50 +94,19 @@ export const data: Messages<typeof zh> = {
       warning: (text) => `Note: ${text}`,
     },
   },
-  sourceChoice: {
-    starting: "Starting with your choice",
-    startingHint:
-      "Loading the data source you chose. You'll be back where you were when it's done.",
-    title: "Choose a data source",
-    description: (cause) =>
-      `${cause} Until you choose, ATM won't read or write any project data and agents can't connect. Data on both sides is kept.`,
-    causes: {
-      CHANGED: "The 2.x data changed after it was converted to 3.0.",
-      UNREADABLE:
-        "The 2.x data can't be read, so ATM can't tell whether it changed after the conversion to 3.0.",
-      LEGACY_GONE: "You last went back to 2.x, but the 2.x data folder is gone.",
-      OTHER_SOURCE:
-        "The 3.0 data was converted from a different 2.x data folder than the current one.",
-      RECORD:
-        "The data source recorded by 3.0 doesn't match, so ATM can't decide which side to use.",
-    },
-    which: "Which data to use",
-    groupAria: "Data source",
-    options: {
-      KEEP_V3: {
-        label: "Keep 3.0",
-        description:
-          "Keep using the 3.0 data. Changes made in 2.x are not carried over; the 2.x data stays as it is.",
-        confirm:
-          "Keep using the 3.0 data. Changes made in 2.x are not carried over, and the 2.x data stays as it is.",
-      },
-      RECONVERT: {
-        label: "Convert again from 2.x",
-        description:
-          "Convert again using the 2.x data. The current 3.0 data is set aside, not deleted.",
-        confirm:
-          "Convert again using the 2.x data. The current 3.0 data is set aside, not deleted.",
-      },
-    },
-    keepBlocked: "The data folder changed, so the 3.0 data can't be tied to the current folder.",
-    reconvertBlocked: "The 2.x data folder is gone, so there's nothing to convert.",
-    confirmTitle: (label) => `${label}?`,
-    previousFailedPrefix: "Your last choice didn't go through: ",
-    previousFailed: (detail) => withDiagnostic("Your last choice didn't go through: ", detail),
-    since: "Detected at",
-    submitting: "Submitting…",
-    continue: (label) => `${label} and continue`,
-    pick: "Choose one first",
+  legacyData: {
+    title: "The 2.x data needs converting first",
+    description:
+      "This computer only has 2.x data, which this version can't convert. The old data is untouched. Agents can't connect until it's converted.",
+    convert: (version) => `Convert with ATM ${version}`,
+    stepInstall: (version) =>
+      `Download the ATM ${version} installer and run it. It closes this ATM first.`,
+    stepOpen: (version) =>
+      `Open ATM ${version} and wait for the conversion to finish and your projects to appear.`,
+    stepUpgrade: "Install this version again.",
+    copyLabel: "Download link",
+    copy: "Copy download link",
+    dataDir: "Old data folder",
   },
   damaged: {
     title: "The database can't be read and needs restoring from a backup",

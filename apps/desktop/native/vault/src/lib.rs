@@ -24,6 +24,7 @@ pub mod codec;
 pub mod digest;
 pub mod enc;
 pub mod inject;
+pub mod intake;
 pub mod json;
 pub mod keyfile;
 pub mod keyring;

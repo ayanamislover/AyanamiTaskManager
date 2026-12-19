@@ -173,7 +173,7 @@ fn admit(layout: &paths::Layout, parsed: &args::Args, argv: &[String]) -> Result
     // A host setup started (`--txn-start`, `--health-probe`) has nobody in front of it: setup, or
     // the recovery that takes it over, reports how the transaction ended. Like a headless entry it
     // explains a refusal on stderr; a box here would sit on the desktop while that recovery
-    // replaces this process (W8 reverse-replay: INSTALL_LOCK_BUSY under a running recovery).
+    // replaces this process (W8 drill: INSTALL_LOCK_BUSY under a running recovery).
     let unattended = headless || intent != LaunchIntent::Normal;
     let tell = |text: &str| {
         if unattended {
@@ -249,7 +249,7 @@ fn autostart_target(layout: &paths::Layout, context: &Context) -> PathBuf {
 }
 
 /// `N\runtime\host.json`: who holds the primary mutex, so setup can stop this host by
-/// identity even before the service lease exists (login delay, a long conversion). Stale
+/// identity even before the service lease exists (login delay, a slow start). Stale
 /// records are harmless: setup checks pid *and* start time.
 fn publish_host_record(v3_root: &Path) {
     let pid = std::process::id();

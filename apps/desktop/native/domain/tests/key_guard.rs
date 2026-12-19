@@ -260,26 +260,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "CASE WHEN parent.local_no IS NULL THEN '' ELSE p.code || '-T-' || printf('%04d', parent.local_no) END,",
         "同上（父任务列）",
     ),
-    (
-        "store/src/legacy.rs",
-        "AND quick_tasks.promoted_work_item_key = p.code || '-T-' || printf('%04d', w.local_no))",
-        "2.x 数据转换：转换来的项目从未同步，编号就是旧写法",
-    ),
-    (
-        "store/src/legacy.rs",
-        "(SELECT meta.project_code || '-T-' || printf('%04d', w.local_no) FROM p.project_meta meta WHERE meta.singleton = 1)",
-        "同上",
-    ),
-    (
-        "store/src/legacy/jsonfiles.rs",
-        "AND dispatch_runs.task_key = p.code || '-T-' || printf('%04d', w.local_no))\",",
-        "同上",
-    ),
-    (
-        "store/src/legacy/jsonfiles.rs",
-        "AND d.task_key = p.code || '-T-' || printf('%04d', w.local_no))",
-        "同上",
-    ),
 ];
 
 fn splice_violations(files: &[(String, String)]) -> (Vec<String>, Vec<usize>) {

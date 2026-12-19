@@ -80,8 +80,9 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   PROJECT_CODE_FORMAT:
     "A project code must start with an uppercase letter and use 2–12 uppercase letters, digits, or hyphens.",
   EXCHANGE_SOURCE_NOT_FOUND: "The file to import or export wasn't found.",
-  LEGACY_EXPORTS_MISSING: "This computer has no 2.x export folder.",
-  LEGACY_EXPORT_FILE_MISSING: "That file is no longer in the export folder.",
+  EXPORT_FILE_MISSING: "That file is no longer in the export folder.",
+  PACKAGE_FROM_2X:
+    "This package was exported by 2.x, which this version can't read. Import it with ATM 3.5.0, then export it again from there.",
   KNOWLEDGE_ARCHIVED: "Archived entries can't be edited. Restore the entry first.",
   FIELD_REQUIRED: (field) => `Missing value: ${fieldLabel(field)}`,
   FIELD_TOO_LONG: (field) => `Too long: ${fieldLabel(field)}`,
@@ -492,9 +493,7 @@ export const errors: Messages<typeof zh> = {
       "ATM's block in the global rules was edited by hand. Click Repair (it is backed up first).",
     AGENT_RULE_NEEDS_EXPLICIT_UPDATE: "The global rules have a new version. Click Update.",
     LANGUAGE_SAVE_FAILED: "The interface language wasn't saved. Try again later.",
-    SOURCE_CONFLICT: "The data sources conflict. Choose a data source first.",
-    SOURCE_CHOICE_RUNNING: "Starting with your previous choice.",
-    SOURCE_NOT_IN_CONFLICT: "There's no data source to choose right now.",
+    LEGACY_DATA_ONLY: "This computer only has 2.x data. Convert it with ATM 3.5.0 first.",
     ATM_BRIDGE_FAILED: "The desktop app couldn't complete this request. Try again later.",
   },
   importWarning: {

@@ -46,7 +46,6 @@ describe("本地安全文档契约", () => {
       "只监听 `127.0.0.1`",
       "WebSocket 必须在 3 秒内完成认证",
       "不是带秘密密钥的签名、MAC、认证或授权",
-      "DATA_ROOT_LINK_NOT_ALLOWED",
       "禁止 `ATTACH DATABASE`",
       "跨数据库不承诺原子可见",
       "同一 Windows 用户",

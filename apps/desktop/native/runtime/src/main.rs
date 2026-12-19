@@ -3,26 +3,22 @@
 //! ```text
 //! atm-runtime --n <新根> --legacy <旧根> [--version 3.0.0-dev]
 //!             [--txn-start <txn> --install-root <安装根>] [--background]
-//!             [--drill-pace-ms <n>] [--drill-hold-at <阶段>] [--drill-mobile]
-//!             [--drill-choose <KEEP_V3|RECONVERT> [--drill-choose-after-ms <n>]]
+//!             [--drill-mobile]
 //! ```
-//!
-//! `--drill-choose`（W8h 交接用例）：遇到数据源冲突时，等 `--drill-choose-after-ms` 之后替用户做这个选择，
-//! 再按选择启动。正式宿主只从可信的 WebView 收这个选择（B2）；开发二进制不进安装包。
 //!
 //! `--drill-mobile`（W7e 崩溃演练）：起手机同步与 Claude 派单（中继走 WinHttp；claude 只认 `ATM_DRILL_CLAUDE` 给的，
 //! 不按 PATH 找本机真的那个），托盘计数与通知打到 stderr。两者照常默认关闭，开没开由数据根里的设置决定。
 //!
 //! 两个根都必须显式给出，并且不能与真实的数据根、安装根重叠（[`atm_runtime::guard`]）：开发二进制不碰真实数据。
 //!
-//! 退出码：2 参数不对；3 另一个实例持有准入；4 旧版未静止；5 启动失败；6 已发布的库读不出（等 `atm recover --offline`）。入口开着或处于数据源冲突时一直运行。
+//! 退出码：2 参数不对；3 另一个实例持有准入；4 旧版未静止；5 启动失败；6 已发布的库读不出（等 `atm recover --offline`）；7 只有 2.x 的数据。入口开着时一直运行。
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use atm_runtime::{Background, BootError, Drill, Event, Handoff, Options, SourceChoice, Started};
-use atm_store::conversion::Quiesce;
+use atm_runtime::{BootError, Event, Handoff, Options};
+use atm_store::publication::Quiesce;
 
 fn usage(why: &str) -> ! {
     eprintln!("atm-runtime: {why}");
@@ -33,9 +29,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let (mut n, mut legacy, mut txn, mut install_root) = (None, None, None, None);
     let mut version = "3.0.0-dev".to_string();
-    let mut drill = Drill::default();
     let mut drill_mobile = false;
-    let (mut drill_choose, mut drill_choose_after) = (None, Duration::ZERO);
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
@@ -48,27 +42,7 @@ fn main() {
             "--txn-start" => txn = Some(value()),
             "--install-root" => install_root = Some(PathBuf::from(value())),
             "--background" => {}
-            "--drill-pace-ms" => {
-                let ms: u64 = value()
-                    .parse()
-                    .unwrap_or_else(|_| usage("bad --drill-pace-ms"));
-                drill.pace = Some(Duration::from_millis(ms));
-            }
-            "--drill-hold-at" => drill.hold_at = Some(value()),
             "--drill-mobile" => drill_mobile = true,
-            "--drill-choose" => {
-                drill_choose = Some(match value().as_str() {
-                    "KEEP_V3" => SourceChoice::KeepV3,
-                    "RECONVERT" => SourceChoice::Reconvert,
-                    _ => usage("--drill-choose is KEEP_V3 or RECONVERT"),
-                })
-            }
-            "--drill-choose-after-ms" => {
-                let ms: u64 = value()
-                    .parse()
-                    .unwrap_or_else(|_| usage("bad --drill-choose-after-ms"));
-                drill_choose_after = Duration::from_millis(ms);
-            }
             other => usage(&format!("unknown argument {other}")),
         }
     }
@@ -106,11 +80,7 @@ fn main() {
         handoff,
         // 联调里旧版由用例自己控制：旧根里没有存活的 lease 就算静止。
         quiesce: Box::new(|| Quiesce::Quiet),
-        allow_real_data_root: false,
-        real_data_root: None,
-        secrets_check: Some(atm_runtime::secrets::check),
         sweep_every: Duration::from_secs(60),
-        drill,
         observe: observe.clone(),
         notify: drill_mobile.then(drill_notify),
         maintenance: false,
@@ -118,55 +88,21 @@ fn main() {
         mobile: drill_mobile.then(drill_mobile_config),
         may_open: None,
     };
-    let started = match atm_runtime::start(&options) {
-        Ok(started) => started,
+    let serving = match atm_runtime::start(&options) {
+        Ok(serving) => serving,
         Err(e) => {
             eprintln!("atm-runtime: {e}");
             std::process::exit(match e {
                 BootError::AlreadyRunning => 3,
                 BootError::WaitLegacyQuiesce(_) => 4,
                 BootError::Damaged { .. } => 6,
+                BootError::LegacyData { .. } => 7,
                 BootError::Failed(_) => 5,
             });
         }
     };
-    match started {
-        Started::Serving(serving) => {
-            eprintln!("atm-runtime: serving on 127.0.0.1:{}", serving.port());
-            if let Some(outcome) = serving.background(Duration::MAX) {
-                match outcome {
-                    Background::Unchanged => {}
-                    Background::Conflict(state) => {
-                        eprintln!("atm-runtime: SOURCE_CONFLICT: {}", state.reason)
-                    }
-                    Background::Failed(e) => eprintln!("atm-runtime: {e}"),
-                }
-            }
-            park(serving);
-        }
-        Started::Conflict(conflicted) => {
-            eprintln!("atm-runtime: SOURCE_CONFLICT: {}", conflicted.state.reason);
-            let Some(choice) = drill_choose else {
-                park(conflicted)
-            };
-            std::thread::sleep(drill_choose_after);
-            eprintln!("atm-runtime: chosen {choice:?}");
-            match conflicted.choose(&options, choice) {
-                Ok(Started::Serving(serving)) => {
-                    eprintln!("atm-runtime: serving on 127.0.0.1:{}", serving.port());
-                    park(serving)
-                }
-                Ok(Started::Conflict(again)) => {
-                    eprintln!("atm-runtime: SOURCE_CONFLICT: {}", again.state.reason);
-                    park(again)
-                }
-                Err(e) => {
-                    eprintln!("atm-runtime: {e}");
-                    std::process::exit(5);
-                }
-            }
-        }
-    }
+    eprintln!("atm-runtime: serving on 127.0.0.1:{}", serving.port());
+    park(serving)
 }
 
 fn drill_notify() -> atm_runtime::Sink {

@@ -75,7 +75,7 @@ fn backups_are_listed_and_made_by_the_user() {
     );
 }
 
-/// 06 #22（W6a）：列表分两类，2.x 的备份登记（05 §2.2）列在 `legacyBackups`，带项目代码与能否导入；
+/// 06 #22（W6a）：列表分两类，2.x 的备份登记（05 §2.2）列在 `legacyBackups`，带项目代码，只说明文件在哪；
 /// 不进 3.0 的 `backups`，limit 两类各自生效。
 #[test]
 fn legacy_backups_are_listed_beside_the_store_backups() {
@@ -94,15 +94,11 @@ fn legacy_backups_are_listed_beside_the_store_backups() {
     assert_eq!(
         legacy
             .iter()
-            .map(|r| (
-                r["id"].clone(),
-                r["project"].clone(),
-                r["importable"].clone()
-            ))
+            .map(|r| (r["id"].clone(), r["project"].clone()))
             .collect::<Vec<_>>(),
         vec![
-            ("file:cd".into(), Value::Null, "AS_KNOWLEDGE".into()),
-            ("cat-1".into(), "EMP".into(), "AS_PROJECT".into()),
+            ("file:cd".into(), Value::Null),
+            ("cat-1".into(), "EMP".into()),
         ],
         "{list}"
     );

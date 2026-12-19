@@ -1,7 +1,7 @@
 [package]
 name = "atm-runtime"
 version = "0.0.0"
-description = "ATM 3 headless runtime: admission, conversion, authority, Agent entries and jobs"
+description = "ATM 3 headless runtime: admission, startup decision, Agent entries and jobs"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -41,13 +41,6 @@ windows-sys = { workspace = true, features = [
   # 假 claude（atm-drill-claude）看自己有没有控制台、启动信息里的窗口显示方式。
   "Win32_System_Console",
   "Win32_System_Threading",
-] }
-
-[target.'cfg(windows)'.dev-dependencies]
-# 自检的用例自己加密：带与不带 entropy。
-windows-sys = { workspace = true, features = [
-  "Win32_Foundation",
-  "Win32_Security_Cryptography",
 ] }
 
 [dev-dependencies]

@@ -1,5 +1,5 @@
 //! 手机同步与 Claude 派单归入口管（W7e；07 §2、§7；2.x `apps/desktop/src/core-mobile.ts`）：入口发布之后才起，
-//! 撤下入口时先停；数据源冲突时不消费手机命令（07 §7 :97：不写 ACK、不推进 processed / cursor，命令留在中继）。
+//! 撤下入口时先停，之后不再消费手机命令（不写 ACK、不推进 processed / cursor，命令留在中继）。
 //! 连接器连的是内存中继（`sync/tests/support` 的同一份），手机一侧用配对码里的密钥读写同一个空间。
 
 mod support;
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use atm_domain::principal::{Principal, UiSurface};
-use atm_runtime::{Background, Event, Started};
+use atm_runtime::Event;
 use relay::MemoryRelay;
 use relay::world::{RELAY_URL, phone_for, wait_for};
 use serde_json::{Value, json};
@@ -45,13 +45,6 @@ fn with_transport(
     }
 }
 
-fn serving(started: Started) -> atm_runtime::Serving {
-    match started {
-        Started::Serving(s) => s,
-        Started::Conflict(c) => panic!("conflict: {}", c.state.reason),
-    }
-}
-
 fn sync_status(s: &atm_runtime::Serving) -> Value {
     s.mobile().unwrap().sync().unwrap().status(&user()).unwrap()
 }
@@ -73,23 +66,18 @@ fn connect(s: &atm_runtime::Serving) -> String {
 #[test]
 fn t_sync_the_runtime_handles_phone_commands_and_stops_within_the_budget() {
     let d = dir("mobile-runtime");
-    let (n, l) = (d.join("N"), legacy_root(&d));
+    let (n, l) = (d.join("N"), d.join("L-missing"));
     let relay = MemoryRelay::new(true);
     let events = Events::default();
     let mut o = options(&n, &l, &events);
     o.mobile = Some(mobile(&relay));
-    let s = serving(atm_runtime::start(&o).unwrap());
-    assert_eq!(
-        s.background(Duration::from_secs(120)),
-        Some(Background::Unchanged)
-    );
+    let s = atm_runtime::start(&o).unwrap();
     let features = s.mobile().expect("入口发布之后起了手机功能");
     let dispatch = features.dispatch().unwrap();
     assert!(!dispatch.config().enabled, "派单默认关闭");
     assert_eq!(sync_status(&s)["state"], "disabled", "同步默认关闭");
     assert_eq!(relay.request_count(), 0, "默认关闭：一个请求都不发");
 
-    // 夹具里的 2.x 项目只有元数据、没有编号计数器；手机建任务用一个经服务新建的项目。
     let (svc, _) = s.service().unwrap();
     svc.create_project(
         &user(),
@@ -148,34 +136,21 @@ fn t_sync_the_runtime_handles_phone_commands_and_stops_within_the_budget() {
     assert_eq!(features.sync().err().unwrap().code, "SYNC_UNAVAILABLE");
 }
 
-/// 07 §7 :97：后台比较发现数据源冲突，入口撤下时手机同步一起停；之后手机发的命令不被消费——没有回执，
-/// 命令留在中继，库里也没有它建的任务。
+/// 入口撤下时手机同步一起停；之后手机发的命令不被消费——没有回执，命令留在中继。
 #[test]
-fn a_source_conflict_stops_consuming_phone_commands() {
-    let d = dir("mobile-conflict");
-    let (n, l) = (d.join("N"), legacy_root(&d));
+fn a_withdrawn_service_stops_consuming_phone_commands() {
+    let d = dir("mobile-withdrawn");
+    let (n, l) = (d.join("N"), d.join("L-missing"));
     let relay = MemoryRelay::new(true);
     let events = Events::default();
     let mut o = options(&n, &l, &events);
     o.mobile = Some(mobile(&relay));
-    let s = serving(atm_runtime::start(&o).unwrap());
-    assert_eq!(
-        s.background(Duration::from_secs(120)),
-        Some(Background::Unchanged)
-    );
+    let s = atm_runtime::start(&o).unwrap();
     let pairing = connect(&s);
-    s.stop(&|_| {});
-
-    // 2.x 那边又写了东西：下一次启动照常开放入口（A=v3），后台比较判冲突。
-    touch_legacy(&l);
-    events.take();
-    let s = serving(atm_runtime::start(&o).unwrap());
     let features = s.mobile().unwrap();
-    // 配置是启用的：这一次也上线了（冲突是之后才发现的）。
-    let outcome = s.background(Duration::from_secs(120)).unwrap();
-    assert!(matches!(outcome, Background::Conflict(_)), "{outcome:?}");
+    events.take();
+    s.stop(&*events.observer());
     assert!(events.seen().contains(&Event::Withdrawn));
-    assert!(s.mobile().is_none(), "入口撤下，手机功能随之撤下");
     assert_eq!(
         features.sync().err().unwrap().message,
         "ATM 正在退出，手机同步已停止"
@@ -184,7 +159,7 @@ fn a_source_conflict_stops_consuming_phone_commands() {
     let phone = phone_for(&relay, &pairing);
     let id = phone.send(json!({
         "type": "task.create",
-        "body": { "project": "AAA", "title": "冲突期间发的" },
+        "body": { "project": "AAA", "title": "停下之后发的" },
     }));
     // 手机和电脑用同一个中继令牌，按时间段分：手机发完命令之后、自己再去读回执之前，中继收到的请求只可能来自电脑。
     // 在线的连接器会立刻收到变化（长轮询）；等足够久，确认没有人碰它。
@@ -194,17 +169,16 @@ fn a_source_conflict_stops_consuming_phone_commands() {
         .iter()
         .map(|r| format!("{} {}", r.method, r.url))
         .collect();
-    assert!(quiet.is_empty(), "冲突后电脑一侧还在访问中继：{quiet:?}");
+    assert!(quiet.is_empty(), "停下之后电脑一侧还在访问中继：{quiet:?}");
     assert!(
         phone.store.read_ack(&id).unwrap().is_none(),
-        "冲突时不写回执"
+        "停下之后不写回执"
     );
     assert!(
         relay.keys().iter().any(|k| k.contains(&id)),
         "命令留在中继：{:?}",
         relay.keys()
     );
-    drop(s);
 }
 
 /// 中继卡住：`stall` 打开之后的每个写入都一直不回（只有取消能掐断它）。
@@ -234,7 +208,7 @@ impl atm_runtime::sync::transport::Transport for Stalling {
 #[test]
 fn a_stuck_relay_does_not_hold_the_exit_beyond_the_stop_budget() {
     let d = dir("mobile-stuck-exit");
-    let (n, l) = (d.join("N"), legacy_root(&d));
+    let (n, l) = (d.join("N"), d.join("L-missing"));
     let relay = MemoryRelay::new(true);
     let stalling = Arc::new(Stalling {
         inner: MemoryRelay(relay.0.clone()),
@@ -243,11 +217,7 @@ fn a_stuck_relay_does_not_hold_the_exit_beyond_the_stop_budget() {
     let events = Events::default();
     let mut o = options(&n, &l, &events);
     o.mobile = Some(with_transport(stalling.clone()));
-    let s = serving(atm_runtime::start(&o).unwrap());
-    assert_eq!(
-        s.background(Duration::from_secs(120)),
-        Some(Background::Unchanged)
-    );
+    let s = atm_runtime::start(&o).unwrap();
     connect(&s);
     stalling.stall.store(true, Ordering::SeqCst);
     let started = Instant::now();

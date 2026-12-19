@@ -238,22 +238,11 @@ function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/**
- * 编译进二进制的迁移集合的指纹：3.0 自己的库（`v3/`）与 2.x 转换器认得的那一套（`legacy/<scope>/`），
- * 前缀/文件名 + 内容哈希，按路径排序。
- */
+/** 编译进二进制的迁移集合的指纹：`v3/` + 文件名 + 内容哈希，按路径排序。 */
 export function schemaSet(root: string): string {
-  const sets = [
-    { prefix: "v3", dir: join(root, NATIVE_CRATE_DIR, "store", "migrations") },
-    { prefix: "legacy", dir: join(root, "migrations") },
-  ];
-  const lines = sets
-    .flatMap(({ prefix, dir }) =>
-      walk(dir).map(
-        (path) =>
-          `${prefix}/${relative(dir, path).split(sep).join("/")} ${sha256(readFileSync(path))}`,
-      ),
-    )
+  const dir = join(root, NATIVE_CRATE_DIR, "store", "migrations");
+  const lines = walk(dir)
+    .map((path) => `v3/${relative(dir, path).split(sep).join("/")} ${sha256(readFileSync(path))}`)
     .sort();
   return sha256(Buffer.from(lines.join("\n"), "utf8"));
 }

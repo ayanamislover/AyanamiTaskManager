@@ -10,20 +10,18 @@ use std::path::Path;
 
 pub mod backup;
 mod chain;
-pub mod conversion;
 pub mod detached;
 mod engine;
 pub mod events;
 pub mod jsjson;
 #[cfg(all(test, windows))]
 mod late_links;
-pub mod legacy;
 pub mod numbering;
 pub mod package;
 pub mod paths;
 mod pin;
 pub mod probe;
-pub mod progress;
+pub mod publication;
 pub mod purge;
 pub mod recover;
 pub mod restore;

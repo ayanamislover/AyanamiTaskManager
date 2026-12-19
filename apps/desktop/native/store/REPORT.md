@@ -1,5 +1,7 @@
 # 转换报告与对象族清单（05 §3.4、§5.2；W3b1）
 
+> 这里记录的 2.x → 3.0 转换、权威比较、dry-run 与演练程序已于 ATM-D-806 移除。发布清单与启动判定留下的部分在 `src/publication.rs`；只有 2.x 的数据时停在 `Startup::LegacyOnly`。
+
 转换器（`store/src/legacy.rs`）的报告按一张固定的对象族表组织。族表在 `store/src/legacy/families.rs`，用例 `the_family_table_matches_05_and_claims_every_2x_table` 按 05 逐行手抄期望值比对。
 
 ## 族表

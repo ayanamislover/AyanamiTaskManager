@@ -61,7 +61,6 @@ pub fn world_with(name: &str, build: impl FnOnce(Service, &std::path::Path) -> S
             .with_backups_root(dir.join("backups"))
             .with_exchange(atm_service::exchange::ExchangeConfig {
                 exports: dir.join("exports"),
-                legacy_exports: Some(dir.join("L").join("exports")),
                 app_version: "3.0.0-test".into(),
             }),
         &dir,

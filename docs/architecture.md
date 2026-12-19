@@ -28,15 +28,15 @@ Renderer ── ui-bridge (User)      atm-mcp.exe / atm.exe ── Agent HTTP (1
 原生代码在 `apps/desktop/native/`，每层一个 crate：
 
 - `domain`：领域规则、状态机、能力目录与错误码；不依赖存储。
-- `store`：单库存储、迁移、整库备份与按范围恢复、离线整库恢复、2.x 数据转换与项目包。
+- `store`：单库存储、迁移、整库备份与按范围恢复、离线整库恢复与项目包。
 - `service`：用例。每个入口先做能力检查，一次服务调用就是一个写事务。
 - `http`：Agent HTTP 与 MCP 工具表，只产生 Agent 主体；`ui-bridge`：界面请求的进程内分发，User 主体只在这里构造。
-- `runtime`：准入、启动判定与转换、发布 `daemon.json`、起停调度；`jobs`：定时维护与过期 session 扫描。
+- `runtime`：准入、启动判定、发布 `daemon.json`、起停调度；`jobs`：定时维护与过期 session 扫描。
 - `cli`（`atm.exe`）、`mcp-shim`（`atm-mcp.exe`）：薄适配器，只经 Agent HTTP 调服务。
 - `agents`、`sync`、`dispatch`、`metrics`：Agent 配置、手机同步、Claude 派单、工程统计。
 - `host`、`launcher`、`setup`、`install-state`：宿主、根启动器、安装器与安装状态。
 
-TS 包里 `packages/ui`（连同它依赖的 `client`、`protocol`）是 Renderer；`apps/daemon`、`packages/mcp`、`packages/storage-sqlite` 等是 2.x 的 Node 实现，3.0 只拿它们生成 2.x 夹具与跨实现对照。
+TS 包里 `packages/ui`（连同它依赖的 `client`、`protocol`）是 Renderer；`apps/daemon`、`packages/mcp`、`packages/storage-sqlite` 等是 2.x 的 Node 实现，只用于测试与开发。
 
 正式写入只触碰一个库、一个事务：领域状态、事件、全局事件流、搜索索引与幂等回执一起提交，失败整体回滚；没有 outbox 与投影补投。任何客户端都不能直接写 SQLite。
 

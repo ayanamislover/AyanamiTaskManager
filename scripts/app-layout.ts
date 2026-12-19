@@ -14,7 +14,7 @@ import { dirname, join, resolve } from "node:path";
  *   resources\ATM_AGENT_GUIDE.md、docs\、integrations\
  *   renderer\                         Vite 构建产物
  *
- * 迁移 SQL 编译进了二进制（3.0 的库与 2.x 转换器认得的那一套），版本目录里没有 migrations\。
+ * 迁移 SQL 编译进了二进制（store/migrations），版本目录里没有 migrations\。
  */
 export const APP_LAYOUT = {
   host: "AyanamiTaskManager.exe",

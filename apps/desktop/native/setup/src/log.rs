@@ -20,6 +20,12 @@ pub fn init(state_dir: &Path, quiet: bool) {
     if let Ok(mut log) = LOG.lock() {
         *log = Some(state_dir.join("setup.log"));
     }
+    set_quiet(quiet);
+}
+
+/// Before [`init`] there is no log file: a refusal that must not create `state\` prints and
+/// prompts only.
+pub fn set_quiet(quiet: bool) {
     if let Ok(mut flag) = QUIET.lock() {
         *flag = quiet;
     }

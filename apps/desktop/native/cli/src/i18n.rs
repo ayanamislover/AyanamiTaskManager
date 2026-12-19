@@ -1,4 +1,4 @@
-//! atm.exe 自己给人看的文字（ADR-018 第 2、5 节）：帮助、用法与本地错误、`doctor` / `recover` / `migrate` 的说明。
+//! atm.exe 自己给人看的文字（ADR-018 第 2、5 节）：帮助、用法与本地错误、`doctor` / `recover` 的说明。
 //!
 //! - 语言在 `run` 开头按 `ATM_LANG` → `N` 的偏好文件 → 系统显示语言解析一次（只读）。
 //! - **`--json` 时整个进程固定用中文**：JSON 是给 Agent 与脚本解析的，字节不随语言变（字段名、错误码、
@@ -34,8 +34,6 @@ AyanamiTaskManager 命令行
   doctor [--offline]                       健康检查；--offline 不连服务、只读文件
   recover --offline [--from <备份 id>] [--list]
                                            服务不在时从整库备份恢复（先在托盘退出 ATM）
-  migrate --dry-run --source <2.x 根> --out <目录> [--keep-data]
-                                           演练 2.x → 3.0 转换，只写 --out
   project list | open <代码>
   project create <路径> --name <名称> [--code <短代码>] [--mode solo|auto|multi]
   quick add <标题> [--note <备注>]
@@ -56,6 +54,9 @@ AyanamiTaskManager 命令行
   secret list [--project <代码>]           这个项目能取用的密钥名字
   secret run -e <名字> [-e <变量>=<名字>]… [--project <代码>] -- <命令> [参数…]
                                            带着密钥跑命令：值只进它的环境变量，输出里的值遮掉
+  secret set <名字> [--from-file <文件> [--key <键>|--base64] | --from-env <变量>] [--replace]
+            [--project <代码>]
+                                           存一个密钥，不写来源时从标准输入读；--replace 换掉旧值
 
 只能由用户在 ATM 桌面端操作（本地拒绝，不发请求，退出码 3）：
   project archive / restore、backup create / restore、export、import（不带 --preview）
@@ -78,8 +79,6 @@ Usage: atm [--json] [--compact] <command> [arguments]
   recover --offline [--from <backup-id>] [--list]
                                            Restore a full backup while the service is down
                                            (quit ATM from the tray first)
-  migrate --dry-run --source <2.x-root> --out <folder> [--keep-data]
-                                           Rehearse the 2.x -> 3.0 conversion, writing only to --out
   project list | open <code>
   project create <path> --name <name> [--code <short-code>] [--mode solo|auto|multi]
   quick add <title> [--note <note>]
@@ -101,6 +100,10 @@ Usage: atm [--json] [--compact] <command> [arguments]
   secret run -e <name> [-e <variable>=<name>]... [--project <code>] -- <command> [args...]
                                            Run a command with secrets in its environment only;
                                            the values are masked in its output
+  secret set <name> [--from-file <file> [--key <key>|--base64] | --from-env <variable>] [--replace]
+            [--project <code>]
+                                           Save a secret, read from standard input if no source
+                                           is given; --replace overwrites the old value
 
 Only the user can do these, in the ATM desktop app (refused locally, no request sent, exit code 3):
   project archive / restore, backup create / restore, export, import (without --preview)
@@ -202,6 +205,65 @@ pub const SECRET_RUN_NEEDS: Text = Text::new(
     "secret run needs at least one -e <name>, and the command after --",
 );
 
+pub const SECRET_NAME_RULE: Text = Text::new(
+    "secret set 要写明名字：英文字母、数字、下划线、点和连字符，至多 128 个",
+    "secret set needs a name: letters, digits, underscores, dots and hyphens, 128 at most",
+);
+pub const SECRET_SET_UNEXPECTED: Text = Text::new(
+    "secret set 有看不懂的参数。值不写在命令行里：用 --from-file、--from-env，或从标准输入给",
+    "secret set got an argument it doesn't know. Don't put the value on the command line: use --from-file or --from-env, or pipe it in",
+);
+pub const SECRET_ONE_SOURCE: Text = Text::new(
+    "值只能来自一处：--from-file <文件>（可加 --key <键> 或 --base64）、--from-env <变量>，或者用管道从标准输入给",
+    "Give one source for the value: --from-file <file> (with --key <key> or --base64), --from-env <variable>, or pipe it in",
+);
+pub const SECRET_NOT_TEXT: Text = Text::new(
+    "内容不是 UTF-8 文字：二进制文件加 --base64，存成 base64",
+    "The content is not UTF-8 text: add --base64 to store a binary file as base64",
+);
+pub const SECRET_TOO_LARGE: Text = Text::new(
+    "文件超过 1 MiB，不像是密钥",
+    "The file is larger than 1 MiB, which doesn't look like a secret",
+);
+pub const SECRET_EMPTY: Text = Text::new(
+    "值是空的，没有存",
+    "The value is empty, so nothing was saved",
+);
+
+pub fn secret_no_variable(name: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("这个终端里没有环境变量 {name}，或者它不是文字"),
+        Lang::En => format!("This terminal has no environment variable {name}, or it isn't text"),
+    }
+}
+
+pub fn secret_no_key(key: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("文件里没有 {key}=… 这一行"),
+        Lang::En => format!("The file has no {key}=... line"),
+    }
+}
+
+pub fn secret_unclosed(key: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "{key} 的引号没有在这一行收尾，像是多行的值：把值单独放进一个文件，用 --from-file 存"
+        ),
+        Lang::En => format!(
+            "The quote in {key} isn't closed on its line, so the value looks multi-line: put the value in its own file and use --from-file"
+        ),
+    }
+}
+
+pub fn secret_saved(name: &str, replaced: bool) -> String {
+    match (current(), replaced) {
+        (Lang::ZhCn, false) => format!("已存进密钥库：{name}"),
+        (Lang::ZhCn, true) => format!("已换掉密钥库里的 {name}"),
+        (Lang::En, false) => format!("Saved to the vault: {name}"),
+        (Lang::En, true) => format!("Replaced {name} in the vault"),
+    }
+}
+
 pub fn bad_variable(name: &str) -> String {
     match current() {
         Lang::ZhCn => format!(
@@ -262,11 +324,6 @@ pub const RECOVER_OFFLINE_ONLY: Text = Text::new(
     "recover only has an offline form: atm recover --offline (refused while the service runs)",
 );
 
-pub const MIGRATE_DRY_RUN_ONLY: Text = Text::new(
-    "migrate 只有演练形式：atm migrate --dry-run --source <2.x 根> --out <目录>（真正的转换由 ATM 启动时完成）",
-    "migrate only has a rehearsal form: atm migrate --dry-run --source <2.x-root> --out <folder> (the real conversion happens when ATM starts)",
-);
-
 pub fn invalid_path(error: &str) -> String {
     match current() {
         Lang::ZhCn => format!("路径无效：{error}"),
@@ -325,12 +382,8 @@ pub mod usage {
     pub const DOCTOR: Words = Same("atm doctor [--offline]");
     pub const HELP: Words = Same("atm --help");
     pub const SECRET: Words = Pair(Text::new(
-        "atm secret run -e <名字> [-e <变量>=<名字>] [--project <代码>] -- <命令> [参数]，或 atm secret list [--project <代码>]",
-        "atm secret run -e <name> [-e <variable>=<name>] [--project <code>] -- <command> [args], or atm secret list [--project <code>]",
-    ));
-    pub const MIGRATE: Words = Pair(Text::new(
-        "atm migrate --dry-run --source <2.x 根> --out <目录> [--keep-data]",
-        "atm migrate --dry-run --source <2.x-root> --out <folder> [--keep-data]",
+        "atm secret run -e <名字> [-e <变量>=<名字>] [--project <代码>] -- <命令> [参数]，atm secret set <名字> [--from-file <文件> [--key <键>|--base64] | --from-env <变量>] [--replace]，或 atm secret list [--project <代码>]",
+        "atm secret run -e <name> [-e <variable>=<name>] [--project <code>] -- <command> [args], atm secret set <name> [--from-file <file> [--key <key>|--base64] | --from-env <variable>] [--replace], or atm secret list [--project <code>]",
     ));
     pub const RECOVER: Words = Pair(Text::new(
         "atm recover --offline [--from <备份 id>] [--list]",
@@ -493,8 +546,8 @@ pub fn next_line(text: &str) -> String {
 
 pub const HEADING_BACKUPS: Text = Text::new("3.0 整库备份", "3.0 full backups");
 pub const HEADING_LEGACY_BACKUPS: Text = Text::new(
-    "2.x 备份（只能在应用内作为项目或知识库导入）",
-    "2.x backups (import them in the app as a project or knowledge base)",
+    "2.x 备份（这个版本不能恢复或导入）",
+    "2.x backups (this version can't restore or import them)",
 );
 
 pub fn heading_line(heading: &str) -> String {
@@ -530,13 +583,14 @@ pub const DESCRIPTOR_INVALID: Text = Text::new(
     "The service descriptor runtime\\daemon.json is invalid. Quit ATM from the tray and open it again",
 );
 
-pub fn source_conflict(reason: &str) -> String {
+/// `version` 是最后一个带 2.x 转换的版本。
+pub fn legacy_data(version: &str, reason: &str) -> String {
     match current() {
-        Lang::ZhCn => {
-            format!("ATM 需要用户在窗口里选择数据来源（{reason}）：请打开 ATM 窗口处理后再试")
-        }
+        Lang::ZhCn => format!(
+            "这台电脑上只有 2.x 的数据（{reason}），这个版本不能转换它：请先安装 ATM {version} 打开一次完成转换，再升级。旧数据没有改动"
+        ),
         Lang::En => format!(
-            "ATM needs you to choose a data source in its window ({reason}). Open the ATM window, choose, then try again"
+            "This computer only has 2.x data ({reason}), which this version can't convert. Install ATM {version} and open it once to convert, then upgrade. The old data is untouched"
         ),
     }
 }
@@ -561,35 +615,6 @@ pub const NOT_RUNNING: Text = Text::new(
     "The AyanamiTaskManager service isn't running. Start the ATM desktop app first",
 );
 
-// ---------- migrate --dry-run ----------
-
-pub const MIGRATE_INVALID_PATH: Text = Text::new("路径无效", "Invalid path");
-
-pub fn migrate_source_not_quiet(why: &str) -> String {
-    match current() {
-        Lang::ZhCn => format!("演练期间 2.x 的数据在变（{why}）：等它静止后再试"),
-        Lang::En => {
-            format!("The 2.x data changed during the rehearsal ({why}). Try again once it's idle")
-        }
-    }
-}
-
-pub fn migrate_source_busy(why: &str) -> String {
-    match current() {
-        Lang::ZhCn => format!("2.x 的服务还在跑（{why}）：先在托盘退出旧版 ATM，什么都没做"),
-        Lang::En => format!(
-            "The 2.x service is still running ({why}). Quit the old ATM from the tray first. Nothing was changed"
-        ),
-    }
-}
-
-pub fn migrate_refused(error: &str) -> String {
-    match current() {
-        Lang::ZhCn => format!("演练没有进行：{error}"),
-        Lang::En => format!("The rehearsal didn't run: {error}"),
-    }
-}
-
 // ---------- doctor --offline ----------
 
 pub const DOCTOR_NO_DATA_ROOT: Text = Text::new(
@@ -605,13 +630,6 @@ pub fn doctor_conversion_unfinished(phase: &str) -> String {
     match current() {
         Lang::ZhCn => format!("数据转换没有完成（{phase}）"),
         Lang::En => format!("The data conversion didn't finish ({phase})"),
-    }
-}
-
-pub fn doctor_source_choice(reason: &str) -> String {
-    match current() {
-        Lang::ZhCn => format!("等待用户在 ATM 窗口里选择数据来源（{reason}）"),
-        Lang::En => format!("Waiting for you to choose a data source in the ATM window ({reason})"),
     }
 }
 
@@ -815,6 +833,11 @@ mod tests {
                     unknown_command("task nope"),
                     bad_variable("PATH"),
                     available_line("A_KEY, B_KEY"),
+                    secret_no_variable("A_KEY"),
+                    secret_no_key("A_KEY"),
+                    secret_unclosed("A_KEY"),
+                    secret_saved("A_KEY", false),
+                    secret_saved("A_KEY", true),
                     output_lost("os error 112"),
                     command_failed("nope", "os error 2"),
                     not_an_integer("limit", "x"),
@@ -830,13 +853,9 @@ mod tests {
                     problems_line("[]"),
                     next_line("x"),
                     heading_line(HEADING_BACKUPS.get()),
-                    source_conflict("BOTH_PRESENT"),
+                    legacy_data("3.5.0", "NOT_CONVERTED"),
                     database_damaged("PUBLISHED_UNREADABLE"),
-                    migrate_source_not_quiet("lease"),
-                    migrate_source_busy("lease"),
-                    migrate_refused("io"),
                     doctor_conversion_unfinished("IMPORT"),
-                    doctor_source_choice("BOTH_PRESENT"),
                     doctor_damaged("PUBLISHED_UNREADABLE"),
                     doctor_quick_check_failed("\"*** page 2\""),
                     doctor_database_unopenable("locked", true),

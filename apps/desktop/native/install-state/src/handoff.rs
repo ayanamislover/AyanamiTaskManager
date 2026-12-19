@@ -1,7 +1,7 @@
 //! setup 等一个 START 的完整循环（07 §8），setup 与 3.x 运行时的端到端用例共用这一份（W4i，W3 peer r1 P2-02）：
 //! 健康只认 SERVICE_HEALTHY 见证；进度只让等待继续；预算记账落盘，setup 重启后接管同一进程时续算。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ProcessIdentity;
@@ -19,23 +19,11 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// 被等的那个服务的运行目录：3.x 在新根 `N\runtime`（与 atm-mcp 桥读的是同一份 daemon.json），
-/// 更早的版本在 2.x 数据根下。
-pub fn runtime_dir_for(version: &str, legacy_runtime: &Path, v3_root: &Path) -> PathBuf {
-    if startup::is_v3(version) {
-        v3_root.join("runtime")
-    } else {
-        legacy_runtime.to_path_buf()
-    }
-}
-
 /// 一次等待的全部输入。
 pub struct Await<'a> {
     /// `<installRoot>\state\health`：见证所在。
     pub health_dir: &'a Path,
-    /// 2.x 数据根的 `runtime`；3.x 由 [`runtime_dir_for`] 换成 `N\runtime`。
-    pub legacy_runtime: &'a Path,
-    /// 新根 `N`：进度文件所在。
+    /// 新根 `N`：lease、daemon.json（与 atm-mcp 桥读的是同一份）与进度文件都在它的 `runtime` 下。
     pub v3_root: &'a Path,
     /// 记账文件（[`LEDGER_FILE`]，在 txn 目录里）。
     pub ledger: &'a Path,
@@ -62,7 +50,7 @@ fn write_ledger(path: &Path, ledger: &WaitLedger) -> Result<(), String> {
 ///
 /// 失败的形状：`START_HOST_EXITED`、`START_STUCK`、`START_TIMEOUT`，后面跟原因与最后一次健康核对没过的理由。
 pub fn await_healthy(a: &Await<'_>, say: &mut dyn FnMut(String)) -> Result<(), String> {
-    let runtime_dir = runtime_dir_for(a.version, a.legacy_runtime, a.v3_root);
+    let runtime_dir = a.v3_root.join("runtime");
     let mut watch = ProgressWatch::resume(
         a.txn,
         a.identity,
@@ -176,7 +164,6 @@ mod tests {
         let result = await_healthy(
             &Await {
                 health_dir: &root.join("health"),
-                legacy_runtime: &root.join("legacy-runtime"),
                 v3_root: &root.join("n"),
                 ledger: &ledger,
                 txn: "T1",
@@ -193,15 +180,5 @@ mod tests {
             .filter(|l| l.starts_with("START_LEDGER_UNWRITABLE"))
             .count();
         assert_eq!(warnings, 1, "{said:?}");
-    }
-
-    /// 3.x 的 lease 与 daemon.json 在新根（与桥读的是同一份）；更早的版本在 2.x 数据根。
-    #[test]
-    fn a_3x_service_is_looked_up_under_the_new_root() {
-        let (legacy, n) = (Path::new(r"C:\L\runtime"), Path::new(r"C:\N"));
-        assert_eq!(runtime_dir_for("3.0.0", legacy, n), n.join("runtime"));
-        assert_eq!(runtime_dir_for("3.1.0-beta", legacy, n), n.join("runtime"));
-        assert_eq!(runtime_dir_for("2.0.0", legacy, n), legacy);
-        assert_eq!(runtime_dir_for("legacy:1.4.0", legacy, n), legacy);
     }
 }

@@ -6,7 +6,7 @@
 //! 一次恢复：
 //! 1. 选中的整库备份逐项核对，不依赖库里的备份目录表（当前库可能已经坏了）：manifest 的格式、id、库文件的 sha256 与大小、
 //!    附件摘要、`quick_check`、迁移集合与本程序一致、`app_meta.generation` 与发布清单 `M` 一致（不一致的话启动判定会把它
-//!    整个隔离掉）。
+//!    整个隔离掉）。`M` 缺失或损坏时按权威记录 `A` 里的那一代核对，换进来之后重写 `M`。
 //! 2. 写意图 `N\runtime\recover.json`。之后任何一步中断，再跑一次 recover 按意图续做；宿主看到意图就不启动。
 //! 3. 把备份复制进 `N\recover-staging\data\`，复制后再核对一遍。
 //! 4. 从当前库（读得了的话）取出手机同步与派单的账本（05 §6）：`sync_processed` 取并集、`sync_state.cursor` 保留当前的、
@@ -25,8 +25,11 @@ use crate::backup::{
     BackupError, FileEntry, MANIFEST_FORMAT, attachments_digest, copy_tree, hash_file, list_tree,
     side_reader,
 };
-use crate::conversion::{Layout, ManifestState, clear_damaged, read_manifest};
 use crate::events::{EventError, append_global, ulid};
+use crate::publication::{
+    Layout, ManifestState, authority_generation, clear_damaged, own_generation, read_manifest,
+    rewrite_manifest,
+};
 use crate::restore::allocate_generation;
 use atm_install_state::is_path_name;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -127,16 +130,40 @@ struct Checked {
     generation: String,
 }
 
+/// 用哪一代的备份。做了一半的恢复认意图里记下的；清单与权威记录不一致、而库自己是权威记录那一代时，错的是清单。
 fn published_generation(layout: &Layout) -> Result<String> {
+    if let Some(generation) = read_intent(layout)
+        .ok()
+        .flatten()
+        .and_then(|i| i.generation)
+    {
+        return Ok(generation);
+    }
     match read_manifest(layout) {
+        ManifestState::Present(m)
+            if m.phase.as_str() == "PUBLISHED"
+                && authority_generation(layout).is_some_and(|a| {
+                    a != m.generation && own_generation(layout).as_deref() == Some(&a)
+                }) =>
+        {
+            Ok(authority_generation(layout).unwrap_or(m.generation))
+        }
         ManifestState::Present(m) if m.phase.as_str() == "PUBLISHED" => Ok(m.generation),
         ManifestState::Present(m) => Err(RecoverError::NotPublished(format!(
             "generation {} is {}",
             m.generation,
             m.phase.as_str()
         ))),
-        ManifestState::Missing => Err(RecoverError::NotPublished("the manifest is missing".into())),
-        ManifestState::Corrupt => Err(RecoverError::NotPublished("the manifest is corrupt".into())),
+        state => authority_generation(layout).ok_or_else(|| {
+            RecoverError::NotPublished(format!(
+                "the manifest is {} and the authority record names no 3.x generation",
+                if state == ManifestState::Missing {
+                    "missing"
+                } else {
+                    "corrupt"
+                }
+            ))
+        }),
     }
 }
 
@@ -319,17 +346,21 @@ struct Intent {
     at: String,
     quarantine: String,
     ledgers_lost: bool,
+    /// 恢复到哪一代；3.5.0 及更早写的意图里没有。
+    generation: Option<String>,
 }
 
 fn write_intent(layout: &Layout, i: &Intent) -> Result<()> {
     let mem = Connection::open_in_memory()?;
     let text: String = mem.query_row(
-        "SELECT json_object('backupId', ?1, 'at', ?2, 'quarantine', ?3, 'ledgersLost', json(?4))",
+        "SELECT json_object('backupId', ?1, 'at', ?2, 'quarantine', ?3, 'ledgersLost', json(?4),
+                            'generation', ?5)",
         params![
             i.backup_id,
             i.at,
             i.quarantine,
-            if i.ledgers_lost { "true" } else { "false" }
+            if i.ledgers_lost { "true" } else { "false" },
+            i.generation
         ],
         |r| r.get(0),
     )?;
@@ -345,22 +376,27 @@ fn read_intent(layout: &Layout) -> Result<Option<Intent>> {
         Err(e) => return Err(e.into()),
     };
     let mem = Connection::open_in_memory()?;
-    let row: Option<(String, String, String, bool)> = mem
+    #[allow(clippy::type_complexity)]
+    let row: Option<(String, String, String, bool, Option<String>)> = mem
         .query_row(
-            "SELECT ?1 ->> '$.backupId', ?1 ->> '$.at', ?1 ->> '$.quarantine', coalesce(?1 ->> '$.ledgersLost', 0)",
+            "SELECT ?1 ->> '$.backupId', ?1 ->> '$.at', ?1 ->> '$.quarantine', coalesce(?1 ->> '$.ledgersLost', 0),
+                    ?1 ->> '$.generation'",
             [&text],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()
         .ok()
         .flatten();
     match row {
-        Some((backup_id, at, quarantine, ledgers_lost)) if is_path_name(&quarantine) => {
+        Some((backup_id, at, quarantine, ledgers_lost, generation))
+            if is_path_name(&quarantine) =>
+        {
             Ok(Some(Intent {
                 backup_id,
                 at,
                 quarantine,
                 ledgers_lost,
+                generation: generation.filter(|g| is_path_name(g)),
             }))
         }
         _ => Err(RecoverError::Io(std::io::Error::other(
@@ -396,6 +432,11 @@ pub enum Step {
     Quarantined,
 }
 
+/// 清单读不出，或记的不是要恢复的这一代：换进来之后要重写。
+fn manifest_is_wrong(layout: &Layout, generation: &str) -> bool {
+    !matches!(read_manifest(layout), ManifestState::Present(m) if m.generation == generation)
+}
+
 /// 把 `N` 恢复到备份 `backup_id`。调用方已经取得独占准入。有没做完的恢复时，`backup_id` 必须是同一份，按意图续做。
 pub fn recover(layout: &Layout, backup_id: &str, o: RecoverOptions<'_>) -> Result<Recovered> {
     recover_with(layout, backup_id, o, &mut |_| true)
@@ -409,6 +450,12 @@ pub fn recover_with(
     go: &mut dyn FnMut(Step) -> bool,
 ) -> Result<Recovered> {
     let at = o.at;
+    if layout.seal_intent().exists() {
+        // 启动判定会先续做那次隔离，把刚恢复出来的库又移走。
+        return Err(RecoverError::NotPublished(
+            "an unfinished quarantine of the 3.x data must be completed first".into(),
+        ));
+    }
     let generation = published_generation(layout)?;
     let dir = backups_dir(layout).join(backup_id);
     if !is_path_name(backup_id) || !dir.is_dir() {
@@ -430,6 +477,7 @@ pub fn recover_with(
             at: at.to_owned(),
             quarantine: format!("{generation}-{}-recover", stamp(at)),
             ledgers_lost: false,
+            generation: Some(generation.clone()),
         },
     };
     let quarantine = layout.root.join("quarantine").join(&intent.quarantine);
@@ -445,10 +493,15 @@ pub fn recover_with(
                 id: backup_id.to_owned(),
                 why,
             })?;
+        // 要重写的清单先留一份：读不了就在动任何数据之前停下。
+        if manifest_is_wrong(layout, &generation) && layout.manifest().exists() {
+            fs::create_dir_all(&quarantine)?;
+            fs::copy(layout.manifest(), quarantine.join("conversion.json"))?;
+        }
         write_intent(layout, &intent)?;
         stage(&checked, &staging)?;
         keep_vault_keys(&data, &staging.join("data"))?;
-        let ledgers = harvest(&layout.database());
+        let ledgers = harvest(&layout.database(), &generation);
         intent.ledgers_lost = ledgers.is_none();
         write_intent(layout, &intent)?;
         finish_staged(
@@ -473,6 +526,9 @@ pub fn recover_with(
         fs::rename(staging.join("data"), &data)?;
     }
     let _ = fs::remove_dir_all(&staging);
+    if manifest_is_wrong(layout, &generation) {
+        rewrite_manifest(layout, &generation, &intent.at)?;
+    }
     write_marker(layout, &intent)?;
     fs::remove_file(layout.runtime().join(INTENT))?;
     // 恢复完了：桥和 CLI 不该再报 DATABASE_DAMAGED（W8h）。删不掉也不算恢复失败，下次启动能服务时宿主还会删。
@@ -531,7 +587,7 @@ type RequestRow = (
     Option<String>,
 );
 
-/// 当前库里的手机同步与派单账本（05 §6）。读不了就是 None。
+/// 当前库里的手机同步与派单账本（05 §6）。读不了、或库不是要恢复的这一代，就是 None。
 struct Ledgers {
     processed: Vec<(i64, String)>,
     cursor: Option<String>,
@@ -540,13 +596,19 @@ struct Ledgers {
     lost_before: Option<String>,
 }
 
-fn harvest(db: &Path) -> Option<Ledgers> {
+fn harvest(db: &Path, generation: &str) -> Option<Ledgers> {
     if !db.is_file() {
         return None;
     }
     let c = side_reader(db).ok()?;
     let check: String = c.query_row("PRAGMA quick_check", [], |r| r.get(0)).ok()?;
     if check != "ok" {
+        return None;
+    }
+    let own: String = c
+        .query_row("SELECT generation FROM app_meta", [], |r| r.get(0))
+        .ok()?;
+    if own != generation {
         return None;
     }
     let processed = c

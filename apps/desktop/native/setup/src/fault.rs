@@ -1,4 +1,4 @@
-//! Fault injection for the migration/rollback drills (feature `drill` only).
+//! Fault injection for the install/rollback drills (feature `drill` only).
 //!
 //! `ATM_SETUP_DIE_AFTER=<STATE>[:<undo step>]` exits the process right after that state is
 //! persisted, as if setup had been killed there; `ATM_SETUP_DIE_AFTER=SPAWNED:<STATE>` right
@@ -6,8 +6,7 @@
 //! host is the primary instance but holds no lease yet, `LEASED:<STATE>` once its core holds
 //! the lease but before setup has checked the witness. `ATM_SETUP_FAIL_AT=<STATE>`
 //! makes that step report failure, `ATM_SETUP_FAIL_UNDO=<step>` an undo step (both tries).
-//! `ATM_SETUP_SQUIRREL_ADDS=<name>` plays Squirrel's updater producing an Electron version
-//! directory after the SNAPSHOT. `ATM_SETUP_PAUSE_UNLOCKED=<dir>` holds a finishing
+//! `ATM_SETUP_PAUSE_UNLOCKED=<dir>` holds a finishing
 //! uninstall right after it released the install lock (writes `<dir>\paused`, waits for
 //! `<dir>\resume`), so a drill can run another setup in that gap.
 //! `ATM_SETUP_WAIT_SECS=<first>,<stall>,<cap>` shortens the START wait budget (07 §8) so a
@@ -22,11 +21,10 @@
 use atm_install_state::TxnState;
 
 #[cfg(feature = "drill")]
-const VARIABLES: [&str; 6] = [
+const VARIABLES: [&str; 5] = [
     "ATM_SETUP_DIE_AFTER",
     "ATM_SETUP_FAIL_AT",
     "ATM_SETUP_FAIL_UNDO",
-    "ATM_SETUP_SQUIRREL_ADDS",
     "ATM_SETUP_PAUSE_UNLOCKED",
     "ATM_SETUP_WAIT_SECS",
 ];
@@ -194,19 +192,6 @@ pub fn fail_undo(step: u8) -> bool {
 pub fn fail_undo(_step: u8) -> bool {
     false
 }
-
-#[cfg(feature = "drill")]
-pub fn squirrel_adds(install_root: &std::path::Path) {
-    if let Some(name) = var("ATM_SETUP_SQUIRREL_ADDS") {
-        let resources = install_root.join(name).join("resources");
-        let _ = std::fs::create_dir_all(&resources);
-        let _ = std::fs::write(resources.join("app.asar"), b"drill");
-        eprintln!("ATM_SETUP_DRILL_SQUIRREL_ADDS {name}");
-    }
-}
-
-#[cfg(not(feature = "drill"))]
-pub fn squirrel_adds(_install_root: &std::path::Path) {}
 
 /// Stderr only: the log lives in the `state\` the uninstall is about to remove.
 #[cfg(feature = "drill")]

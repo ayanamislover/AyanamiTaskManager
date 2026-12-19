@@ -3,6 +3,8 @@
 //! - 用户在设置页授权一个项目（[`Service::vault_set_project_access`]），直到撤销。授权后这个项目的 Agent 可以取用密钥库
 //!   里全部文本条目，不再逐次询问；以后新加的条目也在内。
 //! - Agent 侧只有命令行 `atm secret run` 用：它要来值，只放进那条命令的环境变量，并遮掉输出里的值。值不经 MCP。
+//! - 存密钥（ATM-D-807）：Agent 用 `atm secret set` 自己存。新建不用授权（只写得进、读不出来）；覆盖已有的条目要这个项目
+//!   已获准取用，旧值进历史。
 //! - 每次取用先记使用记录（`ITEM_USE`：时间、Agent、条目 ID）再解密；记录写不进去就不给。
 //! - 授权按项目挡误用，不是沙箱：拿着 Agent 凭证的本机程序可以声称自己在某个已授权的项目里，被授权的 Agent 也能让
 //!   它跑的命令把值写到别处（ADR-020「不防 2」）。
@@ -12,12 +14,14 @@ use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::Principal;
 use atm_vault::clipboard::copyable;
 use atm_vault::limits::BINDINGS_MAX;
+use atm_vault::local::Kind;
+use atm_vault::secret::{SecretBytes, SecretText};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Map, Value, json};
 
 use super::allowed::{self, Allowed};
 use super::audit::{self, Action, Extra, Outcome};
-use super::items::{Current, current};
+use super::items::{Current, ItemPatch, NewItem, Origin, current, valid_name};
 use super::keys::require_keys;
 use super::store_failed;
 use crate::project::{dom_read_error, write_error};
@@ -67,6 +71,29 @@ fn place(tx: &Transaction<'_>, selector: &ProjectSelector) -> Result<Place, Doma
         id: project.id,
         code: project.code,
     })
+}
+
+/// 覆盖时先找到那一条：`(id, version)`。
+fn find(tx: &Transaction<'_>, name: &str) -> Result<Option<(String, i64)>, DomainError> {
+    tx.query_row(
+        "SELECT id, version FROM vault_items WHERE name = ?1",
+        [name],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .map_err(store_failed)
+}
+
+/// 同名条目已经在：给 Agent 的出路是 `replace`，不是去问用户。
+fn already_there(name: &str) -> DomainError {
+    let mut details = vec![("field", Allowed::word("replace"))];
+    details.extend(Allowed::item_name(name).map(|n| ("item", n)));
+    allowed::error(
+        ErrorCode::INVALID_ARGUMENT,
+        "密钥库里已经有这个名字：要换掉旧值就加 --replace（这个项目要已获准取用密钥库），否则换个名字",
+        Some("SECRET_EXISTS"),
+        details,
+    )
 }
 
 /// 能取用的名字：与取用本身同一套判断（库里在用的钥匙都在、项目没进垃圾箱、已授权）。
@@ -210,7 +237,7 @@ impl Service {
             .map_err(dom_read_error)
     }
 
-    /// 开工回执用：这个项目已授权、密钥库可用且有文本条目时是它们的名字，否则 `None`（回执逐字节不变）。
+    /// 开工回执用：这个项目已授权、密钥库可用时是文本条目的名字（可以是空的：还能存），否则 `None`（回执逐字节不变）。
     pub fn vault_names_for_begin(&self, project_code: &str) -> Option<Vec<String>> {
         let vault = self.vault().ok()?.clone();
         let selector = ProjectSelector {
@@ -220,7 +247,89 @@ impl Service {
         self.store()
             .read(move |tx| usable(tx, &vault, &selector).map(|(_, names)| names))
             .ok()
-            .filter(|n: &Vec<String>| !n.is_empty())
+    }
+
+    /// `POST /api/v1/secrets`：Agent 存一个文本条目 `{name, replaced}`（ATM-D-807）。回执与错误里都没有值。
+    pub fn vault_store_item(
+        &self,
+        principal: &Principal,
+        selector: ProjectSelector,
+        name: String,
+        value: String,
+        replace: bool,
+        agent_id: Option<String>,
+    ) -> Result<Value, DomainError> {
+        let value = SecretBytes::new(value.into_bytes());
+        capability::require(principal, Capability::VaultStore)?;
+        if value.is_empty() {
+            return Err(allowed::error(
+                ErrorCode::INVALID_ARGUMENT,
+                "值是空的，没有存",
+                Some("SECRET_EMPTY"),
+                vec![("field", Allowed::word("value"))],
+            ));
+        }
+        if !valid_name(&name) {
+            return Err(allowed::error(
+                ErrorCode::INVALID_ARGUMENT,
+                "名字只能用英文字母、数字、下划线、点和连字符，至多 128 个字符",
+                Some("NAME_FORMAT"),
+                vec![("field", Allowed::word("name"))],
+            ));
+        }
+        let agent_id = agent_id.filter(|a| audit::is_plain_id(a));
+        let wanted = name.clone();
+        let existing = self
+            .store()
+            .read(move |tx| find(tx, &wanted))
+            .map_err(dom_read_error)?;
+        let replaced = match existing {
+            Some((id, version)) if replace => {
+                let patch = ItemPatch {
+                    version,
+                    value: Some(value),
+                    ..ItemPatch::default()
+                };
+                self.update_item(
+                    principal,
+                    &id,
+                    patch,
+                    Box::new(move |tx| {
+                        Ok(Origin {
+                            project_id: Some(place(tx, &selector)?.id),
+                            agent_id,
+                        })
+                    }),
+                )?;
+                true
+            }
+            _ => {
+                let item = NewItem {
+                    name: name.clone(),
+                    kind: Kind::Env,
+                    value,
+                    note: SecretText::default(),
+                    sync: false,
+                };
+                // 项目只用来记是从哪里存的：认不出来也照存。
+                self.create_item(
+                    principal,
+                    item,
+                    Box::new(move |tx| {
+                        Ok(Origin {
+                            project_id: locate(tx, &selector).ok().flatten().map(|p| p.id),
+                            agent_id,
+                        })
+                    }),
+                )
+                .map_err(|e| match e.code {
+                    ErrorCode::VAULT_NAME_TAKEN => already_there(&name),
+                    _ => e,
+                })?;
+                false
+            }
+        };
+        Ok(json!({ "name": name, "replaced": replaced }))
     }
 
     /// `POST /api/v1/secrets/use`：取用 `wanted` 这些条目的值 `{project, values: {名字: 值}}`。先记录后使用：一个写事务核对

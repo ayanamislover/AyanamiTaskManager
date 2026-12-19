@@ -96,7 +96,7 @@ const kimiConfigPath = join(smokeHome, ".kimi-code", "mcp.json");
 /**
  * 3.0 根 N：3.x 是单进程，宿主自己就是服务，运行文件（daemon.json、daemon.lock、host.json）、
  * WebView 数据与 lifecycle / host 日志都在这里。显式指到合成 LOCALAPPDATA 下（与产品默认的相对位置
- * 一样），继承来的 ATM3_DATA_DIR 一律不用。dataDir 是 2.x 根 L：转换的来源、Agent 文档与 current 链接。
+ * 一样），继承来的 ATM3_DATA_DIR 一律不用。dataDir 是 L：Agent 文档、Skills 与 current 链接。
  */
 const v3Dir = join(smokeLocalAppData, "AyanamiTaskManager3");
 const runtimePath = join(v3Dir, "runtime", "daemon.json");

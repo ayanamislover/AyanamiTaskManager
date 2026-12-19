@@ -3,9 +3,6 @@
 
 mod support;
 
-use std::time::Duration;
-
-use atm_runtime::{Background, Started};
 use support::*;
 
 #[test]
@@ -16,14 +13,8 @@ fn the_entries_register_metrics_capture_only_when_asked() {
         let events = Events::default();
         let mut opts = options(&n, &d.join("L-missing"), &events);
         opts.metrics_capture = asked;
-        let Started::Serving(s) = atm_runtime::start(&opts).unwrap() else {
-            panic!("conflict")
-        };
+        let s = atm_runtime::start(&opts).unwrap();
         drop(opts);
-        assert_eq!(
-            s.background(Duration::from_secs(60)),
-            Some(Background::Unchanged)
-        );
         let (svc, _) = s.service().unwrap();
         assert_eq!(svc.metrics_sink_registered(), asked, "{name}");
         s.stop(&|_| {});

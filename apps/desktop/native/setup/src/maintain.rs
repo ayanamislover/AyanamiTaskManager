@@ -34,7 +34,6 @@ fn live(env: &Env) -> Result<Snapshot, String> {
         uninstall: registry::read_key(&env.uninstall_key)?,
         run: registry::read_value(&env.run_key, env::RUN_VALUE)?,
         shortcuts,
-        legacy: None,
         keepalive: crate::keepalive::Kept::Unknown,
     })
 }
@@ -52,11 +51,8 @@ pub fn repair(setup: &mut Setup) -> Result<(), String> {
                 // The first implementation closed a failed recovery as DONE: convert it
                 // back into the step it failed in, or leave it standing (Codex r2 P2-6).
                 let snapshot_loads = crate::snapshot::load(&setup.env, &txn.id).is_ok();
-                let migration_record = legacy::migration_record(&setup.env.rollback_dir());
-                let Some((state, undo)) =
-                    resumable_failure(&txn, snapshot_loads, migration_record.is_file())
-                else {
-                    return Err(manual_repair(&setup.env, &txn, snapshot_loads));
+                let Some((state, undo)) = resumable_failure(&txn, snapshot_loads) else {
+                    return Err(manual_repair(&setup.env, &txn));
                 };
                 say!(
                     "repair: converting the old RECOVERY_FAILED record of {} into {state:?} (undo {undo:?})",
@@ -97,12 +93,6 @@ pub fn repair(setup: &mut Setup) -> Result<(), String> {
         .pointer(&setup.env)
         .map_err(io)?
         .ok_or(crate::i18n::REPAIR_NOT_INSTALLED.get())?;
-    if let Some(version) = legacy::parse_legacy_pointer(&pointer.current) {
-        // The recovery put Electron back: that is the consistent state; its own updater
-        // maintains it from here.
-        say!("repair: back on Electron {version}");
-        return Ok(());
-    }
     let app = setup.env.app_dir(&pointer.current);
     if !legacy::is_new_style_dir(&app) {
         return Err(crate::i18n::repair_version_missing(&pointer.current));
@@ -128,18 +118,8 @@ pub fn repair(setup: &mut Setup) -> Result<(), String> {
 /// A RECOVERY_FAILED record of the first implementation: state DONE, but `undo` still says
 /// which step failed and toward which outcome. Returns the state and progress the current
 /// recovery dispatch resumes from — or `None` when the record does not say enough to resume
-/// safely (no undo progress, no complete snapshot, no migration record for a reverse
-/// migration), in which case it must stay as it is.
-///
-/// A reverse migration's step 3 is ambiguous: R_QUIESCE recovery (restart B) and UNDO_LEGACY
-/// (re-seal) both wrote it. UNDO_LEGACY from step 1 covers either — every step is
-/// idempotent and B's own SNAPSHOT is what it restores — and is what a failed re-seal does
-/// next anyway.
-fn resumable_failure(
-    txn: &Transaction,
-    snapshot_loads: bool,
-    migration_record: bool,
-) -> Option<(TxnState, UndoProgress)> {
+/// safely (no undo progress, no complete snapshot), in which case it must stay as it is.
+fn resumable_failure(txn: &Transaction, snapshot_loads: bool) -> Option<(TxnState, UndoProgress)> {
     let undo = txn.undo?;
     if txn.state != TxnState::Done
         || txn.outcome != Some(Outcome::RecoveryFailed)
@@ -149,23 +129,9 @@ fn resumable_failure(
         return None;
     }
     match txn.kind {
-        TxnKind::Install | TxnKind::Migrate | TxnKind::Activate => {
+        TxnKind::Install | TxnKind::Activate => {
             let target_ok = matches!(undo.target, Outcome::Aborted | Outcome::RolledBack);
             (target_ok && (1..=3).contains(&undo.step)).then_some((TxnState::Undo, undo))
-        }
-        TxnKind::Legacy if migration_record && undo.target == Outcome::Aborted => {
-            let step = match undo.step {
-                3 => 1,
-                step @ (1 | 2 | 4 | 5) => step,
-                _ => return None,
-            };
-            Some((
-                TxnState::UndoLegacy,
-                UndoProgress {
-                    target: Outcome::Aborted,
-                    step,
-                },
-            ))
         }
         _ => None,
     }
@@ -173,17 +139,14 @@ fn resumable_failure(
 
 /// What a person has to do when an old failed record cannot be resumed. The record stays:
 /// declaring the install consistent without the undo having run would be a guess.
-fn manual_repair(env: &Env, txn: &Transaction, snapshot_loads: bool) -> String {
+fn manual_repair(env: &Env, txn: &Transaction) -> String {
     use crate::i18n::{
-        MANUAL_NEXT_LEGACY, MANUAL_NEXT_UNINSTALL, MANUAL_NO_MIGRATION_RECORD, MANUAL_NO_SNAPSHOT,
-        MANUAL_NO_STEP,
+        MANUAL_NEXT_LEGACY, MANUAL_NEXT_UNINSTALL, MANUAL_NO_SNAPSHOT, MANUAL_NO_STEP,
     };
     let missing = if txn.undo.is_none() {
         MANUAL_NO_STEP
-    } else if !txn.snapshot_complete || !snapshot_loads {
-        MANUAL_NO_SNAPSHOT
     } else {
-        MANUAL_NO_MIGRATION_RECORD
+        MANUAL_NO_SNAPSHOT
     };
     let next = if legacy::detect(&env.install_root).is_some() {
         MANUAL_NEXT_LEGACY
@@ -468,7 +431,7 @@ mod tests {
 
     /// The first implementation's RECOVERY_FAILED: closed as DONE, undo progress kept.
     fn old_failure(kind: TxnKind, undo: Option<UndoProgress>) -> Transaction {
-        let mut txn = Transaction::new("t-old".into(), Some("2.0.0".into()), "2.0.1".into(), kind);
+        let mut txn = Transaction::new("t-old".into(), Some("3.0.0".into()), "3.0.1".into(), kind);
         txn.snapshot_complete = true;
         txn.undo = undo;
         txn.state = TxnState::Done;
@@ -484,62 +447,35 @@ mod tests {
     fn old_failure_records_resume_where_they_failed_or_not_at_all() {
         let undo = old_failure(TxnKind::Install, progress(Outcome::RolledBack, 2));
         assert_eq!(
-            resumable_failure(&undo, true, false),
+            resumable_failure(&undo, true),
             Some((TxnState::Undo, progress(Outcome::RolledBack, 2).unwrap()))
         );
         let restart = old_failure(TxnKind::Activate, progress(Outcome::RolledBack, 3));
         assert_eq!(
-            resumable_failure(&restart, true, false).map(|(state, undo)| (state, undo.step)),
+            resumable_failure(&restart, true).map(|(state, undo)| (state, undo.step)),
             Some((TxnState::Undo, 3))
         );
-        // Reverse migration: step 5 is UNDO_LEGACY's restart; step 3 is ambiguous with the
-        // R_QUIESCE recovery and resumes UNDO_LEGACY from its first step.
-        for (step, resumed) in [(1, 1), (2, 2), (3, 1), (4, 4), (5, 5)] {
-            let legacy = old_failure(TxnKind::Legacy, progress(Outcome::Aborted, step));
-            assert_eq!(
-                resumable_failure(&legacy, true, true),
-                Some((
-                    TxnState::UndoLegacy,
-                    progress(Outcome::Aborted, resumed).unwrap()
-                )),
-                "legacy step {step}"
-            );
-        }
         // Not enough to resume: the record stays as it is.
-        let legacy = old_failure(TxnKind::Legacy, progress(Outcome::Aborted, 5));
-        assert_eq!(
-            resumable_failure(&legacy, true, false),
-            None,
-            "no migration record"
-        );
-        assert_eq!(
-            resumable_failure(&undo, false, false),
-            None,
-            "snapshot missing"
-        );
+        assert_eq!(resumable_failure(&undo, false), None, "snapshot missing");
         let mut incomplete = undo.clone();
         incomplete.snapshot_complete = false;
-        assert_eq!(resumable_failure(&incomplete, true, false), None);
+        assert_eq!(resumable_failure(&incomplete, true), None);
         let silent = old_failure(TxnKind::Install, None);
-        assert_eq!(
-            resumable_failure(&silent, true, false),
-            None,
-            "no undo progress"
-        );
+        assert_eq!(resumable_failure(&silent, true), None, "no undo progress");
         let odd = old_failure(TxnKind::Install, progress(Outcome::Committed, 2));
-        assert_eq!(resumable_failure(&odd, true, false), None, "odd target");
+        assert_eq!(resumable_failure(&odd, true), None, "odd target");
         let beyond = old_failure(TxnKind::Install, progress(Outcome::RolledBack, 4));
-        assert_eq!(resumable_failure(&beyond, true, false), None, "odd step");
+        assert_eq!(resumable_failure(&beyond, true), None, "odd step");
         let uninstall = old_failure(TxnKind::Uninstall, progress(Outcome::Aborted, 1));
-        assert_eq!(resumable_failure(&uninstall, true, true), None);
+        assert_eq!(resumable_failure(&uninstall, true), None);
         // The current format keeps its state: not this conversion's business.
         let mut current = undo.clone();
         current.state = TxnState::Undo;
-        assert_eq!(resumable_failure(&current, true, false), None);
+        assert_eq!(resumable_failure(&current, true), None);
     }
 
     /// Codex r2 P2-6: an old failed record that cannot be resumed is never closed as
-    /// COMMITTED, and a legacy pointer is no excuse to report success over it.
+    /// COMMITTED.
     #[test]
     fn repair_keeps_an_unresumable_old_failure_and_says_so() {
         let env = scratch_env("repair-old-failure");
@@ -548,15 +484,15 @@ mod tests {
         fsx::write_json_atomic(
             &env.install_root.join(atm_install_state::APP_POINTER),
             &AppPointer {
-                current: legacy::legacy_pointer("1.9.0"),
-                previous: Some("2.0.0".into()),
+                current: "3.0.0".into(),
+                previous: None,
             },
         )
         .unwrap();
         // With undo progress but no snapshot, and without any undo progress at all.
         for record in [
             old_failure(TxnKind::Install, progress(Outcome::RolledBack, 2)),
-            old_failure(TxnKind::Legacy, None),
+            old_failure(TxnKind::Activate, None),
         ] {
             fsx::write_json_atomic(&journal, &record).unwrap();
             let before = fs::read(&journal).unwrap();

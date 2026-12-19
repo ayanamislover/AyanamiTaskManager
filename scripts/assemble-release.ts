@@ -124,7 +124,7 @@ function bundledSqliteCrate(): string {
   return `libsqlite3-sys ${match[1]}`;
 }
 
-// 3.x 的升级、转换与保活都按主版本认 3.x（install-state `is_v3`）：2.x 号的候选装上去会被当成 2.x。
+// 3.x 的升级与保活都按主版本认 3.x（install-state `is_v3`）：2.x 号的候选装上去会被当成 2.x。
 if (!isV3(packageJson.version)) throw new Error(`RELEASE_VERSION_NOT_V3: ${packageJson.version}`);
 
 const output = join(root, "output");
@@ -459,9 +459,6 @@ const release = {
   sqlite: bundledSqliteCrate(),
   schema: {
     v3: latestSchema(join(root, "apps", "desktop", "native", "store", "migrations")),
-    // 2.x 数据根里转换器认得的最新迁移（转换时只读打开 L）。
-    legacyRegistry: latestSchema(join(root, "migrations", "registry")),
-    legacyProject: latestSchema(join(root, "migrations", "project")),
   },
   commit: source.gitHead,
   source,

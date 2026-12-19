@@ -1,6 +1,6 @@
 //! `doctor --offline`（06 §6、03 §2.5）：不依赖服务、不发任何请求、不构造 Principal，只读文件。
 //!
-//! 读的东西：转换清单 `conversion.json`、启动状态 `runtime\startup-state.json`、服务描述 `runtime\daemon.json`
+//! 读的东西：转换清单 `conversion.json`、启动状态 `runtime\legacy-data.json`、服务描述 `runtime\daemon.json`
 //! （只看 pid 是否活着，令牌与端口不输出）、整库 `data\atm.sqlite`（只读打开：`app_meta` 的版本与 generation、
 //! 项目数、`PRAGMA quick_check`），以及备份目录里的文件数。`app_meta.cursor_key` 是游标密钥，不读。
 //! 另外报崩溃后的自动恢复（`keepalive`）：安装根 `state\keepalive-task.json` 的登记、`runtime\keepalive.json`
@@ -14,7 +14,7 @@
 
 use crate::discover::{self, Unavailable};
 use crate::i18n;
-use atm_store::conversion::{Layout, ManifestState, read_manifest};
+use atm_store::publication::{LAST_CONVERTING_VERSION, Layout, ManifestState, read_manifest};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -53,9 +53,9 @@ pub fn doctor(root: &Path) -> Report {
         }
     };
 
-    let startup = discover::startup_state(root).map(|s| {
-        problems.push(i18n::doctor_source_choice(&s.reason));
-        json!({ "state": s.state, "since": s.since, "reason": s.reason })
+    let legacy = discover::legacy_data(root).map(|s| {
+        problems.push(i18n::legacy_data(LAST_CONVERTING_VERSION, &s.reason));
+        json!({ "since": s.since, "reason": s.reason })
     });
 
     let damaged = discover::damaged(root).map(|d| {
@@ -97,7 +97,7 @@ pub fn doctor(root: &Path) -> Report {
             "healthy": healthy,
             "problems": problems.clone(),
             "conversion": conversion,
-            "startup_state": startup,
+            "legacy_data": legacy,
             "damaged": damaged,
             "service": service,
             "database": database,

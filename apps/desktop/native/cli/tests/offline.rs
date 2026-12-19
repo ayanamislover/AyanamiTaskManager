@@ -3,7 +3,7 @@
 
 mod support;
 
-use atm_store::conversion::{DamagedState, Layout, StartupState, enter_damaged};
+use atm_store::publication::{DamagedState, Layout, enter_damaged, enter_legacy_data};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -15,19 +15,8 @@ fn cursor_key(root: &Path) -> String {
         .unwrap()
 }
 
-fn write_conflict(root: &Path, reason: &str) {
-    std::fs::create_dir_all(root.join("runtime")).unwrap();
-    let state = StartupState {
-        state: "SOURCE_CONFLICT".into(),
-        since: "2026-10-10T00:00:00.000Z".into(),
-        generation: "G".into(),
-        reason: reason.into(),
-    };
-    std::fs::write(
-        root.join("runtime").join("startup-state.json"),
-        state.to_json(),
-    )
-    .unwrap();
+fn write_legacy(root: &Path, reason: &str) {
+    enter_legacy_data(&Layout::new(root), reason, "2026-10-10T00:00:00.000Z").unwrap();
 }
 
 #[test]
@@ -68,7 +57,7 @@ fn doctor_offline_reads_files_only() {
     assert_eq!(v["service"]["pid_alive"], true, "{v}");
     assert_eq!(v["backups"]["count"], 2, "{v}");
     assert_eq!(v["conversion"]["state"], "MISSING", "{v}");
-    assert_eq!(v["startup_state"], Value::Null);
+    assert_eq!(v["legacy_data"], Value::Null);
     assert_eq!(v["damaged"], Value::Null);
 
     // 不连服务、不改任何文件（也没有留下 -wal / -shm），令牌与游标密钥不出现在输出里。
@@ -216,21 +205,21 @@ fn doctor_offline_reports_problems_with_exit_code_1() {
         "{v}"
     );
 
-    let root = bare_root("cli-doctor-conflict");
-    write_conflict(&root, "2.x 有新的修改");
+    let root = bare_root("cli-doctor-legacy");
+    write_legacy(&root, "没有转换过");
     std::fs::create_dir_all(root.join("runtime")).unwrap();
     std::fs::write(root.join("runtime").join("daemon.json"), b"{not json").unwrap();
     let run = atm_in(&root, &["--json", "doctor", "--offline"]);
     assert_eq!(run.code, 1);
     let v = run.json();
-    assert_eq!(v["startup_state"]["reason"], "2.x 有新的修改", "{v}");
+    assert_eq!(v["legacy_data"]["reason"], "没有转换过", "{v}");
     assert_eq!(v["service"]["descriptor"], "INVALID", "{v}");
     assert_eq!(v["problems"].as_array().unwrap().len(), 2, "{v}");
 }
 
 /// 没有服务：立刻（不等 45 s，开发构建不拉起桌面端）以退出码 4 报出来；status / doctor 附上离线诊断。
 #[test]
-fn an_absent_service_is_reported_with_the_startup_state() {
+fn an_absent_service_is_reported_with_the_reason() {
     let root = bare_root("cli-unavailable");
     let started = Instant::now();
     let run = atm_in(&root, &["--json", "status"]);
@@ -238,7 +227,7 @@ fn an_absent_service_is_reported_with_the_startup_state() {
     assert_eq!(run.code, 4, "{}{}", run.stdout, run.stderr);
     let v = run.json();
     assert_eq!(v["error"]["code"], "ATM_RUNTIME_UNAVAILABLE", "{v}");
-    assert_eq!(v["error"]["startup_state"], Value::Null);
+    assert_eq!(v["error"]["legacy_data"], Value::Null);
     assert_eq!(v["error"]["local"]["database"]["quick_check"], "ok", "{v}");
     let human = atm_in(&root, &["project", "list"]);
     assert_eq!(human.code, 4);
@@ -263,8 +252,8 @@ fn an_absent_service_is_reported_with_the_startup_state() {
     );
     std::fs::remove_file(root.join("runtime").join("daemon.json")).unwrap();
 
-    // 在等用户选数据来源：从启动状态读出原因（不含凭据），任何在线命令都这样报。
-    write_conflict(&root, "2.x 有新的修改");
+    // 只有 2.x 的数据：说清先装哪个版本，任何在线命令都这样报。
+    write_legacy(&root, "没有转换过");
     for args in [
         &["--json", "status"][..],
         &["--json", "task", "list", "ATM"][..],
@@ -272,23 +261,18 @@ fn an_absent_service_is_reported_with_the_startup_state() {
         let run = atm_in(&root, args);
         assert_eq!(run.code, 4, "{args:?}");
         let v = run.json();
-        assert_eq!(v["error"]["code"], "ATM_SOURCE_CONFLICT", "{v}");
+        assert_eq!(v["error"]["code"], "ATM_LEGACY_DATA", "{v}");
+        let message = v["error"]["message"].as_str().unwrap();
         assert!(
-            v["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("2.x 有新的修改"),
+            message.contains("没有转换过") && message.contains("先安装 ATM 3.5.0"),
             "{v}"
         );
-        assert_eq!(
-            v["error"]["startup_state"]["state"], "SOURCE_CONFLICT",
-            "{v}"
-        );
+        assert_eq!(v["error"]["legacy_data"]["reason"], "没有转换过", "{v}");
     }
     let doctor = atm_in(&root, &["doctor"]);
     assert_eq!(doctor.code, 4);
     assert!(
-        doctor.stderr.contains("ATM_SOURCE_CONFLICT"),
+        doctor.stderr.contains("ATM_LEGACY_DATA"),
         "{}",
         doctor.stderr
     );
@@ -339,7 +323,7 @@ fn a_damaged_database_is_reported_at_once() {
             "{v}"
         );
         assert_eq!(v["error"]["damaged"]["since"], at, "{v}");
-        assert_eq!(v["error"]["startup_state"], Value::Null, "{v}");
+        assert_eq!(v["error"]["legacy_data"], Value::Null, "{v}");
     }
     let run = atm_in(&root, &["--json", "doctor", "--offline"]);
     assert_eq!(run.code, 1);

@@ -2,7 +2,7 @@
 //!
 //! - 第一步 [`first_run`]：宿主在启动 runtime 之前调用。没有偏好文件时，立即原子写下
 //!   `{"language": "system", "languageNotice": "undecided", "hadData": <bool>}`；`hadData` 由调用方给
-//!   （`atm_store::conversion::had_data` 的三态口径），本 crate 不依赖存储层。
+//!   （`atm_store::publication::had_data` 的三态口径），本 crate 不依赖存储层。
 //! - 第二步 [`settle_notice`]：第一次进入 `Serving` 时，把 `undecided` 定成 `pending` 或 `none` 并写回。
 //! - 用户操作 [`acknowledge_notice`]：点关闭或切换语言之后记成 `done`。挂载、显示都不写。
 //!

@@ -99,10 +99,8 @@ pub enum Local {
     GetWindowFrame,
     /// 界面贴边的把手按下：交给系统的缩放循环。参数是固定的几个边名（frame::resize_direction）。
     StartWindowResize,
-    /// 服务处在哪一步，数据源冲突时带上原因（07 §7）。服务没开也答得了。
+    /// 服务处在哪一步，停下等用户时带上原因（07 §7）。服务没开也答得了。
     GetDataSource,
-    /// 用户对数据源冲突的选择（`KEEP_V3` / `RECONVERT`）。只有这个可信的 WebView 能发（B2）。
-    ChooseDataSource,
     /// 界面语言的当前状态 `{ preference, resolved, source, notice? }`（ADR-018 第 2 节）。
     GetLanguage,
     /// 保存语言偏好（只认 `system` / `zh-CN` / `en`），立即生效，重建托盘；答新的状态。
@@ -131,7 +129,6 @@ fn method(name: &str) -> Option<Method> {
         "getWindowFrame" => Method::Local(Local::GetWindowFrame),
         "startWindowResize" => Method::Local(Local::StartWindowResize),
         "getDataSource" => Method::Local(Local::GetDataSource),
-        "chooseDataSource" => Method::Local(Local::ChooseDataSource),
         "getLanguage" => Method::Local(Local::GetLanguage),
         "setLanguage" => Method::Local(Local::SetLanguage),
         "ackLanguageNotice" => Method::Local(Local::AckLanguageNotice),
@@ -169,11 +166,7 @@ pub enum Rejected {
 fn arity(method: &Method) -> usize {
     match method {
         Method::Local(
-            Local::SetAutoLaunch
-            | Local::CopyText
-            | Local::ChooseDataSource
-            | Local::StartWindowResize
-            | Local::SetLanguage,
+            Local::SetAutoLaunch | Local::CopyText | Local::StartWindowResize | Local::SetLanguage,
         ) => 1,
         Method::Core("runtimeRequest" | "setMemoryProfile" | "installMcp") => 1,
         Method::Core("manageAgentIntegration") => 2,
@@ -190,9 +183,6 @@ fn arguments_valid(method: &Method, args: &[Value]) -> bool {
         Method::Local(Local::SetAutoLaunch) => args[0].is_boolean(),
         Method::Local(Local::CopyText) => {
             args[0].as_str().is_some_and(|text| text.len() <= 1 << 20)
-        }
-        Method::Local(Local::ChooseDataSource) => {
-            matches!(args[0].as_str(), Some("KEEP_V3" | "RECONVERT"))
         }
         Method::Local(Local::SetLanguage) => args[0]
             .as_str()
@@ -352,7 +342,6 @@ const INIT_SCRIPT: &str = r#"(() => {
     getWindowFrame: () => call("getWindowFrame", []),
     startWindowResize: (edge) => call("startWindowResize", [edge]),
     getDataSource: () => call("getDataSource", []),
-    chooseDataSource: (choice) => call("chooseDataSource", [choice]),
     onDataSourceChange: subscribe(listeners.dataSource),
     getLanguage: () => call("getLanguage", []),
     setLanguage: (preference) => call("setLanguage", [preference]),
@@ -546,41 +535,6 @@ mod tests {
             "1".repeat(MESSAGE_JSON.number + 1)
         );
         assert_eq!(parse(SOURCE, &digits).unwrap_err(), Rejected::Malformed);
-    }
-
-    /// W8h：选数据来源只收两个取值；别的（含大小写不同、数组、对象）在桥上就被拒，到不了宿主。
-    #[test]
-    fn the_data_source_choice_takes_one_of_two_values() {
-        for choice in ["KEEP_V3", "RECONVERT"] {
-            let call = parse(
-                SOURCE,
-                &format!(r#"{{"id":4,"method":"chooseDataSource","args":["{choice}"]}}"#),
-            )
-            .unwrap();
-            assert_eq!(call.method, Method::Local(Local::ChooseDataSource));
-        }
-        for args in [
-            r#"["keep_v3"]"#,
-            r#"["V3"]"#,
-            r#"[1]"#,
-            r#"[]"#,
-            r#"["KEEP_V3","RECONVERT"]"#,
-        ] {
-            assert_eq!(
-                parse(
-                    SOURCE,
-                    &format!(r#"{{"id":4,"method":"chooseDataSource","args":{args}}}"#)
-                ),
-                Err(Rejected::Arguments),
-                "{args}"
-            );
-        }
-        assert_eq!(
-            parse(SOURCE, r#"{"id":5,"method":"getDataSource","args":[]}"#)
-                .unwrap()
-                .method,
-            Method::Local(Local::GetDataSource)
-        );
     }
 
     /// §9 负例「超大消息」：合法 JSON、白名单方法、类型正确的参数，只因体积超限就被拒。

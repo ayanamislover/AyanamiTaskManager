@@ -32,14 +32,13 @@ type UpdateStatus = {
 };
 type DataSourceState =
   | {
-      state: "SOURCE_CONFLICT";
-      cause: "CHANGED" | "UNREADABLE" | "LEGACY_GONE" | "OTHER_SOURCE" | "RECORD";
+      /** 只有 2.x 的数据（ATM-D-806）：不服务、不动文件，要用户先装 `version` 转换一次。 */
+      state: "LEGACY_DATA";
       reason: string;
-      since: string;
-      error: string | null;
+      version: string;
+      dataDir: string;
     }
-  | { state: "STARTING"; choosing: boolean; error?: string | null }
-  | { state: "SERVING" | "UNAVAILABLE"; choosing: false; error: string | null }
+  | { state: "STARTING" | "SERVING" | "UNAVAILABLE" }
   | {
       /** 已发布的库读不出（W8f-3）：不服务、不动文件，等用户退出后运行 `command`（atm.exe 的完整路径）。 */
       state: "DAMAGED";
@@ -113,7 +112,6 @@ type DesktopBridge = LanguageBridge & {
   onWindowMaximizedChange(listener: (maximized: boolean) => void): () => void;
   onNavigate(listener: (route: string) => void): () => void;
   getDataSource(): Promise<DataSourceState>;
-  chooseDataSource(choice: "KEEP_V3" | "RECONVERT"): Promise<DataSourceState>;
   onDataSourceChange(listener: (state: DataSourceState) => void): () => void;
 };
 

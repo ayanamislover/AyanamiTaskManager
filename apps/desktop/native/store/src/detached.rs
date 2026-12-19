@@ -425,7 +425,7 @@ impl Drop for Scratch {
 }
 
 /// 删握着的目录；不空就等一会儿再试（最多约 1 s）。副本旁边会冒出别的程序的临时文件（实测有 `DB.SQLITE-SHM.tmp`，
-/// 随建随删，见 `conversion.rs` 的 `publication_digest`），它还在时目录删不掉。那个文件不是我们的，不删它，等它自己消失；
+/// 随建随删，见 `publication.rs` 的 `publication_digest`），它还在时目录删不掉。那个文件不是我们的，不删它，等它自己消失；
 /// 等不到就留着目录，下次清扫。
 fn delete_dir_patiently(dir: &os::Handle) {
     const ERROR_DIR_NOT_EMPTY: i32 = 145;

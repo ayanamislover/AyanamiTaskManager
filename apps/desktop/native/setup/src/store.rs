@@ -140,7 +140,6 @@ pub fn new_txn_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::legacy::legacy_pointer;
     use atm_install_state::TxnKind;
 
     fn scratch_env(name: &str) -> Env {
@@ -166,15 +165,14 @@ mod tests {
         }
     }
 
-    /// W4i peer r4 P1-01：setup 自己写出的事务与 `app.json` 都读得回来，包括 `legacy:` 引用——迁移
-    /// （`from = legacy:1.x`，之后 `previous = legacy:1.x`）、反向迁移（`to = legacy:1.x`，之后
-    /// `current = legacy:1.x`）、普通更新与回滚。读不回来时恢复、维护、回滚与正常准入都会停在「状态损坏」。
+    /// W4i peer r4 P1-01：setup 自己写出的事务与 `app.json` 都读得回来，包括 3.5.0 及之前的 setup
+    /// 留下的 `legacy:` 引用（迁移、反向迁移）。读不回来时恢复、维护、回滚与正常准入都会停在「状态损坏」。
     #[test]
     fn every_state_setup_writes_reads_back() {
         let env = scratch_env("store-read-back");
         fs::create_dir_all(env.state_dir()).unwrap();
         let store = Store::new(&env);
-        let legacy = legacy_pointer("1.4.0");
+        let legacy = format!("{}1.4.0", atm_install_state::LEGACY_PREFIX);
         for (from, to, kind) in [
             (Some(legacy.clone()), "3.0.0".to_string(), TxnKind::Migrate),
             (Some("3.0.0".to_string()), legacy.clone(), TxnKind::Legacy),

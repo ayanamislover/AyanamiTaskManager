@@ -173,7 +173,7 @@ describe("错误目录", () => {
   });
 
   it("界面自己写提示的码：两种语言都取目录", () => {
-    for (const code of ["SOURCE_CONFLICT", "SOURCE_CHOICE_RUNNING", "ATM_BRIDGE_FAILED"] as const) {
+    for (const code of ["LEGACY_DATA_ONLY", "ATM_BRIDGE_FAILED"] as const) {
       const error = Object.assign(new Error("宿主的中文"), { code });
       expect(i18nFor("zh-CN").errorText(error)).toBe(zh.override[code]);
       expect(i18nFor("en").errorText(error)).toBe(en.override[code]);
@@ -189,9 +189,9 @@ describe("错误目录", () => {
     const code = { ...real.code };
     delete code.STORE_BUSY;
     const override = { ...real.override };
-    delete override.SOURCE_CONFLICT;
+    delete override.LEGACY_DATA_ONLY;
     expect(codesWithoutEnglish({ code, override }).sort()).toEqual([
-      "SOURCE_CONFLICT",
+      "LEGACY_DATA_ONLY",
       "STORE_BUSY",
     ]);
   });
