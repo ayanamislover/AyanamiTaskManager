@@ -6,6 +6,8 @@
 //!
 //! - `N` 里服务会打开的发布物：已应用的迁移都是这个构建认得的（[`crate::check_applied`]），不是更新的 3.x 写的；
 //! - 只有没转换过的 2.x 数据（[`Startup::LegacyOnly`]）时拒绝（`LEGACY_DATA_ONLY`）：这个版本不带转换（ATM-D-806）。
+//!   续做完没做完的隔离就会变成这样的，同样拒绝；
+//! - 3.x 的发布物对不上清单、旁边还有 2.x 数据（[`Startup::Untrusted`]）时拒绝（`V3_DATA_UNTRUSTED`）：切换过去也服务不了。
 //!
 //! 结论里的 `startup` 是 [`crate::publication::decide`] 此刻的判定（同样只读），报告给 setup 看。
 
@@ -51,6 +53,7 @@ fn startup_name(s: &Startup) -> &'static str {
         Startup::Restart { .. } => "RESTART",
         Startup::FinishPublishing { .. } => "FINISH_PUBLISHING",
         Startup::Quarantine { .. } => "QUARANTINE",
+        Startup::Untrusted { .. } => "UNTRUSTED",
         Startup::Damaged { .. } => "DAMAGED",
         Startup::Published(_) => "PUBLISHED",
     }
@@ -69,8 +72,25 @@ pub fn run(n: &Path, legacy: &Path, scratch: &Path) -> Result<Report, Failure> {
     {
         return Err(fail("V3_BUSY", "v3", reason.clone()));
     }
-    if let Startup::LegacyOnly { reason } = &startup {
-        return Err(fail("LEGACY_DATA_ONLY", "legacy", reason.clone()));
+    match &startup {
+        Startup::LegacyOnly { reason } => {
+            return Err(fail("LEGACY_DATA_ONLY", "legacy", reason.clone()));
+        }
+        Startup::ResumeSeal if legacy_exists => {
+            return Err(fail(
+                "LEGACY_DATA_ONLY",
+                "legacy",
+                "setting aside the 3.x data was interrupted; only the 2.x data is left once it completes",
+            ));
+        }
+        Startup::Untrusted { generation, reason } => {
+            return Err(fail(
+                "V3_DATA_UNTRUSTED",
+                "v3",
+                format!("generation {generation}: {reason}"),
+            ));
+        }
+        _ => {}
     }
     let mut databases = Vec::new();
 

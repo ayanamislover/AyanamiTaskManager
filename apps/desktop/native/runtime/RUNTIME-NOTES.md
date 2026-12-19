@@ -1,6 +1,6 @@
 # atm-runtime：3.x 无头运行时（W4i）
 
-> 2.x 的转换、权威比较、数据源冲突与选择，以及对应的用例和冒烟脚本已于 ATM-D-806 移除。现在的启动判定只有：ResumeSeal / Quarantine → FreshInstall / Restart → FinishPublishing → Published → 开放入口；只有 2.x 的数据时停下（`BootError::LegacyData`，写 `runtime\legacy-data.json`），什么都不建。
+> 2.x 的转换、权威比较、数据源冲突与选择，以及对应的用例和冒烟脚本已于 ATM-D-806 移除。现在的启动判定只有：ResumeSeal / Quarantine → FreshInstall / Restart → FinishPublishing → Published → 开放入口；只有 2.x 的数据时停下（`BootError::LegacyData`，写 `runtime\legacy-data.json`），什么都不建。转换到一半的清单与 staging 原样保留，旧根在不在都一样。旧根还在而发布物对不上清单时不隔离：`Startup::Untrusted` 按损坏报（`BootError::Damaged`），数据留在原处等 `atm recover --offline`，安装探测也据此在切换之前拒绝。
 
 `atm-runtime` 是 ATM 3 单进程服务的运行时库：准入 → 启动判定 / 转换 → 权威判定 → 开放 Agent 入口 → 调度。
 正式宿主（`atm-host`，W5a 起）链接这个库，在自己的进程里跑服务；`atm-runtime.exe` 是开发与端到端用例用的无头二进制，不进安装包。

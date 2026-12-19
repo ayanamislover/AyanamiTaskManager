@@ -6,7 +6,7 @@
 //! 一次恢复：
 //! 1. 选中的整库备份逐项核对，不依赖库里的备份目录表（当前库可能已经坏了）：manifest 的格式、id、库文件的 sha256 与大小、
 //!    附件摘要、`quick_check`、迁移集合与本程序一致、`app_meta.generation` 与发布清单 `M` 一致（不一致的话启动判定会把它
-//!    整个隔离掉）。
+//!    整个隔离掉）。`M` 缺失或损坏时按权威记录 `A` 里的那一代核对，换进来之后重写 `M`。
 //! 2. 写意图 `N\runtime\recover.json`。之后任何一步中断，再跑一次 recover 按意图续做；宿主看到意图就不启动。
 //! 3. 把备份复制进 `N\recover-staging\data\`，复制后再核对一遍。
 //! 4. 从当前库（读得了的话）取出手机同步与派单的账本（05 §6）：`sync_processed` 取并集、`sync_state.cursor` 保留当前的、
@@ -26,7 +26,9 @@ use crate::backup::{
     side_reader,
 };
 use crate::events::{EventError, append_global, ulid};
-use crate::publication::{Layout, ManifestState, clear_damaged, read_manifest};
+use crate::publication::{
+    Layout, ManifestState, authority_generation, clear_damaged, read_manifest, rewrite_manifest,
+};
 use crate::restore::allocate_generation;
 use atm_install_state::is_path_name;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -135,8 +137,16 @@ fn published_generation(layout: &Layout) -> Result<String> {
             m.generation,
             m.phase.as_str()
         ))),
-        ManifestState::Missing => Err(RecoverError::NotPublished("the manifest is missing".into())),
-        ManifestState::Corrupt => Err(RecoverError::NotPublished("the manifest is corrupt".into())),
+        state => authority_generation(layout).ok_or_else(|| {
+            RecoverError::NotPublished(format!(
+                "the manifest is {} and the authority record names no 3.x generation",
+                if state == ManifestState::Missing {
+                    "missing"
+                } else {
+                    "corrupt"
+                }
+            ))
+        }),
     }
 }
 
@@ -448,7 +458,7 @@ pub fn recover_with(
         write_intent(layout, &intent)?;
         stage(&checked, &staging)?;
         keep_vault_keys(&data, &staging.join("data"))?;
-        let ledgers = harvest(&layout.database());
+        let ledgers = harvest(&layout.database(), &generation);
         intent.ledgers_lost = ledgers.is_none();
         write_intent(layout, &intent)?;
         finish_staged(
@@ -473,6 +483,14 @@ pub fn recover_with(
         fs::rename(staging.join("data"), &data)?;
     }
     let _ = fs::remove_dir_all(&staging);
+    if !matches!(read_manifest(layout), ManifestState::Present(_)) {
+        // 读不出的那份留在隔离目录里，再按换进来的这一代重写。
+        let broken = layout.manifest();
+        if broken.exists() {
+            fs::copy(&broken, quarantine.join("conversion.json"))?;
+        }
+        rewrite_manifest(layout, &generation, &intent.at)?;
+    }
     write_marker(layout, &intent)?;
     fs::remove_file(layout.runtime().join(INTENT))?;
     // 恢复完了：桥和 CLI 不该再报 DATABASE_DAMAGED（W8h）。删不掉也不算恢复失败，下次启动能服务时宿主还会删。
@@ -531,7 +549,7 @@ type RequestRow = (
     Option<String>,
 );
 
-/// 当前库里的手机同步与派单账本（05 §6）。读不了就是 None。
+/// 当前库里的手机同步与派单账本（05 §6）。读不了、或库不是要恢复的这一代，就是 None。
 struct Ledgers {
     processed: Vec<(i64, String)>,
     cursor: Option<String>,
@@ -540,13 +558,19 @@ struct Ledgers {
     lost_before: Option<String>,
 }
 
-fn harvest(db: &Path) -> Option<Ledgers> {
+fn harvest(db: &Path, generation: &str) -> Option<Ledgers> {
     if !db.is_file() {
         return None;
     }
     let c = side_reader(db).ok()?;
     let check: String = c.query_row("PRAGMA quick_check", [], |r| r.get(0)).ok()?;
     if check != "ok" {
+        return None;
+    }
+    let own: String = c
+        .query_row("SELECT generation FROM app_meta", [], |r| r.get(0))
+        .ok()?;
+    if own != generation {
         return None;
     }
     let processed = c

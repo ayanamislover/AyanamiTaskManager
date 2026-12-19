@@ -307,9 +307,11 @@ pub fn start(o: &Options) -> Result<Serving, BootError> {
                 cv::seal(&layout, Seal::Quarantine, &at).map_err(failed)?;
                 continue;
             }
-            Startup::Damaged { generation, reason } => {
+            Startup::Damaged { generation, reason } | Startup::Untrusted { generation, reason } => {
                 // 不封存、不隔离、不重建：3.0 里的写入只能从这一代的备份找回（W8f-3）。
                 eprintln!("atm-runtime: generation {generation} cannot be served: {reason}");
+                // 「只有 2.x 数据」的记录不再成立；CLI 与桥先读它，留着会盖住损坏状态。
+                cv::clear_legacy_data(&layout).map_err(failed)?;
                 return Err(BootError::Damaged { generation, reason });
             }
             Startup::FreshInstall => {
@@ -329,6 +331,7 @@ pub fn start(o: &Options) -> Result<Serving, BootError> {
             }
             Startup::LegacyOnly { reason } => {
                 // 桥与 CLI 据此告诉 Agent 要用户处理，而不是一直等。
+                cv::clear_damaged(&layout).map_err(failed)?;
                 cv::enter_legacy_data(&layout, &reason, &at).map_err(failed)?;
                 return Err(BootError::LegacyData { reason });
             }

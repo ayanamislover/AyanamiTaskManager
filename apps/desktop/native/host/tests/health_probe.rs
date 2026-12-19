@@ -212,6 +212,35 @@ fn only_2x_data_fails_the_probe_and_creates_nothing() {
     assert!(!install.n().exists(), "the probe created N");
 }
 
+/// 已转换过的 3.x、旧 2.x 目录还在、3.x 的清单损坏：切换过去服务不了，探测就拒绝；两个根逐文件不变。
+#[test]
+fn untrusted_3x_data_beside_a_2x_root_fails_the_probe_and_is_left_alone() {
+    let install = Install::new("untrusted");
+    legacy_root(&install.legacy());
+    let layout = published(&install.n());
+    fs::write(layout.manifest(), b"{half").unwrap();
+    install.journal("txn-1", VERSION, "PROBE");
+    let (n, l) = (install.n(), install.legacy());
+    let before = fingerprint(&[&n, &l]);
+    let lock = install.hold_lock();
+    assert_eq!(install.probe("txn-1"), 4);
+    drop(lock);
+    assert!(
+        fingerprint(&[&n, &l]) == before,
+        "the probe changed the data"
+    );
+    let report = install.report("txn-1").expect("the report");
+    assert_eq!(
+        (&report["ok"], &report["code"], &report["scope"]),
+        (
+            &Value::Bool(false),
+            &Value::from("V3_DATA_UNTRUSTED"),
+            &Value::from("v3")
+        ),
+        "{report}"
+    );
+}
+
 #[test]
 fn data_this_version_cannot_open_fails_the_probe_with_a_code_and_a_scope() {
     let install = Install::new("future");

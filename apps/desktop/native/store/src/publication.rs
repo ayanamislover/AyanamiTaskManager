@@ -536,13 +536,16 @@ pub enum Startup {
     /// `L` 里有 2.x 数据，`N` 里没有可以服务的 3.x 数据（或者回退到 2.x 之后以 2.x 为准）。这个版本不带转换：
     /// 不建空库、不动 `L` 也不动 `N`，告诉用户先装 [`LAST_CONVERTING_VERSION`] 转换一次。
     LegacyOnly { reason: String },
-    /// S3：一次没做完的发布（`M` 停在改名之前）：[`discard_attempt`] 后重新判定。
+    /// S3：一次没做完的全新安装（`M` 没有 `source_root`、停在改名之前）：[`discard_attempt`] 后重新判定。
     Restart { generation: String },
     /// S4：`M` 停在 PUBLISHING，发布物的 generation 与文件摘要都与 `M` 一致：[`finish_publishing`]。
     FinishPublishing { generation: String },
     /// S4 的另一支与 S5：发布物不可信（身份不一致、读不出，或 `M` 缺失 / 损坏）。
-    /// [`seal`]`(Quarantine)` 后重新判定。`M` 缺失或损坏时发布物绝不打开。
+    /// [`seal`]`(Quarantine)` 后重新判定。`M` 缺失或损坏时发布物绝不打开。`L` 还在时不走这条（[`Startup::Untrusted`]）。
     Quarantine { reason: String },
+    /// 同样是发布物不可信，但 `L` 里还有 2.x 数据：隔离走之后只剩 2.x 数据，会让用户以为从没转换过。不动任何文件，
+    /// 和 [`Startup::Damaged`] 一样报损坏，等用户用 `atm recover --offline` 从备份恢复。
+    Untrusted { generation: String, reason: String },
     /// S6：`M` 是 PUBLISHED，库内 generation 一致：开放入口。
     Published(Manifest),
     /// S6 之前：`M` 是 PUBLISHED，可这一代的库缺失或读不出（页损坏、被别的程序锁着）。3.0 里可能已经有用户写入，
@@ -728,7 +731,32 @@ pub fn decide(layout: &Layout, legacy_exists: bool) -> Startup {
 }
 
 /// 同 [`decide`]，副本放在 `scratch`：安装探测连 `N\runtime` 也不许写，副本放在安装根。
+///
+/// `L` 还在时，隔离发布物、丢弃空库的尝试都必然以「只有 2.x 的数据」收场：直接给出结论，不先挪走或删掉 `N` 里的东西。
 pub fn decide_reading(layout: &Layout, legacy_exists: bool, scratch: &Path) -> Startup {
+    match judge(layout, legacy_exists, scratch) {
+        Startup::Quarantine { reason } if legacy_exists => match read_manifest(layout) {
+            // 停在 PUBLISHING 的这一代从没服务过，里面没有用户写入：由能转换的版本重来。
+            ManifestState::Present(m) if m.phase == Phase::Publishing => {
+                Startup::LegacyOnly { reason }
+            }
+            ManifestState::Present(m) => Startup::Untrusted {
+                generation: m.generation,
+                reason,
+            },
+            _ => Startup::Untrusted {
+                generation: authority_generation(layout).unwrap_or_else(|| "unknown".into()),
+                reason,
+            },
+        },
+        Startup::Restart { .. } if legacy_exists => Startup::LegacyOnly {
+            reason: not_converted(layout),
+        },
+        other => other,
+    }
+}
+
+fn judge(layout: &Layout, legacy_exists: bool, scratch: &Path) -> Startup {
     if layout.seal_intent().exists() {
         return Startup::ResumeSeal;
     }
@@ -766,20 +794,19 @@ pub fn decide_reading(layout: &Layout, legacy_exists: bool, scratch: &Path) -> S
                 ),
             }
         }
-        // 之前的版本转换到一半：这里续不了，原样留给能转换的版本。
-        _ if !published
-            && m.phase != Phase::Published
-            && m.source_root.is_some()
-            && legacy_exists =>
-        {
+        // 之前的版本转换到一半：这里续不了，清单与暂存原样留给能转换的版本。`L` 这时不在（被移走、改了路径、盘没挂上）
+        // 也一样：暂存里可能是仅存的一份。
+        _ if !published && m.phase != Phase::Published && m.source_root.is_some() => {
             Startup::LegacyOnly {
                 reason: format!(
-                    "the conversion of the 2.x data stopped at {}",
-                    m.phase.as_str()
+                    "the conversion of the 2.x data in {} stopped at {}; its unfinished copy is kept in {}",
+                    m.source_root.as_deref().unwrap_or_default(),
+                    m.phase.as_str(),
+                    layout.staging(&m.generation).display()
                 ),
             }
         }
-        // 改名之前被打断：什么都没发布，按 S3 丢弃后重新判定。
+        // 全新安装在改名之前被打断：什么都没发布，按 S3 丢弃后重新判定。
         Phase::Snapshot | Phase::Import | Phase::Verify | Phase::Failed => {
             Startup::Restart { generation }
         }
@@ -851,6 +878,37 @@ fn not_converted(layout: &Layout) -> String {
 /// `L` 一个字节都没动，照常服务不会丢东西。
 fn legacy_is_authority(layout: &Layout) -> bool {
     matches!(read_authority(layout), AuthorityState::Present(a) if a.authority == "legacy")
+}
+
+/// `A` 记着的 3.x 这一代。`M` 缺失或损坏时靠它认出该用哪一代的备份。
+pub(crate) fn authority_generation(layout: &Layout) -> Option<String> {
+    match read_authority(layout) {
+        AuthorityState::Present(a) if a.authority == "v3" => {
+            a.generation.filter(|g| is_path_name(g))
+        }
+        _ => None,
+    }
+}
+
+/// 离线恢复换进了 `generation` 的备份、而 `M` 缺失或损坏：按换进来的发布物重写一份 PUBLISHED 的 `M`。
+pub(crate) fn rewrite_manifest(layout: &Layout, generation: &str, at: &str) -> std::io::Result<()> {
+    write_manifest(
+        layout,
+        &Manifest {
+            converter_version: CONVERTER_VERSION.to_string(),
+            source_root: None,
+            source_files: Vec::new(),
+            business_digest: BTreeMap::new(),
+            accepted_unconvertible: Vec::new(),
+            generation: generation.to_string(),
+            phase: Phase::Published,
+            verify_digest: None,
+            publication_digest: Some(publication_digest(&layout.data())?),
+            started_at: at.to_string(),
+            published_at: Some(at.to_string()),
+            failure: None,
+        },
+    )
 }
 
 // ---------------------------------------------------------------- 封存与隔离

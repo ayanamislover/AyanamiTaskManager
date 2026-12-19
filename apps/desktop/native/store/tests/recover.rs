@@ -433,6 +433,73 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// 清单损坏或缺失：按权威记录里的这一代恢复，换进来之后重写清单；中断在任何一步都续得完。权威记录也认不出这一代时
+/// 拒绝，什么都不改。
+#[test]
+fn a_store_with_a_broken_manifest_is_recovered_by_its_authority_record() {
+    for broken in [Some(&b"{half"[..]), None] {
+        for step in [None, Some(Step::Staged), Some(Step::Quarantined)] {
+            let name = format!("manifest-{}-{step:?}", broken.is_some());
+            let w = world(&name);
+            match broken {
+                Some(bytes) => std::fs::write(w.layout.manifest(), bytes).unwrap(),
+                None => std::fs::remove_file(w.layout.manifest()).unwrap(),
+            }
+            if let Some(step) = step {
+                recover::recover_with(&w.layout, &w.backup, options(), &mut |s| s != step)
+                    .unwrap_err();
+                assert!(!matches!(
+                    cv::read_manifest(&w.layout),
+                    ManifestState::Present(_)
+                ));
+            }
+            let r = recover::recover(&w.layout, &w.backup, options()).unwrap();
+            assert!(!r.ledgers_lost, "{name}: the store itself was readable");
+            assert_eq!(
+                std::fs::read(r.quarantine.join("conversion.json"))
+                    .ok()
+                    .as_deref(),
+                broken,
+                "{name}"
+            );
+            for legacy in [false, true] {
+                match cv::decide(&w.layout, legacy) {
+                    Startup::Published(m) => assert_eq!(m.generation, GEN, "{name}"),
+                    other => panic!("{name}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    let w = world("manifest-and-authority");
+    std::fs::write(w.layout.manifest(), b"{half").unwrap();
+    std::fs::remove_file(w.layout.authority()).unwrap();
+    let before = tree(&w.layout.root);
+    assert!(matches!(
+        recover::recover(&w.layout, &w.backup, options()),
+        Err(RecoverError::NotPublished(_))
+    ));
+    assert!(tree(&w.layout.root) == before);
+}
+
+/// 当前库是另一代的：它的手机同步与派单账本不并进恢复出来的库，按丢失处理。
+#[test]
+fn ledgers_of_another_generation_are_not_merged() {
+    let w = world("other-generation");
+    open(&w.layout)
+        .execute("UPDATE app_meta SET generation = 'OTHER'", [])
+        .unwrap();
+    let r = recover::recover(&w.layout, &w.backup, options()).unwrap();
+    assert!(r.ledgers_lost);
+    assert_eq!(
+        strings(
+            &open(&w.layout),
+            "SELECT command_id FROM sync_processed ORDER BY ord"
+        ),
+        ["cmd-1"]
+    );
+}
+
 /// W8h：`runtime\damaged.json` 的读写。同一 generation 再记保留最早的时间；换了 generation 重新计时；
 /// 文件在却读不出或内容不对仍算损坏（原因写明），删掉之后才是没有；本来就没有时删也不算错。
 #[test]

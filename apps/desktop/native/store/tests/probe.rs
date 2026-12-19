@@ -252,6 +252,111 @@ fn only_2x_data_is_refused() {
     assert!(refused(&n).contains("IMPORT"));
 }
 
+/// 切换过去必然服务不了的组合在探测时就拒绝，`N`、`L` 逐文件不变（[`probe`] 核对）：旁边有 2.x 数据时，3.x 的清单
+/// 损坏、缺失、代际对不上，隔离做到一半，以及丢弃后只剩 2.x 数据的空库尝试。没有 2.x 数据时这些都自己收得了场，放行。
+#[test]
+fn data_that_would_leave_only_2x_behind_is_refused_before_the_switch() {
+    type Break = fn(&Layout, &cv::Manifest);
+    let cases: [(&str, Break, (&str, &str), &str); 6] = [
+        (
+            "manifest-corrupt",
+            |n, _| fs::write(n.manifest(), b"{half").unwrap(),
+            ("V3_DATA_UNTRUSTED", "v3"),
+            "QUARANTINE",
+        ),
+        (
+            "manifest-missing",
+            |n, _| fs::remove_file(n.manifest()).unwrap(),
+            ("V3_DATA_UNTRUSTED", "v3"),
+            "QUARANTINE",
+        ),
+        (
+            "other-generation",
+            |n, m| {
+                let m = cv::Manifest {
+                    generation: "01K0000000000000000000000X".into(),
+                    ..m.clone()
+                };
+                cv::write_manifest(n, &m).unwrap();
+            },
+            ("V3_DATA_UNTRUSTED", "v3"),
+            "QUARANTINE",
+        ),
+        (
+            "published-files-differ",
+            |n, m| {
+                let m = cv::Manifest {
+                    phase: cv::Phase::Publishing,
+                    published_at: None,
+                    publication_digest: Some("0".repeat(64)),
+                    ..m.clone()
+                };
+                cv::write_manifest(n, &m).unwrap();
+            },
+            ("LEGACY_DATA_ONLY", "legacy"),
+            "QUARANTINE",
+        ),
+        (
+            "seal-interrupted",
+            |n, _| {
+                cv::seal_with(n, cv::Seal::Quarantine, AT, &mut |s| {
+                    s != cv::SealStep::Moved
+                })
+                .unwrap_err();
+            },
+            ("LEGACY_DATA_ONLY", "legacy"),
+            "RESUME_SEAL",
+        ),
+        (
+            "fresh-attempt",
+            |n, m| {
+                fs::remove_dir_all(n.data()).unwrap();
+                let m = cv::Manifest {
+                    phase: cv::Phase::Publishing,
+                    published_at: None,
+                    ..m.clone()
+                };
+                cv::write_manifest(n, &m).unwrap();
+            },
+            ("LEGACY_DATA_ONLY", "legacy"),
+            "RESTART",
+        ),
+    ];
+    for (name, damage, refusal, alone) in cases {
+        let d = dir(&format!("untrusted-{name}"));
+        let (n, l) = (d.join("n"), d.join("l"));
+        let layout = Layout::new(&n);
+        let m = cv::fresh_install(&layout, G, AT).unwrap();
+        damage(&layout, &m);
+        assert_eq!(probe(&n, &l).unwrap().startup, alone, "{name}");
+        legacy_root(&l);
+        let e = probe(&n, &l).unwrap_err();
+        assert_eq!((e.code, e.scope), refusal, "{name}: {e:?}");
+    }
+}
+
+/// 之前的版本转换到一半、旧根已经不在：切换过去也停在 LegacyOnly，探测同样拒绝。
+#[test]
+fn a_half_done_conversion_without_its_2x_root_is_refused() {
+    let d = dir("half-converted-no-root");
+    let (n, l) = (d.join("n"), d.join("l"));
+    let layout = Layout::new(&n);
+    let done = cv::fresh_install(&layout, G, AT).unwrap();
+    fs::remove_dir_all(layout.data()).unwrap();
+    cv::write_manifest(
+        &layout,
+        &cv::Manifest {
+            phase: cv::Phase::Publishing,
+            published_at: None,
+            source_root: Some(l.to_string_lossy().into_owned()),
+            ..done
+        },
+    )
+    .unwrap();
+    let e = probe(&n, &l).unwrap_err();
+    assert_eq!((e.code, e.scope), ("LEGACY_DATA_ONLY", "legacy"), "{e:?}");
+}
+
 /// 已发布的 3.0 库：迁移都认得才行；更新的 3.x 写过的库（多出这个构建没有的迁移）拒绝。旁边留着旧的 `L` 不碍事。
 #[test]
 fn a_published_store_must_carry_only_migrations_this_build_knows() {

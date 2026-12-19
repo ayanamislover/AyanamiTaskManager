@@ -335,6 +335,189 @@ fn a_half_done_conversion_is_left_for_the_version_that_can_finish_it() {
     }
 }
 
+/// 同上，但这一次 2.x 的旧根不在：被移走、`ATM_DATA_DIR` 指到别处、或只剩共享的 Agent 文档。暂存里可能是仅存的
+/// 一份：清单与暂存逐字节不变，不当成没做完的全新安装丢掉，也不建空库。
+#[test]
+fn a_half_done_conversion_is_kept_when_its_2x_root_is_gone() {
+    for case in ["missing", "moved", "documents-only"] {
+        let d = dir(&format!("half-converted-{case}"));
+        let n = d.join("N");
+        let source = d.join("L-source");
+        let l = match case {
+            "moved" => d.join("L-elsewhere"),
+            _ => source.clone(),
+        };
+        if case == "documents-only" {
+            std::fs::create_dir_all(l.join("docs")).unwrap();
+            std::fs::create_dir_all(l.join("skills")).unwrap();
+            std::fs::write(l.join("ATM_AGENT_GUIDE.md"), "guide").unwrap();
+        }
+        let layout = Layout::new(&n);
+        let done = cv::fresh_install(&layout, INTERRUPTED, T).unwrap();
+        std::fs::create_dir_all(layout.staging(INTERRUPTED)).unwrap();
+        std::fs::rename(layout.data(), layout.staging(INTERRUPTED).join("data")).unwrap();
+        std::fs::create_dir_all(layout.staging(INTERRUPTED).join("data/artifacts/P1")).unwrap();
+        std::fs::write(
+            layout
+                .staging(INTERRUPTED)
+                .join("data/artifacts/P1/only.txt"),
+            "the only copy",
+        )
+        .unwrap();
+        std::fs::remove_file(layout.authority()).unwrap();
+        for phase in [
+            cv::Phase::Snapshot,
+            cv::Phase::Import,
+            cv::Phase::Verify,
+            cv::Phase::Publishing,
+            cv::Phase::Failed,
+        ] {
+            cv::write_manifest(
+                &layout,
+                &cv::Manifest {
+                    phase,
+                    published_at: None,
+                    source_root: Some(source.to_string_lossy().into_owned()),
+                    ..done.clone()
+                },
+            )
+            .unwrap();
+            let manifest = std::fs::read(layout.manifest()).unwrap();
+            let staging = tree(&n.join("staging"));
+            let reason = legacy_only(&n, &l);
+            assert!(
+                reason.contains(phase.as_str()) && reason.contains(&source.display().to_string()),
+                "{case}: {reason}"
+            );
+            assert_eq!(
+                std::fs::read(layout.manifest()).unwrap(),
+                manifest,
+                "{case}"
+            );
+            assert!(
+                tree(&n.join("staging")) == staging,
+                "{case}: staging changed"
+            );
+            assert!(
+                !layout.data().exists(),
+                "{case}: an empty database was created"
+            );
+            assert!(!layout.authority().exists(), "{case}");
+        }
+    }
+}
+
+/// 3.x 的清单损坏、缺失或对不上库，旁边还留着 2.x 的旧根：不把 3.x 的数据隔离走再说「只有 2.x 的数据」，按损坏
+/// 停在原地；`atm recover --offline` 从这一代的备份恢复之后照常服务。
+#[test]
+fn untrusted_3x_data_beside_an_old_2x_root_is_reported_damaged_and_recoverable() {
+    use atm_store::recover::{self, RecoverOptions};
+    for case in ["corrupt", "missing", "other-generation"] {
+        let d = dir(&format!("untrusted-{case}"));
+        let (n, l) = (d.join("N"), legacy_root(&d));
+        let layout = Layout::new(&n);
+        cv::fresh_install(&layout, "G1", T).unwrap();
+        let store =
+            atm_store::Store::open(&layout.database(), atm_store::Config::default()).unwrap();
+        let id = atm_store::backup::create_backup(&store, &n.join("backups"), "MANUAL", T)
+            .unwrap()
+            .id;
+        drop(store);
+        match case {
+            "corrupt" => std::fs::write(layout.manifest(), b"{half").unwrap(),
+            "missing" => std::fs::remove_file(layout.manifest()).unwrap(),
+            _ => {
+                let c = rusqlite::Connection::open(layout.database()).unwrap();
+                c.execute("UPDATE app_meta SET generation = 'G2'", [])
+                    .unwrap();
+            }
+        }
+        // 先前停在「只有 2.x 数据」时留下的记录：进入损坏之后不能再盖住它（CLI 与桥先读它）。
+        cv::enter_legacy_data(&layout, "stale", T).unwrap();
+        let held = |n: &std::path::Path| {
+            (
+                tree(&n.join("data")),
+                tree(&n.join("backups")),
+                std::fs::read(n.join("conversion.json")).ok(),
+                std::fs::read(n.join("authority.json")).ok(),
+                tree(&l),
+            )
+        };
+        let before = held(&n);
+        for _ in 0..2 {
+            let events = Events::default();
+            match atm_runtime::start(&options(&n, &l, &events)) {
+                Err(BootError::Damaged { generation, .. }) => assert_eq!(generation, "G1"),
+                Err(other) => panic!("{case}: {other}"),
+                Ok(_) => panic!("{case}: served untrusted data"),
+            }
+            assert_eq!(events.take(), [Event::Admitted], "{case}");
+            assert!(held(&n) == before, "{case}: something changed");
+            assert!(!n.join("quarantine").exists(), "{case}");
+            assert_eq!(cv::read_legacy_data(&layout), None, "{case}");
+        }
+
+        let listed = recover::candidates(&layout).unwrap();
+        assert!(
+            listed.iter().any(|c| c.id == id && c.problem.is_none()),
+            "{case}: {listed:?}"
+        );
+        let done = recover::recover(
+            &layout,
+            &id,
+            RecoverOptions {
+                at: "2026-12-02T00:00:00.000Z",
+                pin_until: "2027-01-02T00:00:00.000Z",
+            },
+        )
+        .unwrap();
+        assert!(done.quarantine.join("data/atm.sqlite").is_file(), "{case}");
+        assert_eq!(
+            std::fs::read(done.quarantine.join("conversion.json")).ok(),
+            (case == "corrupt").then(|| b"{half".to_vec()),
+            "{case}: the broken manifest is kept"
+        );
+        let s = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
+        assert_eq!(s.generation(), "G1", "{case}");
+        s.stop(&|_| {});
+    }
+}
+
+/// 反过来：停在「只有 2.x 数据」时，之前的损坏记录也不再成立。
+#[test]
+fn stopping_at_2x_data_clears_the_damaged_record() {
+    let d = dir("legacy-clears-damaged");
+    let (n, l) = (d.join("N"), legacy_root(&d));
+    let layout = Layout::new(&n);
+    cv::enter_damaged(&layout, "G1", "stale", T, None).unwrap();
+    legacy_only(&n, &l);
+    assert_eq!(cv::read_damaged(&layout), None);
+}
+
+/// 没做完的全新安装旁边出现了 2.x 数据：那份空库没有内容，但也不先删掉再说「只有 2.x 数据」。
+#[test]
+fn an_interrupted_fresh_install_beside_2x_data_is_left_alone() {
+    let d = dir("fresh-attempt-beside-2x");
+    let (n, l) = (d.join("N"), legacy_root(&d));
+    let layout = Layout::new(&n);
+    let done = cv::fresh_install(&layout, INTERRUPTED, T).unwrap();
+    std::fs::create_dir_all(layout.staging(INTERRUPTED)).unwrap();
+    std::fs::rename(layout.data(), layout.staging(INTERRUPTED).join("data")).unwrap();
+    std::fs::remove_file(layout.authority()).unwrap();
+    cv::write_manifest(
+        &layout,
+        &cv::Manifest {
+            phase: cv::Phase::Publishing,
+            published_at: None,
+            ..done
+        },
+    )
+    .unwrap();
+    let staging = tree(&n.join("staging"));
+    legacy_only(&n, &l);
+    assert!(tree(&n.join("staging")) == staging && layout.manifest().is_file());
+}
+
 /// 回退到 2.x 之后（`A=legacy`）再升级：之后的写入在 2.x 里，不能悄悄改用转换时的旧数据。
 /// 旧目录已经不在的，3.x 的数据就是唯一的一份，照常服务。
 #[test]
