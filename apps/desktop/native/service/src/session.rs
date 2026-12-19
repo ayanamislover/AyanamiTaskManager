@@ -345,11 +345,11 @@ fn rebuilt(b: &Begin, c: &Candidate) -> Rebuilt {
 
 // ---------- 项目定位 ----------
 
-struct Project {
-    id: String,
-    code: String,
+pub(crate) struct Project {
+    pub(crate) id: String,
+    pub(crate) code: String,
     name: String,
-    lifecycle: String,
+    pub(crate) lifecycle: String,
 }
 
 fn project_by(
@@ -374,7 +374,10 @@ fn project_by(
 }
 
 /// 02 §2.2 第 2 步、04 L-010：显式代码；否则精确路径 → marker → git common dir。
-fn locate(tx: &Transaction<'_>, s: &ProjectSelector) -> Result<Option<Project>, DomainError> {
+pub(crate) fn locate(
+    tx: &Transaction<'_>,
+    s: &ProjectSelector,
+) -> Result<Option<Project>, DomainError> {
     if let Some(code) = &s.code {
         let code = keys::normalize(code);
         return match project_by(tx, "p.code = ?1", &code)? {

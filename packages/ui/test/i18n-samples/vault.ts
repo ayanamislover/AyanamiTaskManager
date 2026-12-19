@@ -10,6 +10,9 @@ export const samples: SamplesOf<typeof zh> = {
     copy: [["OPENAI_API_KEY"]],
     remove: [["OPENAI_API_KEY"]],
   },
+  access: {
+    revoke: [["ATM"]],
+  },
   notify: {
     copied: [[30]],
   },

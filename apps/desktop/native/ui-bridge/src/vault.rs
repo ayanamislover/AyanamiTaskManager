@@ -198,7 +198,7 @@ fn need_version(i: &Input) -> Result<i64, Reply> {
     i.i64("version").ok_or_else(|| invalid("version"))
 }
 
-/// 路由编号见 `atm_http::rest::ROUTES` 的 #123～#132、#135、#136（#125、#126 带值，走 [`write`]，不经通用正文）。
+/// 路由编号见 `atm_http::rest::ROUTES` 的 #123～#132、#135～#138（#125、#126 带值，走 [`write`]，不经通用正文）。
 pub(crate) fn route(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
     let s = &ui.svc;
     match n {
@@ -237,6 +237,14 @@ pub(crate) fn route(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
                 "这个 ATM 宿主没有接上剪贴板",
             ))),
         },
+        137 => svc(s.vault_project_access(p)).map(Reply::ok),
+        138 => {
+            let Some(Value::Bool(allow)) = i.get("allow") else {
+                return Err(invalid("allow"));
+            };
+            svc(s.vault_set_project_access(p, i.param("code"), *allow))
+                .map(|()| Reply::ok(json!({})))
+        }
         _ => Err(unwired()),
     }
 }

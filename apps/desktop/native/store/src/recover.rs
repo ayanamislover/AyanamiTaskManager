@@ -447,6 +447,7 @@ pub fn recover_with(
             })?;
         write_intent(layout, &intent)?;
         stage(&checked, &staging)?;
+        keep_vault_keys(&data, &staging.join("data"))?;
         let ledgers = harvest(&layout.database());
         intent.ledgers_lost = ledgers.is_none();
         write_intent(layout, &intent)?;
@@ -499,6 +500,24 @@ fn stage(c: &Checked, staging: &Path) -> Result<()> {
             id: c.id.clone(),
             why: "the staged copy differs from the backup".into(),
         });
+    }
+    Ok(())
+}
+
+/// 本机的密钥库钥匙（`data/vault/` 下的文件）不在备份里，跟着这台电脑走：复制进恢复后的数据目录，备份里的条目才解得开
+/// （钥匙文件保留全部旧版本）。子目录是运行留下的临时目录，不带。
+fn keep_vault_keys(data: &Path, staged: &Path) -> Result<()> {
+    let from = data.join("vault");
+    if !from.is_dir() {
+        return Ok(());
+    }
+    let to = staged.join("vault");
+    fs::create_dir_all(&to)?;
+    for entry in fs::read_dir(&from)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            fs::copy(entry.path(), to.join(entry.file_name()))?;
+        }
     }
     Ok(())
 }
@@ -651,6 +670,8 @@ fn finish_staged(
             tx.execute("UPDATE sync_state SET cursor = NULL", [])?;
         }
     }
+    // 取用密钥库的项目授权不从备份回来：备份之后撤销过的授权不能因此复活，恢复后由用户重新授权（密钥库规格 §13）。
+    tx.execute("DELETE FROM vault_project_access", [])?;
     // A4：选中的备份登记进恢复后的目录并固定，保留策略不会删它（备份自己的库里没有自己这一行）。
     tx.execute(
         "INSERT INTO backups (id, kind, path, sha256, size_bytes, schema_version, generation,

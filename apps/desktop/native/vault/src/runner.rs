@@ -316,8 +316,9 @@ mod imp {
     };
     use windows_sys::Win32::System::IO::CancelSynchronousIo;
     use windows_sys::Win32::System::JobObjects::{
-        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
@@ -396,6 +397,15 @@ mod imp {
                 return Err(io::Error::last_os_error());
             }
             Ok(job)
+        }
+
+        /// 把刚起的子进程放进来（`inject`）。
+        pub fn adopt(&self, child: &std::process::Child) -> io::Result<()> {
+            // SAFETY: 两个句柄都有效。
+            if unsafe { AssignProcessToJobObject(raw(&self.0), raw(child)) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
         }
 
         /// 结束 Job 里的全部进程（整棵树）。
@@ -703,6 +713,12 @@ mod other {
 
     pub struct Job;
     impl Job {
+        pub fn new() -> io::Result<Self> {
+            Ok(Self)
+        }
+        pub fn adopt(&self, _: &std::process::Child) -> io::Result<()> {
+            Ok(())
+        }
         pub fn terminate(&self) {}
     }
 

@@ -80,6 +80,7 @@ fn world(name: &str) -> World {
                  INSERT INTO vault_local (singleton, lk_active, version_seq, updated_at) VALUES (1, 1, 3, '{T0}');
                  INSERT INTO vault_audit (id, at, principal, action, item_ids_json, result)
                    VALUES ('AU1', '{T0}', 'USER', 'ITEM_CREATE', '[\"IT1\"]', 'OK');
+                 INSERT INTO vault_project_access (project_id, granted_at) VALUES ('PA', '{T0}'), ('PB', '{T0}');
                  INSERT INTO vault_sync (item_id, vrev, deleted, pending, origin, updated_at)
                    VALUES ('IT0', '0000000000010000-0001', 1, 0, 'other', '{T0}');"
             ))?;
@@ -395,6 +396,10 @@ fn purging_a_project_removes_its_grants_and_settled_runs_only() {
     assert_eq!(
         read_ids(&w, "SELECT id FROM vault_requests ORDER BY id"),
         vec!["RQ-PB"]
+    );
+    assert_eq!(
+        read_ids(&w, "SELECT project_id FROM vault_project_access"),
+        vec!["PB"]
     );
     // 目录还没清完的运行行留下（项目没了也留），其余删掉；别的项目不动。
     assert_eq!(

@@ -69,6 +69,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: vault_schema::SYNC_MIGRATION_NAME,
         sql: include_str!("../migrations/0005_vault_sync.sql"),
     },
+    // 哪些项目的 Agent 可以取用密钥库（ATM-D-805；密钥库规格 §13）。
+    Migration {
+        version: 6,
+        name: vault_schema::ACCESS_MIGRATION_NAME,
+        sql: include_str!("../migrations/0006_vault_project_access.sql"),
+    },
 ];
 
 #[derive(Clone, Copy, Debug)]

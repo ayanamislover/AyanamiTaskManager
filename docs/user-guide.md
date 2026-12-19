@@ -2,7 +2,7 @@
 
 ## 安装与首次启动
 
-运行 Release 里的 `atm-setup.exe`（当前版本 3.4.1）完成当前用户安装，或解压 portable ZIP 后运行 `AyanamiTaskManager.exe`。界面由系统自带的 Microsoft Edge WebView2 运行时渲染，Windows 10/11 一般已预装；缺失或版本过旧时安装器会停在预检，报 `WEBVIEW2_RUNTIME_MISSING` 或 `WEBVIEW2_RUNTIME_TOO_OLD`，不改动任何文件。应用在本机启动内置服务，不需要云端账号。
+运行 Release 里的 `atm-setup.exe`（当前版本 3.5.0）完成当前用户安装，或解压 portable ZIP 后运行 `AyanamiTaskManager.exe`。界面由系统自带的 Microsoft Edge WebView2 运行时渲染，Windows 10/11 一般已预装；缺失或版本过旧时安装器会停在预检，报 `WEBVIEW2_RUNTIME_MISSING` 或 `WEBVIEW2_RUNTIME_TOO_OLD`，不改动任何文件。应用在本机启动内置服务，不需要云端账号。
 
 正式数据默认位于 `%LOCALAPPDATA%\AyanamiTaskManager3`，所有项目、共享知识与设置都在数据库 `data\atm.sqlite` 里。`%LOCALAPPDATA%\AyanamiTaskManager` 只保留 2.x 的旧数据（3.0 只读不写，供回退）以及 ATM 同步过去的 Agent Guide、文档与 Skills。portable 包与安装版使用同一个数据目录；如需完全隔离，启动前同时设置 `ATM3_DATA_DIR`（3.0 数据目录）与 `ATM_DATA_DIR`（2.x 数据目录）。旧版 `AYANAMI_TASK_DATA_DIR` 仅作为定位 2.x 数据的兼容 fallback，不应写入新配置。
 
@@ -71,6 +71,12 @@ Git 上下文在开工、有意义的进度/项目更新、验收/完成、Sessi
 Markdown 导入会创建待确认草稿；导出得到普通 Markdown 文件，不会建立后台文件同步。在项目 Record 中选择提炼入口后，先检查并去除项目专属路径、账号、密钥等内容，再确认发布。修改原 Record 不会自动改动已经发布的知识。
 
 知识库与项目数据同在 `data\atm.sqlite`，但作为独立范围恢复：从整库备份恢复时选择“知识库”范围。知识库恢复会使旧续读游标失效，需要从指定 `entryId@revisionId` 重新读取。经安装器回退到 2.x 时，2.x 的知识库原样可用，3.0 期间的修改不会带回 2.x，详见[从 2.x 升级与回退](#从-2x-升级与回退)；回退请走安装器，不要只替换 exe。
+
+## 密钥库
+
+在「设置 → 密钥库」保存 API 密钥、令牌这类文字。值加密存在本机，需要时点「显示」或「复制」（复制的内容 30 秒后从剪贴板清除）；加入「多台电脑」后加密同步到另一台。
+
+要让 Agent 用这些密钥，在「可取用的项目」里选项目、点「授权」。授权一次一直有效，直到「撤销」；范围是密钥库里的全部文字条目，包括以后新加的。Agent 用 `atm secret run` 带着密钥跑命令，每次取用都有记录；命令输出里的值会遮掉（6 个字节以下的短值除外），免得不小心进了对话。遮罩挡不住有意的读取：跑什么命令由 Agent 决定，本机别的 Agent 也能以获准的项目名义取用。不想让任何 Agent 用到的密钥，不要和授权一起用。从整库备份恢复之后要重新授权。
 
 ## 工程统计
 
