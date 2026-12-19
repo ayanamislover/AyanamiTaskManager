@@ -8,6 +8,7 @@
 
 use crate::limits::{MASK_MIN, PIPE_GRACE_S};
 use crate::mask::{ByteMasker, Patterns};
+use crate::plain::jcs_string;
 use crate::program;
 use crate::secret::SecretText;
 use std::ffi::OsString;
@@ -71,12 +72,13 @@ fn spellings(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
         }
         out
     };
-    let mut json = Zeroizing::new(Vec::with_capacity(value.len() + 8));
-    for b in value {
-        if matches!(b, b'"' | b'\\') {
-            json.push(b'\\');
-        }
-        json.push(*b);
+    // 控制字符最多写成 6 个字节（`\u00XX`）；这种缓冲不许扩容。
+    let mut json = Zeroizing::new(Vec::with_capacity(value.len() * 6 + 2));
+    if let Ok(text) = std::str::from_utf8(value) {
+        jcs_string(&mut *json, text);
+        // 去掉两头的引号。
+        json.pop();
+        json.remove(0);
     }
     vec![
         Zeroizing::new(value.to_vec()),
@@ -88,7 +90,18 @@ fn spellings(value: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
 
 /// 跑 `argv`，环境里多出 `vars`。返回命令的退出码。
 pub fn run(argv: &[OsString], vars: &[(String, SecretText)]) -> io::Result<i32> {
-    run_to(argv, vars, io::stdout(), io::stderr())
+    run_to(argv, vars, raw(io::stdout())?, raw(io::stderr())?)
+}
+
+/// 直接写句柄的输出，与命令自己写一样。`std::io::stdout` 写控制台时要求 UTF-8，GBK 输出会整段丢掉。
+#[cfg(windows)]
+fn raw(stream: impl std::os::windows::io::AsHandle) -> io::Result<std::fs::File> {
+    Ok(stream.as_handle().try_clone_to_owned()?.into())
+}
+
+#[cfg(not(windows))]
+fn raw(stream: impl std::os::fd::AsFd) -> io::Result<std::fs::File> {
+    Ok(stream.as_fd().try_clone_to_owned()?.into())
 }
 
 /// 同 [`run`]，输出写到给定的地方（用例用）。

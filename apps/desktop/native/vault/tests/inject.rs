@@ -80,6 +80,23 @@ fn the_usual_spellings_of_a_value_are_masked_too() {
     );
 }
 
+/// JSON 里的控制字符转义（评审 r1 R1-4）：每一行都短于遮罩下限的多行值也一样。
+#[test]
+fn json_escapes_of_control_characters_are_masked() {
+    for secret in ["abc\tdef", "ab\r\ncd\nef\u{1}", "a\"b\t\\c\"d"] {
+        let (code, out, err) = ps(
+            "[Console]::Out.Write('<' + (ConvertTo-Json $env:K -Compress) + '>')",
+            &[("K", secret)],
+        );
+        assert_eq!(code.unwrap(), 0, "{}", String::from_utf8_lossy(&err));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "<\"[REDACTED]\">",
+            "{secret:?}"
+        );
+    }
+}
+
 #[test]
 fn other_bytes_pass_through_untouched_and_short_values_are_not_masked() {
     // GBK 的「中文」、裸 CR、NUL、一行很长的输出：都不解码、不按行切。

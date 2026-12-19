@@ -166,7 +166,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 
 ## 取用密钥
 
-`atm_begin` 回执里有 `secrets` 时，这个项目获准取用密钥库：`names` 是名字，`run` 是可以照抄的命令。需要密钥的命令都这样跑：
+`atm_begin` 回执里有 `secrets` 时，这个项目获准取用密钥库：`names` 是名字，`run` 是可以照抄的命令（路径带引号时，PowerShell 里前面加 `&`）。需要密钥的命令都这样跑：
 
 ```text
 <atm.exe> secret run -e OPENAI_API_KEY -- python app.py

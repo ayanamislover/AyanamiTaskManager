@@ -2112,11 +2112,11 @@ iv/1|<逻辑键的字节长度>:<逻辑键>|1:<压缩标志>|64:<摘要>
 | 项         | 做法                                                                                                                                                                                                                                                 |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 授权       | 设置页「密钥库」→「可取用的项目」，选项目、点「授权」，直到「撤销」。范围是密钥库的**全部文本条目**，以后新加的也在内                                                                                                                                |
-| 存储       | 迁移 `0006_vault_project_access.sql`：`vault_project_access(project_id, granted_at)`，有行就是授权了。只在本机：不同步、不进项目包、不随项目恢复；永久删除项目时删掉。项目在垃圾箱里时不给                                                           |
+| 存储       | 迁移 `0006_vault_project_access.sql`：`vault_project_access(project_id, granted_at)`，有行就是授权了。只在本机：不同步、不进项目包、不随项目恢复；从整库备份恢复时清空（备份之后撤销的授权不能复活），由用户重新授权（本机钥匙文件不在备份里，恢复时从现在的数据目录带过去）；永久删除项目时删掉。项目在垃圾箱里时不给                                                           |
 | 用户路由   | #137 `GET /api/v1/vault/access`（`vault.read`）、#138 `PUT /api/v1/vault/access/:code` `{allow}`（`vault.grant`）                                                                                                                                    |
 | Agent 路由 | #139 `GET /api/v1/secrets` → `{project, names}`；#140 `POST /api/v1/secrets/use` `{names, project?, cwd?, agent_id?}` → `{project, values}`。能力 `vault.use`。项目用 `project` 写明，或由 `cwd` 认（规则同 `atm_begin`）                            |
 | 命令行     | `atm secret list`；`atm secret run -e <名字> [-e <变量>=<名字>]… -- <命令> [参数…]`                                                                                                                                                                  |
-| MCP        | 没有工具给值。项目已授权、密钥库里有文本条目时，`atm_begin` 回执多一个 `secrets: {names, run, more?}`（至多 20 个名字与可以照抄的命令）；否则回执逐字节不变                                                                                          |
+| MCP        | 没有工具给值。项目已授权、密钥库里有文本条目时，`atm_begin` 回执多一个 `secrets: {names, run, more?}`（至多 20 个、合计 400 个字符的名字，与可以照抄的命令）；否则回执逐字节不变                                                                                          |
 | 使用记录   | 先记录后使用：一个写事务核对授权、写 `vault_audit`（`ITEM_USE`，条目 ID、Agent、项目 ID 记在 `grant_id` 列）、更新 `last_used_at`、读出密文；提交之后才解密，没做成就把那一条改成 `REFUSED:<错误码>`。授权与撤销记 `PROJECT_ALLOW`、`PROJECT_REVOKE` |
 
 `atm secret run` 的执行（`atm_vault::inject`）：

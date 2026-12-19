@@ -69,6 +69,18 @@ fn place(tx: &Transaction<'_>, selector: &ProjectSelector) -> Result<Place, Doma
     })
 }
 
+/// 能取用的名字：与取用本身同一套判断（库里在用的钥匙都在、项目没进垃圾箱、已授权）。
+fn usable(
+    tx: &Transaction<'_>,
+    vault: &super::Vault,
+    selector: &ProjectSelector,
+) -> Result<(Place, Vec<String>), DomainError> {
+    require_keys(tx, vault, &vault.snapshot()?)?;
+    let place = place(tx, selector)?;
+    let names = names(tx)?;
+    Ok((place, names))
+}
+
 /// 文本条目的名字（能放进环境变量的）。
 fn names(tx: &Transaction<'_>) -> Result<Vec<String>, DomainError> {
     tx.prepare("SELECT name FROM vault_items WHERE binary = 0 ORDER BY name")
@@ -189,35 +201,24 @@ impl Service {
         selector: ProjectSelector,
     ) -> Result<Value, DomainError> {
         capability::require(principal, Capability::VaultUse)?;
-        self.vault()?.snapshot()?;
+        let vault = self.vault()?.clone();
         self.store()
             .read(move |tx| {
-                let place = place(tx, &selector)?;
-                Ok(json!({ "project": place.code, "names": names(tx)? }))
+                let (place, names) = usable(tx, &vault, &selector)?;
+                Ok(json!({ "project": place.code, "names": names }))
             })
             .map_err(dom_read_error)
     }
 
     /// 开工回执用：这个项目已授权、密钥库可用且有文本条目时是它们的名字，否则 `None`（回执逐字节不变）。
     pub fn vault_names_for_begin(&self, project_code: &str) -> Option<Vec<String>> {
-        self.vault().ok()?.snapshot().ok()?;
-        let code = project_code.to_owned();
+        let vault = self.vault().ok()?.clone();
+        let selector = ProjectSelector {
+            code: Some(project_code.to_owned()),
+            ..ProjectSelector::default()
+        };
         self.store()
-            .read(move |tx| {
-                let id: Option<String> = tx
-                    .query_row(
-                        "SELECT a.project_id FROM vault_project_access a
-                         JOIN projects p ON p.id = a.project_id WHERE p.code = ?1",
-                        [&code],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(store_failed)?;
-                match id {
-                    Some(_) => names(tx),
-                    None => Ok(Vec::new()),
-                }
-            })
+            .read(move |tx| usable(tx, &vault, &selector).map(|(_, names)| names))
             .ok()
             .filter(|n: &Vec<String>| !n.is_empty())
     }

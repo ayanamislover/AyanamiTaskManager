@@ -60,7 +60,8 @@ fn world(name: &str) -> World {
                    VALUES (1, 1, 1, 'app', 'dev', '电脑', 'C-before', '{T0}');
                  INSERT INTO sync_processed (ord, command_id) VALUES (1, 'cmd-1');
                  INSERT INTO dispatch_meta (singleton, requests_since, lost_before) VALUES (1, '{T0}', NULL);
-                 INSERT INTO dispatch_requests (id, at, rejected_code, rejected_message) VALUES ('req-1', '{T0}', 'X', 'm');"
+                 INSERT INTO dispatch_requests (id, at, rejected_code, rejected_message) VALUES ('req-1', '{T0}', 'X', 'm');
+                 INSERT INTO vault_project_access (project_id, granted_at) VALUES ('PA', '{T0}');"
             ))
         })
         .unwrap();
@@ -70,11 +71,17 @@ fn world(name: &str) -> World {
     let backup = create_backup(&store, &layout.root.join("backups"), "MANUAL", T1)
         .unwrap()
         .id;
-    // 备份点之后：又处理了一条手机命令、收了一个派单请求、游标前进，附件也变了。
+    // 本机钥匙（不在备份里）与运行留下的临时目录。
+    let vault = layout.data().join("vault");
+    std::fs::create_dir_all(vault.join("runs")).unwrap();
+    std::fs::write(vault.join("runs").join("left"), "x").unwrap();
+    std::fs::write(vault.join("keyring.dpapi"), "sealed keys").unwrap();
+    // 备份点之后：撤销了密钥库授权；又处理了一条手机命令、收了一个派单请求、游标前进，附件也变了。
     store
         .write(|tx| {
             tx.execute_batch(&format!(
-                "INSERT INTO sync_processed (ord, command_id) VALUES (2, 'cmd-2');
+                "DELETE FROM vault_project_access;
+                 INSERT INTO sync_processed (ord, command_id) VALUES (2, 'cmd-2');
                  INSERT INTO dispatch_requests (id, at, rejected_code, rejected_message) VALUES ('req-2', '{T1}', 'X', 'm');
                  UPDATE sync_state SET cursor = 'C-after';
                  UPDATE dispatch_meta SET requests_since = '{T1}';"
@@ -129,6 +136,20 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// 恢复后本机钥匙还在，备份之后撤销的项目授权不会回来（密钥库规格 §13）。
+fn keys_stay_and_access_does_not_return(data: &Path, c: &Connection) {
+    let vault = data.join("vault");
+    assert_eq!(
+        std::fs::read_to_string(vault.join("keyring.dpapi")).unwrap(),
+        "sealed keys"
+    );
+    assert!(!vault.join("runs").exists());
+    assert_eq!(
+        strings(c, "SELECT project_id FROM vault_project_access"),
+        Vec::<String>::new()
+    );
+}
+
 #[test]
 fn a_readable_store_is_recovered_with_its_ledgers() {
     let w = world("readable");
@@ -156,6 +177,7 @@ fn a_readable_store_is_recovered_with_its_ledgers() {
     assert!(w.layout.runtime().join(recover::MARKER).is_file());
 
     let c = open(&w.layout);
+    keys_stay_and_access_does_not_return(&data, &c);
     // 账本：已处理的命令与派单请求取并集，游标保留当前的，水位取较新的。
     assert_eq!(
         strings(&c, "SELECT command_id FROM sync_processed ORDER BY ord"),
@@ -266,6 +288,7 @@ fn a_corrupt_store_is_recovered_and_the_ledgers_are_marked_lost() {
         "the corrupt generation is kept as it was"
     );
     let c = open(&w.layout);
+    keys_stay_and_access_does_not_return(&w.layout.data(), &c);
     assert_eq!(
         strings(&c, "SELECT command_id FROM sync_processed ORDER BY ord"),
         ["cmd-1"]

@@ -326,4 +326,27 @@ fn begin_names_the_secrets_only_in_an_allowed_project() {
             .ends_with(" secret run -e <NAME> -- <command>")
     );
     assert!(!after.to_string().contains("tok-begin-hint"));
+
+    // 回执提示与取用同一套判断（评审 r1 R1-2、R1-3）：在垃圾箱里、库里在用的钥匙不在时都不给。
+    let hint = || w.svc.vault_names_for_begin(&w.project);
+    let set = |sql: &'static str| {
+        w.svc
+            .store()
+            .write(move |tx| tx.execute_batch(sql))
+            .unwrap()
+    };
+    assert!(hint().is_some());
+    set("UPDATE projects SET lifecycle = 'TRASHED'");
+    assert!(hint().is_none());
+    set("UPDATE projects SET lifecycle = 'ACTIVE'");
+    assert!(hint().is_some());
+    set("UPDATE vault_local SET lk_active = 99");
+    assert!(hint().is_none());
+    let (status, text) = http(
+        w.port,
+        "GET",
+        &format!("/api/v1/secrets?project={}", w.project),
+        "",
+    );
+    assert!(text.contains("VAULT_UNAVAILABLE"), "{status} {text}");
 }

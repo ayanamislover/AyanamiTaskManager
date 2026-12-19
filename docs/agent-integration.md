@@ -242,7 +242,7 @@ CLI 从 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json` 找到服务，
 <atm.exe> secret run -e TOKEN=DEPLOY_TOKEN -- npm publish
 ```
 
-`atm.exe` 的位置在回执的 `secrets.run` 里（安装目录的 `app-<版本>\resources\atm.exe`，更新后会变，以最新的回执为准）。在项目目录里运行；不在时加 `--project <代码>`。值只进那条命令的环境变量，命令输出里出现的值显示为 `[REDACTED]`，退出码就是命令的退出码。不要打印值、写进文件或 ATM 记录。没授权时报 `USER_AUTHORIZATION_REQUIRED`：请用户去授权，不要改用别的办法找密钥。
+`atm.exe` 的位置在回执的 `secrets.run` 里（安装目录的 `app-<版本>\resources\atm.exe`，更新后会变，以最新的回执为准；路径带引号时，PowerShell 里前面加 `&`）。在项目目录里运行；不在时加 `--project <代码>`。值只进那条命令的环境变量，命令输出里出现的值显示为 `[REDACTED]`，退出码就是命令的退出码。不要打印值、写进文件或 ATM 记录。没授权时报 `USER_AUTHORIZATION_REQUIRED`：请用户去授权，不要改用别的办法找密钥。
 
 在命令行里要用到变量本身时，让子 shell 展开它，例如 `-- pwsh -Command 'curl -H "Authorization: Bearer $env:TOKEN" …'`：写在外面会被自己的 shell 先展开成空的。
 

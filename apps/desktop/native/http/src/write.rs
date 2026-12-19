@@ -163,9 +163,17 @@ thread_local! {
     pub(crate) static RAW: std::cell::RefCell<Option<Option<Value>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// 开工回执里的 `secrets`：至多 20 个名字，与能直接照抄的命令。
+/// 开工回执里的 `secrets`：开头几个名字（至多 20 个、合计至多 400 个字符），与能直接照抄的命令。
 fn secrets_hint(names: &[String]) -> Value {
-    const SHOWN: usize = 20;
+    let mut chars = 0;
+    let shown = names
+        .iter()
+        .take(20)
+        .take_while(|n| {
+            chars += n.len();
+            chars <= 400
+        })
+        .count();
     let cli = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.join("resources").join("atm.exe")))
@@ -181,11 +189,11 @@ fn secrets_hint(names: &[String]) -> Value {
         cli
     };
     let mut hint = json!({
-        "names": &names[..names.len().min(SHOWN)],
+        "names": &names[..shown],
         "run": format!("{cli} secret run -e <NAME> -- <command>"),
     });
-    if names.len() > SHOWN {
-        hint["more"] = json!(names.len() - SHOWN);
+    if names.len() > shown {
+        hint["more"] = json!(names.len() - shown);
     }
     hint
 }

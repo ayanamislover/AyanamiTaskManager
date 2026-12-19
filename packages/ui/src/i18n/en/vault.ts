@@ -40,7 +40,7 @@ export const vault: Messages<typeof zh> = {
   },
   access: {
     title: "Projects with access",
-    tip: "Allowed once, until you revoke it. Agents in this project can run commands with any text item in the vault, including ones you add later, without asking each time. Values go only to that command, and every use is recorded.",
+    tip: "Allowed once, until you revoke it. Agents in this project can run commands with any text item in the vault, including ones you add later, without asking each time. Every use is recorded. Values are masked in the output, but that can't stop deliberate reading, so allow only projects you trust.",
     pick: "Choose a project",
     allow: "Allow",
     empty: "No projects yet",
