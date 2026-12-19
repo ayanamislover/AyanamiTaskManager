@@ -22,7 +22,7 @@ use atm_vault::secret::{SecretBytes, SecretText};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
-use super::audit::{self, Action, Entry, Outcome};
+use super::audit::{self, Action, Extra, Outcome};
 use super::hooks::{WriteChange, WriteKind};
 use super::keys::{active_or_init, prepare_init, require_keys};
 use super::{check_invariants, crypto_failed, random_failed, store_failed};
@@ -234,6 +234,21 @@ fn admit_new(item: &NewItem) -> Result<bool, DomainError> {
     check_value(item.kind, item.value.expose_secret())
 }
 
+/// 写入是谁、在哪个项目里发起的。用户在界面里写入时是空的。
+#[derive(Default)]
+pub(super) struct Origin {
+    pub(super) project_id: Option<String>,
+    pub(super) agent_id: Option<String>,
+}
+
+/// 写事务里核对发起方（[`Origin`]）：不准写就返回错误，事务回滚。
+type Admit = Box<dyn FnOnce(&Transaction<'_>) -> Result<Origin, DomainError> + Send>;
+
+/// 用户在界面里写入：没有项目与 Agent。
+fn by_user() -> Admit {
+    Box::new(|_| Ok(Origin::default()))
+}
+
 /// 事务收尾：E1、使用记录、I6 / E7。
 pub(super) fn finish(
     tx: &Transaction<'_>,
@@ -243,17 +258,32 @@ pub(super) fn finish(
     who: &'static str,
     now: &str,
 ) -> Result<(), DomainError> {
+    finish_by(tx, hooks, change, action, who, now, &Origin::default())
+}
+
+fn finish_by(
+    tx: &Transaction<'_>,
+    hooks: &dyn super::hooks::SyncHooks,
+    change: WriteChange,
+    action: Action,
+    who: &'static str,
+    now: &str,
+    origin: &Origin,
+) -> Result<(), DomainError> {
     // 第 2、5 步（E1）：阶段 A 是空实现。
     hooks.sync_on_write(tx, &change)?;
-    audit::write(
+    audit::write_with(
         tx,
         who,
         now,
-        &Entry {
-            action,
+        action,
+        &Extra {
             item_ids: std::slice::from_ref(&change.item_id),
-            outcome: Outcome::Ok,
+            project_id: origin.project_id.as_deref(),
+            agent_id: origin.agent_id.as_deref(),
+            ..Extra::default()
         },
+        Outcome::Ok,
     )
     .map_err(store_failed)?;
     check_invariants(tx, hooks.phase_b())
@@ -267,6 +297,16 @@ impl Service {
         item: NewItem,
     ) -> Result<Written, DomainError> {
         capability::require(principal, Capability::VaultWrite)?;
+        self.create_item(principal, item, by_user())
+    }
+
+    /// 新建的实现；能不能写由调用方先核对（能力）与 `admit`（事务里）。
+    pub(super) fn create_item(
+        &self,
+        principal: &Principal,
+        item: NewItem,
+        admit: Admit,
+    ) -> Result<Written, DomainError> {
         let result = (move || {
             let binary = admit_new(&item)?;
             let vault = self.vault()?.clone();
@@ -280,6 +320,7 @@ impl Service {
             self.store()
             .write(move |tx| {
                 require_keys(tx, &v, &keys)?;
+                let origin = admit(tx)?;
                 let lk_ver = active_or_init(tx, init, &now)?;
                 let lk = keys.get(lk_ver)?;
                 let count: i64 = tx
@@ -319,7 +360,7 @@ impl Service {
                 )
                 .map_err(store_failed)?;
                 let change = WriteChange { item_id: id.clone(), kind: WriteKind::Create };
-                finish(tx, hooks.as_ref(), change, Action::ItemCreate, who, &now)?;
+                finish_by(tx, hooks.as_ref(), change, Action::ItemCreate, who, &now, &origin)?;
                 Ok(Written { id, version })
             })
             .map_err(write_error)
@@ -335,6 +376,17 @@ impl Service {
         patch: ItemPatch,
     ) -> Result<Written, DomainError> {
         capability::require(principal, Capability::VaultWrite)?;
+        self.update_item(principal, id, patch, by_user())
+    }
+
+    /// 修改的实现；能不能写由调用方先核对（能力）与 `admit`（事务里）。
+    pub(super) fn update_item(
+        &self,
+        principal: &Principal,
+        id: &str,
+        patch: ItemPatch,
+        admit: Admit,
+    ) -> Result<Written, DomainError> {
         let result = (move || {
             if let Some(name) = &patch.name
                 && !valid_name(name)
@@ -355,6 +407,7 @@ impl Service {
             self.store()
             .write(move |tx| {
                 require_keys(tx, &v, &keys)?;
+                let origin = admit(tx)?;
                 let old = current(tx, &id)?.ok_or_else(not_found)?;
                 if old.version != patch.version {
                     return Err(version_conflict());
@@ -392,7 +445,7 @@ impl Service {
                 )
                 .map_err(store_failed)?;
                 let change = WriteChange { item_id: id.clone(), kind: WriteKind::Update };
-                finish(tx, hooks.as_ref(), change, Action::ItemUpdate, who, &now)?;
+                finish_by(tx, hooks.as_ref(), change, Action::ItemUpdate, who, &now, &origin)?;
                 Ok(Written { id, version })
             })
             .map_err(write_error)

@@ -325,7 +325,27 @@ fn begin_names_the_secrets_only_in_an_allowed_project() {
             .unwrap()
             .ends_with(" secret run -e <NAME> -- <command>")
     );
+    assert!(
+        after["secrets"]["set"]
+            .as_str()
+            .unwrap()
+            .ends_with(" secret set <NAME> --from-file <path>")
+    );
     assert!(!after.to_string().contains("tok-begin-hint"));
+
+    // 存密钥（ATM-D-807）的错误不带回值：类型不对、多出来的字段、名字不合格、同名。
+    for body in [
+        serde_json::json!({"name": "X", "value": ["tok-echoed-value"]}),
+        serde_json::json!({"name": "X", "value": "tok-echoed-value", "nope": 1}),
+        serde_json::json!({"nmae": "X", "value": "tok-echoed-value"}),
+        serde_json::json!({"name": "tok-echoed-value!", "value": "tok-echoed-value"}),
+        serde_json::json!({"name": "A_TOKEN", "value": "tok-echoed-value"}),
+        serde_json::json!("tok-echoed-value"),
+    ] {
+        let (status, text) = http(w.port, "POST", "/api/v1/secrets", &body.to_string());
+        assert_eq!(status, 400, "{text}");
+        assert!(!text.contains("tok-echoed"), "{body} {text}");
+    }
 
     // 回执提示与取用同一套判断（评审 r1 R1-2、R1-3）：在垃圾箱里、库里在用的钥匙不在时都不给。
     let hint = || w.svc.vault_names_for_begin(&w.project);

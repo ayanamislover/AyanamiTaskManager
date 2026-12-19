@@ -562,6 +562,8 @@ pub const ROUTES: &[Route] = &[
     ),
     r(139, "GET", "/api/v1/secrets", A),
     r(140, "POST", "/api/v1/secrets/use", A),
+    // Agent 自己存密钥（ATM-D-807）：也只有命令行用，不进 MCP。
+    r(141, "POST", "/api/v1/secrets", A),
 ];
 
 /// 运行时补进 `/api/v1/system/status` 的部分（产品版本、启动时间、转换状态……）。服务层不知道这些。
@@ -848,6 +850,19 @@ static T_SECRETS: Tool = rest_tool(
     &[PROJECT, Field::new("cwd", Ty::Text { max: 4096 })],
     true,
 );
+static T_SECRETS_STORE: Tool = rest_tool(
+    "POST /api/v1/secrets",
+    &[
+        PROJECT,
+        Field::new("cwd", Ty::Text { max: 4096 }),
+        // 名字与值的规则在服务里核对：这里的错误会带上收到的文字。
+        Field::new("name", Ty::Str { max: 0 }).required(),
+        Field::new("value", Ty::Str { max: 0 }).required(),
+        Field::new("replace", Ty::Bool),
+        Field::new("agent_id", Ty::Text { max: 128 }),
+    ],
+    false,
+);
 static T_SECRETS_USE: Tool = rest_tool(
     "POST /api/v1/secrets/use",
     &[
@@ -859,7 +874,7 @@ static T_SECRETS_USE: Tool = rest_tool(
     false,
 );
 
-static OWN_TOOLS: [&Tool; 15] = [
+static OWN_TOOLS: [&Tool; 16] = [
     &T_STATUS,
     &T_PROJECTS,
     &T_PROJECT,
@@ -875,6 +890,7 @@ static OWN_TOOLS: [&Tool; 15] = [
     &T_QUICK_PROMOTE,
     &T_SECRETS,
     &T_SECRETS_USE,
+    &T_SECRETS_STORE,
 ];
 
 /// 按名字（`方法 路径模板`）找没有工具的路由的参数表：这些路由的 fix 指向自己（例如缺 session 时
@@ -901,6 +917,7 @@ fn own_tool(n: u16) -> Option<&'static Tool> {
         87 => &T_QUICK_PROMOTE,
         139 => &T_SECRETS,
         140 => &T_SECRETS_USE,
+        141 => &T_SECRETS_STORE,
         _ => return None,
     })
 }
@@ -908,6 +925,32 @@ fn own_tool(n: u16) -> Option<&'static Tool> {
 /// 取用密钥的项目：显式代码，否则按 cwd 认（与 begin 同一套规则）。
 fn secret_place(a: &Args<'_>) -> atm_service::session::ProjectSelector {
     crate::workspace::selector(a.str("project"), a.str("cwd").as_deref())
+}
+
+/// 存密钥（#141）的错误不把值带回去：出路里的调用换成占位，问题里不写收到了什么。
+fn without_value(n: u16, mut e: Envelope) -> Envelope {
+    if n != 141 {
+        return e;
+    }
+    let call = match &mut e.fix {
+        Fix::Call { call, .. } | Fix::Reread { call, .. } => Some(call),
+        Fix::Wait { call, .. } => call.as_mut(),
+        _ => None,
+    };
+    if let Some(value) = call.and_then(|c| c.arguments.get_mut("value")) {
+        *value = json!("<value>");
+    }
+    for p in e
+        .problems
+        .iter_mut()
+        .filter_map(Value::as_array_mut)
+        .flatten()
+    {
+        if let Value::Object(p) = p {
+            p.remove("got");
+        }
+    }
+    e
 }
 
 /// 路径参数 → 参数名（没有工具的路由）。
@@ -1344,7 +1387,7 @@ impl Surface {
         };
         let checked = match arguments(route, tool, params, query, body, own_inject(route.n)).await {
             Ok(c) => c.args,
-            Err(e) => return reply(e),
+            Err(e) => return reply(without_value(route.n, e)),
         };
         let n = route.n;
         match state
@@ -1362,7 +1405,7 @@ impl Surface {
             .await
         {
             Ok(Ok(v)) => ok(v, created(n)),
-            Ok(Err(e)) | Err(e) => reply(e),
+            Ok(Err(e)) | Err(e) => reply(without_value(n, e)),
         }
     }
 
@@ -1438,6 +1481,24 @@ impl Surface {
                 a.strs("names"),
                 a.str("agent_id"),
             )),
+            141 => {
+                let stored = self.svc.vault_store_item(
+                    p,
+                    secret_place(&a),
+                    a.str("name").unwrap_or_default(),
+                    a.str("value").unwrap_or_default(),
+                    a.bool("replace"),
+                    a.str("agent_id"),
+                );
+                stored.map_err(|e| {
+                    let c = if e.code == ErrorCode::INTERNAL_ERROR {
+                        Committed::Unknown
+                    } else {
+                        Committed::No
+                    };
+                    (e, c)
+                })
+            }
             15 => {
                 let mut r = CreateProjectRequest::new(a.str("name").unwrap_or_default());
                 r.code = a.str("code");

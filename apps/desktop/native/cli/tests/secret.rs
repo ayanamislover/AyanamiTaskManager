@@ -246,3 +246,222 @@ fn an_unwritable_stderr_keeps_the_exit_code() {
         assert_eq!(status.code(), Some(expected));
     }
 }
+
+/// 起 atm.exe，`input` 从标准输入给（`None` 是空的标准输入）；`env` 是多出来的环境变量。
+fn atm_with(w: &World, args: &[&str], input: Option<&[u8]>, env: &[(&str, &str)]) -> (i32, String) {
+    use std::io::Write;
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_atm"))
+        .args(args)
+        .current_dir(&w.root)
+        .env("ATM3_DATA_DIR", &w.root)
+        .env("LOCALAPPDATA", w.root.join("localappdata"))
+        .env_remove("ATM_ENDPOINT")
+        .env_remove("ATM_TOKEN")
+        .envs(env.iter().copied())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let _ = stdin.write_all(input.unwrap_or_default());
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    (out.status.code().unwrap(), text.into_owned())
+}
+
+/// 取回 `name` 的值（项目已获准）。
+fn stored(w: &World, name: &str) -> String {
+    let selector = atm_service::session::ProjectSelector {
+        code: Some(w.project.clone()),
+        ..Default::default()
+    };
+    let got = w
+        .svc
+        .vault_use_items(&w.agent(), selector, vec![name.into()], None)
+        .unwrap();
+    got["values"][name].as_str().unwrap().to_owned()
+}
+
+/// `secret set`（ATM-D-807）：没授权的项目也能存新的；值来自文件、变量、标准输入，不出现在输出与库文件里。
+#[test]
+fn an_agent_saves_new_secrets_without_asking_the_user() {
+    let w = secret_world("cli-secret-set");
+    let file = |name: &str, bytes: &[u8]| {
+        let path = w.root.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let props = file(
+        "keystore.properties",
+        b"alias=atm\r\nstorePassword=tok_set-prop=1\r\n",
+    );
+    let key = file("key.pem", b"-----BEGIN\ntok_set-pem\n");
+    let jks = file("a.jks", &[0xff, 0xfe, 0x00, 0x01]);
+    let env = [("FROM_ENV", "tok_set-env")];
+    for (args, input) in [
+        (
+            vec!["S_PROP", "--from-file", &props, "--key", "storePassword"],
+            None,
+        ),
+        (vec!["S_PEM", "--from-file", &key], None),
+        (vec!["S_JKS", "--from-file", &jks, "--base64"], None),
+        (vec!["S_ENV", "--from-env", "FROM_ENV"], None),
+        (vec!["S_STDIN"], Some(&b"tok_set-stdin\r\n"[..])),
+    ] {
+        let name = args[0];
+        let mut all = vec!["secret", "set", "--project", &w.project];
+        all.extend(&args);
+        let (code, text) = atm_with(&w, &all, input, &env);
+        assert_eq!(
+            (code, text.trim_end()),
+            (0, format!("已存进密钥库：{name}").as_str())
+        );
+    }
+    let (code, text) = atm_with(
+        &w,
+        &[
+            "--json",
+            "secret",
+            "set",
+            "S_OUTSIDE",
+            "--project",
+            "NO_SUCH",
+        ],
+        Some(b"tok_set-x"),
+        &[],
+    );
+    assert_eq!(
+        (code, text.trim_end()),
+        (0, r#"{"name":"S_OUTSIDE","replaced":false}"#)
+    );
+
+    // 使用记录：是 Agent 存的、在哪个项目里。
+    let rows: Vec<(String, Option<String>, Option<String>)> = w
+        .svc
+        .store()
+        .read(|tx| {
+            tx.prepare(
+                "SELECT principal, agent_id, grant_id FROM vault_audit
+                 WHERE action = 'ITEM_CREATE' AND principal <> 'USER' ORDER BY id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 6);
+    assert!(rows.iter().all(|r| r.0 == "AGENT" && r.1.is_some()));
+    assert!(
+        rows[..5]
+            .iter()
+            .all(|r| r.2.as_deref() == Some(&w.project_id))
+    );
+    assert_eq!(rows[5].2, None);
+
+    // 存了不等于能读：取用仍要用户授权这个项目。
+    let r = w.atm(&["secret", "list", "--project", &w.project]);
+    assert_eq!(r.code, 3, "{}{}", r.stdout, r.stderr);
+    w.svc
+        .vault_set_project_access(&user(), &w.project, true)
+        .unwrap();
+    assert_eq!(stored(&w, "S_PROP"), "tok_set-prop=1");
+    assert_eq!(stored(&w, "S_PEM"), "-----BEGIN\ntok_set-pem\n");
+    assert_eq!(stored(&w, "S_JKS"), "//4AAQ==");
+    assert_eq!(stored(&w, "S_ENV"), "tok_set-env");
+    assert_eq!(stored(&w, "S_STDIN"), "tok_set-stdin");
+
+    // 库文件（含 WAL）里没有明文。
+    for entry in std::fs::read_dir(w.root.join("data")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            assert!(
+                !bytes.windows(8).any(|b| b == b"tok_set-"),
+                "{}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// 覆盖旧值：要写明 `--replace`，而且项目已获准取用；旧值进历史。
+#[test]
+fn replacing_a_secret_needs_the_flag_and_an_allowed_project() {
+    let w = secret_world("cli-secret-replace");
+    let set = |more: &[&str]| {
+        let mut args = vec![
+            "--json",
+            "secret",
+            "set",
+            "DEPLOY_TOKEN",
+            "--project",
+            &w.project,
+        ];
+        args.extend(more);
+        let (code, text) = atm_with(&w, &args, Some(b"tok_new-value"), &[]);
+        assert!(!text.contains("tok_new"), "{text}");
+        (code, serde_json::from_str::<Value>(&text).unwrap())
+    };
+    let history = || -> i64 {
+        w.svc
+            .store()
+            .read(|tx| tx.query_row("SELECT count(*) FROM vault_item_history", [], |r| r.get(0)))
+            .unwrap()
+    };
+    // 没写 --replace：告诉 Agent 加上它，不是让它去问用户。
+    let (code, v) = set(&[]);
+    assert_eq!(
+        (code, &v["error"]["fix"]["param"]),
+        (1, &json!("replace")),
+        "{v}"
+    );
+    let (code, v) = set(&["--replace"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (3, &json!("USER_AUTHORIZATION_REQUIRED")),
+        "{v}"
+    );
+    assert_eq!(history(), 0);
+    w.svc
+        .vault_set_project_access(&user(), &w.project, true)
+        .unwrap();
+    assert_eq!(stored(&w, "DEPLOY_TOKEN"), SECRET);
+    let (code, v) = set(&["--replace"]);
+    assert_eq!(
+        (code, v),
+        (0, json!({"name": "DEPLOY_TOKEN", "replaced": true}))
+    );
+    assert_eq!(
+        (stored(&w, "DEPLOY_TOKEN").as_str(), history()),
+        ("tok_new-value", 1)
+    );
+}
+
+#[test]
+fn a_source_that_gives_nothing_is_refused_before_anything_is_sent() {
+    let w = secret_world("cli-secret-sources");
+    let binary = w.root.join("b.bin");
+    std::fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
+    let binary = binary.to_str().unwrap();
+    for args in [
+        &["X"][..],
+        &["X", "--from-env", "ATM_TEST_UNSET"],
+        &["X", "--from-file", "no-such-file"],
+        &["X", "--from-file", binary],
+        &["X", "--from-file", binary, "--key", "K"],
+    ] {
+        let mut all = vec!["--json", "secret", "set"];
+        all.extend(args);
+        let (code, text) = atm_with(&w, &all, None, &[]);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            (code, &v["error"]["code"]),
+            (1, &json!("SECRET_SOURCE")),
+            "{args:?} {v}"
+        );
+    }
+    let (code, text) = atm_with(&w, &["secret", "set", "X", "tok_misplaced"], None, &[]);
+    assert_eq!(code, 2, "{text}");
+    assert!(!text.contains("tok_misplaced"), "{text}");
+}

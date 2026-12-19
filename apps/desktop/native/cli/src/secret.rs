@@ -1,20 +1,46 @@
-//! `atm secret list` / `atm secret run`（ATM-D-805；规格 docs/secrets-vault.md §13）：Agent 在自己的终端里带着密钥跑命令。
+//! `atm secret list` / `run` / `set`（ATM-D-805、ATM-D-807；规格 docs/secrets-vault.md §13）：Agent 在自己的终端里带着密钥
+//! 跑命令，或者自己存密钥。
 //!
 //! 项目由当前目录认（同 begin），或用 `--project` 写明；用户在设置里授权过这个项目才给。值只进那条命令的环境变量，
 //! 不打印；命令输出里出现的值替换成 `[REDACTED]`。`run` 成功起了命令时，退出码就是命令的退出码。
+//!
+//! `set` 的值来自文件、环境变量或标准输入，不收写在命令行里的值（会留在命令记录与对话里），也不回显看不懂的参数。
 
 use crate::{FAILED, Failure, OK, Out, call, discover, fail, i18n, show, unavailable, with_query};
 use atm_vault::inject;
+use atm_vault::intake::{self, Form, Refusal};
 use atm_vault::secret::SecretText;
 use serde_json::{Value, json};
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
 
 /// 命令没起来（与 shell 的「找不到命令」同一个数）。
 const NOT_STARTED: i32 = 127;
 
+/// 值从哪里来。
+#[derive(Debug, PartialEq)]
+enum Source {
+    Stdin,
+    /// 文件；`key` 是 `.env` / `.properties` 里的键。
+    File {
+        path: PathBuf,
+        key: Option<String>,
+    },
+    Variable(String),
+}
+
+#[derive(Debug, PartialEq)]
+struct Set {
+    name: String,
+    source: Source,
+    base64: bool,
+    replace: bool,
+}
+
 pub struct Request {
     project: Option<String>,
+    set: Option<Set>,
     /// （环境变量名，条目名）。
     vars: Vec<(String, String)>,
     /// `run` 的命令；`list` 为空。
@@ -26,10 +52,12 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
     let (list, rest) = match args.split_first().map(|(s, r)| (s.as_str(), r)) {
         Some(("list", rest)) => (true, rest),
         Some(("run", rest)) => (false, rest),
+        Some(("set", rest)) => return parse_set(rest),
         _ => return Err(i18n::needs_subcommand("secret")),
     };
     let mut r = Request {
         project: None,
+        set: None,
         vars: Vec::new(),
         command: Vec::new(),
     };
@@ -78,14 +106,181 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
     Ok(r)
 }
 
-pub fn run(out: Out, request: Request) -> i32 {
+/// `set` 的参数。看不懂的参数不回显：可能正是写错位置的值。
+fn parse_set(args: &[String]) -> Result<Request, String> {
+    let (mut project, mut name, mut file, mut key, mut variable) = (None, None, None, None, None);
+    let (mut base64, mut replace) = (false, false);
+    let mut i = 0;
+    while i < args.len() {
+        let (option, inline) = match args[i].split_once('=') {
+            Some((option, value)) if option.starts_with("--") => (option, Some(value.to_owned())),
+            _ => (args[i].as_str(), None),
+        };
+        i += 1;
+        let slot = match option {
+            "--project" => &mut project,
+            "--from-file" => &mut file,
+            "--key" => &mut key,
+            "--from-env" => &mut variable,
+            "--base64" | "--replace" if inline.is_none() => {
+                if option == "--base64" {
+                    base64 = true;
+                } else {
+                    replace = true;
+                }
+                continue;
+            }
+            text if !text.starts_with('-') && name.is_none() => {
+                if !name_ok(text) {
+                    return Err(i18n::SECRET_NAME_RULE.get().to_owned());
+                }
+                name = Some(text.to_owned());
+                continue;
+            }
+            _ => return Err(i18n::SECRET_SET_UNEXPECTED.get().to_owned()),
+        };
+        let given = inline.or_else(|| {
+            i += 1;
+            args.get(i - 1).cloned()
+        });
+        *slot = Some(given.ok_or_else(|| i18n::missing_value(option.trim_start_matches('-')))?);
+    }
+    let name = name.ok_or_else(|| i18n::SECRET_NAME_RULE.get().to_owned())?;
+    let source = match (file, key, variable) {
+        (Some(path), key, None) => Source::File {
+            path: PathBuf::from(path),
+            key,
+        },
+        (None, None, Some(variable)) => Source::Variable(variable),
+        (None, None, None) => Source::Stdin,
+        _ => return Err(i18n::SECRET_ONE_SOURCE.get().to_owned()),
+    };
+    if base64 && !matches!(source, Source::Stdin | Source::File { key: None, .. }) {
+        return Err(i18n::SECRET_ONE_SOURCE.get().to_owned());
+    }
+    Ok(Request {
+        project,
+        set: Some(Set {
+            name,
+            source,
+            base64,
+            replace,
+        }),
+        vars: Vec::new(),
+        command: Vec::new(),
+    })
+}
+
+/// 同服务的 `valid_name`：先在本地拒绝，免得把写错位置的值发出去。
+fn name_ok(name: &str) -> bool {
+    (1..=atm_vault::limits::NAME_MAX).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// 读出要存的值。错误文字里没有内容。
+fn read_value(set: &Set) -> Result<SecretText, String> {
+    let how = match &set.source {
+        Source::File { key: Some(key), .. } => Form::Entry(key),
+        _ if set.base64 => Form::Base64,
+        _ => Form::Whole,
+    };
+    let (taken, from) = match &set.source {
+        Source::Variable(name) => {
+            return std::env::var(name)
+                .map(SecretText::new)
+                .map_err(|_| i18n::secret_no_variable(name));
+        }
+        Source::File { path, .. } => {
+            let from = path.display().to_string();
+            let file = std::fs::File::open(path)
+                .map_err(|e| i18n::file_unreadable(&from, &e.to_string()))?;
+            (intake::read(file, how), from)
+        }
+        Source::Stdin => {
+            let stdin = std::io::stdin();
+            if stdin.is_terminal() {
+                return Err(i18n::SECRET_ONE_SOURCE.get().to_owned());
+            }
+            (intake::read(stdin.lock(), how), "-".to_owned())
+        }
+    };
+    taken.map_err(|e| match e {
+        Refusal::Io(e) => i18n::file_unreadable(&from, &e.to_string()),
+        Refusal::TooLarge => i18n::SECRET_TOO_LARGE.get().to_owned(),
+        Refusal::NotText => i18n::SECRET_NOT_TEXT.get().to_owned(),
+        Refusal::NoEntry(key) => i18n::secret_no_key(&key),
+    })
+}
+
+/// `atm secret set`：读出值、发给服务。输出只有名字。
+fn store(out: Out, set: Set, project: Option<String>) -> i32 {
+    let refuse = |message: String| {
+        if out.json {
+            println!(
+                "{}",
+                json!({"error": {"code": "SECRET_SOURCE", "message": message}})
+            );
+        } else {
+            eprintln!("{message}");
+        }
+        FAILED
+    };
+    let value = match read_value(&set) {
+        Ok(value) if value.is_empty() => return refuse(i18n::SECRET_EMPTY.get().to_owned()),
+        Ok(value) => value,
+        Err(message) => return refuse(message),
+    };
     let target = match discover::discover() {
         Ok(target) => target,
         Err(why) => return unavailable(out, &why, false),
     };
-    let cwd = std::env::current_dir()
+    let mut body = json!({
+        "name": set.name,
+        "value": intake::to_json(value),
+        "replace": set.replace,
+        "agent_id": crate::AGENT_ID,
+    });
+    if let Some(project) = project {
+        body["project"] = json!(project);
+    }
+    if let Some(cwd) = current_dir() {
+        body["cwd"] = json!(cwd);
+    }
+    let answer = call(&target, "POST", "/api/v1/secrets", Some(&body));
+    atm_vault::plain::scrub_json(&mut body);
+    match answer {
+        Ok(answer) if out.json => {
+            println!("{answer}");
+            OK
+        }
+        Ok(answer) => {
+            println!(
+                "{}",
+                i18n::secret_saved(&set.name, answer["replaced"] == true)
+            );
+            OK
+        }
+        Err(failure) => fail(out, failure),
+    }
+}
+
+fn current_dir() -> Option<String> {
+    std::env::current_dir()
         .ok()
-        .and_then(|d| d.to_str().map(str::to_owned));
+        .and_then(|d| d.to_str().map(str::to_owned))
+}
+
+pub fn run(out: Out, request: Request) -> i32 {
+    if let Some(set) = request.set {
+        return store(out, set, request.project);
+    }
+    let target = match discover::discover() {
+        Ok(target) => target,
+        Err(why) => return unavailable(out, &why, false),
+    };
+    let cwd = current_dir();
     if request.command.is_empty() {
         let path = with_query(
             "/api/v1/secrets",
@@ -197,6 +392,40 @@ mod tests {
             &["list", "-e", "A"],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn set_takes_one_source_and_never_echoes_a_misplaced_value() {
+        let set = |args: &[&str]| p(args).ok().unwrap().set.unwrap();
+        assert_eq!(set(&["set", "A"]).source, Source::Stdin);
+        let s = set(&["set", "--replace", "A", "--from-file=.env", "--key", "B"]);
+        assert!(s.replace && s.name == "A");
+        assert_eq!(
+            s.source,
+            Source::File {
+                path: ".env".into(),
+                key: Some("B".into())
+            }
+        );
+        assert_eq!(
+            set(&["set", "A", "--from-env", "B"]).source,
+            Source::Variable("B".into())
+        );
+        for bad in [
+            &["set"][..],
+            &["set", "A", "s3cret"],
+            &["set", "A=s3cret"],
+            &["set", "A", "--value=s3cret"],
+            &["set", "A", "-s3cret"],
+            &["set", "A", "--replace=s3cret"],
+            &["set", "A", "--from-file", "x", "--from-env", "B"],
+            &["set", "A", "--key", "B"],
+            &["set", "A", "--from-env", "B", "--base64"],
+            &["set", "A", "--from-file"],
+        ] {
+            let message = p(bad).err().unwrap();
+            assert!(!message.contains("s3cret"), "{bad:?} {message}");
         }
     }
 }

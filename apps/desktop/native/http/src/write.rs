@@ -163,7 +163,7 @@ thread_local! {
     pub(crate) static RAW: std::cell::RefCell<Option<Option<Value>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// 开工回执里的 `secrets`：开头几个名字（至多 20 个、合计至多 400 个字符），与能直接照抄的命令。
+/// 开工回执里的 `secrets`：开头几个名字（至多 20 个、合计至多 400 个字符），与能直接照抄的取用、保存命令。
 fn secrets_hint(names: &[String]) -> Value {
     let mut chars = 0;
     let shown = names
@@ -191,6 +191,7 @@ fn secrets_hint(names: &[String]) -> Value {
     let mut hint = json!({
         "names": &names[..shown],
         "run": format!("{cli} secret run -e <NAME> -- <command>"),
+        "set": format!("{cli} secret set <NAME> --from-file <path>"),
     });
     if names.len() > shown {
         hint["more"] = json!(names.len() - shown);

@@ -246,6 +246,21 @@ CLI 从 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json` 找到服务，
 
 在命令行里要用到变量本身时，让子 shell 展开它，例如 `-- pwsh -Command 'curl -H "Authorization: Bearer $env:TOKEN" …'`：写在外面会被自己的 shell 先展开成空的。
 
+### 存密钥
+
+Agent 可以自己存，不用授权，也不用用户代劳。值来自文件、环境变量或标准输入，不写在命令行里：
+
+```text
+<atm.exe> secret set DEPLOY_TOKEN --from-file .env --key TOKEN
+<atm.exe> secret set SIGNING_JKS --from-file release.jks --base64
+<atm.exe> secret set API_KEY --from-env API_KEY
+```
+
+- 整个文件就是值时不写 `--key`：只有一行的去掉行尾换行，多行的（PEM 私钥）原样保存。值至多 64 KiB。
+- 同名的已经在时报错；`--replace` 换掉旧值，这要项目已获准取用，旧值在本机历史里留 30 天。
+- 输出只有名字。存进去之后，取用仍按上面的授权。
+- 项目没获准时回执里没有 `secrets`，`atm.exe` 在 `%LOCALAPPDATA%\AyanamiTaskManagerDesktop\app-<最新版本>\resources\atm.exe`。
+
 ## 多 Agent
 
 主 Agent 使用 `PRIMARY`，子任务执行者使用 `SUBAGENT`，独立验证使用 `REVIEWER`。子代理和复核会话即使开在同一个客户端进程里，也不会顶替主会话成为默认会话，它们的写入要显式带自己的 `session`。每个 Agent 必须领取不同 WorkItem；不要用同一任务模拟并行。父子关系通过 `parent_session_id` 记录，交接通过 predecessor/handoff 记录。复核提交者的 `agent_id` 不能和发起请求的相同（`REVIEW_SELF_NOT_ALLOWED`），这只防同名自审，不能证明审查独立。UI 的 Agent 页可以显式关闭异常在线会话并释放领取。

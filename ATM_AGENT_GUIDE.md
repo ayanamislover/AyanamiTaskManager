@@ -175,6 +175,17 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 
 值只进那条命令的环境变量，输出里出现的值显示为 `[REDACTED]`，退出码就是命令的退出码。`secret list` 重新列出名字；不在项目目录里时加 `--project <代码>`。命令行里要写到变量时让子 shell 展开它（`-- pwsh -Command '… $env:TOKEN …'`）。不要打印值、写进文件或 ATM 记录。报 `USER_AUTHORIZATION_REQUIRED` 时请用户到「设置 → 密钥库」授权一次，不要去别处找密钥。
 
+存密钥你自己来，不要让用户代劳；存新的不用授权：
+
+```text
+<atm.exe> secret set DEPLOY_TOKEN --from-file .env --key TOKEN
+<atm.exe> secret set TLS_KEY --from-file key.pem
+<atm.exe> secret set SIGNING_JKS --from-file release.jks --base64
+<atm.exe> secret set API_KEY --from-env API_KEY
+```
+
+不写来源时从标准输入读。值不要写在命令行里，也不要先打印出来看：只看键名，让 `atm` 自己去读文件。同名的已经在时，确定要换掉旧值才加 `--replace`（项目要已获准取用）。原来的文件不会动。回执里没有 `secrets` 时，`atm.exe` 在 `%LOCALAPPDATA%\AyanamiTaskManagerDesktop\app-<最新版本>\resources\atm.exe`。
+
 ## 遇到 ATM 的问题时反馈
 
 `atm_record(kind: "ATM_FEEDBACK", title, summary, detail)`：存成当前项目里 topic 为 `atm-agent-feedback` 的一条 RISK 记录，在项目「记录」页可以看到。反馈只写本机 ATM 数据库，不会自动上传到 GitHub 或任何外部服务。`importance` 填真实严重度。
