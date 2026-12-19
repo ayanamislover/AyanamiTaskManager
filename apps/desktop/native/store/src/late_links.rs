@@ -481,16 +481,14 @@ fn foreign_sentinels(foreign: &Path) -> Vec<PathBuf> {
     vec![staged, backup, creating.join(id)]
 }
 
-/// r6 P1-01：导出与两种导入的暂存（`exports\.staging`）也跟着 Store 的数据根走。提前换向之后以 alias 下的
-/// `exports` 调三个公开入口：暂存建在 ORIGINAL 里，FOREIGN 的暂存与备份一个都不删，导出文件也不落进 FOREIGN。
-/// 两种导入给的是坏来源：它们在暂存之后才失败，暂存那一步照样走到。
+/// r6 P1-01：导出与导入的暂存（`exports\.staging`）也跟着 Store 的数据根走。提前换向之后以 alias 下的
+/// `exports` 调两个公开入口：暂存建在 ORIGINAL 里，FOREIGN 的暂存与备份一个都不删，导出文件也不落进 FOREIGN。
+/// 导入给的是坏来源：它在暂存之后才失败，暂存那一步照样走到。
 #[test]
 fn export_and_import_staging_stays_with_the_live_store() {
-    for entry in ["export", "import-package", "import-knowledge"] {
+    for entry in ["export", "import-package"] {
         let (b, real, foreign, alias, store, other) = two_roots(&format!("staging-{entry}"));
         let kept = foreign_sentinels(&foreign);
-        let garbage = b.join("not-a-package.bin");
-        fs::write(&garbage, b"not a package").unwrap();
         let old = swing(&alias, &foreign);
         let exports = alias.join("N").join("exports");
         let import = crate::package::ImportOptions {
@@ -512,16 +510,13 @@ fn export_and_import_staging_stays_with_the_live_store() {
             )
             .map(|e| Some(e.path))
             .map_err(|e| e.to_string()),
-            "import-package" => crate::package::import_project(
+            _ => crate::package::import_project(
                 &store,
                 crate::package::ImportSource::Package(&b.join("missing.aytproj")),
                 &import,
             )
             .map(|_| None)
             .map_err(|e| e.to_string()),
-            _ => crate::package::import_legacy_knowledge(&store, &garbage, &import)
-                .map(|_| None)
-                .map_err(|e| e.to_string()),
         };
         swing_back(&alias, &old);
         for f in &kept {

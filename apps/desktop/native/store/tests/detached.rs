@@ -3,8 +3,8 @@
 //! 写者都在另一条线程、用另一个连接：冻结按 SQLite 的字节锁协议挡住它们，读完才放行。每条都核对两件事：
 //! 读到的是某一次提交后的状态，而且写者在读的这段时间里确实没有完成（不是碰巧没撞上）。
 
-use atm_store::conversion as cv;
 use atm_store::detached::{self, Error};
+use atm_store::publication as cv;
 use rusqlite::{Connection, params};
 use std::cell::RefCell;
 use std::fs;

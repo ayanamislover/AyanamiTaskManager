@@ -44,7 +44,7 @@ enum Touch {
     Settle,
     /// 没有钩子的连接：写之前 `touch_mark`、提交前 `drop_touch_after`（只删自己多出来的那一行，原有的留着）。
     Mark,
-    /// 写的库里不会有捕获范围（新建的导出库、2.x 转换出的新库）：触发器条件为假，不留证据。
+    /// 写的库里不会有捕获范围（新建的导出库）：触发器条件为假，不留证据。
     NewDatabase,
     /// 迁移：0002（建同步表的那一次）之后的迁移不得写受监视的表，`migrations_leave_no_evidence` 核对。
     Migration,
@@ -61,10 +61,10 @@ const EXITS: &[(&str, usize, How, Touch, &str)] = &[
     ),
     (
         "store/src/package.rs",
-        3,
+        2,
         How::Flush,
         Touch::Settle,
-        "知识导入、项目导入：提交前 flush / settle（用例 package.rs 的 sync 用例，含「导入后不暂停」）；导出见下一行",
+        "项目导入：提交前 flush / settle（用例 package.rs 的 sync 用例，含「导入后不暂停」）；导出见下一行",
     ),
     (
         "store/src/sync/apply/mod.rs",
@@ -93,34 +93,6 @@ const EXITS: &[(&str, usize, How, Touch, &str)] = &[
         How::Untouched,
         Touch::Migration,
         "迁移：规定不得修改复制列的值，本文件 migrations_do_not_write_replicated_tables 核对",
-    ),
-    (
-        "store/src/legacy.rs",
-        2,
-        How::Untouched,
-        Touch::NewDatabase,
-        "2.x 转换：写的是转换出的新库，那时还没有同步",
-    ),
-    (
-        "store/src/legacy/jsonfiles.rs",
-        1,
-        How::Untouched,
-        Touch::NewDatabase,
-        "2.x 转换（同上）",
-    ),
-    (
-        "store/src/legacy/root.rs",
-        1,
-        How::Untouched,
-        Touch::NewDatabase,
-        "2.x 转换（同上）",
-    ),
-    (
-        "store/src/legacy/settle.rs",
-        2,
-        How::Untouched,
-        Touch::NewDatabase,
-        "2.x 转换的收尾（同上；手写的 BEGIN IMMEDIATE 与 COMMIT 各算一处）",
     ),
 ];
 
@@ -158,28 +130,10 @@ const UNHOOKED: &[(&str, &str, bool, &str)] = &[
         "读冻结源库的一份私有拷贝（只读用途，写模式只为让 SQLite 能处理拷贝里的 -wal）",
     ),
     (
-        "store/src/package.rs",
-        "synthetic_registry",
-        true,
-        "2.x 包导入：合成一份只有 2.x 迁移的 registry 给转换器当来源（新文件）",
-    ),
-    (
-        "store/src/conversion.rs",
-        "*",
-        true,
-        "2.x 转换：操作的是转换出的新库",
-    ),
-    (
-        "store/src/legacy.rs",
-        "*",
-        true,
-        "2.x 转换：读源库、写转换出的新库",
-    ),
-    (
-        "store/src/legacy/settle.rs",
-        "*",
-        true,
-        "2.x 转换：源库探测与新库收尾",
+        "store/src/publication.rs",
+        "seal_with",
+        false,
+        "封存发布物之前把 WAL 并进库文件：只 checkpoint，不写行",
     ),
 ];
 

@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isV3 } from "../../../scripts/version-sites.js";
 
-// ATM-R-475 / W8d-3：一条命令发版在用户自己的机器上跑。3.x 起它不卸载用户的安装，按已有安装
-// 的世代装上候选，运行文件、lifecycle 日志与本地更新源都从 3.0 根 N 读。
+// ATM-R-475 / W8d-3：一条命令发版在用户自己的机器上跑。3.x 起它不卸载用户的安装，在上面更新；
+// 运行文件、lifecycle 日志与本地更新源都从 3.0 根 N 读。
 const source = readFileSync(join(process.cwd(), "scripts", "release-and-install.ts"), "utf8");
 
 describe("release-and-install（3.x）", () => {
@@ -26,14 +26,19 @@ describe("release-and-install（3.x）", () => {
     expect(source).toContain("await agentFetch(`${runtime.endpoint}/api/v1/system/status`");
   });
 
-  it("按已有安装的世代走：3.x 更新、2.x 用候选 setup install、Electron install --force", () => {
+  it("已有 3.x 走更新，没装过的用候选 setup install；3.0 之前的安装在升版提交之前就拒绝", () => {
     const v3 = source.indexOf('if (existing === "v3") {');
     const update = source.indexOf('join(installRoot, "atm-setup.exe"), [\n    "--update",');
-    const install = source.indexOf('run(releaseFile("setup"), [\n    "install",');
+    const install = source.indexOf('run(releaseFile("setup"), ["install", ');
     expect(v3).toBeGreaterThan(0);
     expect(update).toBeGreaterThan(v3);
     expect(install).toBeGreaterThan(update);
-    expect(source).toContain('...(existing === "electron" ? ["--force"] : []),');
+    const refusal = source.indexOf('"OLDER_INSTALL: ');
+    expect(refusal).toBeGreaterThan(0);
+    expect(refusal).toBeLessThan(source.indexOf("bumpVersion(root"));
+    expect(refusal).toBeLessThan(source.indexOf("commitReleasePreparation(root"));
+    expect(source).toContain('if (existing === "older" && !flag("skip-install"))');
+    expect(source).not.toContain('"--force"');
   });
 
   it("只发 3.x 的候选，判据与 install-state 的 is_v3 一致（主版本 ≥ 3），在升版本号之前拒绝", () => {

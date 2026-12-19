@@ -100,10 +100,6 @@ pub const MANUAL_NO_SNAPSHOT: Text = Text::new(
     "撤销所需的快照不完整或已丢失",
     "the snapshot the undo needs is incomplete or missing",
 );
-pub const MANUAL_NO_MIGRATION_RECORD: Text = Text::new(
-    "缺少回到 Electron 所需的迁移记录",
-    "the migration record needed to go back to Electron is missing",
-);
 pub const MANUAL_NEXT_LEGACY: Text = Text::new(
     "安装目录里同时有旧版（Electron）文件，卸载也会拒绝处理：请保持安装目录原样，按日志里最后失败的那一步人工核对后再处理。",
     "The install folder also holds old (Electron) files, so uninstall would refuse too. Leave the install folder as it is and check it by hand against the last failed step in the log.",
@@ -169,16 +165,63 @@ pub const UNINSTALL_IN_PROGRESS: Text = Text::new(
     "UNINSTALL_IN_PROGRESS: uninstall didn't finish. Uninstall it again from Settings > Apps",
 );
 
-pub const LEGACY_STILL_RUNNING: Text = Text::new(
-    "LEGACY_STILL_RUNNING: 旧版 ATM 没有退出",
-    "LEGACY_STILL_RUNNING: the old ATM didn't quit",
-);
+/// `installed` 是装着的旧版本号，`converting` 是最后一个带 2.x 转换的版本。
+pub fn older_install(installed: &str, converting: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "OLDER_INSTALL: 这台电脑上装的是 ATM {installed}，这个版本不能直接升级它：请先安装 ATM {converting}，打开一次完成数据转换，再安装这个版本。没有改动任何文件"
+        ),
+        Lang::En => format!(
+            "OLDER_INSTALL: ATM {installed} is installed here, and this version can't upgrade it directly. Install ATM {converting} first, open it once to convert your data, then install this version. Nothing was changed"
+        ),
+    }
+}
 
-/// 旧版（1.x / 2.x）的托盘只有中文，英文提示按位置说明那一项，不引用它的中文名。
-pub const LEGACY_QUIT_PROMPT: Text = Text::new(
-    "旧版 AyanamiTaskManager 仍在运行。\n\n请在任务栏托盘的 ATM 图标上右键，选择「完全退出」，然后点「确定」继续安装。\n点「取消」放弃这次安装，旧版保持不变。",
-    "The old AyanamiTaskManager is still running.\n\nRight-click the ATM icon in the notification area, choose the last item in its menu (Quit), then click OK to continue.\nClick Cancel to stop this install and keep the old version as it is.",
-);
+pub fn older_unfinished(converting: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "OLDER_INSTALL_UNFINISHED: 上一次从 3.0 之前的版本升级（或退回去）没有完成：请先用 ATM {converting} 的安装程序修复或重新安装，再安装这个版本。没有改动任何文件"
+        ),
+        Lang::En => format!(
+            "OLDER_INSTALL_UNFINISHED: an upgrade from (or a return to) a version before 3.0 didn't finish. Repair or reinstall with the ATM {converting} installer first, then install this version. Nothing was changed"
+        ),
+    }
+}
+
+pub fn rollback_to_older(previous: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "ROLLBACK_TO_OLDER: 上一个版本是 ATM {previous}，这个版本不支持退回 3.0 之前。没有改动任何文件"
+        ),
+        Lang::En => format!(
+            "ROLLBACK_TO_OLDER: the previous version is ATM {previous}, and this version can't go back to anything before 3.0. Nothing was changed"
+        ),
+    }
+}
+
+/// 没有装 ATM、但留着没转换过的 2.x 数据：PROBE 拒绝，版本没有切换。
+pub fn legacy_data_only(converting: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "LEGACY_DATA_ONLY: 这台电脑上只有 2.x 的数据，这个版本不能转换它：请先安装 ATM {converting}，打开一次完成数据转换，再安装这个版本。旧数据没有改动"
+        ),
+        Lang::En => format!(
+            "LEGACY_DATA_ONLY: this computer only has 2.x data, which this version can't convert. Install ATM {converting} first, open it once to convert your data, then install this version. The old data is untouched"
+        ),
+    }
+}
+
+/// 3.x 的数据对不上它的清单、旁边又有 2.x 数据：PROBE 拒绝，版本没有切换。`root` 是 3.x 数据根。
+pub fn data_untrusted(root: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "V3_DATA_UNTRUSTED: {root} 里的数据和它的清单对不上，装上这个版本也打不开。数据和已安装的版本都没有改动：请先把这个文件夹整个复制一份留存，再用 atm recover --offline 从备份恢复，然后重新安装"
+        ),
+        Lang::En => format!(
+            "V3_DATA_UNTRUSTED: the data in {root} doesn't match its manifest, so this version couldn't open it either. Your data and the installed version are unchanged. Copy that whole folder somewhere safe, recover from a backup with atm recover --offline, then install again"
+        ),
+    }
+}
 
 /// 修复入口快捷方式的说明：跟随快捷方式自己的名字（中文名配中文说明），不跟随这次运行的语言。
 pub const REPAIR_SHORTCUT_DESCRIPTION: Text = Text::new(
@@ -239,6 +282,11 @@ mod tests {
                     uninstall_incomplete(3, r"C:\i\a.exe"),
                     recovery_failed_run_repair("ATM Repair"),
                     unfinished_not_undone("ATM Repair"),
+                    older_install("2.0.0", "3.5.0"),
+                    older_unfinished("3.5.0"),
+                    rollback_to_older("2.0.0"),
+                    legacy_data_only("3.5.0"),
+                    data_untrusted(r"C:\n"),
                 ]
             }));
         }
@@ -272,10 +320,11 @@ mod tests {
                     (repair_version_missing("1"), "REPAIR_VERSION_MISSING:"),
                     (uninstall_incomplete(1, "f"), "UNINSTALL_INCOMPLETE:"),
                     (unfinished_not_undone("e"), "RECOVERY_FAILED:"),
-                    (
-                        LEGACY_STILL_RUNNING.get().to_owned(),
-                        "LEGACY_STILL_RUNNING:",
-                    ),
+                    (older_install("2.0.0", "3.5.0"), "OLDER_INSTALL:"),
+                    (older_unfinished("3.5.0"), "OLDER_INSTALL_UNFINISHED:"),
+                    (rollback_to_older("2.0.0"), "ROLLBACK_TO_OLDER:"),
+                    (legacy_data_only("3.5.0"), "LEGACY_DATA_ONLY:"),
+                    (data_untrusted(r"C:\n"), "V3_DATA_UNTRUSTED:"),
                 ] {
                     assert!(text.starts_with(code), "{text}");
                 }

@@ -1,7 +1,7 @@
 {
   "name": "ayanami-task-manager",
   "productName": "AyanamiTaskManager",
-  "version": "3.5.0",
+  "version": "3.6.0",
   "description": "Local-first Windows project progress control plane for AI agents.",
   "author": "ayanami",
   "private": true,
@@ -40,8 +40,7 @@
     "benchmark:blur-packaged": "tsx scripts/packaged-blur-benchmark.ts",
     "smoke:history": "tsx scripts/default-history-smoke.ts",
     "smoke:language": "tsx scripts/language-smoke.ts",
-    "benchmark": "tsx scripts/benchmark.ts",
-    "migrate:data-root": "tsx scripts/migrate-data-root.ts"
+    "benchmark": "tsx scripts/benchmark.ts"
   },
   "dependencies": {
     "@fastify/cors": "11.0.1",

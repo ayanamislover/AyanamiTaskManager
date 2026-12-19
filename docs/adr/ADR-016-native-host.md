@@ -1,5 +1,7 @@
 # ADR-016：原生宿主 + 系统 WebView2 替代 Electron
 
+> 从 1.x / 2.x 的迁移与回到旧版本已于 ATM-D-806 移除。
+
 状态：Accepted（取代 [ADR-003](./ADR-003-electron-hosted-service.md) 与 [ADR-011](./ADR-011-forge-release.md)）
 
 1.x 的安装体积约 450 MB，其中 Electron 可执行文件 225 MB、`app.asar` 86 MB；常驻内存里 Chromium 的浏览器进程与 GPU 进程占大头，而 ATM 只需要一扇窗、一个托盘和一个本机服务。外壳因此换成自写的原生宿主，界面交给系统已有的 WebView2，业务核心不重写。

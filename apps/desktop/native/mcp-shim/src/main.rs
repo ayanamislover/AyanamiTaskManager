@@ -10,8 +10,8 @@
 //! - `tools/call` of a write tool is signed (A3, [`sign`]): missing session / project /
 //!   op_id are filled from `POST /mcp/resolve`, and transport failures are retried with
 //!   the same context within 30 s, ending in `RESULT_UNKNOWN` when the outcome stays open.
-//! - When the host waits for the user to choose a data source (`startup-state.json`,
-//!   07 §7), requests fail at once with that reason instead of waiting out a timeout.
+//! - When this computer only has 2.x data (`legacy-data.json`, ATM-D-806), requests fail at
+//!   once with what the user has to do instead of waiting out a timeout.
 //!
 //! Framing details kept from the 2.x bridge: a bare CR also ends a line, blank lines are
 //! skipped, a numeric request id is echoed verbatim, response bodies above 64 MiB are
@@ -236,11 +236,9 @@ fn wait_for_runtime(stale: Option<&Runtime>) -> Result<Runtime, String> {
             }
             Err(RuntimeError::NotReady) => {
                 wake.once();
-                // 07 §7: the host serves nothing until the user picks a data source.
-                if let Some(reason) = descriptor::source_conflict() {
-                    return Err(format!(
-                        "ATM_SOURCE_CONFLICT: ATM 需要用户在窗口里选择数据来源（{reason}）"
-                    ));
+                // ATM-D-806: only 2.x data, which this version cannot convert.
+                if let Some(reason) = descriptor::legacy_data() {
+                    return Err(descriptor::legacy_data_message(&reason));
                 }
                 // W8h: the host serves nothing until the user restores a backup. A state left by
                 // an earlier run counts once the woken host writes it again, or when time is up.

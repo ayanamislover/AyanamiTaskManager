@@ -5,7 +5,6 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use atm_runtime::{Background, Started};
 use support::*;
 
 fn backups(s: &atm_runtime::Serving) -> i64 {
@@ -23,14 +22,8 @@ fn the_entries_run_maintenance_only_when_asked() {
         let events = Events::default();
         let mut opts = options(&n, &d.join("L-missing"), &events);
         opts.maintenance = asked;
-        let Started::Serving(s) = atm_runtime::start(&opts).unwrap() else {
-            panic!("conflict")
-        };
+        let s = atm_runtime::start(&opts).unwrap();
         drop(opts);
-        assert_eq!(
-            s.background(Duration::from_secs(60)),
-            Some(Background::Unchanged)
-        );
         let deadline = Instant::now() + Duration::from_secs(if asked { 30 } else { 5 });
         while backups(&s) < 2 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));

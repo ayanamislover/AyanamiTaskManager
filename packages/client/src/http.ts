@@ -72,7 +72,7 @@ export async function requestJson<T>(input: {
       ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
     });
   } catch (error) {
-    // 宿主桥拒绝的调用自带码（SERVICE_BUSY、SOURCE_CONFLICT……），原样交给界面按码渲染。
+    // 宿主桥拒绝的调用自带码（SERVICE_BUSY、LEGACY_DATA_ONLY……），原样交给界面按码渲染。
     if (typeof (error as { code?: unknown } | null)?.code === "string") throw error;
     // 连不上（fetch 本身失败、没有应答）：给一个界面专有码（ADR-018 第 3 节），不再是没有码的 TypeError。
     throw new AyanamiClientError({

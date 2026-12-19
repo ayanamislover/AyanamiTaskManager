@@ -33,3 +33,5 @@ atm-vault = { path = "../vault", features = ["observe"] }
 atm-store = { path = "../store" }
 rusqlite = { version = "0.39", features = ["bundled"] }
 sha2 = "0.10"
+# 用例自己拼一个 2.x 导出的项目包。
+zip = { version = "9.9", default-features = false, features = ["deflate"] }

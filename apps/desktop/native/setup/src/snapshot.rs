@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::env::{self, Env};
 use crate::fsx::{self, LinkState};
-use crate::legacy::Legacy;
 use crate::registry::{self, RawValue};
 use crate::shortcut::{self, Shortcut};
 
@@ -51,7 +50,6 @@ pub struct Snapshot {
     pub uninstall: Option<BTreeMap<String, RawValue>>,
     pub run: Option<RawValue>,
     pub shortcuts: Vec<ShortcutSnapshot>,
-    pub legacy: Option<Legacy>,
     /// The keepalive task as it was (W8c). Snapshots from before it read as `Unknown`.
     #[serde(default)]
     pub keepalive: crate::keepalive::Kept,
@@ -75,12 +73,7 @@ pub fn shortcut_paths(env: &Env) -> Vec<PathBuf> {
     paths
 }
 
-pub fn take(
-    env: &Env,
-    txn: &str,
-    pointer: Option<AppPointer>,
-    legacy: Option<Legacy>,
-) -> Result<Snapshot, String> {
+pub fn take(env: &Env, txn: &str, pointer: Option<AppPointer>) -> Result<Snapshot, String> {
     let saved = saved_root(env, txn);
     let mut root_files = Vec::new();
     for relative in ROOT_FILES {
@@ -118,7 +111,6 @@ pub fn take(
         uninstall: registry::read_key(&env.uninstall_key)?,
         run: registry::read_value(&env.run_key, env::RUN_VALUE)?,
         shortcuts,
-        legacy,
         keepalive: crate::keepalive::snapshot(env),
     };
     fsx::write_json_atomic(&path(env, txn), &snapshot).map_err(|error| error.to_string())?;
@@ -194,8 +186,4 @@ pub fn restore_registrations(env: &Env, snapshot: &Snapshot) -> Result<(), Strin
             .as_ref()
             .map(|pointer| pointer.current.as_str()),
     )
-}
-
-pub fn saved_root_file(env: &Env, txn: &str, relative: &str) -> PathBuf {
-    saved_root(env, txn).join(relative)
 }

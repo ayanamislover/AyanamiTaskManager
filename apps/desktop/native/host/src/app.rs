@@ -6,10 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use atm_runtime::update::{self as updates, Coordinator, Schedule};
-use atm_runtime::{
-    Background, BootError, Conflicted, Handoff, Observation, Serving, SourceChoice, Started,
-};
-use atm_store::conversion::{StartupState, conflict_cause, enter_damaged};
+use atm_runtime::{BootError, Handoff, Observation, Serving};
+use atm_store::publication::{LAST_CONVERTING_VERSION, enter_damaged};
 use atm_store::recover::Candidate;
 use atm_ui_bridge::{Reply, Ui};
 use serde_json::{Value, json};
@@ -106,8 +104,6 @@ const DARK_BACKGROUND: (u8, u8, u8, u8) = (0x24, 0x1E, 0x30, 0xFF);
 pub enum UserEvent {
     /// The boot thread finished attempt `n`; the result is in that attempt's [`BootSlot`].
     Booted(u64),
-    /// The background comparison of a serving start reached its verdict.
-    Background(Background),
     Second(Command),
     Ipc {
         generation: u64,
@@ -167,11 +163,11 @@ enum Service {
     Booting,
     /// A retry is scheduled.
     Retrying,
-    Serving(Serving),
-    /// Source conflict: no entry is open; the admission is held (by keeping this value) until
-    /// the user chooses in the window (W8h, B2).
-    Conflict {
-        held: Conflicted,
+    Serving(Box<Serving>),
+    /// Only 2.x data (ATM-D-806): this version cannot convert it and serves nothing; the window
+    /// tells the user which version to install first. Retrying cannot help; the admission is free.
+    LegacyData {
+        reason: String,
     },
     /// Gave up after repeated failures; the next start tries again.
     Unavailable,
@@ -240,13 +236,6 @@ pub struct App {
 
     tray: Option<TrayIcon>,
     snapshot: Snapshot,
-    /// The data-source conflict the service is in (07 §7): at boot, or found by the
-    /// background comparison after the entries opened. Cleared once it serves again.
-    conflict: Option<StartupState>,
-    /// The user's choice is being carried out (the boot after it is running).
-    choosing: bool,
-    /// Why the last choice could not be carried out, shown next to the choice again.
-    choice_error: Option<String>,
     startup_delay_pending: bool,
     quitting: bool,
     exit_code: i32,
@@ -317,24 +306,21 @@ fn same_page(sent: (u64, u64), current: (u64, u64)) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Starting,
-    Conflict,
+    LegacyData,
     Unavailable,
     Damaged,
-    /// `open`：入口还开着。后台比较发现数据源冲突时入口撤下，宿主还没换到 Conflict。
+    /// `open`：入口还开着。
     Serving {
         open: bool,
     },
 }
 
 /// 服务接不了时，要服务的界面调用得到什么（07 §7）。`None`：还在启动（先排队）或在服务。
-/// 入口撤下的在服务与数据源冲突一样答：入口关了，不再写业务数据。
 fn unavailable_in(phase: Phase) -> Option<(&'static str, &'static str)> {
     match phase {
         Phase::Starting | Phase::Serving { open: true } => None,
-        Phase::Conflict | Phase::Serving { open: false } => {
-            Some(("SOURCE_CONFLICT", i18n::BRIDGE_SOURCE_CONFLICT.get()))
-        }
-        Phase::Unavailable => Some((
+        Phase::LegacyData => Some(("LEGACY_DATA_ONLY", i18n::BRIDGE_LEGACY_DATA.get())),
+        Phase::Unavailable | Phase::Serving { open: false } => Some((
             "SERVICE_UNAVAILABLE",
             i18n::BRIDGE_SERVICE_UNAVAILABLE.get(),
         )),
@@ -347,15 +333,15 @@ mod phase_tests {
     use super::{Phase, unavailable_in};
 
     #[test]
-    fn a_source_conflict_answers_every_service_call_and_starting_queues_them() {
+    fn a_stopped_service_answers_every_call_and_starting_queues_them() {
         let code = |phase| unavailable_in(phase).map(|(code, _)| code);
-        assert_eq!(code(Phase::Conflict), Some("SOURCE_CONFLICT"));
-        // 后台比较撤下了入口：同样是冲突，不是「暂时不可用」，也不能当成还在服务。
+        assert_eq!(code(Phase::LegacyData), Some("LEGACY_DATA_ONLY"));
+        assert_eq!(code(Phase::Unavailable), Some("SERVICE_UNAVAILABLE"));
+        // 入口撤下了：不能当成还在服务。
         assert_eq!(
             code(Phase::Serving { open: false }),
-            Some("SOURCE_CONFLICT")
+            Some("SERVICE_UNAVAILABLE")
         );
-        assert_eq!(code(Phase::Unavailable), Some("SERVICE_UNAVAILABLE"));
         // 库读不出：等恢复，不排队（排着也等不到服务）。
         assert_eq!(code(Phase::Damaged), Some("DATABASE_DAMAGED"));
         assert_eq!(code(Phase::Starting), None);
@@ -594,9 +580,6 @@ pub fn run(
         maximized: false,
         saved: SavedWindow::default(),
         tray: None,
-        conflict: None,
-        choosing: false,
-        choice_error: None,
         snapshot: Snapshot {
             notification_mode: "ALL".into(),
             ..Snapshot::default()
@@ -643,7 +626,7 @@ impl App {
         } else {
             self.start_service();
         }
-        // The window does not wait for the service: a conversion can take minutes, and the
+        // The window does not wait for the service: a start can take a while, and the
         // renderer reports its own loading and unavailable states.
         if self.show_pending {
             self.request_show_later();
@@ -723,7 +706,7 @@ impl App {
             return;
         }
         match booted.0 {
-            Ok(Started::Serving(mut serving)) => {
+            Ok(serving) => {
                 self.damaged_attempts = 0;
                 crate::log(
                     &self.layout.v3_root,
@@ -734,9 +717,6 @@ impl App {
                         serving.lease_generation()
                     ),
                 );
-                if let Some(receiver) = serving.take_background() {
-                    crate::service::watch_background(receiver, self.proxy.clone());
-                }
                 record(
                     Life::Ready,
                     &[
@@ -762,7 +742,7 @@ impl App {
                         }));
                 }
                 self.legacy_wait = None;
-                self.service = Service::Serving(serving);
+                self.service = Service::Serving(Box::new(serving));
                 // ADR-018 第 2 节第二步：第一次真正服务时定首次升级提示的资格（只改 undecided）。
                 let before = self.language.notice;
                 crate::language::settle(&self.layout.v3_root, &mut self.language);
@@ -770,18 +750,20 @@ impl App {
                     self.emit("language", self.language.state());
                 }
                 self.answer_queued();
-                self.source_settled(None);
+                self.mark_legacy_data(false);
+                self.emit_data_source();
             }
-            Ok(Started::Conflict(conflicted)) => {
-                crate::log(
-                    &self.layout.v3_root,
-                    &format!("SOURCE_CONFLICT: {}", conflicted.state.reason),
+            Err(BootError::LegacyData { reason }) => {
+                crate::log(&self.layout.v3_root, &format!("LEGACY_DATA_ONLY: {reason}"));
+                record(
+                    Life::BootstrapFailed,
+                    &life::error_detail("LegacyDataOnly", &reason),
                 );
-                record(Life::Conflict, &[]);
-                let state = conflicted.state.clone();
-                self.service = Service::Conflict { held: conflicted };
+                self.service = Service::LegacyData { reason };
                 self.answer_queued();
-                self.source_settled(Some(state));
+                self.mark_legacy_data(true);
+                self.emit_data_source();
+                self.request_show_later();
             }
             Err(BootError::Damaged { generation, reason })
                 if let Some(wait) = damaged_retry(&mut self.damaged_attempts) =>
@@ -808,12 +790,12 @@ impl App {
                 // The bridge and the CLI tell the Agent DATABASE_DAMAGED instead of waiting it out (W8h).
                 let at = atm_install_state::startup::iso_utc(atm_install_state::handoff::now_ms());
                 // 写下自己是谁：桥与 CLI 只把还在跑的宿主写的当真（W8 r9 P2-01b）。
-                let writer = atm_store::conversion::Writer {
+                let writer = atm_store::publication::Writer {
                     pid: std::process::id(),
                     started_at_ms: crate::health::process_started_at_ms(),
                 };
                 if let Err(e) = enter_damaged(
-                    &atm_store::conversion::Layout::new(&self.layout.v3_root),
+                    &atm_store::publication::Layout::new(&self.layout.v3_root),
                     &generation,
                     &reason,
                     &at,
@@ -821,7 +803,6 @@ impl App {
                 ) {
                     crate::log(&self.layout.v3_root, &format!("damaged state: {e}"));
                 }
-                self.choosing = false;
                 self.service = Service::Damaged { generation, reason };
                 self.list_damaged_backups();
                 self.answer_queued();
@@ -833,7 +814,7 @@ impl App {
                     }
                 }
                 self.emit_data_source();
-                // Only the user can act on it: bring the window up, like a source conflict.
+                // Only the user can act on it: bring the window up.
                 self.request_show_later();
             }
             Err(BootError::WaitLegacyQuiesce(why)) => {
@@ -853,12 +834,6 @@ impl App {
                     Life::BootstrapFailed,
                     &life::error_detail("BootError", &error.to_string()),
                 );
-                if self.choosing {
-                    // The next boot finds the conflict again (nothing was decided) and asks
-                    // again, with this reason next to the choice.
-                    self.choosing = false;
-                    self.choice_error = Some(error.to_string());
-                }
                 self.schedule_retry();
                 self.emit_data_source();
             }
@@ -885,32 +860,6 @@ impl App {
         after(backoff, &self.proxy, UserEvent::RetryService);
     }
 
-    fn on_background(&mut self, outcome: Background) {
-        match outcome {
-            Background::Unchanged => {}
-            // The runtime already withdrew every entry before writing the startup state; the
-            // admission stays held (the user chooses the source, W6).
-            Background::Conflict(state) => {
-                crate::log(
-                    &self.layout.v3_root,
-                    &format!(
-                        "SOURCE_CONFLICT after the background comparison: {}",
-                        state.reason
-                    ),
-                );
-                // 入口已经撤下：界面也不再分发（`Serving::service` 从此是 None），缓存的分发器一并丢掉。
-                self.ui = None;
-                *self.writer_probe.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                record(Life::Conflict, &[("reason", json!("background"))]);
-                self.source_settled(Some(state));
-            }
-            Background::Failed(error) => crate::log(
-                &self.layout.v3_root,
-                &format!("background comparison: {error}"),
-            ),
-        }
-    }
-
     fn on_user_event(&mut self, event: UserEvent, target: &EventLoopWindowTarget<UserEvent>) {
         match event {
             UserEvent::StartupDelayElapsed | UserEvent::RetryService => self.start_service(),
@@ -922,7 +871,6 @@ impl App {
                     self.on_booted(attempt, booted);
                 }
             }
-            UserEvent::Background(outcome) => self.on_background(outcome),
             UserEvent::Ping => self.pulse.beat(),
             UserEvent::Observed(observation) => self.on_observed(observation),
             UserEvent::UpdatePending(version) => self.on_update_pending(version),
@@ -1282,7 +1230,7 @@ impl App {
     fn phase(&self) -> Phase {
         match &self.service {
             Service::Idle | Service::Booting | Service::Retrying => Phase::Starting,
-            Service::Conflict { .. } => Phase::Conflict,
+            Service::LegacyData { .. } => Phase::LegacyData,
             Service::Unavailable => Phase::Unavailable,
             Service::Damaged { .. } => Phase::Damaged,
             Service::Serving(serving) => Phase::Serving {
@@ -1297,7 +1245,7 @@ impl App {
         unavailable_in(self.phase())
     }
 
-    /// The service settled (serving, conflict or given up): answer what waited for it.
+    /// The service settled (serving, stopped or given up): answer what waited for it.
     fn answer_queued(&mut self) {
         let serving = matches!(self.service, Service::Serving(_));
         if !serving && self.unavailable().is_none() {
@@ -1414,8 +1362,8 @@ impl App {
         let Some((svc, handle)) = serving.service() else {
             self.deliver(&bridge::error(
                 id,
-                "SOURCE_CONFLICT",
-                i18n::BRIDGE_SOURCE_CONFLICT.get(),
+                "SERVICE_UNAVAILABLE",
+                i18n::BRIDGE_SERVICE_UNAVAILABLE.get(),
             ));
             return;
         };
@@ -1592,19 +1540,6 @@ impl App {
                 return;
             }
             Local::GetDataSource => self.data_source(),
-            Local::ChooseDataSource => {
-                let choice = match args[0].as_str() {
-                    Some("KEEP_V3") => SourceChoice::KeepV3,
-                    _ => SourceChoice::Reconvert,
-                };
-                match self.choose_source(choice) {
-                    Ok(()) => self.data_source(),
-                    Err((code, message)) => {
-                        self.deliver(&bridge::error(id, code, message));
-                        return;
-                    }
-                }
-            }
             Local::GetLanguage => self.language.state(),
             Local::SetLanguage => {
                 let preference = args[0]
@@ -1650,18 +1585,14 @@ impl App {
         }
     }
 
-    /// Where the service is, for the window (07 §7). Conflict details carry no credential.
+    /// Where the service is, for the window (07 §7).
     fn data_source(&self) -> Value {
-        if self.choosing {
-            return json!({ "state": "STARTING", "choosing": true });
-        }
-        if let Some(state) = &self.conflict {
+        if let Service::LegacyData { reason } = &self.service {
             return json!({
-                "state": "SOURCE_CONFLICT",
-                "cause": conflict_cause(&state.reason),
-                "reason": state.reason,
-                "since": state.since,
-                "error": self.choice_error,
+                "state": "LEGACY_DATA",
+                "reason": reason,
+                "version": LAST_CONVERTING_VERSION,
+                "dataDir": self.layout.data_dir.display().to_string(),
             });
         }
         if let Service::Damaged { generation, reason } = &self.service {
@@ -1683,83 +1614,14 @@ impl App {
             Service::Unavailable => "UNAVAILABLE",
             _ => "STARTING",
         };
-        json!({ "state": state, "choosing": false, "error": self.choice_error })
+        json!({ "state": state })
     }
 
-    /// Carry out the user's choice (B2: only this trusted WebView reaches here): hand the
-    /// held conflict to a boot thread that records the choice, releases the admission and
-    /// starts again. After a background conflict the withdrawn service is stopped first;
-    /// that boot finds the conflict on disk and records the choice the same way.
-    fn choose_source(&mut self, choice: SourceChoice) -> Result<(), (&'static str, &'static str)> {
-        if self.choosing {
-            return Err(("SOURCE_CHOICE_RUNNING", i18n::BRIDGE_CHOICE_RUNNING.get()));
-        }
-        if self.conflict.is_none() || self.quitting {
-            return Err(("SOURCE_NOT_IN_CONFLICT", i18n::BRIDGE_NOT_IN_CONFLICT.get()));
-        }
-        let held = match std::mem::replace(&mut self.service, Service::Booting) {
-            Service::Conflict { held } => Some(held),
-            Service::Serving(serving) => {
-                let root = self.layout.v3_root.clone();
-                serving.stop(&move |e| crate::log(&root, &format!("runtime: {e:?}")));
-                None
-            }
-            other => {
-                self.service = other;
-                return Err(("SOURCE_NOT_IN_CONFLICT", i18n::BRIDGE_NOT_IN_CONFLICT.get()));
-            }
-        };
-        crate::log(
-            &self.layout.v3_root,
-            &format!("data source chosen by the user: {choice:?}"),
-        );
-        record(
-            Life::SourceChosen,
-            &[("reason", json!(format!("{choice:?}")))],
-        );
-        self.ui = None;
-        self.choosing = true;
-        self.choice_error = None;
-        self.boot_attempt += 1;
-        let options = crate::service::options(
-            &self.layout,
-            &self.version,
-            self.handoff.clone(),
-            self.proxy.clone(),
-        );
-        let slot = Arc::new(BootSlot::default());
-        self.boot = Some(slot.clone());
-        crate::service::spawn_choice(
-            options,
-            self.boot_attempt,
-            self.proxy.clone(),
-            slot,
-            held,
-            choice,
-        );
-        self.emit_data_source();
-        Ok(())
-    }
-
-    /// The service settled into serving (`None`) or a conflict: tell the window, mark the
-    /// tray, and bring the window up for a conflict (only the user can resolve it).
-    fn source_settled(&mut self, conflict: Option<StartupState>) {
-        let entered = conflict.is_some();
-        self.conflict = conflict;
-        self.choosing = false;
-        if !entered {
-            self.choice_error = None;
-        }
-        if self.snapshot.needs_source != entered {
-            self.snapshot.needs_source = entered;
-            if let Some(tray) = &self.tray {
-                tray.set_menu(Some(Box::new(tray::menu(&self.snapshot))));
-                let _ = tray.set_tooltip(Some(tray::tooltip(&self.snapshot)));
-            }
-        }
-        self.emit_data_source();
-        if entered {
-            self.request_show_later();
+    /// Put the 2.x-data notice on the tray, or take it off once the service serves.
+    fn mark_legacy_data(&mut self, on: bool) {
+        if self.snapshot.legacy_data != on {
+            self.snapshot.legacy_data = on;
+            self.rebuild_tray();
         }
     }
 
@@ -1768,7 +1630,7 @@ impl App {
     fn list_damaged_backups(&mut self) {
         self.damaged_backups = None;
         let proxy = self.proxy.clone();
-        let layout = atm_store::conversion::Layout::new(&self.layout.v3_root);
+        let layout = atm_store::publication::Layout::new(&self.layout.v3_root);
         std::thread::spawn(move || {
             let listed = atm_store::recover::candidates(&layout).map_err(|e| e.to_string());
             let _ = proxy.send_event(UserEvent::DamagedBackups(listed));

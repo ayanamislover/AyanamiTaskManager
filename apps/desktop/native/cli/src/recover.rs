@@ -10,7 +10,7 @@
 //! 不构造任何 Principal，不连服务。`--list` 只读，不取准入。
 
 use crate::{FAILED, OK, Out, USAGE, i18n, show};
-use atm_store::conversion::{self as cv, Layout, Quiesce};
+use atm_store::publication::{self as cv, Layout, Quiesce};
 use atm_store::recover::{self, RecoverError, RecoverOptions};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -257,12 +257,20 @@ fn list(out: Out, layout: &Layout) -> i32 {
     OK
 }
 
-/// 安装或更新正在进行（setup 的事务日志或锁在）：不恢复。atm.exe 不在安装布局里时没有可查的。
+/// 安装或更新正在进行（锁被持有、事务没结束或读不出）、或者安装没能撤回：不恢复。正常结束的事务日志一直留着，不算
+/// （同 launcher 的保活判断）。atm.exe 不在安装布局里时没有可查的。
 fn install_busy() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let root = install_root(&exe)?;
     let busy = atm_install_state::lock_held(&root)
-        || !matches!(atm_install_state::read_journal(&root), Ok(None));
+        || match atm_install_state::read_journal(&root) {
+            Ok(Some(txn)) => {
+                !txn.is_terminal()
+                    || txn.outcome == Some(atm_install_state::Outcome::RecoveryFailed)
+            }
+            Ok(None) => false,
+            Err(_) => true,
+        };
     busy.then(|| i18n::RECOVER_INSTALL_BUSY.get().to_owned())
 }
 

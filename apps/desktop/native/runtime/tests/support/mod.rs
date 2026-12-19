@@ -1,13 +1,12 @@
-//! 运行时用例的共用夹具：最小的 2.x 数据根、选项、事件记录。
+//! 运行时用例的共用夹具：2.x 数据根的样子、选项、事件记录。
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use atm_runtime::{Drill, Event, Options};
-use atm_store::conversion::Quiesce;
-use rusqlite::{Connection, params};
+use atm_runtime::{Event, Options};
+use atm_store::publication::Quiesce;
 
 pub const T: &str = "2026-10-01T00:00:00.000Z";
 
@@ -32,103 +31,41 @@ pub fn dir(name: &str) -> PathBuf {
     d
 }
 
-fn migrations(kind: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../migrations")
-        .join(kind)
-}
-
-/// 按 2.x 的迁移文件建库，并像 2.0 的迁移执行器那样登记 schema_migrations。
-fn legacy_db(path: &Path, kind: &str) -> Connection {
-    use sha2::Digest;
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut files: Vec<PathBuf> = std::fs::read_dir(migrations(kind))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    files.sort();
-    let c = Connection::open(path).unwrap();
-    c.execute_batch(
-        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL,
-           content_sha256 TEXT NOT NULL, hash_origin TEXT NOT NULL CHECK(hash_origin IN ('APPLIED','LEGACY_BASELINE_UNVERIFIED')))",
-    )
-    .unwrap();
-    for f in files {
-        let name = f.file_name().unwrap().to_string_lossy().into_owned();
-        let version: i64 = name[..4].parse().unwrap();
-        let sql = std::fs::read(&f).unwrap();
-        let sha: String = sha2::Sha256::digest(&sql)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        c.execute_batch(std::str::from_utf8(&sql).unwrap()).unwrap();
-        c.execute(
-            "INSERT INTO schema_migrations VALUES (?1, ?2, ?3, ?4, 'APPLIED')",
-            params![version, name, T, sha],
-        )
-        .unwrap();
-    }
-    c
-}
-
-/// 最小的 2.x 数据根：注册库、知识库、一个项目。返回 `L`。
+/// 2.x 的数据根：这个版本只看它在不在，不读内容。返回 `L`。
 pub fn legacy_root(base: &Path) -> PathBuf {
     let root = base.join("L");
-    let reg = legacy_db(&root.join("registry/registry.sqlite"), "registry");
-    reg.execute_batch(&format!(
-        "INSERT INTO app_meta (singleton, current_sequence, data_version, created_at, updated_at) VALUES (1, 1, 1, '{T}', '{T}');
-         INSERT INTO projects (id, code, name, description, db_path, lifecycle, coordination_mode, version, created_at, updated_at)
-           VALUES ('P1', 'AAA', 'Alpha', '', NULL, 'ACTIVE', 'AUTO', 1, '{T}', '{T}');
-         INSERT INTO global_events (sequence, type, aggregate_id, actor, payload_json, created_at, dedupe_key)
-           VALUES (1, 'project.created', 'P1', 'USER', '{{}}', '{T}', NULL);"
-    ))
-    .unwrap();
-    drop(reg);
-    let k = legacy_db(&root.join("knowledge/knowledge.sqlite"), "knowledge");
-    k.execute_batch(
-        "INSERT INTO knowledge_meta (singleton, database_id, generation, sequence) VALUES (1, 'KDB', 'KG1', 0);",
-    )
-    .unwrap();
-    drop(k);
-    let p = legacy_db(&root.join("projects/P1/project.sqlite"), "project");
-    p.execute_batch(&format!(
-        "INSERT INTO project_meta (singleton, project_id, project_code, name, description, lifecycle, coordination_mode, health,
-                                   current_sequence, schema_version, version, created_at, updated_at)
-           VALUES (1, 'P1', 'AAA', 'Alpha', '', 'ACTIVE', 'AUTO', 'ON_TRACK', 0, 18, 1, '{T}', '{T}');"
-    ))
-    .unwrap();
-    drop(p);
-    std::fs::write(
-        root.join("projects/P1/manifest.json"),
-        "{\n  \"schema_version\": 1,\n  \"project_id\": \"P1\",\n  \"project_code\": \"AAA\",\n  \"name\": \"Alpha\"\n}\n",
-    )
-    .unwrap();
+    for (file, bytes) in [
+        ("registry/registry.sqlite", &b"registry"[..]),
+        ("projects/P1/project.sqlite", b"project"),
+        ("sync/config.json", b"{}"),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
     root
 }
 
-/// 在 2.x 里加一条业务数据（一条快速任务）：比较应当判「变了」。
-pub fn touch_legacy(root: &Path) {
-    let c = Connection::open(root.join("registry/registry.sqlite")).unwrap();
-    c.execute(
-        "INSERT INTO quick_tasks (id, local_no, title, status, actor, created_at, updated_at)
-         VALUES ('Q9', 9, 'written in 2.x', 'OPEN', 'USER', ?1, ?1)",
-        [T],
-    )
-    .unwrap();
-}
-
-/// 递归复制一棵目录（把 `L` 搬到另一个路径，内容不变）。
-pub fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let target = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy_tree(&e.path(), &target);
-        } else {
-            std::fs::copy(e.path(), target).unwrap();
+/// 一棵目录里每个文件的相对路径、修改时间与内容：前后相等就是一个字节也没动。
+pub fn tree(root: &Path) -> Vec<(PathBuf, std::time::SystemTime, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                stack.push(e.path());
+            } else {
+                out.push((
+                    e.path().strip_prefix(root).unwrap().to_path_buf(),
+                    e.metadata().unwrap().modified().unwrap(),
+                    std::fs::read(e.path()).unwrap(),
+                ));
+            }
         }
     }
+    out.sort();
+    out
 }
 
 #[derive(Clone, Default)]
@@ -154,11 +91,7 @@ pub fn options(n: &Path, legacy: &Path, events: &Events) -> Options {
         version: "3.0.0-test".into(),
         handoff: None,
         quiesce: Box::new(|| Quiesce::Quiet),
-        allow_real_data_root: false,
-        real_data_root: None,
-        secrets_check: Some(atm_runtime::secrets::check),
         sweep_every: Duration::from_secs(3600),
-        drill: Drill::default(),
         observe: events.observer(),
         notify: None,
         maintenance: false,

@@ -25,8 +25,8 @@ function goodReport(): PowerLossReport {
 }
 
 describe("掉电演练报告的验收（W8f，power-loss-report.ts）", () => {
-  it("三个场景都跑过、每项通过才放行", () => {
-    expect(POWER_LOSS_SCENARIOS).toEqual(["conversion", "writes", "recover"]);
+  it("两个场景都跑过、每项通过才放行", () => {
+    expect(POWER_LOSS_SCENARIOS).toEqual(["writes", "recover"]);
     expect(powerLossReportProblems(goodReport())).toEqual([]);
   });
 
@@ -37,14 +37,11 @@ describe("掉电演练报告的验收（W8f，power-loss-report.ts）", () => {
       // 旧报告没有 error 字段：不当作没出错。
       [/^error: undefined$/u, (r) => delete r.error],
       [/^failed: 1$/u, (r) => (r.failed = 1)],
-      [/^total 5 does not match 6 checks$/u, (r) => (r.total = 5)],
-      [/^failing checks: writes 2$/u, (r) => (r.checks![3]!.passed = false)],
+      [/^total 5 does not match 4 checks$/u, (r) => (r.total = 5)],
+      [/^failing checks: writes 2$/u, (r) => (r.checks![1]!.passed = false)],
       // `--only recover` 跑出的部分报告。
       [/^scenarios \["recover"\] are not/u, (r) => (r.scenarios = ["recover"])],
-      [
-        /^scenarios \["writes","conversion","recover"\] are not/u,
-        (r) => (r.scenarios = ["writes", "conversion", "recover"]),
-      ],
+      [/^scenarios \["recover","writes"\] are not/u, (r) => (r.scenarios = ["recover", "writes"])],
       [/^scenarios \[\] are not/u, (r) => delete r.scenarios],
     ];
     for (const [expected, mutate] of cases) {
@@ -80,21 +77,8 @@ describe("掉电演练本身（scripts/power-loss-drill.ts）", () => {
   });
 
   it("全部在 output/ 下的合成根上", () => {
-    for (const name of ["power-loss", "budget-seed-data", "power-loss-portable"])
+    for (const name of ["power-loss", "power-loss-portable"])
       expect(drill).toContain(`assertSandboxDataDir(join(outputRoot, "${name}"))`);
-  });
-
-  it("转换在五个阶段各杀一次，哪个阶段没赶上就不通过", () => {
-    const points = drill.slice(drill.indexOf("const CUT_POINTS"), drill.indexOf("type Reference"));
-    expect([...points.matchAll(/name: "([A-Z]+)"/gu)].map((match) => match[1])).toEqual([
-      "SNAPSHOT",
-      "IMPORT",
-      "VERIFY",
-      "PUBLISHING",
-      "PUBLISHED",
-    ]);
-    expect(points).toContain("p.done * 2 >= p.total");
-    expect(drill).toContain("check(`${point.name}：赶上了这个阶段`, exercised);");
   });
 
   it("日常写入 8 轮，在途的那一条按同一 op_id 重放", () => {

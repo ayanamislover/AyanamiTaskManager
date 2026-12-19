@@ -980,14 +980,14 @@ fn a_write_wakes_a_service_that_went_away() {
     assert_eq!(wakes(&record).len(), 1);
 }
 
-/// 数据来源冲突：startup-state.json 说 SOURCE_CONFLICT 时立刻报告，不等超时。
+/// 只有 2.x 的数据（`runtime/legacy-data.json`，ATM-D-806）：立刻报告先装哪个版本，不等超时；写调用不可重试、要转告用户。
 #[test]
-fn a_source_conflict_is_reported_at_once() {
-    let r = rig("bridge-conflict");
+fn only_2x_data_is_reported_at_once() {
+    let r = rig("bridge-legacy");
     std::fs::remove_file(r.root.join("runtime").join("daemon.json")).unwrap();
     std::fs::write(
-        r.root.join("runtime").join("startup-state.json"),
-        r#"{"generation":"G1","reason":"2.x changed after conversion","since":"2026-10-07T00:00:00.000Z","state":"SOURCE_CONFLICT"}"#,
+        r.root.join("runtime").join("legacy-data.json"),
+        r#"{"reason":"the 2.x data was never converted","since":"2026-12-19T00:00:00.000Z"}"#,
     )
     .unwrap();
     let mut b = r.bridge();
@@ -995,22 +995,18 @@ fn a_source_conflict_is_reported_at_once() {
     let reply = b.initialize("claude-code");
     assert!(started.elapsed() < Duration::from_secs(5));
     let message = reply["error"]["message"].as_str().unwrap();
-    assert!(message.starts_with("ATM_SOURCE_CONFLICT"), "{message}");
+    assert!(message.starts_with("ATM_LEGACY_DATA"), "{message}");
     assert!(
-        message.contains("2.x changed after conversion"),
+        message.contains("the 2.x data was never converted")
+            && message.contains(atm_store::publication::LAST_CONVERTING_VERSION),
         "{message}"
     );
     let e = b.call(
         "atm_record",
         json!({"kind": "FACT", "title": "t", "summary": "s"}),
     );
-    assert_eq!(
-        err(&e)["details"]["reason"]
-            .as_str()
-            .map(|s| s.starts_with("ATM_SOURCE_CONFLICT")),
-        Some(true),
-        "{e}"
-    );
+    assert_eq!(err(&e)["retryable"], false, "{e}");
+    assert_eq!(err(&e)["fix"]["kind"], "ask_user", "{e}");
 }
 
 /// W8h：库读不出（`runtime/damaged.json`）时桥立刻报，不等满预算。读类请求是 JSON-RPC 错误，消息以

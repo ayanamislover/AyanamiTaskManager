@@ -874,293 +874,46 @@ fn tampered_packages_are_refused_without_changes() {
     ));
 }
 
-// ---------- 2.x ----------
-
-/// 跑完 2.x 全部迁移的库（与 legacy 用例相同：迁移在仓库根的 `migrations/` 里读）。
-fn legacy_db(path: &Path, kind: &str) -> Connection {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../migrations")
-        .join(kind);
-    let mut files: Vec<PathBuf> = fs::read_dir(&root)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    files.sort();
-    let c = Connection::open(path).unwrap();
-    c.execute_batch(
-        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL,
-           content_sha256 TEXT NOT NULL, hash_origin TEXT NOT NULL CHECK(hash_origin IN ('APPLIED','LEGACY_BASELINE_UNVERIFIED')))",
-    )
-    .unwrap();
-    for f in files {
-        let name = f.file_name().unwrap().to_string_lossy().into_owned();
-        let version: i64 = name[..4].parse().unwrap();
-        let sql = fs::read(&f).unwrap();
-        c.execute_batch(std::str::from_utf8(&sql).unwrap()).unwrap();
-        c.execute(
-            "INSERT INTO schema_migrations VALUES (?1, ?2, ?3, ?4, 'APPLIED')",
-            params![version, name, T0, sha(&sql)],
-        )
-        .unwrap();
-    }
-    c
-}
-
-fn legacy_project(path: &Path, pid: &str, code: &str) {
-    let p = legacy_db(path, "project");
-    p.execute_batch(&format!(
-        "INSERT INTO project_meta (singleton, project_id, project_code, name, description, lifecycle, coordination_mode, health,
-                                   current_sequence, schema_version, version, created_at, updated_at)
-           VALUES (1, '{pid}', '{code}', 'Legacy {code}', 'from 2.x', 'ACTIVE', 'AUTO', 'AT_RISK', 1, 18, 3, '{T0}', '{T1}');
-         INSERT INTO counters (name, next_value) VALUES ('work_item', 2), ('objective', 2);
-         INSERT INTO objectives (id, local_no, title, status, created_at, updated_at) VALUES ('OBJ', 1, 'goal', 'ACTIVE', '{T0}', '{T0}');
-         INSERT INTO agents (id, display_name, client_kind, created_at, updated_at) VALUES ('claude', 'Claude', 'cli', '{T0}', '{T0}');
-         INSERT INTO agent_sessions (id, agent_id, role, work_state, connection_state, started_at, updated_at)
-           VALUES ('S1', 'claude', 'PRIMARY', 'WORKING', 'ONLINE', '{T0}', '{T0}');
-         INSERT INTO work_items (id, local_no, objective_id, type, title, status, phase, priority, claimed_by_session_id, created_at, updated_at)
-           VALUES ('W1', 1, 'OBJ', 'TASK', 'legacy task words', 'IN_PROGRESS', 'IN_PROGRESS', 'NORMAL', 'S1', '{T0}', '{T0}');
-         INSERT INTO search_documents (entity_type, entity_id, entity_key, title, body, updated_at)
-           VALUES ('WORK_ITEM', 'W1', '{code}-T-0001', 'legacy task words', '', '{T0}');
-         INSERT INTO search_documents_fts (entity_type, entity_id, entity_key, title, body)
-           SELECT entity_type, entity_id, entity_key, title, body FROM search_documents;
-         INSERT INTO events (id, sequence, type, actor_type, actor_id, session_id, aggregate_type, aggregate_id, payload_json, created_at)
-           VALUES ('E1', 1, 'work.created', 'AGENT', 'claude', 'S1', 'WORK_ITEM', 'W1', '{{}}', '{T0}');"
-    ))
-    .unwrap();
-}
-
-fn legacy_knowledge(path: &Path) {
-    let k = legacy_db(path, "knowledge");
-    k.execute_batch(
-        "INSERT INTO knowledge_meta (singleton, database_id, generation, sequence) VALUES (1, 'KDB-OLD', 'KG1', 4);
-         INSERT INTO knowledge_entries (id, slug, head_revision, version, archived) VALUES
-           ('K1', 'single-db', 1, 1, 0), ('K2', 'brand-new', 2, 2, 0);
-         INSERT INTO knowledge_revisions (entry_id, revision, revision_id, snapshot) VALUES
-           ('K1', 1, 'K1-R1', '{\"title\":\"Overwrite attempt\",\"aliases\":[],\"tags\":[],\"summary\":\"\",\"useWhen\":\"\",\"appliesTo\":[],\"bodyMarkdown\":\"no\"}'),
-           ('K2', 1, 'K2-R1', '{\"title\":\"First\",\"aliases\":[],\"tags\":[],\"summary\":\"\",\"useWhen\":\"\",\"appliesTo\":[],\"bodyMarkdown\":\"one\"}'),
-           ('K2', 2, 'K2-R2', '{\"title\":\"Recovered note\",\"aliases\":[\"rn\"],\"tags\":[\"x\"],\"summary\":\"s\",\"useWhen\":\"u\",\"appliesTo\":[],\"bodyMarkdown\":\"zebra body\"}');
-         INSERT INTO knowledge_fts (entry_id, metadata, title, aliases, tags, summary, use_when, applies_to, body) VALUES
-           ('K1', '{\"id\":\"K1\"}', 'Overwrite attempt', '', '', '', '', '', 'no'),
-           ('K2', '{\"id\":\"K2\"}', 'Recovered note', 'rn', 'x', 's', 'u', '', 'zebra body');",
-    )
-    .unwrap();
-}
-
+/// 2.x 导出的包（formatVersion 1）：这个版本不再读它（ATM-D-806），预览与导入都用单独的错误说明，什么都不写。
 #[test]
-fn a_2x_project_backup_and_a_v1_package_import_through_the_converter() {
-    let w = world("package-legacy");
-    let backup = w.dir.join("2x").join("LEG.sqlite");
-    fs::create_dir_all(backup.parent().unwrap()).unwrap();
-    legacy_project(&backup, "P-LEG", "LEG");
-    let source_bytes = fs::read(&backup).unwrap();
-
-    // 预览不动源文件（immutable 打开，没有 -wal / -shm）。
-    let seen = package::inspect_legacy(&backup, atm_store::legacy::Home::Project).unwrap();
-    assert_eq!(seen.project.as_ref().unwrap().code, "LEG");
-    assert_eq!(seen.counts["work_items"], 1);
-    assert_eq!(fs::read(&backup).unwrap(), source_bytes);
-    assert!(
-        !w.dir.join("2x").join("LEG.sqlite-wal").exists()
-            && !w.dir.join("2x").join("LEG.sqlite-shm").exists()
-    );
-
-    let got = import(&w, ImportSource::LegacyProject(&backup), None).unwrap();
-    assert_eq!(
-        (
-            got.code.as_str(),
-            got.name.as_str(),
-            got.source_project_id.as_str()
-        ),
-        ("LEG", "Legacy LEG", "P-LEG")
-    );
-    assert_eq!(got.sessions_closed, 1);
-    let title: String = one(
-        &w,
-        "SELECT title FROM work_items WHERE project_id = ?1 AND local_no = 1",
-        &[&got.project_id],
-    )
-    .unwrap();
-    assert_eq!(title, "legacy task words");
-    assert_eq!(search(&w, "legacy task", got.project_id.clone()), 1);
-    let ev: String = one(&w, "SELECT payload_json FROM global_feed WHERE type = 'project.imported' AND aggregate_id = ?1", &[&got.project_id]).unwrap();
-    assert!(ev.contains("2.x-project-backup"), "{ev}");
-    assert_eq!(
-        fs::read(&backup).unwrap(),
-        source_bytes,
-        "the 2.x backup was written"
-    );
-
-    // v1 包（2.0 的导出：2.x 项目库 + 附件 + manifest v1 + SHA256SUMS）。
-    let db = fs::read(&backup).unwrap();
-    let manifest = serde_json::json!({
-        "format": "ayanami-task-project", "formatVersion": 1, "applicationVersion": "2.0.0",
-        "project": {"id": "P-LEG", "code": "LEG", "name": "Legacy LEG"},
-        "schemaVersion": 18, "createdAt": T1, "snapshotSha256": sha(&db),
-    });
-    let sums = format!(
-        "{}  project.sqlite\n{}  artifacts/old/report.txt\n",
-        sha(&db),
-        sha(b"v1 file")
-    );
-    let v1 = w.dir.join("LEG-v1.aytproj");
-    write_zip(
-        &v1,
-        &[
-            ("project.sqlite".into(), db.clone()),
-            ("artifacts/old/report.txt".into(), b"v1 file".to_vec()),
-            (
-                "manifest.json".into(),
-                serde_json::to_vec(&manifest).unwrap(),
-            ),
-            ("SHA256SUMS.txt".into(), sums.into_bytes()),
-        ],
-    );
-    let seen = package::inspect_package(&v1).unwrap();
-    assert_eq!(
-        (seen.format_version, seen.project.code.as_str()),
-        (1, "LEG")
-    );
-    assert!(seen.counts.is_none());
-    match import(&w, ImportSource::Package(&v1), None) {
-        Err(PackageError::CodeTaken { suggested, .. }) => assert_eq!(suggested, "LEG2"),
-        other => panic!("{other:?}"),
-    }
-    let v1got = import(&w, ImportSource::Package(&v1), Some("LEG2")).unwrap();
-    assert_eq!(v1got.attachments, 1);
-    assert_eq!(
-        fs::read(
-            artifacts_root(w.store.path())
-                .join(&v1got.project_id)
-                .join("old")
-                .join("report.txt")
-        )
-        .unwrap(),
-        b"v1 file"
-    );
-    let ev: String = one(&w, "SELECT payload_json FROM global_feed WHERE type = 'project.imported' AND aggregate_id = ?1", &[&v1got.project_id]).unwrap();
-    assert!(ev.contains("aytproj-v1"), "{ev}");
-
-    // manifest 说的是另一个项目：拒绝。
-    let mut lying = manifest.clone();
-    lying["project"]["id"] = "P-OTHER".into();
-    let bad = w.dir.join("lying.aytproj");
-    write_zip(
-        &bad,
-        &[
-            ("project.sqlite".into(), db.clone()),
-            ("manifest.json".into(), serde_json::to_vec(&lying).unwrap()),
-            (
-                "SHA256SUMS.txt".into(),
-                format!("{}  project.sqlite\n", sha(&db)).into_bytes(),
-            ),
-        ],
-    );
+fn a_package_exported_by_2x_is_refused_by_name() {
+    let w = world("package-from-2x");
+    let exported = export(&w, "PA", Format::Package, T1);
+    let mut zip_entries = entries(&exported.path);
+    let manifest = zip_entries
+        .iter_mut()
+        .find(|(n, _)| n == "manifest.json")
+        .unwrap();
+    let mut m: serde_json::Value = serde_json::from_slice(&manifest.1).unwrap();
+    m["formatVersion"] = 1.into();
+    m["applicationVersion"] = "2.0.0".into();
+    manifest.1 = serde_json::to_vec(&m).unwrap();
+    let sums: String = zip_entries
+        .iter()
+        .filter(|(n, _)| n != "SHA256SUMS.txt" && n != "manifest.json")
+        .map(|(n, b)| format!("{}  {n}\n", sha(b)))
+        .collect();
+    zip_entries
+        .iter_mut()
+        .find(|(n, _)| n == "SHA256SUMS.txt")
+        .unwrap()
+        .1 = sums.into_bytes();
+    let old = w.dir.join("from-2x.aytproj");
+    write_zip(&old, &zip_entries);
     let fp = fingerprint(&w);
-    let refused = import(&w, ImportSource::Package(&bad), Some("LEG3"));
-    assert!(
-        refused
-            .as_ref()
-            .err()
-            .is_some_and(|e| e.to_string().contains("P-OTHER")),
-        "{refused:?}"
-    );
-    assert_eq!(fingerprint(&w), fp);
-
-    // 反例：知识库备份当项目导入、坏文件、不存在的文件。
-    let kdb = w.dir.join("2x").join("knowledge.sqlite");
-    legacy_knowledge(&kdb);
-    let wrong = import(&w, ImportSource::LegacyProject(&kdb), Some("KNOW"));
-    assert!(wrong.is_err(), "{wrong:?}");
-    assert!(package::inspect_legacy(&kdb, atm_store::legacy::Home::Project).is_err());
-    let broken = w.dir.join("2x").join("broken.sqlite");
-    fs::write(&broken, b"SQLite format 3\0garbage").unwrap();
-    assert!(import(&w, ImportSource::LegacyProject(&broken), Some("BROKEN")).is_err());
-    assert!(package::inspect_legacy(&broken, atm_store::legacy::Home::Project).is_err());
     assert!(matches!(
-        import(
-            &w,
-            ImportSource::LegacyProject(&w.dir.join("absent.sqlite")),
-            None
-        ),
-        Err(PackageError::NotFound(_))
+        package::inspect_package(&old),
+        Err(PackageError::From2x)
     ));
-    assert_eq!(fingerprint(&w), fp, "a refused import changed the store");
+    let refused = import(&w, ImportSource::Package(&old), Some("LEG"));
+    assert!(matches!(refused, Err(PackageError::From2x)), "{refused:?}");
+    assert_eq!(fingerprint(&w), fp, "the store changed");
     assert!(
         fs::read_dir(w.exports.join(".staging"))
             .unwrap()
             .next()
             .is_none()
     );
-}
-
-#[test]
-fn a_2x_knowledge_backup_merges_without_overwriting() {
-    let w = world("package-knowledge");
-    let kdb = w.dir.join("knowledge-backup.sqlite");
-    legacy_knowledge(&kdb);
-    let bytes = fs::read(&kdb).unwrap();
-    let seen = package::inspect_legacy(&kdb, atm_store::legacy::Home::Knowledge).unwrap();
-    assert_eq!(seen.counts["knowledge_entries"], 2);
-    assert!(seen.project.is_none());
-    let (new, existing) = package::knowledge_overlap(&w.store, &kdb).unwrap();
-    assert_eq!(
-        (new, existing),
-        (vec!["brand-new".to_string()], vec!["single-db".to_string()])
-    );
-    let opts = ImportOptions {
-        exports_dir: &w.exports,
-        at: T2,
-        code: None,
-        source_label: "backup K",
-    };
-    let merged = package::import_legacy_knowledge(&w.store, &kdb, &opts).unwrap();
-    assert_eq!(merged.inserted, ["brand-new"]);
-    assert_eq!(merged.skipped, ["single-db"]);
-    assert_eq!(fs::read(&kdb).unwrap(), bytes);
-    // 已有的条目原样；新条目连同修订进来，可以搜到；序号前进；全局事件。
-    let kept: String = one(
-        &w,
-        "SELECT snapshot ->> '$.bodyMarkdown' FROM knowledge_revisions WHERE entry_id = 'K-OLD'",
-        &[],
-    )
-    .unwrap();
-    assert_eq!(kept, "kept");
-    let revs: i64 = one(
-        &w,
-        "SELECT count(*) FROM knowledge_revisions WHERE entry_id = 'K2'",
-        &[],
-    )
-    .unwrap();
-    assert_eq!(revs, 2);
-    let hit: i64 = one(
-        &w,
-        "SELECT count(*) FROM knowledge_fts WHERE knowledge_fts MATCH 'zebra'",
-        &[],
-    )
-    .unwrap();
-    assert_eq!(hit, 1);
-    let seq: i64 = one(&w, "SELECT sequence FROM knowledge_meta", &[]).unwrap();
-    assert_eq!(seq, 6);
-    let ev: String = one(
-        &w,
-        "SELECT payload_json FROM global_feed WHERE type = 'knowledge.imported'",
-        &[],
-    )
-    .unwrap();
-    assert!(ev.contains("brand-new") && ev.contains("single-db"), "{ev}");
-    // 第二次：全部已在，什么都不插，序号不动。
-    let again = package::import_legacy_knowledge(&w.store, &kdb, &opts).unwrap();
-    assert!(again.inserted.is_empty());
-    assert_eq!(again.skipped.len(), 2);
-    let seq: i64 = one(&w, "SELECT sequence FROM knowledge_meta", &[]).unwrap();
-    assert_eq!(seq, 6);
-    // 反例：项目库当知识库。
-    let pdb = w.dir.join("project.sqlite");
-    legacy_project(&pdb, "P-X", "PX");
-    let fp = fingerprint(&w);
-    assert!(package::import_legacy_knowledge(&w.store, &pdb, &opts).is_err());
-    assert!(package::inspect_legacy(&pdb, atm_store::legacy::Home::Knowledge).is_err());
-    assert_eq!(fingerprint(&w), fp);
 }
 
 /// 把一个正常导出的包改成项目代码是 `code` 的（库、manifest、SHA256SUMS 一致，包本身校验得过）。
@@ -1209,7 +962,7 @@ fn package_with_code(w: &World, good: &Path, code: &str, name: &str) -> PathBuf 
     out
 }
 
-/// peer W6 r1 P1-01：包（或 2.x 库）带来的项目代码不可信。没有另给代码时按项目代码的规则校验，不合格不导入、
+/// peer W6 r1 P1-01：包带来的项目代码不可信。没有另给代码时按项目代码的规则校验，不合格不导入、
 /// 零写入；另给一个合格代码就能导入。导出文件名只用代码里安全的字符，落在 exports 里，不覆盖已有的同名文件。
 #[test]
 fn a_package_code_that_is_not_a_project_code_is_refused_and_exports_stay_inside() {
@@ -1450,16 +1203,6 @@ fn every_attachment_entry_refuses(w: &World, package: &Path, outside: &Path) {
     linked_pkg(
         import(w, ImportSource::Package(package), Some("PZ")).map(|_| ()),
         "import",
-    );
-    let iopts = ImportOptions {
-        exports_dir: &w.exports,
-        at: T2,
-        code: None,
-        source_label: "test",
-    };
-    linked_pkg(
-        package::import_legacy_knowledge(&w.store, package, &iopts).map(|_| ()),
-        "knowledge import",
     );
     let backups = w.dir.join("backups");
     linked(
@@ -1929,7 +1672,7 @@ fn a_package_from_a_newer_or_unknown_schema_is_still_refused() {
     }
 }
 
-// ---------- ADR-019 §2.1 出口表：知识导入、项目导入、项目导出（WI-03） ----------
+// ---------- ADR-019 §2.1 出口表：项目导入、项目导出（WI-03） ----------
 
 /// 加入机器空间，开 `scopes`（`(项目, 范围)`）。
 fn sync_on(w: &World, scopes: &[(&str, &str)]) {
@@ -1960,36 +1703,6 @@ fn outbox_projects(w: &World) -> Vec<(String, String)> {
                 .collect::<rusqlite::Result<Vec<_>>>()
         })
         .unwrap()
-}
-
-#[test]
-fn a_2x_knowledge_import_into_a_synced_knowledge_base_is_captured() {
-    let w = world("package-knowledge-synced");
-    sync_on(&w, &[("", "kb")]);
-    let kdb = w.dir.join("knowledge-backup.sqlite");
-    legacy_knowledge(&kdb);
-    let opts = ImportOptions {
-        exports_dir: &w.exports,
-        at: T2,
-        code: None,
-        source_label: "backup K",
-    };
-    let merged = package::import_legacy_knowledge(&w.store, &kdb, &opts).unwrap();
-    assert_eq!(merged.inserted, ["brand-new"]);
-    let out = outbox_projects(&w);
-    assert_eq!(out.len(), 1, "one record for the knowledge base");
-    assert_eq!(out[0].0, "");
-    let (rec, _) = atm_store::sync::outbox::wire(&out[0].1).unwrap();
-    let ids: Vec<&serde_json::Value> = rec.ops.iter().map(|o| &o.id).collect();
-    assert_eq!(
-        ids,
-        [&serde_json::json!("brand-new")],
-        "only the inserted entry"
-    );
-    let dirty: i64 = one(&w, "SELECT count(*) FROM sync_dirty", &[]).unwrap();
-    assert_eq!(dirty, 0);
-    let paused = w.store.read(|tx| atm_store::sync::paused(tx)).unwrap();
-    assert!(!paused, "the import is ATM's own write");
 }
 
 #[test]

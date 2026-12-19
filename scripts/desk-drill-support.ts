@@ -3,7 +3,7 @@
  *
  * 目录：全在 `output/desk-drill/` 下，独占。
  *
- * `output/drill/` 是安装演练（scripts/install-drill.ts）、旧版本演练包（scripts/build-drill-package-20.ts）与发布组装
+ * `output/drill/` 是安装演练（scripts/install-drill.ts）与发布组装
  * （scripts/assemble-release.ts 读它的 report.json）共用的，接力演练一个字节都不碰它（评审 sync-tail R1-1）。
  *
  *   output/desk-drill/

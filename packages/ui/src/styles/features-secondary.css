@@ -349,7 +349,7 @@
   flex: 0 1 auto;
 }
 
-/* 数据源冲突的选源页（07 §7）：选项沿用设置页「系统通知」那组卡片，原因原文用等宽小字。 */
+/* 服务停下时的说明页（只有 2.x 的数据、库读不出）：原因原文用等宽小字。 */
 .atm-source-choice {
   max-width: 760px;
 }
@@ -372,6 +372,9 @@
   color: var(--atm-text-muted);
   font: 12px var(--atm-mono);
   overflow-wrap: anywhere;
+}
+.atm-source-choice-detail code {
+  font: inherit;
 }
 
 /* 库读不出时的恢复页（W8f-3）：步骤是真实的先后顺序，命令整行等宽、可整段选中。 */

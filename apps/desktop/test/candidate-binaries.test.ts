@@ -238,7 +238,7 @@ describe("候选与报告两头都写了哈希", () => {
       /binaries: \{\s*production: binariesOf\(dirname\(executable\)\),\s*smoke: binariesOf\(dirname\(smokeExecutable\(\)\)\),\s*\},/u,
     );
     const drill = read("install-drill.ts");
-    expect(drill).toContain("...(existsSync(app) ? binariesOf(app) : {}),");
+    expect(drill).toContain("return existsSync(app) ? binariesOf(app) : {};");
     expect(drill).toContain("binaries: drillBinaries(),");
   });
 });
@@ -293,9 +293,7 @@ describe("发布入口复核演练、预算与候选", () => {
     expect(publish).toContain('assert.equal(typeof budget.completedAt, "string");');
     expect(publish).toContain('readJson(join(releaseRoot, "test-report/power-loss-report.json"))');
     expect(publish).toContain("assert.equal(powerLoss.failed, 0);");
-    expect(publish).toContain(
-      'assert.deepEqual(powerLoss.scenarios, ["conversion", "writes", "recover"]);',
-    );
+    expect(publish).toContain('assert.deepEqual(powerLoss.scenarios, ["writes", "recover"]);');
     expect(publish).toMatch(
       /\(await readJson\(join\(releaseRoot, "test-report\/candidate-binaries\.json"\)\)\)\.version,\s*version,/u,
     );

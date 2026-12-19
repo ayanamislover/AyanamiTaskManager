@@ -155,7 +155,7 @@ describe("settings in English", () => {
     });
   });
 
-  it("renders knowledge backups and 2.x backups without Chinese", () => {
+  it("renders knowledge backups without Chinese", () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(
       ["backups", "knowledge"],
@@ -171,18 +171,6 @@ describe("settings in English", () => {
         { id: "k-1", scope: "KNOWLEDGE", sizeBytes: 2048, createdAt: "2026-10-08T00:00:00.000Z" },
       ],
     );
-    queryClient.setQueryData(["import-sources"], {
-      packages: [],
-      legacyBackups: [
-        {
-          id: "lb-k",
-          scope: "KNOWLEDGE",
-          importable: "AS_KNOWLEDGE",
-          sizeBytes: 2048,
-          createdAt: "2026-09-01T00:00:00.000Z",
-        },
-      ],
-    });
     const markup = render(
       createElement(KnowledgeBackupPanel, { client: client(), notify: vi.fn() }),
       queryClient,
@@ -194,9 +182,6 @@ describe("settings in English", () => {
       "Backup · 2.0 KB",
       "Not verified",
       ">Restore<",
-      "2.x knowledge base backups",
-      "2.x backup · 2.0 KB",
-      ">Merge into knowledge base<",
     ]) {
       expect(markup).toContain(text);
     }

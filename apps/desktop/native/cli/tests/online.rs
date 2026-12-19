@@ -340,7 +340,7 @@ fn backups_list_both_kinds_and_import_previews() {
     let human = w.atm(&["backup", "list"]);
     assert_eq!(
         human.stdout,
-        "3.0 整库备份：\n没有记录。\n2.x 备份（只能在应用内作为项目或知识库导入）：\ncat-1  KNOWLEDGE  2026-09-01T00:00:00.000Z\n"
+        "3.0 整库备份：\n没有记录。\n2.x 备份（这个版本不能恢复或导入）：\ncat-1  KNOWLEDGE  2026-09-01T00:00:00.000Z\n"
     );
 
     std::fs::write(w.root.join("agenttask.md"), "# 计划\n\n- [ ] 第一步\n").unwrap();

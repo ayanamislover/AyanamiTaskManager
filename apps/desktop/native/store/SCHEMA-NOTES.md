@@ -1,5 +1,7 @@
 # atm-store schema v1 说明
 
+> 下文提到的 2.x 转换已于 ATM-D-806 移除；表结构不变。
+
 `migrations/0001_schema_v1.sql` 的底稿是 `output/atm3-spec/05-data-mapping.md` §2.2，
 再按 `10-w0-r1-resolutions.md`（W0 peer r1～r12 的定案）调和。本文逐条列出和 05 不一致的地方及原因。
 05 没写、这里也照抄的部分不再赘述。

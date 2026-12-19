@@ -19,7 +19,7 @@ path = "src/main.rs"
 atm-domain = { path = "../domain" }
 # `secret run`：注入、遮罩与 Job（不碰 keyring 与库）。
 atm-vault = { path = "../vault" }
-# doctor --offline 读转换清单与启动状态，与宿主同一套解析。
+# doctor --offline 读发布清单与停下的原因，与宿主同一套解析。
 atm-store = { path = "../store" }
 atm-install-state = { path = "../install-state" }
 # 帮助、用法与本地错误按界面语言（ADR-018）；--json 的输出不随语言变。

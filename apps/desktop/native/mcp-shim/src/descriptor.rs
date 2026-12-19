@@ -4,8 +4,8 @@
 //!
 //! The error categories decide what the caller does next: `DescriptorInvalid` fails the
 //! request at once, everything else means "not up yet" and is waited out (with one wake
-//! attempt) — unless `runtime/startup-state.json` says the host is waiting for the user
-//! to pick a data source (07 §7), or `runtime/damaged.json` says the database has to be
+//! attempt) — unless `runtime/legacy-data.json` says there is only 2.x data, which this
+//! version cannot convert (ATM-D-806), or `runtime/damaged.json` says the database has to be
 //! restored from a backup first (W8h): no amount of waiting fixes either.
 
 use serde_json::Value;
@@ -37,34 +37,34 @@ pub fn data_directory() -> Option<PathBuf> {
     Some(PathBuf::from(base).join("AyanamiTaskManager3"))
 }
 
-/// `N/runtime/startup-state.json` says the host is in SOURCE_CONFLICT: it serves nothing
-/// until the user chooses a data source in the ATM window. Returns the reason to report.
-/// A file that exists but cannot be read or parsed still counts as a conflict, like the
-/// host's own reading of it: a broken file must not turn into "keep waiting".
-pub fn source_conflict() -> Option<String> {
-    let path = data_directory()?.join("runtime").join("startup-state.json");
+/// `N/runtime/legacy-data.json` says this computer only has 2.x data: the host serves nothing
+/// until the user has converted it with the last version that can. Returns the reason to report.
+/// A file that exists but cannot be read or parsed still counts, like the store's own reading of
+/// it: a broken file must not turn into "keep waiting".
+pub fn legacy_data() -> Option<String> {
+    let path = data_directory()?.join("runtime").join("legacy-data.json");
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(_) => return Some("the startup state cannot be read".to_owned()),
+        Err(_) => return Some("the legacy data record cannot be read".to_owned()),
     };
     let value: Option<Value> = serde_json::from_slice(&bytes).ok();
-    match value
-        .as_ref()
-        .and_then(|v| v.get("state"))
-        .and_then(Value::as_str)
-    {
-        Some("SOURCE_CONFLICT") => Some(
-            value
-                .as_ref()
-                .and_then(|v| v.get("reason"))
-                .and_then(Value::as_str)
-                .unwrap_or("data source conflict")
-                .to_owned(),
-        ),
-        Some(_) => None,
-        None => Some("the startup state is corrupt".to_owned()),
-    }
+    Some(
+        value
+            .as_ref()
+            .and_then(|v| v.get("reason"))
+            .and_then(Value::as_str)
+            .unwrap_or("the legacy data record is corrupt")
+            .to_owned(),
+    )
+}
+
+/// What the Agent is told (and passes on to the user). The version is the store's
+/// `LAST_CONVERTING_VERSION`; this crate does not link the store.
+pub fn legacy_data_message(reason: &str) -> String {
+    format!(
+        "ATM_LEGACY_DATA: 这台电脑上只有 2.x 的数据（{reason}），这个版本不能转换它：请用户先安装 ATM 3.5.0 打开一次完成转换，再升级。旧数据没有改动"
+    )
 }
 
 /// What a caller waiting for the service reports about `runtime/damaged.json`, once it has

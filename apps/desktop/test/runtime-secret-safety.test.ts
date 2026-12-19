@@ -25,13 +25,9 @@ describe("runtime secret safety guards", () => {
       "apps/desktop/native/host/src/headless.rs",
       "packages/cli/src/index.ts",
       "packages/cli/src/runtime.ts",
-      "scripts/migrate-data-root.ts",
     ];
     const occurrences = candidates.filter((path) => read(path).includes("local.token"));
-    expect(occurrences).toEqual([
-      "apps/daemon/src/runtime-discovery.ts",
-      "scripts/migrate-data-root.ts",
-    ]);
+    expect(occurrences).toEqual(["apps/daemon/src/runtime-discovery.ts"]);
 
     const legacyWriter = (source: string) =>
       /(?:writeFileSync|copyFileSync|\.writeFile)\([^)]*local\.token/u.test(source);

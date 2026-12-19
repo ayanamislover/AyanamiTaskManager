@@ -6,7 +6,7 @@
 //! 3. 连不上时：只有 atm.exe 在安装布局里（`<安装目录>\resources\atm.exe`，旁边一级有 `AyanamiTaskManager.exe`）
 //!    才用 `--background --agent-wake` 拉起桌面端，轮询 45 s。开发构建与随便拷走的 atm.exe 不拉起任何东西，
 //!    直接报留下的状态。先拉起、再看等不来的状态（与 atm-mcp 一致）：
-//!    - `runtime\startup-state.json` 说在等用户选数据来源（07 §7）：立刻报，拉起的宿主会把选择窗口带出来；
+//!    - `runtime\legacy-data.json` 说只有 2.x 的数据（ATM-D-806）：立刻报，要用户先装能转换的版本；
 //!    - `runtime\damaged.json` 说库读不出（W8h）：只认还在跑的宿主写的（它在文件里记下自己的 pid 与启动
 //!      时间，W8 r9 P2-01b）。上一次运行留下的不算——库可能已在 ATM 外换回好的，宿主起来会删掉它
 //!      （W8 r8 P2-01）；等到宿主重写它才报，等满还在也报。拉起失败（W8 r9 P2-01a）同没有桌面端，立刻报。
@@ -14,7 +14,9 @@
 //! 令牌只用在请求头里，从不打印、不写日志。
 
 use crate::http;
-use atm_store::conversion::{DamagedState, Layout, StartupState, read_damaged, read_startup_state};
+use atm_store::publication::{
+    DamagedState, LAST_CONVERTING_VERSION, Layout, LegacyData, read_damaged, read_legacy_data,
+};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -39,8 +41,8 @@ pub enum Unavailable {
     NoDataRoot,
     /// daemon.json 在，但校验不过。
     DescriptorInvalid,
-    /// 宿主在等用户选择数据来源。
-    SourceConflict(StartupState),
+    /// 只有 2.x 的数据：要用户先装能转换的版本，等多久都不会好。
+    LegacyData(LegacyData),
     /// 已发布的库读不出（W8h）：要用户先从备份恢复，等多久都不会好。
     Damaged(DamagedState),
     /// 没有在跑的服务（拉起过也没等到）。
@@ -53,7 +55,7 @@ impl Unavailable {
             Unavailable::OverrideIncomplete => "ATM_RUNTIME_OVERRIDE_INCOMPLETE",
             Unavailable::OverrideInvalid => "ATM_RUNTIME_ENDPOINT_INVALID",
             Unavailable::DescriptorInvalid => "ATM_RUNTIME_DESCRIPTOR_INVALID",
-            Unavailable::SourceConflict(_) => "ATM_SOURCE_CONFLICT",
+            Unavailable::LegacyData(_) => "ATM_LEGACY_DATA",
             Unavailable::Damaged(_) => "ATM_DATABASE_DAMAGED",
             Unavailable::NoDataRoot | Unavailable::NotRunning { .. } => "ATM_RUNTIME_UNAVAILABLE",
         }
@@ -66,7 +68,7 @@ impl Unavailable {
             Unavailable::OverrideInvalid => i18n::OVERRIDE_INVALID.get().into(),
             Unavailable::NoDataRoot => i18n::NO_DATA_ROOT.get().into(),
             Unavailable::DescriptorInvalid => i18n::DESCRIPTOR_INVALID.get().into(),
-            Unavailable::SourceConflict(s) => i18n::source_conflict(&s.reason),
+            Unavailable::LegacyData(s) => i18n::legacy_data(LAST_CONVERTING_VERSION, &s.reason),
             Unavailable::Damaged(s) => i18n::database_damaged(&s.reason),
             Unavailable::NotRunning { woke: true } => i18n::NOT_RUNNING_WOKE.get().into(),
             Unavailable::NotRunning { woke: false } => i18n::NOT_RUNNING.get().into(),
@@ -79,18 +81,18 @@ pub fn data_root() -> Option<PathBuf> {
     atm_install_state::startup::v3_root().ok()
 }
 
-pub fn startup_state(root: &Path) -> Option<StartupState> {
-    read_startup_state(&Layout::new(root))
+pub fn legacy_data(root: &Path) -> Option<LegacyData> {
+    read_legacy_data(&Layout::new(root))
 }
 
 pub fn damaged(root: &Path) -> Option<DamagedState> {
     read_damaged(&Layout::new(root))
 }
 
-/// 等不来的两种状态：等用户选数据来源，或等用户从备份恢复。
+/// 等不来的两种状态：只有 2.x 的数据，或等用户从备份恢复。
 fn awaiting_user(root: &Path) -> Option<Unavailable> {
-    startup_state(root)
-        .map(Unavailable::SourceConflict)
+    legacy_data(root)
+        .map(Unavailable::LegacyData)
         .or_else(|| damaged(root).map(Unavailable::Damaged))
 }
 
@@ -139,8 +141,8 @@ fn connect(
     }
     let deadline = Instant::now() + wait;
     loop {
-        if let Some(state) = startup_state(root) {
-            return Err(Unavailable::SourceConflict(state));
+        if let Some(state) = legacy_data(root) {
+            return Err(Unavailable::LegacyData(state));
         }
         if let Some(state) = damaged_by_the_running_host(root) {
             return Err(Unavailable::Damaged(state));
@@ -471,8 +473,8 @@ mod tests {
         root
     }
 
-    fn leave_damaged(root: &Path, reason: &str, writer: Option<atm_store::conversion::Writer>) {
-        atm_store::conversion::enter_damaged(
+    fn leave_damaged(root: &Path, reason: &str, writer: Option<atm_store::publication::Writer>) {
+        atm_store::publication::enter_damaged(
             &Layout::new(root),
             "G",
             reason,
@@ -483,8 +485,8 @@ mod tests {
     }
 
     /// 这个测试进程扮演「在跑的宿主」。
-    fn this_process() -> atm_store::conversion::Writer {
-        atm_store::conversion::Writer {
+    fn this_process() -> atm_store::publication::Writer {
+        atm_store::publication::Writer {
             pid: std::process::id(),
             started_at_ms: atm_install_state::procs::find(std::process::id())
                 .unwrap()
@@ -570,7 +572,7 @@ mod tests {
             started.elapsed() >= Duration::from_millis(300)
         };
         // 同一个 pid、启动时间不同：是复用了这个 pid 的另一个进程。
-        let reused = atm_store::conversion::Writer {
+        let reused = atm_store::publication::Writer {
             started_at_ms: me.started_at_ms - 1,
             ..me
         };

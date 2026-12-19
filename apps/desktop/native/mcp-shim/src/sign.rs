@@ -104,8 +104,8 @@ fn runtime(
             }
             Err(RuntimeError::NotReady) => {
                 woken.once();
-                if let Some(reason) = descriptor::source_conflict() {
-                    return Err(format!("ATM_SOURCE_CONFLICT: {reason}"));
+                if let Some(reason) = descriptor::legacy_data() {
+                    return Err(descriptor::legacy_data_message(&reason));
                 }
                 // A state left by an earlier run counts once the woken host writes it again,
                 // or when time is up (W8 r8 P2-01).
@@ -334,21 +334,25 @@ fn unavailable(reason: &str, committed: Value, resend: Value) -> Value {
         e["retryable"] = json!(false);
         return e;
     }
+    // Only 2.x data (ATM-D-806): resending cannot help until the user converts it.
+    if let Some(message) = reason.strip_prefix("ATM_LEGACY_DATA: ") {
+        let mut e = envelope(
+            "SERVICE_UNAVAILABLE",
+            message,
+            committed,
+            json!({"kind": "ask_user", "message": message}),
+            details,
+        );
+        e["retryable"] = json!(false);
+        return e;
+    }
     envelope(
         "SERVICE_UNAVAILABLE",
-        &unavailable_message(reason),
+        &format!("ATM 服务暂时不可用（{reason}）：稍后原样重发"),
         committed,
         resend,
         details,
     )
-}
-
-fn unavailable_message(reason: &str) -> String {
-    if let Some(r) = reason.strip_prefix("ATM_SOURCE_CONFLICT: ") {
-        format!("ATM 正在等用户在窗口里选择数据来源（{r}）：请用户打开 ATM 窗口处理，之后原样重发")
-    } else {
-        format!("ATM 服务暂时不可用（{reason}）：稍后原样重发")
-    }
 }
 
 /// The service's reply to the signed call: a STORE_BUSY tool error is retried; anything

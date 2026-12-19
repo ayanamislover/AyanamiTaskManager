@@ -12,7 +12,7 @@ import { assertReleaseChecklistIsDynamic as assertDynamicChecklistContent } from
 export const VERSIONED_FILES = ["package.json", "docs/user-guide.md"] as const;
 
 /**
- * 2.x 的 Node 实现（daemon、MCP、SQLite 仓储）。3.0 只拿它生成 2.x 夹具与跨实现对照（09 §6），
+ * 2.x 的 Node 实现（daemon、MCP、SQLite 仓储）。只用于测试与开发，
  * 它写进数据里的版本就该是 2.x 的——钉在 LEGACY_VERSION，升版不动它们，残留检查也不看它们。
  */
 export const LEGACY_VERSION = "2.0.0";

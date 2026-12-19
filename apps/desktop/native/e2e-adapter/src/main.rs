@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use atm_domain::principal::{Principal, UiSurface};
-use atm_runtime::{BootError, Drill, Event, Options, Started};
-use atm_store::conversion::Quiesce;
+use atm_runtime::{BootError, Event, Options};
+use atm_store::publication::Quiesce;
 use atm_ui_bridge::{MAX_ANY_BODY_BYTES, Request as UiRequest, RuntimeStatus, Ui};
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -119,11 +119,7 @@ fn main() {
         handoff: None,
         // 旧根由用例控制（一般不存在）：没有存活的 lease 就算静止。
         quiesce: Box::new(|| Quiesce::Quiet),
-        allow_real_data_root: false,
-        real_data_root: None,
-        secrets_check: Some(atm_runtime::secrets::check),
         sweep_every: Duration::from_secs(60),
-        drill: Drill::default(),
         observe,
         notify: None,
         maintenance: false,
@@ -151,11 +147,7 @@ fn main() {
         may_open: None,
     };
     let serving = match atm_runtime::start(&options) {
-        Ok(Started::Serving(serving)) => serving,
-        Ok(Started::Conflict(conflicted)) => {
-            eprintln!("atm-core-e2e: SOURCE_CONFLICT: {}", conflicted.state.reason);
-            std::process::exit(5);
-        }
+        Ok(serving) => serving,
         Err(e) => {
             eprintln!("atm-core-e2e: {e}");
             std::process::exit(match e {

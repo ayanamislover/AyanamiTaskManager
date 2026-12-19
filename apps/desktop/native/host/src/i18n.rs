@@ -77,9 +77,9 @@ pub fn update_toast_body(version: &str) -> String {
 
 // ---------- 宿主桥的错误句子（界面按码渲染） ----------
 
-pub const BRIDGE_SOURCE_CONFLICT: Text = Text::new(
-    "数据源冲突，需要先选择数据源",
-    "The data sources conflict. Choose a data source first",
+pub const BRIDGE_LEGACY_DATA: Text = Text::new(
+    "这台电脑上只有 2.x 的数据，需要先用 ATM 3.5.0 转换",
+    "This computer only has 2.x data. Convert it with ATM 3.5.0 first",
 );
 pub const BRIDGE_SERVICE_UNAVAILABLE: Text =
     Text::new("服务暂时不可用", "The service isn't available right now");
@@ -96,14 +96,6 @@ pub const BRIDGE_TOO_MANY_REQUESTS: Text = Text::new(
 );
 pub const BRIDGE_BAD_REQUEST: Text =
     Text::new("界面请求不合格", "The window sent an invalid request");
-pub const BRIDGE_CHOICE_RUNNING: Text = Text::new(
-    "正在按上一次的选择启动",
-    "Starting with your previous choice",
-);
-pub const BRIDGE_NOT_IN_CONFLICT: Text = Text::new(
-    "现在没有需要选择的数据来源",
-    "There's no data source to choose right now",
-);
 pub const BRIDGE_RUNTIME_NOT_READY: Text = Text::new(
     "RUNTIME_NOT_READY: 服务入口还没开",
     "RUNTIME_NOT_READY: the service entry isn't open yet",
@@ -122,9 +114,9 @@ pub const TRAY_DAMAGED: Text = Text::new(
     "数据库读不出，需要从备份恢复，点击查看",
     "The database can't be read and needs restoring from a backup. Click to see",
 );
-pub const TRAY_NEEDS_SOURCE: Text = Text::new(
-    "需要选择数据来源，点击打开",
-    "Choose which data to keep. Click to open",
+pub const TRAY_LEGACY_DATA: Text = Text::new(
+    "只有 2.x 的数据，需要先转换，点击查看",
+    "Only 2.x data found. It needs converting first. Click to see",
 );
 pub const TRAY_OPEN: Text = Text::new("打开绫波任务管理器", "Open AyanamiTaskManager");
 pub const TRAY_QUICK_TASK: Text = Text::new("新建临时任务", "New quick task");
@@ -162,9 +154,9 @@ pub const TOOLTIP_DAMAGED: Text = Text::new(
     "AyanamiTaskManager：数据库需要从备份恢复",
     "AyanamiTaskManager: the database needs restoring from a backup",
 );
-pub const TOOLTIP_NEEDS_SOURCE: Text = Text::new(
-    "AyanamiTaskManager：需要选择数据来源",
-    "AyanamiTaskManager: choose which data to keep",
+pub const TOOLTIP_LEGACY_DATA: Text = Text::new(
+    "AyanamiTaskManager：2.x 的数据需要先转换",
+    "AyanamiTaskManager: the 2.x data needs converting first",
 );
 
 #[cfg(test)]

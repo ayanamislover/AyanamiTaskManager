@@ -1,5 +1,5 @@
 //! 界面版 `/system/status`（06 #1、07 §7）：单库的健康加运行时给的转换状态，2.0 的读法不变。
-//! 数据源冲突时入口不开、界面调用由宿主答 SOURCE_CONFLICT（`host/src/app.rs` 的 `unavailable_in`）。
+//! 入口没开时界面调用由宿主答（`host/src/app.rs` 的 `unavailable_in`）。
 
 mod support;
 

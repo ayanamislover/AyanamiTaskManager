@@ -15,7 +15,6 @@
 mod discover;
 mod http;
 mod i18n;
-mod migrate;
 mod offline;
 mod recover;
 mod secret;
@@ -277,7 +276,6 @@ enum Plan {
     Doctor,
     DoctorOffline,
     Recover(recover::Request),
-    Migrate(migrate::Request),
     /// 读：`list` 是人读输出时按行展开的列表字段（按顺序，每个一节）。
     Get {
         path: String,
@@ -347,14 +345,6 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
         "recover" if !p.flag("offline") => {
             return Err(bad(i18n::RECOVER_OFFLINE_ONLY.get().into()));
         }
-        "migrate" if !p.flag("dry-run") => {
-            return Err(bad(i18n::MIGRATE_DRY_RUN_ONLY.get().into()));
-        }
-        "migrate" => Plan::Migrate(migrate::Request {
-            source: p.opt("source").unwrap_or_default().to_owned(),
-            out: p.opt("out").unwrap_or_default().to_owned(),
-            keep_data: p.flag("keep-data"),
-        }),
         "recover" => Plan::Recover(recover::Request {
             from: p.opt("from").map(str::to_owned),
             list: p.flag("list"),
@@ -610,13 +600,6 @@ fn spec(name: &str) -> Option<&'static Spec> {
     Some(match name {
         "status" => s!(usage::STATUS, [], [], [], []),
         "doctor" => s!(usage::DOCTOR, [], [], [], ["offline"]),
-        "migrate" => s!(
-            usage::MIGRATE,
-            [],
-            ["source", "out"],
-            ["source", "out"],
-            ["dry-run", "keep-data"]
-        ),
         "recover" => s!(usage::RECOVER, [], ["from"], [], ["offline", "list", "yes"]),
         "project list" => s!(usage::PROJECT_LIST, [], [], [], []),
         "project open" => s!(usage::PROJECT_OPEN, [arg::CODE], [], [], []),
@@ -795,7 +778,6 @@ fn execute(out: Out, plan: Plan) -> i32 {
     let plan = match plan {
         Plan::DoctorOffline => return doctor_offline(out),
         Plan::Recover(r) => return recover::run(out, r),
-        Plan::Migrate(r) => return migrate::run(out, r),
         plan => plan,
     };
     let target = match discover::discover() {
@@ -817,7 +799,7 @@ fn execute(out: Out, plan: Plan) -> i32 {
             body,
         } => in_session(&target, project, title, path, body),
         Plan::TaskList { path, query, limit } => task_list(&target, path, query, *limit),
-        Plan::DoctorOffline | Plan::Recover(_) | Plan::Migrate(_) => {
+        Plan::DoctorOffline | Plan::Recover(_) => {
             unreachable!("answered before discovery")
         }
     };
@@ -966,15 +948,15 @@ fn doctor_offline(out: Out) -> i32 {
 /// 服务不可用。`diagnose` 时（status / doctor）附上不含凭据的启动状态与离线检查（B2）。
 fn unavailable(out: Out, why: &discover::Unavailable, diagnose: bool) -> i32 {
     let root = discover::data_root();
-    let startup = root
+    let legacy = root
         .as_deref()
-        .and_then(discover::startup_state)
-        .map(|s| json!({"state": s.state, "since": s.since, "reason": s.reason}));
+        .and_then(discover::legacy_data)
+        .map(|s| json!({"since": s.since, "reason": s.reason}));
     let damaged = root
         .as_deref()
         .and_then(discover::damaged)
         .map(|d| json!({"since": d.since, "generation": d.generation, "reason": d.reason}));
-    let mut error = json!({"code": why.code(), "message": why.message(), "startup_state": startup, "damaged": damaged});
+    let mut error = json!({"code": why.code(), "message": why.message(), "legacy_data": legacy, "damaged": damaged});
     if diagnose && let Some(root) = &root {
         error["local"] = offline::doctor(root).value;
     }

@@ -7,7 +7,6 @@ const MIB = 1024 * 1024;
 export const BUDGET = {
   payloadBytes: 20 * MIB,
   updateZipBytes: 10 * MIB,
-  conversionMs: 60_000,
   idlePrivate: 40 * MIB,
   agentPrivate: 60 * MIB,
   // 关窗后两条于 2026-10-12 经用户同意修订（ATM-D-492）：开窗时 Windows 往主进程加载的 IME/TSF、
@@ -28,7 +27,6 @@ export const MIN_SAMPLES = 5;
 export const BUDGET_ITEMS = [
   "payload",
   "更新 zip",
-  "首次转换（样本库）",
   "后台空闲 Private",
   "Agent 负载后 Private",
   "关窗后 Private",
@@ -38,11 +36,9 @@ export const BUDGET_ITEMS = [
   "冷启动 · 窗口可见（中位）",
 ] as const;
 
-/** 每一项至少要几个样本：体积与首次转换各量一次就是全部，其余按 {@link MIN_SAMPLES}。 */
+/** 每一项至少要几个样本：体积各量一次就是全部，其余按 {@link MIN_SAMPLES}。 */
 export function requiredSamples(item: string): number {
-  return item === "payload" || item === "更新 zip" || item === "首次转换（样本库）"
-    ? 1
-    : MIN_SAMPLES;
+  return item === "payload" || item === "更新 zip" ? 1 : MIN_SAMPLES;
 }
 
 export type Verdict = {
@@ -58,7 +54,6 @@ type Median = { median: { hostPrivate: number; totalPrivate: number } };
 
 export type VerdictInput = {
   sizes: { payloadBytes: number; updateZipBytes: number };
-  conversion?: { healthMs: number; converted: boolean; progress: unknown[] } | undefined;
   memory?:
     | {
         idle: Median;
@@ -121,19 +116,6 @@ export function budgetVerdicts(input: VerdictInput, samplesPerScene = 5): Verdic
     input.sizes.updateZipBytes <= BUDGET.updateZipBytes,
   );
 
-  const conversion = input.conversion;
-  line(
-    "首次转换（样本库）",
-    "≤ 60 s，并且有进度",
-    conversion?.healthMs ?? null,
-    conversion ? 1 : 0,
-    conversion !== undefined &&
-      conversion.converted &&
-      conversion.healthMs <= BUDGET.conversionMs &&
-      // 「有进度」：至少推进过两次，不是只写了一个起点。
-      conversion.progress.length >= 2,
-  );
-
   const memory = input.memory;
   const idle = memory?.idle.median.hostPrivate ?? null;
   line(
@@ -187,7 +169,7 @@ export function budgetVerdicts(input: VerdictInput, samplesPerScene = 5): Verdic
   const background = stats(input.background.map((run) => run.healthMs));
   line(
     "冷启动 · 后台健康（中位）",
-    "≤ 500 ms（不含首次转换）",
+    "≤ 500 ms",
     background.median,
     background.samples,
     background.median !== null && background.median <= BUDGET.backgroundHealthMs,

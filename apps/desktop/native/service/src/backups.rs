@@ -147,9 +147,9 @@ impl Service {
                 .collect::<rusqlite::Result<_>>()
             })
             .map_err(|e| internal(format!("{e:?}")))?;
-        // 06 #22：2.x 的备份只读登记（05 §2.2 `legacy_backups`），不受 3.0 保留策略管理，也不能按 3.0 的范围恢复；
-        // 能导入的（AS_PROJECT / AS_KNOWLEDGE）在应用内作为项目或知识库导入。
-        // 永久删除过的项目（有 `internal.purged-project.<id>` 墓碑）的 2.x 备份只留给用户手动导回，
+        // 06 #22：2.x 的备份只读登记（05 §2.2 `legacy_backups`），不受 3.0 保留策略管理，也不能恢复或导入
+        // （ATM-D-806）；列出来只为说明文件在哪里。
+        // 永久删除过的项目（有 `internal.purged-project.<id>` 墓碑）的 2.x 备份只给用户看，
         // 不出现在 Agent 能读的列表里（ATM-D-712）。
         let user = principal.kind() == PrincipalKind::User;
         let legacy: Vec<Value> = self
@@ -157,7 +157,7 @@ impl Service {
             .read(|tx| {
                 tx.prepare(
                     "SELECT l.id, l.source, l.scope, p.code, l.legacy_path, l.sha256, l.size_bytes, l.reason,
-                            l.schema_version, l.created_at, l.verified_at, l.importable
+                            l.schema_version, l.created_at, l.verified_at
                      FROM legacy_backups l LEFT JOIN projects p ON p.id = l.project_id
                      WHERE ?2 OR l.project_id IS NULL OR NOT EXISTS (
                        SELECT 1 FROM settings s WHERE s.key = 'internal.purged-project.' || l.project_id)
@@ -176,7 +176,6 @@ impl Service {
                         "schemaVersion": r.get::<_, Option<i64>>(8)?,
                         "createdAt": r.get::<_, Option<String>>(9)?,
                         "verifiedAt": r.get::<_, Option<String>>(10)?,
-                        "importable": r.get::<_, String>(11)?,
                     }))
                 })?
                 .collect::<rusqlite::Result<_>>()

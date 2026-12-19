@@ -130,7 +130,6 @@ fn a_known_value_is_found_nowhere_but_in_ciphertext() {
     let w = world_built("vault-outflow", None, None, |svc, dir| {
         svc.with_exchange(ExchangeConfig {
             exports: dir.join("exports"),
-            legacy_exports: None,
             app_version: "3.0.0-test".into(),
         })
         .with_vault(Vault::open(&dir.join("data").join("vault"), Box::new(Fake)))

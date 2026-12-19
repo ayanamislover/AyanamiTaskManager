@@ -73,7 +73,7 @@ export function ProjectDataModal({
       await queryClient.invalidateQueries({ queryKey: ["import-sources"] });
     },
   });
-  // 导入项目包：导出目录里的 .aytproj（含 2.0 的导出）与 2.x 的项目备份，导入为新项目。
+  // 导入项目包：导出目录里的 .aytproj，导入为新项目。
   const importSources = useQuery({
     queryKey: ["import-sources"],
     queryFn: () => client.data.importSources(),
@@ -100,32 +100,15 @@ export function ProjectDataModal({
       notify(t.packages.imported(String(result.code)));
     },
   });
-  const packageRows = [
-    ...(importSources.data?.packages ?? []).map((item) => ({
-      key: `package:${String(item.origin)}:${String(item.name)}`,
-      source: item.source as ImportSourceRef,
-      title: String(item.name),
-      sub: t.packages.packageSub(
-        item.origin === "LEGACY_EXPORTS",
-        formatTime(String(item.modifiedAt ?? ""), i18n),
-        (Number(item.sizeBytes ?? 0) / 1024).toFixed(1),
-      ),
-    })),
-    ...(importSources.data?.legacyBackups ?? [])
-      .filter((item) => item.importable === "AS_PROJECT")
-      .map((item) => ({
-        key: `legacy:${String(item.id)}`,
-        source: item.source as ImportSourceRef,
-        title: t.packages.legacyTitle(
-          item.project ? String(item.project) : null,
-          String(item.reason ?? ""),
-        ),
-        sub: t.packages.sizeSub(
-          formatTime(String(item.createdAt ?? ""), i18n),
-          (Number(item.sizeBytes ?? 0) / 1024).toFixed(1),
-        ),
-      })),
-  ];
+  const packageRows = (importSources.data?.packages ?? []).map((item) => ({
+    key: String(item.name),
+    source: item.source as ImportSourceRef,
+    title: String(item.name),
+    sub: t.packages.packageSub(
+      formatTime(String(item.modifiedAt ?? ""), i18n),
+      (Number(item.sizeBytes ?? 0) / 1024).toFixed(1),
+    ),
+  }));
   const previewImport = useMutation({
     // 「生成预览」在没选文件时不可点；这里同样只是兜底。
     mutationFn: async () =>

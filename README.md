@@ -214,11 +214,11 @@ ATM 把计划、任务、进度、阻塞、长期记录、证据和交接放进�
 
 - **数据在哪**：数据在 `%LOCALAPPDATA%\AyanamiTaskManager3`，项目、共享知识和设置都在 `data\atm.sqlite` 一个库里。`%LOCALAPPDATA%\AyanamiTaskManager` 放 ATM 同步给 Agent 的 Guide、文档与 Skills，以及 2.x 留下的旧数据（只读不写）。
 - **3.x 之间**：直接装新版，数据原样沿用。
-- **从 2.x**：直接装。第一次启动时把 2.x 的数据转换进新目录，旧目录不动；转换失败自动撤回到 2.x。开始菜单里的「ATM 修复」可以回到升级前的 2.x。
-- **从 1.x**：先装 [v2.0.0](https://github.com/ayanamislover/AyanamiTaskManager/releases/tag/v2.0.0)，再装最新版。
+- **从 2.x**：先装 [v3.5.0](https://github.com/ayanamislover/AyanamiTaskManager/releases/tag/v3.5.0) 并打开一次，让它把数据转换好，再装最新版。之后的版本不再转换 2.x 的数据，遇到时会停下说明，旧数据不动。
+- **从 1.x**：先装 [v2.0.0](https://github.com/ayanamislover/AyanamiTaskManager/releases/tag/v2.0.0)，再按上一条做。
 - **Agent 配置不用改**：新版把 `atm-mcp.exe` 放在原来的位置，启动时也会修正指向旧版本的条目。升级后重启客户端即可。
 
-回退与重新升级的细节见[用户指南](./docs/user-guide.md#从-2x-升级与回退)。
+步骤见[排障指南](./docs/troubleshooting.md#只有-2x-的数据)。
 
 ## 本地开发
 
@@ -232,7 +232,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-`pnpm dev` 先构建 debug 版的原生宿主，再用 Vite 持续构建界面，由宿主直接加载。开发时的数据根放在 `output/` 下，和本机正在用的 ATM 分开：2.x 源根 `ATM_DATA_DIR` 是 `output/dev-data`，3.x 数据根 `ATM3_DATA_DIR` 是 `output/dev-data3`，启动前设置这两个变量可以换目录。`pnpm test:e2e` 用的 Vite 开发服务器固定在 `http://127.0.0.1:9999`。
+`pnpm dev` 先构建 debug 版的原生宿主，再用 Vite 持续构建界面，由宿主直接加载。开发时的数据根放在 `output/` 下，和本机正在用的 ATM 分开：Agent 文档与 Skills 所在的 `ATM_DATA_DIR` 是 `output/dev-data`，3.x 数据根 `ATM3_DATA_DIR` 是 `output/dev-data3`，启动前设置这两个变量可以换目录。`pnpm test:e2e` 用的 Vite 开发服务器固定在 `http://127.0.0.1:9999`。
 
 提交前要过的门禁：
 

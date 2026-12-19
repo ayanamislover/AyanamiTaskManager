@@ -13,7 +13,7 @@ name = "atm-setup"
 path = "src/main.rs"
 
 [features]
-# 迁移/回滚演练构建：允许 ATM_SETUP_SANDBOX 把安装根、快捷方式与注册表位置整体换到沙箱，
+# 安装/回滚演练构建：允许 ATM_SETUP_SANDBOX 把安装根、快捷方式与注册表位置整体换到沙箱，
 # 以及按步骤注入故障。发布包里的 setup 永远不带（守卫扫发布产物）。
 drill = []
 

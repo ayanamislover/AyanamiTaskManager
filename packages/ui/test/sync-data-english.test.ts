@@ -3,9 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AyanamiClient, DispatchStatus, SyncStatus } from "@ayanami-task/client";
 import { describe, expect, it, vi } from "vitest";
-import type { DataSourceState } from "../src/contracts.js";
 import { DamagedDatabasePage } from "../src/features/damaged-database.js";
-import { DataSourceChoicePage } from "../src/features/data-source-choice.js";
+import { LegacyDataPage } from "../src/features/legacy-data.js";
 import { DeletedBackupRecovery } from "../src/features/deleted-backup-recovery.js";
 import { DispatchPanel } from "../src/features/dispatch-panel.js";
 import { MobileSyncPanel } from "../src/features/mobile-sync-panel.js";
@@ -16,9 +15,9 @@ import { i18nFor, LanguageProvider, type LanguageState } from "../src/i18n/index
 import { CJK } from "./i18n-guard.js";
 
 /**
- * ADR-018 第 5 节「英文渲染不漏中文」：手机同步、派单、数据工具、数据源冲突与坏库恢复页（第 5 批）在 `en` 下渲染。
+ * ADR-018 第 5 节「英文渲染不漏中文」：手机同步、派单、数据工具、只有 2.x 数据的说明页与坏库恢复页（第 5 批）在 `en` 下渲染。
  * 夹具带第 4 节清单里的异常状态：同步失败（带码与只有原话两种）、派单失败（带 `errorCode`）、请求账本丢过数据、
- * 导入警告、数据源冲突（上一次选择失败）、坏库恢复页（带一份不可用的备份、列不出备份）。服务端写下的中文原话
+ * 导入警告、只有 2.x 数据、坏库恢复页（带一份不可用的备份、列不出备份）。服务端写下的中文原话
  * 只允许出现在 `data-diagnostic` 详情区里。
  */
 const english: LanguageState = { preference: "en", resolved: "en", source: "preference" };
@@ -241,22 +240,11 @@ describe("data tools in English", () => {
           {
             packages: [
               {
-                source: { kind: "PACKAGE", origin: "LEGACY_EXPORTS", name: "OLD.aytproj" },
+                source: { kind: "PACKAGE", origin: "EXPORTS", name: "OLD.aytproj" },
                 name: "OLD.aytproj",
-                origin: "LEGACY_EXPORTS",
+                origin: "EXPORTS",
                 sizeBytes: 2048,
                 modifiedAt: "2026-09-01T00:00:00.000Z",
-              },
-            ],
-            legacyBackups: [
-              {
-                source: { kind: "LEGACY_BACKUP", id: "lb" },
-                id: "lb",
-                importable: "AS_PROJECT",
-                project: "LEG",
-                reason: "DAILY",
-                sizeBytes: 1024,
-                createdAt: "2026-09-01T00:00:00.000Z",
               },
             ],
           },
@@ -271,8 +259,7 @@ describe("data tools in English", () => {
       "Full backup · Weekly backup · 2.0 KB",
       "Not verified",
       "Export .aytproj",
-      "2.x export · ",
-      "2.x project backup · LEG · DAILY",
+      "OLD.aytproj",
       ">Preview<",
       "Import an old agenttask.md",
     ]) {
@@ -294,38 +281,29 @@ describe("data tools in English", () => {
     expect(importWarnings(preview, i18nFor("zh-CN").t)[0]).toBe(preview.warnings[0]);
   });
 
-  it("data source conflict page with a failed previous choice", () => {
-    const source: DataSourceState = {
-      state: "SOURCE_CONFLICT",
-      cause: "LEGACY_GONE",
-      reason: "2.x 数据目录不存在",
-      since: "2026-10-11T09:00:00.000Z",
-      error: "SOURCE_KEEP_UNAVAILABLE: 没有发布物",
-    };
+  it("the page for a computer that only has 2.x data", () => {
     const markup = render(
-      createElement(DataSourceChoicePage, { source, choose: async () => undefined }),
+      createElement(LegacyDataPage, {
+        source: {
+          state: "LEGACY_DATA",
+          reason: "2.x 的数据没有转换过",
+          version: "9.9.9",
+          dataDir: "C:/Users/u/AppData/Local/AyanamiTaskManager",
+        },
+        copy: async () => undefined,
+      }),
     );
     expectEnglish(markup);
     for (const text of [
-      "Choose a data source",
-      "You last went back to 2.x",
-      'aria-label="Data source"',
-      "<strong>Keep 3.0</strong>",
-      "nothing to convert",
-      "Your last choice didn",
+      "The 2.x data needs converting first",
+      "Convert with ATM 9.9.9",
+      "Download the ATM 9.9.9 installer",
+      "Copy download link",
       "Reason (as reported)",
-      "Keep 3.0 and continue",
+      "Old data folder",
     ]) {
       expect(markup).toContain(text);
     }
-    const starting = render(
-      createElement(DataSourceChoicePage, {
-        source: { state: "STARTING", choosing: true },
-        choose: async () => undefined,
-      }),
-    );
-    expectEnglish(starting);
-    expect(starting).toContain("Starting with your choice");
   });
 
   it("damaged database page with an unusable backup and a listing failure", () => {

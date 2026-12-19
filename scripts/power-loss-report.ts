@@ -1,11 +1,11 @@
 /**
  * 掉电演练（power-loss-drill.ts）报告的验收判定（W8f）。assemble-release 只认这里放行的报告：
- * 三个场景都跑过（`--only` 跑出的部分报告不算）、每一项都通过、没有中途异常。候选绑定另由
+ * 两个场景都跑过（`--only` 跑出的部分报告不算）、每一项都通过、没有中途异常。候选绑定另由
  * candidate-binaries.ts 对 `binaries`。
  */
 
 /** 演练的全部场景，按执行顺序。 */
-export const POWER_LOSS_SCENARIOS = ["conversion", "writes", "recover"] as const;
+export const POWER_LOSS_SCENARIOS = ["writes", "recover"] as const;
 export type PowerLossScenario = (typeof POWER_LOSS_SCENARIOS)[number];
 
 export type PowerLossReport = {

@@ -3,7 +3,7 @@
  *
  * 做法与 packaged-smoke 一致：package-native --smoke 产出的版本目录（带 portable 标记）就地运行。
  * 3.x 是单进程：宿主自己就是服务，运行文件（runtime\daemon.json、host.json）、WebView 数据与
- * lifecycle 日志都在 3.0 根 N。沙箱里两个根都显式给：ATM_DATA_DIR（2.x 根 L，转换的来源）指到
+ * lifecycle 日志都在 3.0 根 N。沙箱里两个根都显式给：ATM_DATA_DIR（L：Agent 文档、Skills 与 current 链接）指到
  * output/ 下，ATM3_DATA_DIR（N）是合成 home 里的 Local\AyanamiTaskManager3。只有 smoke 构建的
  * 宿主给 WebView2 开 CDP 端口，端口从 N\webview\EBWebView\DevToolsActivePort 读，从不猜。
  *

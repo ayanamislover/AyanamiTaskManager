@@ -26,8 +26,6 @@ pub enum Event {
     PreviousSessionEnd,
     /// 入口开放（服务在服务）。
     Ready,
-    /// 数据源冲突：入口没开，等用户选源。
-    Conflict,
     Heartbeat,
     WindowShown,
     WindowClosed,
@@ -39,8 +37,6 @@ pub enum Event {
     Exit,
     /// 看门狗判定挂住，随即 abort（方案 §5）。
     WatchdogStall,
-    /// 用户在窗口里选了数据来源（07 §7），随即按选择重新启动服务。
-    SourceChosen,
     /// 用户自己启动，复位了保活的熔断（方案 §5）：此前 30 分钟内异常退出了 `abnormalExits` 次。
     KeepaliveReset,
 }
@@ -52,7 +48,6 @@ impl Event {
             Event::PreviousUnclean => "previous.unclean",
             Event::PreviousSessionEnd => "previous.session-end",
             Event::Ready => "ready",
-            Event::Conflict => "conflict",
             Event::Heartbeat => "heartbeat",
             Event::WindowShown => "window.shown",
             Event::WindowClosed => "window.closed",
@@ -63,7 +58,6 @@ impl Event {
             Event::ShutdownComplete => "shutdown.complete",
             Event::Exit => "exit",
             Event::WatchdogStall => "watchdog.stall",
-            Event::SourceChosen => "source.chosen",
             Event::KeepaliveReset => "keepalive.reset",
         }
     }

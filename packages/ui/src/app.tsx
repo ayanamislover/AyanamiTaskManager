@@ -12,7 +12,7 @@ import { LanguageNoticeBanner } from "./shell/language-banner.js";
 import { useProjectOrder } from "./project-order.js";
 import { ServiceStatus } from "./shell/service-status.js";
 import { CommandPalette } from "./features/command-palette.js";
-import { DataSourceChoicePage } from "./features/data-source-choice.js";
+import { LegacyDataPage } from "./features/legacy-data.js";
 import { DamagedDatabasePage } from "./features/damaged-database.js";
 import { TaskDrawer } from "./features/task-drawer.js";
 import { AppRouter } from "./routes/app-router.js";
@@ -23,19 +23,14 @@ import {
   useDesktopRouteNavigation,
   useRouteHash,
 } from "./routes/use-app-route.js";
-import type {
-  AyanamiTaskManagerProps,
-  DataSourceChoice,
-  DataSourceState,
-  DesktopBridge,
-} from "./contracts.js";
+import type { AyanamiTaskManagerProps, DataSourceState, DesktopBridge } from "./contracts.js";
 import "./styles.css";
 import { requestNewProjectTask } from "./hooks/new-project-task.js";
 import { useT } from "./i18n/index.js";
 
 /**
- * 宿主里服务的状态（07 §7）：数据源冲突、或正在按用户的选择启动时，内容区换成选源页。
- * 回到「在服务」时让所有读重新来一遍：冲突期间失败的读不能留在界面上。浏览器预览没有桌面桥，永远是 null。
+ * 宿主里服务的状态（07 §7）：停下等用户时（只有 2.x 的数据、库读不出），内容区换成说明页。
+ * 回到「在服务」时让所有读重新来一遍：停下期间失败的读不能留在界面上。浏览器预览没有桌面桥，永远是 null。
  */
 function useDataSource(desktop: DesktopBridge | undefined) {
   const queryClient = useQueryClient();
@@ -53,10 +48,7 @@ function useDataSource(desktop: DesktopBridge | undefined) {
       unsubscribe?.();
     };
   }, [desktop]);
-  const blocking =
-    source?.state === "SOURCE_CONFLICT" ||
-    source?.state === "DAMAGED" ||
-    (source?.state === "STARTING" && source.choosing);
+  const blocking = source?.state === "LEGACY_DATA" || source?.state === "DAMAGED";
   const [wasBlocking, setWasBlocking] = useState(false);
   useEffect(() => {
     if (blocking) setWasBlocking(true);
@@ -65,11 +57,7 @@ function useDataSource(desktop: DesktopBridge | undefined) {
       void queryClient.invalidateQueries();
     }
   }, [blocking, wasBlocking, source, queryClient]);
-  const choose = async (choice: DataSourceChoice) => {
-    const next = await desktop!.chooseDataSource!(choice);
-    setSource(next);
-  };
-  return { source: blocking ? source : null, choose };
+  return blocking ? source : null;
 }
 
 function App({
@@ -91,6 +79,11 @@ function App({
   const { notice, notify } = useNotice();
   useRouteHash(route);
   const { theme, toggleTheme } = useTheme();
+  const copyForUser = async (text: string, label: string) => {
+    if (desktop?.copyText) await desktop.copyText(text);
+    else await navigator.clipboard.writeText(text);
+    notify(t.shell.copied(label));
+  };
   useDesktopRouteNavigation(desktop, setRoute);
   useAppShortcuts(route, setRoute, setPalette);
   // 手动顺序在这里统一应用一次，侧栏和项目页拿到的是同一份排序结果。
@@ -118,17 +111,10 @@ function App({
       statusSlot={<ServiceStatus error={projects.error} loading={projects.isPending} />}
       bannerSlot={<LanguageNoticeBanner />}
       content={
-        dataSource.source?.state === "DAMAGED" ? (
-          <DamagedDatabasePage
-            source={dataSource.source}
-            copy={async (text, label) => {
-              if (desktop?.copyText) await desktop.copyText(text);
-              else await navigator.clipboard.writeText(text);
-              notify(t.shell.copied(label));
-            }}
-          />
-        ) : dataSource.source ? (
-          <DataSourceChoicePage source={dataSource.source} choose={dataSource.choose} />
+        dataSource?.state === "DAMAGED" ? (
+          <DamagedDatabasePage source={dataSource} copy={copyForUser} />
+        ) : dataSource?.state === "LEGACY_DATA" ? (
+          <LegacyDataPage source={dataSource} copy={copyForUser} />
         ) : (
           <AppRouter
             client={client}
