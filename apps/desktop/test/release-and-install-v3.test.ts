@@ -26,7 +26,7 @@ describe("release-and-install（3.x）", () => {
     expect(source).toContain("await agentFetch(`${runtime.endpoint}/api/v1/system/status`");
   });
 
-  it("已有 3.x 走更新，没装过的用候选 setup install；3.0 之前的安装在跑流水线之前就拒绝", () => {
+  it("已有 3.x 走更新，没装过的用候选 setup install；3.0 之前的安装在升版提交之前就拒绝", () => {
     const v3 = source.indexOf('if (existing === "v3") {');
     const update = source.indexOf('join(installRoot, "atm-setup.exe"), [\n    "--update",');
     const install = source.indexOf('run(releaseFile("setup"), ["install", ');
@@ -35,7 +35,9 @@ describe("release-and-install（3.x）", () => {
     expect(install).toBeGreaterThan(update);
     const refusal = source.indexOf('"OLDER_INSTALL: ');
     expect(refusal).toBeGreaterThan(0);
-    expect(refusal).toBeLessThan(source.indexOf('step("十阶段流水线");'));
+    expect(refusal).toBeLessThan(source.indexOf("bumpVersion(root"));
+    expect(refusal).toBeLessThan(source.indexOf("commitReleasePreparation(root"));
+    expect(source).toContain('if (existing === "older" && !flag("skip-install"))');
     expect(source).not.toContain('"--force"');
   });
 

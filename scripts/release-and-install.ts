@@ -91,6 +91,28 @@ const target = value("version") ?? currentVersion;
 // 3.x 的升级与保活都按主版本认 3.x：版本号不是 3.x 的候选装上去会被当成 2.x。
 if (!isV3(target)) throw new Error(`TARGET_NOT_V3: ${target}（3.x 的发布链只发 3.x）`);
 
+const localAppData = process.env.LOCALAPPDATA;
+if (!localAppData) throw new Error("LOCALAPPDATA_MISSING");
+const installRoot = join(localAppData, "AyanamiTaskManagerDesktop");
+/** 3.0 根 N：运行文件、lifecycle 日志与本地更新源都在这里（安装出来的应用用产品默认的根）。 */
+const v3Root = join(localAppData, "AyanamiTaskManager3");
+
+/** 机器上现有的安装：`v3`（app.json 的 current 主版本 ≥ 3）、`older`（2.x 与 Electron 1.x）、`none`。 */
+function existingInstall(): "v3" | "older" | "none" {
+  const pointer = join(installRoot, "app.json");
+  if (existsSync(pointer)) {
+    const current = (JSON.parse(readFileSync(pointer, "utf8")) as { current?: unknown }).current;
+    return typeof current === "string" && isV3(current) ? "v3" : "older";
+  }
+  return existsSync(join(installRoot, "Update.exe")) ? "older" : "none";
+}
+const existing = existingInstall();
+// setup 自己也会拒绝（setup/src/legacy.rs）；这里在升版提交与跑流水线之前就说，免得留下一个白升的版本号。
+if (existing === "older" && !flag("skip-install"))
+  throw new Error(
+    "OLDER_INSTALL: 机器上装的是 3.0 之前的版本，这一版不能直接装上去。先安装 3.5.0 并打开一次，再运行这个脚本；只要产物就加 --skip-install。",
+  );
+
 if (target !== currentVersion) {
   step(`升版本号 ${currentVersion} → ${target}`);
   const changed = bumpVersion(root, currentVersion, target);
@@ -117,27 +139,6 @@ if (target !== currentVersion) {
   process.stdout.write(`  发布准备已提交到 clean HEAD：${releaseHead}\n`);
 }
 
-const localAppData = process.env.LOCALAPPDATA;
-if (!localAppData) throw new Error("LOCALAPPDATA_MISSING");
-const installRoot = join(localAppData, "AyanamiTaskManagerDesktop");
-/** 3.0 根 N：运行文件、lifecycle 日志与本地更新源都在这里（安装出来的应用用产品默认的根）。 */
-const v3Root = join(localAppData, "AyanamiTaskManager3");
-
-/** 机器上现有的安装：`v3`（app.json 的 current 主版本 ≥ 3）、`older`（2.x 与 Electron 1.x）、`none`。 */
-function existingInstall(): "v3" | "older" | "none" {
-  const pointer = join(installRoot, "app.json");
-  if (existsSync(pointer)) {
-    const current = (JSON.parse(readFileSync(pointer, "utf8")) as { current?: unknown }).current;
-    return typeof current === "string" && isV3(current) ? "v3" : "older";
-  }
-  return existsSync(join(installRoot, "Update.exe")) ? "older" : "none";
-}
-const existing = existingInstall();
-// setup 自己也会拒绝（setup/src/legacy.rs）；这里在跑流水线之前就说，免得白等。
-if (existing === "older" && !flag("skip-install"))
-  throw new Error(
-    "OLDER_INSTALL: 机器上装的是 3.0 之前的版本，这一版不能直接装上去。先安装 3.5.0 并打开一次，再运行这个脚本；只要产物就加 --skip-install。",
-  );
 if (existing === "v3") step(`机器上已有 3.x：保留，最后更新到 ${target}`);
 
 const releaseFingerprint = await computeReleaseFingerprint(root);

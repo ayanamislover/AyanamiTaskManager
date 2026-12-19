@@ -23,6 +23,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
   readdirSync,
   rmSync,
   writeFileSync,
@@ -184,6 +185,12 @@ class Sandbox {
     } catch {
       return null; // Being rewritten; the next poll reads it.
     }
+  }
+  /** The pid of the running service (3.x serves in the host process itself), like serviceVersion. */
+  hostPid(): number | null {
+    const path = join(this.v3, "runtime", "daemon.json");
+    if (this.serviceVersion() === null) return null;
+    return (JSON.parse(readFileSync(path, "utf8")) as { pid: number }).pid;
   }
   log(lines = 12): string {
     const path = join(this.install, "state", "setup.log");
@@ -1528,9 +1535,17 @@ async function scenarioFaults(pkg: Packages): Promise<void> {
     ["START", "ROLLED_BACK"],
     ["UNDO:2", "ROLLED_BACK"],
     ["COMMIT", "COMMITTED"],
+    // The host already holds the lease when setup dies: the next --recover takes over the wait
+    // for that same host and commits.
+    ["LEASED:START", "COMMITTED"],
+    // Right after the spawn: decided below, by who was there first.
+    ["SPAWNED:START", "COMMITTED"],
   ];
-  for (const [state, outcome] of expected) {
+  for (const [state, planned] of expected) {
     process.stdout.write(`[${currentScenario}] die after ${state}\n`);
+    let outcome = planned;
+    const kept = existsSync(join(sandbox.install, `app-${VERSION_B}`));
+    const before = sandbox.logMark();
     // UNDO:2 = die in the middle of the undo that a failed START started.
     const extra: Record<string, string> =
       state === "UNDO:2"
@@ -1543,27 +1558,51 @@ async function scenarioFaults(pkg: Packages): Promise<void> {
       extra,
     );
     check(`${state}: setup died (99)`, code === 99, { code, log: sandbox.log(4) });
-    check(
-      `${state}: journal left unfinished`,
-      sandbox.journal()?.outcome == null,
-      sandbox.journal(),
-    );
+    if (state === "SPAWNED:START") {
+      // The host checks its admission right after it is spawned. Setup already gone: it runs its
+      // own --recover and waits on it, which must not take over the host waiting on it, so it
+      // undoes. Setup still there: the host was admitted, and the next recovery takes it over.
+      const orphan = await until(
+        () => sandbox.since(before).includes('["--recover", "--quiet"] root='),
+        10_000,
+      );
+      if (orphan) outcome = "ROLLED_BACK";
+      process.stdout.write(`    · ${orphan ? "the orphan recovered itself" : "a takeover"}\n`);
+    } else
+      check(
+        `${state}: journal left unfinished`,
+        sandbox.journal()?.outcome == null,
+        sandbox.journal(),
+      );
+    const started = (sandbox.journal() as { started?: { pid?: number } } | null)?.started?.pid;
+    const recovering = sandbox.logMark();
     // The next ordinary start is what recovers: the launcher's barrier runs --recover.
     // Output captured through pipes: the host the recovery starts must not inherit them,
     // or this call waits until that host exits (it did, ~240 s per round, before the fix).
+    // SPAWNED:START: it also waits out the orphan's own recovery, which starts the old version.
+    const limit = state === "SPAWNED:START" ? 90 : 20;
     const begun = Date.now();
     const start = runLauncher(sandbox, ["--background"]);
     check(
-      `${state}: launcher start exits 0 within 20s (${((Date.now() - begun) / 1000).toFixed(1)}s)`,
-      start.status === 0 && Date.now() - begun < 20_000,
+      `${state}: launcher start exits 0 within ${limit}s (${((Date.now() - begun) / 1000).toFixed(1)}s)`,
+      start.status === 0 && Date.now() - begun < limit * 1000,
       { status: start.status, err: start.stderr.slice(0, 200) },
     );
-    const journal = sandbox.journal();
     check(
       `${state}: recovered to ${outcome}`,
-      journal?.state === "DONE" && journal.outcome === outcome,
-      { journal, log: sandbox.log(6) },
+      await until(
+        () => sandbox.journal()?.state === "DONE" && sandbox.journal()?.outcome === outcome,
+        state === "SPAWNED:START" ? 90_000 : 1_000,
+      ),
+      { journal: sandbox.journal(), log: sandbox.log(6) },
     );
+    if (state === "LEASED:START")
+      check(
+        `${state}: the recovery took over the host that was already there`,
+        sandbox.since(recovering).includes(`taking over the wait for host ${started}`) &&
+          sandbox.hostPid() === started,
+        { started, log: sandbox.since(recovering).slice(-600) },
+      );
     const version = outcome === "COMMITTED" ? VERSION_B : VERSION_A;
     check(
       `${state}: app.json.current = ${version}`,
@@ -1578,8 +1617,8 @@ async function scenarioFaults(pkg: Packages): Promise<void> {
     keepaliveOn(sandbox, `${state}: `);
     if (outcome !== "COMMITTED") {
       check(
-        `${state}: staged app-${VERSION_B} removed`,
-        !existsSync(join(sandbox.install, `app-${VERSION_B}`)),
+        `${state}: app-${VERSION_B} is there exactly if it was before`,
+        existsSync(join(sandbox.install, `app-${VERSION_B}`)) === kept,
       );
       check(
         `${state}: root launcher is ${VERSION_A}'s again`,
@@ -1589,10 +1628,16 @@ async function scenarioFaults(pkg: Packages): Promise<void> {
           ),
         ),
       );
+    } else {
+      check(
+        `${state}: back on ${VERSION_A} for the next round`,
+        runSetup(sandbox, join(sandbox.install, "atm-setup.exe"), ["--rollback", "--quiet"]) ===
+          0 && sandbox.pointer()?.current === VERSION_A,
+        sandbox.log(6),
+      );
     }
   }
   process.stdout.write(`[${currentScenario}] in-process failures\n`);
-  runSetup(sandbox, join(sandbox.install, "atm-setup.exe"), ["--rollback", "--quiet"]);
   for (const [state, outcome] of [
     ["PROBE", "ABORTED"],
     ["SEAL", "ABORTED"],
@@ -1635,7 +1680,11 @@ function tree(dir: string): Record<string, string> {
   if (!existsSync(dir)) return out;
   for (const entry of readdirSync(dir, { withFileTypes: true, recursive: true })) {
     const path = join(entry.parentPath, entry.name);
-    out[path] = entry.isDirectory() ? "dir" : sha256File(path);
+    out[path] = entry.isSymbolicLink() // a junction: `current` in the 2.x root
+      ? `link ${readlinkSync(path)}`
+      : entry.isDirectory()
+        ? "dir"
+        : sha256File(path);
   }
   return out;
 }
@@ -1701,7 +1750,7 @@ async function scenarioOlder(pkg: Packages): Promise<void> {
       windowsHide: true,
       timeout: 120_000,
     });
-    return { status: result.status, stderr: result.stderr.slice(0, 600) };
+    return { status: result.status, stderr: result.stderr.slice(0, 8_000) };
   };
   for (const kind of ["electron", "2.x"] as const) {
     process.stdout.write(`\n[${currentScenario}] every setup mode over an installed ${kind}\n`);
@@ -1747,14 +1796,17 @@ async function scenarioOlder(pkg: Packages): Promise<void> {
   seedLegacyData(sandbox.data);
   const legacy = tree(join(sandbox.data, "registry"));
   const library = join(sandbox.v3, "data", "atm.sqlite");
-  const install = refused(sandbox, ["install", pkg.a.manifest]);
-  check(
-    "install is refused, naming the version that converts",
-    install.status !== 0 &&
-      `${install.stderr}${sandbox.log(20)}`.includes("LEGACY_DATA_ONLY") &&
-      `${install.stderr}${sandbox.log(20)}`.includes(LAST_CONVERTING_VERSION),
-    { install, log: sandbox.log(6) },
-  );
+  // Three times: a refusal over the data is not a failed attempt of the package.
+  for (let round = 1; round <= 3; round += 1) {
+    const install = refused(sandbox, ["install", pkg.a.manifest]);
+    check(
+      `install is refused, naming the version that converts (${round})`,
+      install.status !== 0 &&
+        install.stderr.includes("LEGACY_DATA_ONLY") &&
+        install.stderr.includes(LAST_CONVERTING_VERSION),
+      { install, log: sandbox.log(6) },
+    );
+  }
   check("no version is current", sandbox.pointer() === null, sandbox.pointer());
   check("no empty library was made", !existsSync(library));
   check("the 2.x data is untouched", sameTree(legacy, tree(join(sandbox.data, "registry"))));
@@ -1762,8 +1814,8 @@ async function scenarioOlder(pkg: Packages): Promise<void> {
   process.stdout.write(`[${currentScenario}] 3.x installed, the old 2.x root beside it\n`);
   rmSync(join(sandbox.data, "registry"), { recursive: true, force: true });
   check(
-    "install exit 0",
-    runSetup(sandbox, pkg.a.setup, ["install", pkg.a.manifest, "--quiet", "--retry"]) === 0,
+    "the same package installs once the data is dealt with, without --retry",
+    runSetup(sandbox, pkg.a.setup, ["install", pkg.a.manifest, "--quiet"]) === 0,
     sandbox.log(),
   );
   await installed(sandbox, VERSION_A, null);
@@ -1777,6 +1829,57 @@ async function scenarioOlder(pkg: Packages): Promise<void> {
     sandbox.serviceVersion(),
   );
   check("the old root is untouched", sameTree(beside, tree(join(sandbox.data, "registry"))));
+
+  process.stdout.write(`[${currentScenario}] update over a broken 3.x manifest, 2.x beside it\n`);
+  killAll(sandbox.dir);
+  mkdirSync(join(sandbox.v3, "data", "artifacts", "drill"), { recursive: true });
+  writeFileSync(join(sandbox.v3, "data", "artifacts", "drill", "a.txt"), "drill");
+  const manifestPath = join(sandbox.v3, "conversion.json");
+  const manifest = readFileSync(manifestPath);
+  writeFileSync(manifestPath, "{half");
+  const updateState = () => ({
+    v3: tree(sandbox.v3),
+    data: tree(join(sandbox.data, "registry")),
+    pointer: readFileSync(join(sandbox.install, "app.json"), "utf8"),
+    launcher: sha256File(join(sandbox.install, "AyanamiTaskManager.exe")),
+    uninstall: registryValues(`${sandbox.registry}\\Uninstall\\AyanamiTaskManagerDesktop`),
+  });
+  const beforeUpdate = updateState();
+  for (let round = 1; round <= 2; round += 1) {
+    const mark = sandbox.logMark();
+    const code = runSetup(sandbox, join(sandbox.install, "atm-setup.exe"), [
+      "install",
+      pkg.b.manifest,
+      "--quiet",
+    ]);
+    check(
+      `the update is refused before the switch (${round})`,
+      code !== 0 &&
+        sandbox.since(mark).includes("V3_DATA_UNTRUSTED") &&
+        !sandbox.since(mark).includes("SWITCH"),
+      { code, log: sandbox.since(mark).slice(-800) },
+    );
+  }
+  check(
+    "library, attachments, manifest, authority, 2.x data and the installed version are as before",
+    isDeepStrictEqual(beforeUpdate, updateState()),
+  );
+  writeFileSync(manifestPath, manifest);
+  check(
+    "with the manifest back the same update goes through, without --retry",
+    runSetup(sandbox, join(sandbox.install, "atm-setup.exe"), [
+      "install",
+      pkg.b.manifest,
+      "--quiet",
+    ]) === 0 && sandbox.pointer()?.current === VERSION_B,
+    sandbox.log(),
+  );
+  check(
+    `${VERSION_B} serves the same library`,
+    (await until(() => sandbox.serviceVersion() === VERSION_B, 30_000)) &&
+      readFileSync(manifestPath).equals(manifest),
+    sandbox.serviceVersion(),
+  );
 
   process.stdout.write(`[${currentScenario}] 3.x installed, only the 2.x data left\n`);
   killAll(sandbox.dir);
@@ -1798,15 +1901,26 @@ async function scenarioOlder(pkg: Packages): Promise<void> {
   process.stdout.write(`[${currentScenario}] rollback to a 2.x previous\n`);
   killAll(sandbox.dir);
   const pointerPath = join(sandbox.install, "app.json");
-  writeFileSync(pointerPath, JSON.stringify({ current: VERSION_A, previous: "2.0.0" }));
-  const pointer = readFileSync(pointerPath);
+  writeFileSync(pointerPath, JSON.stringify({ current: VERSION_B, previous: "2.0.0" }));
+  const registered = () => ({
+    uninstall: registryValues(`${sandbox.registry}\\Uninstall\\AyanamiTaskManagerDesktop`),
+    run: registryValues(`${sandbox.registry}\\Run`),
+  });
+  // Not the whole sandbox: the killed host's browser processes may still hold files in its cache.
+  const touched = () => ({ ...tree(sandbox.install), ...tree(sandbox.data) });
+  const beforeRollback = { files: touched(), registry: registered() };
   const back = refused(sandbox, ["--rollback"]);
   check(
     "rollback to 2.x is refused",
     back.status !== 0 && back.stderr.includes("ROLLBACK_TO_OLDER:"),
     back,
   );
-  check(`still on ${VERSION_A}`, readFileSync(pointerPath).equals(pointer), sandbox.pointer());
+  check(
+    "nothing was written, the setup log included",
+    sameTree(beforeRollback.files, touched()) &&
+      isDeepStrictEqual(beforeRollback.registry, registered()),
+    sandbox.pointer(),
+  );
   teardown(sandbox);
 }
 
