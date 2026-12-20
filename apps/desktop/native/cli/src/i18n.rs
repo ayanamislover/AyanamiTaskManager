@@ -55,8 +55,10 @@ AyanamiTaskManager 命令行
   secret run -e <名字> [-e <变量>=<名字>]… [--project <代码>] -- <命令> [参数…]
                                            带着密钥跑命令：值只进它的环境变量，输出里的值遮掉
   secret set <名字> [--from-file <文件> [--key <键>|--base64] | --from-env <变量>] [--replace]
-            [--project <代码>]
+            [--group <分组>] [--project <代码>]
                                            存一个密钥，不写来源时从标准输入读；--replace 换掉旧值
+  secret group <分组> <名字>… [--project <代码>]
+                                           把密钥移到一个分组；分组写 \"\" 是移出分组
 
 只能由用户在 ATM 桌面端操作（本地拒绝，不发请求，退出码 3）：
   project archive / restore、backup create / restore、export、import（不带 --preview）
@@ -101,9 +103,11 @@ Usage: atm [--json] [--compact] <command> [arguments]
                                            Run a command with secrets in its environment only;
                                            the values are masked in its output
   secret set <name> [--from-file <file> [--key <key>|--base64] | --from-env <variable>] [--replace]
-            [--project <code>]
+            [--group <group>] [--project <code>]
                                            Save a secret, read from standard input if no source
                                            is given; --replace overwrites the old value
+  secret group <group> <name>... [--project <code>]
+                                           Move secrets to a group; \"\" takes them out of it
 
 Only the user can do these, in the ATM desktop app (refused locally, no request sent, exit code 3):
   project archive / restore, backup create / restore, export, import (without --preview)
@@ -203,6 +207,11 @@ pub fn usage_error(message: &str, usage: &str) -> String {
 pub const SECRET_RUN_NEEDS: Text = Text::new(
     "secret run 要写明至少一个 -e <名字>，并在 -- 之后写要跑的命令",
     "secret run needs at least one -e <name>, and the command after --",
+);
+
+pub const SECRET_GROUP_NEEDS: Text = Text::new(
+    "secret group 要写明分组，和至少一个密钥的名字",
+    "secret group needs a group and at least one secret name",
 );
 
 pub const SECRET_NAME_RULE: Text = Text::new(
@@ -382,8 +391,8 @@ pub mod usage {
     pub const DOCTOR: Words = Same("atm doctor [--offline]");
     pub const HELP: Words = Same("atm --help");
     pub const SECRET: Words = Pair(Text::new(
-        "atm secret run -e <名字> [-e <变量>=<名字>] [--project <代码>] -- <命令> [参数]，atm secret set <名字> [--from-file <文件> [--key <键>|--base64] | --from-env <变量>] [--replace]，或 atm secret list [--project <代码>]",
-        "atm secret run -e <name> [-e <variable>=<name>] [--project <code>] -- <command> [args], atm secret set <name> [--from-file <file> [--key <key>|--base64] | --from-env <variable>] [--replace], or atm secret list [--project <code>]",
+        "atm secret run -e <名字> [-e <变量>=<名字>] [--project <代码>] -- <命令> [参数]，atm secret set <名字> [--from-file <文件> [--key <键>|--base64] | --from-env <变量>] [--replace] [--group <分组>]，atm secret group <分组> <名字>…，或 atm secret list [--project <代码>]",
+        "atm secret run -e <name> [-e <variable>=<name>] [--project <code>] -- <command> [args], atm secret set <name> [--from-file <file> [--key <key>|--base64] | --from-env <variable>] [--replace] [--group <group>], atm secret group <group> <name>..., or atm secret list [--project <code>]",
     ));
     pub const RECOVER: Words = Pair(Text::new(
         "atm recover --offline [--from <备份 id>] [--list]",

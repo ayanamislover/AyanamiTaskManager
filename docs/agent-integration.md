@@ -234,7 +234,7 @@ CLI 从 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json` 找到服务，
 
 ## 取用密钥
 
-用户在「设置 → 密钥库 → 可取用的项目」授权这个项目之后（一次，直到撤销），`atm_begin` 的回执会带 `secrets`：条目名字，与可以照抄的命令。
+用户打开这个项目页顶部的「密钥库」开关之后（一次，直到关掉），`atm_begin` 的回执会带 `secrets`：能取用的密钥名字，与可以照抄的命令。用户可以开放全部，也可以只开放选中的；没开放的列不出、取不到，也换不掉。
 
 ```text
 <atm.exe> secret list
@@ -242,7 +242,7 @@ CLI 从 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json` 找到服务，
 <atm.exe> secret run -e TOKEN=DEPLOY_TOKEN -- npm publish
 ```
 
-`atm.exe` 的位置在回执的 `secrets.run` 里（安装目录的 `app-<版本>\resources\atm.exe`，更新后会变，以最新的回执为准；路径带引号时，PowerShell 里前面加 `&`）。在项目目录里运行；不在时加 `--project <代码>`。值只进那条命令的环境变量，命令输出里出现的值显示为 `[REDACTED]`，退出码就是命令的退出码。不要打印值、写进文件或 ATM 记录。没授权时报 `USER_AUTHORIZATION_REQUIRED`：请用户去授权，不要改用别的办法找密钥。
+`atm.exe` 的位置在回执的 `secrets.run` 里（安装目录的 `app-<版本>\resources\atm.exe`，更新后会变，以最新的回执为准；路径带引号时，PowerShell 里前面加 `&`）。在项目目录里运行；不在时加 `--project <代码>`。值只进那条命令的环境变量，命令输出里出现的值显示为 `[REDACTED]`，退出码就是命令的退出码。不要打印值、写进文件或 ATM 记录。没授权时报 `USER_AUTHORIZATION_REQUIRED`：请用户去打开开关，不要改用别的办法找密钥。
 
 在命令行里要用到变量本身时，让子 shell 展开它，例如 `-- pwsh -Command 'curl -H "Authorization: Bearer $env:TOKEN" …'`：写在外面会被自己的 shell 先展开成空的。
 
@@ -253,12 +253,14 @@ Agent 可以自己存，不用授权，也不用用户代劳。值来自文件�
 ```text
 <atm.exe> secret set DEPLOY_TOKEN --from-file .env --key TOKEN
 <atm.exe> secret set SIGNING_JKS --from-file release.jks --base64
-<atm.exe> secret set API_KEY --from-env API_KEY
+<atm.exe> secret set API_KEY --from-env API_KEY --group 网站
+<atm.exe> secret group 服务器 SSH_TOKYO SSH_LONDON
 ```
 
 - 整个文件就是值时不写 `--key`：只有一行的去掉行尾换行，多行的（PEM 私钥）原样保存。值至多 64 KiB（`--base64` 的文件至多 48 KiB）。`--key` 只认一行的 `键=值`（`.env` 的引号与注释规则），不解 Java properties 的 `\` 转义。
-- 同名的已经在时报错；`--replace` 换掉旧值，这要项目已获准取用，旧值在本机历史里一般留 30 天（历史总量超限时更早清理）。
-- 输出只有名字。存进去之后，取用仍按上面的授权。
+- 同名的已经在时报错；`--replace` 换掉旧值，这要项目能取用它，旧值在本机历史里一般留 30 天（历史总量超限时更早清理）。
+- 输出只有名字。存进去之后，取用仍按上面的授权；项目只开放了一部分时，它自己新存的自动算进去。
+- `--group` 存进一个分组，`secret group <分组> <名字>…` 移动已有的（要能取用它们），分组写 `""` 是移出分组。分组不影响谁能取用。`secret list --json` 的 `groups` 是现有的分组。
 - 项目没获准时回执里没有 `secrets`，`atm.exe` 在 `%LOCALAPPDATA%\AyanamiTaskManagerDesktop\app-<最新版本>\resources\atm.exe`。
 
 ## 多 Agent

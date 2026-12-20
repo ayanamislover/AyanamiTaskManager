@@ -564,6 +564,14 @@ pub const ROUTES: &[Route] = &[
     r(140, "POST", "/api/v1/secrets/use", A),
     // Agent 自己存密钥（ATM-D-807）：也只有命令行用，不进 MCP。
     r(141, "POST", "/api/v1/secrets", A),
+    // 密钥分组（ATM-D-810）：用户在密钥库页，Agent 用命令行。
+    r(
+        142,
+        "PUT",
+        "/api/v1/vault/groups",
+        UStar(Cap(C::VaultWrite)),
+    ),
+    r(143, "PUT", "/api/v1/secrets/group", A),
 ];
 
 /// 运行时补进 `/api/v1/system/status` 的部分（产品版本、启动时间、转换状态……）。服务层不知道这些。
@@ -859,6 +867,18 @@ static T_SECRETS_STORE: Tool = rest_tool(
         Field::new("name", Ty::Str { max: 0 }).required(),
         Field::new("value", Ty::Str { max: 0 }).required(),
         Field::new("replace", Ty::Bool),
+        Field::new("group", Ty::Str { max: 0 }),
+        Field::new("agent_id", Ty::Text { max: 128 }),
+    ],
+    false,
+);
+static T_SECRETS_GROUP: Tool = rest_tool(
+    "PUT /api/v1/secrets/group",
+    &[
+        PROJECT,
+        Field::new("cwd", Ty::Text { max: 4096 }),
+        Field::new("names", Ty::List { of: &STR, max: 512 }).required(),
+        Field::new("group", Ty::Str { max: 0 }).required(),
         Field::new("agent_id", Ty::Text { max: 128 }),
     ],
     false,
@@ -874,7 +894,7 @@ static T_SECRETS_USE: Tool = rest_tool(
     false,
 );
 
-static OWN_TOOLS: [&Tool; 16] = [
+static OWN_TOOLS: [&Tool; 17] = [
     &T_STATUS,
     &T_PROJECTS,
     &T_PROJECT,
@@ -891,6 +911,7 @@ static OWN_TOOLS: [&Tool; 16] = [
     &T_SECRETS,
     &T_SECRETS_USE,
     &T_SECRETS_STORE,
+    &T_SECRETS_GROUP,
 ];
 
 /// 按名字（`方法 路径模板`）找没有工具的路由的参数表：这些路由的 fix 指向自己（例如缺 session 时
@@ -918,6 +939,7 @@ fn own_tool(n: u16) -> Option<&'static Tool> {
         139 => &T_SECRETS,
         140 => &T_SECRETS_USE,
         141 => &T_SECRETS_STORE,
+        143 => &T_SECRETS_GROUP,
         _ => return None,
     })
 }
@@ -1489,16 +1511,29 @@ impl Surface {
                 a.strs("names"),
                 a.str("agent_id"),
             )),
-            141 => {
-                let stored = self.svc.vault_store_item(
-                    p,
-                    secret_place(&a),
-                    a.str("name").unwrap_or_default(),
-                    a.str("value").unwrap_or_default(),
-                    a.bool("replace"),
-                    a.str("agent_id"),
-                );
-                stored.map_err(|e| {
+            141 | 143 => {
+                let done = if n == 141 {
+                    self.svc.vault_store_item(
+                        p,
+                        secret_place(&a),
+                        atm_service::vault::access::AgentSecret {
+                            name: a.str("name").unwrap_or_default(),
+                            value: a.str("value").unwrap_or_default(),
+                            replace: a.bool("replace"),
+                            group: a.str("group"),
+                        },
+                        a.str("agent_id"),
+                    )
+                } else {
+                    self.svc.vault_group_names(
+                        p,
+                        secret_place(&a),
+                        a.strs("names"),
+                        a.str("group").unwrap_or_default(),
+                        a.str("agent_id"),
+                    )
+                };
+                done.map_err(|e| {
                     let c = if e.code == ErrorCode::INTERNAL_ERROR {
                         Committed::Unknown
                     } else {

@@ -73,6 +73,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: vault_schema::ACCESS_MIGRATION_NAME,
         sql: include_str!("../migrations/0006_vault_project_access.sql"),
     },
+    // 密钥分组与按项目限定可取用的密钥（ATM-D-810；密钥库规格 §13）。
+    Migration {
+        version: 7,
+        name: vault_schema::SCOPE_MIGRATION_NAME,
+        sql: include_str!("../migrations/0007_vault_groups_scope.sql"),
+    },
 ];
 
 #[derive(Clone, Copy, Debug)]

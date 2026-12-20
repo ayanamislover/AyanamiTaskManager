@@ -733,6 +733,7 @@ fn finish_staged(
         }
     }
     // 取用密钥库的项目授权不从备份回来：备份之后撤销过的授权不能因此复活，恢复后由用户重新授权（密钥库规格 §13）。
+    tx.execute("DELETE FROM vault_project_items", [])?;
     tx.execute("DELETE FROM vault_project_access", [])?;
     // A4：选中的备份登记进恢复后的目录并固定，保留策略不会删它（备份自己的库里没有自己这一行）。
     tx.execute(

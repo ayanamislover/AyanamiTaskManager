@@ -71,6 +71,9 @@ select {
   color: inherit;
   font: inherit;
 }
+input[type="checkbox"] {
+  accent-color: var(--atm-primary);
+}
 button {
   cursor: pointer;
 }

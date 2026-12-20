@@ -21,6 +21,7 @@ const expectedImports = [
   "./styles/controls.css",
   "./styles/features-secondary.css",
   "./styles/features-sync.css",
+  "./styles/features-vault.css",
   "./styles/overlays.css",
   "./styles/responsive.css",
   "./styles/accessibility.css",

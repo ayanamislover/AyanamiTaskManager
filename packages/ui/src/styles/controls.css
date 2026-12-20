@@ -13,7 +13,8 @@
   color: var(--atm-text-muted);
   background: transparent;
 }
-.atm-tabs button[aria-selected="true"] {
+.atm-tabs button[aria-selected="true"],
+.atm-tabs button[aria-checked="true"] {
   color: var(--atm-control-text);
   background: var(--atm-surface);
   box-shadow: var(--atm-shadow-raised);

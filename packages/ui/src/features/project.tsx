@@ -23,6 +23,8 @@ import { ProjectSummary } from "./project-summary.js";
 import { ProjectTaskControls, useProjectTaskViewState } from "./project-task-controls.js";
 import { ProjectTaskViews } from "./project-task-views.js";
 import { ProjectUpdateModal } from "./project-update-modal.js";
+import { ProjectVaultAccess } from "./vault-access.js";
+import { VAULT_ACCESS_KEY } from "./vault-parts.js";
 import { useRecentClosedTasks } from "./recent-closed-tasks.js";
 
 export function ProjectPage({
@@ -111,7 +113,7 @@ export function ProjectPage({
     return () => window.removeEventListener(NEW_PROJECT_TASK_EVENT, listener);
   }, [pending, onCommand, project.code]);
   // 首屏要一起出现的几块：任务列表、已结束任务、进度条、目标与里程碑、Agent、项目更新、
-  // 健康度（来自总览）、筛选条的保存视图与里程碑选项，以及当前视图自己的数据
+  // 健康度（来自总览）、密钥库授权、筛选条的保存视图与里程碑选项，以及当前视图自己的数据
   // （记录、时间线只在选中时才读）。全部有了结果才换上，免得先闪一遍骨架和「尚未设置」。
   const firstScreenReady = useQueriesSettled(firstScreenQueries(project.code, view));
   useEffect(() => {
@@ -134,6 +136,7 @@ export function ProjectPage({
         description={project.description || p.description(project.code)}
         actions={
           <>
+            <ProjectVaultAccess client={client} project={project} notify={notify} />
             <button className="atm-button" onClick={() => setUpdateProject(true)}>
               {p.publishUpdate}
             </button>
@@ -297,6 +300,7 @@ export function firstScreenQueries(code: string, view: ProjectTaskView): unknown
     ["agents", code],
     ["project-updates", code],
     ["overview"],
+    [...VAULT_ACCESS_KEY],
     // 筛选条（保存视图、里程碑选项）只在任务类视图里渲染；记录、时间线下它的查询不会
     // 被创建，放进来就永远等不齐。
     ...(view === "records" || view === "timeline"

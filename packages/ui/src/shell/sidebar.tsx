@@ -5,6 +5,7 @@ import { ClockCounterClockwiseIcon as ClockCounterClockwise } from "@phosphor-ic
 import { FolderOpenIcon as FolderOpen } from "@phosphor-icons/react/dist/icons/FolderOpen";
 import { GearSixIcon as GearSix } from "@phosphor-icons/react/dist/icons/GearSix";
 import { HouseIcon as House } from "@phosphor-icons/react/dist/icons/House";
+import { KeyIcon as Key } from "@phosphor-icons/react/dist/icons/Key";
 import { LightningIcon as Lightning } from "@phosphor-icons/react/dist/icons/Lightning";
 import { NotebookIcon as Notebook } from "@phosphor-icons/react/dist/icons/Notebook";
 import { UsersThreeIcon as UsersThree } from "@phosphor-icons/react/dist/icons/UsersThree";
@@ -52,6 +53,7 @@ export function Sidebar({
   ] as const;
   const workspace = [
     ["knowledge", nav.knowledge, Notebook],
+    ["vault", i18n.t.vault.title, Key],
     ["my", nav.my, CheckSquare],
     ["quick", nav.quick, Lightning],
     ["blockers", nav.blockers, WarningCircle],

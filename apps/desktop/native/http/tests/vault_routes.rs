@@ -16,6 +16,7 @@ use atm_domain::principal::Principal;
 use atm_http::rest::{Deny, Disp, ROUTES};
 use atm_http::vault_routes::{USER_PREFIX, VAULT_AGENT_ROUTES, VAULT_USER_ROUTES};
 use atm_service::vault::Vault;
+use atm_service::vault::access::Scope;
 use atm_service::vault::items::{ItemPatch, NewItem};
 use atm_vault::keyfile::Sealer;
 use atm_vault::local::Kind;
@@ -106,7 +107,7 @@ fn the_vault_route_table_is_user_exclusive_and_matches_the_inventory() {
         assert_eq!(spec.capability, cap, "#{}", r.n);
         in_inventory += 1;
     }
-    assert_eq!(in_inventory, 14, "#123–#132 and #135–#138 are wired");
+    assert_eq!(in_inventory, 15, "#123–#132, #135–#138 and #142 are wired");
 }
 
 fn concrete(path: &str, id: &str, hid: &str) -> String {
@@ -194,6 +195,7 @@ fn an_agent_is_refused_on_every_vault_user_route_without_side_effects() {
                 value: SecretBytes::new(b"tok-agent-403-first".to_vec()),
                 note: Default::default(),
                 sync: false,
+                group: String::new(),
             },
         )
         .unwrap();
@@ -294,6 +296,7 @@ fn begin_names_the_secrets_only_in_an_allowed_project() {
                     value: SecretBytes::new(b"tok-begin-hint-value".to_vec()),
                     note: Default::default(),
                     sync: false,
+                    group: String::new(),
                 },
             )
             .unwrap();
@@ -311,7 +314,7 @@ fn begin_names_the_secrets_only_in_an_allowed_project() {
     assert!(before.get("project").is_some(), "{before}");
     assert!(before.get("secrets").is_none(), "{before}");
     w.svc
-        .vault_set_project_access(&user(), &w.project, true)
+        .vault_set_project_access(&user(), &w.project, Some(Scope::Keep))
         .unwrap();
     let after = begin();
     assert_eq!(

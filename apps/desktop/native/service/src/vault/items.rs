@@ -15,7 +15,7 @@ use super::allowed::{self, Allowed};
 use atm_domain::principal::Principal;
 use atm_domain::time::Timestamp;
 use atm_vault::limits::{
-    ENV_MAX, FILE_MAX, HISTORY_KEEP_DAYS, ITEMS_LOCAL_MAX, NAME_MAX, NOTE_MAX,
+    ENV_MAX, FILE_MAX, GROUP_MAX, HISTORY_KEEP_DAYS, ITEMS_LOCAL_MAX, NAME_MAX, NOTE_MAX,
 };
 use atm_vault::local::{Kind, Sealed, open_item, seal_item};
 use atm_vault::secret::{SecretBytes, SecretText};
@@ -39,6 +39,8 @@ pub struct NewItem {
     pub note: SecretText,
     /// `sync = true` 经 E1，阶段 A 拒绝（`INVALID_ARGUMENT`）。
     pub sync: bool,
+    /// 分组名；空的是未分组。
+    pub group: String,
 }
 
 /// `PATCH /items/:id` 的输入：没给的字段不变。
@@ -48,6 +50,7 @@ pub struct ItemPatch {
     pub name: Option<String>,
     pub value: Option<SecretBytes>,
     pub note: Option<SecretText>,
+    pub group: Option<String>,
 }
 
 /// 写入的结果（`{id, version}`）。
@@ -100,6 +103,17 @@ pub(super) fn check_value(kind: Kind, value: &[u8]) -> Result<bool, DomainError>
             Ok(std::str::from_utf8(value).is_err())
         }
     }
+}
+
+/// 分组名：去掉首尾空白，至多 `GROUP_MAX` 个字符，没有控制字符；空的是「未分组」。
+pub fn group_name(raw: &str) -> Option<String> {
+    let group = raw.trim();
+    (group.chars().count() <= GROUP_MAX && !group.chars().any(char::is_control))
+        .then(|| group.to_owned())
+}
+
+pub(super) fn check_group(raw: &str) -> Result<String, DomainError> {
+    group_name(raw).ok_or_else(|| invalid("group", "GROUP_FORMAT"))
 }
 
 pub(super) fn check_note(note: &SecretText) -> Result<(), DomainError> {
@@ -244,6 +258,10 @@ pub(super) struct Origin {
 /// 写事务里核对发起方（[`Origin`]）：不准写就返回错误，事务回滚。
 type Admit = Box<dyn FnOnce(&Transaction<'_>) -> Result<Origin, DomainError> + Send>;
 
+/// 移动分组时给出条目：事务里核对发起方，返回它与条目 ID。
+pub(super) type Pick =
+    Box<dyn FnOnce(&Transaction<'_>) -> Result<(Origin, Vec<String>), DomainError> + Send>;
+
 /// 用户在界面里写入：没有项目与 Agent。
 fn by_user() -> Admit {
     Box::new(|_| Ok(Origin::default()))
@@ -309,6 +327,7 @@ impl Service {
     ) -> Result<Written, DomainError> {
         let result = (move || {
             let binary = admit_new(&item)?;
+            let group = check_group(&item.group)?;
             let vault = self.vault()?.clone();
             let _serial = vault.serialize();
             let v = vault.clone();
@@ -343,8 +362,8 @@ impl Service {
                 let version = next_version(tx, &now)?;
                 tx.execute(
                     "INSERT INTO vault_items (id, name, kind, size, binary, mode, vrev, lk_ver, nonce, cipher, version,
-                                              created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 'LOCAL', NULL, ?6, ?7, ?8, ?9, ?10, ?10)",
+                                              created_at, updated_at, grp)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'LOCAL', NULL, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
                     params![
                         id,
                         item.name,
@@ -355,10 +374,15 @@ impl Service {
                         sealed.nonce,
                         sealed.cipher,
                         version,
-                        now
+                        now,
+                        group
                     ],
                 )
                 .map_err(store_failed)?;
+                // Agent 存的：它的项目限定了范围时，这一条也放进去（值本来就是它给的）。
+                if let Some(project) = &origin.project_id {
+                    super::access::select_for(tx, project, &id)?;
+                }
                 let change = WriteChange { item_id: id.clone(), kind: WriteKind::Create };
                 finish_by(tx, hooks.as_ref(), change, Action::ItemCreate, who, &now, &origin)?;
                 Ok(Written { id, version })
@@ -376,6 +400,21 @@ impl Service {
         patch: ItemPatch,
     ) -> Result<Written, DomainError> {
         capability::require(principal, Capability::VaultWrite)?;
+        // 只换分组不是改内容：不产生新版本与历史（评审 r2 R2-1）。
+        if let ItemPatch {
+            version,
+            name: None,
+            value: None,
+            note: None,
+            group: Some(group),
+        } = &patch
+        {
+            self.vault_group_items(principal, vec![id.to_owned()], group)?;
+            return Ok(Written {
+                id: id.to_owned(),
+                version: *version,
+            });
+        }
         self.update_item(principal, id, patch, by_user())
     }
 
@@ -396,6 +435,7 @@ impl Service {
             if let Some(note) = &patch.note {
                 check_note(note)?;
             }
+            let group = patch.group.as_deref().map(check_group).transpose()?;
             let vault = self.vault()?.clone();
             let _serial = vault.serialize();
             let v = vault.clone();
@@ -429,7 +469,7 @@ impl Service {
                 let version = next_version(tx, &now)?;
                 tx.execute(
                     "UPDATE vault_items SET name = ?1, size = ?2, binary = ?3, lk_ver = ?4, nonce = ?5, cipher = ?6,
-                                            version = ?7, updated_at = ?8
+                                            version = ?7, updated_at = ?8, grp = coalesce(?10, grp)
                      WHERE id = ?9",
                     params![
                         name,
@@ -440,7 +480,8 @@ impl Service {
                         sealed.cipher,
                         version,
                         now,
-                        id
+                        id,
+                        group
                     ],
                 )
                 .map_err(store_failed)?;
@@ -494,6 +535,81 @@ impl Service {
         self.vault_refusal_audit(principal, Action::ItemDelete, Some(id), result)
     }
 
+    /// `PUT /api/v1/vault/groups`：把条目移到一个分组（空的是移出分组）。改名、解散分组也是它：对组里的全部条目调一次。
+    pub fn vault_group_items(
+        &self,
+        principal: &Principal,
+        ids: Vec<String>,
+        group: &str,
+    ) -> Result<usize, DomainError> {
+        capability::require(principal, Capability::VaultWrite)?;
+        self.group_items(
+            principal,
+            group,
+            Box::new(move |_| Ok((Origin::default(), ids))),
+        )
+    }
+
+    /// 移动分组的实现；`pick` 在写事务里核对发起方并给出条目。只改本机这一列：不动值、版本号与历史，不改变哪些项目能
+    /// 取用，也不同步——条目按整条取较新，为分组生成新版本会让没改过的旧值盖过另一台电脑的新值（评审 r1 R1-1）。
+    /// 返回真正换了组的条数。
+    pub(super) fn group_items(
+        &self,
+        principal: &Principal,
+        group: &str,
+        pick: Pick,
+    ) -> Result<usize, DomainError> {
+        let group = check_group(group)?;
+        let vault = self.vault()?.clone();
+        let _serial = vault.serialize();
+        let v = vault.clone();
+        let keys = vault.snapshot()?;
+        let who = audit::principal_kind(principal);
+        let now = self.vault_now();
+        self.store()
+            .write(move |tx| {
+                require_keys(tx, &v, &keys)?;
+                let (origin, ids) = pick(tx)?;
+                let mut moved = Vec::new();
+                for id in ids {
+                    let old: String = tx
+                        .query_row("SELECT grp FROM vault_items WHERE id = ?1", [&id], |r| {
+                            r.get(0)
+                        })
+                        .optional()
+                        .map_err(store_failed)?
+                        .ok_or_else(not_found)?;
+                    if old == group {
+                        continue;
+                    }
+                    tx.execute(
+                        "UPDATE vault_items SET grp = ?2 WHERE id = ?1",
+                        params![id, group],
+                    )
+                    .map_err(store_failed)?;
+                    moved.push(id);
+                }
+                if !moved.is_empty() {
+                    audit::write_with(
+                        tx,
+                        who,
+                        &now,
+                        Action::ItemUpdate,
+                        &Extra {
+                            item_ids: &moved,
+                            project_id: origin.project_id.as_deref(),
+                            agent_id: origin.agent_id.as_deref(),
+                            ..Extra::default()
+                        },
+                        Outcome::Ok,
+                    )
+                    .map_err(store_failed)?;
+                }
+                Ok(moved.len())
+            })
+            .map_err(write_error)
+    }
+
     /// `GET /api/v1/vault/items`：条目列表（不解密）。`state` 是 `LOCAL` 或 `SYNCED`（上云，ATM-D-797）；
     /// `syncedFrom` 是这一版来自的另一台电脑的名字（本机写的为 `null`）；`pending` 是这一版还没传上去（评审 R1-5）。
     pub fn vault_list_items(&self, principal: &Principal) -> Result<Vec<Value>, DomainError> {
@@ -506,7 +622,7 @@ impl Service {
                 let mut st = tx
                     .prepare(
                         "SELECT i.id, i.name, i.kind, i.size, i.binary, i.mode, i.version, i.updated_at,
-                                i.last_used_at, s.origin, s.pending
+                                i.last_used_at, s.origin, s.pending, nullif(i.grp, '')
                          FROM vault_items i LEFT JOIN vault_sync s ON s.item_id = i.id AND i.mode = 'SYNCED'
                          ORDER BY i.name, i.id",
                     )
@@ -524,6 +640,7 @@ impl Service {
                         "lastUsedAt": r.get::<_, Option<String>>(8)?,
                         "syncedFrom": r.get::<_, Option<String>>(9)?,
                         "pending": r.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
+                        "group": r.get::<_, Option<String>>(11)?,
                     }))
                 })
                 .map_err(store_failed)?

@@ -689,6 +689,10 @@ fn delete_vault_rows(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Result
         [project_id],
     )?;
     tx.execute(
+        "DELETE FROM vault_project_items WHERE project_id = ?1",
+        [project_id],
+    )?;
+    tx.execute(
         "DELETE FROM vault_project_access WHERE project_id = ?1",
         [project_id],
     )?;
