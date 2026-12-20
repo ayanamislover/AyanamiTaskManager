@@ -619,7 +619,9 @@ fn a_granted_group_opens_whatever_joins_it_later() {
     let before = w.svc.vault_project_access(&user()).unwrap();
     let mut single = [id("SSH_B"), id("other.key")];
     single.sort();
-    assert_eq!(before[0]["itemIds"], json!(single));
+    let mut picked: Vec<String> = serde_json::from_value(before[0]["itemIds"].clone()).unwrap();
+    picked.sort();
+    assert_eq!(picked, single);
 
     // 并进已有的分组：原来能用的不变，那个分组里原来的没有跟着开放。
     assert_eq!(rename("SSH", "网站").unwrap(), 2);
