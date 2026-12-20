@@ -112,6 +112,22 @@ async function visibleWindow(host: SmokeHost, label: string): Promise<NativeWind
   );
 }
 
+/** 页面上一个点（CSS 像素）的原生命中结果。 */
+async function nativeHitAt(
+  page: Page,
+  nativeWindow: NativeWindowState,
+  point: { x: number; y: number },
+): Promise<number> {
+  const devicePixelRatio = await page.evaluate(() => globalThis.devicePixelRatio);
+  const current = await probe.state(nativeWindow.hwnd);
+  return (
+    await probe.hitTest(
+      nativeWindow.hwnd,
+      cssPointToScreen(current.client, point, devicePixelRatio),
+    )
+  ).hit;
+}
+
 /**
  * 原生命中测试：元素中心点换成屏幕物理像素，像系统分发鼠标那样一路问到最深的子窗口。
  * drag 区域由 WebView2 的拖拽子窗口认领（HTCAPTION），其余落到渲染窗口（HTCLIENT）。
@@ -497,50 +513,99 @@ async function runSmoke(host: SmokeHost): Promise<Record<string, unknown>> {
       ["主区", page.locator(".atm-main")],
     ] as const) {
       const box = await locator.boundingBox();
-      if (!box || !scrollable) continue;
+      const room = await locator.evaluate((element) => element.scrollHeight - element.clientHeight);
+      check(`${where}滚得动`, Boolean(box) && room > 200, JSON.stringify({ room }));
+      if (!box || !scrollable || room <= 200) continue;
+      await locator.evaluate((element) => element.scrollTo({ top: 0 }));
       await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height / 2, 300));
       // 上一步刚关掉任务抽屉，它的退场动效也会挪动拖动区：先等一秒内不再变化。
       let before = await dragWindows();
-      for (let settled = Date.now(); Date.now() - settled < 1_000; ) {
+      const settleBy = Date.now() + 10_000;
+      for (let settled = Date.now(); Date.now() - settled < 1_000 && Date.now() < settleBy; ) {
         await delay(100);
         const now = await dragWindows();
         if (now !== before) [before, settled] = [now, Date.now()];
       }
       const changed: number[] = [];
       let firstChange: unknown = null;
+      // 滚轮真的滚动了这一块：往下、往上各有位移。没滚到时子窗口当然不动，那不算通过。
+      const positions: number[] = [];
       for (let step = 0; step < 20; step += 1) {
         await page.mouse.wheel(0, step % 10 < 5 ? 160 : -160);
         await delay(60);
+        positions.push(await locator.evaluate((element) => element.scrollTop));
         const now = await dragWindows();
         if (now !== before) {
           changed.push(step);
-          if (changed.length === 1)
-            firstChange = {
-              before,
-              now,
-              client: (await probe.state(shown.hwnd)).client,
-              rects: await page.evaluate(() =>
-                [
-                  ".atm-sidebar",
-                  ".atm-sidebar-inner",
-                  ".atm-sidebar-project-list",
-                  ".atm-sidebar-footer",
-                  ".atm-window-edge",
-                ].flatMap((selector) =>
-                  [...document.querySelectorAll(selector)].map((element) => {
-                    const r = element.getBoundingClientRect();
-                    return `${selector}${(element as HTMLElement).dataset.edge ?? ""} ${r.x},${r.y},${r.width},${r.height} ${getComputedStyle(element).getPropertyValue("-webkit-app-region")}`;
-                  }),
-                ),
-              ),
-            };
+          if (changed.length === 1) firstChange = { before, now };
         }
       }
+      const rose = positions.slice(0, 5).some((top, i) => top > (positions[i - 1] ?? 0));
+      const fell = positions.slice(5, 10).some((top, i) => top < positions[i + 4]!);
       check(
         `滚动${where}时拖动区的子窗口不动`,
-        changed.length === 0 && before.length > 0,
-        JSON.stringify({ changed, windows: before.split(";").length, firstChange }),
+        changed.length === 0 && before.length > 0 && rose && fell,
+        JSON.stringify({ changed, windows: before.split(";").length, rose, fell, firstChange }),
       );
+    }
+
+    // 伸出外层容器的部分不能落进拖动区（ATM-T-1315 r1）。项目列表的滚动条右半条在侧栏的拖动区上方。
+    const list = await sidebarList.boundingBox();
+    if (list) {
+      const hit = await nativeHitAt(page, shown, {
+        x: list.x + list.width - 2,
+        y: list.y + list.height / 2,
+      });
+      check("侧栏滚动条右半条命中页面而不是拖窗口", hit === HTCLIENT, JSON.stringify({ hit }));
+    }
+    // 向上展开的下拉菜单压到顶栏上时，选项要点得到，收起后顶栏照旧能拖。窗口矮一些才会向上展开到顶栏。
+    {
+      const scale = shown.dpi / 96;
+      const original = await probe.state(shown.hwnd);
+      await probe.setBounds(shown.hwnd, {
+        width: Math.round(1536 * scale) + original.window.width - original.client.width,
+        height: Math.round(680 * scale) + original.window.height - original.client.height,
+      });
+      await log.eventually(
+        "窗口缩到 1536×680",
+        () => page.evaluate(() => innerHeight),
+        (height) => Math.abs(height - 680) <= 1,
+        5_000,
+      );
+      const trigger = page.getByRole("combobox", { name: ui.tasks.controls.statusFilter });
+      await trigger.evaluate((element) => {
+        const main = element.closest(".atm-main")!;
+        main.scrollTop += element.getBoundingClientRect().top - 330;
+      });
+      await trigger.click();
+      const popover = page.locator('.atm-select[data-placement="top"] .atm-select-popover');
+      await popover.waitFor();
+      await delay(400);
+      // 测点取第一个选项与顶栏拖动区的交叠处：落在搜索框上的话，那里本来就不能拖，测不出问题。
+      const option = await popover.getByRole("option").first().boundingBox();
+      const drag = await page.locator(".atm-titlebar-drag").boundingBox();
+      const overlap = option &&
+        drag && {
+          left: Math.max(option.x, drag.x),
+          right: Math.min(option.x + option.width, drag.x + drag.width),
+          top: Math.max(option.y, drag.y),
+          bottom: Math.min(option.y + option.height, drag.y + drag.height),
+        };
+      const point =
+        overlap && overlap.right - overlap.left > 4 && overlap.bottom - overlap.top > 4
+          ? { x: (overlap.left + overlap.right) / 2, y: (overlap.top + overlap.bottom) / 2 }
+          : null;
+      check("状态菜单向上展开压到顶栏的拖动区", point !== null, JSON.stringify({ option, drag }));
+      const hit = point ? await nativeHitAt(page, shown, point) : -1;
+      check("压在顶栏上的选项命中页面而不是拖窗口", hit === HTCLIENT, JSON.stringify({ hit }));
+      await page.keyboard.press("Escape");
+      await popover.waitFor({ state: "hidden" });
+      await delay(400);
+      await expectNativeRegion(page, shown, ".atm-titlebar-drag", "drag", HTCAPTION);
+      await probe.setBounds(shown.hwnd, {
+        width: original.window.width,
+        height: original.window.height,
+      });
     }
 
     // 窗口按钮走界面真正调用的桥；状态以 Win32 为准，不信界面自己报的。

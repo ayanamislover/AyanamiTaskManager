@@ -891,6 +891,14 @@ fn a_new_project_is_named_after_its_folder_not_the_session_title() {
     };
     let r = w.svc.begin(&agent(), titled).unwrap();
     assert_eq!(r.result["project"]["name"], "Shiny Widget");
+    // 目录名超过 200 个字符时截断，不让开工失败；不切开代理对。
+    let folder = format!("{}{}", "长".repeat(199), "😀");
+    let long = BeginRequest {
+        allow_project_create: true,
+        ..begin_at("claude", &format!(r"D:\Repos\{folder}"))
+    };
+    let r = w.svc.begin(&agent(), long).unwrap();
+    assert_eq!(r.result["project"]["name"], "长".repeat(199));
 }
 
 /// 改名（ATM-T-1316，User）：代码不变；名字一样时什么都不写；Agent 不能改；名字的长度与 create 同规则。

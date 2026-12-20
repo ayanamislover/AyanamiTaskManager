@@ -60,7 +60,9 @@ function dragRegionProblems(css: string, shell: string, markup: string, tsx: str
   if (appRegion(css, desktop(".atm-topbar")) !== "no-drag")
     problems.push("顶栏整块声明成了拖动区，会吞掉窗口按钮");
   if (
-    !/:is\(\.atm-modal, \.atm-drawer, \.atm-notice\)\s*\{\s*-webkit-app-region: no-drag;/u.test(css)
+    !/:is\(\.atm-modal, \.atm-drawer, \.atm-notice, \.atm-select-popover\)\s*\{\s*-webkit-app-region: no-drag;/u.test(
+      css,
+    )
   )
     problems.push("浮在拖动区上的面板没有声明 no-drag");
   const edge = rules(shell, ".atm-titlebar-edge")[0] ?? "";
@@ -158,10 +160,8 @@ describe("顶沿整条都能拖窗口", () => {
       "$1-webkit-app-region: drag;",
     );
     expect(check(wholeTopbar)).toContain("顶栏整块声明成了拖动区，会吞掉窗口按钮");
-    const panels = chromeCss.replace(
-      /:is\(\.atm-modal, \.atm-drawer, \.atm-notice\)/u,
-      ".atm-nothing",
-    );
+    const panels = chromeCss.replace(/, \.atm-select-popover\)/u, ")");
+    expect(panels).not.toBe(chromeCss);
     expect(check(panels)).toContain("浮在拖动区上的面板没有声明 no-drag");
     const shorter = shellCss.replace(/(\.atm-titlebar-edge \{[^}]*height: )18px/u, "$112px");
     expect(check(chromeCss, shorter)).toEqual([expect.stringContaining("顶沿那一条高 12px")]);
@@ -192,6 +192,9 @@ function scrollRegionProblems(css: string): string[] {
   const topbar = rules(css, 'html[data-atm-desktop="true"] .atm-topbar').join("\n");
   // 吸顶元素的拖动区按没吸住的位置算：主区滚过之后顶栏的拖动区落进内容里。
   if (!/position:\s*fixed;/u.test(topbar)) return ["桌面版顶栏还在主区的滚动框里吸顶"];
+  // 项目列表左右各伸出 4px，滚动条右半条在侧栏的拖动区上：列表自己要报 no-drag。
+  if (appRegion(css, 'html[data-atm-desktop="true"] .atm-sidebar-project-list') !== "no-drag")
+    return ["侧栏项目列表没有自己报 no-drag，滚动条右半条成了拖窗口"];
   return [];
 }
 
@@ -218,6 +221,14 @@ describe("滚动不牵动拖动区", () => {
     );
     expect(sticky).not.toBe(chromeCss);
     expect(scrollRegionProblems(sticky)).toContain("桌面版顶栏还在主区的滚动框里吸顶");
+    const list = chromeCss.replace(
+      /(\] \.atm-sidebar-project-list \{\s*-webkit-app-region: )no-drag;/u,
+      "$1initial;",
+    );
+    expect(list).not.toBe(chromeCss);
+    expect(scrollRegionProblems(list)).toContain(
+      "侧栏项目列表没有自己报 no-drag，滚动条右半条成了拖窗口",
+    );
   });
 });
 

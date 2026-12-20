@@ -91,6 +91,14 @@ html[data-atm-desktop="true"] :where(.atm-main, .atm-sidebar-inner) * {
 }
 
 /*
+ * 伸出外层容器的部分要自己报 no-drag，否则落进底下的拖动区：项目列表左右各伸出 4px，滚动条的右半条
+ * 在侧栏的拖动区里，按住滑块就成了拖窗口。列表自己不随滚动动，报一块不会牵动子窗口。
+ */
+html[data-atm-desktop="true"] .atm-sidebar-project-list {
+  -webkit-app-region: no-drag;
+}
+
+/*
  * 顶栏不吸顶，改成固定在主区上方（ATM-T-1315）。吸顶元素的拖动区 WebView2 按它没吸住时的位置算：主区
  * 滚过 160px 再有一次重排，顶栏里的拖动区就整块落到内容中间 160px 处，顶沿那一条反倒拖不动了，
  * 拖动区子窗口也跟着挪。固定定位的位置与滚动无关。
@@ -135,7 +143,7 @@ html[data-atm-desktop="true"] .atm-titlebar-edge {
  * 拖动区上，鼠标落下去照样是拖窗口（实测命中 HTCAPTION）：抽屉标题栏伸到顶沿那一条里，那里的
  * 按钮就点不动。只收面板本身，不收全屏的遮罩：遮罩底下的顶沿仍然能拖窗口。
  */
-html[data-atm-desktop="true"] :is(.atm-modal, .atm-drawer, .atm-notice) {
+html[data-atm-desktop="true"] :is(.atm-modal, .atm-drawer, .atm-notice, .atm-select-popover) {
   -webkit-app-region: no-drag;
 }
 

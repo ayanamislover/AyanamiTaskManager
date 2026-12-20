@@ -1483,6 +1483,7 @@ fn unmatched(
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| "未命名项目".to_owned());
+    let name = clip_utf16(&name, 200);
     let path = canonical.map(|c| crate::project::PathInfo {
         canonical_path: c,
         git_common_dir: b.req.selector.git_common_dir.clone(),
@@ -1495,6 +1496,17 @@ fn unmatched(
     })?;
     let created = crate::project::create_tx(tx, &spec, &b.agent, at)?;
     Ok(Unmatched::Created(created, spec.path))
+}
+
+/// 自动起的名字截到 `max` 个 UTF-16 单元（与项目名的长度规则一致），不切开字符：目录名太长不该让开工失败。
+fn clip_utf16(s: &str, max: usize) -> String {
+    let mut used = 0;
+    s.chars()
+        .take_while(|c| {
+            used += c.len_utf16();
+            used <= max
+        })
+        .collect()
 }
 
 fn with_begin_next(e: DomainError, b: &Begin) -> DomainError {
