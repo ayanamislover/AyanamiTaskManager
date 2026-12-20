@@ -591,7 +591,7 @@ fn a_granted_group_opens_whatever_joins_it_later() {
     // 组空了，授权留着：轮换时删掉再存回来照样能用。
     put(&["SSH_A"], "");
     assert_eq!((names(), groups()), (json!([]), json!(["服务器"])));
-    allow(vec![id("WEB_A")], &["服务器"]).unwrap();
+    allow(vec![], &["服务器", "网站"]).unwrap();
     put(&["SSH_A", "SSH_B"], "服务器");
     assert_eq!(names(), json!(["SSH_A", "SSH_B", "WEB_A"]));
     // 没有这个分组：整个不变。
@@ -612,22 +612,25 @@ fn a_granted_group_opens_whatever_joins_it_later() {
     // Agent 存进已授权的分组、把条目移出去，它自己的项目都照旧能用。
     agent(&["set", "MINE", "--group", "SSH"]);
     agent(&["group", "", "SSH_B"]);
+    agent(&["set", "other.key", "--replace", "--group", "杂项"]);
     let all = json!(["MINE", "SSH_A", "SSH_B", "other.key"]);
     assert_eq!(names(), all);
-    // MINE 靠的是分组：用户移出去就收回；SSH_B 已经单独选上。
+    // MINE 靠的是分组：用户移出去就收回；SSH_B、other.key 已经单独选上。
     let before = w.svc.vault_project_access(&user()).unwrap();
-    assert_eq!(before[0]["itemIds"], json!([id("SSH_B")]));
+    let mut single = [id("SSH_B"), id("other.key")];
+    single.sort();
+    assert_eq!(before[0]["itemIds"], json!(single));
 
     // 并进已有的分组：原来能用的不变，那个分组里原来的没有跟着开放。
-    assert_eq!(rename("SSH", "网站").unwrap(), 3);
+    assert_eq!(rename("SSH", "网站").unwrap(), 2);
     assert_eq!((names(), groups()), (all, json!([])));
 
     // 解散：原来能用的也不变。
     allow(vec![], &["网站"]).unwrap();
-    assert_eq!(rename("网站", "").unwrap(), 4);
+    assert_eq!(rename("网站", "").unwrap(), 3);
     assert_eq!(
         (names(), groups()),
-        (json!(["MINE", "SSH_A", "WEB_A", "other.key"]), json!([]))
+        (json!(["MINE", "SSH_A", "WEB_A"]), json!([]))
     );
 }
 

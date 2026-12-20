@@ -181,10 +181,30 @@ test("分组、按项目限定范围、关掉再打开，Agent 那头立刻生�
   );
   expect(await names()).toEqual(joined);
 
-  // 从整组里取消一个：改成单独勾着其余的。
+  // 单独勾过的进了已授权的分组：改别的再保存，移出去仍能用（评审 r1 R1-1）。
+  const all = (await (await request.get(`${apiUrl}/vault/items`, { headers })).json()) as Array<{
+    id: string;
+    name: string;
+  }>;
+  const saved = all.find((item) => item.name === "E2E_AGENT_SAVED")?.id;
+  const moveSaved = async (group: string) => {
+    const data = { itemIds: [saved], group };
+    const moved = await request.put(`${apiUrl}/vault/groups`, { headers, data });
+    expect(await moved.json()).toEqual({ moved: 1 });
+  };
+  await moveSaved("主机");
   await page.getByRole("tab", { name: "项目授权" }).click();
   const project = page.locator(`[data-vault-project="${code}"]`);
   await project.getByRole("button", { name: "1 组 + 1 项" }).click();
+  await scope.getByRole("checkbox", { name: "E2E_MAIL_PASSWORD" }).click();
+  await scope.getByRole("button", { name: "保存" }).click();
+  await expect(scope).toHaveCount(0);
+  await moveSaved("");
+  expect(await names()).toEqual([...joined, "E2E_MAIL_PASSWORD"].sort());
+
+  // 从整组里取消一个：改成单独勾着其余的。
+  await project.getByRole("button", { name: "1 组 + 2 项" }).click();
+  await scope.getByRole("checkbox", { name: "E2E_MAIL_PASSWORD" }).click();
   const whole = scope.getByRole("checkbox", { name: "整组：主机" });
   await expect(whole).toBeChecked();
   await scope.getByRole("checkbox", { name: "E2E_PEM" }).click();

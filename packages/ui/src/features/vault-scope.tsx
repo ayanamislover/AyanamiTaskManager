@@ -37,7 +37,10 @@ export function usableItems(items: readonly VaultItemView[]): VaultItemView[] {
   return items.filter((item) => !item.binary);
 }
 
-/** 在原来的选择上套用改过的。勾了整组的，组里的条目不再单独记：移出分组就收回。 */
+/**
+ * 在原来的选择上套用改过的，没动过的原样留着：单独勾过的，后来进了已授权的分组也还在（评审 r1 R1-1）。
+ * 新勾的分组在编辑途中没了能用的密钥就不算：界面上已经看不到它（评审 r1 R1-2）。
+ */
 export function applyVaultChoice(
   saved: Pick<VaultProjectAccess, "groups" | "itemIds"> | undefined,
   { groups, items }: Exclude<VaultChoice, "ALL">,
@@ -47,9 +50,9 @@ export function applyVaultChoice(
   const open = new Set([...had, ...groups.keys()].filter((g) => groups.get(g) ?? had.has(g)));
   const picked = new Set(saved?.itemIds);
   return {
-    groups: [...open],
+    groups: [...open].filter((g) => had.has(g) || usable.some((item) => item.group === g)),
     itemIds: usable
-      .filter((item) => !open.has(item.group ?? "") && (items.get(item.id) ?? picked.has(item.id)))
+      .filter((item) => items.get(item.id) ?? picked.has(item.id))
       .map((item) => item.id),
   };
 }
@@ -96,7 +99,11 @@ export function VaultScopeModal({
   const groups = groupVaultItems(usable.filter((item) => matchesVaultItem(item, query)));
   // 授权过、现在空着的分组也列出来：之后进组的照样会开放，要看得见、取消得了。
   for (const name of current?.groups ?? [])
-    if (!query.trim() && !groups.some((g) => g.name === name)) groups.unshift({ name, items: [] });
+    if (
+      name.toLowerCase().includes(query.trim().toLowerCase()) &&
+      !groups.some((g) => g.name === name)
+    )
+      groups.unshift({ name, items: [] });
   const membersOf = (group: string | null) =>
     usable.filter((item) => (item.group ?? null) === group);
   const change = (items: (readonly [string, boolean])[], group?: readonly [string, boolean]) =>
@@ -104,7 +111,7 @@ export function VaultScopeModal({
       groups: group ? new Map([...last.groups, group]) : last.groups,
       items: new Map([...last.items, ...items]),
     }));
-  /** 勾的是分组本身，不受搜索影响；未分组的没有「整组」，只勾列出来的这些。 */
+  /** 勾的是分组本身，不受搜索影响，组里单独勾过的并进去；未分组的没有「整组」，只勾列出来的这些。 */
   const pickGroup = (group: string | null, listed: VaultItemView[], checked: boolean) =>
     group === null
       ? change(listed.map((item) => [item.id, checked]))

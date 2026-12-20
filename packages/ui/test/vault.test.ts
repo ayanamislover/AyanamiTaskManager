@@ -279,26 +279,32 @@ describe("按项目授权", () => {
     expect(modal(access("WEB"), "en")).not.toMatch(CJK);
   });
 
-  it("改动套在服务端当时的选择上：整组收进分组，组里的不再单独记", () => {
+  it("改动套在服务端当时的选择上：没动过的原样留着，看不到的分组不提交", () => {
     const items = [item("A", { group: "g" }), item("B", { group: "g" }), item("C")];
-    const saved = { groups: ["g"], itemIds: ["id-C", "id-A"] };
-    const none = { groups: new Map(), items: new Map() };
-    expect(applyVaultChoice(saved, none, items)).toEqual({ groups: ["g"], itemIds: ["id-C"] });
-    expect(
-      applyVaultChoice(
-        saved,
-        {
-          groups: new Map([["g", false]]),
-          items: new Map([
-            ["id-A", false],
-            ["id-B", true],
-          ]),
-        },
-        items,
-      ),
-    ).toEqual({ groups: [], itemIds: ["id-B", "id-C"] });
-    expect(applyVaultChoice(undefined, { ...none, groups: new Map([["g", true]]) }, items)).toEqual(
-      { groups: ["g"], itemIds: [] },
-    );
+    const saved = { groups: ["g"], itemIds: ["id-C", "id-A", "gone"] };
+    const none = { groups: new Map<string, boolean>(), items: new Map<string, boolean>() };
+    // 单独勾过的 A 后来进了已授权的分组：保存别的改动不会丢掉它（评审 r1 R1-1）。
+    expect(applyVaultChoice(saved, none, items)).toEqual({
+      groups: ["g"],
+      itemIds: ["id-A", "id-C"],
+    });
+    const apart = {
+      groups: new Map([["g", false]]),
+      items: new Map([
+        ["id-A", false],
+        ["id-B", true],
+      ]),
+    };
+    expect(applyVaultChoice(saved, apart, items)).toEqual({
+      groups: [],
+      itemIds: ["id-B", "id-C"],
+    });
+    const whole = { ...none, groups: new Map([["g", true]]) };
+    expect(applyVaultChoice(undefined, whole, items)).toEqual({ groups: ["g"], itemIds: [] });
+    // 新勾的分组在编辑途中空了：不提交；原来就授权的空分组留着（评审 r1 R1-2）。
+    expect(applyVaultChoice({ groups: ["空的"], itemIds: [] }, whole, [])).toEqual({
+      groups: ["空的"],
+      itemIds: [],
+    });
   });
 });
