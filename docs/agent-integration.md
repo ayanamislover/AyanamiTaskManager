@@ -36,7 +36,7 @@ stdio MCP 由原生转发程序 `atm-mcp.exe` 承担：它每次请求都重新�
 
 ## 标准会话流程
 
-1. 开工调用一次 `atm_begin(agent_id, cwd)`，直接使用返回的 brief。认不出项目时报 `PROJECT_REQUIRED`，`fix` 是带 `allow_project_create: true` 的同一次 begin。只有无法可靠确定项目名称、代码或目录时才请求用户确认。`atm_begin.surface_version`（当前为 6）是客户端检查缓存契约的锚点。
+1. 开工调用一次 `atm_begin(agent_id, cwd)`，直接使用返回的 brief。认不出项目时报 `PROJECT_REQUIRED`，`fix` 是带 `allow_project_create: true` 的同一次 begin。新项目以目录名命名，不用 `title`（那是这一次会话的标题）；用户可以在项目页改名。只有无法可靠确定项目名称、代码或目录时才请求用户确认。`atm_begin.surface_version`（当前为 6）是客户端检查缓存契约的锚点。
 2. 根据 brief 按需调用 `atm_task_list`，只有需要单项完整上下文时才调用 `atm_task_get`。
 3. 选择 `READY` 工作项后，`atm_task_patch(task_key, operation: "start")`：`start` 即领取并开工。
 4. 只在阶段完成、进度显著变化、出现阻塞/等待或产生关键证据时调用 `atm_progress_add`；`summary` 最长 500 字，应写清结果与下一步而不是拆成多次短更新。

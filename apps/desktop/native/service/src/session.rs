@@ -1468,14 +1468,20 @@ fn unmatched(
         .or_else(|| b.req.cwd.clone())
         .map(|c| js_trim(&c).to_owned())
         .filter(|c| !c.is_empty());
-    let name = b
-        .req
-        .title
+    // 项目名用目录名：`title` 是这一次会话的标题（「修复登录页」），拿来当项目名就成了一次性的任务名
+    // （ATM-T-1316）。没有目录时才退回标题。用户可以在项目页改名。
+    let name = canonical
         .as_deref()
-        .map(js_trim)
-        .filter(|t| !t.is_empty())
+        .and_then(basename)
         .map(str::to_owned)
-        .or_else(|| canonical.as_deref().and_then(basename).map(str::to_owned))
+        .or_else(|| {
+            b.req
+                .title
+                .as_deref()
+                .map(js_trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+        })
         .unwrap_or_else(|| "未命名项目".to_owned());
     let path = canonical.map(|c| crate::project::PathInfo {
         canonical_path: c,

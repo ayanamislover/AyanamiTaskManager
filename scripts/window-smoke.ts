@@ -392,6 +392,15 @@ async function runSmoke(host: SmokeHost): Promise<Record<string, unknown>> {
 
     // 搭数据要以用户身份写（/ui/*），daemon.json 的 Agent 凭证会被拒，所以经 renderer 走。
     const post = (path: string, body: unknown): Promise<any> => rendererPost(page, path, body);
+    // 侧栏要滚得动，下面「滚动不牵动拖动区」那条才有意义。
+    for (let index = 0; index < 30; index += 1) {
+      await post("/api/v1/projects", {
+        name: `滚动验收 ${index} · 名字长一点，占两行看看侧栏怎么排`,
+        sourcePath: null,
+        code: `SCRL${index}`,
+        description: "侧栏滚动",
+      });
+    }
     await post("/api/v1/projects", {
       name: "窗口安全区验收",
       sourcePath: null,
@@ -461,6 +470,78 @@ async function runSmoke(host: SmokeHost): Promise<Record<string, unknown>> {
     );
     await page.keyboard.press("Escape");
     await drawer.waitFor({ state: "hidden" });
+
+    // 滚动不牵动拖动区（ATM-T-1315）：WebView2 按拖动区摆一组子窗口，滚动时它们每变一次，宿主窗口线程就要
+    // 跨进程挪一遍。来回滚几下界面卡住几秒，就是因为滚动内容里的每个元素都继承着 no-drag。
+    const dragWindows = async () =>
+      (
+        (await probe.children(shown.hwnd, { x: 0, y: 0 })) as Array<{
+          className: string;
+          visible: boolean;
+          rect: unknown;
+        }>
+      )
+        .filter((child) => child.className === "Chrome_WidgetWin_0" && child.visible)
+        .map((child) => JSON.stringify(child.rect))
+        .sort()
+        .join(";");
+    const sidebarList = page.locator(".atm-sidebar-project-list");
+    const scrollable = await log.eventually(
+      "侧栏项目列表滚得动",
+      () => sidebarList.evaluate((element) => element.scrollHeight - element.clientHeight),
+      (overflow) => overflow > 200,
+      40_000,
+    );
+    for (const [where, locator] of [
+      ["侧栏", sidebarList],
+      ["主区", page.locator(".atm-main")],
+    ] as const) {
+      const box = await locator.boundingBox();
+      if (!box || !scrollable) continue;
+      await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height / 2, 300));
+      // 上一步刚关掉任务抽屉，它的退场动效也会挪动拖动区：先等一秒内不再变化。
+      let before = await dragWindows();
+      for (let settled = Date.now(); Date.now() - settled < 1_000; ) {
+        await delay(100);
+        const now = await dragWindows();
+        if (now !== before) [before, settled] = [now, Date.now()];
+      }
+      const changed: number[] = [];
+      let firstChange: unknown = null;
+      for (let step = 0; step < 20; step += 1) {
+        await page.mouse.wheel(0, step % 10 < 5 ? 160 : -160);
+        await delay(60);
+        const now = await dragWindows();
+        if (now !== before) {
+          changed.push(step);
+          if (changed.length === 1)
+            firstChange = {
+              before,
+              now,
+              client: (await probe.state(shown.hwnd)).client,
+              rects: await page.evaluate(() =>
+                [
+                  ".atm-sidebar",
+                  ".atm-sidebar-inner",
+                  ".atm-sidebar-project-list",
+                  ".atm-sidebar-footer",
+                  ".atm-window-edge",
+                ].flatMap((selector) =>
+                  [...document.querySelectorAll(selector)].map((element) => {
+                    const r = element.getBoundingClientRect();
+                    return `${selector}${(element as HTMLElement).dataset.edge ?? ""} ${r.x},${r.y},${r.width},${r.height} ${getComputedStyle(element).getPropertyValue("-webkit-app-region")}`;
+                  }),
+                ),
+              ),
+            };
+        }
+      }
+      check(
+        `滚动${where}时拖动区的子窗口不动`,
+        changed.length === 0 && before.length > 0,
+        JSON.stringify({ changed, windows: before.split(";").length, firstChange }),
+      );
+    }
 
     // 窗口按钮走界面真正调用的桥；状态以 Win32 为准，不信界面自己报的。
     const maximize = page.getByTestId("window-maximize");

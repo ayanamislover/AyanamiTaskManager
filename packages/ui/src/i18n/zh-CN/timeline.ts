@@ -149,6 +149,7 @@ export const timeline = {
     "project.creating": "开始创建项目",
     "project.created": "项目已创建",
     "project.archived": "项目已归档",
+    "project.renamed": "项目已改名",
     "project.restored": "项目已恢复",
     "project.restore_requested": "Agent 请求恢复项目",
     "project.restore_approved": "已授权恢复项目",

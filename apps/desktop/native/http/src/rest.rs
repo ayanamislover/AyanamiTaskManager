@@ -572,6 +572,12 @@ pub const ROUTES: &[Route] = &[
         UStar(Cap(C::VaultWrite)),
     ),
     r(143, "PUT", "/api/v1/secrets/group", A),
+    r(
+        144,
+        "PATCH",
+        "/api/v1/projects/:code",
+        UStar(Cap(C::ProjectRename)),
+    ),
 ];
 
 /// 运行时补进 `/api/v1/system/status` 的部分（产品版本、启动时间、转换状态……）。服务层不知道这些。

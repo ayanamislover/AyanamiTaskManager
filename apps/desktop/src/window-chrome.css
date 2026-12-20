@@ -1,3 +1,7 @@
+html[data-atm-desktop="true"] {
+  --atm-topbar-height: 64px;
+}
+
 html[data-atm-desktop="true"],
 html[data-atm-desktop="true"] body,
 html[data-atm-desktop="true"] #root {
@@ -68,6 +72,51 @@ html[data-atm-desktop="true"] .atm-sidebar {
 
 html[data-atm-desktop="true"] .atm-sidebar-inner {
   -webkit-app-region: no-drag;
+}
+
+/*
+ * 会滚动的内容不进拖动区的计算（ATM-T-1315）。
+ *
+ * app-region 会继承：不写这条，主区与侧栏里上千个元素都各自报一块 no-drag。WebView2 按这些矩形在页面上
+ * 摆一组透明子窗口接住拖动，滚动一下矩形就全变，它在宿主的窗口线程上把二三十个子窗口挨个 SetWindowPos，
+ * 每一次都要等 WebView2 的浏览器进程回话。来回滚几下，宿主窗口线程就被占住一两秒，整个界面点不动
+ * （实测在用户机器上卡 3 秒）。
+ *
+ * 外层容器自己那块 no-drag 照旧盖住里面的全部内容，能拖、能点的范围一点不变；里面的元素只是不再
+ * 各报一块。要拖动或要点击的元素（字标、顶栏、按钮、弹窗）各有自己的规则，特指度都比这条高。
+ * 只能写 initial：实测 none、unset 在 WebView2 里都还是继承来的 no-drag。
+ */
+html[data-atm-desktop="true"] :where(.atm-main, .atm-sidebar-inner) * {
+  -webkit-app-region: initial;
+}
+
+/*
+ * 顶栏不吸顶，改成固定在主区上方（ATM-T-1315）。吸顶元素的拖动区 WebView2 按它没吸住时的位置算：主区
+ * 滚过 160px 再有一次重排，顶栏里的拖动区就整块落到内容中间 160px 处，顶沿那一条反倒拖不动了，
+ * 拖动区子窗口也跟着挪。固定定位的位置与滚动无关。
+ *
+ * 宽度取主区内容宽（容器查询单位，不含滚动条那一条），左边接着侧栏那一列，与原来吸顶时逐像素一致；
+ * 主区顶上留出同样高的一段。磨砂底的渐显改跟具名滚动时间线：它已经不在主区的滚动框里，
+ * scroll(nearest) 找不到主区。
+ */
+html[data-atm-desktop="true"] .atm-main {
+  padding-top: var(--atm-topbar-height);
+  container-type: inline-size;
+  scroll-timeline: --atm-main block;
+}
+
+html[data-atm-desktop="true"] .atm-topbar {
+  position: fixed;
+  top: 0;
+  left: var(--atm-sidebar);
+  width: 100cqw;
+  height: var(--atm-topbar-height);
+}
+
+@supports (animation-timeline: scroll()) {
+  html[data-atm-desktop="true"] .atm-topbar::before {
+    animation-timeline: --atm-main;
+  }
 }
 
 html[data-atm-desktop="true"] .atm-topbar {
