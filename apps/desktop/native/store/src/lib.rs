@@ -79,6 +79,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: vault_schema::SCOPE_MIGRATION_NAME,
         sql: include_str!("../migrations/0007_vault_groups_scope.sql"),
     },
+    // 按分组授权：之后进组的密钥自动开放给项目（ATM-D-811；密钥库规格 §13）。
+    Migration {
+        version: 8,
+        name: vault_schema::GROUPS_MIGRATION_NAME,
+        sql: include_str!("../migrations/0008_vault_project_groups.sql"),
+    },
 ];
 
 #[derive(Clone, Copy, Debug)]

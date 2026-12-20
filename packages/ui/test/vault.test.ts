@@ -12,7 +12,7 @@ import type {
 import { describe, expect, it, vi } from "vitest";
 import { VaultPage } from "../src/features/vault.js";
 import { ProjectVaultAccess, VaultAccessPanel } from "../src/features/vault-access.js";
-import { VaultScopeModal } from "../src/features/vault-scope.js";
+import { applyVaultChoice, VaultScopeModal } from "../src/features/vault-scope.js";
 import {
   groupVaultItems,
   matchesVaultItem,
@@ -73,6 +73,7 @@ function access(code: string, overrides: Partial<VaultProjectAccess> = {}): Vaul
     enabled: true,
     scope: "ALL",
     itemIds: [],
+    groups: [],
     ...overrides,
   };
 }
@@ -213,6 +214,8 @@ describe("按项目授权", () => {
     const some = [access("WEB", { scope: "SELECTED", itemIds: ["a", "b"] })];
     expect(pill(some)).toContain('atm-vault-pill-scope">2 项<');
     expect(pill(some, "en")).not.toMatch(CJK);
+    const whole = [access("WEB", { scope: "SELECTED", itemIds: ["a"], groups: ["服务器"] })];
+    expect(pill(whole)).toContain('atm-vault-pill-scope">1 组 + 1 项<');
   });
 
   it("密钥库页列出全部活动项目，开着的在前；归档的只在还开着时列", () => {
@@ -263,8 +266,39 @@ describe("按项目授权", () => {
     expect(picked).toContain(">1/2<");
     expect(picked).not.toContain(">bin<");
     expect(picked).toMatch(/<button[^>]*primary"[^>]*>保存</u);
+    expect(picked).not.toContain("包括以后进组的");
+    // 勾了整组：组里的都算选中，写明之后进组的也在内；现在空着的分组也看得见、取消得了。
+    const whole = modal(access("WEB", { scope: "SELECTED", groups: ["服务器", "空的"] }));
+    expect(whole).toContain("已选 2 项");
+    expect(whole).toContain(">2/2<");
+    expect(whole).toContain('aria-label="整组：空的"');
+    expect(whole.match(/包括以后进组的/gu)).toHaveLength(2);
+    expect(whole).toMatch(/<button[^>]*primary"[^>]*>保存</u);
     const none = modal(access("WEB", { enabled: false, scope: "SELECTED", itemIds: ["gone"] }));
     expect(none).toMatch(/<button[^>]*primary"[^>]*disabled=""[^>]*>授权</u);
     expect(modal(access("WEB"), "en")).not.toMatch(CJK);
+  });
+
+  it("改动套在服务端当时的选择上：整组收进分组，组里的不再单独记", () => {
+    const items = [item("A", { group: "g" }), item("B", { group: "g" }), item("C")];
+    const saved = { groups: ["g"], itemIds: ["id-C", "id-A"] };
+    const none = { groups: new Map(), items: new Map() };
+    expect(applyVaultChoice(saved, none, items)).toEqual({ groups: ["g"], itemIds: ["id-C"] });
+    expect(
+      applyVaultChoice(
+        saved,
+        {
+          groups: new Map([["g", false]]),
+          items: new Map([
+            ["id-A", false],
+            ["id-B", true],
+          ]),
+        },
+        items,
+      ),
+    ).toEqual({ groups: [], itemIds: ["id-B", "id-C"] });
+    expect(applyVaultChoice(undefined, { ...none, groups: new Map([["g", true]]) }, items)).toEqual(
+      { groups: ["g"], itemIds: [] },
+    );
   });
 });

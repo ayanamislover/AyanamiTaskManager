@@ -20,6 +20,9 @@ pub const ACCESS_MIGRATION_NAME: &str = "vault_project_access";
 /// 密钥分组与按项目限定范围的迁移（`NNNN_vault_groups_scope.sql`，ATM-D-810）。
 pub const SCOPE_MIGRATION_NAME: &str = "vault_groups_scope";
 
+/// 按分组授权的迁移（`NNNN_vault_project_groups.sql`，ATM-D-811）。
+pub const GROUPS_MIGRATION_NAME: &str = "vault_project_groups";
+
 /// 密钥库的全部表（阶段 A，加上上云的最小记账 `vault_sync`）。
 pub const VAULT_TABLES: &[&str] = &[
     "vault_local",
@@ -32,6 +35,7 @@ pub const VAULT_TABLES: &[&str] = &[
     "vault_sync",
     "vault_project_access",
     "vault_project_items",
+    "vault_project_groups",
 ];
 
 /// 带 `project_id` 列的密钥库表（授权命令、申请、运行、项目授权）：
@@ -45,4 +49,5 @@ pub const VAULT_PROJECT_TABLES: &[&str] = &[
     "vault_runs",
     "vault_project_access",
     "vault_project_items",
+    "vault_project_groups",
 ];

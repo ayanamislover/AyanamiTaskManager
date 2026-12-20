@@ -124,10 +124,11 @@ test("分组、按项目限定范围、关掉再打开，Agent 那头立刻生�
   await scope.getByRole("checkbox", { name: "整组：SSH" }).click();
   await scope.getByRole("checkbox", { name: "E2E_CLOUD_TOKEN" }).click();
   await expect(scope.getByText("已选 4 项")).toBeVisible();
+  await expect(scope.getByText("包括以后进组的")).toHaveCount(1);
   await shoot(page, "scope-selected");
   await scope.getByRole("button", { name: "授权", exact: true }).click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
-  await expect(page.locator(".atm-vault-pill-scope")).toHaveText("4 项");
+  await expect(page.locator(".atm-vault-pill-scope")).toHaveText("1 组 + 1 项");
   await page.mouse.move(700, 500);
   await shoot(page, "project-on");
   const allowed = ["E2E_CLOUD_TOKEN", "E2E_PEM", "E2E_SSH_LONDON", "E2E_SSH_TOKYO"];
@@ -155,10 +156,48 @@ test("分组、按项目限定范围、关掉再打开，Agent 那头立刻生�
   await expect(scope).toHaveCount(0);
   expect(await names()).toEqual(["E2E_AGENT_SAVED", "E2E_PEM", "E2E_SSH_LONDON", "E2E_SSH_TOKYO"]);
 
-  // 密钥库页里改成全部。
+  // 之后进组的自动开放，不用再来勾；改组名、解散分组都不影响原来能用的（ATM-D-811）。
   await nav.nth(1).click();
+  await row("E2E_DEPLOY_HOST_KEY").getByRole("checkbox").click();
+  await page.getByRole("combobox", { name: "移到分组" }).click();
+  await page.getByRole("option", { name: "SSH" }).click();
+  await expect(row("E2E_DEPLOY_HOST_KEY")).toContainText("SSH");
+  const joined = [
+    "E2E_AGENT_SAVED",
+    "E2E_DEPLOY_HOST_KEY",
+    "E2E_PEM",
+    "E2E_SSH_LONDON",
+    "E2E_SSH_TOKYO",
+  ];
+  expect(await names()).toEqual(joined);
+  await groups.getByRole("button", { name: /^SSH/u }).click();
+  await page.getByRole("button", { name: "重命名「SSH」" }).click();
+  const again = page.getByRole("dialog", { name: "重命名「SSH」" });
+  await again.getByLabel("分组名称").fill("主机");
+  await again.getByRole("button", { name: "重命名" }).click();
+  await expect(groups.getByRole("button", { name: /^主机/u })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  expect(await names()).toEqual(joined);
+
+  // 从整组里取消一个：改成单独勾着其余的。
   await page.getByRole("tab", { name: "项目授权" }).click();
   const project = page.locator(`[data-vault-project="${code}"]`);
+  await project.getByRole("button", { name: "1 组 + 1 项" }).click();
+  const whole = scope.getByRole("checkbox", { name: "整组：主机" });
+  await expect(whole).toBeChecked();
+  await scope.getByRole("checkbox", { name: "E2E_PEM" }).click();
+  await expect(whole).not.toBeChecked();
+  await expect(scope.getByText("包括以后进组的")).toHaveCount(0);
+  await expect(scope.getByText("已选 4 项")).toBeVisible();
+  await page.waitForTimeout(300);
+  await shoot(page, "scope-partial");
+  await scope.getByRole("button", { name: "保存" }).click();
+  await expect(scope).toHaveCount(0);
+  expect(await names()).toEqual(joined.filter((name) => name !== "E2E_PEM"));
+
+  // 密钥库页里改成全部。
   await shoot(page, "access");
   await project.getByRole("button", { name: "4 项" }).click();
   await scope.getByRole("radio", { name: "全部" }).click();

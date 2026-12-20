@@ -90,7 +90,8 @@ fn world(name: &str) -> World {
                 params![NAME, CIPHER, T0],
             )?;
             tx.execute_batch(
-                "INSERT INTO vault_project_items (project_id, item_id) VALUES ('PA', 'IT1'), ('PB', 'IT1');",
+                "INSERT INTO vault_project_items (project_id, item_id) VALUES ('PA', 'IT1'), ('PB', 'IT1');
+                 INSERT INTO vault_project_groups (project_id, grp) VALUES ('PA', 'G'), ('PB', 'G');",
             )?;
             tx.execute(
                 "INSERT INTO vault_item_history (id, item_id, name, kind, reason, lk_ver, nonce, cipher, bytes, created_at, expires_at)

@@ -130,8 +130,10 @@ function onTheWire<T extends object>(input: T): Omit<T, "value"> & { valueBase64
 /** 「显示」的响应：文本给 `value`，不是 UTF-8 的给 `valueBase64`。`revealSeconds` 之后界面要遮回。 */
 export type VaultRevealed = VaultItemValue & { revealSeconds: number };
 
-/** 能取用哪些：全部文本条目（以后新加的也在内），或者只有选中的（ATM-D-810）。 */
-export type VaultScope = { scope: "ALL" } | { scope: "SELECTED"; itemIds: string[] };
+/** 能取用哪些：全部文本条目（以后新加的也在内），或者只有选中的分组（之后进组的也在内）与条目（ATM-D-811）。 */
+export type VaultScope =
+  | { scope: "ALL" }
+  | { scope: "SELECTED"; itemIds: string[]; groups: string[] };
 
 /** 授权过的项目（ATM-D-805）；`enabled` 为 false 的已经关掉，范围还记着。 */
 export type VaultProjectAccess = {
@@ -142,6 +144,7 @@ export type VaultProjectAccess = {
   enabled: boolean;
   scope: VaultScope["scope"];
   itemIds: string[];
+  groups: string[];
 };
 
 export function createVaultSurface(request: ClientRequest) {
@@ -177,9 +180,12 @@ export function createVaultSurface(request: ClientRequest) {
         allow,
         ...scope,
       }),
-    /** 把条目移到一个分组（空字符串是移出分组）；改名、解散分组也是它。 */
+    /** 把条目移到一个分组（空字符串是移出分组）。 */
     setVaultGroup: (itemIds: string[], group: string) =>
       request<{ moved: number }>("PUT", "/api/v1/vault/groups", { itemIds, group }),
+    /** 整组改名（空字符串是解散）：授权过它的项目照旧能用里面的条目。 */
+    renameVaultGroup: (from: string, group: string) =>
+      request<{ moved: number }>("PUT", "/api/v1/vault/groups", { from, group }),
     listVaultItemHistory: (id: string) =>
       request<VaultHistoryEntry[]>("GET", `/api/v1/vault/items/${encodeURIComponent(id)}/history`),
     listDeletedVaultItems: () =>

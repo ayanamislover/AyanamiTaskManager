@@ -64,7 +64,8 @@ fn world(name: &str) -> World {
                  INSERT INTO vault_items (id, name, kind, size, mode, lk_ver, nonce, cipher, version, created_at, updated_at)
                    VALUES ('V1', 'TOKEN', 'env', 1, 'LOCAL', 1, x'00', x'00', 1, '{T0}', '{T0}');
                  INSERT INTO vault_project_access (project_id, granted_at, scope) VALUES ('PA', '{T0}', 'SELECTED');
-                 INSERT INTO vault_project_items (project_id, item_id) VALUES ('PA', 'V1');"
+                 INSERT INTO vault_project_items (project_id, item_id) VALUES ('PA', 'V1');
+                 INSERT INTO vault_project_groups (project_id, grp) VALUES ('PA', 'G');"
             ))
         })
         .unwrap();
@@ -151,7 +152,8 @@ fn keys_stay_and_access_does_not_return(data: &Path, c: &Connection) {
         strings(
             c,
             "SELECT project_id FROM vault_project_access
-             UNION ALL SELECT project_id FROM vault_project_items"
+             UNION ALL SELECT project_id FROM vault_project_items
+             UNION ALL SELECT project_id FROM vault_project_groups"
         ),
         Vec::<String>::new()
     );
@@ -683,7 +685,7 @@ fn to_v1(c: &Connection) {
                       AND name NOT IN ('sync_state', 'sync_processed', 'sync_published'))
                      -- 密钥库阶段 A 的表（迁移 3）。
                      OR name LIKE 'vault\\_%' ESCAPE '\\')
-               AND type IN ('trigger', 'table') ORDER BY type = 'table', name <> 'vault_project_items'",
+               AND type IN ('trigger', 'table') ORDER BY type = 'table', name NOT IN ('vault_project_items', 'vault_project_groups')",
         )
         .unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))

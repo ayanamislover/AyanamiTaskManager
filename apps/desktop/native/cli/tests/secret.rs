@@ -450,7 +450,10 @@ fn a_limited_project_sees_only_the_chosen_secrets_and_the_ones_it_saves() {
             .unwrap()
     };
     let names = || w.ok(&["secret", "list", "--project", &w.project])["names"].clone();
-    allow(Some(Scope::Selected(vec![id_of(&w, "DEPLOY_TOKEN")])));
+    allow(Some(Scope::Selected {
+        items: vec![id_of(&w, "DEPLOY_TOKEN")],
+        groups: vec![],
+    }));
     assert_eq!(names(), json!(["DEPLOY_TOKEN"]));
     assert_eq!(stored(&w, "DEPLOY_TOKEN"), SECRET);
 
@@ -538,11 +541,94 @@ fn a_limited_project_sees_only_the_chosen_secrets_and_the_ones_it_saves() {
             .vault_set_project_access(
                 &user(),
                 &w.project,
-                Some(Scope::Selected(vec!["01JZ0000000000000000000000".into()]))
+                Some(Scope::Selected {
+                    items: vec!["01JZ0000000000000000000000".into()],
+                    groups: vec![],
+                })
             )
             .is_err()
     );
     assert_eq!(w.svc.vault_project_access(&user()).unwrap(), before);
+}
+
+#[test]
+fn a_granted_group_opens_whatever_joins_it_later() {
+    let w = secret_world("cli-secret-group-grant");
+    let id = |name: &str| id_of(&w, name);
+    let put = |names: &[&str], group: &str| {
+        let ids = names.iter().map(|n| id(n)).collect();
+        w.svc.vault_group_items(&user(), ids, group).unwrap()
+    };
+    let allow = |items: Vec<String>, groups: &[&str]| {
+        let groups = groups.iter().map(|g| (*g).to_owned()).collect();
+        w.svc
+            .vault_set_project_access(&user(), &w.project, Some(Scope::Selected { items, groups }))
+    };
+    let names = || w.ok(&["secret", "list", "--project", &w.project])["names"].clone();
+    let groups = || w.svc.vault_project_access(&user()).unwrap()[0]["groups"].clone();
+    let agent = |args: &[&str]| {
+        let mut all = vec!["--json", "secret"];
+        all.extend(args);
+        all.extend(["--project", &w.project]);
+        let (code, text) = atm_with(&w, &all, Some(b"tok_agent"), &[]);
+        assert_eq!(code, 0, "{text}");
+    };
+    add(&w, "SSH_A", Kind::Env, b"tok_ssh-a-value");
+    add(&w, "SSH_B", Kind::Env, b"tok_ssh-b-value");
+    add(&w, "WEB_A", Kind::Env, b"tok_web-a-value");
+    put(&["SSH_A"], "服务器");
+    put(&["WEB_A"], "网站");
+
+    // 只授权分组：现在组里的能用，之后进组的也能用，移出去就不能用。
+    allow(vec![], &["服务器"]).unwrap();
+    assert_eq!((names(), groups()), (json!(["SSH_A"]), json!(["服务器"])));
+    put(&["SSH_B"], "服务器");
+    assert_eq!(names(), json!(["SSH_A", "SSH_B"]));
+    assert_eq!(stored(&w, "SSH_B"), "tok_ssh-b-value");
+    put(&["SSH_B"], "");
+    assert_eq!(names(), json!(["SSH_A"]));
+
+    // 组空了，授权留着：轮换时删掉再存回来照样能用。
+    put(&["SSH_A"], "");
+    assert_eq!((names(), groups()), (json!([]), json!(["服务器"])));
+    allow(vec![id("WEB_A")], &["服务器"]).unwrap();
+    put(&["SSH_A", "SSH_B"], "服务器");
+    assert_eq!(names(), json!(["SSH_A", "SSH_B", "WEB_A"]));
+    // 没有这个分组：整个不变。
+    assert!(allow(vec![], &["没有的"]).is_err());
+    assert!(allow(vec![], &[""]).is_err());
+    assert_eq!(names(), json!(["SSH_A", "SSH_B", "WEB_A"]));
+
+    // 改名：授权跟着走，之后进新名字的也能用。
+    allow(vec![], &["服务器"]).unwrap();
+    let rename = |from: &str, to: &str| w.svc.vault_rename_group(&user(), from, to);
+    assert_eq!(rename("服务器", " SSH ").unwrap(), 2);
+    assert_eq!(groups(), json!(["SSH"]));
+    put(&["other.key"], "SSH");
+    assert_eq!(names(), json!(["SSH_A", "SSH_B", "other.key"]));
+    assert!(rename("服务器", "X").is_err());
+    assert!(rename("", "X").is_err());
+
+    // Agent 存进已授权的分组、把条目移出去，它自己的项目都照旧能用。
+    agent(&["set", "MINE", "--group", "SSH"]);
+    agent(&["group", "", "SSH_B"]);
+    let all = json!(["MINE", "SSH_A", "SSH_B", "other.key"]);
+    assert_eq!(names(), all);
+    // MINE 靠的是分组：用户移出去就收回；SSH_B 已经单独选上。
+    let before = w.svc.vault_project_access(&user()).unwrap();
+    assert_eq!(before[0]["itemIds"], json!([id("SSH_B")]));
+
+    // 并进已有的分组：原来能用的不变，那个分组里原来的没有跟着开放。
+    assert_eq!(rename("SSH", "网站").unwrap(), 3);
+    assert_eq!((names(), groups()), (all, json!([])));
+
+    // 解散：原来能用的也不变。
+    allow(vec![], &["网站"]).unwrap();
+    assert_eq!(rename("网站", "").unwrap(), 4);
+    assert_eq!(
+        (names(), groups()),
+        (json!(["MINE", "SSH_A", "WEB_A", "other.key"]), json!([]))
+    );
 }
 
 #[test]
