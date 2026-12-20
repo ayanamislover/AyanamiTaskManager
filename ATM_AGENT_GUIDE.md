@@ -185,7 +185,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 <atm.exe> secret group 服务器 SSH_TOKYO SSH_LONDON
 ```
 
-不写来源时从标准输入读。值不要写在命令行里，也不要先打印出来看：只看键名，让 `atm` 自己去读文件。同名的已经在时，确定要换掉旧值才加 `--replace`（项目要能取用它）。`--group` 与 `secret group` 放进分组，只为方便用户挑选，不影响谁能取用。原来的文件不会动。回执里没有 `secrets` 时，`atm.exe` 在 `%LOCALAPPDATA%\AyanamiTaskManagerDesktop\app-<最新版本>\resources\atm.exe`。
+不写来源时从标准输入读。值不要写在命令行里，也不要先打印出来看：只看键名，让 `atm` 自己去读文件。同名的已经在时，确定要换掉旧值才加 `--replace`（项目要能取用它）。`--group` 与 `secret group` 放进分组（没有就新建）；用户把整组开放给了某个项目时，放进去的密钥那个项目也能用。原来的文件不会动。回执里没有 `secrets` 时，`atm.exe` 在 `%LOCALAPPDATA%\AyanamiTaskManagerDesktop\app-<最新版本>\resources\atm.exe`。
 
 ## 遇到 ATM 的问题时反馈
 

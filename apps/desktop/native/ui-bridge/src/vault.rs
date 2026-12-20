@@ -206,17 +206,24 @@ fn unwired() -> Reply {
     )
 }
 
-/// 正文里的 `itemIds`：至少一个，不多于密钥库装得下的条目数。
-fn item_ids(i: &Input) -> Result<Vec<String>, Reply> {
-    let ids: Option<Vec<String>> = match i.get("itemIds") {
-        Some(Value::Array(ids)) => ids
-            .iter()
-            .map(|id| id.as_str().map(str::to_owned))
-            .collect(),
-        _ => None,
+/// 正文里的一列字符串（没写是空的），不多于密钥库装得下的条目数。
+fn strings(i: &Input, field: &'static str) -> Result<Vec<String>, Reply> {
+    let list: Option<Vec<String>> = match i.get(field) {
+        None => Some(Vec::new()),
+        Some(Value::Array(list)) => list.iter().map(|v| v.as_str().map(str::to_owned)).collect(),
+        Some(_) => None,
     };
-    ids.filter(|ids| (1..=atm_vault::limits::ITEMS_LOCAL_MAX).contains(&ids.len()))
-        .ok_or_else(|| invalid("itemIds"))
+    list.filter(|list| list.len() <= atm_vault::limits::ITEMS_LOCAL_MAX)
+        .ok_or_else(|| invalid(field))
+}
+
+/// 正文里的 `itemIds`：至少一个。
+fn item_ids(i: &Input) -> Result<Vec<String>, Reply> {
+    let ids = strings(i, "itemIds")?;
+    if ids.is_empty() {
+        return Err(invalid("itemIds"));
+    }
+    Ok(ids)
 }
 
 fn need_version(i: &Input) -> Result<i64, Reply> {
@@ -267,13 +274,18 @@ pub(crate) fn route(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
             let Some(Value::Bool(allow)) = i.get("allow") else {
                 return Err(invalid("allow"));
             };
-            // `scope` 只在授权时给：`ALL`，或 `SELECTED` 加至少一个 `itemIds`；不给时沿用上次的范围。
-            let scope = match (allow, i.get("scope"), i.get("itemIds")) {
-                (false, None, None) => None,
-                (true, None, None) => Some(Scope::Keep),
-                (true, Some(Value::String(s)), None) if s == "ALL" => Some(Scope::All),
-                (true, Some(Value::String(s)), Some(_)) if s == "SELECTED" => {
-                    Some(Scope::Selected(item_ids(i)?))
+            // `scope` 只在授权时给：`ALL`，或 `SELECTED` 加 `itemIds`、`groups`（合起来至少一个）；不给时沿用
+            // 上次的范围。
+            let (items, groups) = (strings(i, "itemIds")?, strings(i, "groups")?);
+            let listed = i.get("itemIds").is_some() || i.get("groups").is_some();
+            let scope = match (allow, i.get("scope")) {
+                (false, None) if !listed => None,
+                (true, None) if !listed => Some(Scope::Keep),
+                (true, Some(Value::String(s))) if s == "ALL" && !listed => Some(Scope::All),
+                (true, Some(Value::String(s)))
+                    if s == "SELECTED" && !(items.is_empty() && groups.is_empty()) =>
+                {
+                    Some(Scope::Selected { items, groups })
                 }
                 _ => return Err(invalid("scope")),
             };
@@ -284,8 +296,13 @@ pub(crate) fn route(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
             let Some(Value::String(group)) = i.get("group") else {
                 return Err(invalid("group"));
             };
-            svc(s.vault_group_items(p, item_ids(i)?, group))
-                .map(|moved| Reply::ok(json!({ "moved": moved })))
+            // 整组（改名、解散）写 `from`，否则写明是哪些条目。
+            let moved = match (i.get("from"), i.get("itemIds")) {
+                (Some(Value::String(from)), None) => svc(s.vault_rename_group(p, from, group)),
+                (None, _) => svc(s.vault_group_items(p, item_ids(i)?, group)),
+                _ => return Err(invalid("from")),
+            };
+            moved.map(|moved| Reply::ok(json!({ "moved": moved })))
         }
         _ => Err(unwired()),
     }

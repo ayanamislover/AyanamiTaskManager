@@ -34,8 +34,8 @@ export const vault: Messages<typeof zh> = {
     dissolve: (group) => `Ungroup "${group}"`,
     dissolveText: (count) =>
       count === 1
-        ? "Its secret becomes ungrouped. Nothing is deleted."
-        : `Its ${count} secrets become ungrouped. Nothing is deleted.`,
+        ? "Its secret becomes ungrouped. Nothing is deleted, and projects that can use it still can."
+        : `Its ${count} secrets become ungrouped. Nothing is deleted, and projects that can use them still can.`,
     dissolveConfirm: "Ungroup",
   },
   items: {
@@ -68,7 +68,12 @@ export const vault: Messages<typeof zh> = {
     tip: "When this is on, agents in the project can run commands with the chosen secrets without asking each time, until you turn it off. Every use is recorded. Values are masked in the output, but that can't stop deliberate reading, so turn it on only for projects you trust.",
     toggle: (project) => `Let ${project} use secrets`,
     change: (project) => `Choose the secrets ${project} can use`,
-    scope: (access) => (access.scope === "ALL" ? "All" : `${access.itemIds.length} selected`),
+    scope: ({ scope, groups, itemIds }) => {
+      if (scope === "ALL") return "All";
+      if (!groups.length) return `${itemIds.length} selected`;
+      const whole = groups.length === 1 ? "1 group" : `${groups.length} groups`;
+      return itemIds.length ? `${whole} + ${itemIds.length}` : whole;
+    },
     empty: "No projects yet",
   },
   scope: {
@@ -80,6 +85,7 @@ export const vault: Messages<typeof zh> = {
         ? "The 1 secret here now, and any you add later."
         : `The ${count} secrets here now, and any you add later.`,
     wholeGroup: (group) => `Whole group: ${group}`,
+    later: "Includes secrets added later",
     allow: "Allow",
     save: "Save",
   },

@@ -50,18 +50,20 @@ export function Switch({
 
 /** 带「选了一部分」状态的勾选框：HTML 里没有对应的属性，只能在元素上设。 */
 export function PartialCheckbox({
-  selected,
-  total,
+  checked,
+  partial,
+  disabled = false,
   label,
   onChange,
 }: {
-  selected: number;
-  total: number;
+  checked: boolean;
+  /** 没全选上，但选了一些。 */
+  partial: boolean;
+  disabled?: boolean;
   label: string;
   onChange: (checked: boolean) => void;
 }) {
   const ref = useRef<HTMLInputElement>(null);
-  const partial = selected > 0 && selected < total;
   useEffect(() => {
     if (ref.current) ref.current.indeterminate = partial;
   }, [partial]);
@@ -70,9 +72,9 @@ export function PartialCheckbox({
       ref={ref}
       type="checkbox"
       aria-label={label}
-      checked={total > 0 && selected === total}
-      disabled={!total}
-      onChange={() => onChange(selected < total)}
+      checked={checked}
+      disabled={disabled}
+      onChange={() => onChange(!checked)}
     />
   );
 }

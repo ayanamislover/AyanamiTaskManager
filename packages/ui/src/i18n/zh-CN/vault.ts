@@ -30,7 +30,8 @@ export const vault = {
     rename: (group: string) => `重命名「${group}」`,
     renameConfirm: "重命名",
     dissolve: (group: string) => `解散「${group}」`,
-    dissolveText: (count: number) => `里面的 ${count} 项密钥会变成未分组，不会删除。`,
+    dissolveText: (count: number) =>
+      `里面的 ${count} 项密钥会变成未分组，不会删除；能用它们的项目照旧能用。`,
     dissolveConfirm: "解散",
   },
   items: {
@@ -63,8 +64,12 @@ export const vault = {
     tip: "打开后，这个项目的 Agent 跑命令时可以带上选定的密钥，不再逐次询问，直到关掉；每次都有使用记录。输出里的值会遮掉，但挡不住有意的读取，只开给信得过的项目。",
     toggle: (project: string) => `允许 ${project} 取用密钥`,
     change: (project: string) => `选择 ${project} 能取用的密钥`,
-    scope: (access: { scope: "ALL" | "SELECTED"; itemIds: string[] }) =>
-      access.scope === "ALL" ? "全部" : `${access.itemIds.length} 项`,
+    scope: (access: { scope: "ALL" | "SELECTED"; itemIds: string[]; groups: string[] }) => {
+      const { groups, itemIds } = access;
+      if (access.scope === "ALL") return "全部";
+      if (!groups.length) return `${itemIds.length} 项`;
+      return itemIds.length ? `${groups.length} 组 + ${itemIds.length} 项` : `${groups.length} 组`;
+    },
     empty: "还没有项目",
   },
   scope: {
@@ -73,6 +78,7 @@ export const vault = {
     choices: { ALL: "全部", SELECTED: "仅选中的" },
     allText: (count: number) => `现有的 ${count} 项，以及以后新加的。`,
     wholeGroup: (group: string) => `整组：${group}`,
+    later: "包括以后进组的",
     allow: "授权",
     save: "保存",
   },

@@ -63,7 +63,10 @@ export function VaultItems({
   const chosen = shown.filter((item) => picked.has(item.id));
 
   const move = useMutation({
-    mutationFn: ({ ids, to }: { ids: string[]; to: string }) => client.setVaultGroup(ids, to),
+    mutationFn: ({ what, to }: { what: string[] | { group: string }; to: string }) =>
+      Array.isArray(what)
+        ? client.setVaultGroup(what, to)
+        : client.renameVaultGroup(what.group, to),
     onSuccess: async (_, { to }) => {
       setPicked(new Set());
       await refresh();
@@ -126,13 +129,13 @@ export function VaultItems({
     if (!choice) return;
     const to =
       choice === "new" ? await askGroupName(t.groups.create, t.groups.moveHere) : choice.slice(1);
-    if (to !== null) move.mutate({ ids: chosen.map((item) => item.id), to });
+    if (to !== null) move.mutate({ what: chosen.map((item) => item.id), to });
   };
   const renameGroup = async (from: string) => {
     clearErrors();
     const to = await askGroupName(t.groups.rename(from), t.groups.renameConfirm, from);
     if (!to || to === from) return;
-    move.mutate({ ids: inGroup.map((item) => item.id), to });
+    move.mutate({ what: { group: from }, to });
     onGroup(to);
   };
   const dissolveGroup = async (name: string) => {
@@ -142,7 +145,7 @@ export function VaultItems({
       message: t.groups.dissolveText(inGroup.length),
       confirmLabel: t.groups.dissolveConfirm,
     });
-    if (confirmed) move.mutate({ ids: inGroup.map((item) => item.id), to: "" });
+    if (confirmed) move.mutate({ what: { group: name }, to: "" });
   };
   /** 勾选；按住 Shift 时连同上一次勾选的那一行之间的一起。 */
   const pick = (item: VaultItemView, checked: boolean, range: boolean) => {
@@ -204,8 +207,9 @@ export function VaultItems({
         <div className="atm-panel-head atm-vault-items-head">
           <div className="atm-vault-title">
             <PartialCheckbox
-              selected={chosen.length}
-              total={shown.length}
+              checked={shown.length > 0 && chosen.length === shown.length}
+              partial={chosen.length > 0 && chosen.length < shown.length}
+              disabled={!shown.length}
               label={t.items.selectAll}
               onChange={(checked) =>
                 setPicked(new Set(checked ? shown.map((item) => item.id) : []))

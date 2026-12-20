@@ -20,7 +20,12 @@ export const samples: SamplesOf<typeof zh> = {
   access: {
     toggle: [["Website"]],
     change: [["Website"]],
-    scope: [[{ scope: "ALL", itemIds: [] }], [{ scope: "SELECTED", itemIds: ["a", "b"] }]],
+    scope: [
+      [{ scope: "ALL", itemIds: [], groups: [] }],
+      [{ scope: "SELECTED", itemIds: ["a", "b"], groups: [] }],
+      [{ scope: "SELECTED", itemIds: [], groups: ["g"] }],
+      [{ scope: "SELECTED", itemIds: ["a"], groups: ["g", "h"] }],
+    ],
   },
   scope: {
     title: [["Website"]],

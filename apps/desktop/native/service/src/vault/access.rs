@@ -1,8 +1,8 @@
 //! Agent 取用密钥（用户决定 ATM-D-805：按项目授权一次；规格 docs/secrets-vault.md §13）。
 //!
 //! - 用户在项目页或密钥库页授权一个项目（[`Service::vault_set_project_access`]），直到关掉。授权后这个项目的 Agent 不再
-//!   逐次询问。范围（ATM-D-810）是密钥库里的全部文本条目（以后新加的也在内），或者只有选中的那些；没选中的对它等于
-//!   不存在。关掉时记着范围，再打开还是它。
+//!   逐次询问。范围（ATM-D-810、ATM-D-811）是密钥库里的全部文本条目（以后新加的也在内），或者只有选中的分组（之后进组的也在内）
+//!   与条目；没选中的对它等于不存在。关掉时记着范围，再打开还是它。
 //! - Agent 侧只有命令行 `atm secret run` 用：它要来值，只放进那条命令的环境变量，并遮掉输出里的值。值不经 MCP。
 //! - 存密钥（ATM-D-807）：Agent 用 `atm secret set` 自己存。新建不用授权（只写得进、读不出来）；它的项目限定了范围时，
 //!   新存的这一条也放进范围（值本来就是它给的）。覆盖已有的条目要这个项目能取用那一条，旧值进历史。
@@ -24,7 +24,7 @@ use serde_json::{Map, Value, json};
 
 use super::allowed::{self, Allowed};
 use super::audit::{self, Action, Extra, Outcome};
-use super::items::{Current, ItemPatch, NewItem, Origin, current, valid_name};
+use super::items::{Current, ItemPatch, NewItem, Origin, check_group, current, valid_name};
 use super::keys::require_keys;
 use super::store_failed;
 use crate::project::{dom_read_error, write_error};
@@ -33,12 +33,14 @@ use crate::write::Service;
 
 const ENTRY: &str = "ATM 窗口 → 项目页 → 密钥库";
 
-/// 项目 `?1` 能取用的条目（`i` 是 `vault_items`）：范围是全部，或者选中了它。项目有没有授权由 [`place`] 先判。
+/// 项目 `?1` 能取用的条目（`i` 是 `vault_items`）：范围是全部，或者选中了它或它的分组。项目有没有授权由 [`place`] 先判。
 const IN_SCOPE: &str = "EXISTS(SELECT 1 FROM vault_project_access a
                                WHERE a.project_id = ?1 AND a.enabled = 1
                                  AND (a.scope = 'ALL'
                                       OR EXISTS(SELECT 1 FROM vault_project_items s
-                                                WHERE s.project_id = a.project_id AND s.item_id = i.id)))";
+                                                WHERE s.project_id = a.project_id AND s.item_id = i.id)
+                                      OR EXISTS(SELECT 1 FROM vault_project_groups g
+                                                WHERE g.project_id = a.project_id AND g.grp = i.grp)))";
 
 /// 授权的范围。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,8 +48,11 @@ pub enum Scope {
     /// 上次的范围；第一次授权是全部。
     Keep,
     All,
-    /// 只有这些条目（至少一个）。
-    Selected(Vec<String>),
+    /// 只有这些分组（之后进组的也在内）与条目，合起来至少一个。
+    Selected {
+        items: Vec<String>,
+        groups: Vec<String>,
+    },
 }
 
 /// Agent 要存的一条。
@@ -103,20 +108,65 @@ fn place(tx: &Transaction<'_>, selector: &ProjectSelector) -> Result<Place, Doma
     })
 }
 
-/// Agent 刚在这个项目里存的条目：项目限定了范围时放进去。
+/// Agent 在这个项目里存的、移动的条目：项目限定了范围、又没有授权它所在的分组时，单独选上它。
 pub(super) fn select_for(
     tx: &Transaction<'_>,
     project_id: &str,
     item_id: &str,
 ) -> Result<(), DomainError> {
     tx.execute(
-        "INSERT INTO vault_project_items (project_id, item_id)
-         SELECT project_id, ?2 FROM vault_project_access
-         WHERE project_id = ?1 AND enabled = 1 AND scope = 'SELECTED'",
+        "INSERT OR IGNORE INTO vault_project_items (project_id, item_id)
+         SELECT a.project_id, i.id FROM vault_project_access a, vault_items i
+         WHERE a.project_id = ?1 AND i.id = ?2 AND a.enabled = 1 AND a.scope = 'SELECTED'
+           AND NOT EXISTS(SELECT 1 FROM vault_project_groups g
+                          WHERE g.project_id = a.project_id AND g.grp = i.grp)",
         params![project_id, item_id],
     )
     .map(drop)
     .map_err(store_failed)
+}
+
+/// 整组改名或解散（`to` 是空的）之前：授权过 `from` 的项目照旧能用里面的条目。`to` 还没有条目时授权跟着改名；解散、
+/// 并进已有的分组时换成逐条选中，不把 `to` 里原来的条目也开放出去。
+fn carry_access(tx: &Transaction<'_>, from: &str, to: &str) -> rusqlite::Result<()> {
+    let renamed = !to.is_empty()
+        && !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM vault_items WHERE grp = ?1)",
+            [to],
+            |r| r.get::<_, bool>(0),
+        )?;
+    if renamed {
+        tx.execute(
+            "INSERT OR IGNORE INTO vault_project_groups (project_id, grp)
+             SELECT project_id, ?2 FROM vault_project_groups WHERE grp = ?1",
+            [from, to],
+        )?;
+    } else {
+        tx.execute(
+            "INSERT OR IGNORE INTO vault_project_items (project_id, item_id)
+             SELECT g.project_id, i.id FROM vault_project_groups g JOIN vault_items i ON i.grp = g.grp
+             WHERE g.grp = ?1 AND i.binary = 0
+               AND NOT EXISTS(SELECT 1 FROM vault_project_groups t
+                              WHERE t.project_id = g.project_id AND t.grp = ?2)",
+            [from, to],
+        )?;
+    }
+    tx.execute("DELETE FROM vault_project_groups WHERE grp = ?1", [from])
+        .map(drop)
+}
+
+/// 一列字符串。
+fn column(
+    tx: &Transaction<'_>,
+    sql: &str,
+    p: impl rusqlite::Params,
+) -> Result<Vec<String>, DomainError> {
+    tx.prepare(sql)
+        .and_then(|mut st| {
+            st.query_map(p, |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .map_err(store_failed)
 }
 
 /// 这个项目能取用的那一条文本条目的 ID。
@@ -224,26 +274,37 @@ fn allow_project(
         )
         .optional()
         .map_err(store_failed)?;
-    let had: Vec<String> = tx
-        .prepare("SELECT item_id FROM vault_project_items WHERE project_id = ?1 ORDER BY item_id")
-        .and_then(|mut st| {
-            st.query_map([project_id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()
-        })
-        .map_err(store_failed)?;
-    let (kind, want) = match scope {
+    let had = column(
+        tx,
+        "SELECT item_id FROM vault_project_items WHERE project_id = ?1 ORDER BY item_id",
+        [project_id],
+    )?;
+    let had_groups = column(
+        tx,
+        "SELECT grp FROM vault_project_groups WHERE project_id = ?1 ORDER BY grp",
+        [project_id],
+    )?;
+    let (kind, want, want_groups) = match scope {
         Scope::Keep => match &before {
-            Some((_, kind)) if kind == "SELECTED" => ("SELECTED", had.clone()),
-            _ => ("ALL", Vec::new()),
+            Some((_, kind)) if kind == "SELECTED" => ("SELECTED", had.clone(), had_groups.clone()),
+            _ => ("ALL", Vec::new(), Vec::new()),
         },
-        Scope::All => ("ALL", Vec::new()),
-        Scope::Selected(mut ids) => {
-            ids.sort();
-            ids.dedup();
-            ("SELECTED", ids)
+        Scope::All => ("ALL", Vec::new(), Vec::new()),
+        Scope::Selected {
+            mut items,
+            mut groups,
+        } => {
+            for list in [&mut items, &mut groups] {
+                list.sort();
+                list.dedup();
+            }
+            ("SELECTED", items, groups)
         }
     };
-    if before.is_some_and(|(enabled, scope)| enabled && scope == kind) && had == want {
+    if before.is_some_and(|(enabled, scope)| enabled && scope == kind)
+        && had == want
+        && had_groups == want_groups
+    {
         return Ok((false, Vec::new()));
     }
     tx.execute(
@@ -271,6 +332,26 @@ fn allow_project(
             }
         }
     }
+    if had_groups != want_groups {
+        tx.execute(
+            "DELETE FROM vault_project_groups WHERE project_id = ?1",
+            [project_id],
+        )
+        .map_err(store_failed)?;
+        for group in &want_groups {
+            // 原来就授权了的，空着也留；新加的要真有这个分组。
+            let added = tx
+                .execute(
+                    "INSERT INTO vault_project_groups (project_id, grp)
+                     SELECT ?1, ?2 WHERE ?2 <> '' AND (?3 OR EXISTS(SELECT 1 FROM vault_items WHERE grp = ?2))",
+                    params![project_id, group, had_groups.contains(group)],
+                )
+                .map_err(store_failed)?;
+            if added == 0 {
+                return Err(super::items::not_found());
+            }
+        }
+    }
     Ok((true, want))
 }
 
@@ -290,8 +371,8 @@ fn no_such_item(missing: &str, have: Vec<String>) -> DomainError {
 }
 
 impl Service {
-    /// `GET /api/v1/vault/access`：授权过的项目 `[{projectId, code, name, grantedAt, enabled, scope, itemIds}]`（在垃圾箱里的
-    /// 不列）。关掉的也在（`enabled: false`），界面据此记得上次的范围。
+    /// `GET /api/v1/vault/access`：授权过的项目 `[{projectId, code, name, grantedAt, enabled, scope, itemIds, groups}]`（在
+    /// 垃圾箱里的不列）。关掉的也在（`enabled: false`），界面据此记得上次的范围。
     pub fn vault_project_access(&self, principal: &Principal) -> Result<Value, DomainError> {
         capability::require(principal, Capability::VaultRead)?;
         self.store()
@@ -299,12 +380,18 @@ impl Service {
                 tx.prepare(
                     "SELECT p.id, p.code, p.name, a.granted_at, a.enabled, a.scope,
                             (SELECT json_group_array(s.item_id) FROM vault_project_items s
-                              WHERE s.project_id = a.project_id)
+                              WHERE s.project_id = a.project_id),
+                            (SELECT json_group_array(g.grp) FROM vault_project_groups g
+                              WHERE g.project_id = a.project_id)
                      FROM vault_project_access a JOIN projects p ON p.id = a.project_id
                      WHERE p.lifecycle <> 'TRASHED' ORDER BY p.code",
                 )
                 .and_then(|mut st| {
                     st.query_map([], |r| {
+                        let list = |n| -> rusqlite::Result<Value> {
+                            Ok(serde_json::from_str(&r.get::<_, String>(n)?)
+                                .unwrap_or_else(|_| json!([])))
+                        };
                         Ok(json!({
                             "projectId": r.get::<_, String>(0)?,
                             "code": r.get::<_, String>(1)?,
@@ -312,8 +399,8 @@ impl Service {
                             "grantedAt": r.get::<_, String>(3)?,
                             "enabled": r.get::<_, bool>(4)?,
                             "scope": r.get::<_, String>(5)?,
-                            "itemIds": serde_json::from_str::<Value>(&r.get::<_, String>(6)?)
-                                .unwrap_or_else(|_| json!([])),
+                            "itemIds": list(6)?,
+                            "groups": list(7)?,
                         }))
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()
@@ -421,6 +508,36 @@ impl Service {
         self.store()
             .read(move |tx| usable(tx, &vault, &selector).map(|(_, names)| names))
             .ok()
+    }
+
+    /// `PUT /api/v1/vault/groups` 的整组写法 `{from, group}`：改名；`to` 是空的就解散，是已有的分组就并进去。授权过这个分组的
+    /// 项目照旧能用里面的条目（[`carry_access`]）。返回移动的条数。
+    pub fn vault_rename_group(
+        &self,
+        principal: &Principal,
+        from: &str,
+        to: &str,
+    ) -> Result<usize, DomainError> {
+        capability::require(principal, Capability::VaultWrite)?;
+        let (from, target) = (check_group(from)?, check_group(to)?);
+        self.group_items(
+            principal,
+            to,
+            Box::new(move |tx| {
+                let ids = column(
+                    tx,
+                    "SELECT id FROM vault_items WHERE grp = ?1 AND grp <> ''",
+                    [&from],
+                )?;
+                if ids.is_empty() {
+                    return Err(super::items::not_found());
+                }
+                if from != target {
+                    carry_access(tx, &from, &target).map_err(store_failed)?;
+                }
+                Ok((Origin::default(), ids))
+            }),
+        )
     }
 
     /// `PUT /api/v1/secrets/group`：Agent 把它能取用的条目移到一个分组 `{group, moved}`（空的是移出分组）。
