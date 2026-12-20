@@ -223,7 +223,7 @@ impl Capability {
             ShellAutostart => "ATM 窗口 → 设置 → 开机启动",
             ShellClipboardWrite | ShellRevealPath | ShellWindow => "ATM 桌面端",
             VaultRead | VaultReveal | VaultWrite | VaultGrant | VaultSyncConfigure => {
-                "ATM 窗口 → 设置 → 密钥库"
+                "ATM 窗口 → 工作区 → 密钥库"
             }
             _ => return None,
         })

@@ -122,6 +122,7 @@ fn item(name: &str, value: &str) -> NewItem {
         value: SecretBytes::new(value.as_bytes().to_vec()),
         note: SecretText::copy_from(NOTE),
         sync: false,
+        group: String::new(),
     }
 }
 

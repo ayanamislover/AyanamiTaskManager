@@ -1,16 +1,36 @@
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { agentApi, agentContext } from "./agent.js";
 
-// 按项目授权 Agent 取用密钥（ATM-D-805）：界面上点「授权」「撤销」，Agent HTTP 那头立刻生效。
+// 密钥库页与按项目授权（ATM-D-805、ATM-D-810）：分组、限定范围、开关都在真界面上点，Agent HTTP 那头立刻生效。
 // 值是用例自己造的测试值，数据根在 output/e2e 下。
 const apiUrl = "http://127.0.0.1:4394/api/v1";
 const headers = { authorization: "Bearer e2e-user-token", "content-type": "application/json" };
 const shots = resolve("output", "playwright", "vault-access");
 const VALUE = "e2e-access-value-0123456789";
+const NAMES = [
+  "E2E_CLOUD_TOKEN",
+  "E2E_DEPLOY_HOST_KEY",
+  "E2E_MAIL_PASSWORD",
+  "E2E_SSH_LONDON",
+  "E2E_SSH_TOKYO",
+];
 
-test("在设置里授权一次，Agent 就能取用；撤销后立刻不能", async ({ page, request }) => {
+async function shoot(page: Page, name: string): Promise<void> {
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((value) => {
+      document.documentElement.dataset.theme = value;
+    }, theme);
+    await page.waitForTimeout(350);
+    await page.screenshot({ path: resolve(shots, `${name}-${theme}.png`) });
+  }
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = "light";
+  });
+}
+
+test("分组、按项目限定范围、关掉再打开，Agent 那头立刻生效", async ({ page, request }) => {
   mkdirSync(shots, { recursive: true });
   const code = "VACC";
   const created = await request.post(`${apiUrl}/projects`, {
@@ -18,47 +38,131 @@ test("在设置里授权一次，Agent 就能取用；撤销后立刻不能", as
     data: { name: "Vault access E2E", sourcePath: null, code, description: "vault access e2e" },
   });
   expect(created.ok(), await created.text()).toBeTruthy();
-  const name = `E2E_ACCESS_${Date.now()}`;
-  const made = await request.post(`${apiUrl}/vault/items`, {
-    headers,
-    data: { name, kind: "env", valueBase64: Buffer.from(VALUE).toString("base64url") },
-  });
-  expect(made.status(), await made.text()).toBe(201);
-
-  const agent = await agentContext();
-  const use = () =>
-    agent.post(`${agentApi()}/secrets/use`, { data: { project: code, names: [name] } });
-  const refused = await use();
-  expect(refused.status()).toBe(403);
-  expect(await refused.text()).not.toContain(VALUE);
-
-  await page.goto("/#settings");
-  const panel = page.locator("section.atm-panel", { has: page.locator("[data-vault-access]") });
-  await expect(panel.getByRole("button", { name: "授权", exact: true })).toBeDisabled();
-  await panel.getByRole("combobox", { name: "选择项目" }).click();
-  await page.getByRole("option", { name: /VACC/u }).click();
-  await panel.getByRole("button", { name: "授权", exact: true }).click();
-  const revoke = panel.getByRole("button", { name: `撤销 ${code}` });
-  await expect(revoke).toBeVisible();
-  for (const theme of ["light", "dark"]) {
-    await page.evaluate((value) => window.localStorage.setItem("atm.theme", value), theme);
-    await page.reload();
-    await expect(revoke).toBeVisible();
-    await panel.scrollIntoViewIfNeeded();
-    await page.waitForTimeout(500);
-    await panel.screenshot({ path: resolve(shots, `${theme}.png`), animations: "disabled" });
+  for (const name of NAMES) {
+    const made = await request.post(`${apiUrl}/vault/items`, {
+      headers,
+      data: { name, kind: "env", valueBase64: Buffer.from(VALUE).toString("base64url") },
+    });
+    expect(made.status(), await made.text()).toBe(201);
   }
+  const agent = await agentContext();
+  const use = async (name: string) =>
+    (
+      await agent.post(`${agentApi()}/secrets/use`, { data: { project: code, names: [name] } })
+    ).status();
+  const names = async () => {
+    const answer = await agent.get(`${agentApi()}/secrets?project=${code}`);
+    return answer.ok() ? ((await answer.json()) as { names: string[] }).names : answer.status();
+  };
+  expect(await names()).toBe(403);
 
-  const given = await use();
-  expect(given.status(), await given.text()).toBe(200);
-  expect(await given.json()).toEqual({ project: code, values: { [name]: VALUE } });
+  // 侧栏：工作区 → 知识库下面。
+  await page.goto("/#knowledge");
+  const nav = page.getByRole("navigation", { name: "工作区" }).getByRole("button");
+  await expect(nav.nth(0)).toHaveText("知识库");
+  await expect(nav.nth(1)).toHaveText("密钥库");
+  await nav.nth(1).click();
+  await expect(page.getByRole("heading", { level: 1, name: "密钥库" })).toBeVisible();
 
-  await revoke.click();
-  await expect(revoke).toHaveCount(0);
-  expect((await use()).status()).toBe(403);
-  await agent.dispose();
-  const { id, version } = (await made.json()) as { id: string; version: number };
-  await request.delete(`${apiUrl}/vault/items/${encodeURIComponent(id)}?version=${version}`, {
-    headers,
+  // 在界面上新建一个多行的，放进新分组；换行保得住。
+  await page.getByRole("button", { name: "新建密钥" }).click();
+  const editor = page.getByRole("dialog", { name: "新建密钥" });
+  await expect(editor.getByRole("button", { name: "保存" })).toBeDisabled();
+  await editor.getByLabel("名称", { exact: true }).fill("E2E_PEM");
+  await editor.getByLabel("值", { exact: true }).fill("-----BEGIN\nline-2\n");
+  await editor.getByRole("combobox", { name: "分组" }).click();
+  await page.getByRole("option", { name: "新分组…" }).click();
+  await editor.getByLabel("分组名称").fill("服务器");
+  await page.waitForTimeout(300);
+  await shoot(page, "editor");
+  await editor.getByRole("button", { name: "保存" }).click();
+  await expect(editor).toHaveCount(0);
+  const row = (name: string) => page.locator(`[data-vault-item="${name}"]`);
+  await expect(row("E2E_PEM")).toContainText("服务器");
+  await page.getByRole("button", { name: "显示 E2E_PEM" }).click();
+  await expect(row("E2E_PEM").locator(".atm-vault-value")).toHaveText("-----BEGIN\nline-2\n", {
+    useInnerText: false,
   });
+
+  // Shift 连选两行，移到已有分组。
+  await row("E2E_SSH_LONDON").getByRole("checkbox").click();
+  await row("E2E_SSH_TOKYO")
+    .getByRole("checkbox")
+    .click({ modifiers: ["Shift"] });
+  await expect(page.getByText("已选 2 项")).toBeVisible();
+  await shoot(page, "selection");
+  await page.getByRole("combobox", { name: "移到分组" }).click();
+  await page.getByRole("option", { name: "服务器" }).click();
+  const groups = page.getByRole("navigation", { name: "分组" });
+  await groups.getByRole("button", { name: /^服务器/u }).click();
+  await expect(page.locator("[data-vault-item]")).toHaveCount(3);
+
+  // 改组名。
+  await page.getByRole("button", { name: "重命名「服务器」" }).click();
+  const prompt = page.getByRole("dialog", { name: "重命名「服务器」" });
+  await expect(prompt.getByLabel("分组名称")).toHaveValue("服务器");
+  await prompt.getByLabel("分组名称").fill("SSH");
+  await prompt.getByRole("button", { name: "重命名" }).click();
+  await expect(groups.getByRole("button", { name: /^SSH/u })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  await shoot(page, "group");
+
+  // 项目页：第一次打开先选范围；整组勾上，再加一个。
+  await page.getByRole("button", { name: "Vault access E2E", exact: true }).click();
+  const toggle = page.getByRole("switch", { name: "允许 Vault access E2E 取用密钥" });
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await toggle.click();
+  const scope = page.getByRole("dialog", { name: "Vault access E2E 能取用的密钥" });
+  await expect(scope).toBeVisible();
+  expect(await names()).toBe(403);
+  await page.waitForTimeout(300);
+  await shoot(page, "scope-all");
+  await scope.getByRole("radio", { name: "仅选中的" }).click();
+  await expect(scope.getByRole("button", { name: "授权", exact: true })).toBeDisabled();
+  await scope.getByRole("checkbox", { name: "整组：SSH" }).click();
+  await scope.getByRole("checkbox", { name: "E2E_CLOUD_TOKEN" }).click();
+  await expect(scope.getByText("已选 4 项")).toBeVisible();
+  await shoot(page, "scope-selected");
+  await scope.getByRole("button", { name: "授权", exact: true }).click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator(".atm-vault-pill-scope")).toHaveText("4 项");
+  await page.mouse.move(700, 500);
+  await shoot(page, "project-on");
+  const allowed = ["E2E_CLOUD_TOKEN", "E2E_PEM", "E2E_SSH_LONDON", "E2E_SSH_TOKYO"];
+  expect(await names()).toEqual(allowed);
+  expect(await use("E2E_SSH_TOKYO")).toBe(200);
+  expect(await use("E2E_MAIL_PASSWORD")).toBe(400);
+
+  // 关掉立即生效；再打开不用重选。
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  expect(await names()).toBe(403);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  expect(await names()).toEqual(allowed);
+
+  // 密钥库页里改成全部。
+  await nav.nth(1).click();
+  await page.getByRole("tab", { name: "项目授权" }).click();
+  const project = page.locator(`[data-vault-project="${code}"]`);
+  await shoot(page, "access");
+  await project.getByRole("button", { name: "4 项" }).click();
+  await scope.getByRole("radio", { name: "全部" }).click();
+  await scope.getByRole("button", { name: "保存" }).click();
+  await expect(project.getByRole("button", { name: "全部" })).toBeVisible();
+  expect(await use("E2E_MAIL_PASSWORD")).toBe(200);
+
+  await agent.dispose();
+  const items = (await (await request.get(`${apiUrl}/vault/items`, { headers })).json()) as Array<{
+    id: string;
+    name: string;
+    version: number;
+  }>;
+  for (const { id, name, version } of items)
+    if (NAMES.includes(name) || name === "E2E_PEM")
+      await request.delete(`${apiUrl}/vault/items/${encodeURIComponent(id)}?version=${version}`, {
+        headers,
+      });
 });

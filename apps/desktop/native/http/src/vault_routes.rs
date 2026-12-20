@@ -2,7 +2,7 @@
 //!
 //! - **用户路由**（`/api/v1/vault/*`）：只经 ui-bridge 的 User。Agent HTTP 上每一条都是不读 body、不碰服务的
 //!   拒绝桩（403 `USER_AUTHORIZATION_REQUIRED`，与 06 的 U\* 同一个信封）：已接上处理器的在总表
-//!   （`crate::rest::ROUTES` #123～#132、#135～#138），其余（还没接上的、第 II 部分的、表外的、方法不对的）由 [`denial_for`]
+//!   （`crate::rest::ROUTES` #123～#132、#135～#138、#142），其余（还没接上的、第 II 部分的、表外的、方法不对的）由 [`denial_for`]
 //!   一并拒绝——以后加的路由忘了登记，Agent 也碰不到。
 //! - **Agent 路由**（`/api/v1/projects/:code/secret-*`）：Agent 与 User 都有的能力。处理器随 MCP `atm_secret`
 //!   在 WI-05 接上（06 的 A 路由与工具共用参数与回执）；在那之前 Agent HTTP 上是 404。
@@ -74,6 +74,8 @@ pub const VAULT_USER_ROUTES: &[VaultRoute] = &[
     // 按项目授权（ATM-D-805，§13）。
     r("GET", "/api/v1/vault/access", C::VaultRead),
     r("PUT", "/api/v1/vault/access/:code", C::VaultGrant),
+    // 分组（ATM-D-810）。
+    r("PUT", "/api/v1/vault/groups", C::VaultWrite),
 ];
 
 /// §8.3 的 Agent 路由（Agent 与 User 都有；`secret-requests` 只有 Agent）。
@@ -111,10 +113,10 @@ pub fn find_user_route(method: &str, path: &str) -> Option<&'static VaultRoute> 
     })
 }
 
-/// 用户入口（拒绝信封的 `where`）：表里的路由取能力的入口，表外的路径取密钥库设置页。
-const VAULT_ENTRY: &str = "ATM 窗口 → 设置 → 密钥库";
+/// 用户入口（拒绝信封的 `where`）：表里的路由取能力的入口，表外的路径取密钥库页。
+const VAULT_ENTRY: &str = "ATM 窗口 → 工作区 → 密钥库";
 
-/// Agent HTTP 上 `/api/v1/vault/` 下任何方法、任何路径的拒绝：不读 body、不碰服务。总表里登记了的（#123～#132、#135～#138）
+/// Agent HTTP 上 `/api/v1/vault/` 下任何方法、任何路径的拒绝：不读 body、不碰服务。总表里登记了的（#123～#132、#135～#138、#142）
 /// 与 U\* 拒绝桩是同一个信封（[`crate::rest::denial`]，带 `route`）；其余按 §8.3 的表或前缀兜底
 /// （[`fallback_denial`]）。
 pub fn denial_for(method: &str, path: &str) -> Envelope {

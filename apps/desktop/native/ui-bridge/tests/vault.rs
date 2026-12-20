@@ -104,6 +104,7 @@ fn the_vault_routes_work_end_to_end_through_the_bridge() {
             "lastUsedAt",
             "syncedFrom",
             "pending",
+            "group",
         ],
     );
 
@@ -212,6 +213,91 @@ fn the_vault_routes_work_end_to_end_through_the_bridge() {
     // Agent 在 ui-bridge 上一律 403（界面接口只给 User）。
     let r = w.call_as(&agent(), "GET", "/api/v1/vault/items", None);
     error(&r, 403, "USER_AUTHORIZATION_REQUIRED");
+}
+
+/// 分组与按项目限定范围（ATM-D-810）：新建、修改时带分组，成批移动；授权的每一种写法，与不合格的写法。
+#[test]
+fn groups_and_project_scopes_go_through_the_bridge() {
+    let w = vault_world("vault-groups");
+    let make = |name: &str, group: Value| {
+        let body =
+            json!({"name": name, "kind": "env", "valueBase64": b64("a-value"), "group": group});
+        w.ok("POST", "/api/v1/vault/items", Some(body), 201)
+    };
+    let (a, b) = (make("A", json!(" 服务器 ")), make("B", Value::Null));
+    let groups = || -> Vec<Value> {
+        let list = w.get("/api/v1/vault/items");
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["group"].clone())
+            .collect()
+    };
+    assert_eq!(groups(), [json!("服务器"), Value::Null]);
+    let url = format!("/api/v1/vault/items/{}", b["id"].as_str().unwrap());
+    let patch = json!({"version": b["version"], "name": "B2", "group": "网站"});
+    w.ok("PATCH", &url, Some(patch), 200);
+    assert_eq!(groups(), [json!("服务器"), json!("网站")]);
+    let moved = w.ok(
+        "PUT",
+        "/api/v1/vault/groups",
+        Some(json!({"itemIds": [a["id"], b["id"]], "group": ""})),
+        200,
+    );
+    assert_eq!(moved, json!({"moved": 2}));
+    assert_eq!(groups(), [Value::Null, Value::Null]);
+    for bad in [
+        json!({"itemIds": [], "group": "x"}),
+        json!({"itemIds": [a["id"], 1], "group": "x"}),
+        json!({"itemIds": [a["id"]]}),
+        json!({"itemIds": [a["id"]], "group": "x".repeat(41)}),
+        json!({"itemIds": [a["id"]], "group": "a\nb"}),
+    ] {
+        let r = w.call("PUT", "/api/v1/vault/groups", Some(bad));
+        error(&r, 400, "INVALID_ARGUMENT");
+    }
+    let ghost = json!({"itemIds": [a["id"], "nope"], "group": "x"});
+    let r = w.call("PUT", "/api/v1/vault/groups", Some(ghost));
+    error(&r, 404, "NOT_FOUND");
+    assert_eq!(groups(), [Value::Null, Value::Null]);
+
+    let project = w.project("范围", "SCOPE");
+    let url = format!("/api/v1/vault/access/{project}");
+    let seen = || -> Value {
+        let list = w.get("/api/v1/vault/access");
+        let p = &list[0];
+        json!([p["enabled"], p["scope"], p["itemIds"]])
+    };
+    for (body, after) in [
+        (json!({"allow": true}), json!([true, "ALL", []])),
+        (
+            json!({"allow": true, "scope": "SELECTED", "itemIds": [a["id"]]}),
+            json!([true, "SELECTED", [a["id"]]]),
+        ),
+        (
+            json!({"allow": false}),
+            json!([false, "SELECTED", [a["id"]]]),
+        ),
+        (json!({"allow": true}), json!([true, "SELECTED", [a["id"]]])),
+        (
+            json!({"allow": true, "scope": "ALL"}),
+            json!([true, "ALL", []]),
+        ),
+    ] {
+        w.ok("PUT", &url, Some(body), 200);
+        assert_eq!(seen(), after);
+    }
+    for bad in [
+        json!({"allow": true, "scope": "SELECTED"}),
+        json!({"allow": true, "scope": "SELECTED", "itemIds": []}),
+        json!({"allow": true, "scope": "ALL", "itemIds": [a["id"]]}),
+        json!({"allow": true, "scope": "SOME"}),
+        json!({"allow": true, "itemIds": [a["id"]]}),
+        json!({"allow": false, "scope": "ALL"}),
+    ] {
+        error(&w.call("PUT", &url, Some(bad)), 400, "INVALID_ARGUMENT");
+    }
+    assert_eq!(seen(), json!([true, "ALL", []]));
 }
 
 #[test]

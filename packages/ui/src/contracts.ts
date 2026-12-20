@@ -15,6 +15,7 @@ export type Route =
   | "agents"
   | "timeline"
   | "knowledge"
+  | "vault"
   | "settings"
   | `project:${string}`;
 

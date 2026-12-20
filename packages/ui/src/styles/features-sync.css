@@ -7,7 +7,6 @@
  */
 .atm-settings-grid > .atm-settings-sync,
 .atm-settings-grid > .atm-settings-desk,
-.atm-settings-grid > .atm-settings-vault,
 .atm-settings-grid > .atm-settings-dispatch,
 .atm-settings-grid > .atm-settings-review-dispatch {
   grid-column: 1 / -1;
@@ -134,28 +133,6 @@
 /* 「已退出过」那条横跨左右两栏。 */
 .atm-sync-layout > .atm-desk-wide {
   grid-column: 1 / -1;
-}
-/* 点「显示」之后的值：与损坏页的命令框同一种写法，长的在框里滚。 */
-.atm-vault-value {
-  max-height: 160px;
-  margin: 8px 0 0;
-  padding: 8px 10px;
-  overflow: auto;
-  border: 1px solid var(--atm-border);
-  border-radius: var(--atm-radius-row);
-  color: var(--atm-text);
-  background: var(--atm-bg);
-  font: 12px/1.65 var(--atm-mono);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  /* 选不中：Ctrl+C 会绕过「复制」，把值留进剪贴板历史（评审 r1 R1-1）。 */
-  user-select: none;
-}
-/* 设置页「密钥库」的行尾：同步状态 + 显示、复制、删除。 */
-.atm-vault-row-end {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
 }
 /* 未开启时左右两块（开启 / 加入）：小标题对齐，按钮落在各自的底部。 */
 .atm-desk-setup {

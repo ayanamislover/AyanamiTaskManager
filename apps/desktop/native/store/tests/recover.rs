@@ -61,7 +61,10 @@ fn world(name: &str) -> World {
                  INSERT INTO sync_processed (ord, command_id) VALUES (1, 'cmd-1');
                  INSERT INTO dispatch_meta (singleton, requests_since, lost_before) VALUES (1, '{T0}', NULL);
                  INSERT INTO dispatch_requests (id, at, rejected_code, rejected_message) VALUES ('req-1', '{T0}', 'X', 'm');
-                 INSERT INTO vault_project_access (project_id, granted_at) VALUES ('PA', '{T0}');"
+                 INSERT INTO vault_items (id, name, kind, size, mode, lk_ver, nonce, cipher, version, created_at, updated_at)
+                   VALUES ('V1', 'TOKEN', 'env', 1, 'LOCAL', 1, x'00', x'00', 1, '{T0}', '{T0}');
+                 INSERT INTO vault_project_access (project_id, granted_at, scope) VALUES ('PA', '{T0}', 'SELECTED');
+                 INSERT INTO vault_project_items (project_id, item_id) VALUES ('PA', 'V1');"
             ))
         })
         .unwrap();
@@ -145,9 +148,14 @@ fn keys_stay_and_access_does_not_return(data: &Path, c: &Connection) {
     );
     assert!(!vault.join("runs").exists());
     assert_eq!(
-        strings(c, "SELECT project_id FROM vault_project_access"),
+        strings(
+            c,
+            "SELECT project_id FROM vault_project_access
+             UNION ALL SELECT project_id FROM vault_project_items"
+        ),
         Vec::<String>::new()
     );
+    assert_eq!(strings(c, "SELECT name FROM vault_items"), ["TOKEN"]);
 }
 
 #[test]
@@ -675,7 +683,7 @@ fn to_v1(c: &Connection) {
                       AND name NOT IN ('sync_state', 'sync_processed', 'sync_published'))
                      -- 密钥库阶段 A 的表（迁移 3）。
                      OR name LIKE 'vault\\_%' ESCAPE '\\')
-               AND type IN ('trigger', 'table') ORDER BY type = 'table'",
+               AND type IN ('trigger', 'table') ORDER BY type = 'table', name <> 'vault_project_items'",
         )
         .unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))

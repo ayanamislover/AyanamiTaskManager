@@ -267,6 +267,7 @@ function mutate(sources: readonly Source[], file: string, from: string, to: stri
 
 const SELECTED_RULE = [
   '  .atm-tabs button[aria-selected="true"],',
+  '  .atm-tabs button[aria-checked="true"],',
   '  .atm-nav button[aria-current="page"],',
   '  .atm-sidebar-settings[aria-current="page"],',
   '  .atm-knowledge-list-item[data-selected="true"] {',
@@ -279,6 +280,7 @@ const SELECTED_RULE = [
 const SELECTED_CHILD_RULE = [
   "  :is(",
   '      .atm-tabs button[aria-selected="true"],',
+  '      .atm-tabs button[aria-checked="true"],',
   '      .atm-nav button[aria-current="page"],',
   '      .atm-sidebar-settings[aria-current="page"],',
   '      .atm-knowledge-list-item[data-selected="true"]',

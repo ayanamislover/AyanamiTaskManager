@@ -74,6 +74,7 @@ fn create(w: &World, name: &str, value: &str, note: &str) -> String {
                 value: SecretBytes::new(value.as_bytes().to_vec()),
                 note: SecretText::copy_from(note),
                 sync: false,
+                group: String::new(),
             },
         )
         .unwrap()
@@ -464,6 +465,7 @@ fn a_secret_travels_between_two_computers_and_never_in_the_clear() {
                 value: SecretBytes::new(format!("{MARK}-dup").into_bytes()),
                 note: SecretText::copy_from(MARK),
                 sync: false,
+                group: String::new(),
             },
         )
         .unwrap_err();
@@ -662,6 +664,7 @@ fn a_large_item_resumes_after_a_rate_limit_without_rewriting_or_orphaning_shards
                 value: SecretBytes::new(value.clone()),
                 note: SecretText::copy_from(""),
                 sync: false,
+                group: String::new(),
             },
         )
         .unwrap();
@@ -849,6 +852,38 @@ fn publish(relay: &MemoryRelay, id: &str, vrev: &str, body: Option<(&str, &str)>
     relay.put_raw(&sealed.head.key, sealed.head.data.clone());
 }
 
+/// 分组随条目走（ATM-D-810）：移动分组传到另一台电脑，值不动、不进历史；3.6 的电脑写的版本没有分组，本机的留着。
+#[test]
+fn a_group_travels_and_a_version_without_one_keeps_it() {
+    let relay = MemoryRelay::new(false);
+    let a = vault_world("desk-vault-group-a", &[]);
+    let b = vault_world("desk-vault-group-b", &[]);
+    let (ca, cb) = (fixed_member(&a, &relay, 1), fixed_member(&b, &relay, 2));
+    let id = create(&a, "TOKEN", "v1", "");
+    let group = |w: &World| item(w, "TOKEN").unwrap()["group"].clone();
+    ca.sync_now().unwrap();
+    cb.sync_now().unwrap();
+    assert_eq!(group(&b), Value::Null);
+
+    let move_to = |group: &str| {
+        a.service
+            .vault_group_items(&user(), vec![id.clone()], group)
+            .unwrap()
+    };
+    assert_eq!((move_to("服务器"), move_to("服务器")), (1, 0));
+    assert_eq!(scalar(&a, "SELECT count(*) FROM vault_item_history"), 0);
+    ca.sync_now().unwrap();
+    cb.sync_now().unwrap();
+    assert_eq!(group(&b), "服务器");
+    assert_eq!(value_of(&b, "TOKEN").0, "v1");
+
+    // 比本机新、没有 `group` 的版本。
+    publish(&relay, &id, "7fffffff00000001-0003", Some(("TOKEN", "v2")));
+    cb.sync_now().unwrap();
+    assert_eq!(value_of(&b, "TOKEN").0, "v2");
+    assert_eq!(group(&b), "服务器");
+}
+
 /// 远端墓碑放出名字之后，先放着的同名新条目下一轮就落库，不需要别的写入（评审 R1-1；R2-6 改成确定的）：
 ///
 /// 固定的空间密钥与预先选好的两个条目 ID：新条目 Y 的 V 排在旧条目 X 前面（用例先断言这个顺序）。另一台电脑删掉
@@ -956,6 +991,7 @@ fn a_large_item_is_received_in_one_round_while_every_read_is_rate_limited() {
                 value: SecretBytes::new(value.clone()),
                 note: SecretText::copy_from(""),
                 sync: false,
+                group: String::new(),
             },
         )
         .unwrap();
@@ -1099,6 +1135,7 @@ fn a_large_item_is_received_across_rounds_under_a_real_token_bucket() {
                 value: SecretBytes::new(value.clone()),
                 note: SecretText::copy_from(""),
                 sync: false,
+                group: String::new(),
             },
         )
         .unwrap();

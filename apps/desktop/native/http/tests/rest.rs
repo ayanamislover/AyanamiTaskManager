@@ -61,10 +61,12 @@ fn parse(text: &str) -> Value {
 #[test]
 fn the_route_table_is_06_section_2_with_c07() {
     let ns: Vec<u16> = ROUTES.iter().map(|r| r.n).collect();
-    assert_eq!(ns, (1..=141).collect::<Vec<u16>>());
+    assert_eq!(ns, (1..=143).collect::<Vec<u16>>());
     assert_eq!(
         numbers(|d| *d == Disp::A),
-        [16, 51, 52, 64, 65, 66, 70, 74, 75, 80, 81, 139, 140, 141]
+        [
+            16, 51, 52, 64, 65, 66, 70, 74, 75, 80, 81, 139, 140, 141, 143
+        ]
     );
     assert_eq!(
         numbers(|d| *d == Disp::Au),
@@ -75,7 +77,7 @@ fn the_route_table_is_06_section_2_with_c07() {
         [
             6, 8, 10, 13, 14, 19, 20, 21, 23, 24, 26, 27, 39, 40, 45, 47, 50, 53, 54, 55, 56, 59,
             76, 82, 83, 89, 90, 91, 93, 94, 95, 96, 112, 113, 115, 116, 117, 118, 119, 120, 121,
-            122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 134, 135, 136, 137, 138
+            122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 134, 135, 136, 137, 138, 142
         ]
     );
     assert_eq!(
@@ -318,8 +320,8 @@ fn every_user_only_route_is_refused_without_side_effects() {
         denied += 1;
     }
     // 2.0 的 32 条，加 W6c 的 #112、用户专属的 #113（永久删除）、#115，多台电脑同步的 #116–#122，
-    // 密钥库的 #123–#132（WI-02）与 #135～#138（显示、复制、按项目授权），与评审派单配置 #134。
-    assert_eq!(denied, 57);
+    // 密钥库的 #123–#132（WI-02）与 #135～#138（显示、复制、按项目授权）、#142（分组），与评审派单配置 #134。
+    assert_eq!(denied, 58);
     let after = print(&w, &project_dir);
     assert!(before.0 == after.0, "NS-1/NS-2: the database changed");
     assert!(

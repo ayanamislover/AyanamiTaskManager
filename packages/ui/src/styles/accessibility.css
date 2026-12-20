@@ -153,6 +153,7 @@
    * HighlightText 的字压在白板上就成了一块白；关掉后颜色全部写成系统色，仍跟随用户主题，投影一并去掉。
    */
   .atm-tabs button[aria-selected="true"],
+  .atm-tabs button[aria-checked="true"],
   .atm-nav button[aria-current="page"],
   .atm-sidebar-settings[aria-current="page"],
   .atm-knowledge-list-item[data-selected="true"] {
@@ -163,6 +164,7 @@
   }
   :is(
       .atm-tabs button[aria-selected="true"],
+      .atm-tabs button[aria-checked="true"],
       .atm-nav button[aria-current="page"],
       .atm-sidebar-settings[aria-current="page"],
       .atm-knowledge-list-item[data-selected="true"]

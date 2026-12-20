@@ -118,6 +118,7 @@ fn item(w: &World, name: &str) -> String {
                 value: SecretBytes::new(b"v".to_vec()),
                 note: SecretText::default(),
                 sync: false,
+                group: String::new(),
             },
         )
         .unwrap()

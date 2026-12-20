@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! <D>/v/<V>/<vrev>   V = HMAC(names, "vault:" + 条目 ID) 的前 20 位；vrev = 16 hex 的 HLC + "-" + 4 位 site
-//! 明文 {"v":1,"id","vrev","from","del","name","kind","n","c"}   n/c：用库同步钥 VK 加密的条目内容（第二层密文）
+//! 明文 {"v":1,"id","vrev","from","del","name","kind","group","n","c"}   n/c：用库同步钥 VK 加密的条目内容（第二层密文）
 //! ```
 //!
 //! 一轮（项目的上传、拉取、应用之后）：
@@ -447,6 +447,7 @@ fn encode(id: &str, vrev: &str, from: &str, body: Option<&Body>) -> Vec<u8> {
             "del": false,
             "name": b.name,
             "kind": b.kind.as_str(),
+            "group": b.group,
             "n": to_base64url(&b.sealed.nonce),
             "c": to_base64url(&b.sealed.cipher),
         }),
@@ -480,6 +481,8 @@ fn decode(keys: &DeskKeys, v: &str, vrev: &str, plain: &[u8]) -> Option<Incoming
         Some(Body {
             name: o.get("name")?.as_str()?.to_owned(),
             kind: Kind::parse(o.get("kind")?.as_str()?)?,
+            // 3.6 写的没有这一项。
+            group: o.get("group").and_then(Value::as_str).map(str::to_owned),
             sealed: Sealed {
                 nonce: from_base64url(o.get("n")?.as_str()?)?,
                 cipher: from_base64url(o.get("c")?.as_str()?)?,

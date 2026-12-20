@@ -49,6 +49,7 @@ fn the_cleanup_thread_runs_at_start_then_hourly_and_stops() {
                 value: SecretBytes::new(b"v".to_vec()),
                 note: SecretText::default(),
                 sync: false,
+                group: String::new(),
             },
         )
         .unwrap()

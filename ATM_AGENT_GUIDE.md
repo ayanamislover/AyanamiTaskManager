@@ -173,7 +173,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 <atm.exe> secret run -e TOKEN=DEPLOY_TOKEN -- npm publish
 ```
 
-值只进那条命令的环境变量，输出里出现的值显示为 `[REDACTED]`，退出码就是命令的退出码。`secret list` 重新列出名字；不在项目目录里时加 `--project <代码>`。命令行里要写到变量时让子 shell 展开它（`-- pwsh -Command '… $env:TOKEN …'`）。不要打印值、写进文件或 ATM 记录。报 `USER_AUTHORIZATION_REQUIRED` 时请用户到「设置 → 密钥库」授权一次，不要去别处找密钥。
+值只进那条命令的环境变量，输出里出现的值显示为 `[REDACTED]`，退出码就是命令的退出码。`secret list` 重新列出名字；不在项目目录里时加 `--project <代码>`。命令行里要写到变量时让子 shell 展开它（`-- pwsh -Command '… $env:TOKEN …'`）。不要打印值、写进文件或 ATM 记录。用户可以只开放一部分：`secret list` 里没有的，就是不存在或没开放给这个项目。报 `USER_AUTHORIZATION_REQUIRED` 时请用户打开这个项目页顶部的「密钥库」开关，不要去别处找密钥。
 
 存密钥你自己来，不要让用户代劳；存新的不用授权：
 
@@ -181,10 +181,11 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 <atm.exe> secret set DEPLOY_TOKEN --from-file .env --key TOKEN
 <atm.exe> secret set TLS_KEY --from-file key.pem
 <atm.exe> secret set SIGNING_JKS --from-file release.jks --base64
-<atm.exe> secret set API_KEY --from-env API_KEY
+<atm.exe> secret set API_KEY --from-env API_KEY --group 网站
+<atm.exe> secret group 服务器 SSH_TOKYO SSH_LONDON
 ```
 
-不写来源时从标准输入读。值不要写在命令行里，也不要先打印出来看：只看键名，让 `atm` 自己去读文件。同名的已经在时，确定要换掉旧值才加 `--replace`（项目要已获准取用）。原来的文件不会动。回执里没有 `secrets` 时，`atm.exe` 在 `%LOCALAPPDATA%\AyanamiTaskManagerDesktop\app-<最新版本>\resources\atm.exe`。
+不写来源时从标准输入读。值不要写在命令行里，也不要先打印出来看：只看键名，让 `atm` 自己去读文件。同名的已经在时，确定要换掉旧值才加 `--replace`（项目要能取用它）。`--group` 与 `secret group` 放进分组，只为方便用户挑选，不影响谁能取用。原来的文件不会动。回执里没有 `secrets` 时，`atm.exe` 在 `%LOCALAPPDATA%\AyanamiTaskManagerDesktop\app-<最新版本>\resources\atm.exe`。
 
 ## 遇到 ATM 的问题时反馈
 

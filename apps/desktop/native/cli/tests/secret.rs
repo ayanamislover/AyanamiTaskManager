@@ -4,6 +4,7 @@
 mod support;
 
 use atm_domain::principal::{Principal, UiSurface};
+use atm_service::vault::access::Scope;
 use atm_service::vault::items::NewItem;
 use atm_vault::local::Kind;
 use atm_vault::secret::SecretBytes;
@@ -26,6 +27,7 @@ fn add(w: &World, name: &str, kind: Kind, value: &[u8]) {
                 value: SecretBytes::new(value.to_vec()),
                 note: Default::default(),
                 sync: false,
+                group: String::new(),
             },
         )
         .unwrap();
@@ -91,21 +93,21 @@ fn nothing_is_given_until_the_user_allows_the_project_and_after_it_is_revoked() 
     };
     refused(&w);
     w.svc
-        .vault_set_project_access(&user(), &w.project, true)
+        .vault_set_project_access(&user(), &w.project, Some(Scope::Keep))
         .unwrap();
     assert_eq!(
         w.ok(&["secret", "list", "--project", &w.project])["project"],
         w.project
     );
     w.svc
-        .vault_set_project_access(&user(), &w.project, false)
+        .vault_set_project_access(&user(), &w.project, None)
         .unwrap();
     refused(&w);
     assert!(uses(&w).is_empty());
     // Agent 自己不能授权。
     assert!(
         w.svc
-            .vault_set_project_access(&w.agent(), &w.project, true)
+            .vault_set_project_access(&w.agent(), &w.project, Some(Scope::Keep))
             .is_err()
     );
 }
@@ -114,12 +116,12 @@ fn nothing_is_given_until_the_user_allows_the_project_and_after_it_is_revoked() 
 fn an_allowed_project_runs_commands_with_masked_secrets_and_every_use_is_recorded() {
     let w = secret_world("cli-secret-run");
     w.svc
-        .vault_set_project_access(&user(), &w.project, true)
+        .vault_set_project_access(&user(), &w.project, Some(Scope::Keep))
         .unwrap();
     // 文件条目（二进制）不能放进环境变量，不列。
     assert_eq!(
         w.ok(&["secret", "list", "--project", &w.project]),
-        json!({"project": w.project, "names": ["DEPLOY_TOKEN", "other.key"]})
+        json!({"project": w.project, "names": ["DEPLOY_TOKEN", "other.key"], "groups": {}})
     );
     for n in 1..=2 {
         let r = w.atm(&run_args(&w.project, ECHO));
@@ -200,7 +202,7 @@ fn the_project_is_found_from_the_current_directory() {
         "project", "create", "repo", "--name", "仓库", "--code", "REPO", "--mode", "solo",
     ]);
     w.svc
-        .vault_set_project_access(&user(), "REPO", true)
+        .vault_set_project_access(&user(), "REPO", Some(Scope::Keep))
         .unwrap();
     let at = |dir: &std::path::Path| {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_atm"))
@@ -225,7 +227,7 @@ fn the_project_is_found_from_the_current_directory() {
 fn an_unwritable_stderr_keeps_the_exit_code() {
     let w = secret_world("cli-secret-stderr");
     w.svc
-        .vault_set_project_access(&user(), &w.project, true)
+        .vault_set_project_access(&user(), &w.project, Some(Scope::Keep))
         .unwrap();
     for (code, expected) in [(0, 1), (6, 6)] {
         let script = format!("[Console]::Error.Write('x'); exit {code}");
@@ -364,7 +366,7 @@ fn an_agent_saves_new_secrets_without_asking_the_user() {
     let r = w.atm(&["secret", "list", "--project", &w.project]);
     assert_eq!(r.code, 3, "{}{}", r.stdout, r.stderr);
     w.svc
-        .vault_set_project_access(&user(), &w.project, true)
+        .vault_set_project_access(&user(), &w.project, Some(Scope::Keep))
         .unwrap();
     assert_eq!(stored(&w, "S_PROP"), "tok_set-prop=1");
     assert_eq!(stored(&w, "S_PEM"), "-----BEGIN\ntok_set-pem\n");
@@ -418,7 +420,7 @@ fn replacing_a_secret_needs_the_flag_and_an_allowed_project() {
     );
     assert_eq!(history(), 0);
     w.svc
-        .vault_set_project_access(&user(), &w.project, true)
+        .vault_set_project_access(&user(), &w.project, Some(Scope::Keep))
         .unwrap();
     assert_eq!(stored(&w, "DEPLOY_TOKEN"), SECRET);
     let (code, v) = set(&["--replace"]);
@@ -430,6 +432,113 @@ fn replacing_a_secret_needs_the_flag_and_an_allowed_project() {
         (stored(&w, "DEPLOY_TOKEN").as_str(), history()),
         ("tok_new-value", 1)
     );
+}
+
+fn id_of(w: &World, name: &str) -> String {
+    let items = w.svc.vault_list_items(&user()).unwrap();
+    let item = items.iter().find(|i| i["name"] == name).unwrap();
+    item["id"].as_str().unwrap().to_owned()
+}
+
+/// 限定范围的项目（ATM-D-810）：没选中的密钥列不出、取不到、换不掉、移不动，报错里也没有别的名字；它自己新存的进范围。
+#[test]
+fn a_limited_project_sees_only_the_chosen_secrets_and_the_ones_it_saves() {
+    let w = secret_world("cli-secret-scope");
+    let allow = |scope| {
+        w.svc
+            .vault_set_project_access(&user(), &w.project, scope)
+            .unwrap()
+    };
+    let names = || w.ok(&["secret", "list", "--project", &w.project])["names"].clone();
+    allow(Some(Scope::Selected(vec![id_of(&w, "DEPLOY_TOKEN")])));
+    assert_eq!(names(), json!(["DEPLOY_TOKEN"]));
+    assert_eq!(stored(&w, "DEPLOY_TOKEN"), SECRET);
+
+    let json = |args: &[&str]| {
+        let mut all = vec!["--json", "secret"];
+        all.extend(args);
+        all.extend(["--project", &w.project]);
+        let (code, text) = atm_with(&w, &all, Some(b"tok_mine"), &[]);
+        (code, serde_json::from_str::<Value>(&text).unwrap())
+    };
+    let r = w.atm(&[
+        "--json",
+        "secret",
+        "run",
+        "--project",
+        &w.project,
+        "-e",
+        "OTHER=other.key",
+        "--",
+        "cmd.exe",
+        "/c",
+        "exit 0",
+    ]);
+    let e = &r.json()["error"];
+    assert_eq!((r.code, &e["code"]), (1, &json!("INVALID_ARGUMENT")), "{e}");
+    assert_eq!(e["details"]["available"], json!(["DEPLOY_TOKEN"]), "{e}");
+    let (code, v) = json(&["set", "other.key", "--replace"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (3, &json!("USER_AUTHORIZATION_REQUIRED")),
+        "{v}"
+    );
+    let (code, v) = json(&["group", "G", "DEPLOY_TOKEN", "other.key"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("INVALID_ARGUMENT")),
+        "{v}"
+    );
+
+    // 自己存的进范围，带着分组；整条失败的移动什么都没改。
+    let (code, v) = json(&["set", "MINE", "--group", " 服务器 "]);
+    assert_eq!((code, &v["replaced"]), (0, &json!(false)), "{v}");
+    assert_eq!(
+        w.ok(&["secret", "list", "--project", &w.project]),
+        json!({"project": w.project, "names": ["DEPLOY_TOKEN", "MINE"], "groups": {"服务器": ["MINE"]}})
+    );
+    assert_eq!(stored(&w, "MINE"), "tok_mine");
+    assert_eq!(
+        json(&["group", "服务器", "DEPLOY_TOKEN", "MINE"]),
+        (0, json!({"group": "服务器", "moved": 1}))
+    );
+    assert_eq!(
+        json(&["group", "", "MINE"]),
+        (0, json!({"group": "", "moved": 1}))
+    );
+    let (code, v) = json(&["group", &"长".repeat(41), "MINE"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("INVALID_ARGUMENT")),
+        "{v}"
+    );
+
+    // 关掉再打开，范围还在；删掉的条目从范围里消失；换成「全部」后以后新加的也在内。
+    allow(None);
+    assert_eq!(w.atm(&["secret", "list", "--project", &w.project]).code, 3);
+    allow(Some(Scope::Keep));
+    assert_eq!(names(), json!(["DEPLOY_TOKEN", "MINE"]));
+    let mine = w.svc.vault_list_items(&user()).unwrap();
+    let mine = mine.iter().find(|i| i["name"] == "MINE").unwrap();
+    w.svc
+        .vault_delete_item(
+            &user(),
+            mine["id"].as_str().unwrap(),
+            mine["version"].as_i64().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(names(), json!(["DEPLOY_TOKEN"]));
+    allow(Some(Scope::All));
+    add(&w, "LATER", Kind::Env, b"tok_later-value");
+    assert_eq!(names(), json!(["DEPLOY_TOKEN", "LATER", "other.key"]));
+    // 选了不存在的条目：整个不变。
+    let before = w.svc.vault_project_access(&user()).unwrap();
+    assert!(
+        w.svc
+            .vault_set_project_access(&user(), &w.project, Some(Scope::Selected(vec!["X".into()])))
+            .is_err()
+    );
+    assert_eq!(w.svc.vault_project_access(&user()).unwrap(), before);
 }
 
 #[test]
