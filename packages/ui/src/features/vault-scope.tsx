@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { AyanamiClient, VaultProjectAccess, VaultScope } from "@ayanami-task/client";
+import type {
+  AyanamiClient,
+  VaultItemView,
+  VaultProjectAccess,
+  VaultScope,
+} from "@ayanami-task/client";
 import { XIcon as X } from "@phosphor-icons/react/dist/icons/X";
 import {
   Empty,
@@ -22,6 +27,14 @@ import {
 
 const SCOPES = ["ALL", "SELECTED"] as const;
 
+/** 全部，或者在原来的选择上改了哪些（条目 ID → 勾没勾）。 */
+export type VaultChoice = "ALL" | ReadonlyMap<string, boolean>;
+
+/** 不是文本的放不进环境变量，Agent 用不了。 */
+export function usableItems(items: readonly VaultItemView[]): VaultItemView[] {
+  return items.filter((item) => !item.binary);
+}
+
 /** 选这个项目能取用哪些密钥：全部，或按分组勾选。 */
 export function VaultScopeModal({
   client,
@@ -40,28 +53,23 @@ export function VaultScopeModal({
   pending: boolean;
   error: unknown;
   close: () => void;
-  onSave: (scope: VaultScope) => void;
+  onSave: (choice: VaultChoice) => void;
 } & PresenceRootProps) {
   const { t: all } = useI18n();
   const t = all.vault;
   const dialogRef = useDialogAccessibility(close, presenceRootProps["data-presence"] !== "closing");
   const items = useQuery({ queryKey: VAULT_ITEMS_KEY, queryFn: () => client.listVaultItems() });
   const [scope, setScope] = useState<VaultScope["scope"]>(current?.scope ?? "ALL");
-  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set(current?.itemIds));
+  // 只记用户改过的，保存时套在服务端当时的选择上。
+  const [changes, setChanges] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const before = new Set(current?.itemIds);
+  const isPicked = (id: string) => changes.get(id) ?? before.has(id);
   const [query, setQuery] = useState("");
-  // 不是文本的放不进环境变量，Agent 用不了，不列。
-  const usable = (items.data ?? []).filter((item) => !item.binary);
-  const chosen = usable.filter((item) => picked.has(item.id)).map((item) => item.id);
+  const usable = usableItems(items.data ?? []);
+  const chosen = usable.filter((item) => isPicked(item.id)).map((item) => item.id);
   const groups = groupVaultItems(usable.filter((item) => matchesVaultItem(item, query)));
   const pick = (ids: string[], checked: boolean) =>
-    setPicked((before) => {
-      const next = new Set(before);
-      for (const id of ids) {
-        if (checked) next.add(id);
-        else next.delete(id);
-      }
-      return next;
-    });
+    setChanges((last) => new Map([...last, ...ids.map((id) => [id, checked] as const)]));
   return (
     <div {...presenceRootProps} className="atm-modal-backdrop">
       <section
@@ -122,15 +130,15 @@ export function VaultScopeModal({
               />
             ) : null}
           </div>
-          {scope === "ALL" ? (
-            <p className="atm-dialog-message">{t.scope.allText(usable.length)}</p>
-          ) : items.data ? (
-            groups.length ? (
+          {items.data ? (
+            scope === "ALL" ? (
+              <p className="atm-dialog-message">{t.scope.allText(usable.length)}</p>
+            ) : groups.length ? (
               <div className="atm-vault-picker">
                 {groups.map((group) => {
                   const label = group.name ?? t.groups.none;
                   const ids = group.items.map((item) => item.id);
-                  const selected = ids.filter((id) => picked.has(id)).length;
+                  const selected = ids.filter(isPicked).length;
                   return (
                     <section key={group.name ?? ""} aria-label={label}>
                       <label className="atm-vault-picker-head">
@@ -147,10 +155,10 @@ export function VaultScopeModal({
                       </label>
                       <div className="atm-vault-picker-items">
                         {group.items.map((item) => (
-                          <label key={item.id} data-picked={picked.has(item.id)}>
+                          <label key={item.id} data-picked={isPicked(item.id)}>
                             <input
                               type="checkbox"
-                              checked={picked.has(item.id)}
+                              checked={isPicked(item.id)}
                               onChange={(event) => pick([item.id], event.target.checked)}
                             />
                             <span title={item.name}>{item.name}</span>
@@ -183,10 +191,8 @@ export function VaultScopeModal({
           <button
             type="button"
             className="atm-button primary"
-            disabled={pending || (scope === "SELECTED" && !chosen.length)}
-            onClick={() =>
-              onSave(scope === "ALL" ? { scope } : { scope: "SELECTED", itemIds: chosen })
-            }
+            disabled={pending || !items.data || (scope === "SELECTED" && !chosen.length)}
+            onClick={() => onSave(scope === "ALL" ? scope : changes)}
           >
             {current?.enabled ? t.scope.save : t.scope.allow}
           </button>

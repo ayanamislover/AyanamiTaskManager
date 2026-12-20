@@ -137,6 +137,7 @@ export function VaultPage({ client, notify }: { client: AyanamiClient; notify: N
       <Presence present={Boolean(editing)} inertWhenClosing>
         {editing ? (
           <VaultEditor
+            key={editing === "new" ? "new" : editing.id}
             client={client}
             item={editing === "new" ? undefined : editing}
             groups={groups}

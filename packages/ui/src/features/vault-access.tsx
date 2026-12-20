@@ -7,19 +7,35 @@ import { Presence } from "../components/presence.js";
 import type { Notify } from "../contracts.js";
 import { useI18n } from "../i18n/index.js";
 import { InfoTip, Switch, VAULT_ACCESS_KEY, VAULT_QUERY_KEY } from "./vault-parts.js";
-import { VaultScopeModal } from "./vault-scope.js";
+import { usableItems, VaultScopeModal, type VaultChoice } from "./vault-scope.js";
 
 type Project = { code: string; name: string };
+type Change = { code: string; allow: boolean; choice?: VaultChoice };
 
 /** 按项目授权（ATM-D-805、ATM-D-810）：开关、范围。项目页与密钥库页共用。 */
 function useVaultAccess(client: AyanamiClient, notify: Notify) {
   const t = useI18n().t.vault;
   const queryClient = useQueryClient();
-  const access = useQuery({ queryKey: VAULT_ACCESS_KEY, queryFn: () => client.listVaultAccess() });
   const [editing, setEditing] = useState<Project | null>(null);
+  const access = useQuery({ queryKey: VAULT_ACCESS_KEY, queryFn: () => client.listVaultAccess() });
   const change = useMutation({
-    mutationFn: ({ code, allow, scope }: { code: string; allow: boolean; scope?: VaultScope }) =>
-      client.setVaultAccess(code, allow, scope),
+    mutationFn: async ({ code, allow, choice }: Change) => {
+      let scope: VaultScope | undefined;
+      if (choice === "ALL") scope = { scope: choice };
+      else if (choice) {
+        // 以这一刻服务端的选择为底，套上用户改过的：弹窗开着时 Agent 新存进来的不会被挤掉（评审 r1 R1-5）。
+        const [rows, items] = await Promise.all([
+          client.listVaultAccess(),
+          client.listVaultItems(),
+        ]);
+        const saved = new Set(rows.find((p) => p.code === code)?.itemIds);
+        const itemIds = usableItems(items)
+          .map((item) => item.id)
+          .filter((id) => choice.get(id) ?? saved.has(id));
+        scope = { scope: "SELECTED", itemIds };
+      }
+      return client.setVaultAccess(code, allow, scope);
+    },
     onSuccess: async (_, { allow }) => {
       setEditing(null);
       notify(allow ? t.notify.allowed : t.notify.revoked);
@@ -51,13 +67,15 @@ function useVaultAccess(client: AyanamiClient, notify: Notify) {
       <Presence present={Boolean(editing)} inertWhenClosing>
         {editing ? (
           <VaultScopeModal
+            // 换一个项目就换一个弹窗：退场动画里又打开时，不沿用上一个的选择（评审 r1 R1-6）。
+            key={editing.code}
             client={client}
             project={editing}
             current={row(editing.code)}
             pending={change.isPending}
             error={error}
             close={() => setEditing(null)}
-            onSave={(scope) => change.mutate({ code: editing.code, allow: true, scope })}
+            onSave={(choice) => change.mutate({ code: editing.code, allow: true, choice })}
           />
         ) : null}
       </Presence>

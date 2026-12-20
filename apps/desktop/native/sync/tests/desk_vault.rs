@@ -852,36 +852,43 @@ fn publish(relay: &MemoryRelay, id: &str, vrev: &str, body: Option<(&str, &str)>
     relay.put_raw(&sealed.head.key, sealed.head.data.clone());
 }
 
-/// 分组随条目走（ATM-D-810）：移动分组传到另一台电脑，值不动、不进历史；3.6 的电脑写的版本没有分组，本机的留着。
+/// 分组只在本机（评审 r1 R1-1～R1-3）：移动分组不产生待传，盖不掉另一台电脑的新值，也不让删掉的条目回来；收到新值时
+/// 本机的分组不变。
 #[test]
-fn a_group_travels_and_a_version_without_one_keeps_it() {
+fn moving_a_group_never_competes_with_the_other_computer() {
     let relay = MemoryRelay::new(false);
     let a = vault_world("desk-vault-group-a", &[]);
     let b = vault_world("desk-vault-group-b", &[]);
     let (ca, cb) = (fixed_member(&a, &relay, 1), fixed_member(&b, &relay, 2));
-    let id = create(&a, "TOKEN", "v1", "");
-    let group = |w: &World| item(w, "TOKEN").unwrap()["group"].clone();
+    let (kept, gone) = (create(&a, "KEPT", "v1", ""), create(&a, "GONE", "v1", ""));
     ca.sync_now().unwrap();
     cb.sync_now().unwrap();
-    assert_eq!(group(&b), Value::Null);
-
-    let move_to = |group: &str| {
-        a.service
-            .vault_group_items(&user(), vec![id.clone()], group)
-            .unwrap()
-    };
-    assert_eq!((move_to("服务器"), move_to("服务器")), (1, 0));
-    assert_eq!(scalar(&a, "SELECT count(*) FROM vault_item_history"), 0);
+    // A 换值、删除之后，还没收到的 B 整理分组。
+    set_value(&a, "KEPT", "v2");
+    delete(&a, "GONE");
     ca.sync_now().unwrap();
-    cb.sync_now().unwrap();
-    assert_eq!(group(&b), "服务器");
-    assert_eq!(value_of(&b, "TOKEN").0, "v1");
-
-    // 比本机新、没有 `group` 的版本。
-    publish(&relay, &id, "7fffffff00000001-0003", Some(("TOKEN", "v2")));
-    cb.sync_now().unwrap();
-    assert_eq!(value_of(&b, "TOKEN").0, "v2");
-    assert_eq!(group(&b), "服务器");
+    let before = item(&b, "KEPT").unwrap()["version"].clone();
+    let moved = b
+        .service
+        .vault_group_items(&user(), vec![kept, gone], "服务器")
+        .unwrap();
+    assert_eq!(moved, 2);
+    assert_eq!(item(&b, "KEPT").unwrap()["version"], before);
+    assert_eq!(scalar(&b, "SELECT count(*) FROM vault_item_history"), 0);
+    assert_eq!(
+        scalar(&b, "SELECT count(*) FROM vault_sync WHERE pending = 1"),
+        0
+    );
+    for _ in 0..2 {
+        cb.sync_now().unwrap();
+        ca.sync_now().unwrap();
+    }
+    for w in [&a, &b] {
+        assert_eq!(value_of(w, "KEPT").0, "v2");
+        assert!(item(w, "GONE").is_none());
+    }
+    assert_eq!(item(&b, "KEPT").unwrap()["group"], "服务器");
+    assert_eq!(item(&a, "KEPT").unwrap()["group"], Value::Null);
 }
 
 /// 远端墓碑放出名字之后，先放着的同名新条目下一轮就落库，不需要别的写入（评审 R1-1；R2-6 改成确定的）：

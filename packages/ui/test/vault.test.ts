@@ -228,7 +228,7 @@ describe("按项目授权", () => {
   });
 
   it("范围弹窗记得上次的选择；删掉的、不是文本的不算数；一个都没选时不能授权", () => {
-    const modal = (current?: VaultProjectAccess, lang?: "en") =>
+    const modal = (current?: VaultProjectAccess, lang?: "en", loaded = true) =>
       render(
         createElement(VaultScopeModal, {
           client,
@@ -240,14 +240,22 @@ describe("按项目授权", () => {
           onSave: vi.fn(),
         }),
         {
-          items: [
-            item("A", { group: "服务器" }),
-            item("B", { group: "服务器" }),
-            item("bin", { binary: true }),
-          ],
+          ...(loaded
+            ? {
+                items: [
+                  item("A", { group: "服务器" }),
+                  item("B", { group: "服务器" }),
+                  item("bin", { binary: true }),
+                ],
+              }
+            : {}),
           ...(lang ? { lang } : {}),
         },
       );
+    // 还没读到有哪些密钥时不说「0 项」，也不能授权（评审 r1 R1-4）。
+    const loading = modal(undefined, undefined, false);
+    expect(loading).not.toMatch(/现有的/u);
+    expect(loading).toMatch(/<button[^>]*primary"[^>]*disabled=""[^>]*>授权</u);
     expect(modal()).toMatch(/aria-checked="true"[^>]*>全部</u);
     expect(modal()).toContain("现有的 2 项");
     const picked = modal(access("WEB", { scope: "SELECTED", itemIds: ["id-A", "gone", "id-bin"] }));

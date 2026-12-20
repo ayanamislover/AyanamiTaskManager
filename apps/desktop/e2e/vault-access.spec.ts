@@ -143,6 +143,18 @@ test("分组、按项目限定范围、关掉再打开，Agent 那头立刻生�
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   expect(await names()).toEqual(allowed);
 
+  // 弹窗开着时 Agent 新存了一个：照样算进范围，保存旧的勾选不会把它挤掉（评审 r1 R1-5）。
+  await page.locator(".atm-vault-pill").getByRole("button", { name: "密钥库" }).click();
+  await expect(scope.getByText("已选 4 项")).toBeVisible();
+  const stored = await agent.post(`${agentApi()}/secrets`, {
+    data: { project: code, name: "E2E_AGENT_SAVED", value: VALUE },
+  });
+  expect(stored.ok(), await stored.text()).toBeTruthy();
+  await scope.getByRole("checkbox", { name: "E2E_CLOUD_TOKEN" }).click();
+  await scope.getByRole("button", { name: "保存" }).click();
+  await expect(scope).toHaveCount(0);
+  expect(await names()).toEqual(["E2E_AGENT_SAVED", "E2E_PEM", "E2E_SSH_LONDON", "E2E_SSH_TOKYO"]);
+
   // 密钥库页里改成全部。
   await nav.nth(1).click();
   await page.getByRole("tab", { name: "项目授权" }).click();
@@ -161,7 +173,7 @@ test("分组、按项目限定范围、关掉再打开，Agent 那头立刻生�
     version: number;
   }>;
   for (const { id, name, version } of items)
-    if (NAMES.includes(name) || name === "E2E_PEM")
+    if (name.startsWith("E2E_"))
       await request.delete(`${apiUrl}/vault/items/${encodeURIComponent(id)}?version=${version}`, {
         headers,
       });

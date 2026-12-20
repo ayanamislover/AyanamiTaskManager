@@ -94,63 +94,69 @@ export function VaultEditor({
           </button>
         </header>
         <form className="atm-dialog-form" noValidate onSubmit={(event) => void submit(event)}>
-          <div className="atm-modal-body atm-form">
-            <div className="atm-field">
-              <label htmlFor="vault-item-name">{t.editor.name}</label>
-              <input
-                id="vault-item-name"
-                data-dialog-autofocus=""
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={t.editor.namePlaceholder}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-              />
-            </div>
-            {item?.binary ? null : (
+          {/* 保存途中锁住：这时再改的内容会随弹窗关掉而丢（评审 r1 R1-7）。 */}
+          <fieldset className="atm-dialog-form" disabled={saving}>
+            <div className="atm-modal-body atm-form">
               <div className="atm-field">
-                <label htmlFor="vault-item-value">{t.editor.value}</label>
-                {/* 多行的密钥（SSH 私钥）要保得住换行，所以是文本域；内容用圆点遮住。 */}
-                <textarea
-                  id="vault-item-value"
-                  className="atm-vault-secret"
+                <label htmlFor="vault-item-name">{t.editor.name}</label>
+                <input
+                  id="vault-item-name"
+                  data-dialog-autofocus=""
                   autoComplete="off"
                   spellCheck={false}
-                  rows={3}
-                  placeholder={item ? t.editor.unchanged : ""}
-                  value={value}
-                  onChange={(event) => setValue(event.target.value)}
+                  placeholder={t.editor.namePlaceholder}
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
                 />
               </div>
-            )}
-            <div className="atm-field">
-              <label htmlFor="vault-item-group">{t.groups.label}</label>
-              <AtmSelect
-                id="vault-item-group"
-                ariaLabel={t.groups.label}
-                value={choice}
-                options={[
-                  { value: "=", label: t.groups.none },
-                  ...groups.map((g) => ({ value: `=${g}`, label: g })),
-                  { value: NEW_GROUP, label: t.groups.create },
-                ]}
-                onChange={setChoice}
-              />
-            </div>
-            {choice === NEW_GROUP ? (
+              {item?.binary ? null : (
+                <div className="atm-field">
+                  <label htmlFor="vault-item-value">{t.editor.value}</label>
+                  {/* 多行的密钥（SSH 私钥）要保得住换行，所以是文本域；内容用圆点遮住，
+                    同密码框一样复制不出去。 */}
+                  <textarea
+                    id="vault-item-value"
+                    className="atm-vault-secret"
+                    autoComplete="off"
+                    spellCheck={false}
+                    rows={3}
+                    placeholder={item ? t.editor.unchanged : ""}
+                    value={value}
+                    onChange={(event) => setValue(event.target.value)}
+                    onCopy={(event) => event.preventDefault()}
+                    onCut={(event) => event.preventDefault()}
+                  />
+                </div>
+              )}
               <div className="atm-field">
-                <label htmlFor="vault-item-new-group">{t.groups.name}</label>
-                <input
-                  id="vault-item-new-group"
-                  maxLength={VAULT_GROUP_MAX}
-                  autoComplete="off"
-                  value={newGroup}
-                  onChange={(event) => setNewGroup(event.target.value)}
+                <label htmlFor="vault-item-group">{t.groups.label}</label>
+                <AtmSelect
+                  id="vault-item-group"
+                  ariaLabel={t.groups.label}
+                  value={choice}
+                  options={[
+                    { value: "=", label: t.groups.none },
+                    ...groups.map((g) => ({ value: `=${g}`, label: g })),
+                    { value: NEW_GROUP, label: t.groups.create },
+                  ]}
+                  onChange={setChoice}
                 />
               </div>
-            ) : null}
-            <MutationErrorAlert errors={[error]} />
-          </div>
+              {choice === NEW_GROUP ? (
+                <div className="atm-field">
+                  <label htmlFor="vault-item-new-group">{t.groups.name}</label>
+                  <input
+                    id="vault-item-new-group"
+                    maxLength={VAULT_GROUP_MAX}
+                    autoComplete="off"
+                    value={newGroup}
+                    onChange={(event) => setNewGroup(event.target.value)}
+                  />
+                </div>
+              ) : null}
+              <MutationErrorAlert errors={[error]} />
+            </div>
+          </fieldset>
           <footer className="atm-modal-foot">
             <button type="button" className="atm-button" onClick={close}>
               {all.common.cancel}

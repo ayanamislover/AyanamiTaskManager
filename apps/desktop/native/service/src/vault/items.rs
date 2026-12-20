@@ -168,7 +168,6 @@ fn expires(now: &str) -> String {
 /// 当前行（第 3 步要复制进历史的那一份）。
 pub(super) struct Current {
     pub(super) name: String,
-    pub(super) group: String,
     pub(super) kind: Kind,
     pub(super) lk_ver: u32,
     pub(super) version: i64,
@@ -178,7 +177,7 @@ pub(super) struct Current {
 pub(super) fn current(tx: &Transaction<'_>, id: &str) -> Result<Option<Current>, DomainError> {
     let row = tx
         .query_row(
-            "SELECT name, kind, lk_ver, version, nonce, cipher, grp FROM vault_items WHERE id = ?1",
+            "SELECT name, kind, lk_ver, version, nonce, cipher FROM vault_items WHERE id = ?1",
             [id],
             |r| {
                 Ok((
@@ -188,16 +187,14 @@ pub(super) fn current(tx: &Transaction<'_>, id: &str) -> Result<Option<Current>,
                     r.get::<_, i64>(3)?,
                     r.get::<_, Vec<u8>>(4)?,
                     r.get::<_, Vec<u8>>(5)?,
-                    r.get::<_, String>(6)?,
                 ))
             },
         )
         .optional()
         .map_err(store_failed)?;
-    row.map(|(name, kind, lk_ver, version, nonce, cipher, group)| {
+    row.map(|(name, kind, lk_ver, version, nonce, cipher)| {
         Ok(Current {
             name,
-            group,
             kind: Kind::parse(&kind).ok_or_else(crypto_failed)?,
             lk_ver,
             version,
@@ -538,8 +535,9 @@ impl Service {
         )
     }
 
-    /// 移动分组的实现；`pick` 在写事务里核对发起方并给出条目。不动值、版本号与历史，也不改变哪些项目能取用；
-    /// 在同步时这些条目各分一个新的同步版本，让另一台电脑也收到。返回真正换了组的条数。
+    /// 移动分组的实现；`pick` 在写事务里核对发起方并给出条目。只改本机这一列：不动值、版本号与历史，不改变哪些项目能
+    /// 取用，也不同步——条目按整条取较新，为分组生成新版本会让没改过的旧值盖过另一台电脑的新值（评审 r1 R1-1）。
+    /// 返回真正换了组的条数。
     pub(super) fn group_items(
         &self,
         principal: &Principal,
@@ -551,7 +549,6 @@ impl Service {
         let _serial = vault.serialize();
         let v = vault.clone();
         let keys = vault.snapshot()?;
-        let hooks = vault.hooks();
         let who = audit::principal_kind(principal);
         let now = self.vault_now();
         self.store()
@@ -575,13 +572,6 @@ impl Service {
                         params![id, group],
                     )
                     .map_err(store_failed)?;
-                    hooks.sync_on_write(
-                        tx,
-                        &WriteChange {
-                            item_id: id.clone(),
-                            kind: WriteKind::Update,
-                        },
-                    )?;
                     moved.push(id);
                 }
                 if !moved.is_empty() {
@@ -599,7 +589,6 @@ impl Service {
                         Outcome::Ok,
                     )
                     .map_err(store_failed)?;
-                    check_invariants(tx, hooks.phase_b())?;
                 }
                 Ok(moved.len())
             })

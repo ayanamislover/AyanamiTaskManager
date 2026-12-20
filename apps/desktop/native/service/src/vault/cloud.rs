@@ -30,7 +30,7 @@ pub use atm_vault::local::{Kind, Sealed};
 
 use super::hooks::{SyncHooks, WriteChange, WriteKind};
 use super::items::{
-    check_note, check_value, current, group_name, name_taken, next_version, to_history, valid_name,
+    check_note, check_value, current, name_taken, next_version, to_history, valid_name,
 };
 use super::keys::{active_or_init, prepare_init, require_keys};
 use super::lk_active;
@@ -157,8 +157,6 @@ pub(super) fn consistent(tx: &Transaction<'_>) -> Result<bool, DomainError> {
 pub struct Body {
     pub name: String,
     pub kind: Kind,
-    /// 分组（空的是未分组）。3.6 的电脑不写这一项：`None`，本机的分组不动。
-    pub group: Option<String>,
     pub sealed: Sealed,
 }
 
@@ -286,7 +284,6 @@ impl Service {
                         Ok(Some(Some(Body {
                             name: old.name,
                             kind: old.kind,
-                            group: Some(old.group),
                             sealed,
                         })))
                     }
@@ -455,14 +452,12 @@ impl Service {
                 };
                 let version = next_version(tx, &now)?;
                 let size = plain.value.len() as i64;
-                let group = body.group.as_deref().and_then(group_name);
                 match &old {
                     Some(old) => {
                         to_history(tx, id, old, if conflict { "RECONCILE" } else { "OVERWRITTEN" }, &now)?;
                         tx.execute(
                             "UPDATE vault_items SET name = ?1, size = ?2, binary = ?3, mode = 'SYNCED', vrev = ?4,
-                                                    lk_ver = ?5, nonce = ?6, cipher = ?7, version = ?8, updated_at = ?9,
-                                                    grp = coalesce(?11, grp)
+                                                    lk_ver = ?5, nonce = ?6, cipher = ?7, version = ?8, updated_at = ?9
                              WHERE id = ?10",
                             params![
                                 body.name,
@@ -474,8 +469,7 @@ impl Service {
                                 sealed.cipher,
                                 version,
                                 now,
-                                id,
-                                group
+                                id
                             ],
                         )
                         .map_err(store_failed)?;
@@ -483,8 +477,8 @@ impl Service {
                     None => {
                         tx.execute(
                             "INSERT INTO vault_items (id, name, kind, size, binary, mode, vrev, lk_ver, nonce, cipher,
-                                                      version, created_at, updated_at, grp)
-                             VALUES (?1, ?2, ?3, ?4, ?5, 'SYNCED', ?6, ?7, ?8, ?9, ?10, ?11, ?11, coalesce(?12, ''))",
+                                                      version, created_at, updated_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5, 'SYNCED', ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
                             params![
                                 id,
                                 body.name,
@@ -496,8 +490,7 @@ impl Service {
                                 sealed.nonce,
                                 sealed.cipher,
                                 version,
-                                now,
-                                group
+                                now
                             ],
                         )
                         .map_err(store_failed)?;
