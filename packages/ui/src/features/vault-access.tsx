@@ -7,7 +7,7 @@ import { Presence } from "../components/presence.js";
 import type { Notify } from "../contracts.js";
 import { useI18n } from "../i18n/index.js";
 import { InfoTip, Switch, VAULT_ACCESS_KEY, VAULT_QUERY_KEY } from "./vault-parts.js";
-import { usableItems, VaultScopeModal, type VaultChoice } from "./vault-scope.js";
+import { applyVaultChoice, usableItems, VaultScopeModal, type VaultChoice } from "./vault-scope.js";
 
 type Project = { code: string; name: string };
 type Change = { code: string; allow: boolean; choice?: VaultChoice };
@@ -28,11 +28,8 @@ function useVaultAccess(client: AyanamiClient, notify: Notify) {
           client.listVaultAccess(),
           client.listVaultItems(),
         ]);
-        const saved = new Set(rows.find((p) => p.code === code)?.itemIds);
-        const itemIds = usableItems(items)
-          .map((item) => item.id)
-          .filter((id) => choice.get(id) ?? saved.has(id));
-        scope = { scope: "SELECTED", itemIds };
+        const saved = rows.find((p) => p.code === code);
+        scope = { scope: "SELECTED", ...applyVaultChoice(saved, choice, usableItems(items)) };
       }
       return client.setVaultAccess(code, allow, scope);
     },
@@ -59,8 +56,9 @@ function useVaultAccess(client: AyanamiClient, notify: Notify) {
     toggle: (project: Project, allow: boolean) => {
       const last = row(project.code);
       change.reset();
-      if (allow && (!last || (last.scope === "SELECTED" && !last.itemIds.length)))
-        setEditing(project);
+      const nothing =
+        !last || (last.scope === "SELECTED" && !last.itemIds.length && !last.groups.length);
+      if (allow && nothing) setEditing(project);
       else change.mutate({ code: project.code, allow });
     },
     modal: (

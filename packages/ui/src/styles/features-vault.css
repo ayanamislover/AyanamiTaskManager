@@ -228,6 +228,12 @@
   font-weight: 600;
   cursor: pointer;
 }
+.atm-vault-picker-later {
+  margin-left: auto;
+  color: var(--atm-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
 .atm-vault-picker-items {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

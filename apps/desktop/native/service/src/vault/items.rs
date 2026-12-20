@@ -485,6 +485,10 @@ impl Service {
                     ],
                 )
                 .map_err(store_failed)?;
+                // Agent 换了分组：它自己的项目照旧能用。
+                if let Some(project) = &origin.project_id {
+                    super::access::select_for(tx, project, &id)?;
+                }
                 let change = WriteChange { item_id: id.clone(), kind: WriteKind::Update };
                 finish_by(tx, hooks.as_ref(), change, Action::ItemUpdate, who, &now, &origin)?;
                 Ok(Written { id, version })
@@ -535,7 +539,7 @@ impl Service {
         self.vault_refusal_audit(principal, Action::ItemDelete, Some(id), result)
     }
 
-    /// `PUT /api/v1/vault/groups`：把条目移到一个分组（空的是移出分组）。改名、解散分组也是它：对组里的全部条目调一次。
+    /// `PUT /api/v1/vault/groups`：把条目移到一个分组（空的是移出分组）。整组改名、解散是 [`Service::vault_rename_group`]。
     pub fn vault_group_items(
         &self,
         principal: &Principal,
@@ -550,9 +554,8 @@ impl Service {
         )
     }
 
-    /// 移动分组的实现；`pick` 在写事务里核对发起方并给出条目。只改本机这一列：不动值、版本号与历史，不改变哪些项目能
-    /// 取用，也不同步——条目按整条取较新，为分组生成新版本会让没改过的旧值盖过另一台电脑的新值（评审 r1 R1-1）。
-    /// 返回真正换了组的条数。
+    /// 移动分组的实现；`pick` 在写事务里核对发起方并给出条目。只改本机这一列：不动值、版本号与历史，也不同步——条目按整条取较新，为分组生成新版本会让没改过的旧值盖过另一台电脑的新值（评审 r1 R1-1）。
+    /// 授权了分组的项目随之能用或不能用；Agent 移动的，它自己的项目照旧能用。返回真正换了组的条数。
     pub(super) fn group_items(
         &self,
         principal: &Principal,
@@ -587,6 +590,9 @@ impl Service {
                         params![id, group],
                     )
                     .map_err(store_failed)?;
+                    if let Some(project) = &origin.project_id {
+                        super::access::select_for(tx, project, &id)?;
+                    }
                     moved.push(id);
                 }
                 if !moved.is_empty() {

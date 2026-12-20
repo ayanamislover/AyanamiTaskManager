@@ -1475,7 +1475,7 @@ fn downgrade_to_v1(db: &Path) {
                       AND name NOT IN ('sync_state', 'sync_processed', 'sync_published'))
                      -- 密钥库阶段 A 的表（迁移 3）。
                      OR name LIKE 'vault\\_%' ESCAPE '\\')
-               AND type IN ('trigger', 'table') ORDER BY type = 'table', name <> 'vault_project_items'",
+               AND type IN ('trigger', 'table') ORDER BY type = 'table', name NOT IN ('vault_project_items', 'vault_project_groups')",
         )
         .unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))

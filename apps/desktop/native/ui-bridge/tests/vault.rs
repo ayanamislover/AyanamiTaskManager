@@ -272,27 +272,56 @@ fn groups_and_project_scopes_go_through_the_bridge() {
     error(&r, 404, "NOT_FOUND");
     assert_eq!(groups(), [Value::Null, Value::Null]);
 
+    // 整组改名、解散。
+    let whole = |from: &str, to: &str| {
+        let body = json!({"from": from, "group": to});
+        w.call("PUT", "/api/v1/vault/groups", Some(body))
+    };
+    w.ok(
+        "PUT",
+        "/api/v1/vault/groups",
+        Some(json!({"itemIds": [a["id"]], "group": "旧"})),
+        200,
+    );
+    assert_eq!(whole("旧", "新").body, json!({"moved": 1}));
+    assert_eq!(groups(), [json!("新"), Value::Null]);
+    error(&whole("旧", "新"), 404, "NOT_FOUND");
+    let both = json!({"from": "新", "itemIds": [a["id"]], "group": "x"});
+    let r = w.call("PUT", "/api/v1/vault/groups", Some(both));
+    error(&r, 400, "INVALID_ARGUMENT");
+
     let project = w.project("范围", "SCOPE");
     let url = format!("/api/v1/vault/access/{project}");
     let seen = || -> Value {
         let list = w.get("/api/v1/vault/access");
         let p = &list[0];
-        json!([p["enabled"], p["scope"], p["itemIds"]])
+        json!([p["enabled"], p["scope"], p["itemIds"], p["groups"]])
     };
     for (body, after) in [
-        (json!({"allow": true}), json!([true, "ALL", []])),
+        (json!({"allow": true}), json!([true, "ALL", [], []])),
         (
             json!({"allow": true, "scope": "SELECTED", "itemIds": [a["id"]]}),
-            json!([true, "SELECTED", [a["id"]]]),
+            json!([true, "SELECTED", [a["id"]], []]),
+        ),
+        (
+            json!({"allow": true, "scope": "SELECTED", "itemIds": [b["id"]], "groups": ["新"]}),
+            json!([true, "SELECTED", [b["id"]], ["新"]]),
         ),
         (
             json!({"allow": false}),
-            json!([false, "SELECTED", [a["id"]]]),
+            json!([false, "SELECTED", [b["id"]], ["新"]]),
         ),
-        (json!({"allow": true}), json!([true, "SELECTED", [a["id"]]])),
+        (
+            json!({"allow": true}),
+            json!([true, "SELECTED", [b["id"]], ["新"]]),
+        ),
+        (
+            json!({"allow": true, "scope": "SELECTED", "itemIds": [], "groups": ["新"]}),
+            json!([true, "SELECTED", [], ["新"]]),
+        ),
         (
             json!({"allow": true, "scope": "ALL"}),
-            json!([true, "ALL", []]),
+            json!([true, "ALL", [], []]),
         ),
     ] {
         w.ok("PUT", &url, Some(body), 200);
@@ -301,14 +330,18 @@ fn groups_and_project_scopes_go_through_the_bridge() {
     for bad in [
         json!({"allow": true, "scope": "SELECTED"}),
         json!({"allow": true, "scope": "SELECTED", "itemIds": []}),
+        json!({"allow": true, "scope": "SELECTED", "itemIds": [], "groups": []}),
+        json!({"allow": true, "scope": "SELECTED", "groups": [1]}),
         json!({"allow": true, "scope": "ALL", "itemIds": [a["id"]]}),
+        json!({"allow": true, "scope": "ALL", "groups": ["新"]}),
+        json!({"allow": true, "groups": ["新"]}),
         json!({"allow": true, "scope": "SOME"}),
         json!({"allow": true, "itemIds": [a["id"]]}),
         json!({"allow": false, "scope": "ALL"}),
     ] {
         error(&w.call("PUT", &url, Some(bad)), 400, "INVALID_ARGUMENT");
     }
-    assert_eq!(seen(), json!([true, "ALL", []]));
+    assert_eq!(seen(), json!([true, "ALL", [], []]));
 }
 
 #[test]
