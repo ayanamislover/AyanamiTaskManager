@@ -173,7 +173,7 @@ test("分组、按项目限定范围、关掉再打开，Agent 那头立刻生�
     version: number;
   }>;
   for (const { id, name, version } of items)
-    if (name.startsWith("E2E_"))
+    if ([...NAMES, "E2E_PEM", "E2E_AGENT_SAVED"].includes(name))
       await request.delete(`${apiUrl}/vault/items/${encodeURIComponent(id)}?version=${version}`, {
         headers,
       });

@@ -65,7 +65,9 @@ export function VaultScopeModal({
   const before = new Set(current?.itemIds);
   const isPicked = (id: string) => changes.get(id) ?? before.has(id);
   const [query, setQuery] = useState("");
-  const usable = usableItems(items.data ?? []);
+  // 刷新失败时手里是旧的一份：不照着它授权（评审 r2 R2-3）。
+  const known = items.error ? undefined : items.data;
+  const usable = usableItems(known ?? []);
   const chosen = usable.filter((item) => isPicked(item.id)).map((item) => item.id);
   const groups = groupVaultItems(usable.filter((item) => matchesVaultItem(item, query)));
   const pick = (ids: string[], checked: boolean) =>
@@ -130,7 +132,7 @@ export function VaultScopeModal({
               />
             ) : null}
           </div>
-          {items.data ? (
+          {known ? (
             scope === "ALL" ? (
               <p className="atm-dialog-message">{t.scope.allText(usable.length)}</p>
             ) : groups.length ? (
@@ -191,7 +193,7 @@ export function VaultScopeModal({
           <button
             type="button"
             className="atm-button primary"
-            disabled={pending || !items.data || (scope === "SELECTED" && !chosen.length)}
+            disabled={pending || !known || (scope === "SELECTED" && !chosen.length)}
             onClick={() => onSave(scope === "ALL" ? scope : changes)}
           >
             {current?.enabled ? t.scope.save : t.scope.allow}

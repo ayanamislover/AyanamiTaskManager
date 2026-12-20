@@ -400,6 +400,21 @@ impl Service {
         patch: ItemPatch,
     ) -> Result<Written, DomainError> {
         capability::require(principal, Capability::VaultWrite)?;
+        // 只换分组不是改内容：不产生新版本与历史（评审 r2 R2-1）。
+        if let ItemPatch {
+            version,
+            name: None,
+            value: None,
+            note: None,
+            group: Some(group),
+        } = &patch
+        {
+            self.vault_group_items(principal, vec![id.to_owned()], group)?;
+            return Ok(Written {
+                id: id.to_owned(),
+                version: *version,
+            });
+        }
         self.update_item(principal, id, patch, by_user())
     }
 

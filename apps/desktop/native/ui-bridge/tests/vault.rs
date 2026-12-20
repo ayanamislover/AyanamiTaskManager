@@ -238,6 +238,17 @@ fn groups_and_project_scopes_go_through_the_bridge() {
     let patch = json!({"version": b["version"], "name": "B2", "group": "网站"});
     w.ok("PATCH", &url, Some(patch), 200);
     assert_eq!(groups(), [json!("服务器"), json!("网站")]);
+    // 只换分组：版本与历史都不动。
+    let (version, rows) = (
+        w.get("/api/v1/vault/items")[0]["version"].clone(),
+        w.get("/api/v1/vault/status")["historyRows"].clone(),
+    );
+    let a_url = format!("/api/v1/vault/items/{}", a["id"].as_str().unwrap());
+    let only = json!({"version": version, "group": "网站"});
+    assert_eq!(w.ok("PATCH", &a_url, Some(only), 200)["version"], version);
+    assert_eq!(groups(), [json!("网站"), json!("网站")]);
+    assert_eq!(w.get("/api/v1/vault/items")[0]["version"], version);
+    assert_eq!(w.get("/api/v1/vault/status")["historyRows"], rows);
     let moved = w.ok(
         "PUT",
         "/api/v1/vault/groups",

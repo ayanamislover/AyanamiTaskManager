@@ -535,7 +535,11 @@ fn a_limited_project_sees_only_the_chosen_secrets_and_the_ones_it_saves() {
     let before = w.svc.vault_project_access(&user()).unwrap();
     assert!(
         w.svc
-            .vault_set_project_access(&user(), &w.project, Some(Scope::Selected(vec!["X".into()])))
+            .vault_set_project_access(
+                &user(),
+                &w.project,
+                Some(Scope::Selected(vec!["01JZ0000000000000000000000".into()]))
+            )
             .is_err()
     );
     assert_eq!(w.svc.vault_project_access(&user()).unwrap(), before);
