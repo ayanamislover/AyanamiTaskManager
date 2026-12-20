@@ -116,6 +116,7 @@ fn item(name: &str, kind: Kind, value: &[u8]) -> NewItem {
         value: SecretBytes::new(value.to_vec()),
         note: SecretText::copy_from(""),
         sync: false,
+        group: String::new(),
     }
 }
 

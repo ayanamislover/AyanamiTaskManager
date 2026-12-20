@@ -15,6 +15,7 @@ import { QuickPage } from "../features/quick.js";
 import { SettingsPage } from "../features/settings.js";
 import { GlobalTimelinePage, TimelineEventRow } from "../features/timeline.js";
 import { KnowledgePage, type KnowledgeDraftSeed } from "../features/knowledge.js";
+import { VaultPage } from "../features/vault.js";
 import { useI18n, type I18n } from "../i18n/index.js";
 import { RouteStage, type RouteStageSlot } from "./route-stage.js";
 
@@ -154,6 +155,7 @@ function routePage(
         onDraftConsumed={onKnowledgeDraftConsumed}
       />
     );
+  if (route === "vault") return <VaultPage client={client} notify={notify} />;
   if (route === "settings")
     return (
       <SettingsPage

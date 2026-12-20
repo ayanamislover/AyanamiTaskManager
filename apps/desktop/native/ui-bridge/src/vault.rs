@@ -16,6 +16,7 @@ use crate::input::Input;
 use crate::{Reply, Ui, domain_reply, error_reply};
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::Principal;
+use atm_service::vault::access::Scope;
 use atm_service::vault::items::{ItemPatch, NewItem, Written};
 use atm_service::vault::restore::RestoreWhen;
 use atm_vault::json::Doc;
@@ -52,7 +53,7 @@ pub const WRITE_BODY_MAX: usize = atm_vault::limits::b64url_len(atm_vault::limit
     + atm_vault::limits::NOTE_MAX * 6
     + 1024;
 
-/// 写入正文的解析预算（评审 r3 P2-02）：一层对象、至多六个字段。单个字符串不另设更紧的上限：值超过
+/// 写入正文的解析预算（评审 r3 P2-02）：一层对象、至多七个字段。单个字符串不另设更紧的上限：值超过
 /// `FILE_MAX` 时要由服务按明文字节报 `VAULT_ITEM_TOO_LARGE`（契约），而不是在解析时报正文不合格。
 const WRITE_JSON: atm_vault::json::Limits = atm_vault::json::Limits {
     input: WRITE_BODY_MAX,
@@ -68,7 +69,15 @@ pub(crate) fn takes_secret_body(n: u16) -> bool {
 }
 
 /// 写入路由正文里认得的字段（其余一律拒绝，同原来的 `deny_unknown_fields`）。
-const WRITE_FIELDS: [&str; 6] = ["name", "kind", "valueBase64", "note", "sync", "version"];
+const WRITE_FIELDS: [&str; 7] = [
+    "name",
+    "kind",
+    "valueBase64",
+    "note",
+    "sync",
+    "version",
+    "group",
+];
 
 /// 写入路由的正文（评审 r2 P1-03）：用会清零的 [`atm_vault::json::parse_strict`] 解析请求体，不经 serde。
 /// 字符串不经 serde_json 的临时缓冲；解析到一半失败、字段检查不通过、服务拒绝时，已经解出的字符串（值的 base64
@@ -144,6 +153,7 @@ impl WriteBody {
         self.str("valueBase64")?;
         self.str("note")?;
         self.bool("sync")?;
+        self.str("group")?;
         self.i64("version")?;
         Ok(())
     }
@@ -163,6 +173,7 @@ pub(crate) fn write(ui: &Ui, p: &Principal, n: u16, i: &Input, body: Option<&[u8
                     value: b.value()?.ok_or_else(|| invalid("valueBase64"))?,
                     note: b.note()?.unwrap_or_default(),
                     sync: b.bool("sync")?.unwrap_or(false),
+                    group: b.str("group")?.unwrap_or_default().to_owned(),
                 };
                 svc(s.vault_create_item(p, item)).map(|w| Reply::created(written(w)))
             }
@@ -172,6 +183,7 @@ pub(crate) fn write(ui: &Ui, p: &Principal, n: u16, i: &Input, body: Option<&[u8
                     name: b.str("name")?.map(str::to_owned),
                     value: b.value()?,
                     note: b.note()?,
+                    group: b.str("group")?.map(str::to_owned),
                 };
                 svc(s.vault_update_item(p, i.param("id"), patch))
                     .map(|w| Reply::ok(json!({ "version": w.version })))
@@ -194,11 +206,24 @@ fn unwired() -> Reply {
     )
 }
 
+/// 正文里的 `itemIds`：至少一个，不多于密钥库装得下的条目数。
+fn item_ids(i: &Input) -> Result<Vec<String>, Reply> {
+    let ids: Option<Vec<String>> = match i.get("itemIds") {
+        Some(Value::Array(ids)) => ids
+            .iter()
+            .map(|id| id.as_str().map(str::to_owned))
+            .collect(),
+        _ => None,
+    };
+    ids.filter(|ids| (1..=atm_vault::limits::ITEMS_LOCAL_MAX).contains(&ids.len()))
+        .ok_or_else(|| invalid("itemIds"))
+}
+
 fn need_version(i: &Input) -> Result<i64, Reply> {
     i.i64("version").ok_or_else(|| invalid("version"))
 }
 
-/// 路由编号见 `atm_http::rest::ROUTES` 的 #123～#132、#135～#138（#125、#126 带值，走 [`write`]，不经通用正文）。
+/// 路由编号见 `atm_http::rest::ROUTES` 的 #123～#132、#135～#138、#142（#125、#126 带值，走 [`write`]，不经通用正文）。
 pub(crate) fn route(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
     let s = &ui.svc;
     match n {
@@ -242,8 +267,25 @@ pub(crate) fn route(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
             let Some(Value::Bool(allow)) = i.get("allow") else {
                 return Err(invalid("allow"));
             };
-            svc(s.vault_set_project_access(p, i.param("code"), *allow))
+            // `scope` 只在授权时给：`ALL`，或 `SELECTED` 加至少一个 `itemIds`；不给时沿用上次的范围。
+            let scope = match (allow, i.get("scope"), i.get("itemIds")) {
+                (false, None, None) => None,
+                (true, None, None) => Some(Scope::Keep),
+                (true, Some(Value::String(s)), None) if s == "ALL" => Some(Scope::All),
+                (true, Some(Value::String(s)), Some(_)) if s == "SELECTED" => {
+                    Some(Scope::Selected(item_ids(i)?))
+                }
+                _ => return Err(invalid("scope")),
+            };
+            svc(s.vault_set_project_access(p, i.param("code"), scope))
                 .map(|()| Reply::ok(json!({})))
+        }
+        142 => {
+            let Some(Value::String(group)) = i.get("group") else {
+                return Err(invalid("group"));
+            };
+            svc(s.vault_group_items(p, item_ids(i)?, group))
+                .map(|moved| Reply::ok(json!({ "moved": moved })))
         }
         _ => Err(unwired()),
     }

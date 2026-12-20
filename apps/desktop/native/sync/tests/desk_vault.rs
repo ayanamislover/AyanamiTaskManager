@@ -74,6 +74,7 @@ fn create(w: &World, name: &str, value: &str, note: &str) -> String {
                 value: SecretBytes::new(value.as_bytes().to_vec()),
                 note: SecretText::copy_from(note),
                 sync: false,
+                group: String::new(),
             },
         )
         .unwrap()
@@ -464,6 +465,7 @@ fn a_secret_travels_between_two_computers_and_never_in_the_clear() {
                 value: SecretBytes::new(format!("{MARK}-dup").into_bytes()),
                 note: SecretText::copy_from(MARK),
                 sync: false,
+                group: String::new(),
             },
         )
         .unwrap_err();
@@ -662,6 +664,7 @@ fn a_large_item_resumes_after_a_rate_limit_without_rewriting_or_orphaning_shards
                 value: SecretBytes::new(value.clone()),
                 note: SecretText::copy_from(""),
                 sync: false,
+                group: String::new(),
             },
         )
         .unwrap();
@@ -849,6 +852,45 @@ fn publish(relay: &MemoryRelay, id: &str, vrev: &str, body: Option<(&str, &str)>
     relay.put_raw(&sealed.head.key, sealed.head.data.clone());
 }
 
+/// 分组只在本机（评审 r1 R1-1～R1-3）：移动分组不产生待传，盖不掉另一台电脑的新值，也不让删掉的条目回来；收到新值时
+/// 本机的分组不变。
+#[test]
+fn moving_a_group_never_competes_with_the_other_computer() {
+    let relay = MemoryRelay::new(false);
+    let a = vault_world("desk-vault-group-a", &[]);
+    let b = vault_world("desk-vault-group-b", &[]);
+    let (ca, cb) = (fixed_member(&a, &relay, 1), fixed_member(&b, &relay, 2));
+    let (kept, gone) = (create(&a, "KEPT", "v1", ""), create(&a, "GONE", "v1", ""));
+    ca.sync_now().unwrap();
+    cb.sync_now().unwrap();
+    // A 换值、删除之后，还没收到的 B 整理分组。
+    set_value(&a, "KEPT", "v2");
+    delete(&a, "GONE");
+    ca.sync_now().unwrap();
+    let before = item(&b, "KEPT").unwrap()["version"].clone();
+    let moved = b
+        .service
+        .vault_group_items(&user(), vec![kept, gone], "服务器")
+        .unwrap();
+    assert_eq!(moved, 2);
+    assert_eq!(item(&b, "KEPT").unwrap()["version"], before);
+    assert_eq!(scalar(&b, "SELECT count(*) FROM vault_item_history"), 0);
+    assert_eq!(
+        scalar(&b, "SELECT count(*) FROM vault_sync WHERE pending = 1"),
+        0
+    );
+    for _ in 0..2 {
+        cb.sync_now().unwrap();
+        ca.sync_now().unwrap();
+    }
+    for w in [&a, &b] {
+        assert_eq!(value_of(w, "KEPT").0, "v2");
+        assert!(item(w, "GONE").is_none());
+    }
+    assert_eq!(item(&b, "KEPT").unwrap()["group"], "服务器");
+    assert_eq!(item(&a, "KEPT").unwrap()["group"], Value::Null);
+}
+
 /// 远端墓碑放出名字之后，先放着的同名新条目下一轮就落库，不需要别的写入（评审 R1-1；R2-6 改成确定的）：
 ///
 /// 固定的空间密钥与预先选好的两个条目 ID：新条目 Y 的 V 排在旧条目 X 前面（用例先断言这个顺序）。另一台电脑删掉
@@ -956,6 +998,7 @@ fn a_large_item_is_received_in_one_round_while_every_read_is_rate_limited() {
                 value: SecretBytes::new(value.clone()),
                 note: SecretText::copy_from(""),
                 sync: false,
+                group: String::new(),
             },
         )
         .unwrap();
@@ -1099,6 +1142,7 @@ fn a_large_item_is_received_across_rounds_under_a_real_token_bucket() {
                 value: SecretBytes::new(value.clone()),
                 note: SecretText::copy_from(""),
                 sync: false,
+                group: String::new(),
             },
         )
         .unwrap();

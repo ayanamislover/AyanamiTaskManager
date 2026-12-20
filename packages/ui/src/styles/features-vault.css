@@ -1,0 +1,310 @@
+/* 「密钥库」页、项目页的授权开关与范围弹窗（ATM-D-810）。 */
+.atm-vault-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+.atm-vault-title h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.atm-panel > .atm-inline-error {
+  margin: 0 20px 10px;
+}
+.atm-vault-layout {
+  display: grid;
+  grid-template-columns: 212px minmax(0, 1fr);
+  align-items: start;
+  gap: 18px;
+}
+.atm-vault-groups {
+  display: grid;
+  gap: 2px;
+  max-height: max(360px, calc(100vh - 220px));
+  padding: 10px;
+  overflow-y: auto;
+}
+.atm-vault-groups button {
+  display: flex;
+  min-width: 0;
+  min-height: 38px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: var(--atm-radius-row);
+  color: var(--atm-text-muted);
+  background: transparent;
+  text-align: left;
+}
+.atm-vault-groups button > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.atm-vault-groups button[aria-current="true"] {
+  color: var(--atm-control-text);
+  background: var(--atm-control-fill);
+  font-weight: 600;
+}
+.atm-vault-items-head {
+  min-height: 60px;
+  padding: 12px 20px 10px;
+}
+.atm-vault-items-head .atm-vault-title > input {
+  margin: 0 4px 0 0;
+}
+.atm-vault-search {
+  width: min(260px, 46%);
+}
+.atm-vault-selection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--atm-text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+/* 列表自己滚：几十个密钥时，搜索框与「移到分组」也留在原处。 */
+.atm-vault-list {
+  align-content: start;
+  max-height: max(320px, calc(100vh - 290px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.atm-vault-row {
+  gap: 4px 16px;
+}
+.atm-vault-row > label {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  align-self: stretch;
+  cursor: pointer;
+}
+.atm-vault-row > label > input {
+  flex: none;
+  margin: 0;
+}
+.atm-vault-row > label > span {
+  min-width: 0;
+}
+.atm-vault-row > label > span > span {
+  display: block;
+}
+.atm-vault-row[data-picked="true"] {
+  background: var(--atm-hover-strong);
+}
+/* 选中行的底色与按钮底色相同，按钮换成白底才看得出边界。 */
+.atm-vault-row[data-picked="true"] .atm-icon-button {
+  background-color: var(--atm-surface);
+}
+.atm-vault-row-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+/* 点「显示」之后的值：与损坏页的命令框同一种写法，长的在框里滚。 */
+.atm-vault-value {
+  grid-column: 1 / -1;
+  max-height: 160px;
+  margin: 4px 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--atm-border);
+  border-radius: var(--atm-radius-row);
+  color: var(--atm-text);
+  background: var(--atm-bg);
+  font: 12px/1.65 var(--atm-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  /* 选不中：Ctrl+C 会绕过「复制」，把值留进剪贴板历史（评审 r1 R1-1）。 */
+  user-select: none;
+}
+.atm-vault-empty {
+  padding: 4px 20px 22px;
+}
+/* 输入值的文本域：要能放多行，又不能让人看见。 */
+.atm-field textarea.atm-vault-secret {
+  font-family: var(--atm-mono);
+  -webkit-text-security: disc;
+}
+.atm-field textarea.atm-vault-secret:placeholder-shown {
+  font-family: inherit;
+  -webkit-text-security: none;
+}
+.atm-vault-editor {
+  width: min(500px, 100%);
+  /* 分组下拉的弹层可以伸出弹窗，不把弹窗撑出滚动条。 */
+  overflow: visible;
+}
+
+/* 开关 */
+.atm-switch {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--atm-control-border);
+  transition: background-color var(--atm-duration-hover) var(--atm-ease-hover);
+}
+.atm-switch > span {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(90 60 130 / 0.3);
+  transition: transform var(--atm-duration-hover) var(--atm-ease-out);
+}
+.atm-switch[aria-checked="true"] {
+  background: var(--atm-primary-fill);
+}
+.atm-switch[aria-checked="true"] > span {
+  transform: translateX(16px);
+}
+
+/* 项目页标题行：左半边点开改范围，右半边是开关；看起来是一个按钮。 */
+.atm-vault-pill {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  padding-right: 9px;
+  border-radius: var(--atm-radius-control);
+  background: var(--atm-control-fill);
+}
+.atm-vault-pill > .atm-button {
+  padding-right: 11px;
+  background-color: transparent;
+}
+.atm-vault-pill-scope {
+  padding-left: 8px;
+  border-left: 1px solid var(--atm-control-border);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 范围弹窗 */
+.atm-vault-scope {
+  width: min(720px, 100%);
+}
+.atm-vault-scope-bar {
+  display: flex;
+  min-height: 38px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.atm-vault-scope-bar > .atm-filter {
+  width: min(240px, 46%);
+}
+.atm-vault-picker {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  height: min(420px, calc(100dvh - 320px));
+  margin-inline: -10px;
+  padding-inline: 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.atm-vault-picker-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 10px;
+  background: var(--atm-surface);
+  font-weight: 600;
+  cursor: pointer;
+}
+.atm-vault-picker-items {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 8px;
+}
+.atm-vault-picker-items > label {
+  display: flex;
+  min-width: 0;
+  min-height: 34px;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 10px;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.atm-vault-picker-items > label[data-picked="true"] {
+  background: var(--atm-hover-strong);
+}
+.atm-vault-picker-items > label > span {
+  overflow: hidden;
+  font: 12px var(--atm-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.atm-vault-picker input {
+  flex: none;
+  margin: 0;
+}
+.atm-vault-picked {
+  margin-right: auto;
+  align-self: center;
+  color: var(--atm-text-muted);
+  font-size: 12px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .atm-vault-groups button:not([aria-current="true"]):hover,
+  .atm-vault-row:not([data-picked="true"]):hover,
+  .atm-vault-picker-items > label:not([data-picked="true"]):hover {
+    background: var(--atm-hover);
+  }
+  .atm-vault-pill > .atm-button:hover {
+    background-color: var(--atm-control-fill-hover);
+  }
+}
+@media (max-width: 900px) {
+  .atm-vault-layout,
+  .atm-vault-picker-items {
+    grid-template-columns: 1fr;
+  }
+  .atm-vault-groups {
+    max-height: 220px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .atm-switch > span {
+    transition: none;
+  }
+}
+/* 高对比度模式会把背景色都抹平：开关要靠边框与滑块位置、选中的分组靠边框看出来。 */
+@media (forced-colors: active) {
+  .atm-switch {
+    border: 1px solid ButtonText;
+  }
+  .atm-switch > span {
+    top: 2px;
+    left: 2px;
+    background: ButtonText;
+  }
+  .atm-switch[aria-checked="true"] {
+    background: Highlight;
+  }
+  .atm-switch[aria-checked="true"] > span {
+    background: HighlightText;
+  }
+  .atm-vault-groups button[aria-current="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

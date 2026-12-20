@@ -112,6 +112,7 @@ fn new_item(name: &str, value: &[u8], note: &str) -> NewItem {
         value: SecretBytes::new(value.to_vec()),
         note: SecretText::copy_from(note),
         sync: false,
+        group: String::new(),
     }
 }
 

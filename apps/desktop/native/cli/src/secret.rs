@@ -1,4 +1,4 @@
-//! `atm secret list` / `run` / `set`（ATM-D-805、ATM-D-807；规格 docs/secrets-vault.md §13）：Agent 在自己的终端里带着密钥
+//! `atm secret list` / `run` / `set` / `group`（ATM-D-805、ATM-D-807、ATM-D-810；规格 docs/secrets-vault.md §13）：Agent 在自己的终端里带着密钥
 //! 跑命令，或者自己存密钥。
 //!
 //! 项目由当前目录认（同 begin），或用 `--project` 写明；用户在设置里授权过这个项目才给。值只进那条命令的环境变量，
@@ -36,11 +36,14 @@ struct Set {
     source: Source,
     base64: bool,
     replace: bool,
+    group: Option<String>,
 }
 
 pub struct Request {
     project: Option<String>,
     set: Option<Set>,
+    /// `group`：（分组，条目名）。
+    group: Option<(String, Vec<String>)>,
     /// （环境变量名，条目名）。
     vars: Vec<(String, String)>,
     /// `run` 的命令；`list` 为空。
@@ -53,11 +56,13 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
         Some(("list", rest)) => (true, rest),
         Some(("run", rest)) => (false, rest),
         Some(("set", rest)) => return parse_set(rest),
+        Some(("group", rest)) => return parse_group(rest),
         _ => return Err(i18n::needs_subcommand("secret")),
     };
     let mut r = Request {
         project: None,
         set: None,
+        group: None,
         vars: Vec::new(),
         command: Vec::new(),
     };
@@ -106,9 +111,39 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
     Ok(r)
 }
 
+/// `group <分组> <名字>…`；分组写 `""` 是移出分组。
+fn parse_group(args: &[String]) -> Result<Request, String> {
+    let (mut project, mut words) = (None, Vec::new());
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if let Some(code) = arg.strip_prefix("--project=") {
+            project = Some(code.to_owned());
+        } else if arg == "--project" {
+            let code = rest.next().ok_or_else(|| i18n::missing_value("project"))?;
+            project = Some(code.clone());
+        } else if arg.starts_with('-') {
+            return Err(i18n::unknown_option(arg.trim_start_matches('-')));
+        } else {
+            words.push(arg.clone());
+        }
+    }
+    if words.len() < 2 {
+        return Err(i18n::SECRET_GROUP_NEEDS.get().to_owned());
+    }
+    let group = words.remove(0);
+    Ok(Request {
+        project,
+        set: None,
+        group: Some((group, words)),
+        vars: Vec::new(),
+        command: Vec::new(),
+    })
+}
+
 /// `set` 的参数。看不懂的参数不回显：可能正是写错位置的值。
 fn parse_set(args: &[String]) -> Result<Request, String> {
     let (mut project, mut name, mut file, mut key, mut variable) = (None, None, None, None, None);
+    let mut group = None;
     let (mut base64, mut replace) = (false, false);
     let mut i = 0;
     while i < args.len() {
@@ -122,6 +157,7 @@ fn parse_set(args: &[String]) -> Result<Request, String> {
             "--from-file" => &mut file,
             "--key" => &mut key,
             "--from-env" => &mut variable,
+            "--group" => &mut group,
             "--base64" | "--replace" if inline.is_none() => {
                 if option == "--base64" {
                     base64 = true;
@@ -168,7 +204,9 @@ fn parse_set(args: &[String]) -> Result<Request, String> {
             source,
             base64,
             replace,
+            group,
         }),
+        group: None,
         vars: Vec::new(),
         command: Vec::new(),
     })
@@ -247,12 +285,10 @@ fn store(out: Out, set: Set, project: Option<String>) -> i32 {
         "replace": set.replace,
         "agent_id": crate::AGENT_ID,
     });
-    if let Some(project) = project {
-        body["project"] = json!(project);
+    if let Some(group) = &set.group {
+        body["group"] = json!(group);
     }
-    if let Some(cwd) = current_dir() {
-        body["cwd"] = json!(cwd);
-    }
+    locate(&mut body, project.as_deref(), current_dir().as_deref());
     let answer = call(&target, "POST", "/api/v1/secrets", Some(&body));
     atm_vault::plain::scrub_json(&mut body);
     match answer {
@@ -271,6 +307,15 @@ fn store(out: Out, set: Set, project: Option<String>) -> i32 {
     }
 }
 
+/// 请求里写明项目与当前目录。
+fn locate(body: &mut Value, project: Option<&str>, cwd: Option<&str>) {
+    for (key, value) in [("project", project), ("cwd", cwd)] {
+        if let Some(value) = value {
+            body[key] = json!(value);
+        }
+    }
+}
+
 fn current_dir() -> Option<String> {
     std::env::current_dir()
         .ok()
@@ -286,6 +331,17 @@ pub fn run(out: Out, request: Request) -> i32 {
         Err(why) => return unavailable(out, &why, false),
     };
     let cwd = current_dir();
+    if let Some((group, names)) = &request.group {
+        let mut body = json!({ "group": group, "names": names, "agent_id": crate::AGENT_ID });
+        locate(&mut body, request.project.as_deref(), cwd.as_deref());
+        return match call(&target, "PUT", "/api/v1/secrets/group", Some(&body)) {
+            Ok(value) => {
+                show(out, &value, &[("moved", None)]);
+                OK
+            }
+            Err(failure) => fail(out, failure),
+        };
+    }
     if request.command.is_empty() {
         let path = with_query(
             "/api/v1/secrets",
@@ -301,12 +357,7 @@ pub fn run(out: Out, request: Request) -> i32 {
     }
     let names: Vec<&str> = request.vars.iter().map(|(_, item)| item.as_str()).collect();
     let mut body = json!({ "names": names, "agent_id": crate::AGENT_ID });
-    if let Some(project) = &request.project {
-        body["project"] = json!(project);
-    }
-    if let Some(cwd) = &cwd {
-        body["cwd"] = json!(cwd);
-    }
+    locate(&mut body, request.project.as_deref(), cwd.as_deref());
     let mut answer = match call(&target, "POST", "/api/v1/secrets/use", Some(&body)) {
         Ok(value) => value,
         Err(failure) => return fail(out, failure),
@@ -398,6 +449,29 @@ mod tests {
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn group_takes_a_group_and_names() {
+        let r = p(&["group", "服务器 SSH", "A", "--project", "ATM", "B"])
+            .ok()
+            .unwrap();
+        assert_eq!(r.project.as_deref(), Some("ATM"));
+        assert_eq!(
+            r.group,
+            Some(("服务器 SSH".into(), vec!["A".into(), "B".into()]))
+        );
+        assert_eq!(p(&["group", "", "A"]).ok().unwrap().group.unwrap().0, "");
+        for bad in [
+            &["group"][..],
+            &["group", "G"],
+            &["group", "G", "A", "--project"],
+            &["group", "G", "A", "--x"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+        let set = p(&["set", "A", "--group", "G"]).ok().unwrap().set.unwrap();
+        assert_eq!(set.group.as_deref(), Some("G"));
     }
 
     #[test]

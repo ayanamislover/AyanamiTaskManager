@@ -89,6 +89,9 @@ fn world(name: &str) -> World {
                  VALUES ('IT1', ?1, 'env', 10, 'LOCAL', 1, x'000102030405060708090a0b', ?2, 1, ?3, ?3)",
                 params![NAME, CIPHER, T0],
             )?;
+            tx.execute_batch(
+                "INSERT INTO vault_project_items (project_id, item_id) VALUES ('PA', 'IT1'), ('PB', 'IT1');",
+            )?;
             tx.execute(
                 "INSERT INTO vault_item_history (id, item_id, name, kind, reason, lk_ver, nonce, cipher, bytes, created_at, expires_at)
                  VALUES ('H1', 'IT1', ?1, 'env', 'OVERWRITTEN', 1, x'000102030405060708090a0b', ?2, 31, ?3, ?3)",

@@ -41,6 +41,8 @@ export type VaultItemView = {
   syncedFrom: string | null;
   /** 这一版还没传上去（开着同步、本机刚写、还在等上传）。旧宿主不给。 */
   pending?: boolean;
+  /** 分组名；没分组的为 null。分组只方便挑选，不决定哪些项目能取用。 */
+  group: string | null;
 };
 
 /**
@@ -54,9 +56,10 @@ export type VaultItemCreate = VaultItemValue & {
   name: string;
   kind: VaultItemKind;
   note?: string;
+  group?: string;
 };
 
-export type VaultItemPatch = { version: number; name?: string; note?: string } & (
+export type VaultItemPatch = { version: number; name?: string; note?: string; group?: string } & (
   | VaultItemValue
   | Record<never, never>
 );
@@ -127,12 +130,18 @@ function onTheWire<T extends object>(input: T): Omit<T, "value"> & { valueBase64
 /** 「显示」的响应：文本给 `value`，不是 UTF-8 的给 `valueBase64`。`revealSeconds` 之后界面要遮回。 */
 export type VaultRevealed = VaultItemValue & { revealSeconds: number };
 
-/** 获准取用密钥库的项目（ATM-D-805）。 */
+/** 能取用哪些：全部文本条目（以后新加的也在内），或者只有选中的（ATM-D-810）。 */
+export type VaultScope = { scope: "ALL" } | { scope: "SELECTED"; itemIds: string[] };
+
+/** 授权过的项目（ATM-D-805）；`enabled` 为 false 的已经关掉，范围还记着。 */
 export type VaultProjectAccess = {
   projectId: string;
   code: string;
   name: string;
   grantedAt: string;
+  enabled: boolean;
+  scope: VaultScope["scope"];
+  itemIds: string[];
 };
 
 export function createVaultSurface(request: ClientRequest) {
@@ -162,10 +171,15 @@ export function createVaultSurface(request: ClientRequest) {
         `/api/v1/vault/items/${encodeURIComponent(id)}/copy`,
       ),
     listVaultAccess: () => request<VaultProjectAccess[]>("GET", "/api/v1/vault/access"),
-    setVaultAccess: (code: string, allow: boolean) =>
+    /** `allow` 为 true 又不写范围时，沿用上次的（第一次是全部）。 */
+    setVaultAccess: (code: string, allow: boolean, scope?: VaultScope) =>
       request<Record<string, never>>("PUT", `/api/v1/vault/access/${encodeURIComponent(code)}`, {
         allow,
+        ...scope,
       }),
+    /** 把条目移到一个分组（空字符串是移出分组）；改名、解散分组也是它。 */
+    setVaultGroup: (itemIds: string[], group: string) =>
+      request<{ moved: number }>("PUT", "/api/v1/vault/groups", { itemIds, group }),
     listVaultItemHistory: (id: string) =>
       request<VaultHistoryEntry[]>("GET", `/api/v1/vault/items/${encodeURIComponent(id)}/history`),
     listDeletedVaultItems: () =>

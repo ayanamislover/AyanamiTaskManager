@@ -233,16 +233,19 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   expect(after.description).toBe("changed outside ATM");
   expect(sent.n).toBeGreaterThan(0);
 
-  // 密钥库随同步一起走（ATM-D-797）：在设置页「密钥库」里真点新建，传上去之后条目标「已同步」，「多台电脑」里多一行密钥库；
+  // 密钥库随同步一起走（ATM-D-797）：在「密钥库」页里真点新建，传上去之后密钥标「已同步」，「多台电脑」里多一行密钥库；
   // 立即同步之后云端有它的对象，中继的数据目录里扫不到值。值是用例自己造的测试串。
-  const vault = page.locator("section.atm-settings-vault");
-  await vault.scrollIntoViewIfNeeded();
-  await expect(vault.locator(".atm-sync-lamp")).toHaveText("同步中", { timeout: 15_000 });
+  const vault = await page.context().newPage();
+  await vault.goto("/#vault");
+  await expect(vault.locator(".atm-page-head .atm-sync-lamp")).toHaveText("同步中", {
+    timeout: 15_000,
+  });
   const marker = `e2e-vault-plain-${Date.now()}`;
+  await vault.getByRole("button", { name: "新建密钥" }).first().click();
   await vault.getByRole("textbox", { name: "名称" }).fill("E2E_DESK_SECRET");
   await vault.getByLabel("值", { exact: true }).fill(marker);
   await vault.getByRole("button", { name: "保存" }).click();
-  await expect(page.getByText("已保存").first()).toBeVisible({ timeout: 15_000 });
+  await expect(vault.getByText("已保存").first()).toBeVisible({ timeout: 15_000 });
   const row = vault.locator('[data-vault-item="E2E_DESK_SECRET"]');
   // 传上去之前不标「已同步」（评审 R1-5）：先是「待上传」或已经传完，绝不会是「仅本机」。
   await expect(row.locator(".atm-badge")).toHaveAttribute(
@@ -281,34 +284,34 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   const locked: string[] = [];
   expect(scanFor(resolve("output", "e2e", "data"), marker, locked), "host data").toEqual([]);
   expect(locked.filter((path) => /\.sqlite(-wal)?$/u.test(path))).toEqual([]);
-  await shoot(vault, "vault-sync-panel-zh.png");
+  await shoot(vault.locator(".atm-vault-layout"), "vault-sync-panel-zh.png");
   await shoot(desk, "vault-sync-desk-zh.png", [codeBox.locator(".atm-pairing-code")]);
-  await enPage.reload();
-  const enVault = enPage.locator("section.atm-settings-vault");
+  const enVault = await english.newPage();
+  await enVault.goto("/#vault");
   await expect(enVault.locator('[data-vault-item="E2E_DESK_SECRET"] .atm-badge')).toHaveText(
     "Synced",
     { timeout: 15_000 },
   );
-  await shoot(enVault, "vault-sync-panel-en.png");
+  await shoot(enVault.locator(".atm-vault-layout"), "vault-sync-panel-en.png");
   // 显示：点了才出现，再点收起；页面重新加载后也不留着。复制：提示多久后清除（适配器不碰本机剪贴板）。
-  await expect(page.getByText(marker)).toHaveCount(0);
+  await expect(vault.getByText(marker)).toHaveCount(0);
   await row.getByRole("button", { name: "显示 E2E_DESK_SECRET" }).click();
   await expect(row.locator(".atm-vault-value")).toHaveText(marker);
-  await shoot(vault, "vault-reveal-zh.png");
+  await shoot(vault.locator(".atm-vault-layout"), "vault-reveal-zh.png");
   // 选不中：全选之后的选区里也没有它，Ctrl+C 带不走。
-  await page.keyboard.press("Control+A");
-  const selected = await page.evaluate(() => {
+  await vault.keyboard.press("Control+A");
+  const selected = await vault.evaluate(() => {
     const box = document.querySelector(".atm-vault-value")!;
     getSelection()!.selectAllChildren(box.closest("article")!);
     return getSelection()!.toString();
   });
   expect(selected).toContain("E2E_DESK_SECRET");
   expect(selected).not.toContain(marker);
-  await page.evaluate(() => getSelection()!.removeAllRanges());
+  await vault.evaluate(() => getSelection()!.removeAllRanges());
   await row.getByRole("button", { name: "隐藏 E2E_DESK_SECRET" }).click();
-  await expect(page.getByText(marker)).toHaveCount(0);
+  await expect(vault.getByText(marker)).toHaveCount(0);
   await row.getByRole("button", { name: "复制 E2E_DESK_SECRET" }).click();
-  await expect(page.getByText("已复制，30 秒后从剪贴板清除").first()).toBeVisible();
+  await expect(vault.getByText("已复制，30 秒后从剪贴板清除").first()).toBeVisible();
   // 显示、复制之后本机的数据根里照样没有值。
   const lockedAfter: string[] = [];
   expect(
@@ -317,20 +320,21 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   ).toEqual([]);
   expect(lockedAfter.filter((path) => /\.sqlite(-wal)?$/u.test(path))).toEqual([]);
   // 到时间自动遮回：把页面的时钟拨过去，不真等 30 秒。
-  await page.clock.install();
+  await vault.clock.install();
   await row.getByRole("button", { name: "显示 E2E_DESK_SECRET" }).click();
   await expect(row.locator(".atm-vault-value")).toHaveText(marker);
-  await page.clock.runFor(31_000);
-  await expect(page.getByText(marker)).toHaveCount(0);
-  await page.clock.resume();
+  await vault.clock.runFor(31_000);
+  await expect(vault.getByText(marker)).toHaveCount(0);
+  await vault.clock.resume();
   // 删除要二次确认。
   await row.getByRole("button", { name: "删除 E2E_DESK_SECRET" }).click();
-  await page
-    .getByRole("alertdialog", { name: "删除条目" })
+  await vault
+    .getByRole("alertdialog", { name: "删除密钥" })
     .getByRole("button", { name: "删除" })
     .click();
-  await expect(page.getByText("已删除").first()).toBeVisible({ timeout: 15_000 });
+  await expect(vault.getByText("已删除").first()).toBeVisible({ timeout: 15_000 });
   await expect(row).toHaveCount(0);
+  await vault.close();
 
   // 退出要二次确认，并说明退出后暂时不能重新加入。先取消，再确认。
   await desk.getByRole("button", { name: "退出同步" }).click();

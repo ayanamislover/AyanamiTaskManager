@@ -276,14 +276,14 @@ export function PageHead({
   actions,
 }: {
   title: string;
-  description: string;
+  description?: string;
   actions?: ReactNode;
 }) {
   return (
     <header className="atm-page-head">
       <div>
         <h1>{title}</h1>
-        <p>{description}</p>
+        {description === undefined ? null : <p>{description}</p>}
       </div>
       {actions ? <div className="atm-actions">{actions}</div> : null}
     </header>

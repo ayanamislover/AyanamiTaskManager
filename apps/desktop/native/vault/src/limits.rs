@@ -34,6 +34,8 @@ pub const FILE_MAX: usize = 2_097_152;
 /// 条目名的最大字符数；字符集 `[A-Za-z0-9_.-]`。
 pub const NAME_MAX: usize = 128;
 pub const NOTE_MAX: usize = 2_048;
+/// 分组名的字符数（ATM-D-810）。
+pub const GROUP_MAX: usize = 40;
 pub const ITEMS_LOCAL_MAX: usize = 1_000;
 /// （II）
 pub const SYNC_ITEMS_MAX: usize = 500;

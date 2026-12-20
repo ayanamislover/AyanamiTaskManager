@@ -33,6 +33,7 @@ export function appRouteTitle(
     agents: t.shell.nav.agents,
     timeline: t.shell.nav.timeline,
     knowledge: t.shell.nav.knowledge,
+    vault: t.vault.title,
     settings: t.shell.nav.settings,
   };
   return projectName ?? titles[route] ?? t.shell.nav.workspace;

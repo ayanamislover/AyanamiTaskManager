@@ -32,6 +32,8 @@ export type PromptOptions = {
   label: string;
   confirmLabel: string;
   placeholder?: string;
+  /** 打开时已经填好的内容（改名）。 */
+  initial?: string;
   multiline?: boolean;
   maxLength?: number;
   /** 对必须输入确认词的不可撤销操作使用现有危险按钮样式。 */
@@ -127,7 +129,7 @@ function RequestDialog({
   const closing = presenceRootProps["data-presence"] === "closing";
   const cancel = () => settle(request.kind === "confirm" ? false : null);
   const dialogRef = useDialogAccessibility(cancel, !closing);
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(request.kind === "prompt" ? (request.initial ?? "") : "");
   const trimmed = value.trim();
   const titleId = `atm-dialog-title-${request.id}`;
   const bodyId = `atm-dialog-body-${request.id}`;

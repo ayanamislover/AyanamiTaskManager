@@ -107,7 +107,8 @@ fn doctor_offline_reads_past_an_unrolled_journal_and_leaves_it() {
     drop(c);
     let _ = std::fs::remove_file(&side);
     let _ = std::fs::remove_file(root.join("side.sqlite-journal"));
-    let before = tree(&root);
+    // 同下一条用例：别的程序偶尔短暂建一个锁着的 `SIDE.SQLITE-SHM.tmp`。
+    let before = settled_tree(&root);
 
     let run = atm_in(&root, &["--json", "doctor", "--offline"]);
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
