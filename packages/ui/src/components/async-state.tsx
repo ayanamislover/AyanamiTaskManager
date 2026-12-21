@@ -272,17 +272,27 @@ function MatchedLoadStatus({
 
 export function PageHead({
   title,
+  titleAction,
   description,
   actions,
 }: {
   title: string;
+  /** 紧跟在标题后面的小按钮（改名）。 */
+  titleAction?: ReactNode;
   description?: string;
   actions?: ReactNode;
 }) {
   return (
     <header className="atm-page-head">
       <div>
-        <h1>{title}</h1>
+        {titleAction ? (
+          <div className="atm-page-title">
+            <h1>{title}</h1>
+            {titleAction}
+          </div>
+        ) : (
+          <h1>{title}</h1>
+        )}
         {description === undefined ? null : <p>{description}</p>}
       </div>
       {actions ? <div className="atm-actions">{actions}</div> : null}

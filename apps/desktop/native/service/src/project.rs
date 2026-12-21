@@ -28,6 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const CREATE_OPERATION: &str = "project.create";
 pub const PATH_ATTACH_OPERATION: &str = "project.path-attach";
+pub const RENAME_OPERATION: &str = "project.rename";
 pub const RESTORE_DECIDE_OPERATION: &str = "project.restore-request.decide";
 
 /// 生命周期操作：自己判定 TRASHED 的处理，不受 [`require_writable`] 拦截。
@@ -214,11 +215,17 @@ pub(crate) struct NewProjectSpec {
     pub signals: Map<String, Value>,
 }
 
-pub(crate) fn spec(r: &CreateProjectRequest) -> Result<NewProjectSpec, DomainError> {
-    let name = js_trim(&r.name).to_owned();
+/// 项目名：去掉首尾空白，1～200 个字符（UTF-16 计）。
+fn project_name(raw: &str) -> Result<String, DomainError> {
+    let name = js_trim(raw).to_owned();
     if name.is_empty() || utf16_len(&name) > 200 {
         return Err(invalid("name", "name 必须是 1～200 个字符").reason("PROJECT_NAME_LENGTH"));
     }
+    Ok(name)
+}
+
+pub(crate) fn spec(r: &CreateProjectRequest) -> Result<NewProjectSpec, DomainError> {
+    let name = project_name(&r.name)?;
     let code = match r.code.as_deref().map(js_trim).filter(|c| !c.is_empty()) {
         Some(c) => {
             let upper = c.to_ascii_uppercase();
@@ -996,6 +1003,60 @@ impl Service {
                 })
             })
             .map_err(write_error)
+    }
+
+    /// 给项目改名（User，ATM-T-1316）：代码不变，名字随项目同步到另一台电脑。和原来一样时什么都不写。
+    pub fn rename_project(
+        &self,
+        principal: &Principal,
+        project: &str,
+        name: &str,
+        op_id: &str,
+    ) -> Result<Written, DomainError> {
+        capability::require(principal, Capability::ProjectRename)?;
+        let name = project_name(name)?;
+        let target = self.project_scope(project)?;
+        self.write(
+            principal,
+            WriteRequest {
+                capability: Capability::ProjectRename,
+                operation: RENAME_OPERATION,
+                op_id: op_id.to_owned(),
+                scope: ReceiptScope::project(target.clone()),
+                session: None,
+                actor: None,
+                expected_generation: None,
+                fingerprint: fixed_fp(json!({ "name": name })),
+                compat_v1: None,
+                replay_guard: None,
+                prepare: None,
+                rebind: Rebind::Create,
+            },
+            move |tx, ctx| {
+                let at = ctx.now.to_string();
+                let p = project_row(tx, &target)?;
+                let changed = p.name != name;
+                if changed {
+                    tx.execute(
+                        "UPDATE projects SET name = ?2, version = version + 1, updated_at = ?3 WHERE id = ?1",
+                        params![p.id, name, at],
+                    )
+                    .map_err(db)?;
+                    store_events::append_global(
+                        tx,
+                        "project.renamed",
+                        &p.id,
+                        &ctx.actor.id,
+                        &json!({ "code": p.code, "from": p.name, "to": name }).to_string(),
+                        None,
+                        &at,
+                    )
+                    .map_err(|e| internal(format!("{e:?}")))?;
+                }
+                let p = project_row(tx, &p.id)?;
+                Ok(json!({ "project": project_view(&p), "changed": changed }))
+            },
+        )
     }
 
     /// 登记项目目录（User；04 L-009、L-010）。已被别的项目认领（含经 git common dir）→ `PROJECT_PATH_CONFLICT`；

@@ -1468,15 +1468,22 @@ fn unmatched(
         .or_else(|| b.req.cwd.clone())
         .map(|c| js_trim(&c).to_owned())
         .filter(|c| !c.is_empty());
-    let name = b
-        .req
-        .title
+    // 项目名用目录名：`title` 是这一次会话的标题（「修复登录页」），拿来当项目名就成了一次性的任务名
+    // （ATM-T-1316）。没有目录时才退回标题。用户可以在项目页改名。
+    let name = canonical
         .as_deref()
-        .map(js_trim)
-        .filter(|t| !t.is_empty())
+        .and_then(basename)
         .map(str::to_owned)
-        .or_else(|| canonical.as_deref().and_then(basename).map(str::to_owned))
+        .or_else(|| {
+            b.req
+                .title
+                .as_deref()
+                .map(js_trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+        })
         .unwrap_or_else(|| "未命名项目".to_owned());
+    let name = clip_utf16(&name, 200);
     let path = canonical.map(|c| crate::project::PathInfo {
         canonical_path: c,
         git_common_dir: b.req.selector.git_common_dir.clone(),
@@ -1489,6 +1496,17 @@ fn unmatched(
     })?;
     let created = crate::project::create_tx(tx, &spec, &b.agent, at)?;
     Ok(Unmatched::Created(created, spec.path))
+}
+
+/// 自动起的名字截到 `max` 个 UTF-16 单元（与项目名的长度规则一致），不切开字符：目录名太长不该让开工失败。
+fn clip_utf16(s: &str, max: usize) -> String {
+    let mut used = 0;
+    s.chars()
+        .take_while(|c| {
+            used += c.len_utf16();
+            used <= max
+        })
+        .collect()
 }
 
 fn with_begin_next(e: DomainError, b: &Begin) -> DomainError {

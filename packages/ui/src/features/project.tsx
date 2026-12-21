@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArchiveIcon as Archive } from "@phosphor-icons/react/dist/icons/Archive";
 import { ArrowCounterClockwiseIcon as ArrowCounterClockwise } from "@phosphor-icons/react/dist/icons/ArrowCounterClockwise";
+import { PencilSimpleIcon as Pencil } from "@phosphor-icons/react/dist/icons/PencilSimple";
 import { PlayIcon as Play } from "@phosphor-icons/react/dist/icons/Play";
 import { PlusIcon as Plus } from "@phosphor-icons/react/dist/icons/Plus";
 import type { AyanamiClient, RegisteredProject } from "@ayanami-task/client";
@@ -90,6 +91,25 @@ export function ProjectPage({
       notify(project.lifecycle === "ARCHIVED" ? p.notifyRestored : p.notifyArchived);
     },
   });
+  const rename = useMutation({
+    mutationFn: (name: string) => client.projects.rename(project.code, name),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["projects"] });
+      await queryClient.invalidateQueries({ queryKey: ["overview"] });
+      notify(p.notifyRenamed);
+    },
+  });
+  const askRename = async () => {
+    rename.reset();
+    const name = await dialogs.prompt({
+      title: p.renameTitle,
+      label: p.renameLabel,
+      confirmLabel: p.renameConfirm,
+      initial: project.name,
+      maxLength: 200,
+    });
+    if (name !== null && name !== project.name) rename.mutate(name);
+  };
   const trash = useMutation({
     mutationFn: () => client.projects.trash(project.code),
     onSuccess: async () => {
@@ -133,6 +153,18 @@ export function ProjectPage({
     <>
       <PageHead
         title={project.name}
+        titleAction={
+          <button
+            type="button"
+            className="atm-button atm-icon-button"
+            aria-label={p.rename}
+            title={p.rename}
+            disabled={rename.isPending}
+            onClick={() => void askRename()}
+          >
+            <Pencil size={16} />
+          </button>
+        }
         description={project.description || p.description(project.code)}
         actions={
           <>
@@ -245,7 +277,7 @@ export function ProjectPage({
         />
       </ProjectSummary>
       {diagnostics.atTop ? null : diagnosticsPanel}
-      <MutationErrorAlert errors={[lifecycle.error, trash.error]} />
+      <MutationErrorAlert errors={[lifecycle.error, trash.error, rename.error]} />
       <Presence present={create} inertWhenClosing>
         {create ? (
           <CreateTaskModal

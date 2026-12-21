@@ -4,7 +4,7 @@
 
 ## 最短流程
 
-1. `atm_begin(agent_id, cwd)`：开工只调这一次，直接用返回的 brief。在仓库里第一次用时加 `allow_project_create: true`。
+1. `atm_begin(agent_id, cwd)`：开工只调这一次，直接用返回的 brief。在仓库里第一次用时加 `allow_project_create: true`。新项目以目录名命名（`title` 只是这一次会话的标题），用户可以在项目页改名。
 2. 没有现成任务就 `atm_task_create(items: [{title, acceptance}])`，新任务默认 `READY`。
 3. `atm_task_patch(task_key, operation: "start")`：`start` 就是领取并开工，不需要先 `claim`。
 4. 干活。阶段性结果写 `atm_progress_add(task_key, summary)`；决策、事实、风险写 `atm_record(kind, title, summary)`。

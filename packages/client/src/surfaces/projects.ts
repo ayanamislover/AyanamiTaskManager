@@ -50,6 +50,9 @@ export function createProjectsSurface(request: ClientRequest) {
         "GET",
         `/api/v1/projects/${encodeURIComponent(code)}/engineering-metrics${queryString({ task, refresh: refresh || undefined })}`,
       ),
+    /** 改名（只有用户能改）：代码不变。 */
+    rename: (code: string, name: string) =>
+      request<RegisteredProject>("PATCH", `/api/v1/projects/${encodeURIComponent(code)}`, { name }),
     archive: (code: string) =>
       request<RegisteredProject>("POST", `/api/v1/projects/${encodeURIComponent(code)}/archive`),
     restore: (code: string) =>

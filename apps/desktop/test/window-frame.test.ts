@@ -60,7 +60,9 @@ function dragRegionProblems(css: string, shell: string, markup: string, tsx: str
   if (appRegion(css, desktop(".atm-topbar")) !== "no-drag")
     problems.push("顶栏整块声明成了拖动区，会吞掉窗口按钮");
   if (
-    !/:is\(\.atm-modal, \.atm-drawer, \.atm-notice\)\s*\{\s*-webkit-app-region: no-drag;/u.test(css)
+    !/:is\(\.atm-modal, \.atm-drawer, \.atm-notice, \.atm-select-popover\)\s*\{\s*-webkit-app-region: no-drag;/u.test(
+      css,
+    )
   )
     problems.push("浮在拖动区上的面板没有声明 no-drag");
   const edge = rules(shell, ".atm-titlebar-edge")[0] ?? "";
@@ -158,10 +160,8 @@ describe("顶沿整条都能拖窗口", () => {
       "$1-webkit-app-region: drag;",
     );
     expect(check(wholeTopbar)).toContain("顶栏整块声明成了拖动区，会吞掉窗口按钮");
-    const panels = chromeCss.replace(
-      /:is\(\.atm-modal, \.atm-drawer, \.atm-notice\)/u,
-      ".atm-nothing",
-    );
+    const panels = chromeCss.replace(/, \.atm-select-popover\)/u, ")");
+    expect(panels).not.toBe(chromeCss);
     expect(check(panels)).toContain("浮在拖动区上的面板没有声明 no-drag");
     const shorter = shellCss.replace(/(\.atm-titlebar-edge \{[^}]*height: )18px/u, "$112px");
     expect(check(chromeCss, shorter)).toEqual([expect.stringContaining("顶沿那一条高 12px")]);
@@ -178,6 +178,57 @@ describe("顶沿整条都能拖窗口", () => {
       );
     expect(edgesFirst).not.toBe(renderer);
     expect(check(chromeCss, shellCss, appShell, edgesFirst)).toContain("缩放把手没排在界面后面");
+  });
+});
+
+/** 问题 3：会滚动的内容不各报一块拖动区（ATM-T-1315：滚几下宿主窗口线程被占住、整个界面卡几秒）。 */
+const SCROLLING = 'html[data-atm-desktop="true"] :where(.atm-main, .atm-sidebar-inner) *';
+
+function scrollRegionProblems(css: string): string[] {
+  const value = appRegion(css, SCROLLING);
+  if (value === null) return ["主区与侧栏里的元素继承着 no-drag，滚动时拖动区跟着变"];
+  // none、unset 在 WebView2 里仍是继承来的 no-drag（实测），只有 initial 停得住。
+  if (value !== "initial") return [`滚动内容的 app-region 写成了 ${value}，WebView2 不认`];
+  const topbar = rules(css, 'html[data-atm-desktop="true"] .atm-topbar').join("\n");
+  // 吸顶元素的拖动区按没吸住的位置算：主区滚过之后顶栏的拖动区落进内容里。
+  if (!/position:\s*fixed;/u.test(topbar)) return ["桌面版顶栏还在主区的滚动框里吸顶"];
+  // 项目列表左右各伸出 4px，滚动条右半条在侧栏的拖动区上：列表自己要报 no-drag。
+  if (appRegion(css, 'html[data-atm-desktop="true"] .atm-sidebar-project-list') !== "no-drag")
+    return ["侧栏项目列表没有自己报 no-drag，滚动条右半条成了拖窗口"];
+  return [];
+}
+
+describe("滚动不牵动拖动区", () => {
+  it("主区与侧栏里的元素不继承 no-drag", () => {
+    expect(scrollRegionProblems(chromeCss)).toEqual([]);
+  });
+
+  it("阳性对照：去掉这条或写成 none 就变红", () => {
+    const gone = chromeCss.replace(SCROLLING, ".atm-nothing *");
+    expect(gone).not.toBe(chromeCss);
+    expect(scrollRegionProblems(gone)).toContain(
+      "主区与侧栏里的元素继承着 no-drag，滚动时拖动区跟着变",
+    );
+    const none = chromeCss.replace(
+      /(:where\(\.atm-main, \.atm-sidebar-inner\) \* \{\s*-webkit-app-region: )initial;/u,
+      "$1none;",
+    );
+    expect(none).not.toBe(chromeCss);
+    expect(scrollRegionProblems(none)).toEqual([expect.stringContaining("写成了 none")]);
+    const sticky = chromeCss.replace(
+      /(\] \.atm-topbar \{\s*)position: fixed;/u,
+      "$1position: sticky;",
+    );
+    expect(sticky).not.toBe(chromeCss);
+    expect(scrollRegionProblems(sticky)).toContain("桌面版顶栏还在主区的滚动框里吸顶");
+    const list = chromeCss.replace(
+      /(\] \.atm-sidebar-project-list \{\s*-webkit-app-region: )no-drag;/u,
+      "$1initial;",
+    );
+    expect(list).not.toBe(chromeCss);
+    expect(scrollRegionProblems(list)).toContain(
+      "侧栏项目列表没有自己报 no-drag，滚动条右半条成了拖窗口",
+    );
   });
 });
 
