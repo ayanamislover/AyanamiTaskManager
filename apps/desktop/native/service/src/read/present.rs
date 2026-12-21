@@ -23,6 +23,7 @@ fn title_of(kind: &str) -> Option<&'static str> {
         "project.update.drafted" => "草拟项目摘要",
         "project.update.published" => "发布项目摘要",
         "project.archived" => "归档项目",
+        "project.renamed" => "项目改名",
         "project.restored" => "恢复项目",
         "project.restore_requested" => "请求恢复项目",
         "project.restore_approved" => "授权恢复项目",

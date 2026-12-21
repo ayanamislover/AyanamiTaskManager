@@ -450,6 +450,15 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
             s.set_lifecycle(p, code, transition, &op).map_err(svc)?;
             ui.project(p, code)
         }
+        144 => {
+            let code = i.param("code");
+            let name = i
+                .str("name")
+                .ok_or_else(|| invalid("name 必须是 1～200 个字符"))?;
+            let op = ui.op_id(i)?;
+            s.rename_project(p, code, &name, &op).map_err(svc)?;
+            ui.project(p, code)
+        }
         22 => ok(s.ui_backups(p)),
         23 => created(s.ui_create_backup(p)),
         // 3.0 的备份是整库的，恢复要选范围（05 §2.7）：选范围的界面随新的数据界面在 W6。

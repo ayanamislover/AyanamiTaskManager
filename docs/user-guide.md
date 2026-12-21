@@ -2,7 +2,7 @@
 
 ## 安装与首次启动
 
-运行 Release 里的 `atm-setup.exe`（当前版本 3.8.0）完成当前用户安装，或解压 portable ZIP 后运行 `AyanamiTaskManager.exe`。界面由系统自带的 Microsoft Edge WebView2 运行时渲染，Windows 10/11 一般已预装；缺失或版本过旧时安装器会停在预检，报 `WEBVIEW2_RUNTIME_MISSING` 或 `WEBVIEW2_RUNTIME_TOO_OLD`，不改动任何文件。应用在本机启动内置服务，不需要云端账号。
+运行 Release 里的 `atm-setup.exe`（当前版本 3.8.1）完成当前用户安装，或解压 portable ZIP 后运行 `AyanamiTaskManager.exe`。界面由系统自带的 Microsoft Edge WebView2 运行时渲染，Windows 10/11 一般已预装；缺失或版本过旧时安装器会停在预检，报 `WEBVIEW2_RUNTIME_MISSING` 或 `WEBVIEW2_RUNTIME_TOO_OLD`，不改动任何文件。应用在本机启动内置服务，不需要云端账号。
 
 正式数据默认位于 `%LOCALAPPDATA%\AyanamiTaskManager3`，所有项目、共享知识与设置都在数据库 `data\atm.sqlite` 里。`%LOCALAPPDATA%\AyanamiTaskManager` 保存 ATM 同步过去的 Agent Guide、文档与 Skills，从 2.x 升级来的电脑上还留着 2.x 的旧数据（不再读写）。portable 包与安装版使用同一个数据目录；如需完全隔离，启动前同时设置 `ATM3_DATA_DIR`（3.0 数据目录）与 `ATM_DATA_DIR`（Agent 文档与 Skills 的目录）。旧版 `AYANAMI_TASK_DATA_DIR` 仅作为后者的兼容 fallback，不应写入新配置。
 
@@ -39,6 +39,8 @@
 若要让一个项目在当前 ATM 中真正从零开始，在「项目 → 垃圾箱」点该项目的「永久删除」，输入完整项目代码确认。只有用户界面能执行；Agent 的 HTTP/MCP 没有删除或导回权限。删除会清掉当前数据库中的项目、任务、记录、Session、路径认领和关联索引，以及 ATM 数据根中该项目的附件与当前派单日志；源码目录只移除仍属于原项目的 `.ayanami-task/project.json`，不会删除源码或整个 `.ayanami-task` 文件夹。完成后原代码和目录可注册为一个全新 ID。运行中的派单或已启用的手机同步会阻止删除，请先结束派单、关闭同步。
 
 旧整库备份**不会**随项目一起删除，旧 2.x 数据、手工导出包、操作系统快照和外部同步副本也不在本操作的删除范围内；这不是对所有历史副本的取证级抹除。若要从旧备份找回项目，展开「项目 → 从历史备份恢复已删除项目」，选择备份和项目，由用户确认后**导入为新身份**；原代码已占用时另选代码。它不会覆盖当前其他项目，也不会接回旧 Agent Session 或源码目录关联。此入口不提供给 Agent。
+
+点项目页标题旁的铅笔就能改名，项目代码不变，另一台电脑上也跟着改。Agent 第一次在某个目录里开工时，ATM 用目录名给新项目起名。
 
 ## 任务视图
 

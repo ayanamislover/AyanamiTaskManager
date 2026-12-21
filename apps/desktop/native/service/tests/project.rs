@@ -878,7 +878,76 @@ fn a3_begin_quick_branch() {
     );
 }
 
-/// ④：允许建项目时，在同一个写事务里建项目并建 session；重放拿回同一个结果；名字取 title 或目录名。
+/// ④：允许建项目时，在同一个写事务里建项目并建 session；重放拿回同一个结果；名字取目录名。
+/// 项目名用目录名，不用这一次会话的标题（ATM-T-1316：标题是「修复登录页」这种一次性的任务名）；
+/// 没有目录时才用标题。
+#[test]
+fn a_new_project_is_named_after_its_folder_not_the_session_title() {
+    let w = world("pj-begin-name");
+    let titled = BeginRequest {
+        allow_project_create: true,
+        title: Some("修复登录页的验证码".into()),
+        ..begin_at("claude", r"D:\Repos\Shiny Widget")
+    };
+    let r = w.svc.begin(&agent(), titled).unwrap();
+    assert_eq!(r.result["project"]["name"], "Shiny Widget");
+    // 目录名超过 200 个字符时截断，不让开工失败；不切开代理对。
+    let folder = format!("{}{}", "长".repeat(199), "😀");
+    let long = BeginRequest {
+        allow_project_create: true,
+        ..begin_at("claude", &format!(r"D:\Repos\{folder}"))
+    };
+    let r = w.svc.begin(&agent(), long).unwrap();
+    assert_eq!(r.result["project"]["name"], "长".repeat(199));
+}
+
+/// 改名（ATM-T-1316，User）：代码不变；名字一样时什么都不写；Agent 不能改；名字的长度与 create 同规则。
+#[test]
+fn the_user_renames_a_project() {
+    let w = world("pj-rename");
+    let rename = |name: &str, op: &str| w.svc.rename_project(&user(), "ATM", name, op);
+    let r = rename("  任务管理器  ", "rn-1").unwrap();
+    assert_eq!(
+        (
+            r.result["changed"].clone(),
+            r.result["project"]["name"].clone()
+        ),
+        (json!(true), json!("任务管理器"))
+    );
+    assert_eq!(r.result["project"]["code"], "ATM");
+    assert_eq!(
+        count_where(
+            &w,
+            "global_feed",
+            "type = 'project.renamed' AND actor = 'USER'"
+        ),
+        1
+    );
+    // 同一个 op_id 重放；名字没变时不写事件。
+    assert!(rename("任务管理器", "rn-1").unwrap().replayed);
+    assert_eq!(
+        rename("任务管理器", "rn-2").unwrap().result["changed"],
+        false
+    );
+    assert_eq!(
+        count_where(&w, "global_feed", "type = 'project.renamed'"),
+        1
+    );
+    for bad in ["", "   ", &"长".repeat(201)] {
+        let e = rename(bad, "rn-bad").unwrap_err();
+        assert_eq!(e.code, ErrorCode::VALIDATION_ERROR, "{bad:?}");
+    }
+    let e = w
+        .svc
+        .rename_project(&agent(), "ATM", "Agent 起的名字", "rn-agent")
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::USER_AUTHORIZATION_REQUIRED);
+    assert_eq!(
+        w.scalar("SELECT name FROM projects WHERE code = 'ATM'"),
+        json!("任务管理器")
+    );
+}
+
 #[test]
 fn a3_begin_create_branch() {
     let w = world("pj-begin-create");

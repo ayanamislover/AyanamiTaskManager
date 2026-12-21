@@ -51,6 +51,7 @@ fn m05_user_only_snapshot() {
         "project.archive",
         "project.path_attach",
         "project.purge",
+        "project.rename",
         "project.restore_request.decide",
         "project.trash",
         "project.unarchive",

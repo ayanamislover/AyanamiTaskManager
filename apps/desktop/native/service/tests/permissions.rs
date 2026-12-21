@@ -173,6 +173,9 @@ fn cases(entry: &Value, view: &Value) -> Vec<Case> {
                 op,
             ))
         }),
+        case("project.rename", |w, p, op| {
+            written(w.svc.rename_project(p, "ATM", "新名字", op))
+        }),
         case("project.archive", |w, p, op| {
             written(w.svc.set_lifecycle(p, "ATM", Transition::Archive, op))
         }),
@@ -329,7 +332,7 @@ fn p005_agents_are_refused_every_user_only_capability_without_side_effects() {
     let w = world("perm-agent");
     let (entry, view) = w.fixtures();
     let list = cases(&entry, &view);
-    assert_eq!(list.len(), 26);
+    assert_eq!(list.len(), 27);
     for (i, c) in list.iter().enumerate() {
         let (db, fs) = (w.snapshot(), files(&w.dir));
         let e = (c.call)(&w, &agent(), &format!("agent-{i}"))
@@ -374,7 +377,7 @@ fn p005_the_same_calls_succeed_for_the_user() {
             );
         }
     }
-    assert_eq!(changed, 22);
+    assert_eq!(changed, 23);
     // 生命周期迁移确实做了 PRE_* 备份：Agent 用例里文件集合不变不是因为备份从来不写。
     assert!(files(&w.dir).keys().any(|k| k.starts_with("backups/")));
 }

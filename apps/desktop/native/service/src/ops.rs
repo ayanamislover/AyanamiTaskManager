@@ -102,6 +102,12 @@ pub const OPS: &[Op] = &[
         indexed: false,
     },
     Op {
+        operation: crate::project::RENAME_OPERATION,
+        capabilities: &[C::ProjectRename],
+        targets: &[Project],
+        indexed: false,
+    },
+    Op {
         operation: crate::project::RESTORE_DECIDE_OPERATION,
         capabilities: &[C::ProjectRestoreRequestDecide],
         targets: &[Project],

@@ -77,6 +77,7 @@ capabilities! {
     SessionRecoverStale => "session.recover_stale", Write, U false, A false, P false, session false, S [StartupRecover];
     ProjectCreate => "project.create", Write, U true, A true, P false, session false, S [];
     ProjectPathAttach => "project.path_attach", Write, U true, A false, P false, session false, S [];
+    ProjectRename => "project.rename", Write, U true, A false, P false, session false, S [];
     ProjectArchive => "project.archive", Write, U true, A false, P false, session false, S [];
     ProjectUnarchive => "project.unarchive", Write, U true, A false, P false, session false, S [];
     ProjectTrash => "project.trash", Write, U true, A false, P false, session false, S [];
@@ -197,6 +198,7 @@ impl Capability {
             SessionForceClose => "ATM 窗口 → Agents → 强制结束 session",
             SessionGitRefresh => "ATM 窗口 → Agents → 刷新 git 上下文",
             ProjectPathAttach => "ATM 窗口 → 项目 → 路径",
+            ProjectRename => "ATM 窗口 → 项目页 → 标题旁的改名",
             ProjectArchive => "ATM 窗口 → 项目 → 归档",
             ProjectUnarchive => "ATM 窗口 → 项目 → 取消归档",
             ProjectTrash => "ATM 窗口 → 项目 → 移到垃圾箱",

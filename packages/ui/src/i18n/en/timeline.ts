@@ -116,6 +116,7 @@ export const timeline: Messages<typeof zh> = {
     "project.creating": "Project creation started",
     "project.created": "Project created",
     "project.archived": "Project archived",
+    "project.renamed": "Project renamed",
     "project.restored": "Project restored",
     "project.restore_requested": "Agent asked to restore the project",
     "project.restore_approved": "Project restore approved",

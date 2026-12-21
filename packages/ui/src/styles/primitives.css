@@ -5,6 +5,15 @@
   gap: 24px;
   margin-bottom: 26px;
 }
+.atm-page-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.atm-page-title > .atm-icon-button {
+  flex: none;
+  color: var(--atm-text-muted);
+}
 .atm-page-head h1 {
   margin: 0;
   font-size: clamp(25px, 2vw, 34px);

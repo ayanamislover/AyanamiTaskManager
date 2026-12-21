@@ -1255,9 +1255,11 @@ test("任务抽屉、搜索和新建任务具有 Esc、焦点圈定与焦点恢�
   await expect(drawer.getByRole("button", { name: "关闭", exact: true })).toHaveCount(0);
   const drawerCollapse = drawer.getByRole("button", { name: "收起任务详情" });
   await expect(drawerCollapse).toBeFocused();
-  const collapseLayout = await drawerCollapse.evaluate((button) => {
+  const collapseLayout = await drawerCollapse.evaluate(async (button) => {
     const drawer = button.closest<HTMLElement>(".atm-drawer");
     if (!drawer) throw new Error("任务抽屉缺失");
+    // 等滑入结束再量：平移到小数像素时，44px 的按钮会量成 43.99994。
+    await Promise.all(drawer.getAnimations().map((animation) => animation.finished));
     const buttonBox = button.getBoundingClientRect();
     const drawerBox = drawer.getBoundingClientRect();
     return {
