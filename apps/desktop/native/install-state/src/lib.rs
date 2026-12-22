@@ -399,32 +399,34 @@ pub fn lock_held(_install_root: &Path) -> bool {
     false
 }
 
-/// Stop this process's standard handles from leaking into the processes it starts.
+/// 不让本进程带着的句柄再漏给它起的进程。只在 `main` 的第一步调用，在起任何线程和子进程之前。
 ///
-/// std's `Command` creates every child with `bInheritHandles = TRUE`, so a child given
-/// `Stdio::null()` still inherits every inheritable handle — including the pipe a caller
-/// captured our output with. Launcher → setup → host passes it down hop by hop, and the
-/// long-lived host then holds the caller's pipe open: `AyanamiTaskManager.exe --background`
-/// run with captured output never reaches EOF. `Stdio::inherit()` duplicates the handle as
-/// inheritable for that one child, so inherited stdio (headless routes) keeps working.
+/// std 的 `Command` 建子进程总是 `bInheritHandles = TRUE`，给了 `Stdio::null()` 的子进程照样继承所有可继承的句柄，
+/// 包括调用方用来捕获输出的管道。启动器 → setup → 宿主一层层传下去，常驻的宿主就一直握着它：捕获输出的脚本
+/// 永远等不到 EOF。只清自己的三个标准句柄不够：`atm.exe`、`atm-mcp.exe` 用 `Stdio::null()` 叫醒 ATM 时，标准句柄
+/// 是 NUL，管道是另一个没有名字的句柄。所以把句柄表里可继承的全部清掉。
+///
+/// `Stdio::inherit()` 会为那一个子进程另复制一份可继承的，`--cli` 这类要继承标准流的路径不受影响。
+/// 有别的线程在起子进程时不能调用：std 会在那一刻让句柄暂时可继承，扫到就把它清掉了。
 #[cfg(windows)]
-pub fn stop_std_handle_inheritance() {
+pub fn stop_handle_inheritance() {
     use windows_sys::Win32::Foundation::{
-        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+        GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
     };
-    use windows_sys::Win32::System::Console::{
-        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-    };
-    for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        let handle = unsafe { GetStdHandle(id) };
-        if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
-            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    // 句柄值是 4 的倍数，从小往大发；刚起的进程只有几百个，扫到 0x10000 约 2 毫秒。
+    for value in (4..0x1_0000usize).step_by(4) {
+        let handle = value as HANDLE;
+        let mut flags = 0;
+        unsafe {
+            if GetHandleInformation(handle, &mut flags) != 0 && flags & HANDLE_FLAG_INHERIT != 0 {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
         }
     }
 }
 
 #[cfg(not(windows))]
-pub fn stop_std_handle_inheritance() {}
+pub fn stop_handle_inheritance() {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchIntent {

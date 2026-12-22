@@ -14,6 +14,11 @@ publish.workspace = true
 name = "atm-launcher"
 path = "src/main.rs"
 
+# 自带 main：同一个程序既是用例，又拷出去当假宿主。
+[[test]]
+name = "inherited_handles"
+harness = false
+
 [dependencies]
 atm-install-state = { path = "../install-state" }
 # 拒绝启动时的提示按界面语言（ADR-018）。
