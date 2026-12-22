@@ -58,11 +58,13 @@ export const settings: Messages<typeof zh> = {
     modes: {
       ALL: {
         label: "All",
-        description: "Waiting, blockers, completions, tasks left unfinished and maintenance failures",
+        description:
+          "Waiting, blockers, completions, tasks left unfinished and maintenance failures",
       },
       CRITICAL: {
         label: "Critical only",
-        description: "Tasks waiting on you, blockers, tasks left unfinished and maintenance failures",
+        description:
+          "Tasks waiting on you, blockers, tasks left unfinished and maintenance failures",
       },
       OFF: { label: "Off", description: "Keeps running in the background without notifications" },
     },

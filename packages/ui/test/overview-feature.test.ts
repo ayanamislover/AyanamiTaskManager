@@ -205,7 +205,9 @@ describe("Overview feature", () => {
       }),
     );
     expect(markup).toContain("项目提醒");
-    expect(markup).toContain("codex 请求恢复垃圾箱里的 AyanamiTaskManager，请在项目 → 垃圾箱授权或拒绝");
+    expect(markup).toContain(
+      "codex 请求恢复垃圾箱里的 AyanamiTaskManager，请在项目 → 垃圾箱授权或拒绝",
+    );
     expect(markup).not.toContain("QUIET");
   });
 
