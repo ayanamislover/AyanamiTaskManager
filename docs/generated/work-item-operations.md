@@ -62,25 +62,25 @@
 
 #### 什么时候要带 `expected_version`
 
-| 写入 | 本会话链持有领取 | 没有持有（别人的任务、未领取） |
-| --- | --- | --- |
-| `claim` | 可省略 | 必填 |
-| `start` | 可省略 | 必填 |
-| `release` | 可省略 | 必填 |
-| `ready` | 可省略 | 必填 |
-| `block` | 可省略 | 必填 |
-| `wait_agent` | 可省略 | 必填 |
-| `wait_user` | 可省略 | 必填 |
-| `verify` | 可省略 | 必填 |
-| `complete` | 可省略 | 必填 |
-| `cancel` | 必填 | 必填 |
-| `reopen` | 必填 | 必填 |
-| `edit` | 必填 | 必填 |
-| `verify_and_complete` | 可省略 | 必填 |
-| `checklist`（1 条） | 可省略 | 必填 |
-| `checklist`（多条） | 可省略 | 必填 |
-| `review_request` | 必填 | 必填 |
-| `review_submit` | 必填 | 必填 |
+| 写入 | 本会话链持有领取 | 没人领取 | 别人领取的（过期的也算） |
+| --- | --- | --- | --- |
+| `claim` | 可省略 | 可省略 | 必填 |
+| `start` | 可省略 | 可省略 | 必填 |
+| `release` | 可省略 | 必填 | 必填 |
+| `ready` | 可省略 | 必填 | 必填 |
+| `block` | 可省略 | 可省略 | 必填 |
+| `wait_agent` | 可省略 | 可省略 | 必填 |
+| `wait_user` | 可省略 | 可省略 | 必填 |
+| `verify` | 可省略 | 可省略 | 必填 |
+| `complete` | 可省略 | 可省略 | 必填 |
+| `cancel` | 必填 | 必填 | 必填 |
+| `reopen` | 必填 | 必填 | 必填 |
+| `edit` | 必填 | 必填 | 必填 |
+| `verify_and_complete` | 可省略 | 可省略 | 必填 |
+| `checklist`（1 条） | 可省略 | 必填 | 必填 |
+| `checklist`（多条） | 可省略 | 必填 | 必填 |
+| `review_request` | 必填 | 必填 | 必填 |
+| `review_submit` | 必填 | 必填 | 必填 |
 
 「持有领取」以执行那一刻为准，包括这次 `claim` / `start` / 自动 start 刚拿到的领取。版本号用上一次回执里的 `entities[].version`，不要自己加一。
 

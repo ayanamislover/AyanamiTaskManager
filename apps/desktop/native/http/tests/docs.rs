@@ -433,12 +433,18 @@ fn work_item_operations() -> String {
             vec![
                 name.clone(),
                 need(work::version_need(*k, true)).into(),
+                need(work::version_need(*k, work::unclaimed_needs_no_version(*k))).into(),
                 need(work::version_need(*k, false)).into(),
             ]
         })
         .collect();
     out.push_str(&table(
-        &["写入", "本会话链持有领取", "没有持有（别人的任务、未领取）"],
+        &[
+            "写入",
+            "本会话链持有领取",
+            "没人领取",
+            "别人领取的（过期的也算）",
+        ],
         &[],
         &rows,
     ));

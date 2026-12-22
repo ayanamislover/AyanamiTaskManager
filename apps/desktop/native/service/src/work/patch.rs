@@ -25,7 +25,7 @@ use atm_domain::ownership::{
 use atm_domain::text::{js_trim, utf16_len};
 use atm_domain::work::{
     AutoStart, InvalidTransition, Operation, PatchKind, StateWrite, Status, VersionNeed, WaitingOn,
-    WorkState, auto_start, resolve, version_need,
+    WorkState, auto_start, resolve, unclaimed_needs_no_version, version_need,
 };
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -804,7 +804,8 @@ fn commit(
 
 // ---------- 版本 ----------
 
-fn holds_claim(w: &Work<'_>, task: &Task, write: StateWrite, takeover: bool) -> bool {
+/// 这次写入能不能当成「持有领取」：本 lineage 已经领着，或任务没人领而这个操作不需要先领。
+fn holds_claim(w: &Work<'_>, task: &Task, kind: PatchKind) -> bool {
     let claim = task.claim();
     let requester = w.requester(&claim);
     let Requester::Agent {
@@ -814,19 +815,10 @@ fn holds_claim(w: &Work<'_>, task: &Task, write: StateWrite, takeover: bool) -> 
         // User、Phone、System 的写入一律要版本（R11 P1-1：非 owner 的写入都要）。
         return false;
     };
-    if claim.is_held() && holder_in_lineage {
-        return true;
+    if claim.is_held() {
+        return holder_in_lineage;
     }
-    // 这次 claim / start / 自动 start 能拿到领取（不含接管别人的过期领取）。
-    let acquires = matches!(
-        write,
-        StateWrite::Basic(Operation::Claim | Operation::Start)
-    ) || auto_start(write, task.status()) == AutoStart::Apply;
-    acquires
-        && matches!(
-            ownership::acquire(claim, requester, takeover, w.now),
-            Ok(Acquire::Free | Acquire::Lineage)
-        )
+    unclaimed_needs_no_version(kind)
 }
 
 fn check_version(
@@ -855,11 +847,8 @@ fn check_version(
         // 批内接力：同一任务在本批里已经出现过，版本由前一条接上。
         None if relay.contains_key(&task.id) => Ok(None),
         None => {
-            if version_need(
-                PatchKind::Basic(op),
-                holds_claim(w, task, StateWrite::Basic(op), item.takeover_stale),
-            ) == VersionNeed::Required
-            {
+            let kind = PatchKind::Basic(op);
+            if version_need(kind, holds_claim(w, task, kind)) == VersionNeed::Required {
                 return Err(version_required(key, op.as_str(), task.version));
             }
             Ok(None)
@@ -1438,7 +1427,7 @@ pub(crate) fn dependency_cycle(g: GraphError, task: &str, dep: &str) -> DomainEr
 #[derive(Clone, Debug, PartialEq)]
 pub struct VerifyAndComplete {
     pub task_key: String,
-    /// 比的是目标任务版本（W-051）。R11 P1-1：本 lineage 持有领取（含这次自动 start 拿到）时可省略。
+    /// 比的是目标任务版本（W-051）。R11 P1-1：本 lineage 持有领取，或任务没人领取时可省略。
     pub expected_version: Option<i64>,
     /// 记成这个任务的一条进度。
     pub note: Option<String>,
@@ -1467,8 +1456,8 @@ pub(crate) fn verify_and_complete(
         }
         Some(_) => {}
         None => {
-            let holds = holds_claim(w, &task, StateWrite::VerifyAndComplete, false);
-            if version_need(PatchKind::VerifyAndComplete, holds) == VersionNeed::Required {
+            let kind = PatchKind::VerifyAndComplete;
+            if version_need(kind, holds_claim(w, &task, kind)) == VersionNeed::Required {
                 return Err(version_required(&key, OPERATION, task.version));
             }
         }

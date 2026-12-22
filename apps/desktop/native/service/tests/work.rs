@@ -6,7 +6,9 @@
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::work::{Operation, Status};
 use atm_service::fp::{self, JsValue};
-use atm_service::work::{CreateItem, EditFields, ExpectedFields, NewChecklist, PatchItem, Target};
+use atm_service::work::{
+    CreateItem, EditFields, ExpectedFields, NewChecklist, PatchItem, Target, VerifyAndComplete,
+};
 use atm_service::write::Written;
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -1140,6 +1142,74 @@ fn r11_version_is_optional_on_the_owner_path() {
     });
     w.refused(ErrorCode::EXPECTED_VERSION_REQUIRED, || {
         w.s1(edit_no_version(&k))
+    });
+}
+
+/// AGENT-11：停在进行中、没人领取的任务，直接收尾不用带版本（以前的 fix 只是把版本填好让人重发）；
+/// 别人还挂着领取的，不论过没过期，仍然要。
+#[test]
+fn an_unclaimed_task_is_finished_without_a_version() {
+    let w = world("version-unclaimed");
+    let left = |title: &str| {
+        let k = w.task(title);
+        w.patch_as(&agent(), Some("SX"), vec![p(&k, Operation::Start)])
+            .unwrap();
+        k
+    };
+    let abandon = |k: &str| {
+        w.exec(&format!(
+            "UPDATE work_items SET claimed_by_session_id = NULL, claim_lease_until = NULL WHERE local_no = {}",
+            k.rsplit('-').next().unwrap()
+        ));
+    };
+    for (op, status) in [
+        (p("", Operation::Complete), "DONE"),
+        (p("", Operation::Verify), "VERIFYING"),
+        (block("", "没有权限"), "BLOCKED"),
+        (wait("", Operation::WaitUser, "拍板"), "WAITING_USER"),
+        (wait("", Operation::WaitAgent, "接口"), "WAITING_AGENT"),
+    ] {
+        let k = left(status);
+        abandon(&k);
+        w.s1(PatchItem {
+            task_key: k.clone(),
+            ..op
+        })
+        .unwrap_or_else(|e| panic!("{status}: {e:?}"));
+        assert_eq!(w.col(&k, "status"), status);
+    }
+    let k = left("一步收尾");
+    abandon(&k);
+    w.svc
+        .verify_and_complete(
+            &agent(),
+            &w.target(Some("S1")),
+            VerifyAndComplete {
+                task_key: k.clone(),
+                expected_version: None,
+                note: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(w.col(&k, "status"), "DONE");
+    // 改内容、换去向的照旧要版本。
+    let k = left("改内容");
+    abandon(&k);
+    for op in [
+        edit_no_version(&k),
+        p(&k, Operation::Cancel),
+        p(&k, Operation::Release),
+    ] {
+        w.refused(ErrorCode::EXPECTED_VERSION_REQUIRED, || w.s1(op.clone()));
+    }
+    // 别人领着：没过期是归属问题；过期了仍要版本，防止把人家刚续上的活收掉。
+    let k = left("有人领着");
+    w.refused(ErrorCode::CLAIM_NOT_OWNED, || {
+        w.s1(p(&k, Operation::Complete))
+    });
+    w.exec("UPDATE work_items SET claim_lease_until = '2000-01-01T00:00:00.000Z' WHERE claimed_by_session_id = 'SX'");
+    w.refused(ErrorCode::EXPECTED_VERSION_REQUIRED, || {
+        w.s1(p(&k, Operation::Complete))
     });
 }
 

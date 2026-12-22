@@ -2,7 +2,7 @@
 
 use atm_domain::work::{
     AutoStart, Operation, PatchKind, StateWrite, Status, VersionNeed, auto_start,
-    public_create_state, version_need,
+    public_create_state, unclaimed_needs_no_version, version_need,
 };
 
 #[test]
@@ -108,6 +108,16 @@ fn r11_version_is_optional_only_for_the_claim_holder() {
         assert_eq!(version_need(k, true), VersionNeed::Optional, "{k:?}");
         // 非 owner（他人领取、User、release 别人的过期领取）仍然要版本。
         assert_eq!(version_need(k, false), VersionNeed::Required, "{k:?}");
+    }
+    // 没人领取时可省的，都是会自动补 start 的那几种，外加 claim / start 自己。
+    for &op in Operation::ALL {
+        let acquires = matches!(op, Operation::Claim | Operation::Start)
+            || auto_start(StateWrite::Basic(op), Status::Ready) == AutoStart::Apply;
+        assert_eq!(
+            unclaimed_needs_no_version(PatchKind::Basic(op)),
+            acquires,
+            "{op}"
+        );
     }
 }
 
