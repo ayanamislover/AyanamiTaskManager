@@ -2,17 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { proxyRuntimeRequest } from "../src/runtime-request.js";
 
 describe("renderer runtime request capability", () => {
-  it("the page bridge and renderer never expose the daemon descriptor or raw token", () => {
-    const desktop = join(process.cwd(), "apps", "desktop");
-    const bridge = readFileSync(join(desktop, "native", "host", "src", "bridge.rs"), "utf8");
-    const renderer = readFileSync(join(desktop, "src", "renderer.tsx"), "utf8");
-    expect(bridge).toContain("const INIT_SCRIPT: &str");
-    expect(bridge).not.toMatch(/getRuntime|atm:get-runtime/u);
-    expect(bridge).not.toMatch(/\bruntime\s*[:,]/u);
-    expect(renderer).not.toContain("desktop?.runtime");
-    expect(renderer).toContain("desktop.runtimeRequest");
-  });
-
   it("keeps the real token in main and forwards only bounded local API requests", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
       new Response('{"ok":true}', {
@@ -55,5 +44,3 @@ describe("renderer runtime request capability", () => {
     ).rejects.toThrow("ATM_RENDERER_BODY_TOO_LARGE");
   });
 });
-import { readFileSync } from "node:fs";
-import { join } from "node:path";

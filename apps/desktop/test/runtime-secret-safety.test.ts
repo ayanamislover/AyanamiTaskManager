@@ -50,6 +50,16 @@ describe("runtime secret safety guards", () => {
     expect(exposes(`${script}\n    runtime: () => call("getRuntime", []),`)).toHaveLength(2);
   });
 
+  it("the page bridge and renderer never expose the daemon descriptor or raw token", () => {
+    const bridge = read("apps/desktop/native/host/src/bridge.rs");
+    const renderer = read("apps/desktop/src/renderer.tsx");
+    expect(bridge).toContain("const INIT_SCRIPT: &str");
+    expect(bridge).not.toMatch(/getRuntime|atm:get-runtime/u);
+    expect(bridge).not.toMatch(/\bruntime\s*[:,]/u);
+    expect(renderer).not.toContain("desktop?.runtime");
+    expect(renderer).toContain("desktop.runtimeRequest");
+  });
+
   // ATM-T-0503：用户凭证只在 core 内存里，renderer 请求由 core 代为注入；宿主只转发请求。
   it("keeps the user credential out of daemon.json and hands it only to renderer requests", () => {
     const leaks = (core: string, integrations: string, host: string): string[] => {

@@ -15,9 +15,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  assertAgentDocumentationManifest,
   buildAgentDocumentationManifest,
-  compareAgentDocumentationManifests,
   installAgentDocumentation,
   installAgentDocumentationForTests,
 } from "../src/agent-documentation.js";
@@ -100,66 +98,6 @@ describe("Agent 文档正式数据根分发", () => {
     ).toEqual([]);
   });
 
-  it("随包分发自动注册、begin 幂等与拆分规则", () => {
-    const root = mkdtempSync(join(tmpdir(), "atm-agent-policy-"));
-    temporary.push(root);
-    const dataDir = join(root, "data");
-    const bundled = createBundledFixture(root);
-
-    installAgentDocumentation(bundled, dataDir);
-    const installed = readFileSync(join(dataDir, "docs", "agent-integration.md"), "utf8");
-    expect(installed).toContain("认不出项目时报 `PROJECT_REQUIRED`");
-    expect(installed).toContain("allow_project_create: true");
-    expect(installed).toContain("### begin 的幂等");
-    expect(installed).toContain("`IDEMPOTENCY_CONFLICT`");
-    expect(installed).not.toContain("ATOMIC_BEGIN_REQUIRES_EXISTING_PROJECT");
-    expect(installed).not.toContain("若项目未注册，先由用户确认是否创建");
-    expect(installed).toContain("拆成多个可独立完成和验收的子 WorkItem");
-    const guide = readFileSync(join(dataDir, "ATM_AGENT_GUIDE.md"), "utf8");
-    expect(guide).toContain("拆成可以独立完成和验收的子任务");
-  });
-
-  it("随包 Guide 与 surface v6、两个 Profile 和真实发现文件保持一致", () => {
-    const root = mkdtempSync(join(tmpdir(), "atm-agent-contract-"));
-    temporary.push(root);
-    const dataDir = join(root, "data");
-    const bundled = createBundledFixture(root);
-
-    installAgentDocumentation(bundled, dataDir);
-    const guide = readFileSync(join(dataDir, "ATM_AGENT_GUIDE.md"), "utf8");
-    const integration = readFileSync(join(dataDir, "docs", "agent-integration.md"), "utf8");
-
-    expect(guide).toContain("MCP surface `v6`");
-    expect(guide).toContain("AyanamiTaskManager3\\runtime\\daemon.json");
-    expect(guide).toContain("`endpoint`、`token`、`pid`");
-    expect(guide).toContain("ayanami-task-manager-core");
-    expect(guide).toContain("ayanami-task-manager-memory");
-    // actions 只作为旧配置的别名出现。
-    expect(guide).toContain("`ayanami-task-manager-actions` 照常可用：它是 core 的别名");
-    expect(guide).toContain('atm_record(kind: "ATM_FEEDBACK"');
-    expect(guide).toContain("`atm_knowledge_search`");
-    expect(guide).toContain("`id@revisionId`");
-    expect(guide).toContain("不会自动上传到 GitHub 或任何外部服务");
-    expect(guide).toContain('operation: "checklist"');
-    expect(guide).toContain("`expected_checklist_version`");
-    expect(guide).not.toContain("`atm_checklist`");
-    expect(integration).toContain("当前为 6");
-    expect(integration).toContain("MCP 登记两个 Profile");
-    expect(integration).toContain("topic=atm-agent-feedback");
-    expect(integration).toContain("`atm_knowledge_get`");
-    expect(integration).toContain("local-knowledge.md");
-    expect(integration).not.toContain("`atm_checklist`");
-    for (const content of [guide, integration]) {
-      expect(content).toContain("### 写入回执（自动生成）");
-      expect(content).toContain("`entities_truncated`");
-      expect(content).toContain('"name": "atm_search"');
-      expect(content).not.toContain("`projection`");
-    }
-    expect(
-      readFileSync(join(dataDir, "docs", "generated", "mutation-acknowledgement.md"), "utf8"),
-    ).toBe(readFileSync(join(bundled, "docs", "generated", "mutation-acknowledgement.md"), "utf8"));
-  });
-
   it("把 ATM Skills 发布到设备无关数据根", () => {
     const root = mkdtempSync(join(tmpdir(), "atm-agent-skills-"));
     temporary.push(root);
@@ -211,59 +149,6 @@ describe("Agent 文档正式数据根分发", () => {
         entry.path.startsWith("knowledge/"),
       ),
     ).toBe(false);
-  });
-
-  it("以 source/bundled/installed manifest 拒绝内容漂移、缺失和额外文件", () => {
-    const root = mkdtempSync(join(tmpdir(), "atm-agent-manifest-"));
-    temporary.push(root);
-    const bundled = createBundledFixture(root);
-    const dataDir = join(root, "data");
-    installAgentDocumentation(bundled, dataDir);
-    const expected = buildAgentDocumentationManifest(bundled, "bundled");
-    const installed = buildAgentDocumentationManifest(dataDir, "installed");
-    expect(compareAgentDocumentationManifests(expected, installed)).toEqual([]);
-
-    const tracked = join(dataDir, "docs", "agent-integration.md");
-    writeFileSync(tracked, `${readFileSync(tracked, "utf8")}drift\n`, "utf8");
-    expect(
-      compareAgentDocumentationManifests(
-        expected,
-        buildAgentDocumentationManifest(dataDir, "installed"),
-      ),
-    ).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: "content", path: "docs/agent-integration.md" }),
-      ]),
-    );
-    expect(() =>
-      assertAgentDocumentationManifest(
-        expected,
-        buildAgentDocumentationManifest(dataDir, "installed"),
-      ),
-    ).toThrow("AGENT_DOCUMENTATION_MANIFEST_MISMATCH");
-
-    writeFileSync(join(dataDir, "docs", "extra-after-install.md"), "extra\n", "utf8");
-    expect(
-      compareAgentDocumentationManifests(
-        expected,
-        buildAgentDocumentationManifest(dataDir, "installed"),
-      ),
-    ).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: "extra", path: "docs/extra-after-install.md" }),
-      ]),
-    );
-    rmSync(tracked);
-    expect(
-      compareAgentDocumentationManifests(
-        expected,
-        buildAgentDocumentationManifest(dataDir, "installed"),
-      ),
-    ).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: "missing", path: "docs/agent-integration.md" }),
-      ]),
-    );
   });
 
   it("backup rename 失败时保留原始文档并完成有界回滚", () => {

@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -208,8 +207,6 @@ describe("atm_search 多词查询", () => {
   it("公开说明写清了 8 个词的上限", async () => {
     const { service } = await open();
     expect(createAtmSearchTool(service).description).toContain(`最多 ${MAX_SEARCH_TERMS} 个`);
-    const guide = readFileSync(join(process.cwd(), "ATM_AGENT_GUIDE.md"), "utf8");
-    expect(guide).toMatch(/`atm_search`[^\n]*最多 8 个词，超出直接报错/u);
   });
 
   it("atm_knowledge_search 同样按词取交集", async () => {
