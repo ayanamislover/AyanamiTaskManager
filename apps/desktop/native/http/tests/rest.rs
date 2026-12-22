@@ -454,9 +454,39 @@ fn tool_routes_speak_the_tool_contract() {
         .to_owned();
     let (status, text) = http(w.port, "GET", &format!("{base}/search?query={key}"), "");
     assert_eq!(status, 200, "{text}");
-    for value in ["release/3.9", "candidate:a"] {
-        assert!(text.contains(&format!("\"{value}\"")), "{text}");
-    }
+    let entity = &parse(&text)["entity"];
+    assert_eq!(
+        (&entity["key"], &entity["topic"], &entity["subject_key"]),
+        (&json!(key), &json!("release/3.9"), &json!("candidate:a")),
+        "{text}"
+    );
+    // 关联记录是读的时候算的：同主题的后来者替代了旧的，读第二条时关联从第一条换成第三条。
+    let same_topic = |title: &str, supersedes: Option<&str>| {
+        let mut body = json!({"session": w.session, "kind": "FACT", "title": title, "summary": "记一笔",
+                              "topic": "release/3.9"});
+        if let Some(old) = supersedes {
+            body["supersedes"] = json!(old);
+        }
+        let (status, text) = http(
+            w.port,
+            "POST",
+            &format!("{base}/records"),
+            &body.to_string(),
+        );
+        assert_eq!(status, 201, "{text}");
+        parse(&text)["entities"][0]["key"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let related = |of: &str| {
+        let (_, text) = http(w.port, "GET", &format!("{base}/search?query={of}"), "");
+        parse(&text)["entity"]["related_records"].clone()
+    };
+    let second = same_topic("第二条", None);
+    assert_eq!(related(&second), json!([key]));
+    let third = same_topic("第三条", Some(&key));
+    assert_eq!(related(&second), json!([third]));
 
     let (status, text) = http(
         w.port,
