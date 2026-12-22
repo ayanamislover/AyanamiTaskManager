@@ -731,6 +731,54 @@ fn auto_resume_takes_the_only_handoff_among_dead_sessions() {
     assert!(k2.result.get("resumeCandidates").is_none());
 }
 
+/// 评审 1317 r1 R1-1：一条连接上有好几个对话（Codex、Claude 桌面版）。甲闲置到超时，乙来开工：不接走甲的会话，
+/// 甲回来带旧 session 照样写、照样收尾，两边不共用一个会话。
+#[test]
+fn a_conversation_on_a_shared_connection_never_takes_an_idle_ones_session() {
+    for reason in ["HEARTBEAT_TIMEOUT", "CLIENT_EXITED"] {
+        let w = world(&format!("ss-shared-{}", reason.len()));
+        w.fresh_fixture();
+        let shared = agent_in("pid:codex");
+        let begin = || w.svc.begin(&shared, begin_req("codex")).unwrap();
+        let a = sid(&begin());
+        let k = w.hold(&a, "甲做到一半的");
+        w.drop_dead(&a);
+        w.exec(&format!(
+            "UPDATE agent_sessions SET close_reason = '{reason}' WHERE id = '{a}'"
+        ));
+        let b = begin();
+        assert_eq!(b.result["outcome"], "CREATED", "{:?}", b.result);
+        assert_eq!(b.result["predecessorSessionId"], Value::Null);
+        // 甲还领着的那条列出来，要接就指名。
+        assert_eq!(
+            b.result["resumeCandidates"][0]["predecessor_session_id"],
+            a.as_str()
+        );
+        let wrote = w
+            .svc
+            .patch_work_items(&shared, &w.target(Some(&a)), vec![p(&k, Operation::Verify)])
+            .unwrap();
+        let mine = wrote.result["session"].as_str().map(str::to_owned);
+        assert_ne!(mine.as_deref(), Some(sid(&b).as_str()));
+        let holder = w.scalar(&format!(
+            "SELECT predecessor_session_id FROM agent_sessions WHERE id =
+               (SELECT claimed_by_session_id FROM work_items WHERE title = '甲做到一半的')"
+        ));
+        assert_eq!(holder, a.as_str(), "claim stays in the first line");
+        w.svc
+            .end_session(&shared, &w.target(Some(&a)), end(Outcome::Paused, true))
+            .unwrap();
+        // 甲收了尾，乙的会话还开着。
+        assert_eq!(
+            w.scalar(&format!(
+                "SELECT connection_state FROM agent_sessions WHERE id = '{}'",
+                sid(&b)
+            )),
+            "ONLINE"
+        );
+    }
+}
+
 /// AGENT-3：唯一留着东西的会话只是还领着任务、没写交接——它的客户端可能还会回来，只列出来，不自动接续。
 #[test]
 fn auto_resume_lists_a_lone_holder_without_taking_it() {
@@ -843,6 +891,7 @@ fn p1_3_a_crashed_client_is_closed_and_resumed_at_begin() {
     w.fresh_fixture();
     let at = |cwd: &str| BeginRequest {
         cwd: Some(cwd.into()),
+        single_conversation: true,
         ..begin_req("codex")
     };
     let crashed = sid(&w.svc.begin(&agent_in("pid:dead-1"), at("D:/repo")).unwrap());

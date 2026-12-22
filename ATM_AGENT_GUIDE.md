@@ -88,7 +88,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 - **begin 的结果**（`outcome`）：
   - `CURRENT`：接回本连接已有的主会话（上下文压缩后又调了一次 begin 也是这样，想要新会话就传 `resume: false`）。
   - `RESUMED`：接回一个还没关闭的会话。
-  - `SUCCESSOR`：新开一个接续旧会话的会话，它的领取与交接转过来。只有一个旧会话可接（客户端已经退出、超时关闭或留了交接），或者好几个里只有一个还留着东西、而且写了交接，就自动接上。
+  - `SUCCESSOR`：新开一个接续旧会话的会话，它的领取与交接转过来。只有一个旧会话可接（客户端已经退出、超时关闭或留了交接），或者好几个里只有一个还留着东西、而且写了交接，就自动接上。一条连接上有好几个对话时（回执带 `session_required`），只自动接写了交接的；别的列在 `resume_candidates` 里，要接就指名。
   - `CREATED`：全新的会话。拿不准该接哪个时也是 `CREATED`，同时在 `resume_candidates` 里列出还领着任务或留了交接的旧会话（带任务与最后活动时间）；要接哪个，就带它的 `predecessor_session_id` 再 begin 一次，不要猜。
   - `QUICK`：`mode: "quick"` 且没认出项目时开的临时任务。
 - `mode` 默认 `auto`：认不出项目时报 `PROJECT_REQUIRED`，`fix` 是带 `allow_project_create: true` 的同一次 begin；不会悄悄建临时任务。cwd 绑定的项目在垃圾箱里时报 `PROJECT_DB_UNAVAILABLE`，只有用户能在「项目 → 垃圾箱」恢复。

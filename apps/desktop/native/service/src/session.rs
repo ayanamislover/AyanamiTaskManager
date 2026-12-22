@@ -875,10 +875,14 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
                 .map_err(db)?;
             match all.as_slice() {
                 [] => return Ok(fresh(None, false)),
-                [one] => return Ok(fresh(Some(one.clone()), true)),
+                // 一条连接上不止一个对话时，旧会话可能还有人要回来用：接走之后两个对话就写进同一个会话。
+                // 只有它自己留了交接才自动接（下面）。
+                [one] if b.req.single_conversation || b.client_identity.is_none() => {
+                    return Ok(fresh(Some(one.clone()), true));
+                }
                 _ => {}
             }
-            // 两个以上：早就结束、什么都没留下的会话只会越攒越多，把 brief 的 next 挤掉。只看还留着东西的——
+            // 早就结束、什么都没留下的会话只会越攒越多，把 brief 的 next 挤掉。只看还留着东西的——
             // 有没接的交接，或还领着没做完的任务。
             const HANDOFF: &str = "EXISTS (SELECT 1 FROM handoffs h
                          JOIN work_items w ON w.project_id = h.project_id AND w.id = h.work_item_id
