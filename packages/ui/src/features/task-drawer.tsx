@@ -272,7 +272,14 @@ export function TaskDrawer({
                 <div className="atm-row-sub">{d.reported(Math.round(progress!.reported))}</div>
               ) : null}
               {progress!.blocker ? (
-                <div className="atm-inline-error">{d.gate(progress!.blocker)}</div>
+                // 等你回复不是出错：Agent 问的话用等待色，红色只留给受阻。
+                <div
+                  className={
+                    progress!.blocker.kind === "BLOCKED" ? "atm-inline-error" : "atm-inline-warning"
+                  }
+                >
+                  {d.blocker[progress!.blocker.kind](progress!.blocker.text)}
+                </div>
               ) : null}
             </section>
             <section className="atm-section">

@@ -155,11 +155,12 @@ describe("第 1 批英文渲染", () => {
     expect(markup).toContain("<h1>Overview</h1><p>1 item needs you. 2 tasks are in progress.</p>");
     expect(markup).toContain("Tasks in progress");
     expect(markup).toContain("seq 42");
-    expect(markup).toContain("ATM: 3 items are overdue");
-    expect(markup).toContain("ATM: 1 stale agent claim");
-    expect(markup).toContain("ATM: 2 in-progress tasks are unattended");
-    expect(markup).toContain("ATM: no project update published yet");
-    expect(markup).toContain("codex asked to restore OLD from the Trash");
+    expect(markup).toContain("AyanamiTaskManager: 3 items are overdue");
+    expect(markup).toContain("AyanamiTaskManager: 1 stale agent claim");
+    expect(markup).toContain("AyanamiTaskManager: 2 in-progress tasks are unattended");
+    // 没发过项目更新不是要用户处理的事，不进提醒。
+    expect(markup).not.toContain("no project update published yet");
+    expect(markup).toContain("codex asked to restore AyanamiTaskManager from the Trash");
     expect(markup).toContain("The last automatic backup failed");
     expect(markup).toContain("No events yet");
     expect(markup).toContain('aria-label="Complete Check logs"');
@@ -292,12 +293,15 @@ describe("第 1 批英文渲染", () => {
     const palette = render(
       createElement(CommandPalette, {
         client,
+        projects: [],
         close: vi.fn(),
         onProject: vi.fn(),
         onTask: vi.fn(),
+        onRecord: vi.fn(),
+        onQuick: vi.fn(),
       }),
     );
     expectEnglish(palette);
-    expect(palette).toContain('placeholder="Search tasks, records, blockers, and quick tasks"');
+    expect(palette).toContain('placeholder="Search projects, tasks, records, and quick tasks"');
   });
 });

@@ -12,7 +12,8 @@ import { Presence } from "../components/presence.js";
 import type { DesktopBridge, Notify } from "../contracts.js";
 import { collectionIncomplete, useCursorCollection } from "../cursor-collection.js";
 import { isNewProjectTaskFor, NEW_PROJECT_TASK_EVENT } from "../hooks/new-project-task.js";
-import { useT } from "../i18n/index.js";
+import { useRequestedRecord } from "../hooks/requested-record.js";
+import { useI18n } from "../i18n/index.js";
 import { useQueriesSettled } from "../queries-settled.js";
 import type { RouteStageSlot } from "../routes/route-stage.js";
 import type { ProjectTaskView } from "./project-task-controls.js";
@@ -27,6 +28,7 @@ import { ProjectUpdateModal } from "./project-update-modal.js";
 import { ProjectVaultAccess } from "./vault-access.js";
 import { VAULT_ACCESS_KEY } from "./vault-parts.js";
 import { useRecentClosedTasks } from "./recent-closed-tasks.js";
+import { copyAndNotify } from "./mobile-sync-support.js";
 
 export function ProjectPage({
   client,
@@ -50,7 +52,8 @@ export function ProjectPage({
 }) {
   const queryClient = useQueryClient();
   const dialogs = useDialogs();
-  const t = useT();
+  const i18n = useI18n();
+  const { t } = i18n;
   const p = t.project.page;
   const [create, setCreate] = useState(false);
   const [createRecord, setCreateRecord] = useState(false);
@@ -70,9 +73,14 @@ export function ProjectPage({
   const { view, setView, filters, setFilters, taskSort, filteredTasks, sortedTasks, onTaskSort } =
     taskView;
   useEffect(() => setWantsAllClosed(taskView.wantsAllClosed), [taskView.wantsAllClosed]);
+  const [locatedRecord, setLocatedRecord] = useState<string | null>(null);
+  useRequestedRecord(project.code, (key) => {
+    setView("records");
+    setLocatedRecord(key);
+  });
   const events = useQuery({
     queryKey: ["events", project.code],
-    queryFn: () => client.events(project.code, 0, 100),
+    queryFn: () => client.events(project.code, undefined, 100),
     enabled: view === "timeline",
   });
   const records = useCursorCollection(
@@ -179,10 +187,15 @@ export function ProjectPage({
               className="atm-button"
               onClick={async () => {
                 const configs = await desktop?.getMcpConfigs?.();
-                if (configs && desktop?.copyText) {
-                  await desktop.copyText(p.agentRuleWithCode(configs.agentRule, project.code));
-                  notify(p.notifyAgentRuleCopied);
-                } else notify(p.notifyAgentBeginHint);
+                if (configs && desktop?.copyText)
+                  await copyAndNotify(
+                    desktop,
+                    p.agentRuleWithCode(configs.agentRule, project.code),
+                    p.notifyAgentRuleCopied,
+                    notify,
+                    i18n,
+                  );
+                else notify(p.notifyAgentBeginHint);
               }}
             >
               <Play size={16} />
@@ -256,7 +269,10 @@ export function ProjectPage({
           project={project.code}
           tasks={taskView.allTasks}
           view={view}
-          onViewChange={setView}
+          onViewChange={(next) => {
+            setLocatedRecord(null);
+            setView(next);
+          }}
           filters={filters}
           onFiltersChange={setFilters}
           notify={notify}
@@ -265,6 +281,7 @@ export function ProjectPage({
           view={view}
           tasks={tasks}
           records={records}
+          locatedRecord={locatedRecord}
           events={events}
           filteredTasks={filteredTasks}
           sortedTasks={sortedTasks}

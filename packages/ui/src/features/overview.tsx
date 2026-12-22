@@ -26,6 +26,7 @@ import { NeedsYouPanel, needsYouHeadline, useNeedsYou } from "./overview-inbox.j
 export function OverviewPage({
   client,
   onProject,
+  onProjects = () => undefined,
   onQuick,
   notify,
   TimelineEventRow,
@@ -33,6 +34,8 @@ export function OverviewPage({
 }: {
   client: AyanamiClient;
   onProject: (code: string) => void;
+  /** 打开项目列表页（垃圾箱在那里）；不传时点了不跳转（用例里单独渲染总览时）。 */
+  onProjects?: () => void;
   onQuick: () => void;
   notify: Notify;
   TimelineEventRow: ComponentType<{ event: Record<string, unknown> }>;
@@ -116,25 +119,29 @@ export function OverviewPage({
   // 等你回复、受阻的任务已经逐条列在「等你处理」里，这里不再按项目重复计数一遍；
   // 只放那张表里没有的项目级、系统级提醒。
   const progressSources = i18n.t.status.progressSource as Record<string, string>;
-  const attention = projects.flatMap((project) => {
-    const items: string[] = [];
+  // 备份失败、等你授权的恢复放最前：只有这里会提，不能被一长串项目级提醒压到底下。
+  const attention: Array<{ text: string; open?: () => void }> = [];
+  // 看最近一次备份的结果（服务端单独给出，不从截断的事件窗口里找）：失败之后又成功过就不再提醒。
+  if (data.lastBackup?.type === "backup.failed") attention.push({ text: t.attention.backupFailed });
+  for (const project of trashQuery.data ?? []) {
+    if (project.restoreRequest)
+      attention.push({
+        text: t.attention.restoreRequest(project.restoreRequest.requestedBy, project.name),
+        open: onProjects,
+      });
+  }
+  for (const project of projects) {
+    const open = () => onProject(project.code);
     const overdue = Number(project.overdue_count ?? 0);
     const staleClaims = Number(project.stale_claim_count ?? 0);
     const unowned = Number(project.unowned_count ?? 0);
-    if (overdue) items.push(t.attention.overdue(project.code, overdue));
-    if (staleClaims) items.push(t.attention.staleClaims(project.code, staleClaims));
-    if (unowned) items.push(t.attention.unowned(project.code, unowned));
-    if (!project.last_project_update_at) items.push(t.attention.noUpdate(project.code));
+    if (overdue) attention.push({ text: t.attention.overdue(project.name, overdue), open });
+    if (staleClaims)
+      attention.push({ text: t.attention.staleClaims(project.name, staleClaims), open });
+    if (unowned) attention.push({ text: t.attention.unowned(project.name, unowned), open });
     if (project.lifecycle === "MIGRATION_FAILED")
-      items.push(t.attention.migrationFailed(project.code));
-    return items;
-  });
-  for (const project of trashQuery.data ?? []) {
-    if (project.restoreRequest)
-      attention.push(t.attention.restoreRequest(project.restoreRequest.requestedBy, project.code));
+      attention.push({ text: t.attention.migrationFailed(project.name), open });
   }
-  // 看最近一次备份的结果（服务端单独给出，不从截断的事件窗口里找）：失败之后又成功过就不再提醒。
-  if (data.lastBackup?.type === "backup.failed") attention.push(t.attention.backupFailed);
   return (
     <>
       <PageHead title={t.title} description={needsYouHeadline(needsYou, active, i18n.t)} />
@@ -173,11 +180,22 @@ export function OverviewPage({
                 <span className="atm-badge warning">{attention.length}</span>
               </div>
               <div className="atm-panel-body atm-attention-grid">
-                {attention.map((item) => (
-                  <div className="atm-row-sub" key={item}>
-                    <WarningCircle size={15} /> {item}
-                  </div>
-                ))}
+                {attention.map((item) =>
+                  item.open ? (
+                    <button
+                      type="button"
+                      className="atm-row-sub"
+                      key={item.text}
+                      onClick={item.open}
+                    >
+                      <WarningCircle size={15} /> <span>{item.text}</span>
+                    </button>
+                  ) : (
+                    <div className="atm-row-sub" key={item.text}>
+                      <WarningCircle size={15} /> <span>{item.text}</span>
+                    </div>
+                  ),
+                )}
               </div>
             </section>
           ) : null}
@@ -397,7 +415,11 @@ export function TasksAcrossProjectsView({
       ...task,
       projectName: projects.find((project) => project.code === task.project)?.name ?? task.project,
     }))
-    .filter((task: any) => statuses.includes(task.status));
+    .filter((task: any) => statuses.includes(task.status))
+    // 各项目的任务拼在一起时没有先后；最近动过的在前，才找得到「刚才在做的那个」。
+    .sort((left: any, right: any) =>
+      String(right.updatedAt ?? "").localeCompare(String(left.updatedAt ?? "")),
+    );
   const reading = isLoading || entries.some((entry) => entry.isFetchingNextPage);
   const unread = entries.some((entry) => entry.hasMore);
   if (!tasks.length)
@@ -449,11 +471,12 @@ export function TasksAcrossProjectsView({
       <section className="atm-panel">
         <table className="atm-table">
           <colgroup>
-            <col style={{ width: "38%" }} />
-            <col style={{ width: "20%" }} />
+            <col style={{ width: "32%" }} />
+            <col style={{ width: "18%" }} />
             <col style={{ width: "12%" }} />
-            <col style={{ width: "20%" }} />
-            <col style={{ width: "10%" }} />
+            <col style={{ width: "16%" }} />
+            <col style={{ width: "8%" }} />
+            <col style={{ width: "14%" }} />
           </colgroup>
           <thead>
             <tr>
@@ -462,6 +485,7 @@ export function TasksAcrossProjectsView({
               <th>{t.columns.status}</th>
               <th>{t.columns.assignee}</th>
               <th>{t.columns.progress}</th>
+              <th>{t.columns.updatedAt}</th>
             </tr>
           </thead>
           <tbody>
@@ -482,6 +506,7 @@ export function TasksAcrossProjectsView({
                 </td>
                 <td>{task.assigneeAgentId ?? t.unassigned}</td>
                 <td className="atm-key">{Math.round(task.progress ?? 0)}%</td>
+                <td className="atm-key">{formatTime(task.updatedAt, i18n)}</td>
               </tr>
             ))}
           </tbody>

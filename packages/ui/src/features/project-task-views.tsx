@@ -22,6 +22,11 @@ import {
 } from "./project-task-controls.js";
 import type { RecentClosedTasks } from "./recent-closed-tasks.js";
 
+/** 模块级的同一个函数：列表重画时 React 不会再调它，用户自己滚开之后不会又被拉回来。 */
+function scrollToRecord(element: HTMLElement | null): void {
+  element?.scrollIntoView?.({ block: "center" });
+}
+
 type ProjectEventsState = {
   isLoading: boolean;
   data: { events?: unknown[] } | undefined;
@@ -33,6 +38,7 @@ export function ProjectTaskViews({
   view,
   tasks,
   records,
+  locatedRecord = null,
   events,
   filteredTasks,
   sortedTasks,
@@ -46,6 +52,8 @@ export function ProjectTaskViews({
   view: ProjectTaskView;
   tasks: CursorCollection<any>;
   records: CursorCollection<any>;
+  /** 从搜索点过来的那一条：读到它时滚到眼前并标出来。 */
+  locatedRecord?: string | null;
   events: ProjectEventsState;
   filteredTasks: any[];
   sortedTasks: any[];
@@ -99,7 +107,13 @@ export function ProjectTaskViews({
           ) : null}
           <div className="atm-list">
             {records.items.map((record: any) => (
-              <article className="atm-record" key={record.id}>
+              <article
+                className="atm-record"
+                key={record.id}
+                {...(record.key === locatedRecord
+                  ? { "aria-current": "true" as const, ref: scrollToRecord }
+                  : {})}
+              >
                 <div className="atm-actions" style={{ justifyContent: "space-between" }}>
                   <span className="atm-badge">
                     {(t.records.kind as Record<string, string>)[record.kind] ?? record.kind}

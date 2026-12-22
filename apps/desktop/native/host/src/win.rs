@@ -27,6 +27,8 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const PERSONALIZE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const CF_UNICODETEXT: u32 = 13;
 const MAX_CLIPBOARD_CHARS: usize = 1 << 20;
+const CLIPBOARD_RETRIES: u32 = 5;
+const CLIPBOARD_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// The user's Local AppData from the shell (FOLDERID_LocalAppData), not from the
 /// environment: tests and sandboxes redirect LOCALAPPDATA, the known folder they do not.
@@ -112,7 +114,16 @@ pub fn set_clipboard_text(text: &str) -> bool {
         .chain(std::iter::once(0))
         .collect();
     unsafe {
-        if OpenClipboard(null_mut()) == 0 {
+        // 别的程序（剪贴板管理器、远程桌面）常常只占着它几毫秒：等一等再试，不要一次就放弃。
+        let mut opened = OpenClipboard(null_mut()) != 0;
+        for _ in 0..CLIPBOARD_RETRIES {
+            if opened {
+                break;
+            }
+            std::thread::sleep(CLIPBOARD_RETRY_WAIT);
+            opened = OpenClipboard(null_mut()) != 0;
+        }
+        if !opened {
             return false;
         }
         let ok = (|| {

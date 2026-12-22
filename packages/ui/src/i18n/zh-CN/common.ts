@@ -14,6 +14,7 @@ export const common = {
   desktopUser: "桌面用户",
   /** 单个临时任务（新建按钮、搜索结果里没有项目的那一行）。 */
   quickTask: "临时任务",
+  copyFailed: (message: string) => `没有复制成功：${message}`,
   /** 打开一条任务的读屏名（总览、任务列表）。 */
   openTaskAria: (key: string, title: string) => `打开任务 ${key}：${title}`,
   /** 开关按钮上的当前状态。 */

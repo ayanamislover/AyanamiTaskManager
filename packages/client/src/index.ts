@@ -283,7 +283,8 @@ export class AyanamiClient {
     );
   };
 
-  events = (project: string, since = 0, limit = 50, types: string[] = []) =>
+  /** 不给 `since` 是最新的一页；给了就是从那个序号往后的一页（最早的在前面取）。 */
+  events = (project: string, since?: number, limit = 50, types: string[] = []) =>
     this.request<Record<string, unknown>>(
       "GET",
       `/api/v1/projects/${encodeURIComponent(project)}/events${queryString({ since, limit, types: types.join(",") })}`,

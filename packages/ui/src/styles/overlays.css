@@ -362,7 +362,14 @@
 }
 .atm-command-results {
   max-height: 420px;
+  padding: 8px 10px 10px;
   overflow-y: auto;
+}
+.atm-command-results .atm-row {
+  width: 100%;
+}
+.atm-command-results .atm-row[aria-selected="true"] {
+  background: var(--atm-hover-strong);
 }
 .atm-notice {
   position: fixed;

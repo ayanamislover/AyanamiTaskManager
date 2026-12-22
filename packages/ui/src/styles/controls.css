@@ -206,6 +206,10 @@
 .atm-record:last-child {
   border-bottom: 0;
 }
+.atm-record[aria-current="true"] {
+  border-radius: var(--atm-radius-row);
+  background: var(--atm-hover-strong);
+}
 .atm-record h3 {
   margin: 10px 0 5px;
   font-size: 15px;

@@ -101,6 +101,7 @@ function routePage(
       <OverviewPage
         client={client}
         onProject={(code) => onRoute(`project:${code}`)}
+        onProjects={() => onRoute("projects")}
         onQuick={() => onRoute("quick")}
         notify={notify}
         TimelineEventRow={TimelineEventRow}
@@ -143,7 +144,7 @@ function routePage(
     return projectsPending ? (
       <AgentsLoading>{projectsError ? awaitingProjects : undefined}</AgentsLoading>
     ) : (
-      <AgentsPage client={client} projects={projects} />
+      <AgentsPage client={client} projects={projects} onTask={onTask} />
     );
   if (route === "timeline") return <GlobalTimelinePage client={client} />;
   if (route === "knowledge")

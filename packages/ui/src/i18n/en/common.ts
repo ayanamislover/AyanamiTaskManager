@@ -15,6 +15,7 @@ export const common: Messages<typeof zh> = {
   backup: "Backup",
   desktopUser: "Desktop user",
   quickTask: "Quick task",
+  copyFailed: (message) => `Couldn't copy: ${message}`,
   openTaskAria: (key, title) => `Open task ${key}: ${title}`,
   toggle: { on: "On", off: "Off" },
   saveSettings: "Save settings",

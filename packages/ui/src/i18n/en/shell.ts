@@ -37,7 +37,8 @@ export const shell: Messages<typeof zh> = {
   projectNotFound: "Project not found. It may have been removed, or its path may have changed.",
   palette: {
     aria: "Search",
-    placeholder: "Search tasks, records, blockers, and quick tasks",
+    placeholder: "Search projects, tasks, records, and quick tasks",
+    project: "Project",
     emptyTitle: "No results",
     emptyText: "Try a shorter or more specific keyword.",
   },
