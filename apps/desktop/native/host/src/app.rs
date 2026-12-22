@@ -258,7 +258,7 @@ fn route_from_url(url: &str) -> Option<String> {
     if !assets::navigation_allowed(document) {
         return None;
     }
-    const ROUTES: [&str; 9] = [
+    const ROUTES: [&str; 10] = [
         "overview",
         "projects",
         "my",
@@ -267,6 +267,7 @@ fn route_from_url(url: &str) -> Option<String> {
         "agents",
         "timeline",
         "knowledge",
+        "vault",
         "settings",
     ];
     let project = fragment.strip_prefix("project:").is_some_and(|code| {
@@ -461,6 +462,11 @@ mod route_tests {
             route_from_url(&format!("{entry}#settings")).as_deref(),
             Some("settings")
         );
+        // 密钥页也是一个页面：漏在名单外时，关窗再开会落回总览（ATM-T-1322）。
+        assert_eq!(
+            route_from_url(&format!("{entry}#vault")).as_deref(),
+            Some("vault")
+        );
         assert_eq!(
             route_from_url(&format!("{entry}#project:ATM")).as_deref(),
             Some("project:ATM")
@@ -599,6 +605,8 @@ pub fn run(
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => app.on_ready_timeout(),
             Event::UserEvent(event) => app.on_user_event(event, target),
             Event::WindowEvent { event, .. } => app.on_window_event(event),
+            // Not our quit: Windows is ending the session and told tao's window first.
+            Event::LoopDestroyed if !app.quitting => crate::session_end::leave(),
             _ => {}
         }
         if app.quitting {
@@ -1207,9 +1215,6 @@ impl App {
                 }),
                 target,
             ),
-            // lifecycle 冒烟：Windows 结束会话时窗口过程做的事；之后由冒烟脚本把进程杀掉。
-            #[cfg(feature = "smoke")]
-            Command::SmokeSessionEnd => crate::session_end::ended(),
             // 看门狗冒烟：让事件循环停住，或让写线程卡在一个预算很小的作业里。
             #[cfg(feature = "smoke")]
             Command::SmokeStallUi => std::thread::sleep(Duration::from_secs(60)),
@@ -1770,6 +1775,8 @@ impl App {
             .with_background_color(background)
             .with_devtools(cfg!(feature = "smoke"))
             .with_browser_accelerator_keys(false)
+            // 默认开着：表单里带名字的输入框会弹 Edge 自己的建议列表，并把打过的字另存一份。
+            .with_general_autofill_enabled(false)
             .with_default_context_menus(false)
             .with_initialization_script(&init_script)
             .with_custom_protocol("atm".into(), move |_id, request| {

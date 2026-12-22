@@ -102,10 +102,6 @@ pub fn parse(argv: &[String], electron_run_as_node: bool) -> Result<Args, String
             #[cfg(feature = "smoke")]
             "--smoke-quit" => args.smoke_quit = true,
             #[cfg(feature = "smoke")]
-            "--smoke-session-end" => {
-                args.smoke_command = Some(atm_install_state::ipc::Command::SmokeSessionEnd)
-            }
-            #[cfg(feature = "smoke")]
             "--smoke-stall-ui" => {
                 args.smoke_command = Some(atm_install_state::ipc::Command::SmokeStallUi)
             }

@@ -3,14 +3,14 @@
  *
  *   1. 干净退出：startup → ready → 心跳 → shutdown.begin → shutdown.complete → exit(clean)；下次启动不报异常。
  *   2. 被杀：下次启动报 previous.unclean，previousRunId 是被杀的那次。
- *   3. 会话结束（注销 / 关机，Windows 在退出链跑完之前结束进程）：下次报 previous.session-end，不算异常。
+ *   3. 会话结束（注销 / 关机）：向宿主自己的窗口发真的 WM_QUERYENDSESSION / WM_ENDSESSION。取消的那次照常
+ *      运行；真的结束时宿主留下标记、自己以 0 退出，不 panic（ATM-T-1319）；下次报 previous.session-end。
  *   4. 看门狗：事件循环停住、写线程卡在作业里，各自在阈值后记 watchdog.stall 并以退出码 3 结束进程；
  *      下次启动报 previous.unclean，previousEvent 是 watchdog.stall。
  *   5. 保活（W8c）：用户自己启动复位熔断（keepalive.reset + 通知）、清掉托盘退出标记；setup 的 QUIT
  *      不留标记，托盘「完全退出」留下这次登录的标记，后台启动不清它。
  *
- * 会话结束与两种挂住用 smoke 构建才认的管道命令（`--smoke-session-end`、`--smoke-stall-ui`、
- * `--smoke-stall-writer`）触发；阈值与心跳用 `ATM_SMOKE_WATCHDOG_MS` 调短（正式构建固定 120 s / 60 s）。
+ * 两种挂住用 smoke 构建才认的管道命令（`--smoke-stall-ui`、`--smoke-stall-writer`）触发；阈值与心跳用 `ATM_SMOKE_WATCHDOG_MS` 调短（正式构建固定 120 s / 60 s）。
  * 环境只用合成的 LOCALAPPDATA（output/lifecycle-smoke-home），三个数据根变量都不传；结束时删掉沙箱。
  * 报告写 output/lifecycle-smoke-report.json。验红时用 ATM_SMOKE_HOST_EXE 指向放了漏洞的宿主（跳过构建）。
  *
@@ -37,7 +37,9 @@ import {
   waitUntil,
   type SmokeHost,
 } from "./smoke-host.js";
+import { withPowerShellScratch } from "./powershell-scratch.js";
 import { resolveSystemTool } from "./system-tar.js";
+import { powershellArgs } from "./windows-text.js";
 import { languageArg, withLanguage } from "./language-env.js";
 
 const native = join(repoRoot, "apps", "desktop", "native");
@@ -155,6 +157,59 @@ async function send(host: SmokeHost, flag: string): Promise<void> {
   });
 }
 
+/** 宿主自己的隐藏窗口，与 tao 事件循环的窗口：Windows 先通知哪一个不一定，两个都要能收尾。 */
+const SESSION_WINDOWS = ["AyanamiTaskManager.SessionEnd", "Tao Thread Event Target"] as const;
+
+/**
+ * 照 Windows 注销时的样子，向 `pid` 的这一类顶层窗口发 WM_QUERYENDSESSION 与 WM_ENDSESSION。
+ * 只按 pid 找窗口：用户正在用的 ATM 有同名的窗口类，绝不能发到它那里。返回找到几个窗口。
+ */
+function endSession(pid: number, windowClass: string, ending: boolean): number {
+  const script = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class AtmSessionEnd {
+  private delegate bool EnumProc(IntPtr hwnd, IntPtr l);
+  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] private static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+  public static int Send(uint pid, string name, bool ending) {
+    int found = 0;
+    EnumWindows((hwnd, l) => {
+      uint owner;
+      GetWindowThreadProcessId(hwnd, out owner);
+      if (owner != pid) return true;
+      var text = new StringBuilder(256);
+      GetClassNameW(hwnd, text, text.Capacity);
+      if (text.ToString() != name) return true;
+      found++;
+      IntPtr result;
+      SendMessageTimeoutW(hwnd, 0x0011, IntPtr.Zero, IntPtr.Zero, 2, 5000, out result);
+      SendMessageTimeoutW(hwnd, 0x0016, (IntPtr)(ending ? 1 : 0), IntPtr.Zero, 2, 5000, out result);
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+"@
+[AtmSessionEnd]::Send(${pid}, '${windowClass}', ${ending ? "$true" : "$false"})`;
+  const result = withPowerShellScratch(
+    (env) =>
+      spawnSync("powershell.exe", powershellArgs(script), {
+        encoding: "utf8",
+        env,
+        windowsHide: true,
+        timeout: 60_000,
+      }),
+    repoRoot,
+  );
+  if (result.status !== 0) throw new Error(`发不出会话结束的消息：${result.stderr}`);
+  return Number(result.stdout.trim());
+}
+
 function previousOf(n: string, pid: number): Line | undefined {
   return run(n, pid).find((line) => line.event.startsWith("previous."));
 }
@@ -199,8 +254,8 @@ async function scenarios(executable: string, box: ReturnType<typeof sandbox>): P
   killProcessTree(second.pid);
   await exitCode(second, 15_000);
 
-  // 3. 被杀之后：previous.unclean，指向被杀的那次。这一次会话结束。
-  const third = await start(executable, box);
+  // 3. 被杀之后：previous.unclean，指向被杀的那次。这一次会话结束（两个窗口各试一遍）。
+  let third = await start(executable, box);
   const unclean = previousOf(n, third.pid);
   log.check(
     "被杀之后的启动报 previous.unclean，previousRunId 是被杀的那次",
@@ -209,13 +264,33 @@ async function scenarios(executable: string, box: ReturnType<typeof sandbox>): P
       unclean.previousPid === second.pid,
     JSON.stringify(unclean),
   );
-  const thirdRun = String((await waitFor(n, third.pid, "startup")).runId);
-  await send(third, "--smoke-session-end");
-  const marked = await waitFor(n, third.pid, "session-end", 15_000).catch(() => undefined);
-  log.check("会话结束：留下 session-end 标记", marked !== undefined);
-  // Windows 在 WM_ENDSESSION 返回后立刻结束进程：这里同样不给退出链机会。
-  killProcessTree(third.pid);
-  await exitCode(third, 15_000);
+  let thirdRun = String((await waitFor(n, third.pid, "startup")).runId);
+  for (const [index, windowClass] of SESSION_WINDOWS.entries()) {
+    if (index > 0) {
+      third = await start(executable, box);
+      thirdRun = String((await waitFor(n, third.pid, "startup")).runId);
+    }
+    const cancelled = endSession(third.pid, windowClass, false);
+    await delay(500);
+    log.check(
+      `关机被取消（${windowClass}）：照常运行，不留标记`,
+      cancelled === 1 &&
+        !exited(third.child) &&
+        !events(n, third.pid).some((event) => ["session-end", "exception"].includes(event)),
+      JSON.stringify({ cancelled, events: events(n, third.pid) }),
+    );
+    endSession(third.pid, windowClass, true);
+    const code = await exitCode(third, 10_000);
+    log.check(
+      `会话结束（${windowClass}）：留下标记，自己以 0 退出，不 panic`,
+      code === 0 &&
+        events(n, third.pid).at(-1) === "session-end" &&
+        !events(n, third.pid).includes("exception"),
+      JSON.stringify({ code, events: events(n, third.pid) }),
+    );
+    if (!exited(third.child)) killProcessTree(third.pid);
+    await exitCode(third, 15_000);
+  }
 
   // 4. 会话结束之后：previous.session-end，不算异常。这一次让事件循环停住。
   const fourth = await start(executable, box);
