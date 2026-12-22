@@ -2,9 +2,11 @@
 //! 写入的 [`crate::work::Target`] 要项目内部 id 而对外参数是项目代码。
 
 use super::{db, locate};
+use crate::keyring;
 use crate::write::Service;
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
+use atm_domain::keys::KeyClass;
 use atm_domain::principal::Principal;
 use rusqlite::OptionalExtension;
 
@@ -254,6 +256,38 @@ impl Service {
             }
             Ok(false)
         })
+    }
+
+    /// 任务编号里写着的那个本机项目（`WAPP-T-0009` → `WAPP`）。不是编号，或者本机没有这个代码的项目时为
+    /// `None`；两个项目都认得它（代码带机器段）报 `KEY_AMBIGUOUS`。只认项目，不看任务在不在、项目读不读得了：
+    /// 那些由随后的读自己报。
+    pub fn task_key_project(
+        &self,
+        principal: &Principal,
+        task_key: &str,
+    ) -> Result<Option<String>, DomainError> {
+        capability::require(principal, Capability::WorkRead)?;
+        self.store()
+            .read(|tx| {
+                let code = match keyring::lookup(
+                    tx,
+                    keyring::Scope::Cross,
+                    &[KeyClass::Task],
+                    task_key,
+                    keyring::Intent::Read,
+                )? {
+                    keyring::Lookup::Hit(f) => f.code,
+                    // 没命中也可能是本机没有这个项目：查一下再说。
+                    keyring::Lookup::Miss { code, .. } => code,
+                    keyring::Lookup::NotAKey => return Ok(None),
+                };
+                tx.query_row("SELECT code FROM projects WHERE code = ?1", [&code], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .map_err(db)
+            })
+            .map_err(super::read_error)
     }
 
     /// 调用方没给 op_id 时签发的 `auto:<ULID>`（R11 A3：桥签发并在重试时复用；不经桥的直连调用每次一个新的，

@@ -222,6 +222,68 @@ fn the_project_follows_the_session() {
     assert_eq!(r["structuredContent"]["code"], "SESSION_NOT_FOUND", "{r}");
 }
 
+/// 承载多个对话的客户端没有默认会话。任务编号自己写着项目：读它不必先有 session，带着别的项目的 session
+/// 也照编号读；本机没有编号里的项目时照旧报错。
+#[test]
+fn a_task_is_read_by_the_project_in_its_key() {
+    const DESKTOP: &str = "4343:1700000000@claude-ai";
+    let w = world("mcp-key-project");
+    let get = |args: Value| call_as(&w, Some(DESKTOP), "core", "atm_task_get", args);
+    // 另一个项目与它的会话、任务。
+    let repo = w.dir.join("other");
+    std::fs::create_dir_all(&repo).unwrap();
+    let begun = call(
+        &w,
+        "core",
+        "atm_begin",
+        json!({"agent_id": "claude-code", "cwd": repo.to_str().unwrap(), "allow_project_create": true}),
+    );
+    let other = begun["structuredContent"]["project"].as_str().unwrap();
+    let elsewhere = begun["structuredContent"]["session"].clone();
+    assert_ne!(other, w.project);
+
+    let r = get(json!({"task_key": w.task}));
+    assert_eq!(r["structuredContent"]["key"], json!(w.task), "{r}");
+    let r = get(json!({"task_key": w.task.to_lowercase(), "session": elsewhere}));
+    assert_eq!(r["structuredContent"]["key"], json!(w.task), "{r}");
+    // 编号里的项目在、任务不在：出路去那个项目里找，不是会话所在的项目。
+    let r = get(json!({"task_key": format!("{}-T-9999", w.project), "session": elsewhere}));
+    let e = &r["structuredContent"];
+    assert_eq!(e["code"], "WORK_ITEM_NOT_FOUND", "{r}");
+    assert_eq!(
+        e["fix"]["call"]["arguments"]["project"],
+        json!(w.project),
+        "{r}"
+    );
+    // 本机没有这个项目：没有 session 就要 session，有就在它的项目里找，都报错。
+    let r = get(json!({"task_key": "NOPE-T-0001"}));
+    assert_eq!(r["structuredContent"]["code"], "SESSION_REQUIRED", "{r}");
+    let r = get(json!({"task_key": "NOPE-T-0001", "session": w.session}));
+    assert_eq!(r["structuredContent"]["code"], "WORK_ITEM_NOT_FOUND", "{r}");
+}
+
+/// begin 说「之后每次调用都带上 session」：搜索照做不能报错，结果与不带时一样。
+#[test]
+fn search_accepts_the_session_it_does_not_need() {
+    let w = world("mcp-search-session");
+    for args in [
+        json!({"query": "第一个任务"}),
+        json!({"query": "第一个任务", "project": w.project}),
+        json!({"list": "sessions", "project": w.project}),
+    ] {
+        let plain = call(&w, "memory", "atm_search", args.clone());
+        assert_ne!(plain["isError"], json!(true), "{args}: {plain}");
+        let mut with_session = args.clone();
+        with_session["session"] = json!(w.session);
+        let r = call(&w, "memory", "atm_search", with_session);
+        assert_ne!(r["isError"], json!(true), "{args}: {r}");
+        assert_eq!(
+            r["structuredContent"], plain["structuredContent"],
+            "{args}: 结果应当相同"
+        );
+    }
+}
+
 /// view=reconcile 经 task_list 走对账视图。
 #[test]
 fn task_list_serves_the_reconcile_view() {

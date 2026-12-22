@@ -1158,14 +1158,14 @@ fn the_atomic_complete_fix_carries_takeover_to_start() {
 }
 
 /// ATM-T-1280：会报 SESSION_REQUIRED 的读工具（不带 project 也不带 session），照 fix 补一次就成功。
-/// fix 只指向工具发布了的参数（`fix::check` 的守卫）；atm_task_get 以前把 session 藏起来不发布。
+/// fix 只指向工具发布了的参数（`fix::check` 的守卫）；atm_task_get 以前把 session 藏起来不发布，现在按编号里的
+/// 项目读，不再走到这里。
 #[test]
 fn following_the_session_required_fix_once_succeeds() {
     let w = world("fix-session-required");
     let cases = [
         ("core", "atm_brief", json!({})),
         ("core", "atm_task_list", json!({})),
-        ("core", "atm_task_get", json!({"task_key": w.task})),
         ("core", "atm_delta", json!({})),
     ];
     for (profile, tool, args) in cases {

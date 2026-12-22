@@ -226,8 +226,25 @@ impl Surface {
         self.svc.task_list(p, &project, &r)
     }
 
+    /// 读单个任务落在哪个项目：显式 project；没有就看编号里的项目（本机确有它时）；再没有才按 session 推。
+    /// 编号自己写着项目，读它不必先有会话，也不该因为带着别的项目的 session 就去错的项目里找。
+    fn task_project(&self, p: &Principal, a: &Args<'_>) -> Result<String, DomainError> {
+        if !a.has("project")
+            && let Some(key) = a.str("task_key")
+        {
+            match self.svc.task_key_project(p, &key) {
+                Ok(Some(code)) => return Ok(code),
+                Ok(None) => {}
+                // 两个项目都认得这个编号：有 session 就按它的项目读，没有才让调用方挑。
+                Err(_) if a.has("session") => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.project(p, a)
+    }
+
     fn task_get(&self, p: &Principal, a: &Args<'_>) -> Result<Value, DomainError> {
-        let project = self.project(p, a)?;
+        let project = self.task_project(p, a)?;
         let mut r = TaskGetRequest::new(a.str("task_key").unwrap_or_default());
         if let Some(view) = a.str("view").and_then(|v| TaskView::parse(&v)) {
             r.view = view;
@@ -253,12 +270,14 @@ impl Surface {
             task_key: a.str("task_key"),
             ..SearchRequest::default()
         };
-        // 列表与操作回查要项目：省略时按 session 推出。列表里的 session 只用来推项目（服务不收）。
+        // 列表与操作回查要项目：省略时按 session 推出。
         if r.project.is_none() && (r.list.is_some() || r.op_id.is_some()) && r.session.is_some() {
             r.project = Some(self.project(p, a)?);
-            if r.list.is_some() {
-                r.session = None;
-            }
+        }
+        // session 只有按 op_id 回查时起作用。begin 要求「之后每次调用都带上」，所以别的搜索带着它不算错，
+        // 只是用不上（服务不收）。
+        if r.op_id.is_none() {
+            r.session = None;
         }
         if let Some(n) = a.usize("limit") {
             r.limit = n;

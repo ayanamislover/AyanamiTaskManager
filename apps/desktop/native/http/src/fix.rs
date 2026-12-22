@@ -142,15 +142,23 @@ impl Ctx<'_> {
         self.str("session")
     }
 
-    /// 项目代码：显式给的，否则按 session 推出（推不出就没有）。
+    /// 项目代码：显式给的；读单个任务时看编号里的（与那次读落到的项目相同）；否则按 session 推出（推不出就没有）。
     fn project(&self) -> Option<String> {
-        self.str("project").or_else(|| {
-            let s = self.session()?;
-            self.svc
-                .session_scope(self.principal, &s)
-                .ok()
-                .map(|x| x.project)
-        })
+        self.str("project")
+            .or_else(|| {
+                let key = self.str("task_key").filter(|_| self.is("atm_task_get"))?;
+                self.svc
+                    .task_key_project(self.principal, &key)
+                    .ok()
+                    .flatten()
+            })
+            .or_else(|| {
+                let s = self.session()?;
+                self.svc
+                    .session_scope(self.principal, &s)
+                    .ok()
+                    .map(|x| x.project)
+            })
     }
 
     /// begin 要的 agent_id：begin 自己的参数、session 的 agent、连接组身份里的客户端名。

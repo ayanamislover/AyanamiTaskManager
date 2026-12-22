@@ -69,7 +69,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 工具说明（`description`）里写全了每个工具的必填项、枚举和上限，以它为准。有的客户端会把 schema 里的 `enum`、`required`、`default` 渲染丢，所以不要以眼前渲染出来的 schema 为准。
 
 - **省略与默认值**：
-  - begin 之后省略 `project` 时从 `session` 推出。
+  - begin 之后省略 `project` 时从 `session` 推出。`atm_task_get` 按任务编号里的项目读，`project` 与 `session` 都可以不带。
   - 省略 `op_id` 时由 `atm-mcp.exe` 为这次调用生成，网络或服务重启导致的重试复用同一个，所以响应丢了也只执行一次。要跨调用判重（例如你自己隔了别的写入再重试），自己传 `op_id`；直接调 HTTP 时不传 `op_id` 就没有幂等保护。
   - 省略 `session`：只有 Claude Code 这种「一个连接一个对话」的客户端有默认会话，取的是本连接最近活跃的主会话（PRIMARY）。Codex 一个进程同时承载多个对话，和其他客户端一样每次都要带；省略时报 `SESSION_REQUIRED`，`fix` 是补上 `session` 再调同一个工具。
 - **别名**：`project_code` → `project`，`session_id` → `session`，`key` / `task` / `work_item_key` → `task_key`，`op` → `operation`，`checklist_items` → `checklist`；`description` 也收 `detail`、`details`、`body`，进度与结束的 `summary` 也收 `content`、`body`，记录的 `detail` 也收 `details`、`content`、`body`。用了别名时回执里有 `normalized`，下次直接用规范名。
