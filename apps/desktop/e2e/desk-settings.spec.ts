@@ -49,6 +49,8 @@ test.beforeAll(async () => {
     port: 0,
     bootstrap: false,
     accessLog: false,
+    // 中继就在本机、没有网络延迟：前面的用例攒下二十来个项目时，第一次同步一秒内会超过默认的 50 个请求。
+    limits: { requestsPerSecond: 2_000 },
   });
   createApp(relay.db, DEFAULT_APP_ID, DEFAULT_APP_NAME);
   relayToken = createToken(relay.db, DEFAULT_APP_ID, "e2e-desk").plaintext;
