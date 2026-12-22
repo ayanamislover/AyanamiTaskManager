@@ -185,6 +185,23 @@ fn all_mode_sends_the_five_kinds_and_says_which_task_and_why() {
     assert!(trays(&round).is_empty());
 }
 
+/// 先等 Agent、几分钟后改成等你：第二条照样要到，不被第一条的去重挡掉。
+#[test]
+fn waiting_on_an_agent_does_not_swallow_waiting_on_the_user() {
+    let w = world("notify-escalate");
+    let mut observer = Observer::new();
+    observer.step(&w.svc, T);
+    let k = w.task("先问同伴");
+    w.s1(p(&k, Operation::Start)).unwrap();
+    w.s1(wait(&k, Operation::WaitAgent, "等同伴复核")).unwrap();
+    let first = titles(&observer.step(&w.svc, T + MINUTE).observations);
+    assert_eq!(first.len(), 1, "{first:?}");
+    w.s1(p(&k, Operation::Start)).unwrap();
+    w.s1(wait(&k, Operation::WaitUser, "选哪个")).unwrap();
+    let second = titles(&observer.step(&w.svc, T + 2 * MINUTE).observations);
+    assert_eq!(second, ["ATM · 等你回复"]);
+}
+
 #[test]
 fn critical_mode_sends_only_the_critical_kinds_and_off_sends_nothing() {
     let w = world("notify-critical");

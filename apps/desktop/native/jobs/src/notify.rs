@@ -191,9 +191,11 @@ impl Observer {
                     return None;
                 }
                 let key = format!(
-                    "{}:{}:{}",
+                    "{}:{}:{}:{}",
                     project.code,
                     event.kind,
+                    // 刚提醒过在等 Agent，不挡住随后的「在等你」。
+                    event.asks_user,
                     event.key.as_deref().unwrap_or_default()
                 );
                 let window = PROJECT_DEDUP.as_millis() as u64;
