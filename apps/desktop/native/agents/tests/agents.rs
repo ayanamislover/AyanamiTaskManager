@@ -738,7 +738,7 @@ fn the_rule_block_is_byte_identical_to_2x() {
             .map(|x| format!("{x:02x}"))
             .collect::<String>()
     };
-    // 由 2.0 `packages/agent-config/src/agent-rules.ts` 的源码算出。
+    // 由 2.0 `packages/agent-config/src/agent-rules.ts`（见 tag v3.8.1）的源码算出。
     let block = rules::render();
     assert!(block.contains("<!-- ATM-INTEGRATION-HASH: 61d1aa426a33a950bea76c8b108362bb6161359e7bfc417414bed955c493fe9a -->"));
     assert_eq!(

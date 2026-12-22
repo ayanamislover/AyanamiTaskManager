@@ -1,4 +1,5 @@
 // 幂等指纹的独立期望（W2b；02 §3.4、§9.3；10 R3、R3′）。不经过 atm-service 的任何代码。
+// 下面点名的 2.x 源码已经删掉，去 tag v3.8.1 看。
 //
 // - kernel-v1：照抄 2.x `packages/storage-sqlite/src/project-mutation-kernel.ts:24-41` 的
 //   canonicalize + requestFingerprint。键用 localeCompare 排序，结果由运行本脚本的 node 的 ICU 决定

@@ -54,6 +54,28 @@ describe("随包 Agent 文档的契约", () => {
     expect(guide).toMatch(/`atm_search`[^\n]*最多 8 个词，超出直接报错/u);
   });
 
+  // §7 的路由表与 §8 的派单规则现在仍然照做，Rust 与 packages/client 的注释按节号引用它们；文档清理时容易连着
+  // 旧实现的说法一起删掉。
+  it("手机同步文档保留被引用的节号与整张路由表", () => {
+    const mobile = read("docs/mobile-sync.md");
+    for (const heading of ["## 1. ", "## 3. ", "## 5. ", "## 6. ", "## 7. ", "## 8. ", "## 9. "])
+      expect(mobile.split("\n").filter((line) => line.startsWith(heading))).toHaveLength(1);
+    const routes = [
+      ...mobile.matchAll(/^\| (GET|PUT|POST|DELETE) +\| `(\/api\/v1\/[^`]+)`/gmu),
+    ].map((match) => `${match[1]} ${match[2]}`);
+    expect(routes).toEqual([
+      "GET /api/v1/sync/status",
+      "PUT /api/v1/sync/config",
+      "POST /api/v1/sync/test",
+      "POST /api/v1/sync/pairing",
+      "POST /api/v1/sync/reset",
+      "GET /api/v1/dispatch/status",
+      "PUT /api/v1/dispatch/config",
+      "POST /api/v1/projects/:code/ui/work-items/:key/dispatch",
+      "POST /api/v1/dispatch/runs/:run/cancel",
+    ]);
+  });
+
   // Agent 读着 Guide 手工配置时，写出来的东西必须和 ATM 自己安装的一模一样（native/agents/src/env.rs）。
   it("手工配置写的就是 ATM 自己装的那一份", () => {
     const shimPath = `%LOCALAPPDATA%\\AyanamiTaskManager\\${MCP_RUNTIME_LINK}\\resources\\${MCP_SHIM_FILENAME}`;

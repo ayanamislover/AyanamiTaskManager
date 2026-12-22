@@ -70,19 +70,23 @@ function references(file: string, source: string): Reference[] {
   return found;
 }
 
-export function brokenImports(
-  sources: Record<string, string>,
-  files: readonly string[],
-  packages: ReadonlySet<string>,
-): string[] {
-  const known = new Set(files);
-  const directories = new Set([
+function directoriesOf(files: readonly string[]): Set<string> {
+  return new Set([
     ".",
     ...files.flatMap((file) => {
       const parts = file.split("/").slice(0, -1);
       return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
     }),
   ]);
+}
+
+export function brokenImports(
+  sources: Record<string, string>,
+  files: readonly string[],
+  packages: ReadonlySet<string>,
+): string[] {
+  const known = new Set(files);
+  const directories = directoriesOf(files);
   const resolves = (from: string, specifier: string): boolean => {
     const path = posix.join(posix.dirname(from), specifier.replace(/[?#].*$/u, ""));
     // 构建产物不进 git：只核对它所属的包还在。
@@ -128,6 +132,45 @@ function workspaceManifests(files: readonly string[]): Record<string, Manifest> 
     files
       .filter((file) => /^(?:(?:apps|packages)\/[^/]+\/)?package\.json$/u.test(file))
       .map((file) => [file, JSON.parse(readFileSync(join(root, file), "utf8")) as Manifest]),
+  );
+}
+
+// 讲历史的几份说的是当时的路径，不要求还在；reuse-map 审计的是另一个仓库。
+const HISTORICAL_DOCUMENTS = [
+  "docs/adr/",
+  "docs/audit-1.1.4-remediation.md",
+  "docs/feedback-closeout.md",
+  "docs/reuse-map.md",
+];
+
+const PUBLIC_ROOT_DOCUMENTS = [
+  "ATM_AGENT_GUIDE.md",
+  "CONTRIBUTING.md",
+  "README.en.md",
+  "README.md",
+  "SECURITY.md",
+];
+
+/**
+ * 文档里点名、仓库里却没有的路径。整篇都看：除了反引号，标题和框图里也会写包名。
+ * 后面跟着通配、花括号、尖括号或省略号的，只核对最后一个 `/` 之前的目录。
+ */
+export function missingDocumentPaths(
+  documents: Record<string, string>,
+  files: readonly string[],
+): string[] {
+  const known = new Set([...files, ...directoriesOf(files)]);
+  return Object.entries(documents).flatMap(([document, source]) =>
+    source.split("\n").flatMap((text, index) =>
+      [...text.matchAll(/(?<![\w./\\~-])(?:apps|packages|scripts)\/[\w.@/-]*/gu)]
+        .map((match) => {
+          const open = /[*{<…]/u.test(text[match.index + match[0].length] ?? "");
+          const path = open ? match[0].slice(0, match[0].lastIndexOf("/")) : match[0];
+          return path.replace(/[./]+$/u, "");
+        })
+        .filter((path) => !known.has(path))
+        .map((path) => `${document}:${index + 1} ${path}`),
+    ),
   );
 }
 
@@ -207,5 +250,65 @@ describe("引用都落在存在的文件与包上", () => {
 
     expect(Object.keys(manifests).length).toBeGreaterThanOrEqual(10);
     expect(missingWorkspaces(manifests)).toEqual([]);
+  });
+
+  it("文档匹配器认得出每一种写法（阳性对照）", () => {
+    const files = ["packages/ui/src/app.tsx", "apps/relay/README.md", "scripts/smoke.ts"];
+    for (const source of [
+      "实现在 `packages/sync`。",
+      "连接器见 `packages/sync/src/connector.ts:12`。",
+      "## 7. 电脑侧连接器（packages/sync）",
+      "│ 同步连接器 packages/sync  │",
+      "用例在 `packages/sync/test/*.test.ts`。",
+      "跑 `pnpm exec tsx scripts/benchmark.ts`。",
+      "standalone daemon（`apps/daemon`）",
+    ])
+      expect(missingDocumentPaths({ "docs/a.md": source }, files), source).toHaveLength(1);
+    expect(
+      missingDocumentPaths(
+        {
+          "docs/ok.md": [
+            "界面在 `packages/ui/`，入口是 `packages/ui/src/app.tsx:3`。",
+            "`packages/ui/src/*.tsx`、`apps/{relay,mobile}`、packages/… 与 scripts/smoke.ts.",
+            "`GET /v1/apps/{app}/documents`、[中继](../apps/gone/README.md)",
+          ].join("\n"),
+        },
+        files,
+      ),
+    ).toEqual([]);
+  });
+
+  // 除讲历史的几份以外，文档说的都是现在的仓库；docs/ 整个随包发给 Agent，写着不存在的路径它会照着去找。
+  it("文档点名的 apps/、packages/、scripts/ 路径都还在", () => {
+    const files = repositoryFiles();
+    for (const entry of HISTORICAL_DOCUMENTS)
+      expect(
+        files.some((file) => file.startsWith(entry)),
+        entry,
+      ).toBe(true);
+    const documents = Object.fromEntries(
+      files
+        .filter(
+          (file) =>
+            PUBLIC_ROOT_DOCUMENTS.includes(file) ||
+            (/^docs\/.*\.md$/u.test(file) &&
+              !HISTORICAL_DOCUMENTS.some((entry) => file.startsWith(entry))),
+        )
+        .map((file) => [file, readFileSync(join(root, file), "utf8")]),
+    );
+    expect(Object.keys(documents).length).toBeGreaterThan(20);
+    for (const expected of [
+      ...PUBLIC_ROOT_DOCUMENTS,
+      "docs/architecture.md",
+      "docs/mobile-sync.md",
+      "docs/security-model.md",
+    ])
+      expect(Object.keys(documents)).toContain(expected);
+    expect(missingDocumentPaths(documents, files)).toEqual([]);
+    // 同一个扫描面里写回一处旧路径就会被点名，上面的空数组不是扫不到东西。
+    const planted = `${documents["docs/architecture.md"]}\n旧实现在 \`packages/storage-sqlite\`。\n`;
+    expect(
+      missingDocumentPaths({ ...documents, "docs/architecture.md": planted }, files),
+    ).toHaveLength(1);
   });
 });
