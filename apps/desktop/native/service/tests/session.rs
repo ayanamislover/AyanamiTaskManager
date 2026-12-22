@@ -760,10 +760,10 @@ fn a_conversation_on_a_shared_connection_never_takes_an_idle_ones_session() {
             .unwrap();
         let mine = wrote.result["session"].as_str().map(str::to_owned);
         assert_ne!(mine.as_deref(), Some(sid(&b).as_str()));
-        let holder = w.scalar(&format!(
+        let holder = w.scalar(
             "SELECT predecessor_session_id FROM agent_sessions WHERE id =
-               (SELECT claimed_by_session_id FROM work_items WHERE title = '甲做到一半的')"
-        ));
+               (SELECT claimed_by_session_id FROM work_items WHERE title = '甲做到一半的')",
+        );
         assert_eq!(holder, a.as_str(), "claim stays in the first line");
         w.svc
             .end_session(&shared, &w.target(Some(&a)), end(Outcome::Paused, true))
