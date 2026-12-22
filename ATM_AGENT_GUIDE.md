@@ -135,7 +135,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 
 - 一次复核 = 一个 `type: "REVIEW"` 的任务 + 一次 `review_request` + 一次 `review_submit`。再审新建 REVIEW 任务。
 - 发起方：规划时给要复核的任务带必证检查项「独立复核通过」；候选提交、工作树干净后算候选哈希（至少 `git.head`）；REVIEW 任务的 `description` 写材料包，`assignee_agent_id` 写复核方；然后 `review_request` 绑定父检查项与哈希，并用 `scenario`（一句话的使用场景）与 `risk`（`LOW` / `NORMAL` / `HIGH`）声明这次复核按什么场景判阻塞。复核期间不动候选。
-- 复核方：`atm_begin(role: "REVIEWER")`，`atm_task_get(view: "full")` 读材料包与 `review_request`（含场景、风险、第几轮），`start` 领取；先核哈希再审；有阻塞的 finding 就 `CHANGES_REQUESTED`；没有阻塞但有非阻塞的发现就 `APPROVED_WITH_FOLLOWUPS` 并在 `followups` 里逐条写；都没有就 `APPROVED`。结论只用 `review_submit` 提交。
+- 复核方：`atm_begin(role: "REVIEWER")`，`atm_task_get(view: "full")` 读材料包与 `review_request`（含场景、风险、第几轮），`start` 领取（只 `claim` 也行，提交时自动补 `start`）；先核哈希再审；有阻塞的 finding 就 `CHANGES_REQUESTED`；没有阻塞但有非阻塞的发现就 `APPROVED_WITH_FOLLOWUPS` 并在 `followups` 里逐条写；都没有就 `APPROVED`。结论只用 `review_submit` 提交。
 - **阻塞的定义**：在声明场景下可达，并且会导致错误结果、数据丢失、无法回退或功能不可用（安全与数据丢失类 P1 不看场景）。其余都是非阻塞，进 `followups`。
 - **增量复核**：第 2 轮起只审增量与上一轮的阻塞项；没改动部分的新发现，除 P1 外一律进 `followups`。修复要新增机制（锁、版本号、后台确认、自动恢复）时，先考虑接受风险并写进文档。
 - **轮次预算**：同一任务连续 2 轮 `CHANGES_REQUESTED` 之后，下一次 `review_request` 必须带 `note` 写重新评估（缩范围、接受风险、换方案或请用户决定），否则 `REVIEW_REEVALUATION_REQUIRED`。这条对所有调用方生效，包括不用新参数的老调用方，是有意的行为变化：照错误里的 `fix` 补上 `note`（把占位换成真实评估）再调一次即可。brief 的 `currentTask.review` 显示轮数、连续 `CHANGES_REQUESTED` 数和要不要重新评估；复核方的 `currentTask.review` 显示场景、风险、轮次与判阻塞规则。
@@ -260,6 +260,8 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 「—」：不涉及自动 start，按上面的状态表处理。
 
 任务进度的 start 是尽力而为：前置没完成或领不到时不补、不报错，进度照记，任务保持原状态；带 `blocker` 时补上 start 再阻塞，补不上就按原状态判定（`READY` 上不能阻塞）。
+
+`review_submit` 也补：REVIEW 任务由本会话链领着、还没开工时先 `start`。
 
 #### 什么时候要带 `expected_version`
 

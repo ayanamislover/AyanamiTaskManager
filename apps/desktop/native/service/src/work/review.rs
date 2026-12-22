@@ -14,7 +14,7 @@ use super::core::{Task, Work, db, invalid_argument, with_next};
 use super::create::{self, CreateItem, Internal};
 use super::patch::{
     check_gate, check_note, checked_evidence, claim_not_owned, complete_write, invalid_transition,
-    op_note, version_required,
+    op_note, start_first, version_required,
 };
 use crate::review_rounds;
 use crate::write::internal;
@@ -24,7 +24,7 @@ use atm_domain::gate::ChecklistStatus;
 use atm_domain::keys::{KeyClass, RecordLetter};
 use atm_domain::ownership;
 use atm_domain::text::{js_trim, utf16_len};
-use atm_domain::work::{Operation, Status, resolve};
+use atm_domain::work::{AutoStart, Operation, StateWrite, Status, auto_start, resolve};
 use atm_store::search::{self, Doc};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -879,7 +879,13 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
         )?
         .detail("request_key", request_key.as_str()));
     }
-    // 10. Review 任务自己要能 complete，并过完成门。
+    // 10. Review 任务自己要能 complete，并过完成门。领了没 start 的，与 complete 一样在这里补上（领取身份已在
+    //     第 6 步核对过，只会是本会话自己领的）。
+    let auto_started =
+        auto_start(StateWrite::Basic(Operation::Complete), review.status()) == AutoStart::Apply;
+    if auto_started {
+        start_first(w, &mut review, &review_key, false)?;
+    }
     let target = resolve(Operation::Complete, review.state, false)
         .map_err(|e| invalid_transition(&review_key, e, false))?;
     check_gate(w, &review, &review_key, false)?;
@@ -1067,6 +1073,9 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
     });
     if !followups.is_empty() {
         out["followups"] = json!(followups);
+    }
+    if auto_started {
+        out["autoApplied"] = json!([{ "taskKey": review_key, "operations": ["start"] }]);
     }
     Ok(out)
 }

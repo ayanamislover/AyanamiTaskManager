@@ -407,7 +407,7 @@ fn work_item_operations() -> String {
         "任务进度的 start 是尽力而为：前置没完成或领不到时不补、不报错，进度照记，任务保持原状态；",
     );
     out.push_str(
-        "带 `blocker` 时补上 start 再阻塞，补不上就按原状态判定（`READY` 上不能阻塞）。\n\n",
+        "带 `blocker` 时补上 start 再阻塞，补不上就按原状态判定（`READY` 上不能阻塞）。\n\n`review_submit` 也补：REVIEW 任务由本会话链领着、还没开工时先 `start`。\n\n",
     );
 
     // expected_version。

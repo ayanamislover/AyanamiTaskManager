@@ -438,11 +438,7 @@ fn apply(
     let auto = auto_start(StateWrite::Basic(op), task.status());
     let mut auto_started = false;
     if auto == AutoStart::Apply {
-        let acquired = start_preconditions(w, &task, &key, item.takeover_stale)?;
-        let target = resolve(Operation::Start, task.state, false)
-            .map_err(|e| invalid_transition(&key, e, false))?;
-        let _ = acquired;
-        claim_and_start(w, &mut task, target, Operation::Start, &key)?;
+        start_first(w, &mut task, &key, item.takeover_stale)?;
         auto_started = true;
     }
 
@@ -1002,6 +998,19 @@ pub(crate) fn auto_start_for_progress(
     Ok(true)
 }
 
+/// 自动补的 start：前置与领取照常判，过不了就报错、整批回滚。
+pub(crate) fn start_first(
+    w: &mut Work<'_>,
+    task: &mut Task,
+    key: &str,
+    takeover: bool,
+) -> Result<(), DomainError> {
+    start_preconditions(w, task, key, takeover)?;
+    let target = resolve(Operation::Start, task.state, false)
+        .map_err(|e| invalid_transition(key, e, false))?;
+    claim_and_start(w, task, target, Operation::Start, key)
+}
+
 /// claim / start 的写入（W-023、W-026、W-027）。`target` 已经由状态机给出。
 fn claim_and_start(
     w: &mut Work<'_>,
@@ -1466,10 +1475,7 @@ pub(crate) fn verify_and_complete(
     let auto = auto_start(StateWrite::VerifyAndComplete, task.status());
     let mut auto_applied = false;
     if auto == AutoStart::Apply {
-        start_preconditions(w, &task, &key, false)?;
-        let target = resolve(Operation::Start, task.state, false)
-            .map_err(|e| invalid_transition(&key, e, false))?;
-        claim_and_start(w, &mut task, target, Operation::Start, &key)?;
+        start_first(w, &mut task, &key, false)?;
         auto_applied = true;
     }
 

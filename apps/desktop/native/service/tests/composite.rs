@@ -1405,22 +1405,52 @@ fn w059_d16_the_checklist_moved_after_the_request() {
     assert_eq!(e.details["actual"], 2);
 }
 
-/// W-059 第 10 步 + W-062：Review 任务只 CLAIMED → 门不过；record / submission 计数器都不前进。
+/// W-059 第 10 步 + W-062：Review 任务受阻 → 门不过；record / submission 计数器都不前进。
 #[test]
 fn w059_w062_the_review_task_must_pass_its_gate() {
     let w = world("rv-gate");
     let s = review_setup(&w);
     w.request_as("S1", &s, 1, 0).unwrap();
-    w.patch_as(&agent(), Some("RV"), vec![p(&s.review, Operation::Claim)])
+    w.start_as("RV", &s.review);
+    w.patch_as(&agent(), Some("RV"), vec![block(&s.review, "材料不全")])
         .unwrap();
     let e = w.refused(ErrorCode::COMPLETION_GATE_FAILED, || {
-        w.submit_as("RV", submission(&s, 2, Verdict::Approved))
+        w.submit_as("RV", submission(&s, 3, Verdict::Approved))
     });
-    assert_eq!(e.details["reasons"][0]["code"], "CURRENT_STATE_INVALID");
+    assert_eq!(e.details["reasons"][0]["code"], "BLOCKER_ACTIVE");
     assert_eq!(
         w.count("SELECT next_value FROM counters WHERE project_id = 'PA' AND name = 'record'"),
         1
     );
+}
+
+/// AGENT-12：Review 任务只 claim、没 start 就提交，与 complete 一样在同一事务里补上 start；别人领着的照样拒绝。
+#[test]
+fn review_submit_starts_a_review_task_it_only_claimed() {
+    let w = world("rv-auto-start");
+    let s = review_setup(&w);
+    w.request_as("S1", &s, 1, 0).unwrap();
+    w.patch_as(&agent(), Some("RC"), vec![p(&s.review, Operation::Claim)])
+        .unwrap();
+    let e = w.refused(ErrorCode::REVIEW_IDENTITY_MISMATCH, || {
+        w.submit_as("RV", submission(&s, 2, Verdict::Approved))
+    });
+    assert_eq!(e.details["reason"], "REVIEW_TASK_CLAIMED_BY_OTHER_SESSION");
+    w.patch_as(&agent(), Some("RC"), vec![p(&s.review, Operation::Release)])
+        .unwrap();
+    w.patch_as(&agent(), Some("RV"), vec![p(&s.review, Operation::Claim)])
+        .unwrap();
+    let v = w.version(&s.review);
+    let r = w
+        .submit_as("RV", submission(&s, v, Verdict::Approved))
+        .unwrap();
+    assert_eq!(
+        r.result["autoApplied"],
+        json!([{ "taskKey": s.review, "operations": ["start"] }])
+    );
+    assert_eq!(w.col(&s.review, "status"), "DONE");
+    assert!(w.col(&s.review, "started_at").is_string());
+    assert_eq!(w.checklist_col(&s.checklist, "status"), "DONE");
 }
 
 /// W-063：提交成功后原样重试 → 同一回执，不新增事件。

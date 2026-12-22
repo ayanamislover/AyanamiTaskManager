@@ -861,11 +861,12 @@ fn review_request_and_submit_map_their_fields() {
         .as_str()
         .unwrap()
         .to_owned();
+    // 只领不 start：review_submit 会自己补上（AGENT-12）。
     ok(&call(
         &w,
         "core",
         "atm_task_patch",
-        json!({"session": reviewer, "task_key": review, "operation": "start", "expected_version": 1}),
+        json!({"session": reviewer, "task_key": review, "operation": "claim", "expected_version": 1}),
     ));
     let e = err(&call(
         &w,
@@ -886,6 +887,11 @@ fn review_request_and_submit_map_their_fields() {
                "evidence": [{"kind": "test_result", "value": "评审通过"}], "note": "只看了增量"}),
     ))
     .clone();
+    assert_eq!(
+        done["auto_applied"],
+        json!([{"task_key": review, "operations": ["start"]}]),
+        "{done}"
+    );
     let types: Vec<&str> = done["entities"]
         .as_array()
         .unwrap()
