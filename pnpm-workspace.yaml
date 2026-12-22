@@ -53,6 +53,8 @@ overrides:
   rimraf@>=6 <6.1.4: 6.1.4
   "@xmldom/xmldom@>=0.9 <0.9.12": 0.9.12
   js-yaml@>=4 <4.3.2: 4.3.2
+  semver@>=6 <6.3.2: 6.3.2
+  semver@>=7 <7.8.6: 7.8.6
   # The one exception to "same major": node-tar has no 7.x release with the
   # 2026-11 symlink/PAX fixes. Its only consumer is @capacitor/cli (dev-only
   # Android build tool), which calls nothing but tar.extract({ file, cwd }) on
