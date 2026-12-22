@@ -1580,6 +1580,70 @@ fn u6_the_rules_still_refuse_what_they_should() {
     assert_eq!(status_of(&r, &project, &task), "IN_PROGRESS");
 }
 
+/// 新仓库第一次开工：begin 报 PROJECT_REQUIRED，照 fix.call 原样执行一次就开好了。桥给第一次调用签发的目标
+/// （「没有匹配到项目」）不能留在 fix 里，留着第二次必定 TARGET_CHANGED；直连 HTTP 没有桥，抓不到这一条。
+#[test]
+fn following_the_first_begin_fix_once_opens_the_project() {
+    let r = rig("bridge-first-begin");
+    let cwd = u6_repo(&r, "fresh");
+    let mut a = Agent::start(&r, "claude-code");
+    let reply = a.b.call("atm_begin", json!({"cwd": cwd}));
+    let e = err(&reply);
+    assert_eq!(e["code"], json!("PROJECT_REQUIRED"), "{e}");
+    let fix = &e["fix"]["call"];
+    let begun = a.call(fix["name"].as_str().unwrap(), fix["arguments"].clone());
+    assert_eq!(begun["project_created"], json!(true), "{begun}");
+}
+
+/// session 写错、又没有别的线索能认出项目：在哪个目录只有 Agent 知道。fix 请它给 atm_begin 补 cwd，不给一个可以
+/// 原样执行的 begin——照做会建出一个「未命名项目」。
+#[test]
+fn a_begin_that_cannot_find_its_project_asks_for_the_directory() {
+    let r = rig("bridge-begin-cwd");
+    let cwd = u6_repo(&r, "repo");
+    let mut a = Agent::start(&r, "claude-code");
+    let mut opened = a.call(
+        "atm_begin",
+        json!({"cwd": cwd, "allow_project_create": true}),
+    );
+    let project = opened["project"].take();
+    let count = || -> i64 {
+        r.w.svc
+            .store()
+            .read(|tx| tx.query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0)))
+            .unwrap()
+    };
+    let before = count();
+    let bogus = "01NOSUCHSESSION0000000000";
+    for (tool, args) in [
+        (
+            "atm_record",
+            json!({"session": bogus, "kind": "FACT", "title": "t", "summary": "s"}),
+        ),
+        ("atm_begin", json!({"session": bogus})),
+        ("atm_begin", json!({})),
+    ] {
+        let reply = a.b.call(tool, args.clone());
+        let fix = &err(&reply)["fix"];
+        assert_eq!(
+            (&fix["kind"], &fix["tool"], &fix["param"]),
+            (&json!("add_param"), &json!("atm_begin"), &json!("cwd")),
+            "{tool} {args}: {reply}"
+        );
+    }
+    // 照做：给 atm_begin 补上 cwd，回到原来的项目，没有多出项目。
+    let begun = a.call("atm_begin", json!({"cwd": cwd}));
+    assert_eq!(begun["project"], project, "{begun}");
+    assert_eq!(count(), before);
+    // 只带有效的 session 也认得出项目：fix 是能直接执行的 begin。
+    let reply = a.b.call("atm_begin", json!({"session": begun["session"]}));
+    let fix = &err(&reply)["fix"]["call"];
+    assert_eq!(fix["arguments"]["project"], project, "{reply}");
+    let again = a.call("atm_begin", fix["arguments"].clone());
+    assert_eq!(again["session"], begun["session"], "{again}");
+    assert_eq!(count(), before);
+}
+
 /// 一个 Codex 进程同时开几个对话，全走同一条连接。省略 session 的写入不能落到别的对话的会话上，
 /// 再次 begin 也不能把别的对话的会话交出去（反馈 ZB-R-879：一个对话结束了另一个对话的会话）。
 #[test]

@@ -336,18 +336,52 @@ fn next_call(e: &DomainError, ctx: &Ctx<'_>) -> Option<ToolCall> {
     }
 }
 
+/// 去掉桥签发的上下文（resolve 判定的目标与世代、`auto:` 开头的 op_id），让桥给这次重新签发。它们只对当时
+/// 那次调用成立：重新发起时目标可能变了，留着就必定 `TARGET_CHANGED`。
+fn unsign(args: &mut Map<String, Value>) {
+    args.remove("expected_scope_generation");
+    args.remove("expected_target");
+    if args
+        .get("op_id")
+        .and_then(Value::as_str)
+        .is_some_and(|op| op.starts_with("auto:"))
+    {
+        args.remove("op_id");
+    }
+}
+
+/// begin 该开在哪个项目：原调用的项目，或者它点名要接续的那个会话所在的项目。
+fn begin_project(ctx: &Ctx<'_>) -> Option<String> {
+    ctx.project().or_else(|| {
+        let s = ctx.str("predecessor_session_id")?;
+        ctx.svc
+            .session_scope(ctx.principal, &s)
+            .ok()
+            .map(|x| x.project)
+    })
+}
+
+/// 该重新 begin，却没有 cwd，也推不出项目：在哪个目录干活只有调用方知道，请它补 cwd。不能给一个可以原样执行的
+/// begin：照做会建出一个「未命名项目」。
+fn begin_needs_cwd(ctx: &Ctx<'_>) -> Option<Fix> {
+    (ctx.str("cwd").is_none() && begin_project(ctx).is_none()).then(|| Fix::AddParam {
+        tool: "atm_begin".into(),
+        param: "cwd".into(),
+        why: "认不出是哪个项目：调 atm_begin 并带上当前仓库目录 cwd，之后用它返回的 session".into(),
+    })
+}
+
 /// begin：原调用就是 begin 时以它为底（cwd、role 等不丢），否则带上 agent_id 与项目。
-/// 推不出 agent_id（begin 的必填项）时给不出，交给兜底。
+/// 推不出 agent_id（begin 的必填项）或项目（[`begin_needs_cwd`]）时给不出，交给兜底。
 fn begin(ctx: &Ctx<'_>, extra: Map<String, Value>) -> Option<ToolCall> {
-    let mut args = if ctx.is("atm_begin") {
-        ctx.args.clone()
-    } else {
-        let mut m = Map::new();
-        if let Some(p) = ctx.project() {
-            m.insert("project".into(), json!(p));
-        }
-        m
-    };
+    let mut args = Map::new();
+    if ctx.is("atm_begin") {
+        args = ctx.args.clone();
+        unsign(&mut args);
+    }
+    if !args.contains_key("cwd") && !args.contains_key("project") {
+        args.insert("project".into(), json!(begin_project(ctx)?));
+    }
     // 接回与新建后继互斥（A1）；建议的那一个说了算。
     if extra.contains_key("predecessor_session_id") {
         args.remove("session");
@@ -355,9 +389,8 @@ fn begin(ctx: &Ctx<'_>, extra: Map<String, Value>) -> Option<ToolCall> {
     if extra.contains_key("session") {
         args.remove("predecessor_session_id");
     }
-    for (k, v) in extra {
-        args.insert(k, v);
-    }
+    // 服务照原样回显没给的参数（`cwd: null`），不搬进来。
+    args.extend(extra.into_iter().filter(|(_, v)| !v.is_null()));
     if !args.contains_key("agent_id") {
         args.insert("agent_id".into(), json!(ctx.agent_id()?));
     }
@@ -518,6 +551,13 @@ fn fallback(e: &DomainError, ctx: &Ctx<'_>) -> Fix {
 // ---- 生成器 ----------------------------------------------------------------------------------
 
 fn g_next(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    if e.details
+        .get("next")
+        .is_some_and(|n| n["operation"] == "begin")
+        && let Some(fix) = begin_needs_cwd(ctx)
+    {
+        return Some(fix);
+    }
     next_call(e, ctx).map(|call| Fix::Call {
         call,
         why: "按服务给的下一步执行".into(),
@@ -904,6 +944,9 @@ fn with_connection_sessions(e: DomainError, ctx: &Ctx<'_>) -> DomainError {
 
 /// session 不存在：知道是哪个 Agent 就重新 begin（resume:auto 会接上能接的）；不知道就换一个有效的 session。
 fn g_session_not_found(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    if let Some(fix) = begin_needs_cwd(ctx) {
+        return Some(fix);
+    }
     let Some(mut c) = begin(ctx, Map::new()) else {
         return Some(add_param(
             ctx,
@@ -1293,17 +1336,8 @@ fn g_restored(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> 
 
 fn g_target_changed(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     Some(Fix::Call {
-        // 不带上下文的原调用，也就是一次新签发：去掉 resolve 带来的目标与世代，桥签发的 auto id 也不再沿用。
-        call: original(ctx, |m| {
-            m.remove("expected_scope_generation");
-            m.remove("expected_target");
-            if m.get("op_id")
-                .and_then(Value::as_str)
-                .is_some_and(|op| op.starts_with("auto:"))
-            {
-                m.remove("op_id");
-            }
-        }),
+        // 不带上下文的原调用，也就是一次新签发。
+        call: original(ctx, unsign),
         why: "写入目标变了：不带旧的目标重新发起，是否发起由你决定".into(),
     })
 }
