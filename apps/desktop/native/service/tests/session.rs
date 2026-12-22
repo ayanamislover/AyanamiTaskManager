@@ -9,6 +9,7 @@ use atm_domain::time::Timestamp;
 use atm_domain::work::Operation;
 use atm_service::fp::{self, JsValue};
 use atm_service::memory::{ProgressRequest, ProgressScope, RecordRequest};
+use atm_service::read::BeginBrief;
 use atm_service::session::{
     BeginRequest, EndRequest, GitContext, Outcome, ProjectSelector, Resume, SweepPolicy,
 };
@@ -86,6 +87,30 @@ impl World {
             &self.target(Some(session)),
             RecordRequest::new("FACT", title, "摘要"),
         )
+    }
+
+    /// codex 在 R:/repo 开的新会话。
+    fn fresh_session(&self) -> String {
+        sid(&self.begin(BeginRequest {
+            resume: Some(Resume::No),
+            ..begin_req("codex")
+        }))
+    }
+
+    /// 让会话领着一个新任务，返回 key。
+    fn hold(&self, session: &str, title: &str) -> String {
+        let k = self.task(title);
+        self.patch_as(&agent(), Some(session), vec![p(&k, Operation::Start)])
+            .unwrap();
+        k
+    }
+
+    /// 心跳超时关闭：和真的关闭一样清掉 current_work_item_id，领取留着。
+    fn drop_dead(&self, session: &str) {
+        self.exec(&format!(
+            "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT',
+               current_work_item_id = NULL WHERE id = '{session}'"
+        ));
     }
 
     fn sessions(&self) -> i64 {
@@ -626,78 +651,112 @@ fn p1_3_auto_resume() {
     let n = w.begin(begin_req("codex"));
     assert_eq!(n.result["outcome"], "SUCCESSOR");
     assert_eq!(n.result["predecessorSessionId"], a.as_str());
-    // 已经被接续过的不再是候选；两个候选时新建并列出。
-    for s in [&other, &sid(&n)] {
-        w.exec(&format!(
-            "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = '{s}'"
-        ));
+    // 已经被接续过的不再是候选；两个都还领着任务时新建并列出。
+    for (s, title) in [(&other, "甲"), (&sid(&n), "乙")] {
+        w.hold(s, title);
+        w.drop_dead(s);
     }
     let m = w.begin(begin_req("codex"));
     assert_eq!(m.result["outcome"], "CREATED");
-    assert_eq!(m.result["resumeCandidates"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        m.result["resumeCandidates"][0]["next"]["predecessor_session_id"],
-        m.result["resumeCandidates"][0]["sessionId"]
-    );
-    // ATM-T-1210：每个候选带最后活动时间，持有过任务的另带任务与截短的标题；不超过 3 个时不报总数。
-    for c in m.result["resumeCandidates"].as_array().unwrap() {
+    let listed = m.result["resumeCandidates"].as_array().unwrap();
+    assert_eq!(listed.len(), 2);
+    // ATM-T-1210：每个候选带接它要传的参数、最后活动时间，以及它领着的任务；不超过 3 个时不报总数。
+    for c in listed {
+        assert!(c["predecessor_session_id"].is_string(), "{c}");
         assert!(c["lastSeenAt"].is_string(), "{c}");
+        assert!(c["task"].is_string(), "{c}");
+        assert!(c.get("next").is_none(), "{c}");
     }
     assert!(m.result.get("resumeCandidateCount").is_none());
-    let long = w.task(&"很长的标题".repeat(10));
-    // 再造几个候选，超过 3 个：只列最近 3 个，另报总数。
-    for _ in 0..2 {
-        let s = sid(&w.begin(BeginRequest {
-            resume: Some(Resume::No),
-            ..begin_req("codex")
-        }));
-        w.exec(&format!(
-            "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = '{s}'"
-        ));
+    // 再造到 8 个：只列最近 3 个，另报精确总数，不是查询上限截出来的数（peer r1 P2-03）。
+    let long = "很长的标题".repeat(10);
+    let mut last = String::new();
+    for _ in 0..6 {
+        let s = w.fresh_session();
+        last = w.hold(&s, &long);
+        w.drop_dead(&s);
     }
-    w.exec(&format!(
-        "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = '{}'",
-        sid(&m)
-    ));
-    w.exec(&format!(
-        "UPDATE agent_sessions SET current_work_item_id = (SELECT id FROM work_items WHERE local_no = {})
-          WHERE connection_state = 'CLOSED'",
-        long.rsplit('-').next().unwrap().parse::<i64>().unwrap()
-    ));
     let r = w.begin(begin_req("codex"));
     let listed = r.result["resumeCandidates"].as_array().unwrap();
     assert_eq!(listed.len(), 3, "{:?}", r.result);
-    let before = r.result["resumeCandidateCount"].as_u64().unwrap();
-    assert!(before > 3, "{:?}", r.result);
-    assert_eq!(listed[0]["task"], json!(long), "{:?}", r.result);
-    let all = r.result.to_string();
-    // 精确总数，不是查询上限截出来的数（peer r1 P2-03）：再造到超过 6 个核对。
-    w.exec(&format!(
-        "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = '{}'",
-        sid(&r)
-    ));
-    for _ in 0..5 {
-        let s = sid(&w.begin(BeginRequest {
-            resume: Some(Resume::No),
-            ..begin_req("codex")
-        }));
-        w.exec(&format!(
-            "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'HEARTBEAT_TIMEOUT' WHERE id = '{s}'"
-        ));
-    }
-    let r2 = w.begin(begin_req("codex"));
+    assert_eq!(r.result["resumeCandidateCount"], 8, "{:?}", r.result);
+    assert_eq!(listed[0]["task"], json!(last), "{:?}", r.result);
     assert_eq!(
-        r2.result["resumeCandidateCount"].as_u64().unwrap(),
-        before + 6,
-        "{:?}",
-        r2.result
+        listed[0]["taskTitle"],
+        json!("很长的标题".repeat(6)),
+        "标题截到 30 个字：{:?}",
+        r.result
     );
-    assert!(before + 6 > 6);
-    assert_eq!(r2.result["resumeCandidates"].as_array().unwrap().len(), 3);
-    assert!(
-        all.contains(&"很长的标题".repeat(6)) && !all.contains(&"很长的标题".repeat(7)),
-        "持有过的任务带截到 30 个字的标题：{all}"
-    );
+    // 照候选里的参数就能接上。
+    let chosen = &listed[0]["predecessor_session_id"];
+    let n = w.begin(BeginRequest {
+        predecessor_session_id: Some(chosen.as_str().unwrap().into()),
+        ..begin_req("codex")
+    });
+    assert_eq!(n.result["outcome"], "SUCCESSOR");
+    assert_eq!(&n.result["predecessorSessionId"], chosen);
+}
+
+/// AGENT-3：早已结束、什么都没留下的会话再多也不挡路——唯一写了交接的那个自动接上，交接送到，next 还在。
+#[test]
+fn auto_resume_takes_the_only_handoff_among_dead_sessions() {
+    let w = world("ss-auto-handoff");
+    w.fresh_fixture();
+    for _ in 0..3 {
+        let s = w.fresh_session();
+        w.drop_dead(&s);
+    }
+    let left = w.fresh_session();
+    let k = w.hold(&left, "干了一半的");
+    w.end_as(&left, end(Outcome::Paused, true)).unwrap();
+    let ready = w.task("还没开工的");
+    let r = w.begin(begin_req("codex"));
+    assert_eq!(r.result["outcome"], "SUCCESSOR", "{:?}", r.result);
+    assert_eq!(r.result["predecessorSessionId"], left.as_str());
+    assert_eq!(r.result["acknowledgedHandoffs"], 1);
+    assert!(r.result.get("resumeCandidates").is_none());
+    let b = w
+        .svc
+        .begin_brief(&agent(), &r, BeginBrief::Full, 1200)
+        .unwrap();
+    assert_eq!(b["handoff"]["nextAction"], "接着做", "{b}");
+    assert_eq!(b["next"], json!(["接着做", k, ready]), "{b}");
+    // 一条产物都没有时不占位，也就不会成为第一个被裁掉的分节。
+    assert!(b.get("artifacts").is_none(), "{b}");
+
+    // 交接接走之后，剩下的都是什么都没留下的：正常新建，一个也不列。
+    w.end_as(&sid(&r), end(Outcome::Retired, true)).unwrap();
+    let k2 = w.begin(begin_req("codex"));
+    assert_eq!(k2.result["outcome"], "CREATED", "{:?}", k2.result);
+    assert!(k2.result.get("resumeCandidates").is_none());
+}
+
+/// AGENT-3：唯一留着东西的会话只是还领着任务、没写交接——它的客户端可能还会回来，只列出来，不自动接续。
+#[test]
+fn auto_resume_lists_a_lone_holder_without_taking_it() {
+    let w = world("ss-auto-holder");
+    w.fresh_fixture();
+    for _ in 0..2 {
+        let s = w.fresh_session();
+        w.drop_dead(&s);
+    }
+    let holder = w.fresh_session();
+    let k = w.hold(&holder, "还领着的");
+    w.drop_dead(&holder);
+    let r = w.begin(begin_req("codex"));
+    assert_eq!(r.result["outcome"], "CREATED", "{:?}", r.result);
+    assert_eq!(r.result["predecessorSessionId"], Value::Null);
+    let listed = r.result["resumeCandidates"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{:?}", r.result);
+    assert_eq!(listed[0]["predecessor_session_id"], holder.as_str());
+    assert_eq!(listed[0]["task"], k.as_str());
+    // 任务做完了，它就没留下什么：不再列。
+    w.exec(&format!(
+        "UPDATE work_items SET status = 'DONE', phase = 'DONE' WHERE claimed_by_session_id = '{holder}'"
+    ));
+    let r = w.begin(begin_req("codex"));
+    assert_eq!(r.result["outcome"], "CREATED", "{:?}", r.result);
+    assert!(r.result.get("resumeCandidates").is_none());
 }
 
 /// 00 C-08「超时阈值沿用 2.0」：扫描读存着的 `recovery.sessionTimeoutMinutes`，读法与 2.x 一样

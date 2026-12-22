@@ -697,7 +697,10 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     m.insert("currentTask".into(), current_task);
     m.insert("handoff".into(), handoff.unwrap_or(Value::Null));
     m.insert("recentProgress".into(), json!(recent));
-    m.insert("artifacts".into(), Value::Array(artifacts));
+    // 空的不写：它在丢弃顺序里排第一，留着只会让回执多一段 omitted_sections。
+    if !artifacts.is_empty() {
+        m.insert("artifacts".into(), Value::Array(artifacts));
+    }
     if !knowledge.is_empty() {
         m.insert("knowledge".into(), Value::Array(knowledge));
     }
@@ -1251,6 +1254,8 @@ impl Service {
             for k in ["ready", "open", "nextTitles", "stale", "knowledge"] {
                 m.remove(k);
             }
+            // Agent 的 brief 里空的不写；2.0 的形状里它恒在。
+            m.entry("artifacts").or_insert_with(|| json!([]));
             if let Some(Value::Array(records)) = m.get_mut("records") {
                 for r in records.iter_mut().filter_map(Value::as_object_mut) {
                     r.remove("key");

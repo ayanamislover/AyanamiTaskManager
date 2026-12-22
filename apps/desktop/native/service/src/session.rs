@@ -640,19 +640,27 @@ const RESUME_LISTED: usize = 3;
 /// 接回候选标题保留的字符数。
 const RESUME_TITLE_CHARS: usize = 30;
 
-/// 接回候选的辨认信息：最后活动时间，以及最后持有的任务与（截短的）标题（ATM-T-1210）。
+/// 接回候选：键名就是接它要传给 atm_begin 的参数，另带辨认信息——最后活动时间，以及它留下的任务与（截短的）标题
+/// （ATM-T-1210）。
 fn candidate_view(tx: &Transaction<'_>, project: &str, id: &str) -> Result<Value, DomainError> {
     let keys = crate::keyring::load(tx, project)?;
     tx.query_row(
+        // current_work_item_id 在会话关闭时就清掉了：任务从它还领着的、交接写着的里找。
         "SELECT COALESCE(s.heartbeat_at, s.started_at), w.local_no, w.title
            FROM agent_sessions s
-           LEFT JOIN work_items w ON w.project_id = s.project_id AND w.id = s.current_work_item_id
-          WHERE s.project_id = ?1 AND s.id = ?2",
+           LEFT JOIN work_items w ON w.project_id = s.project_id AND w.status NOT IN ('DONE', 'CANCELLED')
+            AND (w.claimed_by_session_id = s.id
+                 OR w.id IN (SELECT h.work_item_id FROM handoffs h
+                              WHERE h.project_id = s.project_id AND h.from_session_id = s.id
+                                AND h.to_agent_id = s.agent_id AND h.to_session_id IS NULL))
+          WHERE s.project_id = ?1 AND s.id = ?2
+          ORDER BY w.updated_at DESC, w.local_no DESC LIMIT 1",
         params![project, id],
         |r| {
             let no: Option<i64> = r.get(1)?;
             let title: Option<String> = r.get(2)?;
-            let mut view = json!({ "lastSeenAt": r.get::<_, String>(0)? });
+            let mut view =
+                json!({ "predecessor_session_id": id, "lastSeenAt": r.get::<_, String>(0)? });
             if let Some(n) = no {
                 view["task"] = json!(keys.task(n));
                 view["taskTitle"] =
@@ -850,9 +858,7 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
         }
         Resume::Auto => {
             // R11 P1-3：同 agent、role、cwd，已关闭且「客户端退出 / 心跳超时 / 有给本 agent 的待确认交接」，还没被接续过。
-            // 永远不接回一个 ONLINE session。
-            // 展示只要最近 RESUME_LISTED 个；总数用同一条件、同一事务另算 COUNT(*)，不是被 LIMIT 截出来的数
-            // （ATM-T-1210；peer r1/r2 P2-03）。
+            // 永远不接回一个 ONLINE session。恰好一个就接续它。
             const WHERE: &str = "FROM agent_sessions s
                      WHERE s.project_id = ?1 AND s.agent_id = ?2 AND s.role = ?3 AND s.cwd IS ?4 AND s.connection_state = 'CLOSED'
                        AND (s.close_reason IN ('CLIENT_EXITED', 'HEARTBEAT_TIMEOUT')
@@ -860,33 +866,58 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
                                          AND h.to_agent_id = s.agent_id AND h.to_session_id IS NULL))
                        AND NOT EXISTS (SELECT 1 FROM agent_sessions n WHERE n.project_id = s.project_id AND n.predecessor_session_id = s.id)";
             let args = params![project, b.agent, b.role, b.req.cwd];
-            let candidates: Vec<String> = tx
-                .prepare(&format!(
-                    "SELECT s.id {WHERE} ORDER BY s.started_at DESC, s.id DESC LIMIT {RESUME_LISTED}"
-                ))
+            let all: Vec<String> = tx
+                .prepare(&format!("SELECT s.id {WHERE} LIMIT 2"))
                 .map_err(db)?
                 .query_map(args, |r| r.get(0))
                 .map_err(db)?
                 .collect::<rusqlite::Result<_>>()
                 .map_err(db)?;
-            let total = if candidates.len() < RESUME_LISTED {
-                candidates.len()
-            } else {
-                let n: i64 = tx
-                    .query_row(&format!("SELECT COUNT(*) {WHERE}"), args, |r| r.get(0))
-                    .map_err(db)?;
-                usize::try_from(n).unwrap_or(usize::MAX)
-            };
-            match (candidates.as_slice(), total) {
-                ([one], 1) => Ok(fresh(Some(one.clone()), true)),
-                ([], _) => Ok(fresh(None, false)),
-                _ => Ok(Plan::New {
-                    predecessor: None,
-                    ack: false,
-                    candidates,
-                    total,
-                }),
+            match all.as_slice() {
+                [] => return Ok(fresh(None, false)),
+                [one] => return Ok(fresh(Some(one.clone()), true)),
+                _ => {}
             }
+            // 两个以上：早就结束、什么都没留下的会话只会越攒越多，把 brief 的 next 挤掉。只看还留着东西的——
+            // 有没接的交接，或还领着没做完的任务。
+            const HANDOFF: &str = "EXISTS (SELECT 1 FROM handoffs h
+                         JOIN work_items w ON w.project_id = h.project_id AND w.id = h.work_item_id
+                         WHERE h.project_id = s.project_id AND h.from_session_id = s.id AND h.to_agent_id = s.agent_id
+                           AND h.to_session_id IS NULL AND w.status NOT IN ('DONE', 'CANCELLED'))";
+            const HOLDS: &str = "EXISTS (SELECT 1 FROM work_items w WHERE w.project_id = s.project_id
+                         AND w.claimed_by_session_id = s.id AND w.status NOT IN ('DONE', 'CANCELLED'))";
+            // 展示只要最近 RESUME_LISTED 个；总数用同一条件、同一事务另算 COUNT(*)，不是被 LIMIT 截出来的数
+            // （ATM-T-1210；peer r1/r2 P2-03）。
+            let left: Vec<(String, bool)> = tx
+                .prepare(&format!(
+                    "SELECT s.id, {HANDOFF} {WHERE} AND ({HANDOFF} OR {HOLDS})
+                     ORDER BY s.started_at DESC, s.id DESC LIMIT {RESUME_LISTED}"
+                ))
+                .map_err(db)?
+                .query_map(args, |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(db)?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(db)?;
+            match left.as_slice() {
+                [] => return Ok(fresh(None, false)),
+                // 写了交接就是它自己收过尾，接续它不会和活着的对话共用会话。只领着任务的（客户端退出、心跳超时）
+                // 可能还会回来，只列出来，由 Agent 指名。
+                [(one, true)] => return Ok(fresh(Some(one.clone()), true)),
+                _ => {}
+            }
+            let total: i64 = tx
+                .query_row(
+                    &format!("SELECT COUNT(*) {WHERE} AND ({HANDOFF} OR {HOLDS})"),
+                    args,
+                    |r| r.get(0),
+                )
+                .map_err(db)?;
+            Ok(Plan::New {
+                predecessor: None,
+                ack: false,
+                candidates: left.into_iter().map(|(id, _)| id).collect(),
+                total: usize::try_from(total).unwrap_or(usize::MAX),
+            })
         }
     }
 }
@@ -1303,17 +1334,13 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
         result["marker"] = view["marker"].clone();
     }
     if !candidates.is_empty() {
-        // R11 P1-3：多个候选不阻塞开工，列出来并给出带 predecessor 的 begin。
+        // R11 P1-3：拿不准接哪个时不阻塞开工，列出来由 Agent 指名（带 predecessor_session_id 再 begin 一次）。
         // ATM-T-1210：只给 id 时 Agent 认不出哪个是压缩前的自己，附上最后活动时间和它持有过的任务。
         // 身份字段不会被 brief 预算裁掉，所以只列最近的 3 个、标题截短，其余只报总数（默认 1200 字符要放得下）。
-        let mut list = Vec::with_capacity(candidates.len());
-        for id in &candidates {
-            let mut view = candidate_view(tx, &project.id, id)?;
-            view["sessionId"] = json!(id);
-            view["next"] =
-                json!({ "operation": "begin", "resume": true, "predecessor_session_id": id });
-            list.push(view);
-        }
+        let list = candidates
+            .iter()
+            .map(|id| candidate_view(tx, &project.id, id))
+            .collect::<Result<Vec<_>, _>>()?;
         result["resumeCandidates"] = json!(list);
         if total > candidates.len() {
             result["resumeCandidateCount"] = json!(total);

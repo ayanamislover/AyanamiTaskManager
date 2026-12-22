@@ -209,7 +209,7 @@ MCP 工具参数使用 `snake_case`，例如 `project`、`session`、`op_id`、`
 begin 默认 `resume: "auto"`：
 
 - Claude Code 在同一连接上再次 begin（例如上下文压缩之后），接回本连接的主会话（`outcome: "CURRENT"`）。要另起一个就传 `resume: false`。Codex、Claude 桌面版的一条连接承载多个对话，再次 begin 开的是新会话；要接回自己那个就显式带 `session`。
-- 上一个会话的客户端已经退出（或超时关闭、留有待确认交接）且只有一个这样的候选时，新开一个接续它的会话（`SUCCESSOR`），领取随之转过来。有多个候选时新建会话（`CREATED`）并给出 `resume_candidates`，要接哪个就显式传 `predecessor_session_id`。
+- 上一个会话的客户端已经退出（或超时关闭、留有待确认交接）且只有一个这样的候选时，新开一个接续它的会话（`SUCCESSOR`），领取随之转过来。候选多于一个时只看还领着未完成任务或留有待确认交接的：只剩一个而且留了交接，照样自动接续；否则新建会话（`CREATED`），把它们列进 `resume_candidates`，要接哪个就显式传它的 `predecessor_session_id`。早已结束、什么都没留下的会话不列。
 - `resume: true` 时按 `agent_id`、`cwd`、`thread_id`、`role` 四项全等接回自己那条尚未关闭的会话（`RESUMED`）。候选多于一条时以 `SESSION_SUCCESSOR_AMBIGUOUS` 拒绝，`details.candidates` 列出全部候选 id。
 
 计划换代时，前任会话用 `atm_end(outcome="retired")`，填写 `retirement_reason`、摘要和下一步。ATM 会为尚未完成且已领取的任务生成交接。后继用相同 `agent_id` 调用 `atm_begin(predecessor_session_id=...)`，确认交接后继续任务。正常 `completed` 的会话也可以指名接续：没有交接可确认，领取在结束时已经释放，后继只是记下前任；收尾之后又要补写时，`SESSION_CLOSED` 的 `fix` 就是这次 begin。
