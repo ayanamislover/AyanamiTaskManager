@@ -1547,20 +1547,21 @@ fn u6_the_rules_still_refuse_what_they_should() {
     let mut mine = Agent::start(&r, "claude-code");
     let (project, task) = u6_open(&mut mine, &cwd);
     let mut other = Agent::start(&r, "codex-mcp-client");
-    other.call(
+    let begun = other.call(
         "atm_begin",
         json!({"agent_id": "codex", "project": project}),
     );
+    let session = begun["session"].clone();
     assert_eq!(
         other.refused(
             "atm_task_patch",
-            json!({"task_key": task, "operation": "complete", "evidence": ["抢着完成"]})
+            json!({"session": session, "task_key": task, "operation": "complete", "evidence": ["抢着完成"]})
         ),
         "CLAIM_NOT_OWNED"
     );
     let cross = other.refused(
         "atm_task_patch",
-        json!({"task_key": task, "operation": "edit", "title": "被改名"}),
+        json!({"session": session, "task_key": task, "operation": "edit", "title": "被改名"}),
     );
     assert!(
         matches!(
@@ -1579,6 +1580,47 @@ fn u6_the_rules_still_refuse_what_they_should() {
     assert_eq!(status_of(&r, &project, &task), "IN_PROGRESS");
 }
 
+/// 一个 Codex 进程同时开几个对话，全走同一条连接。省略 session 的写入不能落到别的对话的会话上，
+/// 再次 begin 也不能把别的对话的会话交出去（反馈 ZB-R-879：一个对话结束了另一个对话的会话）。
+#[test]
+fn codex_conversations_on_one_connection_stay_apart() {
+    let r = rig("bridge-codex-many");
+    let (first_repo, second_repo) = (u6_repo(&r, "first"), u6_repo(&r, "second"));
+    let mut codex = Agent::start(&r, "codex-mcp-client");
+    let mut begin = |cwd: &str| {
+        let begun = codex.call(
+            "atm_begin",
+            json!({"cwd": cwd, "allow_project_create": true}),
+        );
+        assert_eq!(begun["session_required"], json!(true), "{begun}");
+        begun["session"].as_str().unwrap().to_owned()
+    };
+    let first = begin(&first_repo);
+    let second = begin(&second_repo);
+    // 第三个对话在第一个的目录里开工：不拿到第一个对话的会话。
+    let third = begin(&first_repo);
+    assert_eq!(
+        BTreeSet::from([&first, &second, &third]).len(),
+        3,
+        "{first} {second} {third}"
+    );
+    // 省略 session 就拒绝，不猜是哪个对话；结束会话同样。
+    let record = json!({"kind": "FACT", "title": "t", "summary": "s"});
+    assert_eq!(
+        codex.refused("atm_record", record.clone()),
+        "SESSION_REQUIRED"
+    );
+    assert_eq!(
+        codex.refused("atm_end", json!({"summary": "收工"})),
+        "SESSION_REQUIRED"
+    );
+    // 带上自己的 session 照常写，落在自己的会话上。
+    let mut mine = record;
+    mine["session"] = json!(first);
+    let written = codex.call("atm_record", mine);
+    assert_eq!(written["session"], json!(first), "{written}");
+}
+
 /// ATM-T-1211 的原子 fix 经真实的桥也要成立。桥在根上补 `expected_target`（resolve 的结果），生成
 /// `[start, complete]` 时不能把它搬进 items：搬进去过不了 schema，fix 退回重读并标 `fix_degraded`。
 /// http 内的用例直接调服务、不经过桥，抓不到这一条（宣传视频录制时实测发现）。
@@ -1591,19 +1633,31 @@ fn the_atomic_complete_fix_survives_the_bridge() {
     ] {
         let cwd = u6_repo(&r, agent_id);
         let mut a = Agent::start(&r, client);
-        a.call(
+        let begun = a.call(
             "atm_begin",
             json!({"agent_id": agent_id, "cwd": cwd, "allow_project_create": true}),
         );
-        let created = a.call("atm_task_create", json!({"items": [{"title": "实现"}]}));
+        // 承载多个对话的客户端照回执的 session_required 每次带上 session，单对话客户端照旧省略。
+        let with_session = |mut args: Value| {
+            if begun["session_required"] == json!(true) {
+                args["session"] = begun["session"].clone();
+            }
+            args
+        };
+        let created = a.call(
+            "atm_task_create",
+            with_session(json!({"items": [{"title": "实现"}]})),
+        );
         let task = created["refs"]["1"].as_str().unwrap().to_owned();
         a.call(
             "atm_task_patch",
-            json!({"task_key": task, "operation": "block", "blocked_reason": "等接口"}),
+            with_session(
+                json!({"task_key": task, "operation": "block", "blocked_reason": "等接口"}),
+            ),
         );
         let reply = a.b.call(
             "atm_task_patch",
-            json!({"task_key": task, "operation": "complete", "note": "做完了"}),
+            with_session(json!({"task_key": task, "operation": "complete", "note": "做完了"})),
         );
         let e = &reply["structuredContent"];
         assert_eq!(e["code"], json!("COMPLETION_GATE_FAILED"), "{client}: {e}");

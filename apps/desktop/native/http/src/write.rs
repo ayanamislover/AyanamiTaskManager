@@ -35,7 +35,9 @@ use serde_json::{Map, Value, json};
 
 /// R11 A1：已知「一个连接只承载一个对话」的客户端（MCP `initialize` 的 `clientInfo.name`，不分大小写）。
 /// 只有它们开的 session 才做同连接组接回；每一项都要在 W4j 用真实客户端实测确认（A4）。
-pub const SINGLE_CONVERSATION_CLIENTS: &[&str] = &["claude-code", "codex-mcp-client"];
+/// Codex（`codex-mcp-client`）不在其中：它一个进程同时承载多个对话，替省略 session 的调用取默认值，会写进
+/// 别的对话的会话，甚至结束它（反馈 ZB-R-879）。
+pub const SINGLE_CONVERSATION_CLIENTS: &[&str] = &["claude-code"];
 
 /// 连接组身份（A4）里的客户端名：桥发的是 `<祖先 pid>:<创建时间>@<clientInfo.name>`。没有 `@` 的
 /// （直连 HTTP、自己拼头的脚本）没有客户端名，按非白名单处理。

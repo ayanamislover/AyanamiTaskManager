@@ -11,7 +11,7 @@
 5. `atm_task_patch(task_key, operation: "complete", note, evidence)`：没 `start` 过的会自动先 `start`。
 6. `atm_end(summary)`。
 
-- **可以省略**：写操作可以省略 `op_id`，`atm_begin` 的 `agent_id` 省略时按客户端推出。begin 回执里有 `session_required: true` 时，ATM 在这条连接上无法可靠确定当前是哪个对话（例如 Claude 桌面版的共用连接），之后每次调用都要带上返回的 `session`，并把它写进压缩摘要；没有这个字段时 `project` 与 `session` 都可以省略。本会话持有的任务不需要 `expected_version`，只有 `edit`、`cancel`、`reopen` 和别人的任务需要。
+- **可以省略**：写操作可以省略 `op_id`，`atm_begin` 的 `agent_id` 省略时按客户端推出。begin 回执里有 `session_required: true` 时，ATM 在这条连接上无法可靠确定当前是哪个对话（例如 Codex、Claude 桌面版，几个对话共用一条连接），之后每次调用都要带上返回的 `session`，并把它写进压缩摘要；没有这个字段时 `project` 与 `session` 都可以省略。本会话持有的任务不需要 `expected_version`，只有 `edit`、`cancel`、`reopen` 和别人的任务需要。
 - **出错时**：照错误里的 `fix` 执行（见附录「错误信封」）。`fix.call` 是参数已经补齐的完整调用，可以原样执行。
 - **读 brief**：`next` 与 `nextTitles` 是可以开工的任务及标题，`ready`、`open` 是 READY 与未完成的任务数，`own` 是你已经领取的任务（直接写，不用再 `start`）。`stale` 是停在进行中却没人在做的任务（会话断了，或 `atm_end` 释放了领取），`mine: true` 的是你这个 agent_id 留下的，其中能直接 `start` 的（没有领取、依赖都已完成）排在 `next` 里新任务前面；`takeover: true` 的还挂着别人已过期的领取，接手或退回都要带条目里的 `version` 作 `expected_version` 并加 `takeover_stale: true`。开新任务前先给它们去向（接手、完成、退回或取消）。
 - **上下文压缩后**：调 `atm_brief()`（`session_required` 时带上 `session`），不要重新 begin。找不回 session 时，`SESSION_REQUIRED` 报错的 `details.connection_sessions` 列出这条连接上在线的会话，凭项目、目录和持有的任务认出自己；认不出就 `atm_begin(cwd, resume: false)` 开新会话，不要借用别人的。这类连接上 `resume: true` 不会隐式接回还在线的会话，要接回就显式带上 `session`。
@@ -71,7 +71,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 - **省略与默认值**：
   - begin 之后省略 `project` 时从 `session` 推出。
   - 省略 `op_id` 时由 `atm-mcp.exe` 为这次调用生成，网络或服务重启导致的重试复用同一个，所以响应丢了也只执行一次。要跨调用判重（例如你自己隔了别的写入再重试），自己传 `op_id`；直接调 HTTP 时不传 `op_id` 就没有幂等保护。
-  - 省略 `session`：只有 Claude Code、Codex 这类「一个连接一个对话」的客户端有默认会话，取的是本连接最近活跃的主会话（PRIMARY）。其他客户端省略时报 `SESSION_REQUIRED`，`fix` 是补上 `session` 再调同一个工具。
+  - 省略 `session`：只有 Claude Code 这种「一个连接一个对话」的客户端有默认会话，取的是本连接最近活跃的主会话（PRIMARY）。Codex 一个进程同时承载多个对话，和其他客户端一样每次都要带；省略时报 `SESSION_REQUIRED`，`fix` 是补上 `session` 再调同一个工具。
 - **别名**：`project_code` → `project`，`session_id` → `session`，`key` / `task` / `work_item_key` → `task_key`，`op` → `operation`，`checklist_items` → `checklist`；`description` 也收 `detail`、`details`、`body`，进度与结束的 `summary` 也收 `content`、`body`，记录的 `detail` 也收 `details`、`content`、`body`。用了别名时回执里有 `normalized`，下次直接用规范名。
 - **宽松解析**：字段名和枚举都不分大小写；显式 `null` 视同省略；`"true"`、数字字符串照收；只给一个值的列表可以不包数组；未知字段报 `INVALID_ARGUMENT`，带 `did_you_mean`。
 - **单条 patch** 直接把字段写在顶层：`{task_key, operation, …}`；多条才放 `items`。

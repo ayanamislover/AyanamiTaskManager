@@ -32,7 +32,7 @@ stdio MCP 由原生转发程序 `atm-mcp.exe` 承担：它每次请求都重新�
 桥还负责两件事：
 
 - 写调用省略了 `session`、`project` 或 `op_id` 时，桥在发出前向服务问一次（`POST /mcp/resolve`），把这次调用的会话、项目和 `op_id` 定下来，之后的重试（连接被拒、服务重启、`STORE_BUSY`）都用同一份。发出了但拿不到结果时返回 `RESULT_UNKNOWN`，`fix.call` 是带完整上下文的原调用。
-- 它把 MCP `initialize` 里的 `clientInfo.name` 和客户端进程身份一起报给服务（`X-ATM-Client`）。服务据此判断客户端进程是否还在（会话超时）以及是不是「一个连接一个对话」的客户端（默认会话）。
+- 它把 MCP `initialize` 里的 `clientInfo.name` 和客户端进程身份一起报给服务（`X-ATM-Client`）。服务据此判断客户端进程是否还在（会话超时）以及是不是「一个连接一个对话」的客户端（只有它有默认会话，目前是 Claude Code；Codex 一个进程同时承载多个对话，不算）。
 
 ## 标准会话流程
 
@@ -43,7 +43,7 @@ stdio MCP 由原生转发程序 `atm-mcp.exe` 承担：它每次请求都重新�
 5. 决策、约束、事实、风险、参考和经验写入 `atm_record`；使用 ATM 时遇到产品问题写 `atm_record(kind: "ATM_FEEDBACK")`。
 6. 完成任务时 `complete`（可同时带 `note`、`evidence`、`checklist`）；会话结束必须调用 `atm_end`。
 
-正常开工不要在 `atm_begin` 后紧接 `atm_brief`。只有发生上下文压缩、长时间离开，或明确需要恢复 working set 时才调用 `atm_brief`；Claude Code、Codex 上它可以不带任何参数。需要增量时用 `atm_brief(since_seq)`。
+正常开工不要在 `atm_begin` 后紧接 `atm_brief`。只有发生上下文压缩、长时间离开，或明确需要恢复 working set 时才调用 `atm_brief`；Claude Code 上它可以不带任何参数；begin 回执里有 `session_required` 的客户端（Codex、Claude 桌面版等）带上 `session`。需要增量时用 `atm_brief(since_seq)`。
 
 `atm_begin` 默认返回 `brief="full"`。上下文预算紧张时可选 `minimal`，只建立会话时可选 `none`。`max_chars` 只约束可降级的 brief；`session`、`project`、`scope`、`surface_version` 属于不可截断回执。调用方应检查 `brief_truncated`，需要被省略的分节时再按需读取。
 
@@ -180,7 +180,7 @@ MCP 登记两个 Profile，共用同一个服务与数据库：
 
 长元数据首屏以 `metadataTruncated/metadataRead` 明示完整性：`part=metadata` 续读同一 revision_id，各页 metadataJson 拼接后解析完整元数据，不能以被裁剪的预览覆盖源字段。
 
-`atm_knowledge_save` 允许 Agent 直接发布或更新共享知识，不要求用户逐篇手工导入。写入需要会话（Claude Code、Codex 可以省略），`project` 与 `op_id` 可以省略。新建省略 `id/expected_revision_id`；`slug` 已被占用时报 `KNOWLEDGE_SLUG_CONFLICT`，`fix` 是读出那一条准备编辑。更新前用 `atm_knowledge_get(for_edit=true)` 读取完整正文与编辑元数据，再提交完整合并内容及旧 `expected_revision_id`。服务从会话验证作者，保留不可变修订，旧基线写入被拒绝。已提交的原请求在原会话关闭后仍可只读重放；只有新写入要求会话在线。知识回执直接给出 `id/revisionId/version/reference/publishedBy`，不走项目写入回执。未验证的内容必须保留声明；不要自动把每次任务总结变成知识。
+`atm_knowledge_save` 允许 Agent 直接发布或更新共享知识，不要求用户逐篇手工导入。写入需要会话（Claude Code 可以省略 `session`，其他客户端要带上），`project` 与 `op_id` 可以省略。新建省略 `id/expected_revision_id`；`slug` 已被占用时报 `KNOWLEDGE_SLUG_CONFLICT`，`fix` 是读出那一条准备编辑。更新前用 `atm_knowledge_get(for_edit=true)` 读取完整正文与编辑元数据，再提交完整合并内容及旧 `expected_revision_id`。服务从会话验证作者，保留不可变修订，旧基线写入被拒绝。已提交的原请求在原会话关闭后仍可只读重放；只有新写入要求会话在线。知识回执直接给出 `id/revisionId/version/reference/publishedBy`，不走项目写入回执。未验证的内容必须保留声明；不要自动把每次任务总结变成知识。
 
 ## 稀疏控制面约束
 
@@ -208,7 +208,7 @@ MCP 工具参数使用 `snake_case`，例如 `project`、`session`、`op_id`、`
 
 begin 默认 `resume: "auto"`：
 
-- Claude Code、Codex 在同一连接上再次 begin（例如上下文压缩之后），接回本连接的主会话（`outcome: "CURRENT"`）。要另起一个就传 `resume: false`。
+- Claude Code 在同一连接上再次 begin（例如上下文压缩之后），接回本连接的主会话（`outcome: "CURRENT"`）。要另起一个就传 `resume: false`。Codex、Claude 桌面版的一条连接承载多个对话，再次 begin 开的是新会话；要接回自己那个就显式带 `session`。
 - 上一个会话的客户端已经退出（或超时关闭、留有待确认交接）且只有一个这样的候选时，新开一个接续它的会话（`SUCCESSOR`），领取随之转过来。有多个候选时新建会话（`CREATED`）并给出 `resume_candidates`，要接哪个就显式传 `predecessor_session_id`。
 - `resume: true` 时按 `agent_id`、`cwd`、`thread_id`、`role` 四项全等接回自己那条尚未关闭的会话（`RESUMED`）。候选多于一条时以 `SESSION_SUCCESSOR_AMBIGUOUS` 拒绝，`details.candidates` 列出全部候选 id。
 
