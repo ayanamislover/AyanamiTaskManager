@@ -1031,6 +1031,41 @@ fn an_idle_writer_truncates_the_wal_and_so_does_shutdown() {
     assert_eq!(Stats::get(&store.stats().truncate_checkpoints), 1);
 }
 
+/// 读写并发之后，读锁必须都还回去，WAL 收得干净（ATM-T-1326）。
+///
+/// 数据根钉住后的路径是 `\\?\C:\…` 写法。SQLite 3.51.0～3.53.x 把它当成网络路径，走另一套加锁办法，两条连接同时
+/// 动同一个读槽时会漏掉一把锁：从此 WAL 只增不减，直到进程退出。所以交给 SQLite 的是普通写法（`pin::for_sqlite`），这条守着它。
+#[test]
+fn readers_give_their_locks_back_so_the_wal_can_be_emptied() {
+    let path = db_path("engine-read-locks");
+    let store = Store::open(&path, fast()).unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    has(&store, "k0");
+                }
+            });
+        }
+        for i in 0..300 {
+            store.write(move |tx| put(tx, &format!("k{i}"))).unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    // 机器忙时后台的 checkpoint 可能还没做完，等它；漏掉的锁等多久都不会还。
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let emptied = eventually(MS(10_000), || {
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+            == 0
+    });
+    assert!(emptied, "a finished reader still holds its lock");
+    assert_eq!(wal_len(&path), 0);
+}
+
 const CRASH_DB: &str = "ATM_STORE_CRASH_DB";
 const CRASH_MARKER: &str = "ATM_STORE_CRASH_MARKER";
 

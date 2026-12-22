@@ -46,6 +46,27 @@ impl Movable {
     }
 }
 
+/// 交给 SQLite 打开的写法：`\\?\C:\…` 换成普通的 `C:\…`。指的是同一个文件，只是换个写法。
+///
+/// SQLite 3.51.0～3.53.x 只看开头两个反斜杠，把 `\\?\` 写法当成网络路径，走另一套加锁办法；读连接池里两条连接
+/// 同时动同一个读槽时会漏掉一把读锁，从此 WAL 收不回来，只增不减直到进程退出（ATM-T-1326）。3.54 修了这个判断，
+/// 但它同时改了子查询里 JSON 的类型，不能只为这个升级。
+///
+/// 只有 `\\?\` 写法才能指到的位置原样保留：太长的、带尾点或尾空格的、与设备同名的，以及真正的网络路径。
+pub(crate) fn for_sqlite(path: &Path) -> std::borrow::Cow<'_, Path> {
+    use std::borrow::Cow;
+    /// 普通写法最长 259 个字符，还要给 `-journal` 这类后缀留地方。
+    const PLAIN_MAX: usize = 240;
+    let plain = path
+        .to_str()
+        .and_then(|p| p.strip_prefix(r"\\?\"))
+        .filter(|p| p.as_bytes().get(1..3) == Some(br":\") && p.encode_utf16().count() <= PLAIN_MAX)
+        .map(Path::new)
+        // 系统对普通写法会做的归一化（去尾点、认设备名）一样都用不上，才是同一个文件。
+        .filter(|p| std::path::absolute(p).is_ok_and(|full| full.as_os_str() == p.as_os_str()));
+    plain.map_or(Cow::Borrowed(path), Cow::Borrowed)
+}
+
 /// 一个钉住的目录。
 pub(crate) struct Dir {
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -466,6 +487,30 @@ mod imp {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sqlite_gets_the_plain_spelling_when_it_names_the_same_file() {
+        let given = |p: &str| for_sqlite(Path::new(p)).display().to_string();
+        assert_eq!(given(r"\\?\C:\data\atm.sqlite"), r"C:\data\atm.sqlite");
+        assert_eq!(
+            given(r"\\?\R:\数据 根\atm.sqlite"),
+            r"R:\数据 根\atm.sqlite"
+        );
+        let long = format!(r"\\?\C:\{}\atm.sqlite", "d".repeat(240));
+        for kept in [
+            r"C:\data\atm.sqlite",
+            r"\\?\UNC\server\share\atm.sqlite",
+            r"\\server\share\atm.sqlite",
+            r"\\?\C:\data.\atm.sqlite",
+            r"\\?\C:\data\atm ",
+            r"\\?\C:\data\nul",
+            r"\\?\C:\a\..\atm.sqlite",
+            r"\\?\Volume{0}\atm.sqlite",
+            long.as_str(),
+        ] {
+            assert_eq!(given(kept), kept);
+        }
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::var_os("CARGO_TARGET_DIR")

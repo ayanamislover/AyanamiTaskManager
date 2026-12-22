@@ -386,7 +386,7 @@ impl Store {
         #[cfg(test)]
         after_pin(path);
         let path_given = path;
-        let path = real.as_path();
+        let path = &*crate::pin::for_sqlite(&real);
         let conn = Connection::open(path)?;
         configure(&conn)?;
         conn.busy_timeout(Duration::from_secs(5))?;
@@ -456,7 +456,8 @@ impl Store {
         &self.path
     }
 
-    /// 库文件的真实位置（`\\?\` 完整写法），即连接实际打开的那个文件。
+    /// 库文件的真实位置（`\\?\` 完整写法），即连接实际打开的那个文件（交给 SQLite 时换成普通写法，见
+    /// `pin::for_sqlite`）。
     pub fn real_path(&self) -> &Path {
         &self.real
     }

@@ -199,7 +199,7 @@ pub struct BackupInfo {
 /// 只读的旁路连接：备份与校验用，不进读连接池，也不受读事务时长上限约束。
 pub fn side_reader(path: &Path) -> Result<Connection> {
     let c = Connection::open_with_flags(
-        path,
+        crate::pin::for_sqlite(path),
         OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_URI,
