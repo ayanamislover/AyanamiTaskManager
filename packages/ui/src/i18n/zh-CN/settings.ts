@@ -49,8 +49,8 @@ export const settings = {
     title: "系统通知",
     groupAria: "系统通知级别",
     modes: {
-      ALL: { label: "全部通知", description: "等待、阻塞、完成、异常退出和维护失败" },
-      CRITICAL: { label: "仅严重事件", description: "阻塞、Agent 异常退出和维护失败" },
+      ALL: { label: "全部通知", description: "等待、受阻、完成、任务做到一半没人了和维护失败" },
+      CRITICAL: { label: "仅严重事件", description: "等你回复、受阻、任务做到一半没人了和维护失败" },
       OFF: { label: "不通知", description: "保持后台运行，不弹出系统通知" },
     },
   },

@@ -8,7 +8,7 @@ mod support;
 use atm_domain::error::ErrorCode;
 use atm_domain::principal::{JobId, Principal};
 use atm_domain::work::Operation;
-use atm_service::observe::{FeedProject, OBSERVE_MAX};
+use atm_service::observe::{FeedEvent, FeedProject, OBSERVE_MAX};
 use support::*;
 
 fn observer() -> Principal {
@@ -68,6 +68,15 @@ fn observe_starts_at_the_tail_and_follows_project_events_with_counts() {
     assert!(blocked.summary.contains(&k), "{}", blocked.summary);
     // 呈现与 2.x event-presentation 相同：等待的说明不进摘要。
     assert_eq!(seen.events[5].summary, format!("{k}「要通知的」 进入等待"));
+    // 通知要写的另外单独给：是哪个任务、卡在哪或在等什么、等的是不是用户。
+    let facts = |i: usize| {
+        let e: &FeedEvent = &seen.events[i];
+        (e.task.as_deref(), e.reason.as_deref(), e.asks_user)
+    };
+    let task = format!("{k}「要通知的」");
+    assert_eq!(facts(2), (Some(task.as_str()), Some("缺权限"), false));
+    assert_eq!(facts(5), (Some(task.as_str()), Some("等用户看截图"), true));
+    assert_eq!(facts(0), (None, None, false));
     // 早就受阻的还在，新任务现在在等用户。
     assert_eq!((seen.blocked, seen.waiting), (1, 1));
 

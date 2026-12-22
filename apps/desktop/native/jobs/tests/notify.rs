@@ -97,12 +97,16 @@ fn every_project_event(w: &World) -> String {
     w.s1(wait(&k, Operation::WaitUser, "等用户看截图")).unwrap();
     w.s1(p(&k, Operation::Start)).unwrap();
     w.s1(p(&k, Operation::Complete)).unwrap();
+    // SX 走的时候手里什么都没有，不发；S1 手里有做到一半的，发。
     recovered_stale(&w.svc, "SX");
+    let half = w.task("做到一半的");
+    w.s1(p(&half, Operation::Start)).unwrap();
+    recovered_stale(&w.svc, "S1");
     k
 }
 
 #[test]
-fn the_policy_is_the_2_0_policy() {
+fn the_policy_is_all_five_or_only_what_needs_the_user() {
     let kinds = [
         "work.waiting",
         "work.blocked",
@@ -112,14 +116,21 @@ fn the_policy_is_the_2_0_policy() {
         "work.created",
         "record.created",
     ];
-    let expect =
-        |mode: &str| -> Vec<bool> { kinds.iter().map(|k| should_notify(mode, k)).collect() };
+    let expect = |mode: &str| -> Vec<bool> {
+        kinds
+            .iter()
+            .map(|k| should_notify(mode, k, false))
+            .collect()
+    };
     assert_eq!(expect("ALL"), [true, true, true, true, true, false, false]);
     assert_eq!(
         expect("CRITICAL"),
         [false, true, false, true, true, false, false]
     );
     assert_eq!(expect("OFF"), [false; 7]);
+    // 等的是用户：只发严重事件时也要发，关掉时照样不发。
+    assert!(should_notify("CRITICAL", "work.waiting", true));
+    assert!(!should_notify("OFF", "work.waiting", true));
 }
 
 #[test]
@@ -144,7 +155,7 @@ fn the_first_round_pushes_the_tray_and_does_not_replay_history() {
 }
 
 #[test]
-fn all_mode_sends_the_five_kinds_with_the_2_0_titles() {
+fn all_mode_sends_the_five_kinds_and_says_which_task_and_why() {
     let w = world("notify-all");
     let mut observer = Observer::new();
     observer.step(&w.svc, T);
@@ -156,17 +167,18 @@ fn all_mode_sends_the_five_kinds_with_the_2_0_titles() {
         titles(&round),
         [
             "ATM · 任务受阻",
-            "ATM · 任务正在等待",
+            "ATM · 等你回复",
             "ATM · 任务已完成",
-            "ATM · Agent 异常退出",
+            "ATM · 任务做到一半没人了",
             "备份失败",
         ]
     );
     let bodies: Vec<String> = notices(&round).into_iter().map(|n| n.body).collect();
-    for body in &bodies[..3] {
-        assert!(body.contains(&k), "{body}");
-    }
-    assert!(!bodies[3].is_empty());
+    let task = format!("{k}「要通知的」");
+    assert_eq!(bodies[0], format!("{task}：缺权限"));
+    assert_eq!(bodies[1], format!("{task}：等用户看截图"));
+    assert_eq!(bodies[2], task);
+    assert!(bodies[3].ends_with("「做到一半的」"), "{}", bodies[3]);
     // 全局事件的说明是它的呈现（2.0 `event.summary`）。
     assert_eq!(bodies[4], "GLOBAL 备份（SCHEDULED）：DISK_FULL");
     // 计数回到 0/0，与第一轮一样：托盘不推。
@@ -186,7 +198,12 @@ fn critical_mode_sends_only_the_critical_kinds_and_off_sends_nothing() {
     let round = observer.step(&w.svc, T + MINUTE).observations;
     assert_eq!(
         titles(&round),
-        ["ATM · 任务受阻", "ATM · Agent 异常退出", "备份失败"]
+        [
+            "ATM · 任务受阻",
+            "ATM · 等你回复",
+            "ATM · 任务做到一半没人了",
+            "备份失败"
+        ]
     );
     // 方式变了：托盘的勾选跟着变。
     assert_eq!(

@@ -3,9 +3,11 @@
 //! 观察器常驻在入口里，与窗口无关：关窗（WebView 整个销毁）之后照样追事件、发通知、刷托盘。
 //! 这里只决定「发什么」，弹 toast、画菜单由宿主做（[`Observation`] 交给宿主给的回调）。
 //!
-//! 规则与 2.0 相同：
-//! - 方式（`notification.mode`）：OFF 什么都不发；ALL 发全部五种；CRITICAL 只发 `work.blocked`、
-//!   `agent.recovered_stale`、`backup.failed`。
+//! 规则（去重与范围同 2.0，发哪些在 3.9 改过）：
+//! - 方式（`notification.mode`）：OFF 什么都不发；ALL 发全部五种；CRITICAL 只发要用户动手的：等用户回复的
+//!   `work.waiting`、`work.blocked`、`agent.recovered_stale`、`backup.failed`。
+//! - `agent.recovered_stale` 只在那个会话名下还有做到一半的任务时才发，说的是哪个任务。会话闲置两小时就会被
+//!   回收，绝大多数手里什么都没有，逐个弹「异常退出」只会让人不再看通知。
 //! - 项目事件只看 ACTIVE 项目；同一项目、同一种事件、同一个 key 10 分钟内只发一次，去重表留 1 小时。
 //! - 全局事件只看 `backup.failed`，同一个 key 在去重表里还在就不再发。
 //! - 启动前发生的事不补发；托盘快照没变就不推。
@@ -38,23 +40,26 @@ const SUPPORTED: [&str; 5] = [
 ];
 const CRITICAL: [&str; 3] = ["work.blocked", "agent.recovered_stale", "backup.failed"];
 
-/// 2.0 `shouldNotify`。
-pub fn should_notify(mode: &str, kind: &str) -> bool {
+/// `asks_user`：等待类事件等的是用户（而不是别的 Agent）。
+pub fn should_notify(mode: &str, kind: &str, asks_user: bool) -> bool {
     if mode == "OFF" || !SUPPORTED.contains(&kind) {
         return false;
     }
-    mode == "ALL" || CRITICAL.contains(&kind)
+    mode == "ALL" || CRITICAL.contains(&kind) || (kind == "work.waiting" && asks_user)
 }
 
 /// 标题按宿主进程的当前语言（ADR-018）：切换语言之后的下一条通知就是新语言。
-fn project_title(kind: &str) -> Option<&'static str> {
-    use crate::i18n::{NOTICE_AGENT_EXITED, NOTICE_BLOCKED, NOTICE_COMPLETED, NOTICE_WAITING};
+fn project_title(kind: &str, asks_user: bool) -> Option<&'static str> {
+    use crate::i18n::{
+        NOTICE_ASKS_USER, NOTICE_BLOCKED, NOTICE_COMPLETED, NOTICE_LEFT_UNFINISHED, NOTICE_WAITING,
+    };
     Some(
         match kind {
+            "work.waiting" if asks_user => NOTICE_ASKS_USER,
             "work.waiting" => NOTICE_WAITING,
             "work.blocked" => NOTICE_BLOCKED,
             "work.completed" => NOTICE_COMPLETED,
-            "agent.recovered_stale" => NOTICE_AGENT_EXITED,
+            "agent.recovered_stale" => NOTICE_LEFT_UNFINISHED,
             _ => return None,
         }
         .get(),
@@ -157,7 +162,7 @@ impl Observer {
     fn decide(&mut self, mode: &str, event: &FeedEvent, now_ms: u64) -> Option<Notice> {
         match &event.project {
             None => {
-                if event.kind != "backup.failed" || !should_notify(mode, &event.kind) {
+                if event.kind != "backup.failed" || !should_notify(mode, &event.kind, false) {
                     return None;
                 }
                 let key = format!(
@@ -178,8 +183,11 @@ impl Observer {
                 if !project.active {
                     return None;
                 }
-                let title = project_title(&event.kind)?;
-                if !should_notify(mode, &event.kind) {
+                let title = project_title(&event.kind, event.asks_user)?;
+                if !should_notify(mode, &event.kind, event.asks_user) {
+                    return None;
+                }
+                if event.kind == "agent.recovered_stale" && event.task.is_none() {
                     return None;
                 }
                 let key = format!(
@@ -200,10 +208,12 @@ impl Observer {
                 let retention = DEDUP_RETENTION.as_millis() as u64;
                 self.dedup
                     .retain(|_, at| *at >= now_ms.saturating_sub(retention));
-                let body = if !event.summary.is_empty() {
-                    event.summary.clone()
-                } else {
-                    event.key.clone().unwrap_or_else(|| title.to_owned())
+                let body = match (&event.task, &event.reason) {
+                    // 通知里直接写出在等什么、卡在哪：不用先打开 ATM 才知道要不要管。
+                    (Some(task), Some(reason)) => format!("{task}：{reason}"),
+                    (Some(task), None) => task.clone(),
+                    _ if !event.summary.is_empty() => event.summary.clone(),
+                    _ => event.key.clone().unwrap_or_else(|| title.to_owned()),
                 };
                 Some(Notice {
                     title: format!("{} · {title}", project.code),
