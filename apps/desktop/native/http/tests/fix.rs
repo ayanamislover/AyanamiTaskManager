@@ -1230,6 +1230,61 @@ fn writing_after_a_normal_end_takes_one_fix() {
     assert_ne!(done["isError"], json!(true), "{done}");
 }
 
+/// 评审 1317 r1 R1-3：复核会话收尾后补写，fix 要带着 REVIEWER 开后继；要接续的会话根本不存在时，fix 不再带着它。
+#[test]
+fn begin_fixes_keep_the_role_and_drop_a_missing_predecessor() {
+    let w = world("fix-begin-role");
+    let begun = call(
+        &w,
+        "core",
+        "atm_begin",
+        json!({"agent_id": "codex", "project": w.project, "role": "REVIEWER", "resume": false, "brief": "none"}),
+    );
+    let session = begun["structuredContent"]["session"].clone();
+    call(
+        &w,
+        "core",
+        "atm_end",
+        json!({"session": session, "outcome": "completed", "summary": "审完了"}),
+    );
+    let e = call(
+        &w,
+        "core",
+        "atm_record",
+        json!({"session": session, "kind": "FACT", "title": "补一句", "summary": "收尾后想起来的"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(e["code"], json!("SESSION_CLOSED"), "{e}");
+    let again = call(
+        &w,
+        "core",
+        "atm_begin",
+        e["fix"]["call"]["arguments"].clone(),
+    );
+    assert_eq!(
+        again["structuredContent"]["outcome"],
+        json!("SUCCESSOR"),
+        "{e} -> {again}"
+    );
+
+    let e = call(
+        &w,
+        "core",
+        "atm_begin",
+        json!({"agent_id": "codex", "project": w.project, "brief": "none",
+               "predecessor_session_id": "01AAAAAAAAAAAAAAAAAAAAAAAA"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(e["code"], json!("SESSION_NOT_FOUND"), "{e}");
+    let again = call(
+        &w,
+        "core",
+        "atm_begin",
+        e["fix"]["call"]["arguments"].clone(),
+    );
+    assert_ne!(again["isError"], json!(true), "{e} -> {again}");
+}
+
 /// AGENT-9：note 每种操作都收（以前 edit、verify、wait_user、review_submit 等报「参数不合法」，照 fix 重发就把
 /// 那句说明丢了）。这里走 MCP 参数映射，逐项行为在服务层的用例里。
 #[test]

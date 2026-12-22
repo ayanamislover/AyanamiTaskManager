@@ -394,6 +394,16 @@ fn begin(ctx: &Ctx<'_>, extra: Map<String, Value>) -> Option<ToolCall> {
     if !args.contains_key("agent_id") {
         args.insert("agent_id".into(), json!(ctx.agent_id()?));
     }
+    // 接续的会话是复核、子代理的：不带 role 会按 PRIMARY 开，身份对不上。
+    if !args.contains_key("role")
+        && let Some(id) = ["session", "predecessor_session_id"]
+            .iter()
+            .find_map(|k| args.get(*k)?.as_str())
+        && let Ok(from) = ctx.svc.session_scope(ctx.principal, id)
+        && from.role != "PRIMARY"
+    {
+        args.insert("role".into(), json!(from.role));
+    }
     Some(ToolCall {
         name: "atm_begin".into(),
         arguments: Value::Object(args),
@@ -962,7 +972,7 @@ fn with_connection_sessions(e: DomainError, ctx: &Ctx<'_>) -> DomainError {
 }
 
 /// session 不存在：知道是哪个 Agent 就重新 begin（resume:auto 会接上能接的）；不知道就换一个有效的 session。
-fn g_session_not_found(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+fn g_session_not_found(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     if let Some(fix) = begin_needs_cwd(ctx) {
         return Some(fix);
     }
@@ -975,6 +985,10 @@ fn g_session_not_found(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Opt
     };
     if let Some(m) = c.arguments.as_object_mut() {
         m.remove("session");
+        // 指名要接续的那个不存在：带着它重试还是同一个错误。
+        if m.get("predecessor_session_id") == e.details.get("session_id") {
+            m.remove("predecessor_session_id");
+        }
     }
     Some(Fix::Call {
         call: c,
