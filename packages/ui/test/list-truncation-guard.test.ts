@@ -38,39 +38,6 @@ const STRING_CLAMPS = new Map<string, string>([
     "packages/ui/src/project-statistics-panel.tsx|String(engineering.data.project.head).slice(0, 10),",
     "git 短哈希",
   ],
-  [
-    "apps/desktop/src/agent-documentation-manifest.ts|.slice(0, 8)",
-    "报错信息只列前 8 条不一致，后面用 +N 说明还有多少",
-  ],
-  [
-    "apps/desktop/src/agent-documentation.ts|return compact.length > 120 ? `${compact.slice(0, 117)}...` : compact;",
-    "文档摘要夹到 120 字，补省略号",
-  ],
-  [
-    "apps/desktop/src/agent-documentation.ts|.slice(0, 4)",
-    "回滚失败信息只列前 4 条，前面已经给出 failed 总数",
-  ],
-  [
-    'apps/desktop/src/lifecycle-diagnostics.ts|errorFingerprint: createHash("sha256").update(error.message.slice(0, 4096)).digest("hex"),',
-    "错误消息只取前 4096 字算指纹，日志里不落原文",
-  ],
-  [
-    "apps/desktop/src/lifecycle-diagnostics.ts|const line = `${JSON.stringify({ at, event, runId, pid: process.pid, ppid: process.ppid, version: version.slice(0, 40), ...detail })}\\n`;",
-    "版本号夹到 40 字，防止异常版本串撑大诊断日志行",
-  ],
-  ["apps/desktop/src/core-main.ts|.slice(0, 4000);", "转到 stderr 的单条 console 输出夹到 4000 字"],
-  [
-    "apps/desktop/src/core-main.ts|message: error instanceof Error ? error.message.slice(0, 2000) : String(error),",
-    "fatal 帧的错误消息夹到 2000 字（宿主同样按 2000 截）",
-  ],
-  [
-    "apps/desktop/src/host-protocol.ts|message: error.message.slice(0, 2000),",
-    "跨协议的错误消息夹到 2000 字",
-  ],
-  [
-    'apps/desktop/src/host-protocol.ts|return { code: "CORE_METHOD_FAILED", message: String(error).slice(0, 2000) };',
-    "跨协议的错误消息夹到 2000 字",
-  ],
 ]);
 
 function sourceFiles(root: string): string[] {

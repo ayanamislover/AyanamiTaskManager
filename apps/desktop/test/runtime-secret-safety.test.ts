@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -18,7 +18,6 @@ describe("runtime secret safety guards", () => {
     const candidates = [
       "apps/daemon/src/runtime-discovery.ts",
       "apps/daemon/src/main.ts",
-      "apps/desktop/src/core-main.ts",
       "apps/desktop/src/renderer.tsx",
       "apps/desktop/native/host/src/bridge.rs",
       "apps/desktop/native/host/src/child_env.rs",
@@ -60,68 +59,50 @@ describe("runtime secret safety guards", () => {
     expect(renderer).toContain("desktop.runtimeRequest");
   });
 
-  // ATM-T-0503：用户凭证只在 core 内存里，renderer 请求由 core 代为注入；宿主只转发请求。
-  it("keeps the user credential out of daemon.json and hands it only to renderer requests", () => {
-    const leaks = (core: string, integrations: string, host: string): string[] => {
-      const problems: string[] = [];
-      const descriptor = /const descriptor: DaemonRuntimeDescriptor = \{([\s\S]*?)\n {2}\};/u.exec(
-        core,
-      )?.[1];
-      if (descriptor === undefined) problems.push("descriptor block not found");
-      else if (/userToken/u.test(descriptor)) problems.push("userToken in daemon.json descriptor");
-      if (!/lease\.publish\(descriptor\)/u.test(core))
-        problems.push("publish is not the descriptor");
-      if (!/const userToken = createDaemonToken\(\{\}\)/u.test(core))
-        problems.push("userToken not rotated per start");
-      if (!/proxyRuntimeRequest\(\s*\{[^}]*token: current\.userToken[^}]*\}/u.test(core))
-        problems.push("renderer requests do not carry the user credential");
-      if (/userToken/u.test(integrations)) problems.push("userToken reaches agent integrations");
-      if (
-        /(?:writeFileSync|appendFileSync|console\.\w+|log\w*|send\w*)\([^)]*userToken/u.test(core)
-      )
-        problems.push("userToken written, logged or sent");
-      if (/user_?token/iu.test(host)) problems.push("userToken reaches the host");
-      return problems;
-    };
-    const core = read("apps/desktop/src/core-main.ts");
-    const integrations = read("apps/desktop/src/main-agent-integrations.ts");
-    const host = ["bridge.rs", "child_env.rs", "headless.rs", "app.rs"]
-      .map((name) => read(`apps/desktop/native/host/src/${name}`))
-      .join("\n");
-    expect(leaks(core, integrations, host)).toEqual([]);
+  // 3.0 没有用户凭证：界面的请求在宿主进程里直接分发，HTTP 只认 Agent token（atm-http 自己的用例守着）。
+  // 2.x 那一套（ATM-T-0503）不许从宿主、写 daemon.json 的 runtime、写客户端配置的 agents 里回来。
+  it("keeps a user credential out of the host, daemon.json and the Agent configs", () => {
+    const sources = Object.fromEntries(
+      ["host", "runtime", "agents"].flatMap((crate) => {
+        const directory = `apps/desktop/native/${crate}/src`;
+        return readdirSync(join(root, directory))
+          .filter((name) => name.endsWith(".rs"))
+          .map((name) => [`${crate}/${name}`, read(`${directory}/${name}`)]);
+      }),
+    ) as Record<string, string>;
+    const leaks = (files: Record<string, string>): string[] =>
+      Object.keys(files).filter((name) => /user_?token/iu.test(files[name] ?? ""));
+    expect(Object.keys(sources)).toEqual(
+      expect.arrayContaining([
+        "host/bridge.rs",
+        "host/child_env.rs",
+        "host/headless.rs",
+        "host/app.rs",
+        "runtime/entries.rs",
+        "agents/config.rs",
+      ]),
+    );
+    expect(leaks(sources)).toEqual([]);
 
-    // 阳性对照：把根因逐条写回去，守卫都要认出来。
-    expect(
-      leaks(
-        core.replace("    token,\n    pid:", "    token,\n    userToken,\n    pid:"),
-        integrations,
-        host,
-      ),
-    ).toContain("userToken in daemon.json descriptor");
-    expect(
-      leaks(
-        core.replace("token: current.userToken", "token: current.descriptor.token"),
-        integrations,
-        host,
-      ),
-    ).toContain("renderer requests do not carry the user credential");
-    expect(leaks(core, `${integrations}\nconst leaked = host.userToken;`, host)).toContain(
-      "userToken reaches agent integrations",
-    );
-    expect(leaks(`${core}\nconsole.log(userToken);`, integrations, host)).toContain(
-      "userToken written, logged or sent",
-    );
-    expect(leaks(`${core}\nsession.send({ t: "x", userToken });`, integrations, host)).toContain(
-      "userToken written, logged or sent",
-    );
-    expect(leaks(core, integrations, `${host}\nlet user_token = frame;`)).toContain(
-      "userToken reaches the host",
-    );
+    // 阳性对照：写回任何一处，守卫都要点名那个文件。
+    for (const [name, line] of [
+      ["host/bridge.rs", "let user_token = frame;"],
+      ["runtime/entries.rs", '"userToken": user,'],
+      ["agents/config.rs", 'env.insert("ATM_USER_TOKEN", user);'],
+    ] as const)
+      expect(leaks({ ...sources, [name]: `${sources[name]}\n${line}` })).toEqual([name]);
   });
 
-  it("always rotates the packaged desktop token even when the parent environment has an override", () => {
-    const core = read("apps/desktop/src/core-main.ts");
-    expect(core).toContain("const token = createDaemonToken({});");
-    expect(core).not.toMatch(/createDaemonToken\(\s*\)/u);
+  it("always rotates the desktop token, whatever the parent environment says", () => {
+    const rotates = (source: string) =>
+      source.includes("let token = crate::rng::hex(32);") &&
+      !/env::var(?:_os)?\([^)]*token/iu.test(source);
+    const entries = read("apps/desktop/native/runtime/src/entries.rs");
+    expect(rotates(entries)).toBe(true);
+    // 阳性对照：换成写死的，或者之后再用环境变量盖一次。
+    const minted = "let token = crate::rng::hex(32);";
+    expect(rotates(entries.replace(minted, 'let token = "0".repeat(64);'))).toBe(false);
+    const override = 'let token = std::env::var("ATM_TOKEN").unwrap_or(token);';
+    expect(rotates(entries.replace(minted, `${minted}\n    ${override}`))).toBe(false);
   });
 });

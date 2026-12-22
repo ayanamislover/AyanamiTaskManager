@@ -158,30 +158,9 @@ importers:
 
   apps/desktop:
     dependencies:
-      '@ayanami-task/agent-config':
-        specifier: workspace:*
-        version: link:../../packages/agent-config
-      '@ayanami-task/agent-dispatch':
-        specifier: workspace:*
-        version: link:../../packages/agent-dispatch
-      '@ayanami-task/application':
-        specifier: workspace:*
-        version: link:../../packages/application
-      '@ayanami-task/cli':
-        specifier: workspace:*
-        version: link:../../packages/cli
       '@ayanami-task/client':
         specifier: workspace:*
         version: link:../../packages/client
-      '@ayanami-task/daemon':
-        specifier: workspace:*
-        version: link:../daemon
-      '@ayanami-task/storage-sqlite':
-        specifier: workspace:*
-        version: link:../../packages/storage-sqlite
-      '@ayanami-task/sync':
-        specifier: workspace:*
-        version: link:../../packages/sync
       '@ayanami-task/ui':
         specifier: workspace:*
         version: link:../../packages/ui

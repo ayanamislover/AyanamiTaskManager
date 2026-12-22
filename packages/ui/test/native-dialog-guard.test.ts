@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 // 系统原生弹窗由操作系统绘制，和界面风格完全脱节；window.prompt 在 Electron 里更是
 // 直接抛 "not supported"，靠它取输入的按钮在桌面端点了没有任何反应；Android WebView 里
-// confirm/alert 弹的是系统对话框。这条守卫扫渲染层、主进程与手机端的生产代码，出现即红。
+// confirm/alert 弹的是系统对话框。这条守卫扫渲染层与手机端的生产代码，出现即红。
 //
 // 判断用 TypeScript 的语法树和作用域解析，不用正则：手机配对页有个本地函数也叫 confirm()，
 // 正则分不清它和全局的 window.confirm；作用域解析能——本地声明过的不算，解析不到声明的才是全局。
@@ -131,13 +131,12 @@ function productionSources(): Record<string, string> {
 }
 
 describe("原生弹窗守卫", () => {
-  it("桌面渲染层、主进程与手机端的生产代码里没有 confirm / prompt / alert 与 Electron 系统消息框", () => {
+  it("桌面渲染层与手机端的生产代码里没有 confirm / prompt / alert 与 Electron 系统消息框", () => {
     const sources = productionSources();
     // 扫描面不能是空的，否则永远是绿的。
     expect(Object.keys(sources).length).toBeGreaterThan(100);
     for (const expected of [
       "packages/ui/src/features/task-drawer.tsx",
-      "apps/desktop/src/core-main.ts",
       "apps/desktop/src/renderer.tsx",
       "apps/mobile/src/screens/pairing.tsx",
       "apps/mobile/src/app.tsx",
