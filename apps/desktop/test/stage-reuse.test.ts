@@ -24,17 +24,9 @@ const FIXTURE_FILES = [
   "apps/desktop/src/preload.ts",
   "apps/desktop/native/mcp-shim/src/main.rs",
   "apps/desktop/native/mcp-shim/src/http.rs",
-  "apps/daemon/src/index.ts",
-  // The daemon version moved into the single-source runtime-discovery module;
-  // keep the e2e fixture representative of the files that carry the version.
-  "apps/daemon/src/runtime-discovery.ts",
   "packages/client/src/index.ts",
   "packages/protocol/src/index.ts",
   "playwright.config.ts",
-  "packages/storage-sqlite/src/manager.ts",
-  "packages/application/src/index.ts",
-  "packages/domain/src/index.ts",
-  "migrations/project/0001_initial.sql",
   "scripts/budget-measure.ts",
   "scripts/start-e2e.ts",
   "scripts/build-e2e.ts",
@@ -112,8 +104,8 @@ describe("阶段依赖声明与指纹", () => {
     expect(withoutShimSource["distribution-smoke"]).not.toBe(base["distribution-smoke"]);
   });
 
-  // 版本号散落在 package.json 和多个 src 文件里，而这些正好落在三个阶段的
-  // 依赖集内。不把它归一，每次升版都会让所有阶段指纹一起变，依赖门永远不生效——
+  // 版本号写在 package.json 里，而它正好落在 distribution-smoke 的依赖集内。
+  // 不把它归一，每次升版都会让这个阶段的指纹跟着变，依赖门永远不生效——
   // 整套设计空转，而且看起来一切正常。
   it("升版本号不改变任何阶段的指纹", async () => {
     const normalized = await computeStageHashes(root, FIXTURE_FILES, currentVersion);
@@ -126,7 +118,7 @@ describe("阶段依赖声明与指纹", () => {
     // 换成任何新版本号都不会再影响这些哈希。
     expect(normalized["distribution-smoke"]).not.toBe(notNormalized["distribution-smoke"]);
     // 3.x 的版本只有 package.json 一个来源（原生版本资源由 build-support 从它读）；e2e 的输入里
-    // 本来就没有当前版本号——2.x daemon 里那几处钉在 LEGACY_VERSION，不随升版变。
+    // 本来就没有当前版本号。
     expect(normalized["e2e"]).toBe(notNormalized["e2e"]);
   });
 

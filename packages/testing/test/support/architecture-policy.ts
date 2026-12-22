@@ -41,52 +41,16 @@ export type ArchitectureReport = {
 };
 
 export const DEFAULT_WORKSPACE_DEPENDENCIES: Readonly<Record<string, readonly string[]>> = {
-  "@ayanami-task/agent-config": [],
-  "@ayanami-task/agent-dispatch": ["@ayanami-task/agent-config", "@ayanami-task/errors"],
-  "@ayanami-task/application": [
-    "@ayanami-task/domain",
-    "@ayanami-task/engineering-metrics",
-    "@ayanami-task/errors",
-    "@ayanami-task/protocol",
-    "@ayanami-task/storage-sqlite",
-  ],
   "@ayanami-task/client": ["@ayanami-task/errors", "@ayanami-task/protocol"],
-  "@ayanami-task/cli": ["@ayanami-task/client", "@ayanami-task/protocol"],
-  "@ayanami-task/daemon": [
-    "@ayanami-task/agent-dispatch",
-    "@ayanami-task/application",
-    "@ayanami-task/errors",
-    "@ayanami-task/mcp",
-    "@ayanami-task/protocol",
-    "@ayanami-task/sync",
-  ],
   "@ayanami-task/desktop": ["@ayanami-task/client", "@ayanami-task/ui"],
-  "@ayanami-task/domain": ["@ayanami-task/errors"],
-  "@ayanami-task/engineering-metrics": [],
   "@ayanami-task/errors": [],
-  "@ayanami-task/mcp": [
-    "@ayanami-task/application",
-    "@ayanami-task/errors",
-    "@ayanami-task/protocol",
-  ],
   "@ayanami-task/mobile": [
     "@ayanami-task/protocol",
     "@ayanami-task/sync-protocol",
     "@ayanami-task/ui",
   ],
   "@ayanami-task/protocol": ["@ayanami-task/errors"],
-  "@ayanami-task/storage-sqlite": [
-    "@ayanami-task/domain",
-    "@ayanami-task/errors",
-    "@ayanami-task/protocol",
-  ],
   "@ayanami-task/relay": [],
-  "@ayanami-task/sync": [
-    "@ayanami-task/application",
-    "@ayanami-task/errors",
-    "@ayanami-task/protocol",
-    "@ayanami-task/sync-protocol",
-  ],
   "@ayanami-task/sync-protocol": [],
   "@ayanami-task/testing": [],
   "@ayanami-task/ui": ["@ayanami-task/client", "@ayanami-task/protocol"],
@@ -499,13 +463,6 @@ function sourceLineCount(source: string): number {
   return withoutTerminalNewline.split(/\r?\n/u).length;
 }
 
-function isSqlHeavy(file: ProductionSourceFile): boolean {
-  return (
-    file.path.startsWith("packages/storage-sqlite/src/") &&
-    /\b(?:prepare|transaction)\s*\(|better-sqlite3/u.test(file.source)
-  );
-}
-
 export function auditSourceSizes(
   files: readonly ProductionSourceFile[],
   rawExceptions: unknown,
@@ -595,7 +552,7 @@ export function auditSourceSizes(
     const exception = exceptions.get(file.path);
     if (!exception) {
       violations.push({
-        code: isSqlHeavy(file) ? "SQL_HEAVY_EXCEPTION_REQUIRED" : "SOURCE_SIZE_LIMIT",
+        code: "SOURCE_SIZE_LIMIT",
         path: file.path,
         detail: `${lines}>600`,
       });

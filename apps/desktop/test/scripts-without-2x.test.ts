@@ -2,9 +2,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, posix, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// 2.x 的 TS 实现（daemon、MCP、SQLite 仓储、CLI……）不进包，只跑它自己的用例；脚本与 e2e 起的、读的
-// 都得是 3.x。发版关口 packaged-smoke 曾经 import 2.x 的源码，旧包一删它在 import 阶段就断；
-// 起旧 daemon 的脚本更糟，照样能跑，测的却是一个不发布的程序。
+// 2.x 的 TS 实现（daemon、MCP、SQLite 仓储、CLI……）已经删掉，源码最后在 tag v3.8.1；脚本与 e2e 起的、读的
+// 都得是 3.x。发版关口 packaged-smoke 曾经 import 2.x 的源码，这样的引用在 import 阶段就断；
+// 起旧 daemon 的脚本更糟，从 tag 取回来照样能跑，测的却是一个不发布的程序。
 
 const root = process.cwd();
 
@@ -22,9 +22,6 @@ const patterns: Array<[string, RegExp]> = [
   ["2.x core 的打包产物", /\bdist\/core\b/gu],
   ["better-sqlite3（用 node:sqlite）", /\bbetter-sqlite3\b/gu],
 ];
-
-/** 只是把 2.x 的路径列成清单、并不依赖它的两个文件；2.x 删掉时跟着清掉。 */
-const listsLegacyPaths = ["scripts/release-fingerprint.ts", "scripts/version-sites.ts"];
 
 export function legacyReferences(files: Record<string, string>): string[] {
   const hits: string[] = [];
@@ -106,12 +103,6 @@ describe("脚本与 e2e 不依赖 2.x", () => {
       "apps/desktop/e2e/desk-settings.spec.ts",
     ])
       expect(Object.keys(files)).toContain(expected);
-    const offenders = Object.fromEntries(
-      Object.entries(files).filter(([file]) => !listsLegacyPaths.includes(file)),
-    );
-    expect(legacyReferences(offenders)).toEqual([]);
-    // 例外不许留过期的：那两个文件不再点名 2.x 时，这里要跟着删。
-    for (const file of listsLegacyPaths)
-      expect(legacyReferences({ [file]: files[file] ?? "" }), file).not.toEqual([]);
+    expect(legacyReferences(files)).toEqual([]);
   });
 });

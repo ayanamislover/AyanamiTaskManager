@@ -11,8 +11,6 @@ import {
   bumpVersion,
   findVersionLeftovers,
   isVersionSiteLine,
-  LEGACY_VERSION,
-  LEGACY_VERSION_SITES,
   VERSIONED_FILES,
 } from "../../../scripts/version-sites.js";
 
@@ -41,11 +39,8 @@ describe("版本号站点清单", () => {
   });
 
   // 3.x 的 install-state `is_v3`：主版本 ≥ 3。2.0.0 的候选装上去会被当成 2.x（升级、保活都按它分支）。
-  it("当前产品版本是 3.x，2.x 的 Node 实现钉在 2.0.0", () => {
+  it("当前产品版本是 3.x", () => {
     expect(Number(currentVersion.split(".")[0])).toBeGreaterThanOrEqual(3);
-    expect(LEGACY_VERSION).toBe("2.0.0");
-    for (const file of LEGACY_VERSION_SITES)
-      expect(readFileSync(join(root, file), "utf8"), file).toContain(`"${LEGACY_VERSION}"`);
   });
 
   // 原生 exe 的版本从 package.json 来：build-support（宿主、启动器、setup、CLI）与 shim 的 build.rs 都读它。
@@ -62,26 +57,29 @@ describe("版本号站点清单", () => {
     expect(host).toContain("atm_install_state::product_version(&layout.app_dir)");
   });
 
-  it("升版只改产品站点，2.x 的 Node 实现不跟着改", () => {
+  it("升版只改清单里的站点，别处的由残留检查点名", () => {
+    const outside = "packages/client/src/index.ts";
     const scratch = mkdtempSync(join(root, "output", "version-bump-test-"));
     try {
-      for (const file of [...VERSIONED_FILES, ...LEGACY_VERSION_SITES]) {
+      for (const file of [...VERSIONED_FILES, outside]) {
         mkdirSync(join(scratch, file, ".."), { recursive: true });
         writeFileSync(join(scratch, file), `version: "8.8.8"\n`, "utf8");
       }
       expect(bumpVersion(scratch, "8.8.8", "9.9.9").sort()).toEqual([...VERSIONED_FILES].sort());
-      for (const file of LEGACY_VERSION_SITES)
-        expect(readFileSync(join(scratch, file), "utf8")).toContain('"8.8.8"');
-      // 残留检查也不把它们算成没改干净。
-      const stdout = LEGACY_VERSION_SITES.map((file) => `${file}:1:version: "8.8.8"`).join("\n");
-      expect(findVersionLeftovers("8.8.8", () => ({ status: 0, stdout }))).toEqual([]);
+      for (const file of VERSIONED_FILES)
+        expect(readFileSync(join(scratch, file), "utf8"), file).toBe('version: "9.9.9"\n');
+      expect(readFileSync(join(scratch, outside), "utf8")).toContain('"8.8.8"');
+      const line = `${outside}:1:version: "8.8.8"`;
+      expect(findVersionLeftovers("8.8.8", () => ({ status: 0, stdout: `${line}\n` }))).toEqual([
+        line,
+      ]);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
   });
 
   it("源码里凡是硬编码了版本号的文件，都必须在清单里", () => {
-    const roots = ["apps/daemon/src", "apps/desktop/src", "packages"];
+    const roots = ["apps/desktop/src", "apps/mobile/src", "apps/relay/src", "packages"];
     const files: string[] = [];
     const walk = (dir: string) => {
       for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
@@ -95,18 +93,26 @@ describe("版本号站点清单", () => {
     };
     for (const dir of roots) walk(dir);
     // 扫不到文件同样会让断言空转成绿，先把扫描面本身钉住。
-    expect(files.length).toBeGreaterThan(20);
-    const hardcoded = files.filter((file) =>
-      readFileSync(join(root, file), "utf8").includes(`"${currentVersion}"`),
+    expect(files.length).toBeGreaterThan(200);
+    const sources = Object.fromEntries(
+      files.map((file) => [file, readFileSync(join(root, file), "utf8")]),
     );
-    const outside = hardcoded.filter((file) => !VERSIONED_FILES.includes(file as never));
-    expect(outside).toEqual([]);
-    // 阳性对照：同一个扫描找得到钉在 2.0.0 的三个 2.x 源码站点（daemon runtime discovery、
-    // MCP server、SQLite manager），否则上面的断言只是在对空集成立。
-    const legacy = files.filter((file) =>
-      readFileSync(join(root, file), "utf8").includes(`"${LEGACY_VERSION}"`),
-    );
-    expect(legacy.filter((file) => LEGACY_VERSION_SITES.includes(file as never)).length).toBe(3);
+    const outside = (from: Record<string, string>) =>
+      Object.keys(from).filter(
+        (file) =>
+          from[file]?.includes(`"${currentVersion}"`) && !VERSIONED_FILES.includes(file as never),
+      );
+    expect(outside(sources)).toEqual([]);
+    // 阳性对照：同一个扫描面里任何一处写死当前版本号都会被点名，否则上面的断言只是在对空集成立。
+    for (const file of [
+      "apps/desktop/src/renderer.tsx",
+      "packages/client/src/index.ts",
+      "packages/ui/src/app.tsx",
+    ]) {
+      expect(files).toContain(file);
+      const planted = `${sources[file]}\nexport const version = "${currentVersion}";\n`;
+      expect(outside({ ...sources, [file]: planted })).toEqual([file]);
+    }
   });
 });
 

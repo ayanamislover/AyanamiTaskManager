@@ -7,9 +7,6 @@ import { describe, expect, it } from "vitest";
 // `CODE~<ULID>`，界面与手机端自己按 `-T-` 这类分隔符拼或切编号会错。这条守卫扫当前发行链路里的 TS 生产代码
 // （渲染层与它依赖的 client、protocol，手机端与它依赖的 sync-protocol），出现即红，白名单逐次写明理由。
 //
-// 2.x 的 Node 实现（apps/daemon、packages/storage-sqlite、mcp、cli、agent-dispatch、application、sync）
-// 不在发行链路上，3.0 只拿它们生成 2.x 夹具与跨实现对照（docs/architecture.md），不扫。
-//
 // 判断用 TypeScript 的语法树：只看正则字面量、`RegExp(...)` / `new RegExp(...)` 的模式、字符串与模板字符串，
 // 注释天然不算。
 // - 正则里出现 `-T-`、`-[DR]-`、`-(?:T|D|R)-` 这类分隔符：在解析编号。`RegExp` 构造的模式取第一个实参里

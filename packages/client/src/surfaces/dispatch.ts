@@ -2,7 +2,7 @@ import type { ClientRequest } from "../http.js";
 
 /**
  * Claude 自动派单（docs/mobile-sync.md §7、§8）。默认关闭；开启后只处理用户点名的任务。
- * 类型与 packages/agent-dispatch 的对外视图一致，这里单独声明，免得界面包依赖 Node 侧实现。
+ * 形状由 Rust 的 atm-dispatch 给出，这里单独声明。
  */
 
 export type DispatchPermissionMode = "auto" | "acceptEdits" | "bypassPermissions" | "plan";

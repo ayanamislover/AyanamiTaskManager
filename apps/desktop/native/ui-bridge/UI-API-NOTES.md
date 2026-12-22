@@ -64,12 +64,7 @@ User 主体只在两处构造：
 守卫由三份文件组成：
 
 - `fixtures/ui-scenario.json`：两边共用的场景，59 个界面应答加 1 个 Agent 铺数据步骤。
-- `fixtures/capture-2.0.ts`：在 2.0 daemon 进程内跑这份场景，把每一步的状态码、错误码与形状骨架录进 `fixtures/ui-shapes-2.0.json`。在仓库根目录运行：
-
-  ```
-  node node_modules/tsx/dist/cli.mjs apps/desktop/native/ui-bridge/tests/fixtures/capture-2.0.ts
-  ```
-
+- `fixtures/ui-shapes-2.0.json`：2.0 daemon 跑这份场景时每一步的状态码、错误码与形状骨架。录制脚本 `capture-2.0.ts` 和 2.x 的源码一起删了，去哪个 tag 取见 `tests/compat.rs` 开头。
 - `compat.rs`：在 ui-bridge 上跑同一份场景，逐步比对：
   - 状态码相同；
   - 错误码相同；

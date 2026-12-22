@@ -121,7 +121,7 @@ describe("Electron 已彻底移除", () => {
         if (/\belectron\b|forge-(?:make|package)/u.test(command))
           declared.push(`${path} scripts.${name}: ${command}`);
     }
-    expect(manifests().length).toBeGreaterThan(10);
+    expect(manifests().length).toBeGreaterThanOrEqual(10);
     expect(declared).toEqual([]);
     expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8"))).not.toHaveProperty("main");
   });

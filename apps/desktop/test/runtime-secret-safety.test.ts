@@ -5,6 +5,18 @@ import { describe, expect, it } from "vitest";
 const root = process.cwd();
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 
+/** 几个 crate 的 Rust 源码：键是 `crate/文件名`。 */
+function rustSources(...crates: string[]): Record<string, string> {
+  return Object.fromEntries(
+    crates.flatMap((crate) => {
+      const directory = `apps/desktop/native/${crate}/src`;
+      return readdirSync(join(root, directory))
+        .filter((name) => name.endsWith(".rs"))
+        .map((name) => [`${crate}/${name}`, read(`${directory}/${name}`)]);
+    }),
+  );
+}
+
 /** 宿主注入页面的 window.ayanamiDesktop 桥（取代 Electron 的 preload）。 */
 function bridgeScript(): string {
   const source = read("apps/desktop/native/host/src/bridge.rs");
@@ -14,30 +26,56 @@ function bridgeScript(): string {
 }
 
 describe("runtime secret safety guards", () => {
-  it("keeps the legacy token filename confined to cleanup compatibility code", () => {
-    const candidates = [
-      "apps/daemon/src/runtime-discovery.ts",
-      "apps/daemon/src/main.ts",
-      "apps/desktop/src/renderer.tsx",
-      "apps/desktop/native/host/src/bridge.rs",
-      "apps/desktop/native/host/src/child_env.rs",
-      "apps/desktop/native/host/src/headless.rs",
-      "packages/cli/src/index.ts",
-      "packages/cli/src/runtime.ts",
-    ];
-    const occurrences = candidates.filter((path) => read(path).includes("local.token"));
-    expect(occurrences).toEqual(["apps/daemon/src/runtime-discovery.ts"]);
-
-    const legacyWriter = (source: string) =>
-      /(?:writeFileSync|copyFileSync|\.writeFile)\([^)]*local\.token/u.test(source);
-    expect(legacyWriter('writeFileSync(join(runtime, "local.token"), token)')).toBe(true);
-    for (const path of occurrences) expect(legacyWriter(read(path)), path).toBe(false);
+  // 单独写着令牌的 runtime/local.token 是 2.x 之前的做法；3.x 只有 daemon.json，谁都不再读写那个文件。
+  it("never brings back the legacy token file", () => {
+    const sources: Record<string, string> = {
+      ...rustSources("host", "runtime", "agents", "cli"),
+      "renderer.tsx": read("apps/desktop/src/renderer.tsx"),
+    };
+    const mentions = (files: Record<string, string>): string[] =>
+      Object.keys(files).filter((name) => files[name]?.includes("local.token"));
+    expect(Object.keys(sources)).toEqual(
+      expect.arrayContaining([
+        "host/bridge.rs",
+        "host/child_env.rs",
+        "host/headless.rs",
+        "runtime/entries.rs",
+        "cli/discover.rs",
+        "cli/main.rs",
+      ]),
+    );
+    expect(mentions(sources)).toEqual([]);
+    // 阳性对照：写回任何一处，守卫都要点名那个文件。
+    for (const [name, line] of [
+      ["runtime/entries.rs", 'std::fs::write(runtime.join("local.token"), &token)?;'],
+      ["cli/discover.rs", 'let token = std::fs::read_to_string(runtime.join("local.token"))?;'],
+      ["renderer.tsx", 'writeFileSync(join(runtime, "local.token"), token);'],
+    ] as const)
+      expect(mentions({ ...sources, [name]: `${sources[name]}\n${line}` })).toEqual([name]);
   });
 
-  it("does not publish a CLI token argument or expose the descriptor through the page bridge", () => {
-    const cli = read("packages/cli/src/index.ts");
-    expect(cli).not.toContain("--token");
-    expect(cli).not.toContain("--endpoint");
+  // 命令行参数会留在进程列表和 shell 历史里：CLI 只从 ATM_ENDPOINT / ATM_TOKEN 或 daemon.json 取端点与令牌。
+  it("does not publish a CLI token argument", () => {
+    const cli = rustSources("cli");
+    // 选项有两种写法：直接写 `--名字`（secret 与帮助文字），或 main.rs 的命令表里不带横线的名字。
+    const offers = (files: Record<string, string>): string[] =>
+      Object.keys(files).filter(
+        (name) =>
+          /--(?:token|endpoint)\b/u.test(files[name] ?? "") ||
+          (name === "cli/main.rs" && /"(?:token|endpoint)"/u.test(files[name] ?? "")),
+      );
+    expect(cli["cli/main.rs"]).toContain('"status" => s!(usage::STATUS, [], [], [], []),');
+    expect(offers(cli)).toEqual([]);
+    // 阳性对照
+    for (const [name, line] of [
+      ["cli/main.rs", '"status" => s!(usage::STATUS, [], ["token"], [], []),'],
+      ["cli/secret.rs", '"--endpoint" => &mut endpoint,'],
+      ["cli/i18n.rs", "atm status [--token <token>]"],
+    ] as const)
+      expect(offers({ ...cli, [name]: `${cli[name]}\n${line}` })).toEqual([name]);
+  });
+
+  it("does not expose the descriptor through the page bridge", () => {
     const exposes = (script: string): string[] =>
       [/\bruntime\s*:/u, /getRuntime/u, /\btoken\b/iu, /daemon\.json/u]
         .filter((pattern) => pattern.test(script))
@@ -62,14 +100,7 @@ describe("runtime secret safety guards", () => {
   // 3.0 没有用户凭证：界面的请求在宿主进程里直接分发，HTTP 只认 Agent token（atm-http 自己的用例守着）。
   // 2.x 那一套（ATM-T-0503）不许从宿主、写 daemon.json 的 runtime、写客户端配置的 agents 里回来。
   it("keeps a user credential out of the host, daemon.json and the Agent configs", () => {
-    const sources = Object.fromEntries(
-      ["host", "runtime", "agents"].flatMap((crate) => {
-        const directory = `apps/desktop/native/${crate}/src`;
-        return readdirSync(join(root, directory))
-          .filter((name) => name.endsWith(".rs"))
-          .map((name) => [`${crate}/${name}`, read(`${directory}/${name}`)]);
-      }),
-    ) as Record<string, string>;
+    const sources = rustSources("host", "runtime", "agents");
     const leaks = (files: Record<string, string>): string[] =>
       Object.keys(files).filter((name) => /user_?token/iu.test(files[name] ?? ""));
     expect(Object.keys(sources)).toEqual(
