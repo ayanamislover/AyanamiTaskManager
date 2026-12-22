@@ -13,6 +13,8 @@ pub const NOTICE_BLOCKED: Text = Text::new("任务受阻", "A task is blocked");
 pub const NOTICE_COMPLETED: Text = Text::new("任务已完成", "A task is done");
 pub const NOTICE_LEFT_UNFINISHED: Text =
     Text::new("任务做到一半没人了", "An agent left a task unfinished");
+/// 任务与原因之间。
+pub const NOTICE_COLON: Text = Text::new("：", ": ");
 pub const NOTICE_BACKUP_FAILED: Text = Text::new("备份失败", "Backup failed");
 
 // ---------- 更新：每个状态码的建议操作 ----------

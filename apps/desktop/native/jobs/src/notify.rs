@@ -210,7 +210,9 @@ impl Observer {
                     .retain(|_, at| *at >= now_ms.saturating_sub(retention));
                 let body = match (&event.task, &event.reason) {
                     // 通知里直接写出在等什么、卡在哪：不用先打开 ATM 才知道要不要管。
-                    (Some(task), Some(reason)) => format!("{task}：{reason}"),
+                    (Some(task), Some(reason)) => {
+                        format!("{task}{}{reason}", crate::i18n::NOTICE_COLON.get())
+                    }
                     (Some(task), None) => task.clone(),
                     _ if !event.summary.is_empty() => event.summary.clone(),
                     _ => event.key.clone().unwrap_or_else(|| title.to_owned()),
