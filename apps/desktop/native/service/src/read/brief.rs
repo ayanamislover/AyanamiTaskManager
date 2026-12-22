@@ -68,6 +68,8 @@ const DROP_ORDER: [&str; 13] = [
 
 const ALWAYS: [&str; 3] = ["truncated", "project", "seq"];
 const TTL_MS: i64 = 30 * 60 * 1000;
+/// 超过这么多天没动过的 READY 任务在 `next` 里排到后面：没人打算做的老任务不该每次开工都占着三个名额。
+const NEXT_FRESH_DAYS: i64 = 30;
 const COMPACT_TASK: [&str; 15] = [
     "key",
     "title",
@@ -429,14 +431,18 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
             },
         )
         .map_err(db)?;
+    // next：近 30 天动过的在前，再按优先级，同级里最近动过的在前；同一批建的（时间相同）仍按计划次序。
+    // sort_key 只是创建次序，不能排在时间前面，否则永远是最老的那几个。
+    let fresh_since = cx.now.plus_minutes(-NEXT_FRESH_DAYS * 24 * 60).to_string();
     let ready_titled: Vec<(String, String)> = tx
         .prepare_cached(&format!(
             "SELECT w.local_no, w.title FROM work_items w WHERE w.project_id = ?1 AND {READY_SQL}
-             ORDER BY CASE w.priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,
-                      w.sort_key, w.created_at, w.local_no LIMIT 3"
+             ORDER BY w.updated_at < ?2,
+                      CASE w.priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,
+                      w.updated_at DESC, w.sort_key, w.local_no LIMIT 3"
         ))
         .map_err(db)?
-        .query_map([pid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .query_map([pid, &fresh_since], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
         .map_err(db)?
         .map(|n| n.map(|(n, title)| (views::task_key(cx, n), title)))
         .collect::<rusqlite::Result<_>>()
