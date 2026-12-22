@@ -19,7 +19,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Use `ATM_DATA_DIR` with a disposable directory for development and tests. Do not point a development build at production data unless the task explicitly concerns migration or compatibility and a verified backup exists.
+`pnpm dev` keeps its data under `output/`. When you start a build yourself, point both `ATM3_DATA_DIR` (project data) and `ATM_DATA_DIR` (Agent guide, docs and skills) at disposable directories; without `ATM3_DATA_DIR` it opens the real data root. Do not point a development build at production data unless the task explicitly concerns migration or compatibility and a verified backup exists.
 
 ## Change guidelines
 

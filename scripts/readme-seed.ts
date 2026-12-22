@@ -1,8 +1,8 @@
 /**
  * README 截图那份脱敏的示例数据（结构取自真实项目，字面内容全部重写）与灌数据的步骤。
  *
- * `scripts/render-readme-screenshot.ts`（2.0 daemon）与 `scripts/native-screens.ts`（2.0 与 3.0 两个后端逐页对照）
- * 共用这一份：同一份数据、同一套界面，截出来的差别只来自后端。
+ * `scripts/render-readme-screenshot.ts`（README 的四张图）与 `scripts/native-screens.ts`（原生窗口里逐页截图）
+ * 共用这一份。
  *
  * 路径都相对 `/api/v1`。界面的路由（建项目、`/ui/*`）走 `ui*`，Agent 的路由（session、patch、进度）走 `agent*`：
  * 3.0 的界面路由只在进程内的界面桥上，Agent 令牌够不着它们。

@@ -9,7 +9,7 @@
 - **Renderer**（WebView2）：不接收原始 endpoint/token；只通过宿主注入的 `window.ayanamiDesktop` 窄 capability 发消息，由宿主进程内的 ui-bridge 以 User 身份分发有界 `/api/v1/*` 请求和系统操作。只接受入口文档的消息，跨源导航和新窗口被拒绝。
 - **`atm.exe`**（CLI，`AyanamiTaskManager.exe --cli` 转发给它）与 **`atm-mcp.exe`**（Agent 的 stdio 桥）是按需启动的进程（`atm.exe` 每条命令一个，`atm-mcp.exe` 跟着 Agent 会话），不常驻服务，经 `runtime\daemon.json` 找到服务，只带 Agent 凭证。
 
-安装、更新、修复和卸载由事务式安装器 `atm-setup.exe` 负责；安装根的启动器在事务未完成时挡住启动。`apps/daemon` 是 2.x 的 TS 实现，只用于测试与开发。完整威胁边界见 [security-model.md](./security-model.md)。
+安装、更新、修复和卸载由事务式安装器 `atm-setup.exe` 负责；安装根的启动器在事务未完成时挡住启动。完整威胁边界见 [security-model.md](./security-model.md)。
 
 ```text
 Renderer ── ui-bridge (User)      atm-mcp.exe / atm.exe ── Agent HTTP (127.0.0.1)
@@ -36,24 +36,13 @@ Renderer ── ui-bridge (User)      atm-mcp.exe / atm.exe ── Agent HTTP (1
 - `agents`、`sync`、`dispatch`、`metrics`：Agent 配置、手机同步、Claude 派单、工程统计。
 - `host`、`launcher`、`setup`、`install-state`：宿主、根启动器、安装器与安装状态。
 
-TS 包里 `packages/ui`（连同它依赖的 `client`、`protocol`）是 Renderer；`apps/daemon`、`packages/mcp`、`packages/storage-sqlite` 等是 2.x 的 Node 实现，只用于测试与开发。
+TS 包里 `packages/ui`（连同它依赖的 `client`、`protocol`）是 Renderer。2.x 的 TS 实现（Node daemon、MCP、CLI 与 SQLite 仓储）已经删掉，源码最后在 tag `v3.8.1`；原生代码注释里标着 2.x 的文件路径都去那里看。
 
 正式写入只触碰一个库、一个事务：领域状态、事件、全局事件流、搜索索引与幂等回执一起提交，失败整体回滚；没有 outbox 与投影补投。任何客户端都不能直接写 SQLite。
 
 ## 界面刷新
 
-3.0 不提供 WebSocket 事件流（`/api/v1/ws` 返回 404）。界面每 30 秒以及窗口重新获得焦点时重新读取；读的就是事实源本身，不存在投影滞后。
-
-下面的 WebSocket 断流与恢复契约只适用于 2.x 与 standalone 开发 daemon（`apps/daemon`）：
-
-`/api/v1/ws?scope=global|project:CODE&since=N` 在认证后按序补发事件；每个连接只有一个发送泵，先订阅再补齐历史。`since` 是客户端已处理的最后序号，不是服务端已写入 socket 的最后序号。
-
-- 发送泵逐帧等待 flush 回调。慢客户端不读取时，通常先触发 **5 秒发送超时**，服务端释放订阅、停止泵并以 **1011** 发起关闭；错误帧也可能无法送达，不能依赖一定收到 `STREAM_FAILED`。
-- 用户态发送缓冲超过 1 MiB 时，尝试发送 `resync_required`，随后以 **1013** 发起关闭。这主要是并发 ping/错误回复等堆积的保护，不是逐帧发送泵的主要慢客户端路径。
-- 接入消费端时，对 1011、1013 和传输异常断开采用有界退避并重新认证，从**已成功处理**的 `since` 续读；不要因未收到 `resync_required` 就认为没有漏读。缓冲阻塞或网络断开可能让客户端只观察到异常断开而非关闭码。
-- 认证拒绝/超时的 1008 不应使用同一个无效凭据无限重试；重新发现当前运行实例后再连接。事件序号不属于跨数据库恢复的永久标识，恢复或数据根变化后应重新同步状态。
-
-回归 `apps/daemon/test/websocket-slow-consumer.test.ts` 使用真实 TCP 握手、认证后暂停读取、256 KiB 有界事件供应，验证实际线上关闭帧为 1011、订阅恰好释放一次、泵停止，并用原 `since` 重连补齐。它不模拟 socket 的 send/flush，也不替代长期压力测试。
+没有 WebSocket 事件流（`/api/v1/ws` 返回 404）。界面每 30 秒以及窗口重新获得焦点时重新读取；读的就是事实源本身，不存在投影滞后。
 
 ## 本地共享知识库
 

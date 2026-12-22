@@ -70,6 +70,8 @@ pub fn world_built(
         &dir.join("atm.sqlite"),
         Config {
             idle_checkpoint: Duration::from_secs(3600),
+            // 产品的 2 秒上限不归这些用例管：几十个测试程序一起跑、又是调试构建时，建几十条任务就会超过。
+            write_budget: Duration::from_secs(30),
             ..Config::default()
         },
     )

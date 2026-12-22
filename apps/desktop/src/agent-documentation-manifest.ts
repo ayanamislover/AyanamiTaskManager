@@ -186,17 +186,3 @@ export function compareAgentDocumentationManifests(
   }
   return mismatches;
 }
-
-export function assertAgentDocumentationManifest(
-  expected: AgentDocumentationManifest,
-  actual: AgentDocumentationManifest,
-): void {
-  const mismatches = compareAgentDocumentationManifests(expected, actual);
-  if (mismatches.length === 0) return;
-  const summary = mismatches
-    .slice(0, 8)
-    .map((mismatch) => `${mismatch.kind}:${mismatch.path}`)
-    .join(",");
-  const suffix = mismatches.length > 8 ? `,+${mismatches.length - 8}` : "";
-  throw new Error(`AGENT_DOCUMENTATION_MANIFEST_MISMATCH: ${summary}${suffix}`);
-}

@@ -1688,6 +1688,48 @@ fn s068_c09_search() {
     assert_eq!(retry["hits"][0]["entity_key"], "ATM-R-900");
 }
 
+/// 预算截断后照游标一直翻：61 条不重不漏。截断时的游标要落在最后一个返回项上，用了没截断那次查询的就会跳过几条。
+#[test]
+fn search_pages_cut_by_the_budget_cover_every_hit_once() {
+    let w = world("rd-search-pages");
+    let mut wanted: Vec<String> = (0..61)
+        .map(|i| w.task(&format!("翻页目标 {i:02}")))
+        .collect();
+    let mut seen = Vec::new();
+    let (mut cursor, mut cut) = (None, 0);
+    loop {
+        let page = search(
+            &w,
+            SearchRequest {
+                project: Some("ATM".into()),
+                query: Some("翻页目标".into()),
+                limit: 30,
+                max_chars: 1_500,
+                cursor,
+                ..SearchRequest::default()
+            },
+        );
+        let hits = page["hits"].as_array().unwrap();
+        assert!(!hits.is_empty(), "no progress: {page}");
+        assert!(js(&page) <= 1_500);
+        cut += usize::from(page["truncated"] == true);
+        seen.extend(
+            hits.iter()
+                .map(|h| h["entity_key"].as_str().unwrap().to_owned()),
+        );
+        assert!(seen.len() <= wanted.len(), "repeats: {seen:?}");
+        if page["has_more"] == false {
+            assert_eq!(page["next_cursor"], Value::Null, "{page}");
+            break;
+        }
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+    }
+    assert!(cut > 0, "the budget never cut a page");
+    seen.sort();
+    wanted.sort();
+    assert_eq!(seen, wanted);
+}
+
 /// 03 F-05 + 04 §1.3：全局搜索不看垃圾箱项目，能搜到 quick task；垃圾箱项目的内容不可读。
 #[test]
 fn f05_global_search_and_trashed_projects() {

@@ -230,7 +230,7 @@ $atm = "$env:LOCALAPPDATA\AyanamiTaskManager\current\AyanamiTaskManager.exe"
 & $atm --cli record ATM --kind FACT --summary "验收证据已生成"
 ```
 
-CLI 从 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json` 找到服务，带的是 Agent 凭证；备份新建与恢复、导出、不带 `--preview` 的导入、项目归档与恢复在本地直接拒绝（退出码 3）。仓库里的 `pnpm atm` 是 2.x 的 TS CLI，找不到 3.0 的服务。CLI 写操作会创建短生命周期会话并在结束时关闭。需要持续领取、交接或多 Agent 协作时，应使用 MCP 或 REST 的正式会话。
+CLI 从 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json` 找到服务，带的是 Agent 凭证；备份新建与恢复、导出、不带 `--preview` 的导入、项目归档与恢复在本地直接拒绝（退出码 3）。CLI 写操作会创建短生命周期会话并在结束时关闭。需要持续领取、交接或多 Agent 协作时，应使用 MCP 或 REST 的正式会话。
 
 ## 取用密钥
 

@@ -831,7 +831,8 @@ fn a_claim_still_in_the_predecessors_name_keeps_its_line_listed() {
     let r = w.begin(begin_req("codex"));
     assert_eq!(r.result["outcome"], "CREATED", "{:?}", r.result);
     assert_eq!(r.result["acknowledgedHandoffs"], 0);
-    let listed: Vec<(&str, &str)> = r.result["resumeCandidates"]
+    // 同一毫秒建的两个会话先后不定，不比次序。
+    let listed: std::collections::BTreeSet<(&str, &str)> = r.result["resumeCandidates"]
         .as_array()
         .unwrap()
         .iter()
@@ -844,7 +845,7 @@ fn a_claim_still_in_the_predecessors_name_keeps_its_line_listed() {
         .collect();
     assert_eq!(
         listed,
-        [(c.as_str(), second.as_str()), (b.as_str(), first.as_str())]
+        [(c.as_str(), second.as_str()), (b.as_str(), first.as_str())].into()
     );
 }
 

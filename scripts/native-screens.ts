@@ -1,29 +1,24 @@
 /**
- * 逐页截图对照（ATM 3 W5i）：同一份示例数据（`scripts/readme-seed.ts`，README 截图那份）、同一套界面，
- * 分别跑在两个后端上，按用户的路径点进每一页截图，两边同名的图逐张对照。
+ * 逐页截图：用 README 截图那份示例数据（`scripts/readme-seed.ts`），在 smoke 构建的原生宿主
+ * （tao 窗口 + WebView2）里按用户的路径点进每一页截图，经 CDP 驱动真实窗口。
  *
- *   --backend v2  2.0 开发版 daemon + vite（与 README 截图脚本同一种起法），无头 Chromium。
- *   --backend v3  3.0 smoke 构建的原生宿主（tao 窗口 + WebView2），经 CDP 驱动真实窗口。
+ *   pnpm exec tsx scripts/native-screens.ts
+ *   pnpm exec tsx scripts/native-screens.ts --lang en   英文界面（视觉验收用）
  *
- *   pnpm exec tsx scripts/native-screens.ts --backend v3
- *   pnpm exec tsx scripts/native-screens.ts --backend v3 --lang en   英文界面（视觉验收用）
- *
- * 两边都在 output/ 下的沙箱里起（数据根、合成 home、示例 git 仓库），不碰本机真实的 ATM 数据根与安装；
- * 结束时删掉沙箱，只留截图（output/native-screens/<backend>/，英文是 <backend>-en/）与报告（report.json）。
+ * 在 output/ 下的沙箱里起（数据根、合成 home、示例 git 仓库），不碰本机真实的 ATM 数据根与安装；
+ * 结束时删掉沙箱，只留截图（output/native-screens/v3/，英文是 v3-en/）与报告（report.json）。
  * 导航按界面文字定位，文字取自与 `--lang` 同一种语言的目录（ADR-018 第 6 节）；示例数据跟随 `--lang`
  * （英文经 `scripts/readme-seed-en.ts` 逐句换成英文后写入）。
- * 令牌只在内存里：v2 每次随机生成，v3 从沙箱的 daemon.json 读，不打印、不写进报告。
- * v3 给了 ATM_SMOKE_HOST_EXE 就用它（跳过构建）。
+ * 令牌只在内存里：从沙箱的 daemon.json 读，不打印、不写进报告。
+ * 给了 ATM_SMOKE_HOST_EXE 就用它（跳过构建）。
  */
 // 先于一切：这里拉起的宿主窗口不抢焦点、压在最底层（scripts/test-windows.ts）。
 import "./test-windows.js";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
-import { createServer } from "node:net";
 import { join, resolve } from "node:path";
-import { chromium, type Browser, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { assertSmokeHost } from "./package-native.js";
 import { PROJECT_NAME as SEED_PROJECT_NAME, seed, type SeedIo } from "./readme-seed.js";
 import { english, englishSeedIo } from "./readme-seed-en.js";
@@ -43,17 +38,9 @@ import {
 import { languageArg, withLanguage } from "./language-env.js";
 import { uiCatalog } from "./ui-catalog.js";
 
-type Backend = "v2" | "v3";
-const backend = ((): Backend => {
-  const at = process.argv.indexOf("--backend");
-  const value = at >= 0 ? process.argv[at + 1] : undefined;
-  if (value !== "v2" && value !== "v3") throw new Error("用法：--backend v2 | v3");
-  return value;
-})();
-
 const language = languageArg();
 const ui = uiCatalog(language);
-const run = language === "en" ? `${backend}-en` : backend;
+const run = language === "en" ? "v3-en" : "v3";
 const native = join(repoRoot, "apps", "desktop", "native");
 const shotsDir = assertSandboxDataDir(join(outputRoot, "native-screens", run));
 const sandboxRoot = assertSandboxDataDir(join(outputRoot, "native-screens-sandbox", run));
@@ -66,25 +53,9 @@ const STAT_NAME = shown("工程统计示例");
 const DRAWER_TASK = shown("重写等轴相机的拖拽与选中判定");
 const KNOWLEDGE_TITLE = shown("WAL 文件只涨不缩时先查长读事务");
 const QUICK_TITLE = shown("整理发布说明里的截图清单");
-const report: { backend: Backend; shots: string[]; problems: string[] } = {
-  backend,
-  shots: [],
-  problems: [],
-};
+const report: { shots: string[]; problems: string[] } = { shots: [], problems: [] };
 
 const delay = (ms: number) => new Promise((done) => setTimeout(done, ms));
-
-function freePort(): Promise<number> {
-  return new Promise((done, fail) => {
-    const server = createServer();
-    server.once("error", fail);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      const port = typeof address === "object" && address ? address.port : 0;
-      server.close(() => done(port));
-    });
-  });
-}
 
 function json(
   url: string,
@@ -192,7 +163,7 @@ async function extraSeed(io: SeedIo): Promise<void> {
     sourcePath: repoDir,
     description: "示例数据：工程统计。",
   });
-  // 知识库与临时任务各一条：两页要对照的是有内容时的样子，不只是空态。
+  // 知识库与临时任务各一条：两页要看的是有内容时的样子，不只是空态。
   await io.uiPost("/quick-tasks", { title: QUICK_TITLE, note: "", actor: "USER" });
   await io.uiPost("/knowledge", {
     opId: "seed-knowledge-wal",
@@ -230,7 +201,7 @@ async function theme(page: Page, wanted: "light" | "dark"): Promise<void> {
 
 /**
  * 截一张。默认先把页面滚回顶部：上一页的滚动位置会留下来（暗色项目页曾继承设置页滚到底的位置，
- * 两端截到的不是同一块，peer W5 r1）。要截页尾的（工程统计、设置下半屏）传 `keepScroll`。
+ * 截到的不是同一块，peer W5 r1）。要截页尾的（工程统计、设置下半屏）传 `keepScroll`。
  */
 async function shot(page: Page, name: string, keepScroll = false): Promise<void> {
   if (!keepScroll) {
@@ -350,80 +321,7 @@ async function shots(page: Page): Promise<void> {
   }
 }
 
-// ---------- v2：2.0 开发版 daemon + vite ----------
-
-async function runV2(): Promise<void> {
-  const dataDir = join(sandboxRoot, "data");
-  rmSync(dataDir, { recursive: true, force: true });
-  mkdirSync(dataDir, { recursive: true });
-  const token = randomUUID();
-  const [daemonPort, uiPort] = [await freePort(), await freePort()];
-  const children: ChildProcess[] = [];
-  const launch = (args: string[], env: Record<string, string>) =>
-    children.push(
-      spawn(process.execPath, args, {
-        cwd: repoRoot,
-        stdio: "ignore",
-        windowsHide: true,
-        env: { ...process.env, ...env },
-      }),
-    );
-  const api = `http://127.0.0.1:${daemonPort}/api/v1`;
-  let browser: Browser | null = null;
-  try {
-    launch(["node_modules/tsx/dist/cli.mjs", "apps/daemon/src/main.ts"], {
-      ATM_DATA_DIR: dataDir,
-      AYANAMI_TASK_TOKEN: token,
-      AYANAMI_TASK_PORT: String(daemonPort),
-    });
-    launch(
-      [
-        "node_modules/vite/bin/vite.js",
-        "--config",
-        "apps/desktop/vite.config.ts",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        String(uiPort),
-        "--strictPort",
-      ],
-      { VITE_ATM_ENDPOINT: `http://127.0.0.1:${daemonPort}`, VITE_ATM_TOKEN: token },
-    );
-    await waitUntil(
-      async () =>
-        (await json(`${api}/system/status`, token, "GET").catch(() => ({ status: 0 }))).status ===
-        200
-          ? true
-          : null,
-      120_000,
-      "2.0 daemon",
-      400,
-    );
-    await waitUntil(
-      async () => ((await fetch(`http://127.0.0.1:${uiPort}`).catch(() => null))?.ok ? true : null),
-      120_000,
-      "vite",
-      400,
-    );
-    const io: SeedIo = {
-      uiGet: async (path) => ok(path, await json(`${api}${path}`, token, "GET")),
-      uiPost: async (path, body) => ok(path, await json(`${api}${path}`, token, "POST", body)),
-      agentPost: async (path, body) => ok(path, await json(`${api}${path}`, token, "POST", body)),
-    };
-    await seed(language === "en" ? englishSeedIo(io) : io);
-    await extraSeed(language === "en" ? englishSeedIo(io) : io);
-    browser = await chromium.launch();
-    const page = await (await browser.newContext({ viewport: VIEWPORT })).newPage();
-    await page.goto(`http://127.0.0.1:${uiPort}/${language === "en" ? "?lang=en" : ""}#overview`);
-    await shots(page);
-  } finally {
-    await browser?.close().catch(() => undefined);
-    for (const child of children) if (!child.killed) child.kill();
-    await delay(1_000);
-  }
-}
-
-// ---------- v3：smoke 构建的原生宿主 ----------
+// ---------- smoke 构建的原生宿主 ----------
 
 function smokeHost(): string {
   const given = process.env.ATM_SMOKE_HOST_EXE;
@@ -449,7 +347,7 @@ function smokeHost(): string {
   return executable;
 }
 
-async function runV3(): Promise<void> {
+async function runHost(): Promise<void> {
   const executable = smokeHost();
   const home = assertSandboxDataDir(join(sandboxRoot, "home"));
   rmSync(home, { recursive: true, force: true, maxRetries: 2 });
@@ -528,8 +426,7 @@ mkdirSync(shotsDir, { recursive: true });
 mkdirSync(sandboxRoot, { recursive: true });
 let failure: unknown = null;
 try {
-  if (backend === "v2") await runV2();
-  else await runV3();
+  await runHost();
 } catch (error) {
   failure = error;
   report.problems.push(`中断：${String(error).slice(0, 500)}`);
@@ -538,6 +435,6 @@ try {
   writeFileSync(join(shotsDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
 }
 process.stdout.write(
-  `${backend}: ${report.shots.length} shots, ${report.problems.length} problems\n${report.problems.join("\n")}\n`,
+  `${run}: ${report.shots.length} shots, ${report.problems.length} problems\n${report.problems.join("\n")}\n`,
 );
 if (failure !== null) process.exit(1);

@@ -7,9 +7,9 @@
 ### 服务发现与调用认证
 
 - daemon 只监听 `127.0.0.1`，API 使用运行时选择的独立端口；`9999` 仅是 e2e 用的 Vite 前端端口。
-- 正式桌面 daemon 每次启动都会生成新的 Bearer token，并原子发布到 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json`（设置了 `ATM3_DATA_DIR` 时在它下面）。发现文件同时绑定 `endpoint`、`pid`、`version`、`startedAt` 和随机 `instanceId`；正常退出会清除它，旧 token 在重启后失效。只用于测试与开发的 standalone daemon（`apps/daemon`，2.x 的 TS 实现）仅在显式设置 `AYANAMI_TASK_TOKEN` 时允许固定测试 token，3.0 的原生宿主不读这个变量。
+- 正式桌面 daemon 每次启动都会生成新的 Bearer token，并原子发布到 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json`（设置了 `ATM3_DATA_DIR` 时在它下面）。发现文件同时绑定 `endpoint`、`pid`、`version`、`startedAt` 和随机 `instanceId`；正常退出会清除它，旧 token 在重启后失效。没有环境变量能指定固定的 token。
 - 自动安装的 Agent 配置使用 stdio bridge，bridge 每次请求都重新读取并校验发现文件，因此配置不持久化 endpoint/token，也能跨 daemon 重启恢复。
-- REST 在认证前拒绝非 localhost/127.0.0.1 的浏览器 `Origin`；错误响应不回显当前或调用方提供的 token。3.0 不再提供 WebSocket 事件流（`/api/v1/ws` 返回 404），界面定时重新读取。2.x 与 standalone 开发 daemon 的事件流规则是：WebSocket 必须在 3 秒内完成认证；错误 token 或超时以 `1008` 关闭，认证成功前不发送业务事件。认证前的非法 JSON 只返回有界协议错误，不会得到业务数据。
+- HTTP 服务只给本机的 Agent 与命令行用：在认证和读取请求体之前，`Host` 不是 `127.0.0.1:<端口>` 的、带浏览器 `Origin`（回环地址也算）或 `Sec-Fetch-*` 头的请求一律返回 403，令牌对也不行。错误响应不回显当前或调用方提供的 token。没有 WebSocket 事件流（`/api/v1/ws` 返回 404），界面定时重新读取。
 - 打包 Renderer 不接收原始 endpoint 与任何令牌，只通过宿主注入的有界 `window.ayanamiDesktop` capability 访问 `/api/v1/*`（宿主只接受入口文档、白名单方法、类型正确的参数，再交给宿主进程内的 ui-bridge 分发）；跨源导航和新窗口被拒绝。生产宿主不开 WebView2 调试端口，并清掉试图从环境变量注入的浏览器参数。设置页为“复制当前运行实例的 Streamable HTTP 配置”取得的配置里带的是 Agent 凭证。
 
 Bearer token 是本地调用认证凭据。不要把它写入仓库、日志、ATM Record、对话、命令行参数或长期 Agent 配置。只有用户明确复制“当前运行实例”的 Streamable HTTP 配置时，该临时配置才会包含当前 token。
@@ -25,7 +25,7 @@ Bearer token 是本地调用认证凭据。不要把它写入仓库、日志、A
 
 3.0 的归类由能力目录（`apps/desktop/native/domain/src/capability.rs`）决定：每个服务入口在任何副作用之前先核对主体的能力，表里只给 User 的写能力合起来就是用户专属集合；Agent HTTP 上对应的 2.x 路由是统一的拒绝桩，不读 body、不碰服务。这保证每个入口都过同一道检查，但每项能力**归哪一边**仍是人为判断：目录不证明给 Agent 的能力行为无害，2.x 时曾被写成「只新增一份备份」的备份路由实际会淘汰用户的手动备份，就是靠复核实测发现的。
 
-这一层挡住的是「按文档办事的 Agent」和「读一个文件就能冒充用户」：只持 MCP/bridge，或读取 `daemon.json` 后直接调 REST 的 Agent，都无法替用户授权。它**不是**同用户进程之间的强隔离：同一 Windows 用户下的程序仍可以蓄意读取 ATM 主进程内存，或模拟键盘鼠标操作界面，这两类仍属于下文的非目标。standalone 开发 daemon（`apps/daemon`）只有显式设置 `AYANAMI_TASK_USER_TOKEN` 时才分离凭证，否则那一个 token 同时代表用户，不应用于安装版。
+这一层挡住的是「按文档办事的 Agent」和「读一个文件就能冒充用户」：只持 MCP/bridge，或读取 `daemon.json` 后直接调 REST 的 Agent，都无法替用户授权。它**不是**同用户进程之间的强隔离：同一 Windows 用户下的程序仍可以蓄意读取 ATM 主进程内存，或模拟键盘鼠标操作界面，这两类仍属于下文的非目标。
 
 ### 手机同步与自建中继（可选，默认关闭）
 
@@ -34,7 +34,7 @@ Bearer token 是本地调用认证凭据。不要把它写入仓库、日志、A
 - **不新开监听端口。** 同步连接器在 daemon 进程内只做出站 HTTPS，连接用户自己配置的中继；daemon 仍然只监听 `127.0.0.1`。中继地址只接受 https，明文 http 只允许 `127.0.0.1` / `localhost`（开发联调）。
 - **仓库与安装包里没有默认服务器。** 未配置中继时连接器不发任何网络请求；守卫扫描生产代码，出现维护者自己的服务器域名即红。
 - **中继是不可信传输层。** 每个配对空间有一把 32 字节空间密钥，经 HKDF 派生出 AES-256-GCM 与 HMAC 两把子密钥；所有文档内容端到端加密，AAD 绑定文档键，项目码经 HMAC 后才进键名。中继运营者或拿到中继 token 的人能看到键名、大小与时间，能删改或重放密文、拒绝服务，但读不到内容，也伪造不出能通过校验的命令。
-- **密钥不进 Agent 可读的地方。** 中继 token 与空间密钥由宿主进程内的 `atm-sync` 直接调 Windows DPAPI（当前用户）加密，落在 `%LOCALAPPDATA%\AyanamiTaskManager3\data\sync\secrets.dpapi.json`，启动自检不通过就拒绝保存、绝不退回明文；3.0 没有明文形态。standalone 开发 daemon（`apps/daemon`）用明文文件并在状态里标明。两者都不写入库里的 settings 表、`daemon.json`、日志或 ATM Record。`GET /api/v1/sync/status` 从 3.0 起只给界面，应答里也不含 token、空间密钥或配对码。
+- **密钥不进 Agent 可读的地方。** 中继 token 与空间密钥由宿主进程内的 `atm-sync` 直接调 Windows DPAPI（当前用户）加密，落在 `%LOCALAPPDATA%\AyanamiTaskManager3\data\sync\secrets.dpapi.json`，启动自检不通过就拒绝保存、绝不退回明文；没有明文形态，也不写入库里的 settings 表、`daemon.json`、日志或 ATM Record。`GET /api/v1/sync/status` 只给界面（Agent HTTP 上是 404），也不含 token、空间密钥或配对码。
 - **写入口全部是用户专属。** 修改中继配置、生成配对码、重置配对都要求用户凭证；Agent 凭证返回 `403 USER_AUTHORIZATION_REQUIRED`。配对码同时携带中继 token 与空间密钥，只在设置页本地展示。
 - **手机只能发白名单命令。** 仅「建任务」与「对已有任务派单」两种；命令 ID 同时是幂等键（`op_id = mobile:<命令 ID>`），重放不会建第二个任务；早于 7 天的命令被拒。建出的任务以 USER 身份落账，与在桌面端点「新建任务」等价。
 - **撤销。** 「重置配对」轮换空间 ID 与密钥并删除旧空间里的全部文档，旧手机随即无法解密新数据；吊销中继 token 属于中继自身的管理动作。
@@ -57,7 +57,7 @@ Bearer token 是本地调用认证凭据。不要把它写入仓库、日志、A
 - 会话以参数数组启动 `claude -p`（不经 shell），提示词经 stdin 传入且不含任何密钥；子进程环境去掉会把会话串到宿主上的 Claude Code 会话变量。会话日志只写 `%LOCALAPPDATA%\AyanamiTaskManager3\data\dispatch\logs`，不进入项目事实。
 - **一条手机命令最多起一次会话。** 手机命令的 ID 作为派单的 `requestId`，派单层把「命令 ID → 那次派单 / 被拒原因」写进库里的 `dispatch_requests` 表，与派单记录 `dispatch_runs` 在同一个写事务里、在起进程之前落盘，保留 9 天（盖住 7 天有效期与手机时钟偏差）；保留期内满 2000 条就拒收新的手机派单而不是挤掉旧条目。中继把旧密文原样放回、或 ack 写失败后整条重做时，只会拿回当初那次派单（即使它已失败或取消、任务又能派了），不会再起一次 Claude。同步侧的已处理集合也按命令 ID 内嵌的时间保留到有效期之后，而不是只留最近若干条。
 - **账本出问题时宁可拒绝也不重派。** 账本读不出来（库报错）时手机派单一律 503 拒绝，读得出来后自动恢复；整库恢复时当前库读不出来（拿不回账本）时，设下持久化的丢失水位线：账本里查不到、且发送时间不晚于水位线（或取不出发送时间）的命令一律拒绝并提示用户在手机上重新交给 Claude，拒绝本身不记账；派单历史里存着每次手机派单的 `requestId`，据此补回的条目照常精确回放。水位线 9 天后自动清除，桌面设置页在此期间给出提示。
-- **不对身份不明的进程动手。** spawn 后立刻记下系统给的进程出生标识（Windows：创建时刻 FILETIME 原值，100ns 整数；Linux：`/proc/<pid>/stat` 的 starttime 加开机 ID；其它平台拿不到可靠标识，一律视为未知）；本宿主起的会话靠进程句柄判断存活。宿主重启后只有记下的与现查的标识都已知且**逐字相同**才接管该 PID，没有任何时间容差；接管后每次轮询、每次取消前都重核；对不上按「原进程已退出」处理，核验不了就停止跟踪并把派单记为失败、提示用户自己去任务管理器处理——任何情况下都不会对身份不明的 PID 执行 `taskkill /T /F`。日志里有没有 result 行不作为身份依据；旧版本只存了 ISO 创建时间的记录一律按未知处理。核验与结束之间仍有极短的复用窗口（接管的进程没有句柄可持），这是已知残余风险。
+- **不对身份不明的进程动手。** 起进程后立刻记下系统给的进程出生标识（创建时刻 FILETIME 原值，100ns 整数）；本宿主起的会话靠进程句柄判断存活。宿主重启后只有记下的与现查的标识都已知且**逐字相同**才接管该 PID，没有任何时间容差；接管后每次轮询、每次取消前都重核；对不上按「原进程已退出」处理，核验不了就停止跟踪并把派单记为失败、提示用户自己去任务管理器处理——任何情况下都不会对身份不明的 PID 执行 `taskkill /T /F`。日志里有没有 result 行不作为身份依据。结束接管的会话之前先打开并持有这个进程，从同一个句柄核对标识，一直持有到结束完进程树：核对与结束之间 PID 不会换主。
 - **取消以进程真正结束为准。** taskkill 成功或进程已不存在（退出码 128）才记为取消并释放并发名额；结束失败时派单保持运行、名额不释放，接口返回 500 `DISPATCH_CANCEL_FAILED`（可重试，带中文原因），界面原样显示。
 
 ### 密钥库
@@ -72,7 +72,7 @@ Bearer token 是本地调用认证凭据。不要把它写入仓库、日志、A
 
 Task、Record、Session、Search 和长字段 cursor 包含版本、选择条件、项目/实体、范围世代、快照位置与内容摘要。读取端会拒绝损坏、跨项目、跨实体、跨选择集复用、内容已变化或范围已被恢复过的 cursor。
 
-2.x 的 cursor 摘要是确定性的完整性与作用域绑定，不是带秘密密钥的签名、MAC、认证或授权，持有代码的调用方可以重算。3.0 改为用库内随机生成、不出库的密钥（`app_meta.cursor_key`）对 cursor 算 HMAC-SHA256（取前 16 字节），只靠代码已算不出；但同一 Windows 用户下能读数据库的程序仍拿得到这把密钥，所以它同样只用于损坏检测与作用域绑定，不是访问控制。访问权限仍由 Bearer token 和上层业务规则决定。
+cursor 的摘要是用库内随机生成、不出库的密钥（`app_meta.cursor_key`）算的 HMAC-SHA256（取前 16 字节），只靠代码算不出；但同一 Windows 用户下能读数据库的程序仍拿得到这把密钥，所以它只用于损坏检测与作用域绑定，不是访问控制、认证或授权。访问权限仍由 Bearer token 和上层业务规则决定。
 
 ### 受管路径与迁移
 
@@ -87,10 +87,9 @@ Task、Record、Session、Search 和长字段 cursor 包含版本、选择条件
 
 ### 数据库事务与投影
 
-- 3.0 只有一个库 `data\atm.sqlite`。一个正式 mutation 在一个 SQLite 写事务内同时提交领域状态、单调事件、全局事件流、搜索索引和幂等回执；失败全部回滚。没有需要事后补投的投影；多台电脑同步的发件表 `sync_outbox` 也在同一个写事务里写入，上传失败只是留在表里等下一轮，不靠补投保证一致。
+- 3.0 只有一个库 `data\atm.sqlite`。一个正式 mutation 在一个 SQLite 写事务内同时提交领域状态、单调事件、全局事件流、搜索索引和幂等回执；失败全部回滚。没有需要事后补投的投影，总览、项目与搜索在同一个事务里可见；多台电脑同步的发件表 `sync_outbox` 也在同一个写事务里写入，上传失败只是留在表里等下一轮，不靠补投保证一致。
 - `atm_record(kind: "ATM_FEEDBACK")`（旧名 `atm_feedback`）复用同一套 Record mutation：只在本机数据库的当前项目里写入 `ATM_FEEDBACK` Record，不包含网络上传、遥测或自动创建外部 Issue 的路径。
 - 生产 SQL 禁止 `ATTACH DATABASE` 后写入被附加的库：3.0 只在按范围恢复读取整库备份、导出与导入项目包时，以只读方式（`mode=ro`）附加源库或快照，写入只落在 ATM 自己的库。
-- 2.x 的 Registry 投影是可重建读模型，跨数据库不承诺原子可见；3.0 单库之后，总览、项目与搜索在同一事务里可见，这条限制不再存在。
 
 ## 明确的非目标
 
@@ -106,4 +105,4 @@ ATM 不试图防御以下主体或场景：
 
 ## 自动化守卫
 
-仓库测试绑定以下事实：loopback runtime descriptor schema 与 token 轮换、foreign Origin/错误 Bearer、写入失败整体回滚、随包 Guide/docs 的精确 manifest，2.x 实现上的 WebSocket 认证超时与认证前零业务帧、迁移根 containment 与生产 SQL 无 `ATTACH DATABASE`，以及同步协议的 AAD 绑定、篡改检测、分片提交顺序、命令幂等、同步状态不含密钥、生产代码不含默认中继地址；多台电脑同步的秘密不出现在库（含库文件与 WAL 的原始字节）、状态、同步结果、错误文字与云端明文里，系统加密不可用时开启与加入什么都不发也不写，`desk_admin.rs` 的每个入口先查能力（`atm-sync` 的 `tests/desk_secrets.rs`）。安装态发布验收还会检查发现文件、旧 token 失效、stdio bridge 和 `%LOCALAPPDATA%\AyanamiTaskManager\docs`。
+仓库测试绑定以下事实：loopback runtime descriptor schema 与 token 轮换、foreign Origin/错误 Bearer、写入失败整体回滚、随包 Guide/docs 的精确 manifest，以及同步协议的 AAD 绑定、篡改检测、分片提交顺序、命令幂等、同步状态不含密钥、生产代码不含默认中继地址；多台电脑同步的秘密不出现在库（含库文件与 WAL 的原始字节）、状态、同步结果、错误文字与云端明文里，系统加密不可用时开启与加入什么都不发也不写，`desk_admin.rs` 的每个入口先查能力（`atm-sync` 的 `tests/desk_secrets.rs`）。安装态发布验收还会检查发现文件、旧 token 失效、stdio bridge 和 `%LOCALAPPDATA%\AyanamiTaskManager\docs`。

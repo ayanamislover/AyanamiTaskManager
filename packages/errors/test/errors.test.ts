@@ -19,10 +19,15 @@ function sourceFiles(root: string): string[] {
   });
 }
 
+function atmErrorCodes(source: string): string[] {
+  return Array.from(
+    source.matchAll(/new\s+AtmError\s*\(\s*["']([A-Z][A-Z0-9_]*)["']/gu),
+    (match) => match[1]!,
+  );
+}
+
 function unregisteredAtmErrorCodes(source: string): string[] {
-  return Array.from(source.matchAll(/new\s+AtmError\s*\(\s*["']([A-Z][A-Z0-9_]*)["']/gu))
-    .map((match) => match[1]!)
-    .filter((code) => !isAtmErrorCode(code));
+  return atmErrorCodes(source).filter((code) => !isAtmErrorCode(code));
 }
 
 describe("AtmError registry", () => {
@@ -74,26 +79,23 @@ describe("AtmError registry", () => {
   });
 
   it("keeps every production AtmError literal in the runtime registry", () => {
-    const roots = [
-      "apps/daemon/src",
-      "packages/application/src",
-      "packages/client/src",
-      "packages/domain/src",
-      "packages/mcp/src",
-      "packages/protocol/src",
-      "packages/storage-sqlite/src",
-    ].map((root) => resolve(process.cwd(), root));
-    const findings = roots.flatMap((root) =>
-      sourceFiles(root).flatMap((file) =>
-        unregisteredAtmErrorCodes(readFileSync(file, "utf8")).map((code) => `${file}: ${code}`),
-      ),
+    // 依赖本包的只有 client 与 protocol（architecture-policy.ts 的包表守着）；本包自己也会造错误。
+    const sources = ["packages/client/src", "packages/errors/src", "packages/protocol/src"]
+      .flatMap((root) => sourceFiles(resolve(process.cwd(), root)))
+      .map((file) => [file, readFileSync(file, "utf8")] as const);
+    const findings = sources.flatMap(([file, source]) =>
+      unregisteredAtmErrorCodes(source).map((code) => `${file}: ${code}`),
     );
 
     expect(findings).toEqual([]);
+    // 扫得到真实的字面量，否则上一条只是在对空集成立。
+    expect(sources.flatMap(([, source]) => atmErrorCodes(source))).toEqual(
+      expect.arrayContaining(["EXTERNAL_NAME_MISSING", "INTERNAL_ERROR", "INVALID_TRANSITION"]),
+    );
   });
 });
 
-// 清理失败挂在原始错误上，而不是顶替它（ATM-T-0504，daemon 与 storage 共用这一份）。
+// 清理失败挂在原始错误上，而不是顶替它（ATM-T-0504）。
 describe("noteSuppressed", () => {
   it("keeps the primary error and accumulates secondary failures in order", () => {
     const primary = new Error("rename-blocked");

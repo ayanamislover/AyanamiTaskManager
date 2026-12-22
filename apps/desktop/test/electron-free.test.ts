@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// de-electron（ATM-T-0565）之后宿主是 Rust + WebView2，core 跑在随包的 node 上。
+// de-electron（ATM-T-0565）之后宿主是 Rust + WebView2。
 // Electron 一旦从某个角落被重新 import 回来，pnpm 会把 200 多 MB 的运行时装回来，
 // 而功能测试照样全绿——所以由这条守卫把住：生产代码、脚本、依赖声明和锁文件里都不许再有它。
 
@@ -96,7 +96,7 @@ describe("Electron 已彻底移除", () => {
     // 扫描面不能是空的，否则永远是绿的。
     expect(Object.keys(files).length).toBeGreaterThan(200);
     for (const expected of [
-      "apps/desktop/src/core-main.ts",
+      "apps/desktop/src/renderer.tsx",
       "scripts/package-native.ts",
       "packages/ui/src/app.tsx",
     ])
@@ -121,7 +121,7 @@ describe("Electron 已彻底移除", () => {
         if (/\belectron\b|forge-(?:make|package)/u.test(command))
           declared.push(`${path} scripts.${name}: ${command}`);
     }
-    expect(manifests().length).toBeGreaterThan(10);
+    expect(manifests().length).toBeGreaterThanOrEqual(10);
     expect(declared).toEqual([]);
     expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8"))).not.toHaveProperty("main");
   });

@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 
 const desktopRoot = join(process.cwd(), "apps", "desktop");
 const rendererAssets = join(desktopRoot, "dist", "renderer", "assets");
-const coreDist = join(desktopRoot, "dist", "core");
 
 function assetsOrSkip(): string[] | null {
   if (!existsSync(rendererAssets)) return null;
@@ -31,9 +30,6 @@ describe("构建产物卫生", () => {
   it("打包产物里不带 source map", () => {
     const files = assetsOrSkip();
     if (files !== null) expect(files.filter((name) => name.endsWith(".map"))).toEqual([]);
-    if (existsSync(coreDist)) {
-      expect(readdirSync(coreDist).filter((name) => name.endsWith(".map"))).toEqual([]);
-    }
   });
 
   // 上面两条依赖「构建过」才有意义，所以把配置本身也钉住：配置改回去，
@@ -42,7 +38,5 @@ describe("构建产物卫生", () => {
     const vite = readFileSync(join(desktopRoot, "vite.config.ts"), "utf8");
     expect(vite).toMatch(/emptyOutDir:\s*true/u);
     expect(vite).toMatch(/sourcemap:\s*false/u);
-    const core = readFileSync(join(desktopRoot, "scripts", "build-core.ts"), "utf8");
-    expect(core).toMatch(/sourcemap:\s*false/u);
   });
 });

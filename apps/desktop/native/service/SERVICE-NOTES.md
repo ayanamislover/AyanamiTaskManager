@@ -710,8 +710,7 @@ W2 第二轮独立评审（`output/peer-atm3-w2-r2.md`）的三条 P1 与 P2-01�
 | 06 #97 profile 必填                  | `a_missing_profile_is_refused`                                                                                          |
 | A4 连接组身份                        | `the_bridge_signs_writes_and_names_its_client`、`shell_wrappers_are_skipped_in_the_client_identity`                     |
 
-2.x 的 JS 桥（`mcp-stdio.cjs`）仍按原来的 stdio 契约测（`apps/desktop/test/mcp-stdio-bridge.test.ts`），不再与原生桥共用。
-打包脚本里把原生桥放进 2.x 安装包的那条路径在 W4i 随发布流水线一起改。
+2.x 的 JS 桥（`mcp-stdio.cjs`）和它的用例已随 2.x 实现在 3.9.0 删除，源码见 tag `v3.8.1`。
 
 ## Agent REST：路由表、拒绝桩、删除守卫（`http/src/rest.rs`，W4h）
 

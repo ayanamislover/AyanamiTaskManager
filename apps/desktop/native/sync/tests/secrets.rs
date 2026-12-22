@@ -1,7 +1,7 @@
 //! 同步密钥存储与 2.x 的兼容（W7b）。
 //!
-//! - 文件格式：`tests/data/secret-vectors.json` 由 `secret-vectors.ts` 直接跑 2.x 的 `DpapiSecretStore` 与
-//!   `SecretVault` 生成。这里用同一个确定的假加密照样重放：读到的值相同，写完的文件一字节不差。两边写出的
+//! - 文件格式：`tests/data/secret-vectors.json` 由 tag v3.8.1 里同目录的 `secret-vectors.ts` 直接跑 2.x 的
+//!   `DpapiSecretStore` 与 `SecretVault` 生成。这里用同一个确定的假加密照样重放：读到的值相同，写完的文件一字节不差。两边写出的
 //!   字节相同，2.x 读 3.0 写的文件就等于读它自己写的文件（向量里每次写之后都读过），两个方向都在这里守着。
 //! - DPAPI：下面独立写了一份 2.x 宿主 `--dpapi` 的调用（当前用户、`UI_FORBIDDEN`、entropy 照字面量写，不引用
 //!   被测的常量）。2.x 加密的 3.0 打得开，3.0 加密的 2.x 打得开。
@@ -30,7 +30,7 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// 与 `secret-vectors.ts` 的 `fake` 相同：`fake:` + 每字节异或 0x5a；解密要求前缀。
+/// 与生成向量时的 `fake` 相同：`fake:` + 每字节异或 0x5a；解密要求前缀。
 struct Fake;
 
 impl Cipher for Fake {

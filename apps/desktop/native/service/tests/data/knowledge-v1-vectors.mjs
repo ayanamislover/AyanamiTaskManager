@@ -1,6 +1,6 @@
 // 知识库 2.x 回执的端到端期望（W2g3；04 L-106；10 A2）。不经过 atm-service 的任何代码。
 //
-// 直接用 2.x 打包的 zod schema（packages/protocol/dist）解析输入，照抄 `knowledge-repository.ts` 的
+// 直接用 2.x 打包的 zod schema（packages/protocol/dist）解析输入，照抄 2.x `knowledge-repository.ts`（见 tag v3.8.1）的
 // payload 拼法与 `sha256(JSON.stringify(payload))`，Agent 的旧键照抄 `agentOperation`。
 // Rust 侧把这些指纹当成转换来的回执行插进库里，再用同样的业务输入调用服务，必须得到 REPLAY。
 //
