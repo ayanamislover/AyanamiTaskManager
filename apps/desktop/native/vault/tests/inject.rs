@@ -84,6 +84,62 @@ fn the_usual_spellings_of_a_value_are_masked_too() {
 }
 
 /// JSON 里的控制字符转义（评审 r1 R1-4）：每一行都短于遮罩下限的多行值也一样。
+/// 一段输出里有没有露出值的任何 16 字节（折行、缩进先去掉，拼起来看）。
+fn exposes(output: &[u8], secret: &str) -> bool {
+    let joined: Vec<u8> = output
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    secret
+        .as_bytes()
+        .windows(16)
+        .any(|piece| joined.windows(16).any(|w| w == piece))
+}
+
+/// Windows PowerShell 5.1 的报错按终端宽度折行，把长值切成几段：以前整个值就这样进了对话（SEC-1，ATM-T-1323）。
+#[test]
+fn a_long_value_folded_over_several_lines_is_masked_in_every_piece() {
+    // 每一段都不一样，免得靠重复的内容蒙混过关。
+    let secret: String = (0..113u32)
+        .map(|i| {
+            char::from(
+                b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+                    [(i * i * 7 + i * 13) as usize % 57],
+            )
+        })
+        .collect();
+    assert_eq!(secret.len(), 113);
+    for script in [
+        "Write-Error (('x' * 40) + $env:K)",
+        "throw $env:K",
+        "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($env:K), 'InsertLineBreaks')",
+    ] {
+        let (_, out, err) = ps(script, &[("K", &secret)]);
+        assert!(
+            !out.is_empty() || !err.is_empty(),
+            "{script} printed nothing"
+        );
+        for stream in [&out, &err] {
+            assert!(
+                !exposes(stream, &secret),
+                "{script}: {}",
+                String::from_utf8_lossy(stream)
+            );
+        }
+        // base64 折行后也拼不回去（`enc` 的第一项是从头对齐的标准写法）。
+        let encoded = String::from_utf8(atm_vault::enc::enc(secret.as_bytes()).remove(0)).unwrap();
+        assert!(!exposes(&out, &encoded), "{script}");
+    }
+    // 片段不会误伤不含值的输出。
+    let plain = "0123456789 the quick brown fox jumps over the lazy dog ".repeat(40);
+    let (_, out, _) = ps(
+        &format!("[Console]::Out.Write('{plain}')"),
+        &[("K", &secret)],
+    );
+    assert_eq!(String::from_utf8(out).unwrap(), plain);
+}
+
 #[test]
 fn json_escapes_of_control_characters_are_masked() {
     for secret in ["abc\tdef", "ab\r\ncd\nef\u{1}", "a\"b\t\\c\"d"] {

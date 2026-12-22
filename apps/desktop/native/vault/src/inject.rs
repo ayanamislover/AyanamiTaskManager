@@ -2,7 +2,8 @@
 //!
 //! - 命令在调用方自己的终端里跑：继承工作目录、环境与 stdin，只多出写明的几个变量；退出码原样带回。
 //! - stdout 与 stderr 经遮罩原样转出：只替换出现的值（原文与常见编码），其余字节不动——不解码、不按行切，所以 GBK 输出、
-//!   二进制、没换行的提示都照旧。短于 `MASK_MIN` 的值不遮（像 `1` 这样的值遮了会毁掉整段输出）。
+//!   二进制、没换行的提示都照旧。短于 `MASK_MIN` 的值不遮（像 `1` 这样的值遮了会毁掉整段输出）。长值被程序按终端
+//!   宽度折成几行时，每一段也遮（[`Patterns::build_wrapped`]）。
 //! - 整棵进程树在一个关闭即结束的 Job 里：`atm` 被结束，命令也跟着结束，不留下带着密钥的进程。主进程退出后再等
 //!   [`PIPE_GRACE`] 收尾输出，仍占着输出的后代随 Job 结束。
 
@@ -197,7 +198,7 @@ pub fn run_to(
         .flat_map(spellings)
         .collect();
     let values: Vec<&[u8]> = spelled.iter().map(|v| v.as_slice()).collect();
-    let patterns = Patterns::build(&values)?;
+    let patterns = Patterns::build_wrapped(&values)?;
     drop(spelled);
     let mut command = Command::new(program.to_str().map_or_else(|| program.into(), locate));
     command

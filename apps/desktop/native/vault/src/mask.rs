@@ -61,9 +61,32 @@ pub fn pattern_set(values: &[&[u8]]) -> Vec<Zeroizing<Vec<u8>>> {
             }
         }
     }
+    sorted_set(set)
+}
+
+fn sorted_set(mut set: Vec<Zeroizing<Vec<u8>>>) -> Vec<Zeroizing<Vec<u8>>> {
     set.sort_unstable_by(|a, b| a.as_slice().cmp(b.as_slice()));
     set.dedup_by(|a, b| a.as_slice() == b.as_slice());
     set
+}
+
+/// 折行后的一段至少这么长才遮：再短就会误伤普通输出。
+pub const PIECE_MIN: usize = 16;
+/// 只给这个长度以内的模式加片段：前缀与后缀的总字节数随长度的平方增长。
+const PIECE_OF_MAX: usize = 1024;
+
+/// 一条模式被折行切开后会剩下的样子：够长的前缀、够长的后缀，和落在中间的每一段 [`PIECE_MIN`] 字节。
+fn pieces(pattern: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
+    let n = pattern.len();
+    if !(PIECE_MIN + 8..=PIECE_OF_MAX).contains(&n) || pattern.iter().any(|b| b"\r\n".contains(b)) {
+        return Vec::new();
+    }
+    (PIECE_MIN..n)
+        .map(|end| 0..end)
+        .chain((1..=n - PIECE_MIN).map(|start| start..n))
+        .chain((1..n - PIECE_MIN).map(|start| start..start + PIECE_MIN))
+        .map(|range| Zeroizing::new(pattern[range].to_vec()))
+        .collect()
 }
 
 impl Patterns {
@@ -72,10 +95,23 @@ impl Patterns {
         Self::with_key_len(values, KEY_LEN)
     }
 
+    /// 同 [`Patterns::build`]，被折行切开的值也遮：Windows PowerShell 5.1 的报错、`base64`、`Format-List` 会按终端
+    /// 宽度在值中间插进换行和缩进，整条的模式就对不上了。每一行里剩下的不会超过 `PIECE_MIN - 1` 个字节。
+    pub fn build_wrapped(values: &[&[u8]]) -> std::io::Result<Arc<Self>> {
+        let mut set = pattern_set(values);
+        let more: Vec<_> = set.iter().flat_map(|p| pieces(p)).collect();
+        set.extend(more);
+        Self::from_set(sorted_set(set), KEY_LEN)
+    }
+
     /// 同 [`Patterns::build`]，键长可换（用例用很短的键，把「键命中、整条核对不过」的路径压满）。
     #[doc(hidden)]
     pub fn with_key_len(values: &[&[u8]], key_len: usize) -> std::io::Result<Arc<Self>> {
-        let sorted = pattern_set(values);
+        Self::from_set(pattern_set(values), key_len)
+    }
+
+    /// `sorted` 已经排好、去重。
+    fn from_set(sorted: Vec<Zeroizing<Vec<u8>>>, key_len: usize) -> std::io::Result<Arc<Self>> {
         let longest = sorted.iter().map(|p| p.len()).max().unwrap_or(0);
         let key_len = key_len.max(1);
         // 排好序的模式里，开头相同的键相邻：相邻比较就能去重。
