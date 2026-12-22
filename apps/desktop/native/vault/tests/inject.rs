@@ -83,7 +83,6 @@ fn the_usual_spellings_of_a_value_are_masked_too() {
     );
 }
 
-/// JSON 里的控制字符转义（评审 r1 R1-4）：每一行都短于遮罩下限的多行值也一样。
 /// 一段输出里有没有露出值的任何 16 字节（折行、缩进先去掉，拼起来看）。
 fn exposes(output: &[u8], secret: &str) -> bool {
     let joined: Vec<u8> = output
@@ -131,8 +130,8 @@ fn a_long_value_folded_over_several_lines_is_masked_in_every_piece() {
         let encoded = String::from_utf8(atm_vault::enc::enc(secret.as_bytes()).remove(0)).unwrap();
         assert!(!exposes(&out, &encoded), "{script}");
     }
-    // 片段不会误伤不含值的输出。
-    let plain = "0123456789 the quick brown fox jumps over the lazy dog ".repeat(40);
+    // 只有整条的值才遮：与值有相同开头、相同片段的输出一个字节也不改。
+    let plain = format!("{}-{}", &secret[..60], &secret[70..]).repeat(3);
     let (_, out, _) = ps(
         &format!("[Console]::Out.Write('{plain}')"),
         &[("K", &secret)],
@@ -140,6 +139,7 @@ fn a_long_value_folded_over_several_lines_is_masked_in_every_piece() {
     assert_eq!(String::from_utf8(out).unwrap(), plain);
 }
 
+/// JSON 里的控制字符转义（评审 r1 R1-4）：每一行都短于遮罩下限的多行值也一样。
 #[test]
 fn json_escapes_of_control_characters_are_masked() {
     for secret in ["abc\tdef", "ab\r\ncd\nef\u{1}", "a\"b\t\\c\"d"] {

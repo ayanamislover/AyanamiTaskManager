@@ -7,6 +7,7 @@
 //! - 整棵进程树在一个关闭即结束的 Job 里：`atm` 被结束，命令也跟着结束，不留下带着密钥的进程。主进程退出后再等
 //!   [`PIPE_GRACE`] 收尾输出，仍占着输出的后代随 Job 结束。
 
+use crate::fold::FoldMasker;
 use crate::limits::{MASK_MIN, PIPE_GRACE_S};
 use crate::mask::{ByteMasker, Patterns};
 use crate::plain::jcs_string;
@@ -198,7 +199,8 @@ pub fn run_to(
         .flat_map(spellings)
         .collect();
     let values: Vec<&[u8]> = spelled.iter().map(|v| v.as_slice()).collect();
-    let patterns = Patterns::build_wrapped(&values)?;
+    let patterns = Patterns::build(&values)?;
+    let folded = FoldMasker::patterns(&values)?;
     drop(spelled);
     let mut command = Command::new(program.to_str().map_or_else(|| program.into(), locate));
     command
@@ -220,12 +222,15 @@ pub fn run_to(
     let readers = [
         pump(
             child.stdout.take().expect("piped"),
-            ByteMasker::new(patterns.clone()),
+            (
+                FoldMasker::new(folded.clone()),
+                ByteMasker::new(patterns.clone()),
+            ),
             out,
         ),
         pump(
             child.stderr.take().expect("piped"),
-            ByteMasker::new(patterns),
+            (FoldMasker::new(folded), ByteMasker::new(patterns)),
             err,
         ),
     ];
@@ -250,7 +255,7 @@ pub fn run_to(
 
 fn pump(
     mut from: impl Read + Send + 'static,
-    mut masker: ByteMasker,
+    (mut folds, mut masker): (FoldMasker, ByteMasker),
     mut to: impl Write + Send + 'static,
 ) -> std::thread::JoinHandle<Option<io::Error>> {
     std::thread::spawn(move || {
@@ -265,11 +270,12 @@ fn pump(
         let read = loop {
             match from.read(&mut buf) {
                 Ok(0) => break None,
-                Ok(n) => masker.feed(&buf[..n], &mut put),
+                Ok(n) => folds.feed(&buf[..n], &mut |b| masker.feed(b, &mut put)),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => break Some(e),
             }
         };
+        folds.finish(&mut |b| masker.feed(b, &mut put));
         masker.finish(&mut put);
         failed
             .or(read)

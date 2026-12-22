@@ -61,32 +61,9 @@ pub fn pattern_set(values: &[&[u8]]) -> Vec<Zeroizing<Vec<u8>>> {
             }
         }
     }
-    sorted_set(set)
-}
-
-fn sorted_set(mut set: Vec<Zeroizing<Vec<u8>>>) -> Vec<Zeroizing<Vec<u8>>> {
     set.sort_unstable_by(|a, b| a.as_slice().cmp(b.as_slice()));
     set.dedup_by(|a, b| a.as_slice() == b.as_slice());
     set
-}
-
-/// 折行后的一段至少这么长才遮：再短就会误伤普通输出。
-pub const PIECE_MIN: usize = 16;
-/// 只给这个长度以内的模式加片段：前缀与后缀的总字节数随长度的平方增长。
-const PIECE_OF_MAX: usize = 1024;
-
-/// 一条模式被折行切开后会剩下的样子：够长的前缀、够长的后缀，和落在中间的每一段 [`PIECE_MIN`] 字节。
-fn pieces(pattern: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
-    let n = pattern.len();
-    if !(PIECE_MIN + 8..=PIECE_OF_MAX).contains(&n) || pattern.iter().any(|b| b"\r\n".contains(b)) {
-        return Vec::new();
-    }
-    (PIECE_MIN..n)
-        .map(|end| 0..end)
-        .chain((1..=n - PIECE_MIN).map(|start| start..n))
-        .chain((1..n - PIECE_MIN).map(|start| start..start + PIECE_MIN))
-        .map(|range| Zeroizing::new(pattern[range].to_vec()))
-        .collect()
 }
 
 impl Patterns {
@@ -95,13 +72,14 @@ impl Patterns {
         Self::with_key_len(values, KEY_LEN)
     }
 
-    /// 同 [`Patterns::build`]，被折行切开的值也遮：Windows PowerShell 5.1 的报错、`base64`、`Format-List` 会按终端
-    /// 宽度在值中间插进换行和缩进，整条的模式就对不上了。每一行里剩下的不会超过 `PIECE_MIN - 1` 个字节。
-    pub fn build_wrapped(values: &[&[u8]]) -> std::io::Result<Arc<Self>> {
+    /// 同 [`Patterns::build`]，只留下合条件的模式（[`crate::fold`]）。
+    pub(crate) fn build_where(
+        values: &[&[u8]],
+        keep: impl Fn(&[u8]) -> bool,
+    ) -> std::io::Result<Arc<Self>> {
         let mut set = pattern_set(values);
-        let more: Vec<_> = set.iter().flat_map(|p| pieces(p)).collect();
-        set.extend(more);
-        Self::from_set(sorted_set(set), KEY_LEN)
+        set.retain(|p| keep(p));
+        Self::from_set(set, KEY_LEN)
     }
 
     /// 同 [`Patterns::build`]，键长可换（用例用很短的键，把「键命中、整条核对不过」的路径压满）。
@@ -152,12 +130,19 @@ impl Patterns {
     }
 
     /// §6.8 的 `d`：`bytes` 末尾最长的、同时是某个模式真前缀的后缀长度。
-    fn held(&self, bytes: &[u8]) -> usize {
+    pub(crate) fn held(&self, bytes: &[u8]) -> usize {
         let window = bytes.len().min(self.longest.saturating_sub(1));
         (1..=window)
             .rev()
             .find(|&k| self.extends(&bytes[bytes.len() - k..]))
             .unwrap_or(0)
+    }
+
+    /// 同 [`Patterns::matches`]；没有模式时没有匹配。
+    pub(crate) fn find(&self, bytes: &[u8], cut: usize) -> Vec<(usize, usize)> {
+        self.keys
+            .as_ref()
+            .map_or_else(Vec::new, |ac| self.matches(ac, bytes, cut))
     }
 
     /// `bytes` 里起点在 `[from, cut)` 的、不重叠的最左最长匹配（起点、终点）。调用方保证起点在 `cut` 之前的匹配
