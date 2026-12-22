@@ -365,6 +365,21 @@ pub(crate) fn internal(e: impl std::fmt::Display) -> DomainError {
     DomainError::new(ErrorCode::INTERNAL_ERROR, format!("服务内部错误：{text}"))
 }
 
+/// 写事务用完了时长预算：整笔已经回滚，用同一个 op_id 原样重试就行。报成 INTERNAL_ERROR 的话，Agent 既不知道
+/// 没写进去，也不知道可以重试，桥也不会替它重试（ATM-T-1301）。
+pub(crate) fn write_timed_out() -> DomainError {
+    DomainError::new(
+        ErrorCode::STORE_BUSY,
+        "这次写入超时，已撤销、没有写入，用同一个 op_id 重试",
+    )
+    .detail("committed", false)
+}
+
+/// 读事务用完了时长上限：什么都没改，稍后重试。
+pub(crate) fn read_timed_out() -> DomainError {
+    DomainError::new(ErrorCode::STORE_BUSY, "这次读取超时，稍后重试")
+}
+
 /// 别的电脑同步过来的会话（`origin_site` 非空）在这台电脑上只读：不能接回、不能拿它写、不能关闭或刷新
 /// （多台电脑同步评审 min-r2 R2-5、min-r3 R3-1、R3-3）。
 pub(crate) fn remote_session(session: Option<&str>) -> DomainError {
@@ -705,6 +720,7 @@ pub(crate) fn read_error(e: ReadError<rusqlite::Error>) -> DomainError {
         ReadError::Busy => {
             DomainError::new(ErrorCode::STORE_BUSY, "存储繁忙，稍后用同一个 op_id 重试")
         }
+        ReadError::OverBudget => read_timed_out(),
         other => internal(format!("{other:?}")),
     }
 }
@@ -721,6 +737,7 @@ fn write_error(e: WriteError<DomainError>) -> DomainError {
             ErrorCode::SERVICE_UNAVAILABLE,
             "服务正在关闭，稍后用同一个 op_id 重试",
         ),
+        WriteError::OverBudget => write_timed_out(),
         other => internal(format!("{other:?}")),
     }
 }

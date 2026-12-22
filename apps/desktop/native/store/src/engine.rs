@@ -103,7 +103,7 @@ pub enum WriteError<E> {
     Closed,
     /// 作业返回了错误，已回滚。
     Rejected(E),
-    /// 超出时长预算，已回滚。
+    /// 超出时长预算，已回滚：什么都没写，原样重试可以成功。
     OverBudget,
     /// 作业 panic，已回滚；写线程照常工作。
     Panicked,
@@ -118,15 +118,14 @@ impl<E> WriteError<E> {
     }
 
     /// 对外错误码（00 / 01 的错误目录）。`Rejected` 是作业自己的错误，由调用方映射，这里返回 `None`。
-    /// 超预算、panic、SQLite 错误都是服务自身的缺陷，不是 Agent 能靠重试解决的，统一为 INTERNAL_ERROR。
+    /// 超预算是机器一时慢（已回滚），与准入超时一样可以重试；panic、SQLite 错误是服务自身的缺陷，
+    /// 不是 Agent 能靠重试解决的，统一为 INTERNAL_ERROR。
     pub fn code(&self) -> Option<&'static str> {
         match self {
-            WriteError::Busy => Some("STORE_BUSY"),
+            WriteError::Busy | WriteError::OverBudget => Some("STORE_BUSY"),
             WriteError::Closed => Some("SERVICE_UNAVAILABLE"),
             WriteError::Rejected(_) => None,
-            WriteError::OverBudget | WriteError::Panicked | WriteError::Sqlite(_) => {
-                Some("INTERNAL_ERROR")
-            }
+            WriteError::Panicked | WriteError::Sqlite(_) => Some("INTERNAL_ERROR"),
         }
     }
 }

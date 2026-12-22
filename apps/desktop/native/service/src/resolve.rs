@@ -66,6 +66,7 @@ fn read_error(e: ReadError<DomainError>) -> DomainError {
     match e {
         ReadError::Rejected(e) => e,
         ReadError::Busy => DomainError::new(ErrorCode::STORE_BUSY, "存储繁忙，稍后重试 resolve"),
+        ReadError::OverBudget => crate::write::read_timed_out(),
         other => crate::write::internal(format!("{other:?}")),
     }
 }

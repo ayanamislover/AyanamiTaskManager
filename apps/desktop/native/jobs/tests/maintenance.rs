@@ -415,6 +415,14 @@ fn a_failed_backup_is_reported_and_notified() {
         "{}",
         notices[0].body
     );
+
+    // 总览照着它提醒；之后做成一份备份，提醒就消失（以前会一直挂着：成功的备份不写事件，ATM-T-1323）。
+    let last_backup = || w.svc.ui_overview(&user()).unwrap()["lastBackup"].clone();
+    assert_eq!(last_backup()["type"], "backup.failed");
+    std::fs::remove_file(dir.join("backups")).unwrap();
+    let next = run_once(&w.svc, day(1)).unwrap();
+    assert_eq!((next.daily_created, next.errors.len()), (1, 0), "{next:?}");
+    assert_eq!(last_backup(), Value::Null);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

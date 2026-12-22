@@ -499,6 +499,8 @@ fn write_backup(
     sync_file(&tmp)?;
     let db = dir.join(DB_FILE);
     atm_install_state::durable::rename(&tmp, &db, true)?;
+    // 先压缩再算哈希：登记的 sha256 就是从压缩后的文件读出来的，顺带验过一遍。
+    crate::compact::compact_in_place(&db);
     let (sha256, size_bytes) = hash_file(&db)?;
 
     // 附件根在取得守卫时不存在、之后才出现的，照样核对；不在就是没有附件。

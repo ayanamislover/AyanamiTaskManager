@@ -22,8 +22,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// 恢复时把选中的备份固定多少天（由实现定下：够用户在恢复后发现问题再回退一次）。
 pub const RESTORE_PIN_DAYS: i64 = 30;
-/// 恢复事务的时长预算。
-const RESTORE_BUDGET: Duration = Duration::from_secs(30);
+/// 恢复事务的时长预算。耗时随任务数增长（1300 个任务的项目实测 14 秒），机器忙时还要更久；
+/// 恢复是最后的保险，宁可让别的写入多等一会儿，也不能因为超时恢复不了。
+const RESTORE_BUDGET: Duration = Duration::from_secs(120);
 const LIST_MAX: usize = 200;
 /// 撤回诊断保留的条数。
 pub const WITHDRAWALS_KEPT: usize = 16;

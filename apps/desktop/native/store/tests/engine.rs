@@ -233,6 +233,8 @@ fn a_rejected_or_panicking_write_rolls_back_and_the_writer_survives() {
     .unwrap_err();
     assert!(matches!(e, WriteError::Panicked));
     assert_eq!(e.code(), Some("INTERNAL_ERROR"));
+    // 超预算与准入超时一样：什么都没写，重试可以成功（ATM-T-1301）。
+    assert_eq!(WriteError::<()>::OverBudget.code(), Some("STORE_BUSY"));
     assert!(!has(&store, "p"));
 
     done(store.submit(|tx| put(tx, "after")).unwrap()).unwrap();
