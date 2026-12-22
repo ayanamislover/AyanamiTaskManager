@@ -67,12 +67,15 @@ export function ProjectTaskViews({
   const v = t.tasks.views;
   const timeline = useTimelineEvents((events.data?.events ?? []) as Record<string, unknown>[]);
   const located = useRef<HTMLElement>(null);
-  const found =
-    view === "records" && records.items.some((record: any) => record.key === locatedRecord?.key);
-  // 一次请求只滚一次：列表重画时不会把自己滚开的人又拉回来。
+  const scrolledFor = useRef<object | null>(null);
+  // 那一条真的画出来、这一页也换上来了才滚（任务列表可能还在加载，占着整块地方），所以每次画完都看一眼；
+  // 一次请求只滚一次，不会把自己滚开的人又拉回来。
   useEffect(() => {
-    if (found && !pending) located.current?.scrollIntoView?.({ block: "center" });
-  }, [locatedRecord, found, pending]);
+    if (!locatedRecord || pending || scrolledFor.current === locatedRecord || !located.current)
+      return;
+    scrolledFor.current = locatedRecord;
+    located.current.scrollIntoView?.({ block: "center" });
+  });
   const content = () => {
     if (tasks.isLoading && tasks.items.length === 0) return <LoadingRows count={6} />;
     if (tasks.error && tasks.items.length === 0)
