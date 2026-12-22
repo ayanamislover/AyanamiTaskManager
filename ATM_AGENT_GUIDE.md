@@ -104,7 +104,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 
 ## 检查项与完成
 
-- `complete` 可以同时带 `note`、`evidence` 和 `checklist`。`checklist[].item` 写检查项 id、从 1 开始的序号或标题（标题重名时报 `VALIDATION_ERROR` 并列出候选）。
+- 每种操作都可以带 `note`，记成这个任务的一条进度（`review_request` 的 `note` 是重新评估，见「复核」）。`complete` 另可带 `evidence` 和 `checklist`。`checklist[].item` 写检查项 id、从 1 开始的序号或标题（标题重名时报 `VALIDATION_ERROR` 并列出候选）。
 - 单独改检查项用 `operation: "checklist"`：只有一条且没带 `expected_version` 时按单条处理，单条的版本参数叫 `expected_checklist_version`，比的是检查项自己的版本；多条时 `expected_version` 比的是任务版本，整批要么都成功要么都不写。旧名 `checklist_single`、`checklist_batch` 照收，回执里的 `deprecations` 会说明该换成什么。
 - 多条检查项只有版本问题时报 `VERSION_CONFLICT`（可重试）；还有别的问题时报 `COMPLETION_GATE_FAILED`，汇总全部原因。
 - 验收已经完成时，一次 `verify_and_complete` 就够，不必拆成 `verify`、`complete` 两次；它照样过完成闸门。
@@ -297,25 +297,25 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 
 > 由 `atm-http` 的 task_patch 映射生成（`write::COMMON`、`write::operation_fields`、`write::COMPOSITE`）。
 
-单条直接把字段写在顶层：`{task_key, operation, …}`；多条放进 `items`，每条同形，两种写法不能混用。每条都能写的字段：`task_key`、`operation`、`expected_version`、`takeover_stale`。
+单条直接把字段写在顶层：`{task_key, operation, …}`；多条放进 `items`，每条同形，两种写法不能混用。每条都能写的字段：`task_key`、`operation`、`expected_version`、`takeover_stale`、`note`。
 
 | operation | 额外字段（粗体必填） | 只能单条 |
 | --- | --- | --- |
-| `start` | `note` |  |
-| `complete` | `note`、`evidence`、`checklist` |  |
+| `start` | — |  |
+| `complete` | `evidence`、`checklist` |  |
 | `verify` | — |  |
 | `verify_and_complete` | — | 是 |
 | `block` | **`blocked_reason`** |  |
 | `wait_user` | **`waiting_for`** |  |
 | `wait_agent` | **`waiting_for`** |  |
 | `ready` | — |  |
-| `release` | `note` |  |
-| `claim` | `note` |  |
+| `release` | — |  |
+| `claim` | — |  |
 | `cancel` | `cancel_reason`、`duplicate_of`、`superseded_by` |  |
 | `reopen` | — |  |
 | `edit` | `title`、`description`、`acceptance`、`target_date`、`parent_key`、`assignee_agent_id`、`depends_on`、`discovered_from`、`expected_fields` |  |
 | `checklist` | `checklist`、`evidence` | 是 |
-| `review_request` | **`parent_checklist_id`**、**`expected_parent_checklist_version`**、**`candidate_hashes`**、`scenario`、`risk`、`note` | 是 |
+| `review_request` | **`parent_checklist_id`**、**`expected_parent_checklist_version`**、**`candidate_hashes`**、`scenario`、`risk` | 是 |
 | `review_submit` | **`request_key`**、**`verdict`**、**`candidate_hashes`**、**`evidence`**、`followups` | 是 |
 
 只能单条的操作不放进多条的 `items`，也不收 `takeover_stale`。旧名 `checklist_single`、`checklist_batch` 照收，等同于 `checklist`（按条数分派）。

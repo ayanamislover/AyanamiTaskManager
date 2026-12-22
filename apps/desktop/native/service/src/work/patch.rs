@@ -74,7 +74,7 @@ pub struct PatchItem {
     pub superseded_by: Option<Option<String>>,
     pub edit: EditFields,
     pub expected_fields: Option<ExpectedFields>,
-    /// complete 一步写全（R11 P1-1 第 4 条）：同一事务里写一条任务进度。
+    /// 任何操作都能顺手说一句：同一事务里写一条任务进度。
     pub note: Option<String>,
     /// complete 附带的证据，随 note 的那条进度落库（没给 note 时进度摘要用 [`COMPLETE_NOTE`]）。
     pub evidence: Option<Vec<Evidence>>,
@@ -149,6 +149,17 @@ fn check_text(field: &str, value: &str, max: usize) -> Result<(), DomainError> {
     Ok(())
 }
 
+/// 随操作带的 note：去首尾空白后 1–500。
+pub(crate) fn check_note(note: Option<&str>) -> Result<(), DomainError> {
+    let Some(note) = note.map(js_trim) else {
+        return Ok(());
+    };
+    if note.is_empty() {
+        return Err(invalid_argument("note", "note 不能为空白；不需要时省略它"));
+    }
+    check_text("note", note, 500)
+}
+
 pub(crate) fn check_date(field: &str, value: &str) -> Result<(), DomainError> {
     let ok = value.len() == 10
         && atm_domain::time::Timestamp::parse(&format!("{value}T00:00:00.000Z")).is_some();
@@ -185,14 +196,7 @@ fn validate_item(item: &PatchItem) -> Result<(), DomainError> {
             }
         }
     }
-    // ATM-T-1212：start、claim、release 也收 note（一条进度）；evidence 与 checklist 仍只给 complete。
-    if !matches!(
-        op,
-        Operation::Complete | Operation::Start | Operation::Claim | Operation::Release
-    ) && item.note.is_some()
-    {
-        return Err(unexpected("note"));
-    }
+    // note 每个操作都收（一条进度）；evidence 与 checklist 只给 complete。
     if op != Operation::Complete {
         for (field, given) in [
             ("evidence", item.evidence.is_some()),
@@ -203,13 +207,7 @@ fn validate_item(item: &PatchItem) -> Result<(), DomainError> {
             }
         }
     }
-    if let Some(note) = &item.note {
-        let note = js_trim(note);
-        if note.is_empty() {
-            return Err(invalid_argument("note", "note 不能为空白；不需要时省略它"));
-        }
-        check_text("note", note, 500)?;
-    }
+    check_note(item.note.as_deref())?;
     if let Some(list) = &item.evidence {
         checked_evidence("evidence", EvidenceSite::Progress, list)?;
     }
@@ -462,7 +460,6 @@ fn apply(
         Operation::Claim | Operation::Start => {
             start_preconditions(w, &task, &key, item.takeover_stale)?;
             claim_and_start(w, &mut task, target, op, &key)?;
-            op_note(w, &task, &key, item)?;
         }
         Operation::Release => {
             let claim = task.claim();
@@ -486,7 +483,6 @@ fn apply(
                 Value::Null,
                 false,
             )?;
-            op_note(w, &task, &key, item)?;
             w.session_effect(&task.id, SessionEffect::Idle)?;
         }
         Operation::Ready => {
@@ -634,6 +630,10 @@ fn apply(
             edit(w, &mut task, &key, item, &before, merge.as_ref())?;
         }
     }
+    // complete 的 note 与 evidence 合成一条，已经写过（complete_note）。
+    if op != Operation::Complete {
+        op_note(w, &task, &key, item.note.as_deref())?;
+    }
 
     // W-040：写之前的父链；改父时新父链由 edit 自己登记。
     if let Some(parent) = parent_before {
@@ -706,9 +706,14 @@ pub(crate) fn complete_write(
     w.session_effect(&task.id, SessionEffect::Idle)
 }
 
-/// start、claim、release 带的 note：状态写入之后记一条进度（同一事务，不推版本；ATM-T-1212）。
-fn op_note(w: &mut Work<'_>, task: &Task, key: &str, item: &PatchItem) -> Result<(), DomainError> {
-    let Some(note) = item.note.as_deref() else {
+/// 操作带的 note：记成这个任务的一条进度（同一事务，不推版本；ATM-T-1212）。
+pub(crate) fn op_note(
+    w: &mut Work<'_>,
+    task: &Task,
+    key: &str,
+    note: Option<&str>,
+) -> Result<(), DomainError> {
+    let Some(note) = note else {
         return Ok(());
     };
     w.add_progress(
@@ -1435,6 +1440,8 @@ pub struct VerifyAndComplete {
     pub task_key: String,
     /// 比的是目标任务版本（W-051）。R11 P1-1：本 lineage 持有领取（含这次自动 start 拿到）时可省略。
     pub expected_version: Option<i64>,
+    /// 记成这个任务的一条进度。
+    pub note: Option<String>,
 }
 
 /// W-052：verify（不在 VERIFYING 时）→ 在 VERIFYING 上求完成门 → DONE，一个事务。
@@ -1504,6 +1511,7 @@ pub(crate) fn verify_and_complete(
     let target = resolve(Operation::Complete, task.state, false)
         .map_err(|e| invalid_transition(&key, e, false))?;
     check_gate(w, &task, &key, false)?;
+    op_note(w, &task, &key, req.note.as_deref())?;
     let before = task.clone();
     let mut extra = json!({ "operation": OPERATION, "composite": true });
     if let Some(seq) = verification_sequence {

@@ -588,6 +588,7 @@ impl Surface {
                 let req = VerifyAndComplete {
                     task_key: first.str("task_key").unwrap_or_default(),
                     expected_version: first.int("expected_version"),
+                    note: first.str("note"),
                 };
                 let written = self.svc.verify_and_complete(p, &place.target, req)?;
                 self.ack(&place, "work.verify-and-complete", &written)
@@ -621,6 +622,7 @@ impl Surface {
                     reviewed_hashes: hashes(&first, &path(0, "candidate_hashes"))?,
                     evidence: evidence(first.get("evidence")).unwrap_or_default(),
                     followups: first.strs("followups"),
+                    note: first.str("note"),
                 };
                 let written = self.svc.submit_review(p, &place.target, req)?;
                 self.ack(&place, "review.submit", &written)
@@ -699,6 +701,7 @@ impl Surface {
                 legacy_version_name: legacy && expected_version.is_some(),
                 status: c.status,
                 evidence: c.evidence,
+                note: a.str("note"),
             };
             let w = self.svc.update_checklist(p, &place.target, req)?;
             (w, "checklist.update")
@@ -723,6 +726,7 @@ impl Surface {
                         evidence: c.evidence,
                     })
                     .collect(),
+                note: a.str("note"),
             };
             let w = self.svc.update_checklist_batch(p, &place.target, req)?;
             (w, "checklist.update.batch")
@@ -1048,12 +1052,14 @@ pub const COMPOSITE: &[&str] = &[
     "checklist_batch",
 ];
 
-/// 每条 item 都能写的字段。
+/// 每条 item 都能写的字段。`note` 记成这个任务的一条进度（review_request 的是重新评估）：有的操作收、有的不收，
+/// Agent 记不住，照 fix 去掉重发时那句说明就丢了。
 pub const COMMON: &[&str] = &[
     "task_key",
     "operation",
     "expected_version",
     "takeover_stale",
+    "note",
 ];
 
 /// 一个 operation 额外接受的字段，与其中必填的。
@@ -1061,9 +1067,7 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
     match op {
         "block" => (&["blocked_reason"], &["blocked_reason"]),
         "wait_agent" | "wait_user" => (&["waiting_for"], &["waiting_for"]),
-        "complete" => (&["note", "evidence", "checklist"], &[]),
-        // ATM-T-1212：开工、领取、释放时顺手说一句，记成这个任务的一条进度。
-        "start" | "claim" | "release" => (&["note"], &[]),
+        "complete" => (&["evidence", "checklist"], &[]),
         "cancel" => (&["cancel_reason", "duplicate_of", "superseded_by"], &[]),
         "edit" => (
             &[
@@ -1086,7 +1090,6 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
                 "candidate_hashes",
                 "scenario",
                 "risk",
-                "note",
             ],
             &[
                 "parent_checklist_id",

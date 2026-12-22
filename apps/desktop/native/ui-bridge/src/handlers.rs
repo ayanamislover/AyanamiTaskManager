@@ -700,6 +700,7 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
                 legacy_version_name: false,
                 status,
                 evidence,
+                note: None,
             };
             let w = s.update_checklist(p, &target, r).map_err(svc)?;
             Ok(Reply::ok(without(w.result, &["taskKey"])))

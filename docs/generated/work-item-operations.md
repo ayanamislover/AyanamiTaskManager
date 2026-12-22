@@ -96,25 +96,25 @@
 
 > 由 `atm-http` 的 task_patch 映射生成（`write::COMMON`、`write::operation_fields`、`write::COMPOSITE`）。
 
-单条直接把字段写在顶层：`{task_key, operation, …}`；多条放进 `items`，每条同形，两种写法不能混用。每条都能写的字段：`task_key`、`operation`、`expected_version`、`takeover_stale`。
+单条直接把字段写在顶层：`{task_key, operation, …}`；多条放进 `items`，每条同形，两种写法不能混用。每条都能写的字段：`task_key`、`operation`、`expected_version`、`takeover_stale`、`note`。
 
 | operation | 额外字段（粗体必填） | 只能单条 |
 | --- | --- | --- |
-| `start` | `note` |  |
-| `complete` | `note`、`evidence`、`checklist` |  |
+| `start` | — |  |
+| `complete` | `evidence`、`checklist` |  |
 | `verify` | — |  |
 | `verify_and_complete` | — | 是 |
 | `block` | **`blocked_reason`** |  |
 | `wait_user` | **`waiting_for`** |  |
 | `wait_agent` | **`waiting_for`** |  |
 | `ready` | — |  |
-| `release` | `note` |  |
-| `claim` | `note` |  |
+| `release` | — |  |
+| `claim` | — |  |
 | `cancel` | `cancel_reason`、`duplicate_of`、`superseded_by` |  |
 | `reopen` | — |  |
 | `edit` | `title`、`description`、`acceptance`、`target_date`、`parent_key`、`assignee_agent_id`、`depends_on`、`discovered_from`、`expected_fields` |  |
 | `checklist` | `checklist`、`evidence` | 是 |
-| `review_request` | **`parent_checklist_id`**、**`expected_parent_checklist_version`**、**`candidate_hashes`**、`scenario`、`risk`、`note` | 是 |
+| `review_request` | **`parent_checklist_id`**、**`expected_parent_checklist_version`**、**`candidate_hashes`**、`scenario`、`risk` | 是 |
 | `review_submit` | **`request_key`**、**`verdict`**、**`candidate_hashes`**、**`evidence`**、`followups` | 是 |
 
 只能单条的操作不放进多条的 `items`，也不收 `takeover_stale`。旧名 `checklist_single`、`checklist_batch` 照收，等同于 `checklist`（按条数分派）。

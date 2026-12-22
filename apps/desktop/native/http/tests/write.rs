@@ -883,7 +883,7 @@ fn review_request_and_submit_map_their_fields() {
         "atm_task_patch",
         json!({"session": reviewer, "task_key": review, "operation": "review_submit", "expected_version": 2,
                "request_key": request, "verdict": "approved", "candidate_hashes": {"source": "abcdef1"},
-               "evidence": [{"kind": "test_result", "value": "评审通过"}]}),
+               "evidence": [{"kind": "test_result", "value": "评审通过"}], "note": "只看了增量"}),
     ))
     .clone();
     let types: Vec<&str> = done["entities"]

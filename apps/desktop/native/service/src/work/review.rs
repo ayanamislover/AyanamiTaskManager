@@ -13,8 +13,8 @@ use super::checklist::{self, checklist_conflict, status_str};
 use super::core::{Task, Work, db, invalid_argument, with_next};
 use super::create::{self, CreateItem, Internal};
 use super::patch::{
-    check_gate, checked_evidence, claim_not_owned, complete_write, invalid_transition,
-    version_required,
+    check_gate, check_note, checked_evidence, claim_not_owned, complete_write, invalid_transition,
+    op_note, version_required,
 };
 use crate::review_rounds;
 use crate::write::internal;
@@ -104,6 +104,8 @@ pub struct ReviewSubmit {
     /// ATM-T-1278：非阻塞的发现，每条建一个跟进任务。APPROVED_WITH_FOLLOWUPS 必带，CHANGES_REQUESTED 可带，
     /// APPROVED 不收。
     pub followups: Vec<String>,
+    /// 记成 Review 任务的一条进度。
+    pub note: Option<String>,
 }
 
 pub const MAX_FOLLOWUPS: usize = 20;
@@ -153,6 +155,7 @@ pub(crate) fn validate_request(req: &ReviewRequest) -> Result<ReviewRequest, Dom
 pub(crate) fn validate_submit(req: &ReviewSubmit) -> Result<ReviewSubmit, DomainError> {
     let reviewed_hashes = hashes("reviewed_hashes", &req.reviewed_hashes)?;
     let evidence = checked_evidence("evidence", EvidenceSite::ReviewSubmit, &req.evidence)?;
+    check_note(req.note.as_deref())?;
     let followups = req
         .followups
         .iter()
@@ -990,6 +993,7 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
     }
 
     // 3. Review 任务 DONE（C-03 清领取），会话 IDLE。
+    op_note(w, &review, &review_key, req.note.as_deref())?;
     let before = review.clone();
     review.last_evidence_at = Some(w.now_iso.clone());
     complete_write(

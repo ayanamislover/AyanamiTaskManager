@@ -41,7 +41,7 @@ stdio MCP 由原生转发程序 `atm-mcp.exe` 承担：它每次请求都重新�
 3. 选择 `READY` 工作项后，`atm_task_patch(task_key, operation: "start")`：`start` 即领取并开工。
 4. 只在阶段完成、进度显著变化、出现阻塞/等待或产生关键证据时调用 `atm_progress_add`；`summary` 最长 500 字，应写清结果与下一步而不是拆成多次短更新。
 5. 决策、约束、事实、风险、参考和经验写入 `atm_record`；使用 ATM 时遇到产品问题写 `atm_record(kind: "ATM_FEEDBACK")`。
-6. 完成任务时 `complete`（可同时带 `note`、`evidence`、`checklist`）；会话结束必须调用 `atm_end`。
+6. 完成任务时 `complete`（可同时带 `evidence`、`checklist`）；每种操作都可以带 `note`，记成这个任务的一条进度；会话结束必须调用 `atm_end`。
 
 正常开工不要在 `atm_begin` 后紧接 `atm_brief`。只有发生上下文压缩、长时间离开，或明确需要恢复 working set 时才调用 `atm_brief`；Claude Code 上它可以不带任何参数；begin 回执里有 `session_required` 的客户端（Codex、Claude 桌面版等）带上 `session`。需要增量时用 `atm_brief(since_seq)`。
 
