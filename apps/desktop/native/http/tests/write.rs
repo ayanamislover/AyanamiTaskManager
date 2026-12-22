@@ -4,6 +4,8 @@
 
 mod support;
 
+use atm_domain::work::Status;
+use atm_http::tools;
 use serde_json::{Value, json};
 use support::*;
 
@@ -75,6 +77,36 @@ fn an_empty_or_null_string_clears_a_nullable_field() {
             Value::Null,
             "{cleared:?}"
         );
+    }
+}
+
+/// 建任务发布的状态正好是真收的那几个：照工具描述写就能成功，建出来就是写的那个状态。
+#[test]
+fn the_published_create_statuses_are_the_accepted_ones() {
+    let w = world("write-create-status");
+    let schema = tools::TASK_CREATE.input_schema();
+    let published = &schema["properties"]["items"]["items"]["properties"]["status"]["enum"];
+    assert_eq!(published, &json!(["BACKLOG", "READY", "IN_PROGRESS"]));
+    for status in Status::ALL {
+        let r = call(
+            &w,
+            "core",
+            "atm_task_create",
+            json!({"session": w.session, "items": [{"title": status.as_str(), "status": status.as_str()}]}),
+        );
+        if published.as_array().unwrap().contains(&json!(status)) {
+            let key = ok(&r)["refs"]["1"].as_str().unwrap();
+            assert_eq!(task(&w, key)["status"], json!(status));
+        } else {
+            // 出路直接写明能写哪几个。
+            let why = err(&r)["fix"]["why"].as_str().unwrap();
+            assert!(why.contains("BACKLOG / READY / IN_PROGRESS"), "{r}");
+        }
+    }
+    // 列任务按状态过滤收全部状态，自己写全，不指向建任务的那张短表。
+    let listing = tools::TASK_LIST.description();
+    for status in Status::ALL {
+        assert!(listing.contains(status.as_str()), "{status:?}: {listing}");
     }
 }
 

@@ -12,7 +12,7 @@
 
 | Profile | 发布 | 只收不发布 | 字节 | 预算 | 余量 | tools SHA-256 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `core` | 9 | 2 | 16,157 | 16,180 | 23 | `1ce419c399ed8ecb5813e05057229188f071cf8318d3607597e9c58243bc50a1` |
+| `core` | 9 | 2 | 16,071 | 16,180 | 109 | `e6e8adf0d7903d3182c529bf5103bb7f4a1a945563f4dcff01b175954ef022d9` |
 | `memory` | 4 | 2 | 4,709 | 9,728 | 5,019 | `80d598d19a36ae8343638f594331740de76f2bd4ee58e3569d7dc62ac647e702` |
 | `actions` | 1 | 10 | 4,189 | 9,728 | 5,539 | `2264d8c4ec11146a0d7fe8d46573ed671358990d4176c8fa65a2dbc5f4c13542` |
 
@@ -38,7 +38,7 @@
 | `core` | `atm_brief` | true | false | `db1b77649b387460` |
 | `core` | `atm_task_list` | true | false | `9d674ccc0dd39a56` |
 | `core` | `atm_task_get` | true | false | `d93c8c56186a8ba5` |
-| `core` | `atm_task_create` | false | false | `2501824e6ed6fe88` |
+| `core` | `atm_task_create` | false | false | `8a080feb0126c0e8` |
 | `core` | `atm_task_patch` | false | true | `6fe63cd420fb3b6b` |
 | `core` | `atm_progress_add` | false | false | `ac2befed3341bdd8` |
 | `core` | `atm_record` | false | false | `1ad851873902768d` |
@@ -71,7 +71,7 @@
 
 ### `atm_task_list`
 
-分页列任务；最近动过的在前用 sort=updated_desc；project 写 * 跨全部项目；query 可写一串任务 key。status 写 open、closed、all 或具体状态（同 atm_task_create 的 status）；mine:true 只列本会话持有的；view=reconcile 时只看 include_active、limit、cursor、field_mask。 参数：project≤20；session≤128；ready_only 默认 false；mine 默认 false；status≤100；owner≤128；parent_key≤40；milestone_id≤128；query≤500；view=core|context|full|reconcile，默认 core；sort=priority|updated_desc；include_active 默认 false；field_mask 最多 20 项；field_mask[]≤64；limit=1–100，默认 10；cursor≤4000；max_chars=500–50000，默认 12000。
+分页列任务；最近动过的在前用 sort=updated_desc；project 写 * 跨全部项目；query 可写一串任务 key。status 写 open、closed、all 或 BACKLOG、READY、CLAIMED、IN_PROGRESS、BLOCKED、WAITING_AGENT、WAITING_USER、VERIFYING、DONE、CANCELLED；mine:true 只列本会话持有的；view=reconcile 时只看 include_active、limit、cursor、field_mask。 参数：project≤20；session≤128；ready_only 默认 false；mine 默认 false；status≤100；owner≤128；parent_key≤40；milestone_id≤128；query≤500；view=core|context|full|reconcile，默认 core；sort=priority|updated_desc；include_active 默认 false；field_mask 最多 20 项；field_mask[]≤64；limit=1–100，默认 10；cursor≤4000；max_chars=500–50000，默认 12000。
 
 ### `atm_task_get`
 
@@ -79,7 +79,7 @@
 
 ### `atm_task_create`
 
-批量建任务，默认 READY（还没整理好的显式写 BACKLOG，写 IN_PROGRESS 则建好即由本会话开工）。depends_on 与 parent 可以写已有任务 key，也可以写本批序号（"1" 起）或 client_ref。回执带 refs（client_ref→key）与检查项 id。例：{items:[{title:"A"},{title:"B",depends_on:["1"]}]} 必填：items。 参数：items 最多 50 项；items[] 每项必填 title；items[].title≤400；items[].client_ref≤100；items[].depends_on 最多 50 项；items[].depends_on[]≤100；items[].parent≤100；items[].status=BACKLOG|READY|CLAIMED|IN_PROGRESS|BLOCKED|WAITING_AGENT|WAITING_USER|VERIFYING|DONE|CANCELLED，默认 READY；items[].type=EPIC|TASK|SUBTASK|BUG|RESEARCH|REVIEW，默认 TASK；items[].priority=LOW|NORMAL|HIGH|CRITICAL，默认 NORMAL；items[].description≤50000；items[].acceptance 最多 100 项；items[].acceptance[]≤1000；items[].checklist 最多 100 项；items[].checklist[] 每项必填 title；items[].checklist[].title≤400；items[].checklist[].evidence_required 默认 false；items[].checklist[].weight=0.001–1000；items[].objective_id≤128；items[].milestone_id≤128；items[].discovered_from≤100；items[].weight=0.001–1000；items[].target_date≤10；items[].verification_required 默认 false；items[].assignee_agent_id≤128；project≤20；session≤128；op_id≤128。
+批量建任务，默认 READY（还没整理好的显式写 BACKLOG，写 IN_PROGRESS 则建好即由本会话开工）。depends_on 与 parent 可以写已有任务 key，也可以写本批序号（"1" 起）或 client_ref。回执带 refs（client_ref→key）与检查项 id。例：{items:[{title:"A"},{title:"B",depends_on:["1"]}]} 必填：items。 参数：items 最多 50 项；items[] 每项必填 title；items[].title≤400；items[].client_ref≤100；items[].depends_on 最多 50 项；items[].depends_on[]≤100；items[].parent≤100；items[].status=BACKLOG|READY|IN_PROGRESS，默认 READY；items[].type=EPIC|TASK|SUBTASK|BUG|RESEARCH|REVIEW，默认 TASK；items[].priority=LOW|NORMAL|HIGH|CRITICAL，默认 NORMAL；items[].description≤50000；items[].acceptance 最多 100 项；items[].acceptance[]≤1000；items[].checklist 最多 100 项；items[].checklist[] 每项必填 title；items[].checklist[].title≤400；items[].checklist[].evidence_required 默认 false；items[].checklist[].weight=0.001–1000；items[].objective_id≤128；items[].milestone_id≤128；items[].discovered_from≤100；items[].weight=0.001–1000；items[].target_date≤10；items[].verification_required 默认 false；items[].assignee_agent_id≤128；project≤20；session≤128；op_id≤128。
 
 ### `atm_task_patch`
 

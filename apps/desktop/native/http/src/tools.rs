@@ -41,18 +41,8 @@ const FIELD_MASK: Ty = Ty::List {
     of: &Ty::Str { max: 64 },
     max: 30,
 };
-const STATUSES: &[&str] = &[
-    "BACKLOG",
-    "READY",
-    "CLAIMED",
-    "IN_PROGRESS",
-    "BLOCKED",
-    "WAITING_AGENT",
-    "WAITING_USER",
-    "VERIFYING",
-    "DONE",
-    "CANCELLED",
-];
+/// 建任务能直接写的状态。其余的要靠 atm_task_patch 的操作达到：发布出去只会让整批被拒。
+const CREATE_STATUSES: &[&str] = &["BACKLOG", "READY", "IN_PROGRESS"];
 const EVIDENCE_KINDS: &[&str] = &[
     "git_sha",
     "atm_record",
@@ -258,7 +248,7 @@ static TASK_LIST_FIELDS: [Field; 16] = [
 
 pub static TASK_LIST: Tool = Tool {
     name: "atm_task_list",
-    summary: "分页列任务；最近动过的在前用 sort=updated_desc；project 写 * 跨全部项目；query 可写一串任务 key。status 写 open、closed、all 或具体状态（同 atm_task_create 的 status）；mine:true 只列本会话持有的；view=reconcile 时只看 include_active、limit、cursor、field_mask。",
+    summary: "分页列任务；最近动过的在前用 sort=updated_desc；project 写 * 跨全部项目；query 可写一串任务 key。status 写 open、closed、all 或 BACKLOG、READY、CLAIMED、IN_PROGRESS、BLOCKED、WAITING_AGENT、WAITING_USER、VERIFYING、DONE、CANCELLED；mine:true 只列本会话持有的；view=reconcile 时只看 include_active、limit、cursor、field_mask。",
     fields: &TASK_LIST_FIELDS,
     check: None,
     read_only: true,
@@ -317,7 +307,7 @@ static CREATE_ITEM: [Field; 21] = [
         },
     ),
     Field::new("parent", Ty::Text { max: 100 }),
-    Field::new("status", Ty::Enum(STATUSES)).default("\"READY\""),
+    Field::new("status", Ty::Enum(CREATE_STATUSES)).default("\"READY\""),
     Field::new(
         "type",
         Ty::Enum(&["EPIC", "TASK", "SUBTASK", "BUG", "RESEARCH", "REVIEW"]),
