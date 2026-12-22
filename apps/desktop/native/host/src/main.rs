@@ -371,7 +371,7 @@ fn real_main() -> i32 {
         atm_install_state::product_version(&layout.app_dir).unwrap_or_else(|| "dev".into());
     // lifecycle（W5g）：只有主实例记；上次没有干净退出就在这里报出来。
     let lifecycle = lifecycle::install(layout.v3_root.join("logs"), &version);
-    lifecycle::install_panic_hook();
+    lifecycle::install_panic_hook(layout.v3_root.clone());
     lifecycle.start(parsed.background, parsed.agent_wake);
     // 保活（方案 §5、B1）：只有用户自己的启动才算数。登录自启与保活任务都是 `--background`，
     // Agent 唤醒和 setup 拉起也不是用户的意思。

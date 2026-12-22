@@ -38,10 +38,13 @@ fn run(svc: &Service, rx: &Receiver<Msg>, stopped: &AtomicBool) {
         }
         match capture_once(svc, &signal) {
             Ok(report) if !report.errors.is_empty() => {
-                eprintln!("atm-runtime: metrics.capture: {}", report.errors.join("; "));
+                atm_domain::diag::emit(&format!(
+                    "atm-runtime: metrics.capture: {}",
+                    report.errors.join("; ")
+                ));
             }
             Ok(_) => {}
-            Err(e) => eprintln!("atm-runtime: metrics.capture failed: {e}"),
+            Err(e) => atm_domain::diag::emit(&format!("atm-runtime: metrics.capture failed: {e}")),
         }
     }
 }

@@ -85,10 +85,10 @@ AyanamiTaskManager.exe --cli doctor --offline
 
 桌面主实例在 `%LOCALAPPDATA%\AyanamiTaskManager3\logs` 保存 `lifecycle.ndjson`（含轮转文件，最多 3 × 256 KiB）和 `lifecycle-state.json`；`%LOCALAPPDATA%\AyanamiTaskManager\logs` 里的 `lifecycle-core*` 与 `lifecycle.ndjson` 是 2.x 和 1.x 留下的旧记录：
 
-- `startup` / `ready`：本次进程及启动方式；每分钟 `heartbeat` 记录进程 RSS 与最后存活时间。
+- `startup` / `ready`：本次进程及启动方式。`heartbeat` 每分钟刷新 `lifecycle-state.json` 里的最后存活时间，每小时在 `lifecycle.ndjson` 留一条（带进程 RSS）。
 - `shutdown.begin` / `shutdown.complete` / `exit`：正常退出链。退出码为 0 且服务关闭成功，才记录 `clean=true`。
 - `session-end`：Windows 正在结束会话（关机、重启或注销）。系统随后很快终止进程，退出链往往来不及走完，所以这一条是收到通知时同步写下的最后标记。
-- `exception` / `bootstrap.failed`：异常类型、错误码与消息指纹；不保存原始异常消息、堆栈、令牌或任务正文，也不吞掉未捕获异常。
+- `exception` / `bootstrap.failed`：异常类型、位置（`location`，文件名与行号）、错误码与消息指纹；不保存原始异常消息、堆栈、令牌或任务正文，也不吞掉未捕获异常。同一目录的 `host.log` 里有一行 `panic at <文件>:<行>`；消息只在它是源码里写死的文字时才记。
 - `previous.unclean`：下一次启动发现上个主实例缺少正常退出记录。可能是外部终止、断电或崩溃，**它本身不是根因**。日志不可写或磁盘已满时也可能缺少证据。
 - `previous.session-end`：上个主实例的最后标记是 `session-end`，即它是随 Windows 关机/注销结束的。这是**已解释**的终止，不记 `previous.unclean`；证据字段（`previousRunId`、`previousPid`、`previousAt`）保持一致，只是结论不同。若关机被取消、进程继续运行，之后任何一条记录（最迟一分钟后的 `heartbeat`）都会覆盖该标记，真正的外部终止仍然记 `previous.unclean`。
 
