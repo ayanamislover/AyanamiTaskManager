@@ -14,6 +14,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use atm_install_state::ipc;
+use atm_install_state::procs::{self, Proc};
 use serde_json::Value;
 
 const HOST: &str = env!("CARGO_BIN_EXE_AyanamiTaskManager");
@@ -226,12 +227,30 @@ fn port_of(descriptor: &Value) -> u16 {
         .expect("daemon.json endpoint")
 }
 
-fn children_of(pid: u32) -> Vec<String> {
-    atm_install_state::procs::snapshot()
-        .into_iter()
-        .filter(|p| p.parent == pid && p.pid != pid)
-        .map(|p| format!("{} {:?}", p.pid, p.image))
+/// 快照里这个进程的子进程。PID 会复用：早已退出的进程用过同一个 PID 时，它留下的子进程父 PID 也对得上
+/// （CI 上把 VS 的 vctip.exe 算成了宿主的），所以只认启动时间不早于它的。
+fn children_in(snapshot: &[Proc], pid: u32) -> Vec<&Proc> {
+    let born = snapshot
+        .iter()
+        .find(|p| p.pid == pid)
+        .map_or(0, Proc::started_at_ms);
+    snapshot
+        .iter()
+        .filter(|p| p.parent == pid && p.pid != pid && p.started_at_ms() >= born)
         .collect()
+}
+
+#[test]
+fn a_child_older_than_its_parent_belongs_to_an_earlier_owner_of_the_pid() {
+    let proc = |pid, parent, seconds: u64| Proc {
+        pid,
+        parent,
+        image: None,
+        created: 133_000_000_000_000_000 + seconds * 10_000_000,
+    };
+    let snapshot = [proc(10, 4, 100), proc(11, 10, 90), proc(12, 10, 110)];
+    let children: Vec<u32> = children_in(&snapshot, 10).iter().map(|p| p.pid).collect();
+    assert_eq!(children, [12]);
 }
 
 fn quit_and_wait(sandbox: &Sandbox, Running(child): &mut Running) -> Option<i32> {
@@ -293,7 +312,8 @@ fn the_service_runs_inside_the_host_process() {
     assert_eq!(answer["instanceId"], started["instanceId"]);
 
     // 单进程：没有 Node core、没有 atm-core.exe，也没有别的子进程（后台启动不建 WebView2）。
-    let children = children_of(pid);
+    let snapshot = procs::snapshot();
+    let children = children_in(&snapshot, pid);
     assert!(children.is_empty(), "the host has children: {children:?}");
 
     // host.json 与宿主日志在 N；旧根 L 一个文件也没写。

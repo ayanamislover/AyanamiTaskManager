@@ -76,6 +76,7 @@ fn submit(request_key: &str, review: &str, verdict: Verdict, followups: &[&str])
             note: None,
         }],
         followups: followups.iter().map(|f| (*f).to_owned()).collect(),
+        note: None,
     }
 }
 

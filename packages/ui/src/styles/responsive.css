@@ -41,10 +41,13 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
-@media (min-width: 1101px) and (max-width: 1540px) {
+/* 默认窗口（1440 宽）五张排一行，任务表才露得出来；再窄长标题会戳出卡片，才折成 3+2。 */
+@media (min-width: 1101px) and (max-width: 1279px) {
   .atm-metrics.five {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+}
+@media (min-width: 1101px) and (max-width: 1540px) {
   .atm-project-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }

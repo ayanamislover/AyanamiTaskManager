@@ -263,7 +263,8 @@ describe("UI foundation boundaries", () => {
       expect(app).not.toContain(duplicate);
     }
     expect(project).toContain('queryKey: ["events", project.code]');
-    expect(project).toContain("client.events(project.code, 0, 100)");
+    // 不带 since 才是最新的一页：带 0 会永远停在项目最早的 100 条（ATM-T-1328）。
+    expect(project).toContain("client.events(project.code, undefined, 100)");
   });
 
   it("app 使用提取后的 Settings feature，而不是保留业务查询与策略面板", () => {

@@ -629,6 +629,7 @@ impl ReviewDispatcher {
                     note: Some(format!("ATM 评审派单：{}", config.engine.as_str())),
                 }],
                 followups,
+                note: None,
             },
         );
         if let Err(e) = submitted {

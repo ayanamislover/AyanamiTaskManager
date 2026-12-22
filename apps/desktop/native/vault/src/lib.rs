@@ -23,6 +23,7 @@ pub mod clipboard;
 pub mod codec;
 pub mod digest;
 pub mod enc;
+pub mod fold;
 pub mod inject;
 pub mod intake;
 pub mod json;

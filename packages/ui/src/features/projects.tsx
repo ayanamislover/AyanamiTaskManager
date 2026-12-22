@@ -26,6 +26,7 @@ import { AGENT_CLIENT_NAMES, useI18n } from "../i18n/index.js";
 import { Status, formatTime, statusLabel } from "../presentation.js";
 import { useProjectOrder, useProjectReorder } from "../project-order.js";
 import { DeletedBackupRecovery } from "./deleted-backup-recovery.js";
+import { copyAndNotify } from "./mobile-sync-support.js";
 
 export function ProjectWizard({
   client,
@@ -233,7 +234,15 @@ export function ProjectWizard({
                     <button
                       className="atm-button"
                       disabled={!configs.data || !desktop.copyText}
-                      onClick={() => void desktop.copyText!(configs.data!.stdio)}
+                      onClick={() =>
+                        void copyAndNotify(
+                          desktop,
+                          configs.data!.stdio,
+                          i18n.t.settings.mcp.copied(t.copyConfig),
+                          notify,
+                          i18n,
+                        )
+                      }
                     >
                       {t.copyConfig}
                     </button>

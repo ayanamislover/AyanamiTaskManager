@@ -184,9 +184,9 @@ pub struct Rejected {
     pub problems: Vec<Problem>,
     /// 每个问题都能按 `did_you_mean` 自动更正时，更正后的完整参数（`fix.call` 用）；否则 `None`。
     pub corrected: Option<Map<String, Value>>,
-    /// 问题全是工具不收的参数、却不能自动更正（没有近似的名字）时：去掉它们之后的完整参数。它们可能带着
-    /// 调用方的意图，所以不算更正，`fix.call` 另说明去掉了什么；同样再校验一遍，过不了就不给。
-    pub without_unknown: Option<Map<String, Value>>,
+    /// 问题全是该去掉的参数（工具不收的，或者与别的参数冲突的）、却不能自动更正时：去掉它们之后的完整参数。
+    /// 它们可能带着调用方的意图，所以不算更正，`fix.call` 另说明去掉了什么；同样再校验一遍，过不了就不给。
+    pub without_refused: Option<Map<String, Value>>,
 }
 
 impl Tool {
@@ -234,12 +234,14 @@ impl Tool {
         {
             r.corrected = None;
         }
-        if let Some(c) = &r.without_unknown
+        if let Some(c) = &r.without_refused
             && let Err(again) = self.validate_once(&Value::Object(c.clone()))
         {
             // 字段问题没解决时第一遍看不到组合规则（例如顶层 patch 缺 operation）：去掉不收的参数之后
-            // 才露出来的问题并回来，add_param 才能指向真正要补的那个。
-            r.without_unknown = None;
+            // 才露出来的问题并回来，add_param 才能指向真正要补的那个。露出来的又只是冲突，就连它一起去掉。
+            r.without_refused = again
+                .without_refused
+                .filter(|c| self.validate_once(&Value::Object(c.clone())).is_ok());
             for p in again.problems {
                 if !r
                     .problems
@@ -267,7 +269,7 @@ impl Tool {
                             .allowed("object"),
                     ],
                     corrected: None,
-                    without_unknown: None,
+                    without_refused: None,
                 });
             }
         };
@@ -303,14 +305,23 @@ impl Tool {
                 normalized: v.renamed,
             });
         }
-        // 输出参数本来就不含不认识的键（嵌套的也是）：问题全是这一种时，它就是去掉它们后的调用。
-        let only_unknown = v.problems.iter().all(|p| p.problem == ProblemKind::Unknown);
-        let without_unknown = (!v.fixable && only_unknown).then(|| args.clone());
+        // 输出参数本来就不含不认识的键（嵌套的也是）和冲突的别名；组合规则判出的冲突按路径去掉。
+        let all_refused = v.problems.iter().all(|p| crate::fix::refused(p.problem));
+        let without_refused = (!v.fixable && all_refused).then(|| {
+            let mut args = Value::Object(args.clone());
+            for p in &v.problems {
+                crate::fix::remove_path(&mut args, &p.path);
+            }
+            match args {
+                Value::Object(m) => m,
+                _ => Map::new(),
+            }
+        });
         let corrected = v.fixable.then_some(args);
         Err(Rejected {
             problems: v.problems,
             corrected,
-            without_unknown,
+            without_refused,
         })
     }
 }

@@ -388,6 +388,20 @@ impl Service {
                 )?
                 .pop()
                 .unwrap_or(Value::Null);
+                // 成功的备份不写事件，只登记在 backups 里：失败之后又做成过，就不再提它。同一刻的不算
+                // （同一轮里每日的失败、每周的成功）。
+                let recovered: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM backups WHERE created_at > ?1)",
+                        [last_backup["at"].as_str()],
+                        |r| r.get(0),
+                    )
+                    .map_err(db)?;
+                let last_backup = if last_backup["type"] == "backup.failed" && recovered {
+                    Value::Null
+                } else {
+                    last_backup
+                };
                 Ok(json!({
                     "sequence": sequence,
                     "projects": rows,

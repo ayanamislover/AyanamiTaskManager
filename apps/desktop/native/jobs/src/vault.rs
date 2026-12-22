@@ -55,7 +55,9 @@ impl VaultCleanup {
                         _ => return,
                     }
                     if let Err(code) = run_once(&svc, now()) {
-                        eprintln!("atm-runtime: vault cleanup failed: {code}");
+                        atm_domain::diag::emit(&format!(
+                            "atm-runtime: vault cleanup failed: {code}"
+                        ));
                     }
                     wait = every;
                 }

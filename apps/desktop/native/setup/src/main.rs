@@ -290,10 +290,10 @@ fn resolve_language() {
 }
 
 fn main() {
+    atm_install_state::stop_handle_inheritance();
     #[cfg(feature = "drill")]
     env::pin_sandbox_v3_root();
     resolve_language();
-    atm_install_state::stop_std_handle_inheritance();
     fault::capture();
     std::process::exit(real_main());
 }

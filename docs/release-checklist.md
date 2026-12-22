@@ -36,14 +36,16 @@
 
 ## 执行入口
 
-完整本地发布与安装验收：
+完整本地发布与安装验收分两步。装机前会核对这个提交在 GitHub 上的 `verify`，而升版提交是第一步现建的：
 
 ```powershell
-pnpm exec tsx scripts/release-and-install.ts --version <target-version>
+pnpm exec tsx scripts/release-and-install.ts --version <target-version> --skip-install
+# 推送、开 PR，等 verify 变绿
+pnpm exec tsx scripts/release-and-install.ts --resume
 ```
 
-只生成候选制品时使用 `--skip-install`。底层入口仍是 `pnpm release -- --full`；稳定签发不得
-依靠局部复用。独立 Windows workflow 的原始报告与制品必须上传，供 GitHub 侧复核。
+`verify` 没有记录、没跑完或最近一次不是 success 时不安装；离线或确有必要时加 `--allow-red-ci`。
+底层入口仍是 `pnpm release -- --full`；稳定签发不得依靠局部复用。独立 Windows workflow 的原始报告与制品必须上传，供 GitHub 侧复核。
 
 ## 证据入口
 

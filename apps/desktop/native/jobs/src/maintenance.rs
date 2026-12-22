@@ -49,10 +49,15 @@ impl Maintenance {
                     }
                     match run_once(&svc, now()) {
                         Ok(report) if !report.errors.is_empty() => {
-                            eprintln!("atm-runtime: maintenance: {}", report.errors.join("; "));
+                            atm_domain::diag::emit(&format!(
+                                "atm-runtime: maintenance: {}",
+                                report.errors.join("; ")
+                            ));
                         }
                         Ok(_) => {}
-                        Err(e) => eprintln!("atm-runtime: maintenance failed: {e}"),
+                        Err(e) => {
+                            atm_domain::diag::emit(&format!("atm-runtime: maintenance failed: {e}"))
+                        }
                     }
                     wait = every;
                 }

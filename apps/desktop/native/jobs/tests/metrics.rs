@@ -175,6 +175,7 @@ fn signals_follow_the_2_0_operations() {
             VerifyAndComplete {
                 task_key: c.clone(),
                 expected_version: None,
+                note: None,
             },
         )
         .unwrap();

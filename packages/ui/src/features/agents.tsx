@@ -45,9 +45,11 @@ export function AgentsLoading({ children }: { children?: ReactNode }) {
 export function AgentsPage({
   client,
   projects,
+  onTask,
 }: {
   client: AyanamiClient;
   projects: RegisteredProject[];
+  onTask: (project: string, key: string) => void;
 }) {
   const queryClient = useQueryClient();
   const dialogs = useDialogs();
@@ -170,7 +172,11 @@ export function AgentsPage({
                 <summary className="agent-project-heading">
                   <span className="agent-project-title">
                     <FolderOpen size={18} aria-hidden="true" />
-                    <span>{group.project}</span>
+                    <span>
+                      {projects.find((project) => project.code === group.project)?.name ??
+                        group.project}
+                    </span>
+                    <span className="atm-key">{group.project}</span>
                   </span>
                   <span className="agent-project-stats">
                     <span>{t.agentCount(group.agents.length)}</span>
@@ -210,7 +216,19 @@ export function AgentsPage({
                       <div className="agent-session-primary-grid">
                         <div className="agent-session-field">
                           <span>{t.fields.currentTask}</span>
-                          <strong>{session.currentTaskKey || t.unclaimed}</strong>
+                          {session.currentTaskKey ? (
+                            <button
+                              type="button"
+                              className="agent-session-task"
+                              onClick={() =>
+                                onTask(String(session.project), String(session.currentTaskKey))
+                              }
+                            >
+                              {session.currentTaskKey}
+                            </button>
+                          ) : (
+                            <strong>{t.unclaimed}</strong>
+                          )}
                         </div>
                         <div className="agent-session-field">
                           <span>{t.fields.role}</span>

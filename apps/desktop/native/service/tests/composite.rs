@@ -12,7 +12,8 @@ use atm_domain::work::Operation;
 use atm_service::fp::{self, JsValue};
 use atm_service::work::{
     ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle, CompleteChecklist, CreateItem,
-    NewChecklist, PatchItem, ReviewRequest, ReviewSubmit, Target, Verdict, VerifyAndComplete,
+    EditFields, NewChecklist, PatchItem, ReviewRequest, ReviewSubmit, Target, Verdict,
+    VerifyAndComplete,
 };
 use atm_service::write::Written;
 use rusqlite::params;
@@ -72,6 +73,7 @@ fn single(
         legacy_version_name: false,
         status,
         evidence: None,
+        note: None,
     }
 }
 
@@ -87,6 +89,7 @@ fn vac(key: &str, v: Option<i64>) -> VerifyAndComplete {
     VerifyAndComplete {
         task_key: key.into(),
         expected_version: v,
+        note: None,
     }
 }
 
@@ -448,6 +451,7 @@ fn c27_terminal_task_checklist_is_read_only() {
                 task_key: k.clone(),
                 expected_version: Some(w.version(&k)),
                 items: vec![change(&ids[0], ChecklistStatus::Done, None)],
+                note: None,
             },
         )
     });
@@ -494,6 +498,7 @@ fn r1_p1_1_checklist_ownership_and_optional_version() {
                 task_key: k.clone(),
                 expected_version: Some(2),
                 items: vec![change(&ids[0], ChecklistStatus::Done, None)],
+                note: None,
             },
         )
     });
@@ -645,6 +650,7 @@ fn w054_batch_bumps_the_task_once() {
                     ),
                     change(&ids[1], ChecklistStatus::Skipped, None),
                 ],
+                note: None,
             },
         )
         .unwrap();
@@ -676,6 +682,7 @@ fn w054_c10_all_reasons_at_once() {
                     change(&ids[0], ChecklistStatus::Done, None),
                     change(&ids[1], ChecklistStatus::Done, None),
                 ],
+                note: None,
             },
         )
     });
@@ -703,6 +710,7 @@ fn w054_c10_version_only_is_a_version_conflict() {
                 task_key: k.clone(),
                 expected_version: Some(0),
                 items: vec![change(&ids[0], ChecklistStatus::Done, None)],
+                note: None,
             },
         )
     });
@@ -727,6 +735,7 @@ fn w054_duplicate_ids_are_refused() {
                     change(&ids[0], ChecklistStatus::Done, None),
                     change(&ids[0], ChecklistStatus::Skipped, None),
                 ],
+                note: None,
             },
         )
     });
@@ -775,8 +784,9 @@ fn p1_1_4_complete_writes_checklist_note_and_evidence() {
     assert_eq!(w.checklist_col(&ids[0], "status"), "DONE");
     assert_eq!(w.checklist_col(&ids[1], "status"), "SKIPPED");
     assert_eq!(
-        w.scalar("SELECT summary FROM progress_updates WHERE project_id = 'PA'"),
-        "全部完成"
+        w.scalar("SELECT group_concat(summary) FROM progress_updates WHERE project_id = 'PA'"),
+        "全部完成",
+        "note 与证据合成一条"
     );
     assert_eq!(
         w.scalar("SELECT evidence_json FROM progress_updates WHERE project_id = 'PA'"),
@@ -811,15 +821,7 @@ fn p1_1_4_complete_checklist_failures_roll_back() {
     });
     assert_eq!(e.details["reasons"][0]["code"], "CHECKLIST_INCOMPLETE");
     assert_eq!(w.col(&k, "status"), "READY");
-    // ATM-T-1212：note 跟 start、claim、release、complete（同一事务里记一条进度，不推版本）；别的操作不收。
-    w.refused(ErrorCode::INVALID_ARGUMENT, || {
-        w.s1(PatchItem {
-            note: Some("x".into()),
-            blocked_reason: Some("卡住".into()),
-            ..p(&k, Operation::Block)
-        })
-    });
-    // evidence 仍只给 complete。
+    // evidence 只给 complete。
     w.refused(ErrorCode::INVALID_ARGUMENT, || {
         w.s1(PatchItem {
             evidence: Some(vec![ev(EvidenceKind::TestResult, "1 passed")]),
@@ -844,6 +846,148 @@ fn p1_1_4_complete_checklist_failures_roll_back() {
             "SELECT group_concat(summary, '|') FROM (SELECT summary FROM progress_updates WHERE project_id = 'PA' ORDER BY created_at, id)"
         ),
         "开始做|先放下"
+    );
+}
+
+/// AGENT-9：每种操作都收 note，各记一条进度；记在操作之后，不单独推版本。
+#[test]
+fn every_operation_records_its_note() {
+    let w = world("note-everywhere");
+    let (k, ids) = task_with(&w, "A", &[("一", false), ("二", false)]);
+    let notes = || -> Vec<String> {
+        w.scalar(
+            "SELECT group_concat(summary, '|') FROM (SELECT summary FROM progress_updates ORDER BY rowid)",
+        )
+        .as_str()
+        .unwrap_or_default()
+        .split('|')
+        .map(str::to_owned)
+        .collect()
+    };
+    let mut expected: Vec<String> = Vec::new();
+    let mut step = |name: &str, item: PatchItem| {
+        let before = w.version(&item.task_key);
+        let started = item.operation == Operation::Verify;
+        w.s1(PatchItem {
+            expected_version: Some(before),
+            note: Some(name.into()),
+            ..item.clone()
+        })
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        expected.push(name.to_owned());
+        assert_eq!(notes(), expected, "{name}");
+        // 第一步 verify 自动补了 start，多推一次；其余只有操作自己推的那一次。
+        assert_eq!(
+            w.version(&item.task_key),
+            before + 1 + i64::from(started),
+            "{name}"
+        );
+    };
+    step("就绪", p(&k, Operation::Ready));
+    step(
+        "改了标题",
+        PatchItem {
+            edit: EditFields {
+                title: Some("A2".into()),
+                ..EditFields::default()
+            },
+            ..p(&k, Operation::Edit)
+        },
+    );
+    step("请人验", p(&k, Operation::Verify));
+    step("要用户拍板", wait(&k, Operation::WaitUser, "选方案"));
+    step("用户回了", p(&k, Operation::Start));
+    step("等对方", wait(&k, Operation::WaitAgent, "接口"));
+    step("卡住了", block(&k, "没有权限"));
+    step("接着做", p(&k, Operation::Reopen));
+    step("不做了", p(&k, Operation::Cancel));
+    step("又要做", p(&k, Operation::Reopen));
+
+    // 独立入口的几种：检查项（一条、多条）、verify_and_complete。
+    w.checklist_as(
+        Some("S1"),
+        ChecklistSingle {
+            note: Some("第一条好了".into()),
+            ..single(Some(&k), &ids[0], Some(0), ChecklistStatus::Done)
+        },
+    )
+    .unwrap();
+    w.batch_as(
+        Some("S1"),
+        ChecklistBatch {
+            task_key: k.clone(),
+            expected_version: Some(w.version(&k)),
+            items: vec![change(&ids[1], ChecklistStatus::Done, None)],
+            note: Some("第二条也好了".into()),
+        },
+    )
+    .unwrap();
+    w.vac_as(
+        Some("S1"),
+        VerifyAndComplete {
+            note: Some("验过了".into()),
+            ..vac(&k, Some(w.version(&k)))
+        },
+    )
+    .unwrap();
+    assert_eq!(w.col(&k, "status"), "DONE");
+    assert_eq!(notes()[10..], ["第一条好了", "第二条也好了", "验过了"]);
+    // 空白的照样拒绝，什么都不写。
+    let e = w.refused(ErrorCode::INVALID_ARGUMENT, || {
+        w.vac_as(
+            Some("S1"),
+            VerifyAndComplete {
+                note: Some("  ".into()),
+                ..vac(&k, None)
+            },
+        )
+    });
+    assert_eq!(e.details["field"], "note");
+    // 同一个 op_id、不同的 note 不是同一个请求。
+    let k2 = w.task("B");
+    let t = Target::new("PA", Some("S1"), "note-op");
+    let with = |note: &str| VerifyAndComplete {
+        note: Some(note.into()),
+        ..vac(&k2, None)
+    };
+    w.svc.verify_and_complete(&agent(), &t, with("甲")).unwrap();
+    assert!(
+        w.svc
+            .verify_and_complete(&agent(), &t, with("甲"))
+            .unwrap()
+            .replayed
+    );
+    assert_eq!(
+        w.svc
+            .verify_and_complete(&agent(), &t, with("乙"))
+            .unwrap_err()
+            .code,
+        ErrorCode::IDEMPOTENCY_CONFLICT
+    );
+}
+
+/// AGENT-9：review_submit 的 note 记在 REVIEW 任务上。
+#[test]
+fn review_submit_records_its_note_on_the_review_task() {
+    let w = world("note-review");
+    let s = review_setup(&w);
+    w.request_as("S1", &s, 1, 0).unwrap();
+    w.start_as("RV", &s.review);
+    w.submit_as(
+        "RV",
+        ReviewSubmit {
+            note: Some("只看了增量".into()),
+            ..submission(&s, 2, Verdict::Approved)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        w.scalar(&format!(
+            "SELECT group_concat(u.summary) FROM progress_updates u JOIN work_items i ON i.id = u.work_item_id
+             WHERE i.local_no = {}",
+            s.review.rsplit('-').next().unwrap()
+        )),
+        "只看了增量"
     );
 }
 
@@ -936,6 +1080,7 @@ fn submission(s: &Review, version: i64, verdict: Verdict) -> ReviewSubmit {
         reviewed_hashes: hashes(&[("source", "abcdef1")]),
         evidence: vec![ev(EvidenceKind::TestResult, "评审通过")],
         followups: vec![],
+        note: None,
     }
 }
 
@@ -1260,22 +1405,52 @@ fn w059_d16_the_checklist_moved_after_the_request() {
     assert_eq!(e.details["actual"], 2);
 }
 
-/// W-059 第 10 步 + W-062：Review 任务只 CLAIMED → 门不过；record / submission 计数器都不前进。
+/// W-059 第 10 步 + W-062：Review 任务受阻 → 门不过；record / submission 计数器都不前进。
 #[test]
 fn w059_w062_the_review_task_must_pass_its_gate() {
     let w = world("rv-gate");
     let s = review_setup(&w);
     w.request_as("S1", &s, 1, 0).unwrap();
-    w.patch_as(&agent(), Some("RV"), vec![p(&s.review, Operation::Claim)])
+    w.start_as("RV", &s.review);
+    w.patch_as(&agent(), Some("RV"), vec![block(&s.review, "材料不全")])
         .unwrap();
     let e = w.refused(ErrorCode::COMPLETION_GATE_FAILED, || {
-        w.submit_as("RV", submission(&s, 2, Verdict::Approved))
+        w.submit_as("RV", submission(&s, 3, Verdict::Approved))
     });
-    assert_eq!(e.details["reasons"][0]["code"], "CURRENT_STATE_INVALID");
+    assert_eq!(e.details["reasons"][0]["code"], "BLOCKER_ACTIVE");
     assert_eq!(
         w.count("SELECT next_value FROM counters WHERE project_id = 'PA' AND name = 'record'"),
         1
     );
+}
+
+/// AGENT-12：Review 任务只 claim、没 start 就提交，与 complete 一样在同一事务里补上 start；别人领着的照样拒绝。
+#[test]
+fn review_submit_starts_a_review_task_it_only_claimed() {
+    let w = world("rv-auto-start");
+    let s = review_setup(&w);
+    w.request_as("S1", &s, 1, 0).unwrap();
+    w.patch_as(&agent(), Some("RC"), vec![p(&s.review, Operation::Claim)])
+        .unwrap();
+    let e = w.refused(ErrorCode::REVIEW_IDENTITY_MISMATCH, || {
+        w.submit_as("RV", submission(&s, 2, Verdict::Approved))
+    });
+    assert_eq!(e.details["reason"], "REVIEW_TASK_CLAIMED_BY_OTHER_SESSION");
+    w.patch_as(&agent(), Some("RC"), vec![p(&s.review, Operation::Release)])
+        .unwrap();
+    w.patch_as(&agent(), Some("RV"), vec![p(&s.review, Operation::Claim)])
+        .unwrap();
+    let v = w.version(&s.review);
+    let r = w
+        .submit_as("RV", submission(&s, v, Verdict::Approved))
+        .unwrap();
+    assert_eq!(
+        r.result["autoApplied"],
+        json!([{ "taskKey": s.review, "operations": ["start"] }])
+    );
+    assert_eq!(w.col(&s.review, "status"), "DONE");
+    assert!(w.col(&s.review, "started_at").is_string());
+    assert_eq!(w.checklist_col(&s.checklist, "status"), "DONE");
 }
 
 /// W-063：提交成功后原样重试 → 同一回执，不新增事件。

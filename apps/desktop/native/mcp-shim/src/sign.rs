@@ -123,14 +123,27 @@ fn runtime(
 }
 
 /// A tool error result carrying an envelope, as `tools/call` would return it.
+///
+/// Some clients only show the model the text, so it has to say everything the fix refers to.
+/// A refusal from `/mcp/resolve` brings the service's own rendering in `text`; the bridge
+/// writes one itself only for its own envelopes, or when an older service sent none.
 pub fn tool_error(id: &str, envelope: &Value) -> String {
-    let mut text = format!(
-        "{}: {}",
-        envelope["code"].as_str().unwrap_or_default(),
-        envelope["message"].as_str().unwrap_or_default()
-    );
-    text.push_str("\nfix: ");
-    text.push_str(&envelope["fix"].to_string());
+    let mut envelope = envelope.clone();
+    let text = match envelope.as_object_mut().and_then(|m| m.remove("text")) {
+        Some(Value::String(text)) => text,
+        _ => {
+            let mut text = format!(
+                "{}: {}\nfix: {}",
+                envelope["code"].as_str().unwrap_or_default(),
+                envelope["message"].as_str().unwrap_or_default(),
+                envelope["fix"]
+            );
+            if let Some(problems) = envelope.get("problems") {
+                text.push_str(&format!("\nproblems: {problems}"));
+            }
+            text
+        }
+    };
     let result = json!({
         "content": [{"type": "text", "text": text}],
         "structuredContent": envelope,
@@ -487,6 +500,28 @@ mod tests {
             "atm_knowledge_save",
             &args(json!({"op_id": "x", "session": "S"}))
         ));
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_text_the_service_wrote() {
+        let line = |envelope: Value| -> Value {
+            serde_json::from_str(&tool_error("7", &envelope)).unwrap()
+        };
+        let mut envelope = json!({"code": "INVALID_ARGUMENT", "message": "m", "fix": {"kind": "none"},
+                                  "problems": [{"path": "health", "problem": "conflict"}]});
+        // An older service sends no text: the bridge's own still names the problems.
+        let r = line(envelope.clone());
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("INVALID_ARGUMENT: m\nfix: ") && text.contains("\nproblems: [{"),
+            "{text}"
+        );
+        assert_eq!(r["result"]["structuredContent"], envelope);
+        envelope["text"] = json!("from the service");
+        let r = line(envelope.clone());
+        assert_eq!(r["result"]["content"][0]["text"], "from the service");
+        envelope.as_object_mut().unwrap().remove("text");
+        assert_eq!(r["result"]["structuredContent"], envelope);
     }
 
     #[test]

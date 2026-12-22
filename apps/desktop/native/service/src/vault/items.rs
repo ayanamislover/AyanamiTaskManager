@@ -670,10 +670,11 @@ impl Service {
         self.store()
             .read(move |tx| {
                 require_keys(tx, &vault, &keys)?;
+                // 同一毫秒里的两次按写入次序分先后：id 里同一毫秒的部分是随机的。
                 let mut st = tx
                     .prepare(
                         "SELECT id, reason, vrev, source_site, created_at FROM vault_item_history
-                         WHERE item_id = ?1 ORDER BY created_at DESC, id DESC",
+                         WHERE item_id = ?1 ORDER BY created_at DESC, rowid DESC",
                     )
                     .map_err(store_failed)?;
                 st.query_map([&id], |r| {

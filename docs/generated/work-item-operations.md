@@ -60,27 +60,29 @@
 
 任务进度的 start 是尽力而为：前置没完成或领不到时不补、不报错，进度照记，任务保持原状态；带 `blocker` 时补上 start 再阻塞，补不上就按原状态判定（`READY` 上不能阻塞）。
 
+`review_submit` 也补：REVIEW 任务由本会话链领着、还没开工时先 `start`。
+
 #### 什么时候要带 `expected_version`
 
-| 写入 | 本会话链持有领取 | 没有持有（别人的任务、未领取） |
-| --- | --- | --- |
-| `claim` | 可省略 | 必填 |
-| `start` | 可省略 | 必填 |
-| `release` | 可省略 | 必填 |
-| `ready` | 可省略 | 必填 |
-| `block` | 可省略 | 必填 |
-| `wait_agent` | 可省略 | 必填 |
-| `wait_user` | 可省略 | 必填 |
-| `verify` | 可省略 | 必填 |
-| `complete` | 可省略 | 必填 |
-| `cancel` | 必填 | 必填 |
-| `reopen` | 必填 | 必填 |
-| `edit` | 必填 | 必填 |
-| `verify_and_complete` | 可省略 | 必填 |
-| `checklist`（1 条） | 可省略 | 必填 |
-| `checklist`（多条） | 可省略 | 必填 |
-| `review_request` | 必填 | 必填 |
-| `review_submit` | 必填 | 必填 |
+| 写入 | 本会话链持有领取 | 没人领取 | 别人领取的（过期的也算） |
+| --- | --- | --- | --- |
+| `claim` | 可省略 | 可省略 | 必填 |
+| `start` | 可省略 | 可省略 | 必填 |
+| `release` | 可省略 | 必填 | 必填 |
+| `ready` | 可省略 | 必填 | 必填 |
+| `block` | 可省略 | 可省略 | 必填 |
+| `wait_agent` | 可省略 | 可省略 | 必填 |
+| `wait_user` | 可省略 | 可省略 | 必填 |
+| `verify` | 可省略 | 可省略 | 必填 |
+| `complete` | 可省略 | 可省略 | 必填 |
+| `cancel` | 必填 | 必填 | 必填 |
+| `reopen` | 必填 | 必填 | 必填 |
+| `edit` | 必填 | 必填 | 必填 |
+| `verify_and_complete` | 可省略 | 可省略 | 必填 |
+| `checklist`（1 条） | 可省略 | 必填 | 必填 |
+| `checklist`（多条） | 可省略 | 必填 | 必填 |
+| `review_request` | 必填 | 必填 | 必填 |
+| `review_submit` | 必填 | 必填 | 必填 |
 
 「持有领取」以执行那一刻为准，包括这次 `claim` / `start` / 自动 start 刚拿到的领取。版本号用上一次回执里的 `entities[].version`，不要自己加一。
 
@@ -96,25 +98,25 @@
 
 > 由 `atm-http` 的 task_patch 映射生成（`write::COMMON`、`write::operation_fields`、`write::COMPOSITE`）。
 
-单条直接把字段写在顶层：`{task_key, operation, …}`；多条放进 `items`，每条同形，两种写法不能混用。每条都能写的字段：`task_key`、`operation`、`expected_version`、`takeover_stale`。
+单条直接把字段写在顶层：`{task_key, operation, …}`；多条放进 `items`，每条同形，两种写法不能混用。每条都能写的字段：`task_key`、`operation`、`expected_version`、`takeover_stale`、`note`。
 
 | operation | 额外字段（粗体必填） | 只能单条 |
 | --- | --- | --- |
-| `start` | `note` |  |
-| `complete` | `note`、`evidence`、`checklist` |  |
+| `start` | — |  |
+| `complete` | `evidence`、`checklist` |  |
 | `verify` | — |  |
 | `verify_and_complete` | — | 是 |
 | `block` | **`blocked_reason`** |  |
 | `wait_user` | **`waiting_for`** |  |
 | `wait_agent` | **`waiting_for`** |  |
 | `ready` | — |  |
-| `release` | `note` |  |
-| `claim` | `note` |  |
+| `release` | — |  |
+| `claim` | — |  |
 | `cancel` | `cancel_reason`、`duplicate_of`、`superseded_by` |  |
 | `reopen` | — |  |
 | `edit` | `title`、`description`、`acceptance`、`target_date`、`parent_key`、`assignee_agent_id`、`depends_on`、`discovered_from`、`expected_fields` |  |
 | `checklist` | `checklist`、`evidence` | 是 |
-| `review_request` | **`parent_checklist_id`**、**`expected_parent_checklist_version`**、**`candidate_hashes`**、`scenario`、`risk`、`note` | 是 |
+| `review_request` | **`parent_checklist_id`**、**`expected_parent_checklist_version`**、**`candidate_hashes`**、`scenario`、`risk` | 是 |
 | `review_submit` | **`request_key`**、**`verdict`**、**`candidate_hashes`**、**`evidence`**、`followups` | 是 |
 
 只能单条的操作不放进多条的 `items`，也不收 `takeover_stale`。旧名 `checklist_single`、`checklist_batch` 照收，等同于 `checklist`（按条数分派）。

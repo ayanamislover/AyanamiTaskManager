@@ -121,7 +121,7 @@ export type OverviewResponse = Record<string, unknown> & {
   projects: OverviewProject[];
   quick: Record<string, unknown>;
   recentEvents: Array<Record<string, unknown>>;
-  /** 最近一次自动或手动备份的结果事件（backup.created / backup.failed），从没备份过为 null。 */
+  /** 还没有被之后的成功备份盖过的失败事件（backup.failed）；没有就是 null。 */
   lastBackup?: Record<string, unknown> | null;
 };
 

@@ -10,7 +10,7 @@ import type {
   SyncRelayTestResult,
   SyncStatus,
 } from "@ayanami-task/client";
-import type { DesktopBridge } from "../contracts.js";
+import type { DesktopBridge, Notify } from "../contracts.js";
 import { catalogs, errorInfo, type Catalog, type I18n } from "../i18n/index.js";
 import { compactPath, formatTime } from "../presentation.js";
 import { ATM_QUERY_REFRESH_INTERVAL_MS } from "../query-policy.js";
@@ -343,6 +343,22 @@ export async function copyToClipboard(desktop: DesktopBridge | undefined, text: 
       throw Object.assign(new Error("ATM_BRIDGE_FAILED"), { code: "ATM_BRIDGE_FAILED" });
     }
   } else await navigator.clipboard.writeText(text);
+}
+
+/** 复制并告诉用户结果：剪贴板被别的程序占着时写不进去，这时不能还说「已复制」。 */
+export async function copyAndNotify(
+  desktop: DesktopBridge | undefined,
+  text: string,
+  done: string,
+  notify: Notify,
+  { t, errorText }: I18n,
+) {
+  try {
+    await copyToClipboard(desktop, text);
+    notify(done);
+  } catch (error) {
+    notify(t.common.copyFailed(errorText(error)));
+  }
 }
 
 /** 权限模式：叫法与说明在目录里（`t.dispatch.permission[value]`）。 */

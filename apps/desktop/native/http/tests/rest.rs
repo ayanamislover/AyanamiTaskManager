@@ -949,6 +949,7 @@ fn the_review_request_hint_resolves() {
                     note: None,
                 }],
                 followups: vec![],
+                note: None,
             },
         )
         .unwrap_err();

@@ -1,5 +1,9 @@
 /**
- * 一条命令走完：升版本号 → 十阶段流水线 → 安装（首次安装 / 3.x 更新）→ 对运行实例实测。
+ * 升版本号 → 十阶段流水线 → 核对 CI 结论 → 安装（首次安装 / 3.x 更新）→ 对运行实例实测。
+ *
+ * 装机前先看这个提交在 GitHub 上的 verify 绿没绿：本机流水线不跑 cargo test --workspace，Rust 用例红了它
+ * 看不出来（v3.5.0 就是在 verify 红着的时候装上并发布的）。升版提交是这里现建的，还没有 CI 结论，所以发新版
+ * 分两步：先 --skip-install 出产物，推送、开 PR、等 verify 变绿，再 --resume 沿用同一份产物装上。
  *
  * 3.x 起不再清场：distribution-smoke 的安装验收写真实的卸载项、开始菜单与任务计划程序，只在
  * 声明了 ATM_DISTRIBUTION_CLEAN_MACHINE=1 的干净机器上跑（distribution-installed.ts）；本机
@@ -13,16 +17,17 @@
  * 创建会落进只有它自己看得见的覆盖层（删除却是穿透的），安装看起来成功、实际
  * 没落盘；PowerShell 工具与真实磁盘一致。详见 ATM-R-067。
  *
- *   pnpm exec tsx scripts/release-and-install.ts --version 3.0.1
- *   pnpm exec tsx scripts/release-and-install.ts            # 不升版，重打当前版本
- *   ... --resume                                             # 仅完整指纹命中时复用（release.ts 判定）
- *   ... --skip-install                                      # 只跑到产出 release/
+ *   pnpm exec tsx scripts/release-and-install.ts --version 3.0.1 --skip-install   # 第一步：升版、产出 release/
+ *   pnpm exec tsx scripts/release-and-install.ts --resume    # 第二步：完整指纹命中时复用（release.ts 判定），装上
+ *   pnpm exec tsx scripts/release-and-install.ts             # 不升版，重打当前版本并装上
+ *   ... --allow-red-ci                                       # 离线或确有必要时不看 CI 结论
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { agentFetch } from "./agent-fetch.js";
+import { type CheckRun, ciVerdict } from "./ci-verdict.js";
 import { launchDirect, launchThroughShell } from "./launch-installed-app.js";
 import { portableZipName } from "./package-native.js";
 import { assertReleaseArtifact } from "./release-artifact-evidence.js";
@@ -73,6 +78,23 @@ function git(commandArgs: string[]): string {
   return result.stdout;
 }
 
+/** 这个提交的 CI 结论。只读；查不到（没推送、没登录、断网）也算不绿，把 gh 的原话带出来。 */
+function ciVerdictOf(gitHead: string): ReturnType<typeof ciVerdict> {
+  const path = `repos/{owner}/{repo}/commits/${gitHead}/check-runs?check_name=verify`;
+  const result = spawnSync("gh", ["api", path], {
+    cwd: root,
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 60_000,
+  });
+  if (result.status !== 0)
+    return {
+      green: false,
+      detail: `gh 查不到 CI 结论：${(result.error?.message ?? result.stderr).trim()}`,
+    };
+  return ciVerdict((JSON.parse(result.stdout) as { check_runs: CheckRun[] }).check_runs);
+}
+
 // 发布是从工作树打包的，不是从 HEAD。工作树里若有别人未提交的改动，会被一起
 // 打进产物——前几轮都是靠人工 stash 才躲开的，这里直接拒绝。
 const dirty = git(["status", "--porcelain=v1", "--untracked-files=all"]).trim();
@@ -111,6 +133,12 @@ const existing = existingInstall();
 if (existing === "older" && !flag("skip-install"))
   throw new Error(
     "OLDER_INSTALL: 机器上装的是 3.0 之前的版本，这一版不能直接装上去。先安装 3.5.0 并打开一次，再运行这个脚本；只要产物就加 --skip-install。",
+  );
+
+// 升版提交还没有 CI 结论，跑完整条流水线也装不了：开跑前就说，不要等到最后。
+if (target !== currentVersion && !flag("skip-install") && !flag("allow-red-ci"))
+  throw new Error(
+    `CI_NOT_RUN_YET: 升到 ${target} 会新建一个提交，它还没有 CI 结论，不能接着装。分两步：先用 --version ${target} --skip-install 出产物；推送、开 PR，等 verify 变绿后用 --resume 装上。离线时加 --allow-red-ci。`,
   );
 
 if (target !== currentVersion) {
@@ -194,6 +222,18 @@ await Promise.all(
 if (flag("skip-install")) {
   process.stdout.write(`\n产物就绪：${join(root, "release")}\n（--skip-install，未安装）\n`);
   process.exit(0);
+}
+
+if (flag("allow-red-ci")) {
+  process.stdout.write(`\n  ⚠ --allow-red-ci：没有核对 ${candidate.gitHead} 的 CI 结论\n`);
+} else {
+  step("核对 CI 结论");
+  const ci = ciVerdictOf(candidate.gitHead);
+  if (!ci.green)
+    throw new Error(
+      `CI_NOT_GREEN: ${candidate.gitHead} ${ci.detail}。产物已就绪，没有安装。推送这个提交、开 PR，等 verify 变绿后用同一条命令加 --resume 装上；离线时再加 --allow-red-ci。`,
+    );
+  process.stdout.write(`  ${candidate.gitHead} ${ci.detail}\n`);
 }
 
 const feed = updateFeedDir(v3Root);

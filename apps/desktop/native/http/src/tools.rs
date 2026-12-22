@@ -41,18 +41,8 @@ const FIELD_MASK: Ty = Ty::List {
     of: &Ty::Str { max: 64 },
     max: 30,
 };
-const STATUSES: &[&str] = &[
-    "BACKLOG",
-    "READY",
-    "CLAIMED",
-    "IN_PROGRESS",
-    "BLOCKED",
-    "WAITING_AGENT",
-    "WAITING_USER",
-    "VERIFYING",
-    "DONE",
-    "CANCELLED",
-];
+/// 建任务能直接写的状态。其余的要靠 atm_task_patch 的操作达到：发布出去只会让整批被拒。
+const CREATE_STATUSES: &[&str] = &["BACKLOG", "READY", "IN_PROGRESS"];
 const EVIDENCE_KINDS: &[&str] = &[
     "git_sha",
     "atm_record",
@@ -258,7 +248,7 @@ static TASK_LIST_FIELDS: [Field; 16] = [
 
 pub static TASK_LIST: Tool = Tool {
     name: "atm_task_list",
-    summary: "分页列任务；最近动过的在前用 sort=updated_desc；project 写 * 跨全部项目；query 可写一串任务 key。status 写 open、closed、all 或具体状态（同 atm_task_create 的 status）；mine:true 只列本会话持有的；view=reconcile 时只看 include_active、limit、cursor、field_mask。",
+    summary: "分页列任务；最近动过的在前用 sort=updated_desc；project 写 * 跨全部项目；query 可写一串任务 key。status 写 open、closed、all 或 BACKLOG、READY、CLAIMED、IN_PROGRESS、BLOCKED、WAITING_AGENT、WAITING_USER、VERIFYING、DONE、CANCELLED；mine:true 只列本会话持有的；view=reconcile 时只看 include_active、limit、cursor、field_mask。",
     fields: &TASK_LIST_FIELDS,
     check: None,
     read_only: true,
@@ -317,7 +307,7 @@ static CREATE_ITEM: [Field; 21] = [
         },
     ),
     Field::new("parent", Ty::Text { max: 100 }),
-    Field::new("status", Ty::Enum(STATUSES)).default("\"READY\""),
+    Field::new("status", Ty::Enum(CREATE_STATUSES)).default("\"READY\""),
     Field::new(
         "type",
         Ty::Enum(&["EPIC", "TASK", "SUBTASK", "BUG", "RESEARCH", "REVIEW"]),
@@ -610,7 +600,7 @@ fn patch_check(args: &Map<String, Value>) -> Vec<Problem> {
 
 pub static TASK_PATCH: Tool = Tool {
     name: "atm_task_patch",
-    summary: "改任务状态。单条直接写 {task_key, operation, …}，多条放 items。complete、verify、block、wait_user、wait_agent 会自动先 start；本会话持有的任务不需要 expected_version，edit、cancel、reopen 和别人的任务需要。start、claim、release 可带 note（记一条进度）；complete 可带 note、evidence、checklist（item 写检查项 id、序号或标题）。block 填 blocked_reason，wait_* 填 waiting_for。例：{task_key:\"ATM-T-1\", operation:\"complete\", evidence:[\"cargo test 全绿\"]}",
+    summary: "改任务状态。单条直接写 {task_key, operation, …}，多条放 items。complete、verify、block、wait_user、wait_agent 会自动先 start；本会话持有的任务不需要 expected_version，edit、cancel、reopen 和别人的任务需要。每种操作都可带 note（记一条进度）；complete 另可带 evidence、checklist（item 写检查项 id、序号或标题）。block 填 blocked_reason，wait_* 填 waiting_for。例：{task_key:\"ATM-T-1\", operation:\"complete\", evidence:[\"cargo test 全绿\"]}",
     fields: &TASK_PATCH_FIELDS,
     check: Some(patch_check),
     read_only: false,
@@ -807,18 +797,8 @@ fn search_check(args: &Map<String, Value>) -> Vec<Problem> {
                 out.push(Problem::new(k, ProblemKind::Conflict).allowed("list"));
             }
         }
-        // 列表不按 session 过滤：带了也不起作用。
-        if has("session") && has("project") {
-            out.push(Problem::new("session", ProblemKind::Unused));
-        }
-    } else {
-        if !has("query") && !has("op_id") {
-            out.push(Problem::new("query", ProblemKind::Missing).allowed("query or op_id or list"));
-        }
-        // session 只用于 op_id 回查；全文搜索带了也不起作用。
-        if has("session") && !has("op_id") {
-            out.push(Problem::new("session", ProblemKind::Unused).allowed("op_id"));
-        }
+    } else if !has("query") && !has("op_id") {
+        out.push(Problem::new("query", ProblemKind::Missing).allowed("query or op_id or list"));
     }
     out
 }

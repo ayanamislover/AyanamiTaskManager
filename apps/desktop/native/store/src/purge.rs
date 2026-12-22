@@ -380,6 +380,9 @@ fn reparse(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
+/// 永久删除的时长预算，与导入一致。默认的 2 秒只够几百个任务：上千个任务的项目实测要 5～7 秒，会永远删不掉。
+const PURGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Stage the project's external attachments, delete live database rows, then finish the external
 /// cleanup. No whole-database backup or unrelated source directory is removed.
 pub fn purge_project(
@@ -415,7 +418,8 @@ pub fn purge_project(
         movable.move_into(target, OsStr::new(id)).map_err(storage)?;
     }
     let (id_owned, code_owned) = (id.to_owned(), code.to_owned());
-    let result = store.write(move |tx| -> Result<(), PurgeError> {
+    let result = store
+        .submit_with(PURGE_BUDGET, move |tx| -> Result<(), PurgeError> {
         let row: Option<(String, String, i64)> = tx
             .query_row("SELECT code,lifecycle,version FROM projects WHERE id=?1", [&id_owned], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
             .optional()
@@ -446,7 +450,8 @@ pub fn purge_project(
         }
         delete_live_rows(tx, &id_owned).map_err(storage)?;
         Ok(())
-    });
+    })
+    .and_then(|ticket| ticket.wait());
     match result {
         Ok(()) => {
             // Committed: from here on every failure is "deleted, cleanup pending", never a

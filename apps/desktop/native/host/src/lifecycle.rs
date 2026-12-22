@@ -18,6 +18,9 @@ use serde_json::{Map, Value, json};
 const LOG_BYTES: u64 = 256 * 1024;
 const LOG_FILES: usize = 3;
 const MAX_STATE_BYTES: u64 = 4096;
+/// 心跳每分钟都刷新 `lifecycle-state.json`（最后存活时间），但只有第一次和之后每这么多次才进 ndjson：
+/// 每次都写的话，三份日志里 99% 是心跳，启动、退出与异常几天就被挤掉（ATM-T-1322）。
+const HEARTBEATS_PER_LINE: u64 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -74,11 +77,12 @@ const NUMBER_KEYS: [&str; 7] = [
     "uptimeMs",
     "abnormalExits",
 ];
-const STRING_KEYS: [&str; 8] = [
+const STRING_KEYS: [&str; 9] = [
     "reason",
     "origin",
     "errorName",
     "errorFingerprint",
+    "location",
     "previousRunId",
     "previousEvent",
     "previousAt",
@@ -132,6 +136,8 @@ struct Inner {
     started: std::time::Instant,
     active: bool,
     finished: bool,
+    /// 这次运行记过几次心跳。
+    heartbeats: u64,
 }
 
 pub struct Lifecycle {
@@ -173,6 +179,7 @@ impl Lifecycle {
                 started: std::time::Instant::now(),
                 active: false,
                 finished: false,
+                heartbeats: 0,
             }),
         }
     }
@@ -233,9 +240,14 @@ impl Lifecycle {
     }
 
     pub fn record(&self, event: Event, detail: &[(&str, Value)]) {
-        let inner = self.lock();
+        let mut inner = self.lock();
         if !inner.active || inner.finished {
             return;
+        }
+        let mut logged = true;
+        if event == Event::Heartbeat {
+            logged = inner.heartbeats.is_multiple_of(HEARTBEATS_PER_LINE);
+            inner.heartbeats += 1;
         }
         let at = atm_install_state::startup::iso_utc(now_ms());
         let mut line = Map::new();
@@ -254,7 +266,8 @@ impl Lifecycle {
             "clean": clean,
         });
         // 写不进去不能成为 ATM 退出的新理由。
-        let _ = write(&inner.dir, &Value::Object(line), &state);
+        let line = logged.then_some(Value::Object(line));
+        let _ = write(&inner.dir, line.as_ref(), &state);
     }
 
     /// 干净或不干净的退出。之后不再记录。
@@ -272,22 +285,25 @@ impl Lifecycle {
     }
 }
 
-fn write(dir: &Path, line: &Value, state: &Value) -> std::io::Result<()> {
+/// `line` 为 `None` 时只刷新状态文件。
+fn write(dir: &Path, line: Option<&Value>, state: &Value) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let text = format!("{line}\n");
-    rotate(
-        dir,
-        "lifecycle",
-        "ndjson",
-        text.len() as u64,
-        LOG_BYTES,
-        LOG_FILES,
-    );
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("lifecycle.ndjson"))?
-        .write_all(text.as_bytes())?;
+    if let Some(line) = line {
+        let text = format!("{line}\n");
+        rotate(
+            dir,
+            "lifecycle",
+            "ndjson",
+            text.len() as u64,
+            LOG_BYTES,
+            LOG_FILES,
+        );
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("lifecycle.ndjson"))?
+            .write_all(text.as_bytes())?;
+    }
     atm_install_state::durable::write_atomic(
         &dir.join("lifecycle-state.json"),
         state.to_string().as_bytes(),
@@ -349,10 +365,39 @@ pub fn global() -> Option<&'static Lifecycle> {
     GLOBAL.get()
 }
 
-/// panic 之后进程按 `panic = "abort"` 退出：先记一条 exception（只有位置与指纹），让下次启动知道原因。
-pub fn install_panic_hook() {
+/// 一次 panic 写进 `host.log` 的那一行：完整位置、线程，和写死在源码里的消息。
+///
+/// 拼出来的消息不写：字符串切片这类 panic 会把正在处理的那段文字整个带出来（可能是任务正文，
+/// 也可能是密钥）。有了位置，对着源码就能查。
+fn panic_line(location: Option<(&str, u32)>, thread: Option<&str>, fixed: Option<&str>) -> String {
+    let place = location.map_or("unknown".into(), |(file, line)| format!("{file}:{line}"));
+    format!(
+        "panic at {place} [{}]: {}",
+        thread.unwrap_or("unnamed"),
+        fixed.unwrap_or("(message withheld)")
+    )
+}
+
+/// `lifecycle.ndjson` 里的位置：只留文件名与行号，不带本机路径。
+fn short_location(file: &str, line: u32) -> String {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    format!("{name}:{line}")
+}
+
+/// panic 之后进程按 `panic = "abort"` 退出：先记一条 exception（位置与指纹），让下次启动知道原因；
+/// 完整位置进 `host.log`（正式版没有 stderr，默认钩子打印的那段没人看得到）。
+pub fn install_panic_hook(log_root: PathBuf) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        let location = info.location().map(|at| (at.file(), at.line()));
+        crate::log(
+            &log_root,
+            &panic_line(
+                location,
+                std::thread::current().name(),
+                info.payload().downcast_ref::<&str>().copied(),
+            ),
+        );
         if let Some(lifecycle) = global() {
             let message = info
                 .payload()
@@ -362,6 +407,9 @@ pub fn install_panic_hook() {
                 .unwrap_or_default();
             let mut detail = error_detail("Panic", &message);
             detail.push(("origin", json!("panic")));
+            if let Some((file, line)) = location {
+                detail.push(("location", json!(short_location(file, line))));
+            }
             lifecycle.record(Event::Exception, &detail);
         }
         previous(info);
@@ -486,7 +534,7 @@ mod tests {
         let lifecycle = Lifecycle::new(dir.clone(), "3.0.0");
         lifecycle.start(false, false);
         for _ in 0..4000 {
-            lifecycle.record(Event::Heartbeat, &[("rss", json!(123_456_789))]);
+            lifecycle.record(Event::WindowShown, &[("rss", json!(123_456_789))]);
         }
         for name in [
             "lifecycle.ndjson",
@@ -497,6 +545,61 @@ mod tests {
             assert!(size > 0 && size <= LOG_BYTES, "{name}: {size}");
         }
         assert!(!dir.join("lifecycle.3.ndjson").exists());
+    }
+
+    /// 心跳每次都刷新状态文件，ndjson 只在第 1、61、121 次各留一条。
+    #[test]
+    fn heartbeats_refresh_the_state_but_only_one_in_sixty_is_logged() {
+        let dir = scratch("lifecycle-heartbeats");
+        let lifecycle = Lifecycle::new(dir.clone(), "3.0.0");
+        lifecycle.start(false, false);
+        let state = || {
+            serde_json::from_str::<Value>(
+                &std::fs::read_to_string(dir.join("lifecycle-state.json")).unwrap(),
+            )
+            .unwrap()
+        };
+        for _ in 0..121 {
+            lifecycle.record(Event::Heartbeat, &[("rss", json!(1024))]);
+        }
+        assert_eq!(
+            events(&dir),
+            ["startup", "heartbeat", "heartbeat", "heartbeat"]
+        );
+        // 不进 ndjson 的那些也算数：会话结束的标记照样被下一次心跳覆盖。
+        lifecycle.record(Event::SessionEnd, &[]);
+        assert_eq!(state()["event"], "session-end");
+        lifecycle.record(Event::Heartbeat, &[]);
+        assert_eq!(state()["event"], "heartbeat");
+        assert_eq!(events(&dir).last().unwrap(), "session-end");
+    }
+
+    #[test]
+    fn a_panic_is_located_without_repeating_the_text_it_was_handling() {
+        assert_eq!(
+            panic_line(
+                Some((r"C:\cargo\tao-0.35.3\src\runner.rs", 371)),
+                Some("main"),
+                Some("cannot move state from Destroyed")
+            ),
+            r"panic at C:\cargo\tao-0.35.3\src\runner.rs:371 [main]: cannot move state from Destroyed"
+        );
+        assert_eq!(
+            panic_line(None, None, None),
+            "panic at unknown [unnamed]: (message withheld)"
+        );
+        // 拼出来的消息不是 `&'static str`，钩子拿不到，也就写不出去。
+        let text = String::from("机密");
+        let formatted = std::panic::catch_unwind(|| panic!("inside {text}")).unwrap_err();
+        assert!(formatted.downcast_ref::<&str>().is_none());
+        for (file, short) in [
+            (r"C:\cargo\tao-0.35.3\src\runner.rs", "runner.rs:371"),
+            ("host/src/app.rs", "app.rs:371"),
+        ] {
+            assert_eq!(short_location(file, 371), short);
+            let kept = allowed(&[("location", json!(short_location(file, 371)))]);
+            assert_eq!(kept["location"], short);
+        }
     }
 
     #[test]

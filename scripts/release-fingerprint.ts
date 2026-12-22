@@ -24,7 +24,8 @@ export type ReleaseSourceProvenance = {
 };
 
 /**
- * 昂贵且作用域明确的阶段各自声明依赖：输入没变就复用上次的绿，而不是重证已证之事。
+ * 昂贵且作用域明确的阶段各自声明依赖，每个阶段的哈希都算进完整指纹：--resume 只在整份指纹一致时沿用旧结果，
+ * 没有按阶段单独复用这回事。
  *
  * 只收三个阶段。lint / format / typecheck / test 合计 26 秒就跑完 147 个用例，
  * 省它们既没收益又要担风险，一律照跑；build / package / packaged-smoke 要产出
@@ -316,36 +317,6 @@ export async function verifyReleaseSource(
     sourceHash: current.sourceHash,
     lockfileHash: current.lockfileHash,
   };
-}
-
-export type StageDecision = {
-  reuse: boolean;
-  reason:
-    | "stage-has-no-declared-inputs"
-    | "previous-stage-missing-or-failed"
-    | "stage-inputs-unchanged"
-    | "stage-inputs-changed";
-};
-
-/**
- * 非签发工作流中，单个昂贵阶段是否可以复用上次的绿。
- *
- * 这不是 release / release-and-install 的授权判定。稳定签发只能通过
- * decideReleaseResume 的完整 fingerprint 门；把本函数接进签发路径会让顶层
- * fingerprint mismatch 被局部 stageHash 绕过。
- */
-export function decideNonReleaseStageReuse(
-  stage: string,
-  previousFingerprint: ReleaseFingerprint | null | undefined,
-  current: ReleaseFingerprint,
-  previousExitCode: number | null | undefined,
-): StageDecision {
-  if (!(stage in STAGE_INPUTS)) return { reuse: false, reason: "stage-has-no-declared-inputs" };
-  if (previousExitCode !== 0) return { reuse: false, reason: "previous-stage-missing-or-failed" };
-  const before = previousFingerprint?.stageHashes?.[stage];
-  const now = current.stageHashes[stage];
-  if (before && now && before === now) return { reuse: true, reason: "stage-inputs-unchanged" };
-  return { reuse: false, reason: "stage-inputs-changed" };
 }
 
 export function releaseFingerprintsMatch(

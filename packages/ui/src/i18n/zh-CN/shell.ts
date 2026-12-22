@@ -37,7 +37,8 @@ export const shell = {
   projectNotFound: "找不到这个项目，可能已被移除或路径发生变化。",
   palette: {
     aria: "全局搜索",
-    placeholder: "搜索任务、记录、阻塞和临时任务",
+    placeholder: "搜索项目、任务、记录和临时任务",
+    project: "项目",
     emptyTitle: "没有搜索结果",
     emptyText: "换一个更短或更具体的关键词。",
   },

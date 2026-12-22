@@ -3,7 +3,8 @@
 //! - 每个 profile 一个入口 `POST /mcp/<profile>`；`GET` / `DELETE` 回 405（不开 SSE 流，也没有会话可删）。
 //! - 方法：`initialize`、`ping`、`tools/list`、`tools/call`；通知（没有 `id`）一律 202、空 body。
 //! - 工具错误不是协议错误：`tools/call` 照常回 `result`，`isError:true`，`structuredContent` 是统一信封，
-//!   `content` 文本里也放 code、message 与 fix（很多客户端只显示 content，11 §3）。
+//!   `content` 文本里也放 code、message、fix、problems 与照做要看的几项 details（很多客户端只显示 content，
+//!   11 §3；[`error_text`]）。
 //! - 协议错误（坏 JSON-RPC、未知方法、未知工具）回 JSON-RPC `error`。
 
 use crate::schema::{Checked, Tool};
@@ -244,14 +245,14 @@ async fn rpc(
 }
 
 /// 参数校验失败的信封：能自动更正时 `fix.call` 是更正后的完整调用（11 §3）；问题全是工具不收的参数时，
-/// `fix.call` 是去掉它们之后的调用；否则 `add_param` 指向第一个要补或要改的参数（problems 按路径排好序，
-/// 缺的必填项优先，不指向不收的参数：那里要的是去掉，不是补上）。
+/// `fix.call` 是去掉它们之后的调用（与别的参数冲突的同样是去掉）；否则 `add_param` 指向第一个要补或要改的参数
+/// （problems 按路径排好序，缺的必填项优先，不指向要去掉的参数）。
 pub fn invalid_argument(tool: &Tool, rejected: crate::schema::Rejected) -> Envelope {
     let call = |args| ToolCall {
         name: tool.name.to_owned(),
         arguments: Value::Object(args),
     };
-    let fix = match (rejected.corrected, rejected.without_unknown) {
+    let fix = match (rejected.corrected, rejected.without_refused) {
         (Some(args), _) => Fix::Call {
             call: call(args),
             why: "按 problems 更正后的同一调用（did_you_mean 已代入，不起作用的参数已去掉）"
@@ -259,7 +260,12 @@ pub fn invalid_argument(tool: &Tool, rejected: crate::schema::Rejected) -> Envel
         },
         (None, Some(args)) => Fix::Call {
             call: call(args),
-            why: crate::fix::without_unknown_why(rejected.problems.iter().map(|p| p.path.as_str())),
+            why: crate::fix::without_refused_why(
+                rejected
+                    .problems
+                    .iter()
+                    .map(|p| (p.path.as_str(), p.problem == ProblemKind::Conflict)),
+            ),
         },
         (None, None) => {
             let target = crate::fix::param_to_fix(&rejected.problems);
@@ -298,24 +304,85 @@ pub fn tool_result(outcome: Result<Value, Envelope>) -> Value {
             "content": [{"type": "text", "text": value.to_string()}],
             "structuredContent": value,
         }),
-        Err(envelope) => {
-            let value = serde_json::to_value(&envelope).unwrap_or_default();
-            let mut text = format!("{}: {}", envelope.code.as_str(), envelope.message);
-            if let Ok(fix) = serde_json::to_string(&envelope.fix) {
-                text.push_str("\nfix: ");
-                text.push_str(&fix);
-            }
-            if let Some(problems) = &envelope.problems {
-                text.push_str("\nproblems: ");
-                text.push_str(&problems.to_string());
-            }
-            json!({
-                "content": [{"type": "text", "text": text}],
-                "structuredContent": value,
-                "isError": true,
-            })
+        Err(envelope) => json!({
+            "content": [{"type": "text", "text": error_text(&envelope)}],
+            "structuredContent": serde_json::to_value(&envelope).unwrap_or_default(),
+            "isError": true,
+        }),
+    }
+}
+
+/// [`error_text`] 里 `details` 部分的总长上限（字符）。
+pub const DETAILS_TEXT_MAX: usize = 800;
+
+/// 出错时 `content` 里的文本。有的客户端（Claude）只把它交给模型，模型看不到 `structuredContent`：出路里提到的
+/// 东西，这里都要有。`details` 不整份塞进来，只挑照着出路做必须看见的几项，每条一行，总长有上限：
+/// - `reasons`：完成门没过的逐条原因；
+/// - `connection_sessions`：这条连接上在线的会话，漏带 session 的对话凭它认出自己；
+/// - `missing`、`extra`、`mismatch`：复核提交的候选哈希差在哪。
+///
+/// `/mcp/resolve` 的拒绝也带着这段文本（[`crate::resolve`]），经桥出错与直接出错看到的一样。
+pub fn error_text(e: &Envelope) -> String {
+    let mut text = format!("{}: {}", e.code.as_str(), e.message);
+    if let Ok(fix) = serde_json::to_string(&e.fix) {
+        text.push_str("\nfix: ");
+        text.push_str(&fix);
+    }
+    if let Some(problems) = &e.problems {
+        text.push_str("\nproblems: ");
+        text.push_str(&problems.to_string());
+    }
+    let list = |k: &str| {
+        let list = e.details.get(k).and_then(Value::as_array);
+        list.filter(|l| !l.is_empty())
+    };
+    let mut lines = Vec::new();
+    for (k, note) in [
+        ("reasons", ""),
+        ("missing", "（请求时有，这次没交）"),
+        ("extra", "（请求时没有，这次多交）"),
+        ("mismatch", "（同名但不同：bound 是请求时的）"),
+    ] {
+        if let Some(items) = list(k) {
+            lines.push(format!("{k}{note}:"));
+            lines.extend(items.iter().map(|i| format!("- {i}")));
         }
     }
+    if let Some(items) = list("connection_sessions") {
+        lines.push("connection_sessions（session | 项目 | 目录 | 手上的任务）:".to_owned());
+        lines.extend(items.iter().map(session_line));
+    }
+    let mut room = DETAILS_TEXT_MAX;
+    for (i, line) in lines.iter().enumerate() {
+        let n = line.chars().count() + 1;
+        if n > room {
+            text.push_str(&format!("\n（还有 {} 行没列出）", lines.len() - i));
+            break;
+        }
+        room -= n;
+        text.push('\n');
+        text.push_str(line);
+    }
+    text
+}
+
+/// `connection_sessions` 的一条。认出自己靠的是项目、目录和手上的任务，标题只留开头：五条要一起放得下。
+fn session_line(s: &Value) -> String {
+    let text = |k: &str| s[k].as_str().unwrap_or("无");
+    let title: String = s["task_title"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(24)
+        .collect();
+    let line = format!(
+        "- {} | {} | {} | {} {title}",
+        text("session"),
+        text("project"),
+        text("cwd"),
+        text("task")
+    );
+    line.trim_end().to_owned()
 }
 
 fn rpc_result(id: Value, result: Value) -> Response {

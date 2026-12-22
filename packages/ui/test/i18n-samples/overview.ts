@@ -17,7 +17,6 @@ export const samples: SamplesOf<typeof zh> = {
       ["ATM", 1],
       ["ATM", 2],
     ],
-    noUpdate: [["ATM"]],
     migrationFailed: [["ATM"]],
     restoreRequest: [["codex", "ATM"]],
   },

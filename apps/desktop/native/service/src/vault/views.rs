@@ -81,7 +81,7 @@ impl Service {
                 let mut st = tx
                     .prepare(
                         "SELECT item_id, name, kind, reason, created_at FROM (
-                           SELECT h.*, row_number() OVER (PARTITION BY item_id ORDER BY created_at DESC, id DESC) AS rn
+                           SELECT h.*, row_number() OVER (PARTITION BY item_id ORDER BY created_at DESC, rowid DESC) AS rn
                            FROM vault_item_history h
                            WHERE NOT EXISTS (SELECT 1 FROM vault_items i WHERE i.id = h.item_id))
                          WHERE rn = 1 ORDER BY created_at DESC, item_id",

@@ -217,7 +217,7 @@ describe("task area renders in English", () => {
       "From checklist",
       "1/1 stage · weight 2/2",
       "Agent reported: 50%",
-      "Current blocker: Review the draft",
+      "Waiting: Review the draft",
       "Agent sessions",
       "Target date",
       "Checklist",

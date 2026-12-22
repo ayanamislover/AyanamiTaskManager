@@ -374,7 +374,7 @@ fn resolve_language() {
 }
 
 fn main() {
-    atm_install_state::stop_std_handle_inheritance();
+    atm_install_state::stop_handle_inheritance();
     std::process::exit(real_main());
 }
 

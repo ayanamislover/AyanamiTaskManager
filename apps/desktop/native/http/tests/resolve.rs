@@ -161,15 +161,13 @@ fn resolve_reads_one_snapshot_and_writes_nothing() {
         "{r}"
     );
 
-    // 要项目的读同样补默认 session（U-1：W4 里 task_get 拿检查项 id）；memory 上的按列表搜索也一样。
-    let got = call_as(
-        &w,
-        Some(CLAUDE),
-        "core",
-        "atm_task_get",
-        json!({"task_key": w.task}),
+    // 要项目的读同样补默认 session（U-1）；memory 上的按列表搜索也一样。
+    let got = call_as(&w, Some(CLAUDE), "core", "atm_task_list", json!({}));
+    assert_eq!(
+        got["structuredContent"]["items"][0]["key"],
+        json!(w.task),
+        "{got}"
     );
-    assert_eq!(got["structuredContent"]["key"], json!(w.task), "{got}");
     let listed = call_as(
         &w,
         Some(CLAUDE),
@@ -181,7 +179,7 @@ fn resolve_reads_one_snapshot_and_writes_nothing() {
     // atm_delta 不在 tools/list 里，但旧名可调用；照 2.x 恢复流程不带 session 调它也一样。
     let delta = call_as(&w, Some(CLAUDE), "memory", "atm_delta", json!({}));
     assert_ne!(delta["isError"], json!(true), "{delta}");
-    // 全文搜索不补：补了 session 会被当成 op_id 回查的参数拒掉。
+    // 全文搜索用不上 session，不补。
     let found = call_as(
         &w,
         Some(CLAUDE),
@@ -191,13 +189,7 @@ fn resolve_reads_one_snapshot_and_writes_nothing() {
     );
     assert_ne!(found["isError"], json!(true), "{found}");
     // 非白名单客户端照旧要 session。
-    let refused = call_as(
-        &w,
-        Some(DESKTOP),
-        "core",
-        "atm_task_get",
-        json!({"task_key": w.task}),
-    );
+    let refused = call_as(&w, Some(DESKTOP), "core", "atm_task_list", json!({}));
     assert_eq!(
         refused["structuredContent"]["code"],
         json!("SESSION_REQUIRED"),

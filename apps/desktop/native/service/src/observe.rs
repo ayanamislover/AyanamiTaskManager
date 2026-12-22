@@ -13,7 +13,7 @@ use crate::write::Service;
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::DomainError;
 use atm_domain::principal::Principal;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Map, Value};
 
 /// 一次最多读的事件条数（与 delta 同一上限）。
@@ -28,6 +28,12 @@ pub struct FeedEvent {
     pub kind: String,
     pub key: Option<String>,
     pub summary: String,
+    /// 说的是哪个任务（`KEY「标题」`）。`agent.recovered_stale` 是那个会话名下做到一半的任务，没有就是 `None`。
+    pub task: Option<String>,
+    /// 受阻的原因、等待的内容；其余事件没有。
+    pub reason: Option<String>,
+    /// 等待类事件等的是用户。
+    pub asks_user: bool,
     /// 项目事件的项目；全局事件（备份等）是 `None`。
     pub project: Option<FeedProject>,
 }
@@ -52,6 +58,38 @@ pub struct Observed {
     /// 下一次的 `since`：读到的最后一条；没读到就是这次的 `since`。
     pub next_seq: i64,
     pub has_more: bool,
+}
+
+fn labelled(key: &str, title: &str) -> String {
+    if title.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{key}「{title}」")
+    }
+}
+
+/// 会话名下做到一半的任务里最近动过的一个。算哪些与结束会话时的检查相同（`session::unfinished_guard`）：
+/// 受阻、等待的是交代过才走的，不算。
+fn left_unfinished(
+    tx: &Transaction<'_>,
+    project: &str,
+    session: &str,
+) -> Result<Option<String>, DomainError> {
+    let found: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT local_no, title FROM work_items
+             WHERE project_id = ?1 AND claimed_by_session_id = ?2 AND status IN ('IN_PROGRESS', 'VERIFYING')
+             ORDER BY updated_at DESC LIMIT 1",
+            [project, session],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(db)?;
+    let Some((local_no, title)) = found else {
+        return Ok(None);
+    };
+    let keys = crate::keyring::load(tx, project)?;
+    Ok(Some(labelled(&keys.task(local_no), &title)))
 }
 
 impl Service {
@@ -112,9 +150,9 @@ impl Service {
                         has_more: false,
                     });
                 };
-                let mut events = tx
+                let mut read = tx
                     .prepare(
-                        "SELECT f.global_seq, f.type, f.aggregate_id, f.actor, f.payload_json, p.code, p.lifecycle
+                        "SELECT f.global_seq, f.type, f.aggregate_id, f.actor, f.payload_json, p.code, p.lifecycle, f.project_id
                          FROM global_feed f LEFT JOIN projects p ON p.id = f.project_id
                          WHERE f.global_seq > ?1 ORDER BY f.global_seq LIMIT ?2",
                     )
@@ -128,6 +166,15 @@ impl Service {
                             _ => Map::new(),
                         };
                         let shown = present(&kind, Some(&aggregate), Some(&actor), &payload);
+                        let text = |name: &str| payload.get(name).and_then(Value::as_str);
+                        let (task, reason) = match kind.as_str() {
+                            "work.blocked" | "work.waiting" | "work.completed" => (
+                                text("key").map(|key| labelled(key, text("title").unwrap_or_default())),
+                                text("blockedReason").or(text("waitingFor")).map(str::to_owned),
+                            ),
+                            _ => (None, None),
+                        };
+                        let asks_user = kind == "work.waiting" && text("waitingOn") == Some("USER");
                         let project = match r.get::<_, Option<String>>(5)? {
                             Some(code) => Some(FeedProject {
                                 code,
@@ -135,19 +182,33 @@ impl Service {
                             }),
                             None => None,
                         };
-                        Ok(FeedEvent {
+                        let source = (r.get::<_, Option<String>>(7)?, aggregate);
+                        let event = FeedEvent {
                             seq: r.get(0)?,
                             kind,
                             key: shown.key,
                             summary: shown.detail,
+                            task,
+                            reason,
+                            asks_user,
                             project,
-                        })
+                        };
+                        Ok((event, source))
                     })
                     .map_err(db)?
                     .collect::<rusqlite::Result<Vec<_>>>()
                     .map_err(db)?;
-                let has_more = events.len() > limit;
-                events.truncate(limit);
+                let has_more = read.len() > limit;
+                read.truncate(limit);
+                let mut events = Vec::with_capacity(read.len());
+                for (mut event, (project, aggregate)) in read {
+                    if event.kind == "agent.recovered_stale"
+                        && let Some(project) = project
+                    {
+                        event.task = left_unfinished(tx, &project, &aggregate)?;
+                    }
+                    events.push(event);
+                }
                 Ok(Observed {
                     blocked: blocked.max(0) as u64,
                     waiting: waiting.max(0) as u64,

@@ -62,7 +62,11 @@ const drawer = {
   stages: (done: number, total: number, doneWeight: number, totalWeight: number) =>
     `${done}/${total} 阶段 · 权重 ${doneWeight}/${totalWeight}`,
   reported: (percent: number) => `Agent 报告：${percent}%`,
-  gate: (blocker: string) => `当前门禁：${blocker}`,
+  blocker: {
+    BLOCKED: (reason: string) => `受阻：${reason}`,
+    USER: (question: string) => `等你回复：${question}`,
+    OTHER: (reason: string) => `等待中：${reason}`,
+  },
   session: {
     unnamed: "未命名 Agent",
     branch: "Git branch：",

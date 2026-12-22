@@ -16,7 +16,7 @@
 use crate::schema::Tool;
 use crate::tools;
 use atm_domain::error::{
-    Committed, DomainError, Envelope, ErrorCode, Fix, FixKind, ProblemKind, ToolCall,
+    Committed, DomainError, Envelope, ErrorCode, Fix, FixKind, Problem, ProblemKind, ToolCall,
 };
 use atm_domain::principal::Principal;
 use atm_domain::work::{Phase, WaitingOn, WorkState, legal_operations};
@@ -142,15 +142,23 @@ impl Ctx<'_> {
         self.str("session")
     }
 
-    /// 项目代码：显式给的，否则按 session 推出（推不出就没有）。
+    /// 项目代码：显式给的；读单个任务时看编号里的（与那次读落到的项目相同）；否则按 session 推出（推不出就没有）。
     fn project(&self) -> Option<String> {
-        self.str("project").or_else(|| {
-            let s = self.session()?;
-            self.svc
-                .session_scope(self.principal, &s)
-                .ok()
-                .map(|x| x.project)
-        })
+        self.str("project")
+            .or_else(|| {
+                let key = self.str("task_key").filter(|_| self.is("atm_task_get"))?;
+                self.svc
+                    .task_key_project(self.principal, &key)
+                    .ok()
+                    .flatten()
+            })
+            .or_else(|| {
+                let s = self.session()?;
+                self.svc
+                    .session_scope(self.principal, &s)
+                    .ok()
+                    .map(|x| x.project)
+            })
     }
 
     /// begin 要的 agent_id：begin 自己的参数、session 的 agent、连接组身份里的客户端名。
@@ -328,18 +336,52 @@ fn next_call(e: &DomainError, ctx: &Ctx<'_>) -> Option<ToolCall> {
     }
 }
 
+/// 去掉桥签发的上下文（resolve 判定的目标与世代、`auto:` 开头的 op_id），让桥给这次重新签发。它们只对当时
+/// 那次调用成立：重新发起时目标可能变了，留着就必定 `TARGET_CHANGED`。
+fn unsign(args: &mut Map<String, Value>) {
+    args.remove("expected_scope_generation");
+    args.remove("expected_target");
+    if args
+        .get("op_id")
+        .and_then(Value::as_str)
+        .is_some_and(|op| op.starts_with("auto:"))
+    {
+        args.remove("op_id");
+    }
+}
+
+/// begin 该开在哪个项目：原调用的项目，或者它点名要接续的那个会话所在的项目。
+fn begin_project(ctx: &Ctx<'_>) -> Option<String> {
+    ctx.project().or_else(|| {
+        let s = ctx.str("predecessor_session_id")?;
+        ctx.svc
+            .session_scope(ctx.principal, &s)
+            .ok()
+            .map(|x| x.project)
+    })
+}
+
+/// 该重新 begin，却没有 cwd，也推不出项目：在哪个目录干活只有调用方知道，请它补 cwd。不能给一个可以原样执行的
+/// begin：照做会建出一个「未命名项目」。
+fn begin_needs_cwd(ctx: &Ctx<'_>) -> Option<Fix> {
+    (ctx.str("cwd").is_none() && begin_project(ctx).is_none()).then(|| Fix::AddParam {
+        tool: "atm_begin".into(),
+        param: "cwd".into(),
+        why: "认不出是哪个项目：调 atm_begin 并带上当前仓库目录 cwd，之后用它返回的 session".into(),
+    })
+}
+
 /// begin：原调用就是 begin 时以它为底（cwd、role 等不丢），否则带上 agent_id 与项目。
-/// 推不出 agent_id（begin 的必填项）时给不出，交给兜底。
+/// 推不出 agent_id（begin 的必填项）或项目（[`begin_needs_cwd`]）时给不出，交给兜底。
 fn begin(ctx: &Ctx<'_>, extra: Map<String, Value>) -> Option<ToolCall> {
-    let mut args = if ctx.is("atm_begin") {
-        ctx.args.clone()
-    } else {
-        let mut m = Map::new();
-        if let Some(p) = ctx.project() {
-            m.insert("project".into(), json!(p));
-        }
-        m
-    };
+    let mut args = Map::new();
+    if ctx.is("atm_begin") {
+        args = ctx.args.clone();
+        unsign(&mut args);
+    }
+    if !args.contains_key("cwd") && !args.contains_key("project") {
+        args.insert("project".into(), json!(begin_project(ctx)?));
+    }
     // 接回与新建后继互斥（A1）；建议的那一个说了算。
     if extra.contains_key("predecessor_session_id") {
         args.remove("session");
@@ -347,11 +389,20 @@ fn begin(ctx: &Ctx<'_>, extra: Map<String, Value>) -> Option<ToolCall> {
     if extra.contains_key("session") {
         args.remove("predecessor_session_id");
     }
-    for (k, v) in extra {
-        args.insert(k, v);
-    }
+    // 服务照原样回显没给的参数（`cwd: null`），不搬进来。
+    args.extend(extra.into_iter().filter(|(_, v)| !v.is_null()));
     if !args.contains_key("agent_id") {
         args.insert("agent_id".into(), json!(ctx.agent_id()?));
+    }
+    // 接续的会话是复核、子代理的：不带 role 会按 PRIMARY 开，身份对不上。
+    if !args.contains_key("role")
+        && let Some(id) = ["session", "predecessor_session_id"]
+            .iter()
+            .find_map(|k| args.get(*k)?.as_str())
+        && let Ok(from) = ctx.svc.session_scope(ctx.principal, id)
+        && from.role != "PRIMARY"
+    {
+        args.insert("role".into(), json!(from.role));
     }
     Some(ToolCall {
         name: "atm_begin".into(),
@@ -510,6 +561,13 @@ fn fallback(e: &DomainError, ctx: &Ctx<'_>) -> Fix {
 // ---- 生成器 ----------------------------------------------------------------------------------
 
 fn g_next(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    if e.details
+        .get("next")
+        .is_some_and(|n| n["operation"] == "begin")
+        && let Some(fix) = begin_needs_cwd(ctx)
+    {
+        return Some(fix);
+    }
     next_call(e, ctx).map(|call| Fix::Call {
         call,
         why: "按服务给的下一步执行".into(),
@@ -535,7 +593,7 @@ fn g_wait(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     })
 }
 
-/// 参数错误（服务层报的，例如某个 operation 不收的字段）：问题全是不收的参数时，给去掉它们的同一调用；
+/// 参数错误（服务层报的，例如某个 operation 不收的字段）：问题全是该去掉的参数时，给去掉它们的同一调用；
 /// 否则指向缺的、写错的那个参数。
 fn g_invalid_argument(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     let problems: Vec<(&str, &str)> = e
@@ -548,53 +606,72 @@ fn g_invalid_argument(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Opti
                 .collect()
         })
         .unwrap_or_default();
-    if !problems.is_empty() && problems.iter().all(|(_, kind)| *kind == "unknown") {
+    let refused = |kind: &str| matches!(kind, "unknown" | "conflict");
+    if !problems.is_empty() && problems.iter().all(|(_, kind)| refused(kind)) {
         let mut args = Value::Object(ctx.args.clone());
+        // 去掉的是必填项（例如批量里只能单独一条的 operation）就过不了校验：那种要调用方自己拆开。
         if problems
             .iter()
             .all(|(path, _)| remove_path(&mut args, path))
+            && ctx.tool.validate(&args).is_ok()
         {
-            let Value::Object(args) = args else {
-                unreachable!()
-            };
             return Some(Fix::Call {
-                call: call(ctx, ctx.tool.name, args),
-                why: without_unknown_why(problems.iter().map(|(path, _)| *path)),
+                call: call(ctx, ctx.tool.name, obj(args)),
+                why: without_refused_why(
+                    problems
+                        .iter()
+                        .map(|(path, kind)| (*path, *kind == "conflict")),
+                ),
             });
         }
     }
     let path = problems
         .iter()
         .find(|(_, kind)| *kind == "missing")
-        .or_else(|| problems.iter().find(|(_, kind)| *kind != "unknown"))
+        .or_else(|| problems.iter().find(|(_, kind)| !refused(kind)))
         .or(problems.first())
         .map(|(path, _)| *path)
         .or_else(|| e.details.get("field").and_then(Value::as_str))?;
     Some(add_param(ctx, path, &e.message))
 }
 
-/// 去掉工具不收的参数时 `fix.why` 的说法：点名去掉了什么，提醒想要的效果另找收的字段。
-pub fn without_unknown_why<'a>(paths: impl Iterator<Item = &'a str>) -> String {
-    let named: Vec<String> = paths.map(|p| format!("`{p}`")).collect();
-    format!(
-        "这里不收 {}：下面是去掉后的同一调用。要的效果如果靠它们，看 problems[].allowed 换成收的字段",
+/// 要去掉、不是要补上或改正的参数：工具不收的，或者与别的参数冲突的。
+pub fn refused(kind: ProblemKind) -> bool {
+    matches!(kind, ProblemKind::Unknown | ProblemKind::Conflict)
+}
+
+/// 去掉参数时 `fix.why` 的说法：点名去掉了什么（`(路径, 是不是冲突)`），提醒想要的效果另找收的写法。
+pub fn without_refused_why<'a>(paths: impl Iterator<Item = (&'a str, bool)>) -> String {
+    let (conflict, unknown): (Vec<_>, Vec<_>) = paths.partition(|(_, conflict)| *conflict);
+    let named = |list: Vec<(&str, bool)>| {
+        let named: Vec<String> = list.iter().map(|(p, _)| format!("`{p}`")).collect();
         named.join("、")
+    };
+    let what = match (unknown.is_empty(), conflict.is_empty()) {
+        (_, true) => format!("这里不收 {}", named(unknown)),
+        (true, _) => format!("{} 与别的参数冲突", named(conflict)),
+        _ => format!(
+            "这里不收 {}，{} 与别的参数冲突",
+            named(unknown),
+            named(conflict)
+        ),
+    };
+    format!(
+        "{what}：下面是去掉后的同一调用。要的效果如果靠它们，看 problems[].allowed 换成收的写法"
     )
 }
 
-/// `add_param` 指向哪一个问题：缺的必填项优先，其次是写错的值；不收的参数要的是去掉，排在最后。
-pub fn param_to_fix(
-    problems: &[atm_domain::error::Problem],
-) -> Option<&atm_domain::error::Problem> {
+/// `add_param` 指向哪一个问题：缺的必填项优先，其次是写错的值；不收的、冲突的参数要的是去掉，排在最后。
+pub fn param_to_fix(problems: &[Problem]) -> Option<&Problem> {
     problems
         .iter()
         .find(|p| p.problem == ProblemKind::Missing)
-        .or_else(|| problems.iter().find(|p| p.problem != ProblemKind::Unknown))
+        .or_else(|| problems.iter().find(|p| !refused(p.problem)))
         .or(problems.first())
 }
 
 /// 按 problems 的路径（`note`、`items[0].note`、`a.b`）删掉一个参数；路径不存在时返回 false。
-fn remove_path(v: &mut Value, path: &str) -> bool {
+pub(crate) fn remove_path(v: &mut Value, path: &str) -> bool {
     enum Seg<'a> {
         Key(&'a str),
         Index(usize),
@@ -869,7 +946,7 @@ fn g_unfinished(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix
 fn g_session_required(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     let why = if e.details.contains_key("connection_sessions") {
         "这条连接上 ATM 无法可靠确定当前是哪个对话，每次调用都要带 session：用你 atm_begin 拿到的那个\
-         （details.connection_sessions 列出这条连接上在线的会话，可凭项目、目录、持有的任务认出自己）；\
+         （connection_sessions 列出这条连接上在线的会话，可凭项目、目录、持有的任务认出自己）；\
          认不出就 atm_begin(cwd, resume:false) 开新会话，别借用别人的"
     } else {
         "带上 atm_begin 返回的 session；还没开会话就先 atm_begin"
@@ -895,7 +972,10 @@ fn with_connection_sessions(e: DomainError, ctx: &Ctx<'_>) -> DomainError {
 }
 
 /// session 不存在：知道是哪个 Agent 就重新 begin（resume:auto 会接上能接的）；不知道就换一个有效的 session。
-fn g_session_not_found(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+fn g_session_not_found(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    if let Some(fix) = begin_needs_cwd(ctx) {
+        return Some(fix);
+    }
     let Some(mut c) = begin(ctx, Map::new()) else {
         return Some(add_param(
             ctx,
@@ -905,6 +985,12 @@ fn g_session_not_found(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Opt
     };
     if let Some(m) = c.arguments.as_object_mut() {
         m.remove("session");
+        // 指名要接续的那个不存在：带着它重试还是同一个错误。
+        let missing = e.details.get("session_id").and_then(Value::as_str);
+        let named = m.get("predecessor_session_id").and_then(Value::as_str);
+        if named.map(str::trim) == missing {
+            m.remove("predecessor_session_id");
+        }
     }
     Some(Fix::Call {
         call: c,
@@ -1285,17 +1371,8 @@ fn g_restored(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> 
 
 fn g_target_changed(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     Some(Fix::Call {
-        // 不带上下文的原调用，也就是一次新签发：去掉 resolve 带来的目标与世代，桥签发的 auto id 也不再沿用。
-        call: original(ctx, |m| {
-            m.remove("expected_scope_generation");
-            m.remove("expected_target");
-            if m.get("op_id")
-                .and_then(Value::as_str)
-                .is_some_and(|op| op.starts_with("auto:"))
-            {
-                m.remove("op_id");
-            }
-        }),
+        // 不带上下文的原调用，也就是一次新签发。
+        call: original(ctx, unsign),
         why: "写入目标变了：不带旧的目标重新发起，是否发起由你决定".into(),
     })
 }

@@ -407,7 +407,7 @@ fn work_item_operations() -> String {
         "任务进度的 start 是尽力而为：前置没完成或领不到时不补、不报错，进度照记，任务保持原状态；",
     );
     out.push_str(
-        "带 `blocker` 时补上 start 再阻塞，补不上就按原状态判定（`READY` 上不能阻塞）。\n\n",
+        "带 `blocker` 时补上 start 再阻塞，补不上就按原状态判定（`READY` 上不能阻塞）。\n\n`review_submit` 也补：REVIEW 任务由本会话链领着、还没开工时先 `start`。\n\n",
     );
 
     // expected_version。
@@ -433,12 +433,18 @@ fn work_item_operations() -> String {
             vec![
                 name.clone(),
                 need(work::version_need(*k, true)).into(),
+                need(work::version_need(*k, work::unclaimed_needs_no_version(*k))).into(),
                 need(work::version_need(*k, false)).into(),
             ]
         })
         .collect();
     out.push_str(&table(
-        &["写入", "本会话链持有领取", "没有持有（别人的任务、未领取）"],
+        &[
+            "写入",
+            "本会话链持有领取",
+            "没人领取",
+            "别人领取的（过期的也算）",
+        ],
         &[],
         &rows,
     ));
@@ -864,7 +870,7 @@ fn error_envelope(w: &World) -> String {
     }
 
     let mut out = String::from("### 错误信封（自动生成）\n\n");
-    out.push_str("工具调用出错时 `isError: true`，`structuredContent` 是下面的信封。照 `fix` 执行就是下一步，不需要读文档。\n\n");
+    out.push_str("工具调用出错时 `isError: true`，`structuredContent` 是下面的信封；`content` 的文本里也有 code、message、`fix`、`problems`，以及照做要看的那几项 `details`（完成门的逐条原因、连接上在线的会话、候选哈希的差异）。照 `fix` 执行就是下一步，不需要读文档。\n\n");
     let rows: Vec<Vec<String>> = fields
         .iter()
         .map(|(k, when, d)| vec![tick(k), (*when).into(), (*d).into()])

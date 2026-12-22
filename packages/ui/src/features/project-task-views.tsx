@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { GitBranchIcon as GitBranch } from "@phosphor-icons/react/dist/icons/GitBranch";
 import { collectionIncomplete, type CursorCollection } from "../cursor-collection.js";
 import {
@@ -33,6 +33,8 @@ export function ProjectTaskViews({
   view,
   tasks,
   records,
+  locatedRecord = null,
+  pending = false,
   events,
   filteredTasks,
   sortedTasks,
@@ -46,6 +48,10 @@ export function ProjectTaskViews({
   view: ProjectTaskView;
   tasks: CursorCollection<any>;
   records: CursorCollection<any>;
+  /** 从搜索点过来的那一条：读到它时滚到眼前并标出来。 */
+  locatedRecord?: { key: string } | null;
+  /** 这一页还在后台准备：高度是零，这时滚动没有用，换上来再滚。 */
+  pending?: boolean;
   events: ProjectEventsState;
   filteredTasks: any[];
   sortedTasks: any[];
@@ -60,6 +66,16 @@ export function ProjectTaskViews({
   const { t } = i18n;
   const v = t.tasks.views;
   const timeline = useTimelineEvents((events.data?.events ?? []) as Record<string, unknown>[]);
+  const located = useRef<HTMLElement>(null);
+  const scrolledFor = useRef<object | null>(null);
+  // 那一条真的画出来、这一页也换上来了才滚（任务列表可能还在加载，占着整块地方），所以每次画完都看一眼；
+  // 一次请求只滚一次，不会把自己滚开的人又拉回来。
+  useEffect(() => {
+    if (!locatedRecord || pending || scrolledFor.current === locatedRecord || !located.current)
+      return;
+    scrolledFor.current = locatedRecord;
+    located.current.scrollIntoView?.({ block: "center" });
+  });
   const content = () => {
     if (tasks.isLoading && tasks.items.length === 0) return <LoadingRows count={6} />;
     if (tasks.error && tasks.items.length === 0)
@@ -99,7 +115,13 @@ export function ProjectTaskViews({
           ) : null}
           <div className="atm-list">
             {records.items.map((record: any) => (
-              <article className="atm-record" key={record.id}>
+              <article
+                className="atm-record"
+                key={record.id}
+                {...(record.key === locatedRecord?.key
+                  ? { "aria-current": "true" as const, ref: located }
+                  : {})}
+              >
                 <div className="atm-actions" style={{ justifyContent: "space-between" }}>
                   <span className="atm-badge">
                     {(t.records.kind as Record<string, string>)[record.kind] ?? record.kind}

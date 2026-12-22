@@ -296,6 +296,24 @@ fn file_cleanup_removes_only_owned_marker_and_attachments_but_keeps_backup() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// 永久删除有自己的时长预算：上千个任务的项目删起来要好几秒，用普通写入的 2 秒预算就永远删不掉（ATM-T-1323）。
+#[test]
+fn a_deletion_is_not_held_to_the_budget_of_an_ordinary_write() {
+    let (store, root, _) = file_world();
+    drop(store);
+    let store = Store::open(
+        &root.join("atm.sqlite"),
+        Config {
+            write_budget: Duration::ZERO,
+            ..Config::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(purge_project(&store, "OLD", "OLD", 0).unwrap().code, "OLD");
+    drop(store);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn stale_confirmation_does_not_move_or_erase_files() {
     let (store, root, source) = file_world();

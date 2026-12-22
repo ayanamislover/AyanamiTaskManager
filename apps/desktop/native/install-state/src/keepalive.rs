@@ -45,6 +45,11 @@ fn xml_text(text: &str) -> String {
     out
 }
 
+/// 任务的优先级：4～6 是普通进程的水平，7（计划任务的默认值）是后台任务。它拉起的宿主继承这一项，
+/// 而开机后的第一次启动总是它拉起的：7 会让整个 ATM 的 CPU、磁盘与内存页都排在别的程序后面，
+/// 开机时光是读数据库的第一页就等了十几秒（真机 17、18、26 秒，别的途径启动是 0～2 秒，ATM-T-1322）。
+const TASK_PRIORITY: u8 = 4;
+
 /// Task Scheduler 2.0 的任务定义。
 ///
 /// - 触发：登录时，加上从 `start`（UTC，`YYYY-MM-DDTHH:MM:SSZ`）起；两者都每 [`INTERVAL`] 重复、不设截止。
@@ -81,7 +86,7 @@ pub fn task_xml(launcher: &Path, user: Option<&str>, start: &str) -> String {
             "<Enabled>true</Enabled><Hidden>false</Hidden>",
             "<RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>false</WakeToRun>",
             "<ExecutionTimeLimit>PT1M</ExecutionTimeLimit>",
-            "<Priority>7</Priority>",
+            "<Priority>{priority}</Priority>",
             "</Settings>",
             "<Actions Context=\"Author\"><Exec><Command>{command}</Command>",
             "<Arguments>{arguments}</Arguments></Exec></Actions>",
@@ -94,6 +99,7 @@ pub fn task_xml(launcher: &Path, user: Option<&str>, start: &str) -> String {
         start = xml_text(start),
         command = xml_text(&launcher.display().to_string()),
         arguments = ENSURE_RUNNING,
+        priority = TASK_PRIORITY,
     )
 }
 
@@ -438,6 +444,8 @@ mod tests {
             r"<Command>C:\Users\a&amp;b\AppData\Local\AyanamiTaskManager\AyanamiTaskManager.exe</Command>"
         ));
         assert!(xml.contains("<Arguments>--ensure-running</Arguments>"));
+        // 7（计划任务的默认值）会让它拉起的整个 ATM 以低优先级跑（ATM-T-1322）。
+        assert!(xml.contains("<Priority>4</Priority>"), "{xml}");
         assert_eq!(xml.matches("<Interval>PT5M</Interval>").count(), 2);
         assert!(xml.contains("<LogonTrigger>") && xml.contains("<TimeTrigger>"));
         assert!(xml.contains("<StartBoundary>2026-10-11T12:00:00Z</StartBoundary>"));

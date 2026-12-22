@@ -114,7 +114,8 @@ describe("第三方许可证声明", () => {
     expect(text).not.toMatch(/^@ayanami-task\//mu);
     // 没有许可文本、也补不上标准 MIT 的组件要人工核对；现在一个都不能有。
     expect(text).not.toContain(LICENSE_TEXT_PENDING);
-  });
+    // 两次 cargo metadata 加逐个读 crate 源码：平时 6 到 8 秒，cargo 缓存冷的时候量到过 42 秒。
+  }, 120_000);
 
   it("bundle 的模块 id 归到包：pnpm 的 .pnpm 目录、scope 包、虚拟模块与查询串", () => {
     expect(packageOfModule("R:/x/node_modules/.pnpm/react@19/node_modules/react/index.js")).toEqual(

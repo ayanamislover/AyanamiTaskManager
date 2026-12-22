@@ -139,7 +139,9 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
         // next startup; it does not belong to any live project, so the service stays available.
         Ok(settled) => {
             for (id, reason) in &settled.pending {
-                eprintln!("ATM project deletion cleanup pending for {id}: {reason}");
+                atm_domain::diag::emit(&format!(
+                    "ATM project deletion cleanup pending for {id}: {reason}"
+                ));
             }
         }
         // Before commit, restoring staged attachments is essential: exposing the project now
@@ -160,7 +162,7 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
     // 密钥库运行器的启动回收（规格 §6.7）：上一个宿主留下的运行改成 INTERRUPTED（其中的进程已随它的 Job 句柄关闭而
     // 结束），删掉私有目录。持有 service.lock 的只有本进程，入口还没开放，不会有本宿主的运行。
     if let Err(code) = atm_jobs::vault::recover_runs(&svc) {
-        eprintln!("atm-runtime: vault run recovery failed: {code}");
+        atm_domain::diag::emit(&format!("atm-runtime: vault run recovery failed: {code}"));
     }
     let token = crate::rng::hex(32);
     let instance_id = crate::rng::hex(16);

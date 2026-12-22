@@ -52,7 +52,11 @@ export const tasks: Messages<typeof zh> = {
     stages: (done, total, doneWeight, totalWeight) =>
       `${done}/${plural(total, { one: "# stage", other: "# stages" })} · weight ${doneWeight}/${totalWeight}`,
     reported: (percent) => `Agent reported: ${percent}%`,
-    gate: (blocker) => `Current blocker: ${blocker}`,
+    blocker: {
+      BLOCKED: (reason) => `Blocked: ${reason}`,
+      USER: (question) => `Waiting on you: ${question}`,
+      OTHER: (reason) => `Waiting: ${reason}`,
+    },
     session: {
       unnamed: "Unnamed agent",
       branch: "Git branch: ",

@@ -448,8 +448,8 @@ fn schema_rejections_point_at_the_parameter() {
     );
 }
 
-/// 工具或 operation 不收的参数：fix 是去掉它们的同一调用，不是 add_param（3.1.0 实测：edit 带 note、
-/// create 带 start 都被告知「补上」这个参数）。问题里还有别的时，add_param 不指向不收的那个。
+/// 工具或 operation 不收的参数：fix 是去掉它们的同一调用，不是 add_param（3.1.0 实测：create 带 start
+/// 被告知「补上」这个参数）。问题里还有别的时，add_param 不指向不收的那个。
 #[test]
 fn parameters_that_are_not_accepted_are_dropped_not_added() {
     let w = world("fix-unknown");
@@ -460,28 +460,28 @@ fn parameters_that_are_not_accepted_are_dropped_not_added() {
         json!({"project": w.project, "task_key": w.task}),
     )["structuredContent"]["version"]
         .clone();
-    // 服务层：edit 不收 note（批量里的第 1 条）。
+    // 操作层：edit 不收 blocked_reason（批量里的第 1 条）。
     let args = json!({"session": w.session, "items": [{
         "task_key": w.task, "operation": "edit", "expected_version": version,
-        "title": "改过的标题", "note": "顺便说一句"}]});
+        "title": "改过的标题", "blocked_reason": "等人"}]});
     let e = call(&w, "core", "atm_task_patch", args.clone())["structuredContent"].clone();
     assert_eq!(
         (&e["code"], &e["problems"][0]["path"], &e["fix"]["kind"]),
         (
             &json!("INVALID_ARGUMENT"),
-            &json!("items[0].note"),
+            &json!("items[0].blocked_reason"),
             &json!("call")
         ),
         "{e}"
     );
     let item = &e["fix"]["call"]["arguments"]["items"][0];
-    assert!(item.get("note").is_none(), "{e}");
+    assert!(item.get("blocked_reason").is_none(), "{e}");
     assert_eq!(item["title"], json!("改过的标题"), "{e}");
     assert!(
         e["fix"]["why"]
             .as_str()
             .unwrap()
-            .contains("`items[0].note`"),
+            .contains("`items[0].blocked_reason`"),
         "{e}"
     );
     let done = guess(&w, "atm_task_patch", args);
@@ -515,7 +515,42 @@ fn parameters_that_are_not_accepted_are_dropped_not_added() {
     let created = guess(&w, "atm_task_create", args);
     assert_eq!(created["entity_count"], json!(1), "{created}");
 
-    // 单条顶层写法：路径就是 `note`。
+    // 与别的参数冲突的也是去掉，不是补上：health 只用于项目进度，complete 之类的复合操作不能接管过期领取。
+    for (tool, args, param) in [
+        (
+            "atm_progress_add",
+            json!({"session": w.session, "task_key": w.task, "summary": "s", "health": "AT_RISK"}),
+            "health",
+        ),
+        // 不认识的参数和冲突叠在一起：一次都去掉。
+        (
+            "atm_progress_add",
+            json!({"session": w.session, "summary": "s", "percent": 50, "zzzzzz": 1}),
+            "percent",
+        ),
+        (
+            "atm_task_patch",
+            json!({"session": w.session, "task_key": w.task, "operation": "verify_and_complete", "takeover_stale": true}),
+            "takeover_stale",
+        ),
+    ] {
+        let e = call(&w, "core", tool, args.clone())["structuredContent"].clone();
+        assert_eq!(e["fix"]["kind"], json!("call"), "{tool}: {e}");
+        assert!(
+            e["fix"]["call"]["arguments"].get(param).is_none(),
+            "{tool}: {e}"
+        );
+        assert!(
+            e["fix"]["why"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("`{param}` 与别的参数冲突")),
+            "{tool}: {e}"
+        );
+        guess(&w, tool, args);
+    }
+
+    // 单条顶层写法：路径就是 `blocked_reason`。
     let version = call(
         &w,
         "core",
@@ -524,14 +559,19 @@ fn parameters_that_are_not_accepted_are_dropped_not_added() {
     )["structuredContent"]["version"]
         .clone();
     let args = json!({"session": w.session, "task_key": w.task, "operation": "edit",
-        "expected_version": version, "title": "又改了一次", "note": "顺便说一句"});
+        "expected_version": version, "title": "又改了一次", "blocked_reason": "等人"});
     let e = call(&w, "core", "atm_task_patch", args.clone())["structuredContent"].clone();
     assert_eq!(
         (&e["problems"][0]["path"], &e["fix"]["kind"]),
-        (&json!("note"), &json!("call")),
+        (&json!("blocked_reason"), &json!("call")),
         "{e}"
     );
-    assert!(e["fix"]["call"]["arguments"].get("note").is_none(), "{e}");
+    assert!(
+        e["fix"]["call"]["arguments"]
+            .get("blocked_reason")
+            .is_none(),
+        "{e}"
+    );
     guess(&w, "atm_task_patch", args);
 
     // 去掉不收的参数之后才露出来的组合规则问题（顶层 patch 缺 operation）：并进 problems，
@@ -632,7 +672,7 @@ fn u3_guesses_succeed_directly_or_after_one_fix() {
         "atm_task_get",
         json!({"project": w.project, "task_key": a, "last_progress": 99}),
     );
-    // 习惯性地处处带 session：列表与全文搜索不收，fix.call 是去掉它的原调用，不是再补一次。
+    // 习惯性地处处带 session：列表与全文搜索用不上，照收。
     guess(
         &w,
         "atm_search",
@@ -643,7 +683,7 @@ fn u3_guesses_succeed_directly_or_after_one_fix() {
         "atm_search",
         json!({"project": w.project, "session": s, "query": "甲"}),
     );
-    // 两种猜错叠在一起（R1-P1-01）：limit 越界又带了 session，一次 fix 两处都改好。
+    // 带着 session 又把 limit 猜大了：一次 fix 就好。
     guess(
         &w,
         "atm_search",
@@ -1157,15 +1197,140 @@ fn the_atomic_complete_fix_carries_takeover_to_start() {
     );
 }
 
+/// AGENT-7：收尾之后又补一句。SESSION_CLOSED 的 fix 原样执行一次就开出后继，再写就成功；
+/// 以前照 fix 走会先撞上 SESSION_NOT_RETIRED，多绕一圈。
+#[test]
+fn writing_after_a_normal_end_takes_one_fix() {
+    let w = world("fix-after-end");
+    let ended = call(
+        &w,
+        "core",
+        "atm_end",
+        json!({"session": w.session, "outcome": "completed", "summary": "做完了"}),
+    );
+    assert_ne!(ended["isError"], json!(true), "{ended}");
+    let record = |session: &Value| {
+        call(
+            &w,
+            "core",
+            "atm_record",
+            json!({"session": session, "kind": "FACT", "title": "补一句", "summary": "收尾后想起来的"}),
+        )
+    };
+    let e = record(&json!(w.session))["structuredContent"].clone();
+    assert_eq!(e["code"], json!("SESSION_CLOSED"), "{e}");
+    let fix = &e["fix"]["call"];
+    assert_eq!(fix["name"], json!("atm_begin"), "{e}");
+    let begun = call(&w, "core", "atm_begin", fix["arguments"].clone());
+    assert_ne!(begun["isError"], json!(true), "{begun}");
+    let begun = &begun["structuredContent"];
+    assert_eq!(begun["outcome"], json!("SUCCESSOR"), "{begun}");
+    assert_eq!(begun["predecessor_session_id"], json!(w.session), "{begun}");
+    let done = record(&begun["session"]);
+    assert_ne!(done["isError"], json!(true), "{done}");
+}
+
+/// 评审 1317 r1 R1-3：复核会话收尾后补写，fix 要带着 REVIEWER 开后继；要接续的会话根本不存在时，fix 不再带着它。
+#[test]
+fn begin_fixes_keep_the_role_and_drop_a_missing_predecessor() {
+    let w = world("fix-begin-role");
+    let begun = call(
+        &w,
+        "core",
+        "atm_begin",
+        json!({"agent_id": "codex", "project": w.project, "role": "REVIEWER", "resume": false, "brief": "none"}),
+    );
+    let session = begun["structuredContent"]["session"].clone();
+    call(
+        &w,
+        "core",
+        "atm_end",
+        json!({"session": session, "outcome": "completed", "summary": "审完了"}),
+    );
+    let e = call(
+        &w,
+        "core",
+        "atm_record",
+        json!({"session": session, "kind": "FACT", "title": "补一句", "summary": "收尾后想起来的"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(e["code"], json!("SESSION_CLOSED"), "{e}");
+    let again = call(
+        &w,
+        "core",
+        "atm_begin",
+        e["fix"]["call"]["arguments"].clone(),
+    );
+    assert_eq!(
+        again["structuredContent"]["outcome"],
+        json!("SUCCESSOR"),
+        "{e} -> {again}"
+    );
+
+    let e = call(
+        &w,
+        "core",
+        "atm_begin",
+        json!({"agent_id": "codex", "project": w.project, "brief": "none",
+               "predecessor_session_id": "01AAAAAAAAAAAAAAAAAAAAAAAA"}),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(e["code"], json!("SESSION_NOT_FOUND"), "{e}");
+    let again = call(
+        &w,
+        "core",
+        "atm_begin",
+        e["fix"]["call"]["arguments"].clone(),
+    );
+    assert_ne!(again["isError"], json!(true), "{e} -> {again}");
+}
+
+/// AGENT-9：note 每种操作都收（以前 edit、verify、wait_user、review_submit 等报「参数不合法」，照 fix 重发就把
+/// 那句说明丢了）。这里走 MCP 参数映射，逐项行为在服务层的用例里。
+#[test]
+fn notes_are_accepted_by_every_patch_operation() {
+    let w = world("fix-note");
+    let patch = |mut args: Value| {
+        args["session"] = json!(w.session);
+        args["task_key"] = json!(w.task);
+        let r = call(&w, "core", "atm_task_patch", args.clone());
+        assert_ne!(r["isError"], json!(true), "{args}: {r}");
+        r["structuredContent"].clone()
+    };
+    let version = |ack: &Value| ack["entities"][0]["version"].clone();
+    let ack = patch(json!({"operation": "verify", "note": "请人验"}));
+    let ack = patch(
+        json!({"operation": "edit", "expected_version": version(&ack),
+                           "title": "改过的标题", "note": "改了标题"}),
+    );
+    let ack = patch(
+        json!({"operation": "reopen", "expected_version": version(&ack), "note": "还差一点"}),
+    );
+    patch(json!({"operation": "wait_user", "waiting_for": "拍板", "note": "两个方案"}));
+    patch(json!({"operation": "start"}));
+    patch(json!({"operation": "verify_and_complete", "note": "验过了"}));
+    assert!(version(&ack).is_i64());
+    let trail = call(
+        &w,
+        "core",
+        "atm_delta",
+        json!({"project": w.project, "since_seq": 0, "types": ["work.progressed"], "limit": 50}),
+    )["structuredContent"]
+        .to_string();
+    for note in ["请人验", "改了标题", "还差一点", "两个方案", "验过了"] {
+        assert!(trail.contains(note), "{note}: {trail}");
+    }
+}
+
 /// ATM-T-1280：会报 SESSION_REQUIRED 的读工具（不带 project 也不带 session），照 fix 补一次就成功。
-/// fix 只指向工具发布了的参数（`fix::check` 的守卫）；atm_task_get 以前把 session 藏起来不发布。
+/// fix 只指向工具发布了的参数（`fix::check` 的守卫）；atm_task_get 以前把 session 藏起来不发布，现在按编号里的
+/// 项目读，不再走到这里。
 #[test]
 fn following_the_session_required_fix_once_succeeds() {
     let w = world("fix-session-required");
     let cases = [
         ("core", "atm_brief", json!({})),
         ("core", "atm_task_list", json!({})),
-        ("core", "atm_task_get", json!({"task_key": w.task})),
         ("core", "atm_delta", json!({})),
     ];
     for (profile, tool, args) in cases {

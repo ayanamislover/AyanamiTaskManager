@@ -5,9 +5,7 @@ import {
   assertStageInputsResolve,
   computeReleaseFingerprint,
   computeStageHashes,
-  decideNonReleaseStageReuse,
   STAGE_INPUTS,
-  type ReleaseFingerprint,
 } from "../../../scripts/release-fingerprint.js";
 
 const root = process.cwd();
@@ -48,24 +46,8 @@ const FIXTURE_FILES = [
   "pnpm-lock.yaml",
 ];
 
-function fingerprintWith(stageHashes: Record<string, string>): ReleaseFingerprint {
-  return {
-    version: 2,
-    gitHead: "HEAD",
-    dirty: false,
-    dirtyStateHash: "D",
-    sourceHash: "S",
-    lockfileHash: "L",
-    stageHashes,
-  };
-}
-
-describe("非签发按阶段依赖复用", () => {
+describe("阶段依赖声明与指纹", () => {
   it("稳定签发入口不接阶段级复用，只接受完整 fingerprint 门", () => {
-    for (const path of ["scripts/release.ts", "scripts/release-and-install.ts"]) {
-      const source = readFileSync(`${root}/${path}`, "utf8");
-      expect(source, path).not.toContain("decideNonReleaseStageReuse");
-    }
     const releaseSource = readFileSync(`${root}/scripts/release.ts`, "utf8");
     expect(releaseSource).toContain("selectReusableReleaseCommands");
     expect(releaseSource).toContain("parseReleaseRunMode(process.argv.slice(2))");
@@ -98,46 +80,6 @@ describe("非签发按阶段依赖复用", () => {
   // install-drill 与 budget 测的是这次的候选二进制（L6 绑定哈希），复用上一轮就等于没测。
   it("只有两个昂贵且作用域明确的阶段声明了依赖", () => {
     expect(Object.keys(STAGE_INPUTS).sort()).toEqual(["distribution-smoke", "e2e"]);
-    for (const cheap of [
-      "lint",
-      "format",
-      "typecheck",
-      "test",
-      "build",
-      "package",
-      "install-drill",
-      "budget",
-    ]) {
-      expect(
-        decideNonReleaseStageReuse(cheap, fingerprintWith({}), fingerprintWith({}), 0).reuse,
-      ).toBe(false);
-    }
-  });
-
-  it("输入没变才复用，变了就重跑，上次没绿也重跑", () => {
-    const before = fingerprintWith({ e2e: "AAA", "distribution-smoke": "CCC" });
-    const same = fingerprintWith({ e2e: "AAA", "distribution-smoke": "CCC" });
-    const changed = fingerprintWith({ e2e: "ZZZ", "distribution-smoke": "CCC" });
-
-    expect(decideNonReleaseStageReuse("e2e", before, same, 0)).toEqual({
-      reuse: true,
-      reason: "stage-inputs-unchanged",
-    });
-    expect(decideNonReleaseStageReuse("e2e", before, changed, 0)).toEqual({
-      reuse: false,
-      reason: "stage-inputs-changed",
-    });
-    // 上次是红的就不能复用——否则一次失败会被永久继承。
-    expect(decideNonReleaseStageReuse("e2e", before, same, 1)).toEqual({
-      reuse: false,
-      reason: "previous-stage-missing-or-failed",
-    });
-    expect(decideNonReleaseStageReuse("e2e", before, same, undefined)).toEqual({
-      reuse: false,
-      reason: "previous-stage-missing-or-failed",
-    });
-    // 没有上一轮指纹（比如报告是旧版本格式）也不能复用。
-    expect(decideNonReleaseStageReuse("e2e", null, same, 0).reuse).toBe(false);
   });
 
   it("改界面时 distribution-smoke 复用，改 scripts 时后者必定重跑", async () => {

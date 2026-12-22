@@ -167,7 +167,8 @@ fn s052_c10_include_and_sections() {
     let w = world("rd-brief-include");
     let k = w.task("一");
     let more: Vec<String> = (2..5).map(|i| w.task(&format!("任务{i}"))).collect();
-    // next 最多 3 个 ready 任务，按优先级、sort_key、创建顺序。
+    // next 最多 3 个 ready 任务；同一时刻动过的按计划次序。
+    same_moment(&w);
     let b = brief(&w, BriefRequest::default());
     assert_eq!(b["next"], json!([k, more[0], more[1]]));
     // U-1：next 里的任务带标题，计数里有 READY 与未完成的总数，冷启动的 Agent 不必再 task_list。
@@ -273,6 +274,7 @@ fn s051_r4_handoffs_by_identity() {
         .unwrap();
     pause(&w, &a);
     let ready: Vec<String> = (0..3).map(|i| w.task(&format!("待办{i}"))).collect();
+    same_moment(&w);
     // 同四元组的新 session（不接续）：任务按 assignee 成为 currentTask，交接来自唯一来源。
     let b1 = agent_begin(&w, "codex", "t", Resume::No);
     let b = brief(
@@ -2519,6 +2521,7 @@ fn stale_tasks_reach_the_agent_that_left_them() {
             .unwrap();
     }
     assert!(w.col(&theirs, "claimed_by_session_id").is_null());
+    same_moment(&w);
     // S1 心跳超时：会话关闭，租约过期。slow 的租约也过期，但领它的 S2 还在线。
     w.exec("UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE project_id = 'PA' AND id = 'S1'");
     w.exec(&format!(
@@ -2581,7 +2584,7 @@ fn stale_tasks_reach_the_agent_that_left_them() {
     assert_eq!(next[0], "继续当前任务");
     assert_eq!(next[1], released.as_str());
     assert!(!next.contains(&json!(dead)) && !next.contains(&json!(waiting)));
-    // 第三个名额留给 READY 的新任务（按创建顺序是 child），没被 stale 挤掉。
+    // 第三个名额留给 READY 的新任务（同一时刻动过，按计划次序是 child），没被 stale 挤掉。
     assert_eq!(next.len(), 3);
     assert_eq!(next[2], child.as_str());
     assert_eq!(back["ready"], 2, "child 与 ready 两个 READY：{ready}");
@@ -2711,6 +2714,62 @@ fn a_stale_task_waiting_on_a_reopened_dependency_is_not_offered_as_next() {
         w.patch_as(&agent(), Some("S3"), vec![p(&down, Operation::Start)])
             .is_err()
     );
+}
+
+/// AGENT-6：next 先给近 30 天动过的 READY，同级里最近动过的在前；只有老任务时照样给。
+#[test]
+fn next_prefers_recent_work_over_old_backlog() {
+    let w = world("rd-brief-next-age");
+    let days_ago = |keys: &[&String], days: i64| {
+        let at = Timestamp::from_millis(now_ms() - days * 24 * 60 * 60_000).to_string();
+        for k in keys {
+            w.exec(&format!(
+                "UPDATE work_items SET created_at = '{at}', updated_at = '{at}' WHERE local_no = {}",
+                no(k)
+            ));
+        }
+    };
+    let next = || brief(&w, BriefRequest::default())["next"].clone();
+    let batch = |titles: &[&str], priority: &str| -> Vec<String> {
+        let items = titles
+            .iter()
+            .map(|t| CreateItem {
+                priority: Some(priority.into()),
+                ..item(t)
+            })
+            .collect();
+        let r = w.create_as(&agent(), Some("S1"), items).unwrap();
+        r.result["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let old = batch(&["搁了三个月的"], "CRITICAL").remove(0);
+    let older = batch(&["搁得更久的"], "NORMAL").remove(0);
+    days_ago(&[&old], 90);
+    days_ago(&[&older], 100);
+    // 全是老任务：照样给，优先级在前。
+    assert_eq!(next(), json!([old, older]));
+    let new = batch(&["昨天建的"], "NORMAL").remove(0);
+    days_ago(&[&new], 1);
+    assert_eq!(next(), json!([new, old, older]));
+    // 同一批建的三个按批内次序；比昨天那个新，排在它前面。
+    let three = batch(&["一", "二", "三"], "NORMAL");
+    assert_eq!(next(), json!(three));
+    // 近期任务之间优先级仍然在时间前面。
+    let urgent = batch(&["前天的急事"], "HIGH").remove(0);
+    days_ago(&[&urgent], 2);
+    assert_eq!(next(), json!([urgent, three[0], three[1]]));
+}
+
+/// 把还没开工的任务的更新时间拉平：next 在同一时刻动过的任务里按计划次序。
+fn same_moment(w: &World) {
+    w.exec(&format!(
+        "UPDATE work_items SET updated_at = '{}' WHERE status = 'READY'",
+        Timestamp::from_millis(now_ms())
+    ));
 }
 
 fn no(key: &str) -> i64 {

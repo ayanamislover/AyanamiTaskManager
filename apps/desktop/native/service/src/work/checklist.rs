@@ -14,7 +14,9 @@
 //! 转移并续租领取；祖先只在派生进度确实变化时加一（C-02，事务末尾统一重算一次，C-21）。
 
 use super::core::{Task, Work, checklist_status, db, invalid_argument, validation, with_next};
-use super::patch::{checked_evidence, claim_not_owned, lineage_holds, version_required};
+use super::patch::{
+    check_note, checked_evidence, claim_not_owned, lineage_holds, op_note, version_required,
+};
 use crate::write::internal;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::evidence::{Evidence, EvidenceSite};
@@ -51,6 +53,8 @@ pub struct ChecklistSingle {
     pub status: ChecklistStatus,
     /// W-055：None 保留原证据，`Some([])` 清空，非空整体替换。
     pub evidence: Option<Vec<Evidence>>,
+    /// 记成所属任务的一条进度。
+    pub note: Option<String>,
 }
 
 /// checklist_batch 的一条。
@@ -68,6 +72,8 @@ pub struct ChecklistBatch {
     /// 比的是任务版本（W-051）。R11 P1-1：本 lineage 持有领取时可省略。
     pub expected_version: Option<i64>,
     pub items: Vec<ChecklistChange>,
+    /// 记成这个任务的一条进度。
+    pub note: Option<String>,
 }
 
 /// complete 带的检查项引用（R11 P1-1 第 4 条）。
@@ -346,7 +352,7 @@ pub(crate) fn validate_single(req: &ChecklistSingle) -> Result<(), DomainError> 
     if let Some(list) = &req.evidence {
         checked_evidence("evidence", EvidenceSite::Checklist, list)?;
     }
-    Ok(())
+    check_note(req.note.as_deref())
 }
 
 pub(crate) fn validate_batch(req: &ChecklistBatch) -> Result<(), DomainError> {
@@ -366,6 +372,7 @@ pub(crate) fn validate_batch(req: &ChecklistBatch) -> Result<(), DomainError> {
             "expected_version 不能是负数",
         ));
     }
+    check_note(req.note.as_deref())?;
     let mut seen = HashSet::new();
     for (i, item) in req.items.iter().enumerate() {
         if !seen.insert(item.checklist_id.as_str()) {
@@ -492,6 +499,7 @@ pub(crate) fn single(w: &mut Work<'_>, req: &ChecklistSingle) -> Result<Value, D
         &r.id,
         &json!({ "workItemId": task.id, "taskKey": key, "status": status_str(req.status) }),
     )?;
+    op_note(w, &task, &key, req.note.as_deref())?;
     w.finish()?;
     let view = w.view(&task.id)?;
     let mut result = json!({
@@ -691,6 +699,7 @@ pub(crate) fn batch(w: &mut Work<'_>, req: &ChecklistBatch) -> Result<Value, Dom
             "items": items,
         }),
     )?;
+    op_note(w, &task, &key, req.note.as_deref())?;
     w.finish()?;
     let view = w.view(&task.id)?;
     Ok(json!({
