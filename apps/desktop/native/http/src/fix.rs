@@ -986,7 +986,9 @@ fn g_session_not_found(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Opt
     if let Some(m) = c.arguments.as_object_mut() {
         m.remove("session");
         // 指名要接续的那个不存在：带着它重试还是同一个错误。
-        if m.get("predecessor_session_id") == e.details.get("session_id") {
+        let missing = e.details.get("session_id").and_then(Value::as_str);
+        let named = m.get("predecessor_session_id").and_then(Value::as_str);
+        if named.map(str::trim) == missing {
             m.remove("predecessor_session_id");
         }
     }
