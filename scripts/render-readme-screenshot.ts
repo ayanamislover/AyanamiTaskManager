@@ -2,23 +2,28 @@
  * 生成 README 里的产品截图。
  *
  * 截图必须是"用起来的样子"，空项目页说明不了任何事。但真实项目不能直接放出去，
- * 所以这里起一个隔离的 daemon + 前端，喂一份脱敏的示例数据再截图：
+ * 所以这里起一个隔离的服务（atm-core-e2e，与 e2e 同一种起法）+ 前端，喂一份脱敏的示例数据再截图：
  * 结构（阶段、状态分布、阻塞、交接、记录类型）取自真实项目，字面内容全部重写。
  *
  * 数据落在 output/ 下（已 gitignore），不碰用户本机的 ATM 数据根。
  *
  *   pnpm exec tsx scripts/render-readme-screenshot.ts
  */
+// 先于一切：这里拉起的宿主窗口不抢焦点、压在最底层（scripts/test-windows.ts）。
+import "./test-windows.js";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import { chromium } from "@playwright/test";
+import { agentFetch } from "./agent-fetch.js";
+import { buildE2eBinaries } from "./build-e2e.js";
+import { withLanguage } from "./language-env.js";
 import { PROJECT_NAME, seed } from "./readme-seed.js";
 
-const DAEMON_PORT = 4396;
+const CORE_PORT = 4396;
 const UI_PORT = 9997;
-const TOKEN = "readme-shot-token";
-const API = `http://127.0.0.1:${DAEMON_PORT}/api/v1`;
+const USER_TOKEN = "readme-shot-token";
+const API = `http://127.0.0.1:${CORE_PORT}/api/v1`;
 const UI = `http://127.0.0.1:${UI_PORT}`;
 
 const workspace = resolve(process.cwd());
@@ -27,15 +32,21 @@ if (!dataDir.toLowerCase().startsWith(`${workspace.toLowerCase()}${sep}`)) {
   throw new Error(`READMESHOT_DATA_OUTSIDE_WORKSPACE: ${dataDir}`);
 }
 
+// 数据根只由下面的参数给；不从环境继承任何 ATM 数据根变量。
+const inherited = { ...process.env };
+for (const name of ["ATM_DATA_DIR", "AYANAMI_TASK_DATA_DIR", "ATM3_DATA_DIR"])
+  delete inherited[name];
+
 const children: ChildProcess[] = [];
 
-function launch(args: string[], env: Record<string, string>): void {
+function launch(command: string, args: string[], env: Record<string, string> = {}): void {
   children.push(
-    spawn(process.execPath, args, {
+    spawn(command, args, {
       cwd: workspace,
-      stdio: "ignore",
+      // 服务起不来时原因在它的 stderr 上。
+      stdio: ["ignore", "ignore", "inherit"],
       windowsHide: true,
-      env: { ...process.env, ...env },
+      env: withLanguage({ ...inherited, ...env }),
     }),
   );
 }
@@ -49,28 +60,40 @@ async function waitFor(url: string, label: string, init?: RequestInit): Promise<
     } catch {
       // 服务还没起来，继续轮询。
     }
+    const exited = children.find((child) => child.exitCode !== null);
+    if (exited) throw new Error(`CHILD_EXITED: ${exited.spawnfile} ${exited.exitCode}`);
     if (Date.now() > deadline) throw new Error(`TIMEOUT_WAITING_FOR: ${label}`);
     await new Promise((done) => setTimeout(done, 400));
   }
 }
 
-async function get(path: string): Promise<unknown> {
-  const response = await fetch(`${API}${path}`, {
-    headers: { authorization: `Bearer ${TOKEN}` },
-  });
-  if (!response.ok) throw new Error(`GET ${path} -> ${response.status} ${await response.text()}`);
-  return response.json();
+async function answer(label: string, response: Response): Promise<Record<string, unknown>> {
+  const text = await response.text();
+  if (!response.ok) throw new Error(`${label} -> ${response.status} ${text}`);
+  return text ? (JSON.parse(text) as Record<string, unknown>) : {};
 }
 
-async function post(path: string, body: unknown): Promise<Record<string, unknown>> {
+/** 界面的路由经 ui-bridge，只认用户 token。 */
+async function ui(method: string, path: string, body?: unknown): Promise<Record<string, unknown>> {
   const response = await fetch(`${API}${path}`, {
+    method,
+    headers: { authorization: `Bearer ${USER_TOKEN}`, "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return answer(`${method} ${path}`, response);
+}
+
+/** Agent 的路由照真实 Agent 的做法：端点与令牌从 N 里的 runtime\daemon.json 读。 */
+async function agentPost(path: string, body: unknown): Promise<Record<string, unknown>> {
+  const { endpoint, token } = JSON.parse(
+    readFileSync(join(dataDir, "v3", "runtime", "daemon.json"), "utf8"),
+  ) as { endpoint: string; token: string };
+  const response = await agentFetch(`${endpoint}/api/v1${path}`, {
     method: "POST",
-    headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`POST ${path} -> ${response.status} ${text}`);
-  return text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  return answer(`POST ${path}`, response);
 }
 
 async function shoot(): Promise<void> {
@@ -79,7 +102,11 @@ async function shoot(): Promise<void> {
     for (const theme of ["light", "dark"] as const) {
       // 主题必须在页面脚本跑之前写进 localStorage，否则首帧是另一套配色。
       // 每种主题用独立 context 直接落到目标路由：hash 变更不会触发重新路由。
-      const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+      // 界面语言跟随 navigator.language：README 用中文界面。
+      const context = await browser.newContext({
+        viewport: { width: 1600, height: 1000 },
+        locale: "zh-CN",
+      });
       await context.addInitScript(`window.localStorage.setItem("atm.theme", "${theme}")`);
       const page = await context.newPage();
       await page.goto(`${UI}/#overview`);
@@ -106,12 +133,25 @@ try {
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(resolve(workspace, "docs", "assets"), { recursive: true });
 
-  launch(["node_modules/tsx/dist/cli.mjs", "apps/daemon/src/main.ts"], {
-    ATM_DATA_DIR: dataDir,
-    AYANAMI_TASK_TOKEN: TOKEN,
-    AYANAMI_TASK_PORT: String(DAEMON_PORT),
-  });
+  const target = buildE2eBinaries(workspace);
   launch(
+    join(target, "debug", "atm-core-e2e.exe"),
+    [
+      "--n",
+      join(dataDir, "v3"),
+      "--legacy",
+      join(dataDir, "legacy"),
+      "--port",
+      String(CORE_PORT),
+      "--origin",
+      UI,
+      "--user-token",
+      USER_TOKEN,
+    ],
+    { ATM_E2E_CLAUDE: join(target, "debug", "atm-fake-claude.exe") },
+  );
+  launch(
+    process.execPath,
     [
       "node_modules/vite/bin/vite.js",
       "--config",
@@ -122,16 +162,20 @@ try {
       String(UI_PORT),
       "--strictPort",
     ],
-    { VITE_ATM_ENDPOINT: `http://127.0.0.1:${DAEMON_PORT}`, VITE_ATM_TOKEN: TOKEN },
+    { VITE_ATM_ENDPOINT: `http://127.0.0.1:${CORE_PORT}`, VITE_ATM_TOKEN: USER_TOKEN },
   );
 
-  await waitFor(`${API}/system/status`, "daemon", {
-    headers: { authorization: `Bearer ${TOKEN}` },
+  await waitFor(`${API}/system/status`, "atm-core-e2e", {
+    headers: { authorization: `Bearer ${USER_TOKEN}` },
   });
   await waitFor(UI, "vite");
-  await seed({ uiGet: get, uiPost: post, agentPost: post });
+  await seed({
+    uiGet: (path) => ui("GET", path),
+    uiPost: (path, body) => ui("POST", path, body),
+    agentPost,
+  });
   await shoot();
-  process.stdout.write("wrote screenshot-project-light.png and screenshot-project-dark.png\n");
+  process.stdout.write("wrote docs/assets/screenshot-{overview,project}-{light,dark}.png\n");
 } finally {
   for (const child of children) if (!child.killed) child.kill();
 }

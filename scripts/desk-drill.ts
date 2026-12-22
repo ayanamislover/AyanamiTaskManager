@@ -25,7 +25,7 @@ import "./test-windows.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import Database from "better-sqlite3";
+import { DatabaseSync } from "node:sqlite";
 import { chromium, type Browser, type Locator, type Page } from "@playwright/test";
 import { startRelay, type RunningRelay } from "../apps/relay/src/server.js";
 import {
@@ -203,7 +203,7 @@ async function createTask(api: Api, title: string, op: string): Promise<string> 
 }
 
 function conflicts(database: string): number {
-  const db = new Database(database, { readonly: true, fileMustExist: true });
+  const db = new DatabaseSync(database, { readOnly: true });
   try {
     return (db.prepare("SELECT count(*) AS n FROM sync_conflicts").get() as { n: number }).n;
   } finally {

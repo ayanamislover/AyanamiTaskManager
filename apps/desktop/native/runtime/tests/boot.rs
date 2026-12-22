@@ -66,19 +66,23 @@ fn a_first_install_is_fresh_beside_setups_junction() {
 }
 
 /// 全新安装的第二次启动（W8d packaged-smoke）：第一次启动后宿主往 `L` 里装了指南、docs 与 skills。它们是共享的
-/// Agent 文档资产（00 决定 #6），不是 2.x 数据根：照常服务。
+/// Agent 文档资产（00 决定 #6），不是 2.x 数据根：照常服务。每次启动换新的 Agent token（docs/security-model.md）。
 #[test]
 fn a_fresh_install_restarts_beside_the_shared_agent_documents() {
     let d = dir("fresh-docs");
     let (n, l) = (d.join("N"), d.join("L"));
     let first = Events::default();
-    drop(atm_runtime::start(&options(&n, &l, &first)).unwrap());
+    let s = atm_runtime::start(&options(&n, &l, &first)).unwrap();
+    let old = descriptor(&n).unwrap()["token"].clone();
+    drop(s);
     std::fs::create_dir_all(l.join("docs")).unwrap();
     std::fs::create_dir_all(l.join("skills").join("atm-task")).unwrap();
     std::fs::write(l.join("ATM_AGENT_GUIDE.md"), "guide").unwrap();
     let again = Events::default();
     let _s = atm_runtime::start(&options(&n, &l, &again)).unwrap();
-    assert!(descriptor(&n).is_some());
+    let new = descriptor(&n).unwrap()["token"].clone();
+    assert!(old.is_string() && new.is_string());
+    assert_ne!(old, new, "the Agent token is rotated on every start");
     assert_eq!(authority(&n).authority, "v3");
 }
 

@@ -10,13 +10,10 @@ const repositoryRoot = process.cwd();
 function file(
   path: string,
   lines: number,
-  sql = false,
   lineEnding = "\n",
   terminalNewline = true,
 ): ProductionSourceFile {
-  const sourceLines = Array.from({ length: lines }, (_, index) =>
-    sql && index === 0 ? "database.prepare('SELECT 1');" : "// line",
-  );
+  const sourceLines = Array.from({ length: lines }, () => "// line");
   return {
     path,
     packageName: "@ayanami-task/testing",
@@ -25,7 +22,7 @@ function file(
 }
 
 describe("production Module source-size budget", () => {
-  it("真实 production 源码满足600行与有理由的SQL-heavy 1000行上限", () => {
+  it("真实 production 源码满足600行上限，例外要有理由且不超过1000行", () => {
     const inventory = collectRepositorySources(repositoryRoot);
     expect(auditSourceSizes(inventory.files, readArchitectureExceptions(repositoryRoot))).toEqual(
       [],
@@ -38,37 +35,29 @@ describe("production Module source-size budget", () => {
       { code: "SOURCE_SIZE_LIMIT", path: "packages/testing/src/too-large.ts" },
     ]);
     expect(
-      auditSourceSizes([file("packages/storage-sqlite/src/sql.ts", 601, true)], []),
-    ).toMatchObject([{ code: "SQL_HEAVY_EXCEPTION_REQUIRED" }]);
-    expect(
-      auditSourceSizes([file("packages/testing/src/no-terminal.ts", 600, false, "\n", false)], []),
+      auditSourceSizes([file("packages/testing/src/no-terminal.ts", 600, "\n", false)], []),
     ).toEqual([]);
     expect(
-      auditSourceSizes(
-        [file("packages/testing/src/no-terminal-large.ts", 601, false, "\n", false)],
-        [],
-      ),
+      auditSourceSizes([file("packages/testing/src/no-terminal-large.ts", 601, "\n", false)], []),
     ).toMatchObject([{ code: "SOURCE_SIZE_LIMIT" }]);
+    expect(auditSourceSizes([file("packages/testing/src/crlf.ts", 600, "\r\n")], [])).toEqual([]);
     expect(
-      auditSourceSizes([file("packages/testing/src/crlf.ts", 600, false, "\r\n")], []),
-    ).toEqual([]);
-    expect(
-      auditSourceSizes([file("packages/testing/src/crlf-large.ts", 601, false, "\r\n")], []),
+      auditSourceSizes([file("packages/testing/src/crlf-large.ts", 601, "\r\n")], []),
     ).toMatchObject([{ code: "SOURCE_SIZE_LIMIT" }]);
     const exception = [
       {
-        path: "packages/storage-sqlite/src/sql.ts",
+        path: "packages/testing/src/facade.ts",
         limit: 1_000,
         owner: "testing/architecture",
         reason:
-          "SQL-heavy fixture keeps transaction and query semantics together behind one test Seam.",
+          "Stable fixture facade keeps one public Interface together behind a single test Seam.",
       },
     ];
+    expect(auditSourceSizes([file("packages/testing/src/facade.ts", 1_000)], exception)).toEqual(
+      [],
+    );
     expect(
-      auditSourceSizes([file("packages/storage-sqlite/src/sql.ts", 1_000, true)], exception),
-    ).toEqual([]);
-    expect(
-      auditSourceSizes([file("packages/storage-sqlite/src/sql.ts", 1_001, true)], exception),
+      auditSourceSizes([file("packages/testing/src/facade.ts", 1_001)], exception),
     ).toMatchObject([{ code: "SIZE_EXCEPTION_EXCEEDED" }]);
   });
 

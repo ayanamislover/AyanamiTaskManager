@@ -44,11 +44,10 @@ export type StageInputs = {
 };
 
 export const STAGE_INPUTS: Record<string, StageInputs> = {
-  // 界面行为：渲染层、界面包，以及它调用的 daemon/协议/客户端。
+  // 界面行为：渲染层、界面包，以及它调用的协议/客户端；服务是 apps/desktop/native 里的 Rust。
   e2e: {
     include: [
       "apps/desktop/",
-      "apps/daemon/",
       "packages/ui/",
       "packages/client/",
       "packages/protocol/",
@@ -62,7 +61,6 @@ export const STAGE_INPUTS: Record<string, StageInputs> = {
     // 阶段跑。不排掉的话，改一个单测文件就会作废 e2e——1.0.7 那次正是这样。
     exclude: [
       "apps/desktop/test/",
-      "apps/daemon/test/",
       "packages/ui/test/",
       "packages/client/test/",
       "packages/protocol/test/",
@@ -71,7 +69,7 @@ export const STAGE_INPUTS: Record<string, StageInputs> = {
   // 2.x 的 benchmark（Node 服务）不在 3.0 的链上；install-drill、budget 与 power-loss 测的是这次的候选二进制，
   // 每次都跑，不声明可复用的输入。
 
-  // distribution-smoke 验的是安装器本身：打包配置、发布脚本、原生依赖和迁移。改一行 CSS 重跑
+  // distribution-smoke 验的是安装器本身：打包配置、发布脚本、原生依赖和迁移（都在 native/ 下）。改一行 CSS 重跑
   // 一遍安装卸载，证明不了任何新东西。
   //
   // 这里不排任何东西。scripts/ 收得宽是有意的：安装链会外调其中一批脚本，
@@ -87,7 +85,6 @@ export const STAGE_INPUTS: Record<string, StageInputs> = {
       "apps/desktop/src/",
       // 原生 MCP shim 随包安装，Agent 配置指向的就是它。
       "apps/desktop/native/",
-      "migrations/",
     ],
   },
 };
@@ -182,9 +179,9 @@ export function commitReleasePreparation(
 const TEXT_FILE = /\.(?:ts|tsx|json|md|sql|css|html|ya?ml)$/u;
 
 /**
- * 版本号散落在 package.json、apps/daemon/src/*、packages/storage-sqlite/src/manager.ts
- * 等七处站点里。按阶段判定复用时必须把它归一掉，否则每次升版都会让所有阶段的
- * 指纹一起变——依赖门永远不生效，整套设计变成空转。
+ * 版本号写在 package.json 里（version-sites.ts），它是 distribution-smoke 的输入。按阶段判定
+ * 复用时必须把它归一掉，否则每次升版都会让这个阶段的指纹跟着变——依赖门永远不生效，整套设计
+ * 变成空转。
  *
  * 版本号不是「会改变这个阶段该验什么」的输入：1.0.5 和 1.0.6 的安装器要验的
  * 东西完全一样。

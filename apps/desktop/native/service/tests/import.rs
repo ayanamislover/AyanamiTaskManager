@@ -1,7 +1,7 @@
 //! agenttask-md 导入的验收（peer W2 r1 P1-05；03 U13、A18、§5.3；00 C-17）。
 //!
 //! 解析对照 `tests/data/agenttask-vectors.json`：由 2.x 的 `parseAgentTaskMarkdown` 原样生成
-//! （生成脚本同目录 `agenttask-vectors.mjs`）。唯一的有意差异是记录标题截断不切开代理对
+//! （生成脚本是 tag v3.8.1 里同目录的 `agenttask-vectors.mjs`）。唯一的有意差异是记录标题截断不切开代理对
 //! （00 02 C-19），向量里以 `splitSurrogate` 标出。
 
 mod support;

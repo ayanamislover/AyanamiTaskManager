@@ -1,15 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { execFile } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { freemem } from "node:os";
-import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import {
-  MCP_SHIM_FILENAME,
-  MCP_STDIO_FILENAME,
-  mcpNodeBridgeLaunch,
-  type McpProfile,
-} from "../apps/desktop/src/mcp-launch.js";
+import { mcpShimPath, type McpProfile } from "./mcp-shim-path.js";
 import {
   assertSandboxDataDir,
   delay,
@@ -46,8 +40,7 @@ const run = promisify(execFile);
  * 边际成本 = (N 个 bridge 的总量 − 1 个 bridge 的总量) / (N − 1)。
  * 只有这个数才回答"再接一个客户端要多花多少"。
  *
- * 一个 bridge 的代价按它的**整棵进程树**算：原生 shim 是一个进程；宿主的 --mcp-stdio 与
- * Electron 旧配置那条命令是宿主再拉一个随包 Node，两个进程都算进去。
+ * 一个 bridge 的代价按它的**整棵进程树**算：原生 shim 本身是一个进程，但它要是再拉起别的，也算在它头上。
  *
  * 全程在沙箱里：拉起一个便携的 smoke 宿主（数据根在 output/ 下），bridge 都指向这个数据根。
  * 不读任何真实的 Agent 客户端配置，也不碰真实安装与真实数据根。
@@ -55,12 +48,9 @@ const run = promisify(execFile);
  * 全程不调用 WMI/CIM，进程树用 Toolhelp32 快照，指标点名读 Process 的标量属性。
  *
  * 用法：
- *   pnpm exec tsx scripts/mcp-bridge-memory.ts                   原生 atm-mcp.exe，量 1 与 10
+ *   pnpm exec tsx scripts/mcp-bridge-memory.ts                   量 1 与 10
  *   pnpm exec tsx scripts/mcp-bridge-memory.ts --bridges 15
  *   pnpm exec tsx scripts/mcp-bridge-memory.ts --profile memory
- *   pnpm exec tsx scripts/mcp-bridge-memory.ts --runtime host     宿主 --mcp-stdio（shim 缺失时的回落）
- *   pnpm exec tsx scripts/mcp-bridge-memory.ts --runtime legacy   Electron 1.x 写进配置的旧命令
- *   pnpm exec tsx scripts/mcp-bridge-memory.ts --runtime node     拿本机 node 跑同一份桥接脚本当参照
  *   pnpm exec tsx scripts/mcp-bridge-memory.ts --json output/bridge-memory.json
  *
  * 被测的是 package-native --smoke 产出的便携版本目录（ATM_PACKAGED_EXE 可改指）。
@@ -81,7 +71,7 @@ type Round = {
   /** 拉起这批 bridge 让系统少掉的可用物理内存。这是唯一不受共享页重复计数影响的口径。 */
   systemCost: number;
 };
-type Launch = { command: string; args: string[]; env: Record<string, string> };
+type Launch = { command: string; args: string[] };
 
 const MIB = 1024 * 1024;
 
@@ -91,39 +81,6 @@ function argValue(name: string, fallback: string): string {
 }
 
 const executable = smokeExecutable();
-const appDir = dirname(executable);
-
-/** 原生 shim：版本目录 resources 里那一份，和写进 Agent 配置的是同一个文件。 */
-function shimLaunch(profile: McpProfile): Launch {
-  const command = join(appDir, "resources", MCP_SHIM_FILENAME);
-  if (!existsSync(command)) throw new Error(`烟测构建里找不到 ${MCP_SHIM_FILENAME}：${command}`);
-  return { command, args: ["--profile", profile], env: {} };
-}
-
-/** shim 不在时配置回落到的入口：宿主自己的 --mcp-stdio，宿主再用随包 Node 跑桥接脚本。 */
-function hostLaunch(profile: McpProfile): Launch {
-  return { command: executable, args: ["--mcp-stdio", "--profile", profile], env: {} };
-}
-
-/**
- * Electron 1.x 写进 Agent 配置的旧命令（ELECTRON_RUN_AS_NODE + 数据根的 mcp-stdio.cjs）。
- * 迁移后客户端仍可能握着它直到重启；原生宿主认出它并转给同一个 Node 桥。
- */
-function legacyLaunch(dataDir: string): (profile: McpProfile) => Launch {
-  return (profile) => {
-    const launch = mcpNodeBridgeLaunch({ execPath: executable, dataDir });
-    return { ...launch, args: [...launch.args, "--profile", profile] };
-  };
-}
-
-/** 参照下限：用本机的普通 node 跑数据根里同一份桥接脚本。 */
-function nodeLaunch(dataDir: string): (profile: McpProfile) => Launch {
-  return (profile) => ({
-    command: process.execPath,
-    args: [join(dataDir, MCP_STDIO_FILENAME), "--profile", profile],
-    env: {},
-  });
-}
 
 /**
  * 每个根 PID 连同它的子孙一起量。父子关系取 Toolhelp32 快照；子进程必须晚于父进程启动，
@@ -203,7 +160,7 @@ type Bridge = { child: ChildProcess; stderr: string[] };
 
 function startBridge(launch: Launch, env: NodeJS.ProcessEnv, index: number): Bridge {
   const child = spawn(launch.command, launch.args, {
-    env: withLanguage({ ...env, ...launch.env }),
+    env: withLanguage(env),
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
@@ -229,9 +186,8 @@ function startBridge(launch: Launch, env: NodeJS.ProcessEnv, index: number): Bri
 }
 
 /**
- * 先关 stdin 让 bridge 自己退（宿主转给 Node 的那种要等 Node 退出才退），到点还在就按
- * **自己拉起的 PID** 结束进程树。绝对不按镜像名杀——宿主的 --mcp-stdio 与用户正在用的
- * 应用是同一个 AyanamiTaskManager.exe。
+ * 先关 stdin 让 bridge 自己退，到点还在就按**自己拉起的 PID** 结束进程树。
+ * 绝对不按镜像名杀——用户正在用的 Agent 会话跑的也是 atm-mcp.exe。
  */
 async function stopBridges(bridges: Bridge[]): Promise<void> {
   for (const bridge of bridges) bridge.child.stdin?.end();
@@ -314,25 +270,12 @@ async function main(): Promise<void> {
   )
     throw new Error("--profile 只接受 core、memory 或 actions");
   const profile: McpProfile = requestedProfile;
-  const runtime = argValue("runtime", "shim");
   const sandbox = await prepareSandbox("bridge-memory");
-  const launchers: Record<string, (profile: McpProfile) => Launch> = {
-    shim: shimLaunch,
-    host: hostLaunch,
-    legacy: legacyLaunch(sandbox.dataDir),
-    node: nodeLaunch(sandbox.dataDir),
+  // 和写进 Agent 配置的是同一个文件。
+  const launch: Launch = {
+    command: mcpShimPath({ execPath: executable, dataDir: sandbox.dataDir }),
+    args: ["--profile", profile],
   };
-  const launcher = launchers[runtime];
-  if (!launcher) throw new Error(`--runtime 只接受 ${Object.keys(launchers).join("、")}`);
-  const base = launcher(profile);
-  // --node-args 用来试 V8 调参：只对 --runtime node 有意义（其余入口的 Node 由宿主拉起）。
-  const nodeArgs = argValue("node-args", "")
-    .split(" ")
-    .map((value) => value.trim())
-    .filter(Boolean);
-  if (nodeArgs.length > 0 && runtime !== "node")
-    throw new Error("--node-args 只适用于 --runtime node");
-  const launch = { ...base, args: [...nodeArgs, ...base.args] };
   const settleMs = Number(argValue("settle-ms", "6000"));
   const jsonPath = argValue("json", "");
   // 报告也只落在 output/ 下。
@@ -343,7 +286,7 @@ async function main(): Promise<void> {
     throw new Error(`--json 只能写到 output/ 下：${String(error)}`, { cause: error });
   }
 
-  console.log(`运行时 : ${runtime} (${profile})`);
+  console.log(`档位   : ${profile}`);
   console.log(`command: ${launch.command}`);
   console.log(`args   : ${launch.args.join(" ")}`);
   console.log(`数据根 : ${sandbox.dataDir}`);
@@ -355,12 +298,6 @@ async function main(): Promise<void> {
   await loginItems.restoreAfter(async () => {
     try {
       await waitForRuntime(host);
-      if (runtime === "legacy" || runtime === "node")
-        await waitUntil(
-          async () => (existsSync(join(sandbox.dataDir, MCP_STDIO_FILENAME)) ? true : null),
-          10_000,
-          "数据根里的桥接脚本",
-        );
 
       // 先量 1 个再量 N 个：两轮相减才拿得到边际。单量一轮只能得到均值，
       // 而均值里含着那份被所有进程共用的映像，会把可省的量算大。
@@ -441,13 +378,13 @@ async function main(): Promise<void> {
       console.log(
         `
 结论口径：Private Bytes 的边际（${mib(marginal.privateBytes)}/bridge）噪声最低，优先用它；` +
-          `Working Set 之和只用于展示重复计数有多大，**不得用来比较两种运行时**。`,
+          `Working Set 之和只用于展示重复计数有多大，**不得用来下结论**。`,
       );
 
       if (reportPath) {
         writeFileSync(
           reportPath,
-          `${JSON.stringify({ runtime, profile, command: launch.command, bridges, single, rounds, marginal, systemMedian, systemSpread }, null, 2)}\n`,
+          `${JSON.stringify({ profile, command: launch.command, bridges, single, rounds, marginal, systemMedian, systemSpread }, null, 2)}\n`,
           "utf8",
         );
         console.log(`\n已写入 ${reportPath}`);

@@ -23,19 +23,19 @@
 ```text
  手机 App (apps/mobile)                 中继（二选一）                     电脑
  ┌──────────────────────┐   HTTPS   ┌──────────────────────────┐  HTTPS  ┌──────────────────────────┐
- │ React + Capacitor 8   │ ────────▶ │ atm-relay (apps/relay)    │ ◀────── │ 同步连接器 packages/sync  │
- │ sync-protocol 客户端   │           │  或 AyanamiCloud 应用数据  │         │  └ 在 daemon 进程内运行   │
- │ 本地缓存 + 安全存储     │           │  （同一套 HTTP 子集）      │         │ Claude 派单 agent-dispatch│
+ │ React + Capacitor 8   │ ────────▶ │ atm-relay (apps/relay)    │ ◀────── │ 同步连接器 atm-sync       │
+ │ sync-protocol 客户端   │           │  或 AyanamiCloud 应用数据  │         │  └ 在宿主进程内运行       │
+ │ 本地缓存 + 安全存储     │           │  （同一套 HTTP 子集）      │         │ Claude 派单 atm-dispatch  │
  └──────────────────────┘           └──────────────────────────┘         └──────────────────────────┘
 ```
 
-| 包                        | 作用                                                                                       | workspace 依赖                                 |
-| ------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------- |
-| `packages/sync-protocol`  | 同构（Node / WebView）：文档键、加密信封、分片、配对码、命令/快照 schema、中继 HTTP 客户端 | 无                                             |
-| `packages/sync`           | 电脑侧连接器：配置与密钥、快照发布、命令处理、在线状态                                     | application、errors、protocol、sync-protocol   |
-| `packages/agent-dispatch` | Claude Code 无头派单：排队、并发、进程、日志、历史                                         | agent-config、errors                           |
-| `apps/relay`              | 可自建中继，零第三方依赖（`node:http` + `node:sqlite`），附 Dockerfile                     | 无                                             |
-| `apps/mobile`             | 手机 App（Vite + React + Capacitor 8，资源打包进 APK）                                     | protocol、sync-protocol、ui（仅 `tokens.css`） |
+| 包                       | 作用                                                                                       | workspace 依赖                                                   |
+| ------------------------ | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| `packages/sync-protocol` | 同构（Node / WebView）：文档键、加密信封、分片、配对码、命令/快照 schema、中继 HTTP 客户端 | 无                                                               |
+| `atm-sync`               | 电脑侧连接器（`apps/desktop/native/sync`，Rust）：配置与密钥、快照发布、命令处理、在线状态 | atm-domain、atm-service、atm-store、atm-sync-protocol            |
+| `atm-dispatch`           | Claude Code 无头派单（`apps/desktop/native/dispatch`，Rust）：排队、并发、进程、日志、历史 | atm-agents、atm-domain、atm-service、atm-sync、atm-sync-protocol |
+| `apps/relay`             | 可自建中继，零第三方依赖（`node:http` + `node:sqlite`），附 Dockerfile                     | 无                                                               |
+| `apps/mobile`            | 手机 App（Vite + React + Capacitor 8，资源打包进 APK）                                     | protocol、sync-protocol、ui（仅 `tokens.css`）                   |
 
 ## 3. 传输层：应用数据 HTTP 子集
 
@@ -200,64 +200,56 @@ type TaskCard = {
 | `task.create`   | `{project, title, description?, priority?, dispatch?: boolean}` | 以 USER 身份建任务：挂到该项目第一个 ACTIVE 目标（没有就按 promote 的规则补建一个「自动补建」目标）、状态 READY、`op_id = mobile:<cmdId>`；`dispatch` 为真且派单已开启时随即排队派单。结果 `{project, key, dispatch?: {run, state}, dispatchError?: {code, message}}`（任务已建好但派单被拒时给 `dispatchError`） |
 | `task.dispatch` | `{project, key}`                                                | 对已有任务排队派单。任务必须是 READY 或 BACKLOG 且没有有效领取                                                                                                                                                                                                                                                    |
 
-校验失败、项目不存在、任务不存在、命令过期等写 `ok:false` 的 ack；任务已建好但派单被拒（例如派单未开启）写 `ok:true` 并带 `dispatchError`，错误码见实现里的 `SyncCommandError`。
+校验失败、项目不存在、任务不存在、命令过期等写 `ok:false` 的 ack；任务已建好但派单被拒（例如派单未开启）写 `ok:true` 并带 `dispatchError`，错误码见 `apps/desktop/native/sync/src/errors.rs`。
 `title` 1–200 字符，`description` ≤ 8000 字符，`priority ∈ LOW|NORMAL|HIGH|CRITICAL`（默认 NORMAL）。
 命令 `at` 早于 7 天的直接拒绝（`COMMAND_EXPIRED`）。
 
 防重放（中继可以把旧密文原样放回去）分两层，都以命令 ID 为键：
 
-- **已处理集合**（`sync/config.json` 的 `processed`）：处理完（ack 写成功）就记下，按命令 ID 里内嵌的发送时间
+- **已处理集合**（`sync_processed` 表）：处理完（ack 写成功）就记下，按命令 ID 里内嵌的发送时间
   保留到 7 天有效期之后再加 1 天，不按条数滚动；硬上限 2000 条（`PROCESSED_COMMAND_LIMIT`），只作内存边界。
   在集合里的命令再出现只补删 `cmd`，不执行、不重写 ack。忘掉的命令再被重放必然已过期。
-- **派单请求账本**（派单层的 `dispatch/requests.json`，见 §8）：带派单的命令把命令 ID 作 `requestId` 交给派单层，
+- **派单请求账本**（派单层的 `dispatch_requests` 表，见 §8）：带派单的命令把命令 ID 作 `requestId` 交给派单层，
   它持久记下「命令 ID → 那次派单（或那次被拒的原因）」。同一条命令无论被重放（已处理集合被挤爆时）、还是 ack
   写失败后整条重做，拿到的都是当初那次派单（`dispatch.state` 可能已是 failed / cancelled）或当初的拒绝，
   **绝不会再起一次 Claude**——哪怕那次已经结束、任务又能派了。用户想再派一次，手机会发一条新 ID 的命令。
   建任务那一半由 ATM 的 `op_id`（`mobile:<cmdId>`）保证只建一个。
 - 任务已经在派单中（例如桌面上刚点过）时，`dispatch` 报告正在跑的那一次，不算失败。
 
-## 7. 电脑侧连接器（packages/sync）
+## 7. 电脑侧连接器（atm-sync）
 
-> 以下为 2.x 实现；3.0 中连接器是宿主进程内的 `atm-sync`（`apps/desktop/native/sync`），配置、游标与已处理命令集合存入 `data\atm.sqlite` 的 `sync_state`、`sync_processed` 等表，密钥在 `%LOCALAPPDATA%\AyanamiTaskManager3\data\sync\secrets.dpapi.json`。
+> 连接器运行在宿主进程里，源码在 `apps/desktop/native/sync`。配置与游标存在 `data\atm.sqlite` 的 `sync_state` 表，每个项目最近一次发布的摘要在 `sync_published` 表，已处理的命令在 `sync_processed` 表；密钥在 `%LOCALAPPDATA%\AyanamiTaskManager3\data\sync\secrets.dpapi.json`。
 
-- 运行在 daemon 所在进程（桌面端是原生宿主拉起的 core，接线见 `apps/desktop/src/core-mobile.ts`），
-  直接调用 `AyanamiTaskService`，不走 HTTP。
-- 非敏感配置 `<数据目录>/sync/config.json`：`enabled、relayUrl、appId、deviceId、deviceName、spaceId、cursor`
-  和每个项目最近一次发布的摘要。敏感项（中继 token、空间 secret）经宿主提供的 `SecretStore` 落盘：
-  桌面端经原生宿主的一次性 `--dpapi protect|unprotect` 模式用 Windows DPAPI（当前用户）加密，落在
-  `sync/secrets.dpapi.json`；core 启动时先做一次加密→解密自检，不通过就整体不可用——拒绝保存、读一律为空、
-  状态里写明原因，**绝不退回明文**；
-  独立 daemon（开发 / e2e，需设 `ATM_SYNC=1` 才创建连接器）用明文 `sync/secrets.json` 并在状态里标注。
-  **两者都不进 Registry 的 settings 表**（那张表 Agent 令牌可读）。
-  ATM 3：同一个文件由宿主进程里的 `atm-sync`（`apps/desktop/native/sync`）直接用 DPAPI 读写，不再经 `--dpapi`；
-  entropy、自检与文件格式与上面逐字节相同（向量见 `sync/tests/data/secret-vectors.json`），2.x 留下的密钥
-  转换后原样可用。3.0 只有桌面宿主一种形态，没有明文的 `secrets.json`。
+- 直接调用 `atm-service`，不走 HTTP；与派单器一起由 `apps/desktop/native/dispatch/src/mobile.rs` 起停。
+- 非敏感配置：`enabled、relayUrl、appId、deviceId、deviceName、spaceId、cursor` 和每个项目最近一次发布的摘要。
+  敏感项（中继 token、空间 secret）由 `atm-sync` 直接用 Windows DPAPI（当前用户）加密，落在 `sync/secrets.dpapi.json`；
+  启动时先做一次加密→解密自检，不通过就整体不可用——拒绝保存、读一律为空、状态里写明原因，**绝不退回明文**。
+  **密钥不进库**。entropy 与文件格式由向量 `apps/desktop/native/sync/tests/data/secret-vectors.json` 守着。
 - 启用且地址、app、token 齐全时自动建空间；并发请求配对码也只会建一次（单飞）。
   换中继地址或 app、重置配对时清空游标、已发布摘要与修订号缓存，走一次全量重同步。
-- 快照：订阅进程内全局事件，把受影响项目标脏，1.5 s 去抖后重建该项目的 `TaskCard` 列表；摘要不变就不写。
-  启动时全量发布一次。
+- 快照：观察库里的全局事件流（`global_feed`），把受影响项目标脏，1.5 s 去抖（持续变化时最多攒 10 s）后重建该项目的
+  `TaskCard` 列表；摘要不变就不写。启动时全量发布一次。
 - 命令：变更流里出现 `<S>/cmd/*` 的 put 就读、解密、校验、执行、回 ack；启动时再 `documents?prefix=<S>/cmd/` 兜底一次。
-- 启停：桌面 core 在后台起连接器与派单器（DPAPI 自检、派单恢复不占与宿主握手的时间），起来之前路由先等至多 5 s，
-  还没起来回 503 `SYNC_STARTING` / `DISPATCH_STARTING`（retryable，界面自动重试）。停止有总预算（core 里 3 s）：
-  等在途的中继写操作、写离线状态共用这段时间，到点掐断这个会话的全部中继请求（含设置页的测试连接）；
-  会话拿到的 service 与派单端口每次调用都检查会话是否已作废，停下后迟到的任务不再读写数据库；
-  改连接设置、重置配对正在停的旧会话，stop 也会等它们作废完——原生宿主请 core 退出后只等 8 s。
-  派单器同样随收尾停手（关闭后读库一律被拒）：还在修正残留、读任务准备起会话的，到下一步就不再继续，排队与残留
-  记录原样留给下次启动——关闭后读取失败也不把排队的派单记成 failed。已经进来、还在探登录或读库的入队立即以
-  503 `DISPATCH_CLOSED`（retryable）结束，不排队、不记请求账本；手机命令因此不写回执、留在中继上，也不算一次
-  尝试（之前因临时故障试过几次也一样），这一批剩下的命令一并留着，下次启动照常处理（建任务靠 op_id、派单靠
-  命令 ID 幂等，只建一次、只派一次）。
+- 启停：本地服务就绪之后才在后台起派单器与连接器（DPAPI 自检、派单恢复不耽误服务就绪），起来之前路由先等至多 5 s，
+  还没起来回 503 `SYNC_STARTING` / `DISPATCH_STARTING`（retryable，界面自动重试）。停止有总预算（3 s）：
+  设置页的测试连接立即中断；等在途的中继写操作、写离线状态共用这段时间，到点掐断这个会话的全部中继请求；
+  会话每次取服务与派单端口都检查自己是否已作废，停下后迟到的任务不再读写数据库；
+  改连接设置、重置配对正在停的旧会话，停止也会等它们作废完。
+  派单器随后关闭：还在修正残留、读任务准备起会话的，到下一步就不再继续，排队与残留记录原样留给下次启动处理（见 §8）。
+  已经进来、还在探登录或读库的入队立即以 503 `DISPATCH_CLOSED`（retryable）结束，不排队、不记请求账本；手机命令因此不写回执、
+  留在中继上，也不算一次尝试（之前因临时故障试过几次也一样），这一批剩下的命令一并留着，下次启动照常处理（建任务靠 op_id、
+  派单靠命令 ID 幂等，只建一次、只派一次）。
   收尾一开始，两组路由一律回 404 `*_UNAVAILABLE`（「ATM 正在退出」），已经在等功能起来的请求也立即这样回；
-  拿到功能与调用它之间不隔 await，收尾开始后不会再有调用触达正在停的功能。已经发出的调用如实返回它自己的结果。
+  已经拿到功能的调用如实返回它自己的结果。
 - 退避：网络错误 1 s → 2 s → … → 60 s；401/403 停止并在状态里显示「中继拒绝了 token」；410 走全量重同步；
   `changes` 回 400（多半是换了中继、拿着对方格式的游标）清游标重来一次，再失败才报错；429 按 `retry_after` 等待。
 
-### REST（daemon，供桌面设置页用）
+### REST（供桌面设置页用，只走 ui-bridge）
 
-宿主没有注入连接器 / 派单器、或它们没能启动时，对应路由统一返回 404 `SYNC_UNAVAILABLE` / `DISPATCH_UNAVAILABLE`
-（路由总是注册，权限守卫才能覆盖到）；还在启动时返回 503 `SYNC_STARTING` / `DISPATCH_STARTING`。
+连接器 / 派单器没能启动时，对应路由返回 404 `SYNC_UNAVAILABLE` / `DISPATCH_UNAVAILABLE`；还在启动时返回
+503 `SYNC_STARTING` / `DISPATCH_STARTING`。Agent HTTP 上两条状态返回 404，其余一律 403 `USER_AUTHORIZATION_REQUIRED`。
 `state ∈ disabled | connecting | online | error`，细分原因写在 `lastError`（中文）；`paired` 每项是设备文档去掉 `v`，只列其它设备；
-`configured` 表示地址、app、token 三者齐备；`secretStore ∈ os-encrypted | plaintext`。
+`configured` 表示地址、app、token 三者齐备；`secretStore` 固定是 `os-encrypted`。
 
 | 方法 | 路径                                                 | 权限                     | 说明                                                                                                                                                                     |
 | ---- | ---------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -271,70 +263,58 @@ type TaskCard = {
 | POST | `/api/v1/projects/:code/ui/work-items/:key/dispatch` | USER_ONLY                | 桌面端「交给 Claude」按钮                                                                                                                                                |
 | POST | `/api/v1/dispatch/runs/:run/cancel`                  | USER_ONLY                | 结束一次派单：核验进程身份、确认进程树已结束才回 `cancelled`；没结束掉回 500 `DISPATCH_CANCEL_FAILED`（retryable，派单仍运行、名额不释放）                               |
 
-## 8. Claude 自动派单（packages/agent-dispatch）
+## 8. Claude 自动派单（atm-dispatch）
 
-> 以下为 2.x 实现；3.0 中派单器是宿主进程内的 `atm-dispatch`（`apps/desktop/native/dispatch`），派单历史与请求账本是 `data\atm.sqlite` 的 `dispatch_runs`、`dispatch_requests` 表，两者在同一个写事务里落盘，不再需要 `requestsSince` 标记；会话日志在 `%LOCALAPPDATA%\AyanamiTaskManager3\data\dispatch\logs`。
+> 派单器运行在宿主进程里，源码在 `apps/desktop/native/dispatch`。派单历史与请求账本是 `data\atm.sqlite` 的 `dispatch_runs`、`dispatch_requests` 表，配置在 `dispatch_config`，水位线在 `dispatch_meta`；会话日志在 `%LOCALAPPDATA%\AyanamiTaskManager3\data\dispatch\logs`。
 
 - 默认关闭；开启后只处理**用户明确要求**的任务（手机勾选「交给 Claude」或桌面按钮），从不自己挑任务。
 - 工作目录 = 项目的主路径（`project_paths` 里 `is_primary` 优先）。项目没有绑定路径则拒绝并说明。
-- 命令行（参数数组，不经 shell）：
+- 命令行（参数数组，不经 shell；提示词从 stdin 写入，不上命令行）：
 
   ```text
-  claude -p <提示词> --permission-mode <auto|acceptEdits|bypassPermissions|plan>
+  claude -p --permission-mode <auto|acceptEdits|bypassPermissions|plan>
          --output-format stream-json --verbose --session-id <uuid> --name "ATM · <任务键>"
          [--model <model>] [--effort <level>]
   ```
 
-  `claude` 可执行文件复用 `agent-config` 的 `findClaudeCodeCli()` 定位。默认权限模式 `auto`，并发上限默认 1。
+  `claude` 可执行文件由 `atm-agents` 的 `find_claude_cli()` 定位。默认权限模式 `auto`，并发上限默认 1。
 
 - 提示词要求会话：`atm_begin` → 领取并开工指定任务（已被别人领取就结束）→ 读代码与 ATM 记录，
   用 `atm_task_patch edit` 改写描述、补齐验收标准，必要时拆子任务 → 开始实现，按 ATM 规则写进度 →
   需要用户决定时置为 WAITING_USER 并写清问题 → `atm_end` 交接。
-- 进程 `detached`、`windowsHide`，stdout 逐行写 `<数据目录>/dispatch/logs/<run>.jsonl`；
-  历史（最近 50 次）写 `<数据目录>/dispatch/runs.json`。宿主退出不杀会话。
-- 请求账本 `<数据目录>/dispatch/requests.json`：`{v:1, lostBefore?, requests:[{id, at, run:<派单快照>} | {id, at, rejected:{code, message}}]}`。
-  `enqueue` 带 `requestId`（手机命令 ID；桌面点按不带）时先过账本，整段同步、没有 await：记过的直接返回
+- 会话进程与宿主脱离、没有窗口，stdout 与 stderr 直接写 `<数据目录>/dispatch/logs/` 下的 `<run>.jsonl`、`<run>.stderr.log`；
+  历史与日志都只留最近 50 次。宿主退出不杀会话；上次退出时还在排队的派单，下次启动时记为取消，由用户决定要不要重新交给 Claude。
+- 请求账本 `dispatch_requests`：每行是命令 ID、记下的时间，加上那次派单的快照，或被拒的码与说明。
+  `enqueue` 带 `requestId`（手机命令 ID；桌面点按不带）时先过账本，整段在同一把锁里：记过的直接返回
   那次派单的当前视图（还在历史里用历史，已被裁剪用账本里的快照，快照随派单状态变化刷新）或原样拒绝，绝不再起会话；
-  新请求在同一段代码里检查容量并预留名额，并发入场也越不过上限。新请求的条目在排队、起进程**之前**原子写盘，
+  新请求在同一段代码里检查容量并预留名额，并发入场也越不过上限。新请求的条目与派单记录在同一个写事务里、起进程**之前**落盘，
   写不下去就不派。业务拒绝（不可重试的 `DISPATCH_*`）也记下，免得之后开了派单、任务又能派时同一条旧命令补起一次
   会话；可重试的（例如宿主正在退出的 `DISPATCH_CLOSED`）与临时故障不记，以后再来照常办理。
   条目从记下起保留 9 天（命令有效期 7 天 + 手机时钟最多快 1 天 + 1 天余量），超期裁剪；保留期内最多 2000 条
   （含预留），满了拒收新的手机派单（429 `DISPATCH_TOO_MANY_REQUESTS`，不记账，过期腾出名额后同一 ID 仍可办理）
-  而不是挤掉旧条目。派单历史 `runs.json` 里每条手机派单也存着它的 `requestId`。
-- 「用过账本」的标记：`runs.json` 顶层的 `requestsSince`（第一次往账本记东西的时刻），在第一次接纳手机派单之前
-  落盘（写不下去就 503 拒绝，新派单还没进历史）；落标记之前先把账本文件写出来，免得第一条请求没记账就结束
-  （退出、临时故障）时重启后成了「有标记、没文件」被判丢失，之后每次保存历史都带着，不随 50 条裁剪消失；旧版本的账本在启动时补写（这次补写失败也已认定要标记，下一次保存历史就带上，
-  下一次手机派单的接纳还会专门再写一次）。
+  而不是挤掉旧条目。派单历史 `dispatch_runs` 里每条手机派单也存着它的 `requestId`。
 - 账本恢复（fail-closed）：
-  - 文件不存在、历史完好、没有 `requestsSince` 标记、历史里也没有任何手机派单（带 `requestId` 或 origin=mobile）→ 全新。
-    手机派单的记录被 50 条上限挤出历史后单删账本，靠标记仍判为丢失。`runs.json` 与 `requests.json` 同时被删时与全新安装无法区分。
-  - 读不出来（EACCES、EIO 等，不是 ENOENT）→ 不改名不重建；带 `requestId` 的派单一律
-    503 `DISPATCH_LEDGER_UNAVAILABLE`（retryable），每次手机派单、查状态前重读，读出来就恢复。
-  - 文件被删（而有标记、历史里有手机派单，或历史也坏了）、不是 JSON、格式不对、有条目不合法 → 记为数据丢失：
-    原文件复制成 `requests.corrupt.json`，设下水位线 `lostBefore = 发现丢失的时刻` 并写进新账本。
+  - 读不出来（库报错）→ 带 `requestId` 的派单一律 503 `DISPATCH_LEDGER_UNAVAILABLE`（retryable），
+    每次手机派单、查状态前重读，读出来就恢复。
+  - 有条目不合法，或整库恢复时当前库读不出来（拿不回账本）→ 记为数据丢失：把水位线 `lostBefore`
+    （发现丢失的时刻，或恢复的时刻）写进 `dispatch_meta`，不合法的条目删掉并记日志。
   - 无论哪种，历史里带 `requestId` 的派单都补回成精确条目，照常回放，不受水位线影响。
   - 有水位线时，账本里查不到的请求：命令 ID 里的发送时间 ≤ `lostBefore`、或取不出发送时间的，一律
     409 `DISPATCH_REQUEST_STATE_LOST`（「电脑上的派单记录损坏过，无法确认这条命令是否已经执行；如需再派，
     请在手机上重新交给 Claude」，不记账，免得把它固化）；之后发出的照常办理。水位线在 `lostBefore` + 9 天后自动清除。
   - `GET /api/v1/dispatch/status` 带 `requestLedger: {lostBefore, lostUntil, unavailable}`（不含密钥），
     桌面「Claude 自动开工」面板据此在派单列表上方给一条 warning 提示。
-- 进程身份：spawn 后立刻向系统要这个 PID 的**出生标识**存进历史（`processIdentity`，查不到就不存 = 身份未知），
-  宿主重启后只做**精确相等**比较，没有任何时间容差：
-  - Windows：`(Get-Process -Id <pid>).StartTime.ToFileTimeUtc()`，即创建时刻的 FILETIME 原值（100ns 整数），
-    存成 `win32:<FILETIME>`。同一进程两次读取逐位相同，差 100ns 就是另一个进程。
-  - Linux：`/proc/<pid>/stat` 第 22 字段 starttime 原值 + `/proc/sys/kernel/random/boot_id`，存成
-    `linux:<boot_id>:<starttime>`。
-  - 其它平台（macOS 等）拿不到稳定且足够精细的出生标识（`ps lstart` 只有秒级，排除不了同秒复用）：身份一律未知。
-  - 旧版本存的 ISO 创建时间（`processCreatedAt`）读入时丢弃，按未知处理。
-- 接管：本宿主起的会话靠 ChildProcess 句柄（exit 事件）判断存活——句柄在，系统不会把 PID 给别的进程。
+- 进程身份：起进程后立刻从它的句柄读出**出生标识**存进历史（读不到就不存 = 身份未知），宿主重启后只做**精确相等**比较，
+  没有任何时间容差。标识是 `GetProcessTimes` 给的创建时刻 FILETIME 原值（100ns 整数），存成 `win32:<FILETIME>`：
+  同一进程两次读取逐位相同，差 100ns 就是另一个进程。
+- 接管：本宿主起的会话靠进程句柄判断存活——句柄在，系统不会把 PID 给别的进程。
   宿主重启后只有「存的标识已知 + 现查的已知 + 两者逐字相同」才接管；PID 不在或标识不同
   （PID 被复用，原进程必然已退出）按日志定结局；身份核验不了（没存或查不到）时不接管、不结束：
   日志里已有 result 行按日志定结局，否则记为失败——「宿主重启后无法确认 Claude 进程身份（PID n），已停止跟踪，
   没有结束该进程；如仍在运行可在任务管理器里手动结束」。日志里有没有 result 行不能证明 PID 归属。
   接管后每次轮询都重核身份：对不上按已退出处理；连续 3 次查不到同样停止跟踪、不结束进程。
-  精确比较仍挡不住「核验完、执行 taskkill 之前」这一瞬间的复用（接管的进程没有句柄），只是把窗口压到最小。
-- 取消：排队中的直接取消；运行中的先核验身份（本宿主起的看句柄，接管的重查出生标识）再
-  `taskkill /PID <pid> /T /F`（POSIX 向进程组发 SIGKILL）。taskkill 成功或退出码 128（进程已不存在）才记为
+- 取消：排队中的直接取消；运行中的先核验身份（本宿主起的看句柄；接管的先打开并持有这个进程，从同一个句柄核对出生标识，
+  一直持有到结束完，中间 PID 不会换主）再 `taskkill /PID <pid> /T /F`。taskkill 成功或退出码 128（进程已不存在）才记为
   `cancelled` 并释放并发名额；其它失败、或身份核验不了，派单保持 running、名额不释放，抛 500
   `DISPATCH_CANCEL_FAILED`（retryable，带中文原因），可以重试。核验发现原进程早已退出时不动任何进程、按日志定结局。
   取消进行中再点取消拿到同一个结果。

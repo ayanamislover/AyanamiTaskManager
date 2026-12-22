@@ -261,8 +261,9 @@ pub fn read_json_limited<T: for<'de> Deserialize<'de>>(
         .map_err(io::Error::other)
 }
 
-/// Same rule as `resolveDaemonDataDirectory` in apps/daemon/src/runtime-discovery.ts. Host,
-/// launcher and setup must agree on it: the second-instance pipe name hashes it.
+/// Same rule as 2.x (`resolveDaemonDataDirectory` in apps/daemon/src/runtime-discovery.ts, last
+/// in tag v3.8.1). Host, launcher and setup must agree on it: the second-instance pipe name
+/// hashes it.
 pub fn data_dir() -> Result<PathBuf, String> {
     for key in ["ATM_DATA_DIR", "AYANAMI_TASK_DATA_DIR"] {
         if let Some(value) = std::env::var_os(key).filter(|value| !value.is_empty()) {

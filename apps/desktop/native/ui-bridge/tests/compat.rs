@@ -1,7 +1,7 @@
 //! 界面 API 的形状兼容（06 T-COMPAT）：React 界面不改读法，所以 ui-bridge 的每个应答都要是 2.0 TS daemon 的形状。
 //!
-//! `fixtures/ui-scenario.json` 是两边共用的场景；`fixtures/capture-2.0.ts` 在 2.0 daemon 上跑一遍，把每一步的
-//! 状态码与形状骨架录进 `fixtures/ui-shapes-2.0.json`。这里在 ui-bridge 上跑同一份场景，逐步比：
+//! `fixtures/ui-scenario.json` 是两边共用的场景；tag v3.8.1 里同目录的 `capture-2.0.ts` 在 2.0 daemon 上跑一遍，
+//! 把每一步的状态码与形状骨架录进 `fixtures/ui-shapes-2.0.json`。这里在 ui-bridge 上跑同一份场景，逐步比：
 //!
 //! - 状态码相同；
 //! - 骨架相同：对象的键集合一致（递归），叶子类型一致。一边是 `null`（这份数据下该字段空着）或空数组时不比类型；
@@ -312,7 +312,7 @@ fn every_ui_route_answers_in_the_2_0_shape() {
             let expected = &shapes[name];
             assert!(
                 expected.is_object(),
-                "{name} 没有 2.0 的录制；重跑 capture-2.0.ts"
+                "{name} 没有 2.0 的录制；要重录，用 tag v3.8.1 里的 capture-2.0.ts"
             );
             if reply.status != expected["status"].as_u64().unwrap() as u16 {
                 diffs.push(format!(

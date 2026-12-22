@@ -1,6 +1,14 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveAgentGuideBuild } from "../../../scripts/agent-guide-build.js";
 import { APP_LAYOUT, assembleAppDirectory } from "../../../scripts/app-layout.js";
@@ -110,6 +118,52 @@ describe("Agent Guide 构建戳", () => {
     expect(
       readAgentGuideBuild(readFileSync(join(resources, "ATM_AGENT_GUIDE.md"), "utf8")),
     ).toEqual(build);
+  });
+
+  // packaged-smoke 用同一套函数核对「源仓 → 包 → 装出去的」三份文档：漂移、缺失、多余都要认得出来。
+  it("manifest 认得出内容漂移、缺失和额外文件，不把用户的知识库算进来", () => {
+    const dir = scratch();
+    const bundled = join(dir, "bundled");
+    const data = join(dir, "data");
+    const write = (path: string, text: string) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text, "utf8");
+    };
+    write(join(bundled, "ATM_AGENT_GUIDE.md"), "# Guide\n");
+    write(join(bundled, "docs", "agent-integration.md"), "integration\n");
+    write(join(bundled, "docs", "adr", "ADR-001.md"), "adr\n");
+    write(join(bundled, "integrations", "skills", "atm-task", "SKILL.md"), "skill\n");
+    cpSync(join(bundled, "ATM_AGENT_GUIDE.md"), join(data, "ATM_AGENT_GUIDE.md"));
+    cpSync(join(bundled, "docs"), join(data, "docs"), { recursive: true });
+    cpSync(join(bundled, "integrations", "skills"), join(data, "skills"), { recursive: true });
+    write(join(data, "knowledge", "imported.md"), "# 用户自己的知识\n");
+
+    const expected = buildAgentDocumentationManifest(bundled, "bundled");
+    expect(expected.entries.map((entry) => entry.path).sort()).toEqual([
+      "ATM_AGENT_GUIDE.md",
+      "docs/adr/ADR-001.md",
+      "docs/agent-integration.md",
+      "skills/atm-task/SKILL.md",
+    ]);
+    const mismatches = () =>
+      compareAgentDocumentationManifests(
+        expected,
+        buildAgentDocumentationManifest(data, "installed"),
+      ).map(({ kind, path }) => `${kind} ${path}`);
+    expect(mismatches()).toEqual([]);
+
+    const tracked = join(data, "docs", "agent-integration.md");
+    writeFileSync(tracked, "integration\ndrift\n", "utf8");
+    expect(mismatches()).toEqual(["content docs/agent-integration.md"]);
+    // 长度一样、内容不同也要认出来：只比字节数不够。
+    writeFileSync(tracked, "INTEGRATION\n", "utf8");
+    expect(mismatches()).toEqual(["content docs/agent-integration.md"]);
+    write(join(data, "docs", "extra-after-install.md"), "extra\n");
+    rmSync(tracked);
+    expect(mismatches()).toEqual([
+      "missing docs/agent-integration.md",
+      "extra docs/extra-after-install.md",
+    ]);
   });
 
   // 3.4.0 第一次打包时才发现：docs 里放了给用例生成向量的 .mjs，整套流水线跑到打包才红。

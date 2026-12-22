@@ -11,18 +11,6 @@ import { assertReleaseChecklistIsDynamic as assertDynamicChecklistContent } from
  */
 export const VERSIONED_FILES = ["package.json", "docs/user-guide.md"] as const;
 
-/**
- * 2.x 的 Node 实现（daemon、MCP、SQLite 仓储）。只用于测试与开发，
- * 它写进数据里的版本就该是 2.x 的——钉在 LEGACY_VERSION，升版不动它们，残留检查也不看它们。
- */
-export const LEGACY_VERSION = "2.0.0";
-export const LEGACY_VERSION_SITES = [
-  "apps/daemon/src/runtime-discovery.ts",
-  "apps/daemon/test/mcp-http.test.ts",
-  "packages/mcp/src/server.ts",
-  "packages/storage-sqlite/src/manager.ts",
-] as const;
-
 /** 主版本 ≥ 3 是 3.x：与 install-state/src/startup.rs `is_v3` 同一规则。 */
 export function isV3(version: string): boolean {
   const major = Number(version.split(/[.\-+]/u)[0]);
@@ -75,8 +63,7 @@ export function findVersionLeftovers(version: string, run: GrepRunner = defaultG
   return result.stdout
     .split("\n")
     .filter(Boolean)
-    .filter((line) => isVersionSiteLine(line, version))
-    .filter((line) => !LEGACY_VERSION_SITES.some((file) => line.startsWith(`${file}:`)));
+    .filter((line) => isVersionSiteLine(line, version));
 }
 
 function defaultGrep(args: string[]): { status: number | null; stdout: string } {

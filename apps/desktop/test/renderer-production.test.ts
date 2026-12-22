@@ -13,6 +13,7 @@ const configFile = resolve(root, "apps/desktop/vite.config.ts");
 let work = "";
 let html = "";
 let scripts = "";
+let modules: string[] = [];
 
 function directives(policy: string): string[] {
   return policy
@@ -30,12 +31,17 @@ beforeAll(async () => {
   const previous = process.env.NODE_ENV;
   process.env.NODE_ENV = "production";
   try {
-    await build({
+    const built = await build({
       configFile,
       mode: "production",
       logLevel: "silent",
       build: { outDir: work, emptyOutDir: true },
     });
+    modules = [built]
+      .flat()
+      .flatMap((result) => ("output" in result ? result.output : []))
+      .flatMap((item) => (item.type === "chunk" ? item.moduleIds : []))
+      .map((id) => id.replaceAll(String.fromCharCode(92), "/"));
   } finally {
     process.env.NODE_ENV = previous;
   }
@@ -57,6 +63,16 @@ describe("渲染进程生产包", () => {
     expect(scripts).not.toContain("127.0.0.1:43127");
     expect(scripts).not.toContain("VITE_ATM_");
     expect(scripts).toContain("ATM_DESKTOP_BRIDGE_MISSING");
+  });
+
+  // packages/protocol 的入口转出一批 zod schema，界面从不调用；它的 package.json 标了
+  // sideEffects: false，打包器才敢整个丢掉。标记没了，这里会多出 18 个 zod 模块（112 KB）。
+  it("不带 zod：界面只用 protocol 里的操作表", () => {
+    expect(modules.some((id) => id.endsWith("packages/protocol/src/work-item-operations.ts"))).toBe(
+      true,
+    );
+    expect(modules.some((id) => id.includes("/node_modules/react-dom/"))).toBe(true);
+    expect(modules.filter((id) => id.includes("/node_modules/zod/"))).toEqual([]);
   });
 
   it("meta CSP 与宿主下发的响应头逐条一致（meta 不支持的 frame-ancestors 除外）", () => {
