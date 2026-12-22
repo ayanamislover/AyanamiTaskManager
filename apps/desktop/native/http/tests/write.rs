@@ -31,6 +31,53 @@ fn task(w: &World, key: &str) -> Value {
     .clone()
 }
 
+/// 清空可以清空的字段：JSON null、空串、字符串 "null" 是一回事。有的客户端把参数都当字符串传，没有别的写法。
+#[test]
+fn an_empty_or_null_string_clears_a_nullable_field() {
+    let w = world("write-clear");
+    let created = ok(&call(
+        &w,
+        "core",
+        "atm_task_create",
+        json!({"session": w.session, "items": [{"title": "父"}, {"title": "子", "parent": "1"}]}),
+    ))
+    .clone();
+    let (parent, child) = (
+        &created["refs"]["1"],
+        created["refs"]["2"].as_str().unwrap(),
+    );
+    let edit = |field: &str, value: &Value| {
+        let version = task(&w, child)["version"].clone();
+        let mut args = json!({"session": w.session, "task_key": child, "operation": "edit", "expected_version": version});
+        args[field] = value.clone();
+        ok(&call(&w, "core", "atm_task_patch", args));
+    };
+    let children = || {
+        let r = call(
+            &w,
+            "core",
+            "atm_task_list",
+            json!({"project": w.project, "parent_key": parent}),
+        );
+        ok(&r)["items"].as_array().unwrap().len()
+    };
+    for cleared in [Value::Null, json!("null"), json!(" NULL "), json!("")] {
+        edit("parent_key", parent);
+        assert_eq!(children(), 1);
+        edit("parent_key", &cleared);
+        assert_eq!(children(), 0, "{cleared:?}");
+
+        edit("assignee_agent_id", &json!("codex"));
+        assert_eq!(task(&w, child)["assignee_agent_id"], json!("codex"));
+        edit("assignee_agent_id", &cleared);
+        assert_eq!(
+            task(&w, child)["assignee_agent_id"],
+            Value::Null,
+            "{cleared:?}"
+        );
+    }
+}
+
 /// A3：省略 project 时按 session 推出，省略 op_id 时签发 `auto:`；别名记进 normalized；
 /// R11 P2-2：有 task_key 就是任务进度。
 #[test]

@@ -73,7 +73,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
   - 省略 `op_id` 时由 `atm-mcp.exe` 为这次调用生成，网络或服务重启导致的重试复用同一个，所以响应丢了也只执行一次。要跨调用判重（例如你自己隔了别的写入再重试），自己传 `op_id`；直接调 HTTP 时不传 `op_id` 就没有幂等保护。
   - 省略 `session`：只有 Claude Code 这种「一个连接一个对话」的客户端有默认会话，取的是本连接最近活跃的主会话（PRIMARY）。Codex 一个进程同时承载多个对话，和其他客户端一样每次都要带；省略时报 `SESSION_REQUIRED`，`fix` 是补上 `session` 再调同一个工具。
 - **别名**：`project_code` → `project`，`session_id` → `session`，`key` / `task` / `work_item_key` → `task_key`，`op` → `operation`，`checklist_items` → `checklist`；`description` 也收 `detail`、`details`、`body`，进度与结束的 `summary` 也收 `content`、`body`，记录的 `detail` 也收 `details`、`content`、`body`。用了别名时回执里有 `normalized`，下次直接用规范名。
-- **宽松解析**：字段名和枚举都不分大小写；显式 `null` 视同省略；`"true"`、数字字符串照收；只给一个值的列表可以不包数组；未知字段报 `INVALID_ARGUMENT`，带 `did_you_mean`。
+- **宽松解析**：字段名和枚举都不分大小写；显式 `null` 视同省略，只有能清空的字段（`parent_key`、`assignee_agent_id`、`target_date`、`discovered_from` 等）是清空，空串和 `"null"` 也算；`"true"`、数字字符串照收；只给一个值的列表可以不包数组；未知字段报 `INVALID_ARGUMENT`，带 `did_you_mean`。
 - **单条 patch** 直接把字段写在顶层：`{task_key, operation, …}`；多条才放 `items`。
 - **建任务**：`client_ref` 可选，默认是本批序号（`"1"` 起）；`depends_on`、`parent`、`discovered_from` 可以写已有任务 key、本批 `client_ref` 或序号。回执里 `refs` 给出序号和 `client_ref` 到任务 key 的对照，`checklist` 给出新检查项的 id。项目还没有活动目标时，ATM 自动补一个「项目名（自动补建）」目标和一个「执行」里程碑，之后按实际规划改写或另建目标。
 - **推断**：`atm_progress_add` 有 `task_key` 就是任务进度，否则是项目进度；不带 `percent` 时保留原来的进度。`atm_end` 不带 `outcome` 时，本会话链还持有未完成的领取就是 `paused`，否则 `completed`。

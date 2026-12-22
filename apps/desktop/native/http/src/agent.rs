@@ -412,12 +412,15 @@ impl<'a> Args<'a> {
         self.0.get(k).and_then(Value::as_bool).unwrap_or(default)
     }
 
-    /// nullable 字段：省略是 `None`，显式 `null` 是 `Some(None)`（清空）。
+    /// nullable 字段：省略是 `None`，显式 `null` 是 `Some(None)`（清空）。有的客户端把参数都当字符串传，写不出
+    /// JSON 的 null：空串和 `"null"`（不分大小写）同样是清空，不当成叫这个名字的任务或 Agent。
     pub(crate) fn nullable(&self, k: &str) -> Option<Option<String>> {
-        match self.0.get(k)? {
-            Value::Null => Some(None),
-            v => Some(v.as_str().map(str::to_owned)),
-        }
+        Some(match self.0.get(k)?.as_str() {
+            Some(s) if !js_trim(s).is_empty() && !js_trim(s).eq_ignore_ascii_case("null") => {
+                Some(s.to_owned())
+            }
+            _ => None,
+        })
     }
 
     /// 给了就是 `Some`（可以是空数组）。
