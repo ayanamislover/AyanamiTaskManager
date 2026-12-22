@@ -443,6 +443,18 @@ async function runSmoke(host: SmokeHost): Promise<Record<string, unknown>> {
         },
       ],
     });
+    // 主区也要滚得动：任务多几行，页面高度就不靠上面那排卡片折成几行。
+    await post("/api/v1/projects/WIN/ui/work-items", {
+      opId: "window-smoke-rows",
+      items: Array.from({ length: 10 }, (_, index) => ({
+        clientRef: `row-${index}`,
+        objectiveId: objective.id,
+        title: `滚动验收任务 ${index}`,
+        status: "READY",
+        acceptance: [],
+        checklist: [],
+      })),
+    });
     await openProjectFromSidebar(page, "窗口安全区验收");
     await page
       .getByRole("button", { name: /验证窗口控制安全区/u })
