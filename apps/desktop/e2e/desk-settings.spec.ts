@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import Database from "better-sqlite3";
+import { DatabaseSync } from "node:sqlite";
 import { expect, request as createRequest, test, type Locator, type Page } from "@playwright/test";
 import { startRelay, type RunningRelay } from "../../relay/src/server.js";
 import {
@@ -208,8 +208,8 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   await shoot(enDesk, "wi11-desk-enabled-en.png");
 
   // 库外改了一个同步中的项目：出站整体暂停，点「继续同步」恢复。
-  const db = new Database(e2eDatabase());
-  db.pragma("busy_timeout = 5000");
+  const db = new DatabaseSync(e2eDatabase());
+  db.exec("PRAGMA busy_timeout = 5000");
   db.prepare("UPDATE projects SET description = 'changed outside ATM' WHERE code = ?").run(project);
   db.close();
   await expect(desk.locator(".atm-sync-lamp")).toHaveText("已暂停", { timeout: 15_000 });
@@ -220,7 +220,7 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   await expect(page.getByText("已继续同步").first()).toBeVisible({ timeout: 30_000 });
   await expect(desk.getByText("检测到库被外部修改，已暂停上传")).toHaveCount(0);
   await expect(desk.locator(".atm-sync-lamp")).toHaveText("正常", { timeout: 30_000 });
-  const check = new Database(e2eDatabase(), { readonly: true });
+  const check = new DatabaseSync(e2eDatabase(), { readOnly: true });
   const after = check.prepare("SELECT description FROM projects WHERE code = ?").get(project) as {
     description: string;
   };

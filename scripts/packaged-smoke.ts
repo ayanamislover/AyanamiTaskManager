@@ -19,16 +19,16 @@ import {
 import { assertSandboxDataDir } from "./smoke-host.js";
 import {
   buildAgentDocumentationManifest,
+  buildStampedSourceManifest,
   compareAgentDocumentationManifests,
-} from "../apps/desktop/src/agent-documentation.js";
-import { buildStampedSourceManifest } from "../apps/desktop/src/agent-documentation-manifest.js";
+} from "../apps/desktop/src/agent-documentation-manifest.js";
 import { readAgentGuideBuild } from "../apps/desktop/src/agent-guide-stamp.js";
 import {
   MCP_RUNTIME_LINK,
   MCP_SHIM_FILENAME,
-  mcpLaunch,
+  mcpShimPath,
   type McpProfile,
-} from "../apps/desktop/src/mcp-launch.js";
+} from "./mcp-shim-path.js";
 import { rendererRequest } from "./renderer-user-request.js";
 import { reclaimSmokeWorkspaces } from "./smoke-workspace.js";
 import { powershellArgs } from "./windows-text.js";
@@ -995,10 +995,9 @@ async function readKnowledgeThroughPackagedMemory(
 
 /** shim 带给定参数启动、不发任何消息：返回退出码与 stderr（10 秒不退出算失败）。 */
 async function shimRefuses(args: string[]): Promise<{ exitCode: number | null; stderr: string }> {
-  const launch = mcpLaunch({ execPath: executable, dataDir });
-  const child = spawn(launch.command, args, {
+  const child = spawn(mcpShimPath({ execPath: executable, dataDir }), args, {
     cwd: root,
-    env: withLanguage({ ...smokeEnvironment, ...launch.env }, languageArg()),
+    env: withLanguage(smokeEnvironment, languageArg()),
     stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,
   });
@@ -1331,10 +1330,10 @@ try {
   // 写进 Agent 配置的 command 不能带版本号：客户端在会话开始时把配置读进内存，之后盘上
   // 怎么改都影响不到它。安装态走数据根下由 atm-setup 维护的 current 链接；便携版没有安装
   // 事务，配置就指向便携目录本身——便携目录不随版本换名，同样不认版本。
-  const launchPath = mcpLaunch({
+  const launchPath = mcpShimPath({
     execPath: join(currentAppDir(), "AyanamiTaskManager.exe"),
     dataDir,
-  }).command;
+  });
   const expectedShim =
     layout === "installed"
       ? join(dataDir, MCP_RUNTIME_LINK, "resources", MCP_SHIM_FILENAME)
