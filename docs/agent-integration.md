@@ -212,7 +212,7 @@ begin 默认 `resume: "auto"`：
 - 上一个会话的客户端已经退出（或超时关闭、留有待确认交接）且只有一个这样的候选时，新开一个接续它的会话（`SUCCESSOR`），领取随之转过来。有多个候选时新建会话（`CREATED`）并给出 `resume_candidates`，要接哪个就显式传 `predecessor_session_id`。
 - `resume: true` 时按 `agent_id`、`cwd`、`thread_id`、`role` 四项全等接回自己那条尚未关闭的会话（`RESUMED`）。候选多于一条时以 `SESSION_SUCCESSOR_AMBIGUOUS` 拒绝，`details.candidates` 列出全部候选 id。
 
-计划换代时，前任会话用 `atm_end(outcome="retired")`，填写 `retirement_reason`、摘要和下一步。ATM 会为尚未完成且已领取的任务生成交接。后继用相同 `agent_id` 调用 `atm_begin(predecessor_session_id=...)`，确认交接后继续任务。正常 `completed` 的会话不是可接续的前任，这可以防止误把一次正常完成伪装成上下文换代。
+计划换代时，前任会话用 `atm_end(outcome="retired")`，填写 `retirement_reason`、摘要和下一步。ATM 会为尚未完成且已领取的任务生成交接。后继用相同 `agent_id` 调用 `atm_begin(predecessor_session_id=...)`，确认交接后继续任务。正常 `completed` 的会话也可以指名接续：没有交接可确认，领取在结束时已经释放，后继只是记下前任；收尾之后又要补写时，`SESSION_CLOSED` 的 `fix` 就是这次 begin。
 
 `role` 属于身份的一部分：拿 `role=REVIEWER` 去接一条 `PRIMARY` 会话不会成功。不带 predecessor 时它直接另起一条；指名 predecessor 时以 `SESSION_SUCCESSOR_IDENTITY_MISMATCH` 拒绝。要换角色就新建会话。
 

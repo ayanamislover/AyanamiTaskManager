@@ -785,15 +785,11 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
         if pred.role != b.role {
             return Err(identity_mismatch(&pred, b));
         }
-        if pending_handoffs(tx, project, &pred.id, &b.agent)? > 0 || pred.retirement.is_some() {
-            return Ok(fresh(Some(pred.id), true));
-        }
-        return Err(DomainError::new(
-            ErrorCode::SESSION_NOT_RETIRED,
-            format!("session {pred_id} 是正常结束的，没有待接续的交接：直接 begin 开新的 session"),
-        )
-        .detail("session_id", pred_id)
-        .detail("next", json!({ "operation": "begin", "resume": false })));
+        // 正常结束、没有交接的也照样新建后继：SESSION_CLOSED 的 fix 就指到这里，再拒一次只会让 Agent 多跑一趟。
+        // 它的领取在结束时已经释放，后继不会接走别人的东西。
+        let ack =
+            pending_handoffs(tx, project, &pred.id, &b.agent)? > 0 || pred.retirement.is_some();
+        return Ok(fresh(Some(pred.id), ack));
     }
 
     match b.resume() {

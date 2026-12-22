@@ -1192,6 +1192,39 @@ fn the_atomic_complete_fix_carries_takeover_to_start() {
     );
 }
 
+/// AGENT-7：收尾之后又补一句。SESSION_CLOSED 的 fix 原样执行一次就开出后继，再写就成功；
+/// 以前照 fix 走会先撞上 SESSION_NOT_RETIRED，多绕一圈。
+#[test]
+fn writing_after_a_normal_end_takes_one_fix() {
+    let w = world("fix-after-end");
+    let ended = call(
+        &w,
+        "core",
+        "atm_end",
+        json!({"session": w.session, "outcome": "completed", "summary": "做完了"}),
+    );
+    assert_ne!(ended["isError"], json!(true), "{ended}");
+    let record = |session: &Value| {
+        call(
+            &w,
+            "core",
+            "atm_record",
+            json!({"session": session, "kind": "FACT", "title": "补一句", "summary": "收尾后想起来的"}),
+        )
+    };
+    let e = record(&json!(w.session))["structuredContent"].clone();
+    assert_eq!(e["code"], json!("SESSION_CLOSED"), "{e}");
+    let fix = &e["fix"]["call"];
+    assert_eq!(fix["name"], json!("atm_begin"), "{e}");
+    let begun = call(&w, "core", "atm_begin", fix["arguments"].clone());
+    assert_ne!(begun["isError"], json!(true), "{begun}");
+    let begun = &begun["structuredContent"];
+    assert_eq!(begun["outcome"], json!("SUCCESSOR"), "{begun}");
+    assert_eq!(begun["predecessor_session_id"], json!(w.session), "{begun}");
+    let done = record(&begun["session"]);
+    assert_ne!(done["isError"], json!(true), "{done}");
+}
+
 /// ATM-T-1280：会报 SESSION_REQUIRED 的读工具（不带 project 也不带 session），照 fix 补一次就成功。
 /// fix 只指向工具发布了的参数（`fix::check` 的守卫）；atm_task_get 以前把 session 藏起来不发布，现在按编号里的
 /// 项目读，不再走到这里。

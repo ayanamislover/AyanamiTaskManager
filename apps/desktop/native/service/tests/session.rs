@@ -508,18 +508,17 @@ fn s008_s009_c07_named_predecessor() {
             },
         )
     });
-    // S-009：正常结束、没有交接 → SESSION_NOT_RETIRED。
+    // 正常结束、没有交接：照样开出后继（SESSION_CLOSED 的 fix 就是这次 begin，不再拒一次）。
     w.end_as(&open, end(Outcome::Completed, true)).unwrap();
-    w.refused(ErrorCode::SESSION_NOT_RETIRED, || {
-        w.svc.begin(
-            &agent(),
-            BeginRequest {
-                resume: Some(Resume::Yes),
-                predecessor_session_id: Some(open.clone()),
-                ..begin_req("codex")
-            },
-        )
+    let after = w.begin(BeginRequest {
+        resume: Some(Resume::Yes),
+        predecessor_session_id: Some(open.clone()),
+        ..begin_req("codex")
     });
+    assert_eq!(after.result["outcome"], "SUCCESSOR");
+    assert_eq!(after.result["predecessorSessionId"], open.as_str());
+    assert_ne!(sid(&after), open);
+    assert_eq!(after.result["acknowledgedHandoffs"], 0);
     // C-07：retired 的 predecessor，只校验 agent 与 role；cwd 与线程可以不同。
     let retired = sid(&w.begin(BeginRequest {
         resume: Some(Resume::No),

@@ -134,8 +134,7 @@ ATM 的最后一条心跳在 28 秒前，退出链没走完，下次启动就记
 - `DATABASE_DAMAGED` 表示数据库读不出、要用户先从备份恢复（见[数据库读不出](#数据库读不出)）。写下它的 ATM 还在运行时 bridge 立刻报、不等待；上一次运行留下的，bridge 先唤醒 ATM、等它重新判定（拉不起 ATM 时直接报）。重试没有用；
 - 设置了 `ATM3_DATA_DIR` 时，bridge 读取的是该目录下的 `runtime/daemon.json`，须与桌面端一致；
 - `401` 表示 token 错误或已随 daemon 重启过期；优先重载 stdio bridge，手工 HTTP 配置需从设置重新复制；
-- `SESSION_CLOSED` 表示旧 Session 已结束，应重新 `atm_begin`；
-- `SESSION_NOT_RETIRED` 表示 predecessor 没有显式退休，不可 resume。
+- `SESSION_CLOSED` 表示旧 Session 已结束：照 `fix` 执行一次 `atm_begin`（带 `predecessor_session_id`），用返回的 `session` 重发原来的写入。
 
 ## 任务更新失败
 
