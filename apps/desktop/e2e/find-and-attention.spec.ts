@@ -173,6 +173,34 @@ test("搜索面板：完整编号、项目名、记录与临时任务都能用�
   await expect(located).toContainText("检索只看未归档的项目");
   await expect(located).toBeInViewport();
   await page.screenshot({ path: resolve(shots, "record-located.png") });
+  // 自己滚开之后再搜同一条，又回到眼前。
+  await page.locator(".atm-record").first().scrollIntoViewIfNeeded();
+  await expect(located).not.toBeInViewport();
+  await search(page, "未归档的项目");
+  await options.filter({ hasText: seed.record }).click();
+  await expect(located).toBeInViewport();
+
+  // 从别的页面直达：项目页先在后台准备，换上来之后那一条也在眼前。
+  await page.goto("about:blank");
+  await page.goto("/#quick");
+  await search(page, "未归档的项目");
+  await options.filter({ hasText: seed.record }).click();
+  await expect(page).toHaveURL(new RegExp(`#project:${CODE}$`, "u"));
+  await expect(located).toBeInViewport();
+
+  // 关键词变了、新结果还没到：眼前的旧结果点不开。
+  await page.route("**/search?*", async (route) => {
+    await new Promise((resolve_) => setTimeout(resolve_, 1_500));
+    await route.continue();
+  });
+  await search(page, "未归档");
+  await expect(options.filter({ hasText: seed.record })).toBeVisible();
+  await page.keyboard.type("zzz");
+  await options.filter({ hasText: seed.record }).click();
+  await expect(palette(page)).toBeVisible();
+  await expect(options).toHaveCount(0);
+  await page.unroute("**/search?*");
+  await page.keyboard.press("Escape");
 
   await search(page, "拍一张截图");
   await options.filter({ hasText: seed.quick }).click();

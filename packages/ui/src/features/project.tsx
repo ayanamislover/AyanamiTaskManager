@@ -73,10 +73,11 @@ export function ProjectPage({
   const { view, setView, filters, setFilters, taskSort, filteredTasks, sortedTasks, onTaskSort } =
     taskView;
   useEffect(() => setWantsAllClosed(taskView.wantsAllClosed), [taskView.wantsAllClosed]);
-  const [locatedRecord, setLocatedRecord] = useState<string | null>(null);
+  const [locatedRecord, setLocatedRecord] = useState<{ key: string } | null>(null);
   useRequestedRecord(project.code, (key) => {
     setView("records");
-    setLocatedRecord(key);
+    // 每次请求都是新对象：再搜同一条也重新滚过去。
+    setLocatedRecord({ key });
   });
   const events = useQuery({
     queryKey: ["events", project.code],
@@ -282,6 +283,7 @@ export function ProjectPage({
           tasks={tasks}
           records={records}
           locatedRecord={locatedRecord}
+          pending={pending}
           events={events}
           filteredTasks={filteredTasks}
           sortedTasks={sortedTasks}

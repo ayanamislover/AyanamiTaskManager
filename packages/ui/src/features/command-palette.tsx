@@ -69,7 +69,9 @@ export function CommandPalette({
     // 换关键词时留着上一次的结果，新的到了再换：不然每敲一下都闪一遍骨架、面板高度跟着跳。
     placeholderData: keepPreviousData,
   });
-  const settled = term === wanted && !result.isPlaceholderData && !result.isFetching;
+  // 眼前的命中是不是当前关键词的：不是就只能看，点它、Tab 过去按回车都不打开。
+  const matching = term === wanted && !result.isPlaceholderData;
+  const settled = matching && !result.isFetching;
   // 搜索页是 camelCase（protocol 的 SearchHit）；2.0 这里读成了 entity_key，点开任务永远走不到。
   const hits = wanted ? (result.data?.hits ?? []) : [];
   const projectRows: Row[] = matchingProjects(projects, wanted).map((project) => ({
@@ -160,7 +162,9 @@ export function CommandPalette({
                   if (element && index === current) element.scrollIntoView?.({ block: "nearest" });
                 }}
                 onMouseMove={() => setActive(index)}
-                onClick={() => choose(row)}
+                onClick={() => {
+                  if (matching || index < projectRows.length) choose(row);
+                }}
               >
                 <div>
                   <div className="atm-row-title">{row.title}</div>

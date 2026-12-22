@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { GitBranchIcon as GitBranch } from "@phosphor-icons/react/dist/icons/GitBranch";
 import { collectionIncomplete, type CursorCollection } from "../cursor-collection.js";
 import {
@@ -22,11 +22,6 @@ import {
 } from "./project-task-controls.js";
 import type { RecentClosedTasks } from "./recent-closed-tasks.js";
 
-/** 模块级的同一个函数：列表重画时 React 不会再调它，用户自己滚开之后不会又被拉回来。 */
-function scrollToRecord(element: HTMLElement | null): void {
-  element?.scrollIntoView?.({ block: "center" });
-}
-
 type ProjectEventsState = {
   isLoading: boolean;
   data: { events?: unknown[] } | undefined;
@@ -39,6 +34,7 @@ export function ProjectTaskViews({
   tasks,
   records,
   locatedRecord = null,
+  pending = false,
   events,
   filteredTasks,
   sortedTasks,
@@ -53,7 +49,9 @@ export function ProjectTaskViews({
   tasks: CursorCollection<any>;
   records: CursorCollection<any>;
   /** 从搜索点过来的那一条：读到它时滚到眼前并标出来。 */
-  locatedRecord?: string | null;
+  locatedRecord?: { key: string } | null;
+  /** 这一页还在后台准备：高度是零，这时滚动没有用，换上来再滚。 */
+  pending?: boolean;
   events: ProjectEventsState;
   filteredTasks: any[];
   sortedTasks: any[];
@@ -68,6 +66,13 @@ export function ProjectTaskViews({
   const { t } = i18n;
   const v = t.tasks.views;
   const timeline = useTimelineEvents((events.data?.events ?? []) as Record<string, unknown>[]);
+  const located = useRef<HTMLElement>(null);
+  const found =
+    view === "records" && records.items.some((record: any) => record.key === locatedRecord?.key);
+  // 一次请求只滚一次：列表重画时不会把自己滚开的人又拉回来。
+  useEffect(() => {
+    if (found && !pending) located.current?.scrollIntoView?.({ block: "center" });
+  }, [locatedRecord, found, pending]);
   const content = () => {
     if (tasks.isLoading && tasks.items.length === 0) return <LoadingRows count={6} />;
     if (tasks.error && tasks.items.length === 0)
@@ -110,8 +115,8 @@ export function ProjectTaskViews({
               <article
                 className="atm-record"
                 key={record.id}
-                {...(record.key === locatedRecord
-                  ? { "aria-current": "true" as const, ref: scrollToRecord }
+                {...(record.key === locatedRecord?.key
+                  ? { "aria-current": "true" as const, ref: located }
                   : {})}
               >
                 <div className="atm-actions" style={{ justifyContent: "space-between" }}>
