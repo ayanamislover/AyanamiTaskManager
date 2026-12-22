@@ -174,7 +174,7 @@ fn bounded(field: &str, value: Option<&str>, max: usize) -> Result<(), DomainErr
 }
 
 /// 规范化之后的 begin（trim、默认值）。
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Begin {
     req: BeginRequest,
     agent: String,
@@ -184,6 +184,8 @@ struct Begin {
     op_id: Option<String>,
     /// R11 P1-2：客户端身份（父进程 pid:创建时间）。取自可信入口给的 Principal（连接组），不由请求自报。
     client_identity: Option<String>,
+    /// 客户端存活探测（[`Service::with_liveness`]）。
+    alive: Option<crate::write::ClientLiveness>,
 }
 
 impl Begin {
@@ -256,6 +258,7 @@ fn normalize(req: BeginRequest, client_identity: Option<String>) -> Result<Begin
         role,
         op_id,
         client_identity,
+        alive: None,
         req,
     })
 }
@@ -866,22 +869,18 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
                                          AND h.to_agent_id = s.agent_id AND h.to_session_id IS NULL))
                        AND NOT EXISTS (SELECT 1 FROM agent_sessions n WHERE n.project_id = s.project_id AND n.predecessor_session_id = s.id)";
             let args = params![project, b.agent, b.role, b.req.cwd];
-            let all: Vec<(String, Option<String>)> = tx
-                .prepare(&format!("SELECT s.id, s.client_identity {WHERE} LIMIT 2"))
+            let all: Vec<(String, Option<String>, Option<String>)> = tx
+                .prepare(&format!(
+                    "SELECT s.id, s.client_identity, s.close_reason {WHERE} LIMIT 2"
+                ))
                 .map_err(db)?
-                .query_map(args, |r| Ok((r.get(0)?, r.get(1)?)))
+                .query_map(args, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                 .map_err(db)?
                 .collect::<rusqlite::Result<_>>()
                 .map_err(db)?;
             match all.as_slice() {
                 [] => return Ok(fresh(None, false)),
-                // 一条连接上不止一个对话的客户端，旧会话可能还有人要回来用：接走之后两个对话就写进同一个会话。
-                // 所以调用方得是一次一个对话的，旧会话也得来自同一种客户端（Claude 桌面版与 Claude Code 的
-                // agent 都是 claude-code）；其余的只有它自己留了交接才自动接（下面）。
-                [(one, from)]
-                    if (b.req.single_conversation || b.client_identity.is_none())
-                        && same_client(from.as_deref(), b.client_identity.as_deref()) =>
-                {
+                [(one, from, reason)] if wont_return(b, from.as_deref(), reason.as_deref()) => {
                     return Ok(fresh(Some(one.clone()), true));
                 }
                 _ => {}
@@ -937,6 +936,25 @@ pub fn client_name(group: &str) -> Option<&str> {
         .split_once('@')
         .map(|(_, name)| name.trim())
         .filter(|n| !n.is_empty())
+}
+
+/// 旧会话的那个对话不会再回来了，自动接走它不会让两个对话写进同一个会话。`from` 是旧会话的连接组身份。
+/// 判断不了的都当它还会回来：只列成候选，由 Agent 指名（它自己留了交接的另算）。
+fn wont_return(b: &Begin, from: Option<&str>, reason: Option<&str>) -> bool {
+    let own = b.client_identity.as_deref();
+    // 一条连接上不止一个对话的客户端：别的对话随时可能回来，客户端重启之后也一样。
+    // 换了一种客户端也不接（Claude 桌面版与 Claude Code 的 agent 都是 claude-code）。
+    if !(b.req.single_conversation || own.is_none()) || !same_client(from, own) {
+        return false;
+    }
+    // 闲置到超时不等于走了：另一个窗口可能还开着。得是它自己这条连接，或者那个进程确实不在了。
+    reason != Some("HEARTBEAT_TIMEOUT")
+        || from == own
+        || from.is_some_and(|id| {
+            b.alive
+                .as_ref()
+                .is_some_and(|alive| alive(id) == Some(false))
+        })
 }
 
 /// 两个连接组身份是不是同一种客户端（不分大小写；都没有客户端名也算）。
@@ -1157,7 +1175,8 @@ impl Service {
     /// 项目生命周期接入；此前一律 `PROJECT_REQUIRED`。
     pub fn begin(&self, principal: &Principal, req: BeginRequest) -> Result<Written, DomainError> {
         capability::require(principal, Capability::SessionBegin)?;
-        let b = normalize(req, principal.client_group().map(str::to_owned))?;
+        let mut b = normalize(req, principal.client_group().map(str::to_owned))?;
+        b.alive = self.liveness.clone();
         let closed = self.close_exited_clients(&b)?;
         let with_closed = |e: DomainError| {
             if closed.is_empty() {

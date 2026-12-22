@@ -735,28 +735,38 @@ fn auto_resume_takes_the_only_handoff_among_dead_sessions() {
 /// 甲回来带旧 session 照样写、照样收尾，两边不共用一个会话。
 #[test]
 fn a_conversation_on_a_shared_connection_never_takes_an_idle_ones_session() {
-    // 后来的是同一条连接上的另一个对话，或者是 agent 同名、一次只有一个对话的客户端（桌面版闲置，Claude Code 来开工）。
-    for (reason, desktop) in [
-        ("HEARTBEAT_TIMEOUT", false),
-        ("CLIENT_EXITED", false),
-        ("HEARTBEAT_TIMEOUT", true),
-    ] {
-        let w = world(&format!("ss-shared-{}-{desktop}", reason.len()));
+    const DESKTOP: &str = "1:2@local-agent-mode-app";
+    // 甲的连接、甲怎么关的、乙的连接。甲的进程都还活着，或者（桌面版重启过）对话还在。
+    for (i, (first, reason, second)) in [
+        // 同一条连接上的两个对话。
+        (DESKTOP, "HEARTBEAT_TIMEOUT", DESKTOP),
+        (DESKTOP, "CLIENT_EXITED", DESKTOP),
+        // agent 同名、一次只有一个对话的客户端。
+        (DESKTOP, "HEARTBEAT_TIMEOUT", "3:4@claude-code"),
+        // 两个窗口各开一个 Claude Code，前一个闲置（评审 r3 R3-1）。
+        ("1:2@claude-code", "HEARTBEAT_TIMEOUT", "3:4@claude-code"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let w = world(&format!("ss-shared-{i}"));
+        let w = World {
+            svc: w
+                .svc
+                .with_liveness(std::sync::Arc::new(|_: &str| Some(true))),
+            ..w
+        };
         w.fresh_fixture();
-        let shared = agent_in("1:2@local-agent-mode-app");
-        let a = sid(&w.svc.begin(&shared, begin_req("codex")).unwrap());
-        let begin = || {
-            let (p, single_conversation) = if desktop {
-                (agent_in("3:4@claude-code"), true)
-            } else {
-                (agent_in("1:2@local-agent-mode-app"), false)
-            };
+        let shared = agent_in(first);
+        let begin_as = |client: &str| {
             let req = BeginRequest {
-                single_conversation,
+                single_conversation: client.ends_with("@claude-code"),
                 ..begin_req("codex")
             };
-            w.svc.begin(&p, req).unwrap()
+            w.svc.begin(&agent_in(client), req).unwrap()
         };
+        let a = sid(&begin_as(first));
+        let begin = || begin_as(second);
         let k = w.hold(&a, "甲做到一半的");
         w.drop_dead(&a);
         w.exec(&format!(
@@ -793,6 +803,32 @@ fn a_conversation_on_a_shared_connection_never_takes_an_idle_ones_session() {
             "ONLINE"
         );
     }
+}
+
+/// 闲置超时之后窗口关掉了，第二天再开一个：旧的那个进程确实不在了，照样自动接上，领取跟着过来。
+#[test]
+fn a_timed_out_session_is_resumed_once_its_client_is_gone() {
+    let w = world("ss-timed-out-gone");
+    let w = World {
+        svc: w
+            .svc
+            .with_liveness(std::sync::Arc::new(|id: &str| Some(id.starts_with("3:")))),
+        ..w
+    };
+    w.fresh_fixture();
+    let begin = |client: &str| {
+        let req = BeginRequest {
+            single_conversation: true,
+            ..begin_req("codex")
+        };
+        w.svc.begin(&agent_in(client), req).unwrap()
+    };
+    let old = sid(&begin("1:2@claude-code"));
+    w.hold(&old, "昨天的");
+    w.drop_dead(&old);
+    let r = begin("3:4@claude-code");
+    assert_eq!(r.result["outcome"], "SUCCESSOR", "{:?}", r.result);
+    assert_eq!(r.result["predecessorSessionId"], old.as_str());
 }
 
 /// AGENT-3：唯一留着东西的会话只是还领着任务、没写交接——它的客户端可能还会回来，只列出来，不自动接续。
