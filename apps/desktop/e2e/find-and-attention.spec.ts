@@ -131,7 +131,7 @@ const palette = (page: Page) => page.getByRole("dialog", { name: "全局搜索" 
 
 async function search(page: Page, text: string) {
   await page.keyboard.press("Control+k");
-  await expect(palette(page)).toBeVisible();
+  await expect(palette(page).getByRole("combobox")).toBeFocused();
   await page.keyboard.type(text);
 }
 

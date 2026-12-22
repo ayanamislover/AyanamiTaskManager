@@ -474,7 +474,7 @@ test("Agent 的恢复请求经用户在垃圾箱授权后才恢复", async ({ pa
     await page.setViewportSize({ width: 1920, height: 1080 });
     await page.goto("/#overview");
     await expect(
-      page.getByText(`e2e-restore-agent 请求恢复垃圾箱里的 ${code}，请在项目 → 垃圾箱授权或拒绝`),
+      page.getByText(`e2e-restore-agent 请求恢复垃圾箱里的 ${name}，请在项目 → 垃圾箱授权或拒绝`),
     ).toBeVisible();
 
     await page.locator(".atm-sidebar").getByRole("button", { name: "项目", exact: true }).click();
@@ -1317,10 +1317,10 @@ test("任务抽屉、搜索和新建任务具有 Esc、焦点圈定与焦点恢�
 
   const searchButton = page.getByRole("button", { name: /搜索任务、记录和项目/u });
   await searchButton.click();
-  const search = page.getByRole("textbox", { name: "全局搜索" });
+  const search = page.getByRole("combobox", { name: "全局搜索" });
   await expect(search).toBeFocused();
   await search.fill("键盘");
-  await expect(page.getByRole("button", { name: /验证键盘与焦点/u }).first()).toBeVisible();
+  await expect(page.getByRole("option", { name: /验证键盘与焦点/u }).first()).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(searchButton).toBeFocused();
 
@@ -2557,8 +2557,8 @@ test("项目视图、全局搜索和保存视图走真实 API", async ({ page },
   await page.keyboard.press("Escape");
 
   await page.keyboard.press("Control+k");
-  await page.getByRole("textbox", { name: "全局搜索" }).fill("保存视图");
-  await expect(page.getByRole("button", { name: /验证搜索与保存视图/u }).first()).toBeVisible();
+  await page.getByRole("combobox", { name: "全局搜索" }).fill("保存视图");
+  await expect(page.getByRole("option", { name: /验证搜索与保存视图/u }).first()).toBeVisible();
 });
 
 test("暗黑主题可手动切换并在 reload 后持久化", async ({ page }) => {
