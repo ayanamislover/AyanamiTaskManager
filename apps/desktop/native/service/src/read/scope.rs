@@ -6,7 +6,7 @@ use crate::keyring;
 use crate::write::Service;
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
-use atm_domain::keys::KeyClass;
+use atm_domain::keys::{KeyClass, RecordLetter};
 use atm_domain::principal::Principal;
 use rusqlite::OptionalExtension;
 
@@ -266,14 +266,33 @@ impl Service {
         principal: &Principal,
         task_key: &str,
     ) -> Result<Option<String>, DomainError> {
+        self.key_project(principal, &[KeyClass::Task], task_key)
+    }
+
+    /// 同 [`Service::task_key_project`]，任务与记录的编号都认（搜索框里输入的编号）。
+    pub fn entity_key_project(
+        &self,
+        principal: &Principal,
+        key: &str,
+    ) -> Result<Option<String>, DomainError> {
+        let classes = [KeyClass::Task, KeyClass::Record(RecordLetter::Other)];
+        self.key_project(principal, &classes, key)
+    }
+
+    fn key_project(
+        &self,
+        principal: &Principal,
+        classes: &[KeyClass],
+        key: &str,
+    ) -> Result<Option<String>, DomainError> {
         capability::require(principal, Capability::WorkRead)?;
         self.store()
             .read(|tx| {
                 let code = match keyring::lookup(
                     tx,
                     keyring::Scope::Cross,
-                    &[KeyClass::Task],
-                    task_key,
+                    classes,
+                    key,
                     keyring::Intent::Read,
                 )? {
                     keyring::Lookup::Hit(f) => f.code,

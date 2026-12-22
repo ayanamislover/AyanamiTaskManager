@@ -928,12 +928,7 @@ fn exact_hit(s: &atm_service::write::Service, p: &Principal, v: &Value) -> Vec<V
         // 会话、进度、操作回查：搜索框没有地方可去。
         return Vec::new();
     };
-    // 编号里的代码可能带机器段（`CODE-S2-T-1`），哪一个是项目由本机有没有它决定。
-    let body = key.split('~').next().unwrap_or(key);
-    let letter = body.rsplit('-').nth(1).unwrap_or_default();
-    let project = atm_domain::keys::project_code_candidates(key, letter)
-        .into_iter()
-        .find(|code| s.ui_project(p, code).is_ok());
+    let project = s.entity_key_project(p, key).ok().flatten();
     vec![json!({
         "entity_type": v["entity_type"],
         "entity_key": key,
