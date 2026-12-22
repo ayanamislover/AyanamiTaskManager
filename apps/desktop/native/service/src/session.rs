@@ -647,18 +647,19 @@ const RESUME_TITLE_CHARS: usize = 30;
 /// （ATM-T-1210）。
 fn candidate_view(tx: &Transaction<'_>, project: &str, id: &str) -> Result<Value, DomainError> {
     let keys = crate::keyring::load(tx, project)?;
+    let lineage = json!(crate::lineage::lineage(tx, project, id).map_err(db)?).to_string();
     tx.query_row(
-        // current_work_item_id 在会话关闭时就清掉了：任务从它还领着的、交接写着的里找。
+        // current_work_item_id 在会话关闭时就清掉了：任务从它（和它的前任）还领着的、交接写着的里找。
         "SELECT COALESCE(s.heartbeat_at, s.started_at), w.local_no, w.title
            FROM agent_sessions s
            LEFT JOIN work_items w ON w.project_id = s.project_id AND w.status NOT IN ('DONE', 'CANCELLED')
-            AND (w.claimed_by_session_id = s.id
+            AND (w.claimed_by_session_id IN (SELECT value FROM json_each(?3))
                  OR w.id IN (SELECT h.work_item_id FROM handoffs h
                               WHERE h.project_id = s.project_id AND h.from_session_id = s.id
                                 AND h.to_agent_id = s.agent_id AND h.to_session_id IS NULL))
           WHERE s.project_id = ?1 AND s.id = ?2
           ORDER BY w.updated_at DESC, w.local_no DESC LIMIT 1",
-        params![project, id],
+        params![project, id, lineage],
         |r| {
             let no: Option<i64> = r.get(1)?;
             let title: Option<String> = r.get(2)?;
@@ -891,20 +892,19 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
                          JOIN work_items w ON w.project_id = h.project_id AND w.id = h.work_item_id
                          WHERE h.project_id = s.project_id AND h.from_session_id = s.id AND h.to_agent_id = s.agent_id
                            AND h.to_session_id IS NULL AND w.status NOT IN ('DONE', 'CANCELLED'))";
-            const HOLDS: &str = "EXISTS (SELECT 1 FROM work_items w WHERE w.project_id = s.project_id
-                         AND w.claimed_by_session_id = s.id AND w.status NOT IN ('DONE', 'CANCELLED'))";
-            // 展示只要最近 RESUME_LISTED 个；总数用同一条件、同一事务另算 COUNT(*)，不是被 LIMIT 截出来的数
-            // （ATM-T-1210；peer r1/r2 P2-03）。
+            let holding = lineages_holding(tx, project)?;
             let left: Vec<(String, bool)> = tx
                 .prepare(&format!(
-                    "SELECT s.id, {HANDOFF} {WHERE} AND ({HANDOFF} OR {HOLDS})
-                     ORDER BY s.started_at DESC, s.id DESC LIMIT {RESUME_LISTED}"
+                    "SELECT s.id, {HANDOFF} {WHERE} ORDER BY s.started_at DESC, s.id DESC"
                 ))
                 .map_err(db)?
                 .query_map(args, |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(db)?
-                .collect::<rusqlite::Result<_>>()
-                .map_err(db)?;
+                .collect::<rusqlite::Result<Vec<(String, bool)>>>()
+                .map_err(db)?
+                .into_iter()
+                .filter(|(id, handoff)| *handoff || holding.contains(id))
+                .collect();
             match left.as_slice() {
                 [] => return Ok(fresh(None, false)),
                 // 写了交接就是它自己收过尾，接续它不会和活着的对话共用会话。只领着任务的（客户端退出、心跳超时）
@@ -912,18 +912,16 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
                 [(one, true)] => return Ok(fresh(Some(one.clone()), true)),
                 _ => {}
             }
-            let total: i64 = tx
-                .query_row(
-                    &format!("SELECT COUNT(*) {WHERE} AND ({HANDOFF} OR {HOLDS})"),
-                    args,
-                    |r| r.get(0),
-                )
-                .map_err(db)?;
             Ok(Plan::New {
                 predecessor: None,
                 ack: false,
-                candidates: left.into_iter().map(|(id, _)| id).collect(),
-                total: usize::try_from(total).unwrap_or(usize::MAX),
+                total: left.len(),
+                // 展示只要最近几个，总数照实报（ATM-T-1210）。
+                candidates: left
+                    .into_iter()
+                    .take(RESUME_LISTED)
+                    .map(|(id, _)| id)
+                    .collect(),
             })
         }
     }
@@ -938,6 +936,31 @@ pub fn client_name(group: &str) -> Option<&str> {
         .filter(|n| !n.is_empty())
 }
 
+/// 还领着没做完的任务的那些会话谱系，里面的全部会话。领取按谱系归属（与 `brief.own` 同一口径）：后继没写过那个任务
+/// 之前，领取仍记在前任名下。
+fn lineages_holding(
+    tx: &Transaction<'_>,
+    project: &str,
+) -> Result<std::collections::HashSet<String>, DomainError> {
+    let holders: Vec<String> = tx
+        .prepare(
+            "SELECT DISTINCT claimed_by_session_id FROM work_items WHERE project_id = ?1
+               AND claimed_by_session_id IS NOT NULL AND status NOT IN ('DONE', 'CANCELLED')",
+        )
+        .map_err(db)?
+        .query_map([project], |r| r.get(0))
+        .map_err(db)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db)?;
+    let mut all = std::collections::HashSet::new();
+    for holder in holders {
+        if !all.contains(&holder) {
+            all.extend(crate::lineage::lineage(tx, project, &holder).map_err(db)?);
+        }
+    }
+    Ok(all)
+}
+
 /// 旧会话的那个对话不会再回来了，自动接走它不会让两个对话写进同一个会话。`from` 是旧会话的连接组身份。
 /// 判断不了的都当它还会回来：只列成候选，由 Agent 指名（它自己留了交接的另算）。
 fn wont_return(b: &Begin, from: Option<&str>, reason: Option<&str>) -> bool {
@@ -949,7 +972,7 @@ fn wont_return(b: &Begin, from: Option<&str>, reason: Option<&str>) -> bool {
     }
     // 闲置到超时不等于走了：另一个窗口可能还开着。得是它自己这条连接，或者那个进程确实不在了。
     reason != Some("HEARTBEAT_TIMEOUT")
-        || from == own
+        || (from.is_some() && from == own)
         || from.is_some_and(|id| {
             b.alive
                 .as_ref()

@@ -745,6 +745,8 @@ fn a_conversation_on_a_shared_connection_never_takes_an_idle_ones_session() {
         (DESKTOP, "HEARTBEAT_TIMEOUT", "3:4@claude-code"),
         // 两个窗口各开一个 Claude Code，前一个闲置（评审 r3 R3-1）。
         ("1:2@claude-code", "HEARTBEAT_TIMEOUT", "3:4@claude-code"),
+        // 两边都没有连接身份（直连 HTTP）：分不出是不是同一个（评审 r4 R4-1）。
+        ("", "HEARTBEAT_TIMEOUT", ""),
     ]
     .into_iter()
     .enumerate()
@@ -757,13 +759,17 @@ fn a_conversation_on_a_shared_connection_never_takes_an_idle_ones_session() {
             ..w
         };
         w.fresh_fixture();
-        let shared = agent_in(first);
-        let begin_as = |client: &str| {
+        let client = |name: &str| match name {
+            "" => agent(),
+            _ => agent_in(name),
+        };
+        let shared = client(first);
+        let begin_as = |name: &str| {
             let req = BeginRequest {
-                single_conversation: client.ends_with("@claude-code"),
+                single_conversation: name.ends_with("@claude-code"),
                 ..begin_req("codex")
             };
-            w.svc.begin(&agent_in(client), req).unwrap()
+            w.svc.begin(&client(name), req).unwrap()
         };
         let a = sid(&begin_as(first));
         let begin = || begin_as(second);
@@ -803,6 +809,43 @@ fn a_conversation_on_a_shared_connection_never_takes_an_idle_ones_session() {
             "ONLINE"
         );
     }
+}
+
+/// 评审 r4 R4-2：乙接续了甲、还没写过甲的任务就退出，领取仍记在甲名下；同时丙留了交接。两条线都没做完：都列出来，
+/// 不因为看不到乙而自动接走丙、确认它的交接。
+#[test]
+fn a_claim_still_in_the_predecessors_name_keeps_its_line_listed() {
+    let w = world("ss-line-holds");
+    w.fresh_fixture();
+    let a = w.fresh_session();
+    let first = w.hold(&a, "甲的任务");
+    w.drop_dead(&a);
+    let b = sid(&w.begin(BeginRequest {
+        predecessor_session_id: Some(a.clone()),
+        ..begin_req("codex")
+    }));
+    let c = w.fresh_session();
+    let second = w.hold(&c, "丙的任务");
+    w.end_as(&c, end(Outcome::Paused, true)).unwrap();
+    w.drop_dead(&b);
+    let r = w.begin(begin_req("codex"));
+    assert_eq!(r.result["outcome"], "CREATED", "{:?}", r.result);
+    assert_eq!(r.result["acknowledgedHandoffs"], 0);
+    let listed: Vec<(&str, &str)> = r.result["resumeCandidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["predecessor_session_id"].as_str().unwrap(),
+                c["task"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [(c.as_str(), second.as_str()), (b.as_str(), first.as_str())]
+    );
 }
 
 /// 闲置超时之后窗口关掉了，第二天再开一个：旧的那个进程确实不在了，照样自动接上，领取跟着过来。
