@@ -735,12 +735,28 @@ fn auto_resume_takes_the_only_handoff_among_dead_sessions() {
 /// 甲回来带旧 session 照样写、照样收尾，两边不共用一个会话。
 #[test]
 fn a_conversation_on_a_shared_connection_never_takes_an_idle_ones_session() {
-    for reason in ["HEARTBEAT_TIMEOUT", "CLIENT_EXITED"] {
-        let w = world(&format!("ss-shared-{}", reason.len()));
+    // 后来的是同一条连接上的另一个对话，或者是 agent 同名、一次只有一个对话的客户端（桌面版闲置，Claude Code 来开工）。
+    for (reason, desktop) in [
+        ("HEARTBEAT_TIMEOUT", false),
+        ("CLIENT_EXITED", false),
+        ("HEARTBEAT_TIMEOUT", true),
+    ] {
+        let w = world(&format!("ss-shared-{}-{desktop}", reason.len()));
         w.fresh_fixture();
-        let shared = agent_in("pid:codex");
-        let begin = || w.svc.begin(&shared, begin_req("codex")).unwrap();
-        let a = sid(&begin());
+        let shared = agent_in("1:2@local-agent-mode-app");
+        let a = sid(&w.svc.begin(&shared, begin_req("codex")).unwrap());
+        let begin = || {
+            let (p, single_conversation) = if desktop {
+                (agent_in("3:4@claude-code"), true)
+            } else {
+                (agent_in("1:2@local-agent-mode-app"), false)
+            };
+            let req = BeginRequest {
+                single_conversation,
+                ..begin_req("codex")
+            };
+            w.svc.begin(&p, req).unwrap()
+        };
         let k = w.hold(&a, "甲做到一半的");
         w.drop_dead(&a);
         w.exec(&format!(

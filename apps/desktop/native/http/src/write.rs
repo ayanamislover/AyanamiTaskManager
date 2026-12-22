@@ -39,14 +39,7 @@ use serde_json::{Map, Value, json};
 /// 别的对话的会话，甚至结束它（反馈 ZB-R-879）。
 pub const SINGLE_CONVERSATION_CLIENTS: &[&str] = &["claude-code"];
 
-/// 连接组身份（A4）里的客户端名：桥发的是 `<祖先 pid>:<创建时间>@<clientInfo.name>`。没有 `@` 的
-/// （直连 HTTP、自己拼头的脚本）没有客户端名，按非白名单处理。
-pub fn client_name(group: &str) -> Option<&str> {
-    group
-        .split_once('@')
-        .map(|(_, name)| name.trim())
-        .filter(|n| !n.is_empty())
-}
+pub use atm_service::session::client_name;
 
 /// 省略 agent_id 时按客户端名推出（ATM-T-1209）：Claude Code（含桌面版共用连接的 `local-agent-mode-*`）
 /// 是 `claude-code`，Codex 是 `codex`，与这两家一直以来显式传的值一致，resume 照样接得上；

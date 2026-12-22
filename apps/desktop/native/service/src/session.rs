@@ -866,18 +866,22 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
                                          AND h.to_agent_id = s.agent_id AND h.to_session_id IS NULL))
                        AND NOT EXISTS (SELECT 1 FROM agent_sessions n WHERE n.project_id = s.project_id AND n.predecessor_session_id = s.id)";
             let args = params![project, b.agent, b.role, b.req.cwd];
-            let all: Vec<String> = tx
-                .prepare(&format!("SELECT s.id {WHERE} LIMIT 2"))
+            let all: Vec<(String, Option<String>)> = tx
+                .prepare(&format!("SELECT s.id, s.client_identity {WHERE} LIMIT 2"))
                 .map_err(db)?
-                .query_map(args, |r| r.get(0))
+                .query_map(args, |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(db)?
                 .collect::<rusqlite::Result<_>>()
                 .map_err(db)?;
             match all.as_slice() {
                 [] => return Ok(fresh(None, false)),
-                // 一条连接上不止一个对话时，旧会话可能还有人要回来用：接走之后两个对话就写进同一个会话。
-                // 只有它自己留了交接才自动接（下面）。
-                [one] if b.req.single_conversation || b.client_identity.is_none() => {
+                // 一条连接上不止一个对话的客户端，旧会话可能还有人要回来用：接走之后两个对话就写进同一个会话。
+                // 所以调用方得是一次一个对话的，旧会话也得来自同一种客户端（Claude 桌面版与 Claude Code 的
+                // agent 都是 claude-code）；其余的只有它自己留了交接才自动接（下面）。
+                [(one, from)]
+                    if (b.req.single_conversation || b.client_identity.is_none())
+                        && same_client(from.as_deref(), b.client_identity.as_deref()) =>
+                {
                     return Ok(fresh(Some(one.clone()), true));
                 }
                 _ => {}
@@ -924,6 +928,21 @@ fn plan(c: &Ctx<'_>, b: &Begin) -> Result<Plan, DomainError> {
             })
         }
     }
+}
+
+/// 连接组身份（A4）里的客户端名：桥发的是 `<祖先 pid>:<创建时间>@<clientInfo.name>`。没有 `@` 的
+/// （直连 HTTP、自己拼头的脚本）没有客户端名，按非白名单处理。
+pub fn client_name(group: &str) -> Option<&str> {
+    group
+        .split_once('@')
+        .map(|(_, name)| name.trim())
+        .filter(|n| !n.is_empty())
+}
+
+/// 两个连接组身份是不是同一种客户端（不分大小写；都没有客户端名也算）。
+fn same_client(a: Option<&str>, b: Option<&str>) -> bool {
+    let name = |group: Option<&str>| group.and_then(client_name).map(str::to_ascii_lowercase);
+    name(a) == name(b)
 }
 
 fn ambiguous(agent: &str, candidates: &[String], pending: bool) -> DomainError {
