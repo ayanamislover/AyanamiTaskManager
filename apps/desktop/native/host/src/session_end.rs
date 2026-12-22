@@ -6,6 +6,12 @@
 //!
 //! The lifecycle marker `session-end` (W5g) keeps a normal logoff from being reported as
 //! previous.unclean on the next start: it is the last record Windows lets us write.
+//!
+//! The process then ends itself instead of returning to the pump. tao marks its loop as
+//! destroyed on WM_ENDSESSION and panics on the next event it dispatches; with the main window
+//! open there always is one (focus, paint, WebView2 going away), so a normal shutdown was
+//! recorded as a crash and counted toward the keepalive breaker (ATM-T-1319). Everything
+//! committed is already in the WAL, so there is nothing left to save here.
 
 use std::sync::Mutex;
 
@@ -33,7 +39,7 @@ unsafe extern "system" fn window_proc(
         WM_QUERYENDSESSION => 1,
         WM_ENDSESSION => {
             if wparam != 0 {
-                ended();
+                leave();
             }
             0
         }
@@ -41,15 +47,25 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-/// The session is ending: log it and leave the lifecycle marker. Also the smoke build's
-/// stand-in for a real logoff.
-pub fn ended() {
+/// The session is ending: log it and leave the lifecycle marker.
+fn ended() {
     if let Some(dir) = LOG_ROOT.lock().ok().and_then(|dir| dir.clone()) {
         crate::log(&dir, "session end");
     }
     if let Some(lifecycle) = crate::lifecycle::global() {
         lifecycle.record(crate::lifecycle::Event::SessionEnd, &[]);
     }
+}
+
+/// The session is ending: leave the marker, then end the process at once. Also called when tao's
+/// own windows got WM_ENDSESSION before ours and its loop reports `LoopDestroyed` while nobody
+/// asked ATM to quit.
+pub fn leave() -> ! {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    ended();
+    unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+    // Not reached: terminating the current process does not return.
+    std::process::exit(0)
 }
 
 /// Creates the hidden window on the calling (event-loop) thread.

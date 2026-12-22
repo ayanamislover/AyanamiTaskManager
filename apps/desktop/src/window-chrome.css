@@ -329,7 +329,8 @@ html[data-atm-desktop="true"]:has(.atm-drawer-backdrop) .atm-window-chrome {
 
 @media (max-width: 1220px) {
   html[data-atm-desktop="true"] .atm-topbar {
-    grid-template-columns: minmax(110px, 1fr) minmax(220px, 420px) minmax(130px, 1fr);
+    /* 右侧的主题与窗口按钮按实际宽度占位：写死成比它窄的数，它会向左压在搜索框上。 */
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 420px) minmax(max-content, 1fr);
   }
 }
 

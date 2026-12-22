@@ -10,6 +10,7 @@ use std::path::Path;
 
 pub mod backup;
 mod chain;
+mod compact;
 pub mod detached;
 mod engine;
 pub mod events;

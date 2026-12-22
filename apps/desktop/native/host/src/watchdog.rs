@@ -9,7 +9,10 @@
 //! - **写线程**：正在执行的写作业已经跑了多久。作业有自己的预算（超了 SQL 会被当场中断），所以判定是
 //!   「超过它自己的预算再加阈值还没结束」——那是卡在 Rust 或 FFI 里了，中断也救不回来。
 //!
-//! 每分钟记一次心跳（带工作集大小），这样 lifecycle 状态最多一分钟就会被刷新。
+//! 电脑睡眠不算挂住：计时用的时钟如果把睡着的时间也算进去，睡过两分钟再醒来就会把好好的 ATM 结束掉。
+//! 等待时哪一小步走了好几秒，就当作睡过，这一轮不判。
+//!
+//! 每分钟记一次心跳（带工作集大小），这样 lifecycle 状态最多一分钟就会被刷新；进 ndjson 的只有每小时一条。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,6 +26,8 @@ use crate::lifecycle::{Event, Lifecycle};
 pub const TICK: Duration = Duration::from_secs(10);
 pub const HEARTBEAT: Duration = Duration::from_secs(60);
 pub const THRESHOLD: Duration = Duration::from_secs(120);
+/// 等待里的一小步（100 ms）用了这么久：不是忙，是整台电脑（或整个进程）停过。
+const SUSPENDED: Duration = Duration::from_secs(5);
 /// 看门狗结束进程用的退出码（与 abort 一样表示异常结束）。
 pub const STALL_EXIT_CODE: u32 = 3;
 
@@ -64,6 +69,21 @@ pub fn verdict(
         Some((elapsed, budget)) if elapsed > budget + threshold => Some(("writer", elapsed)),
         _ => None,
     }
+}
+
+/// 等完一轮之后的判定。`longest_step` 是这一轮等待里最长的一小步：电脑睡过的话，两样计时都虚高，
+/// 重新起算，下一轮再看——真挂住的话最多晚一轮发现。
+fn judge(
+    longest_step: Duration,
+    pulse: &Pulse,
+    writer: Option<(Duration, Duration)>,
+    threshold: Duration,
+) -> Option<(&'static str, Duration)> {
+    if longest_step >= SUSPENDED {
+        pulse.beat();
+        return None;
+    }
+    verdict(pulse.since_last(), writer, threshold)
 }
 
 /// 工作集大小（字节）。读不到是 `None`。
@@ -123,14 +143,18 @@ impl Watchdog {
                     loop {
                         (probes.ping)();
                         let deadline = Instant::now() + config.tick;
+                        let mut longest_step = Duration::ZERO;
                         while Instant::now() < deadline {
                             if stop.load(Ordering::SeqCst) {
                                 return;
                             }
+                            let step = Instant::now();
                             std::thread::sleep(Duration::from_millis(100).min(config.tick));
+                            longest_step = longest_step.max(step.elapsed());
                         }
-                        if let Some((what, stalled)) = verdict(
-                            probes.pulse.since_last(),
+                        if let Some((what, stalled)) = judge(
+                            longest_step,
+                            &probes.pulse,
                             (probes.writer)(),
                             config.threshold,
                         ) {
@@ -200,6 +224,26 @@ mod tests {
         assert_eq!(
             verdict(S(200), Some((S(500), S(2))), t),
             Some(("event-loop", S(200)))
+        );
+    }
+
+    /// 睡过两分钟以上再醒来：不结束进程，重新起算；真挂住的下一轮照样判。
+    #[test]
+    fn waking_from_sleep_is_not_a_stall() {
+        let t = Duration::from_millis(10);
+        let pulse = Pulse::new();
+        std::thread::sleep(t * 3);
+        let stuck_writer = Some((S(600), S(2)));
+        assert_eq!(judge(S(8 * 3600), &pulse, stuck_writer, t), None);
+        assert!(pulse.since_last() < t * 3, "the pulse starts over");
+        assert_eq!(
+            judge(Duration::from_millis(100), &pulse, stuck_writer, S(120)),
+            Some(("writer", S(600)))
+        );
+        std::thread::sleep(t * 3);
+        assert_eq!(
+            judge(Duration::from_millis(100), &pulse, None, t).map(|(what, _)| what),
+            Some("event-loop")
         );
     }
 

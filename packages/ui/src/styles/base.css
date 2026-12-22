@@ -74,6 +74,15 @@ select {
 input[type="checkbox"] {
   accent-color: var(--atm-primary);
 }
+/* 深色下系统画的未选中框是一块灰绿，自己按输入框的底色与边框画；选中后仍交给系统。 */
+:root[data-theme="dark"] input[type="checkbox"]:not(:checked) {
+  width: 13px;
+  height: 13px;
+  border: 1px solid var(--atm-control-border-hover);
+  border-radius: 3px;
+  background: var(--atm-surface-muted);
+  appearance: none;
+}
 button {
   cursor: pointer;
 }

@@ -73,7 +73,7 @@ function missingProjectContracts(source: string): string[] {
     "onProject(project.code)",
     "desktop!.getMcpConfigs!()",
     "desktop!.installMcp!(target)",
-    "desktop.copyText!(configs.data!.stdio)",
+    "configs.data!.stdio",
     "await client.status()",
     "{t.browserHint}",
   ];

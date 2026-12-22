@@ -45,10 +45,16 @@ impl Scheduler {
         let thread = std::thread::Builder::new()
             .name("atm-jobs".into())
             .spawn(move || {
+                // 每分钟一轮：同一个原因只记一次，换了原因或好过之后再坏才再记。
+                let mut reported = None;
                 loop {
-                    if let Err(e) = sweep_once(&svc) {
-                        eprintln!("atm-runtime: sweep_sessions failed: {e}");
+                    let failed = sweep_once(&svc).err();
+                    if let Some(e) = &failed
+                        && failed != reported
+                    {
+                        atm_domain::diag::emit(&format!("atm-runtime: sweep_sessions failed: {e}"));
                     }
+                    reported = failed;
                     match stopped.recv_timeout(every) {
                         Err(RecvTimeoutError::Timeout) => continue,
                         _ => break,

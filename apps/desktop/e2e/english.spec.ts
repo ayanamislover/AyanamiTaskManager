@@ -236,7 +236,7 @@ test("英文界面：主要页面没有漏翻的中文（数据与诊断原话�
   await page.keyboard.press("Control+k");
   const palette = page.getByRole("dialog", { name: en.shell.palette.aria });
   await expect(palette).toBeVisible();
-  await palette.getByRole("textbox").fill("camera");
+  await palette.getByRole("combobox").fill("camera");
   await expectEnglish(page, data, "command palette");
   await page.keyboard.press("Escape");
 

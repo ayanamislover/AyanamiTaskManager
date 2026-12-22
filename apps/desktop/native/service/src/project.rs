@@ -529,6 +529,7 @@ pub(crate) fn write_error(e: WriteError<DomainError>) -> DomainError {
             ErrorCode::SERVICE_UNAVAILABLE,
             "服务正在关闭，稍后用同一个 op_id 重试",
         ),
+        WriteError::OverBudget => crate::write::write_timed_out(),
         other => internal(format!("{other:?}")),
     }
 }
@@ -536,6 +537,7 @@ pub(crate) fn write_error(e: WriteError<DomainError>) -> DomainError {
 fn read_error(e: ReadError<rusqlite::Error>) -> DomainError {
     match e {
         ReadError::Busy => DomainError::new(ErrorCode::STORE_BUSY, "存储繁忙，稍后重试"),
+        ReadError::OverBudget => crate::write::read_timed_out(),
         other => internal(format!("{other:?}")),
     }
 }
@@ -544,6 +546,7 @@ pub(crate) fn dom_read_error(e: ReadError<DomainError>) -> DomainError {
     match e {
         ReadError::Rejected(e) => e,
         ReadError::Busy => DomainError::new(ErrorCode::STORE_BUSY, "存储繁忙，稍后重试"),
+        ReadError::OverBudget => crate::write::read_timed_out(),
         other => internal(format!("{other:?}")),
     }
 }

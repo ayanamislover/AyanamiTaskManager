@@ -700,6 +700,7 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
                 legacy_version_name: false,
                 status,
                 evidence,
+                note: None,
             };
             let w = s.update_checklist(p, &target, r).map_err(svc)?;
             Ok(Reply::ok(without(w.result, &["taskKey"])))
@@ -741,7 +742,13 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
                 max_chars: 50_000,
                 ..SearchRequest::default()
             };
-            let v = s.search(p, &r).map_err(svc)?;
+            let v = match s.search(p, &r) {
+                Ok(v) if v["exact"] == json!(true) => json!({ "hits": exact_hit(s, p, &v) }),
+                Ok(v) => v,
+                // 像编号、但没有这一条：对搜索框来说就是没有结果，不是出错。
+                Err(e) if missing_key(e.code, n == 78) => json!({}),
+                Err(e) => return Err(svc(e)),
+            };
             Ok(Reply::ok(search_page(v, n == 78)))
         }
         79 => {
@@ -912,6 +919,31 @@ fn without(mut v: Value, keys: &[&str]) -> Value {
         }
     }
     v
+}
+
+/// 输入的是完整编号时，服务直接给那条任务或记录的全文、不给命中列表；搜索框要的是一条命中。
+fn exact_hit(s: &atm_service::write::Service, p: &Principal, v: &Value) -> Vec<Value> {
+    let entity = &v["entity"];
+    let Some(key) = entity["key"].as_str() else {
+        // 会话、进度、操作回查：搜索框没有地方可去。
+        return Vec::new();
+    };
+    let project = s.entity_key_project(p, key).ok().flatten();
+    vec![json!({
+        "entity_type": v["entity_type"],
+        "entity_key": key,
+        "title": entity["title"],
+        "snippet": "",
+        "updated_at": entity["updated_at"],
+        "project": project,
+    })]
+}
+
+fn missing_key(code: ErrorCode, global: bool) -> bool {
+    matches!(
+        code,
+        ErrorCode::WORK_ITEM_NOT_FOUND | ErrorCode::RECORD_NOT_FOUND | ErrorCode::NOT_FOUND
+    ) || (global && code == ErrorCode::PROJECT_NOT_FOUND)
 }
 
 /// 搜索的界面形状（2.0 `SearchPage`，camelCase）。Agent 的 `atm_search` 回执是 snake_case 的。

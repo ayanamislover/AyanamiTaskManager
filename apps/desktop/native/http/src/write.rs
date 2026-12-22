@@ -35,16 +35,11 @@ use serde_json::{Map, Value, json};
 
 /// R11 A1：已知「一个连接只承载一个对话」的客户端（MCP `initialize` 的 `clientInfo.name`，不分大小写）。
 /// 只有它们开的 session 才做同连接组接回；每一项都要在 W4j 用真实客户端实测确认（A4）。
-pub const SINGLE_CONVERSATION_CLIENTS: &[&str] = &["claude-code", "codex-mcp-client"];
+/// Codex（`codex-mcp-client`）不在其中：它一个进程同时承载多个对话，替省略 session 的调用取默认值，会写进
+/// 别的对话的会话，甚至结束它（反馈 ZB-R-879）。
+pub const SINGLE_CONVERSATION_CLIENTS: &[&str] = &["claude-code"];
 
-/// 连接组身份（A4）里的客户端名：桥发的是 `<祖先 pid>:<创建时间>@<clientInfo.name>`。没有 `@` 的
-/// （直连 HTTP、自己拼头的脚本）没有客户端名，按非白名单处理。
-pub fn client_name(group: &str) -> Option<&str> {
-    group
-        .split_once('@')
-        .map(|(_, name)| name.trim())
-        .filter(|n| !n.is_empty())
-}
+pub use atm_service::session::client_name;
 
 /// 省略 agent_id 时按客户端名推出（ATM-T-1209）：Claude Code（含桌面版共用连接的 `local-agent-mode-*`）
 /// 是 `claude-code`，Codex 是 `codex`，与这两家一直以来显式传的值一致，resume 照样接得上；
@@ -586,6 +581,7 @@ impl Surface {
                 let req = VerifyAndComplete {
                     task_key: first.str("task_key").unwrap_or_default(),
                     expected_version: first.int("expected_version"),
+                    note: first.str("note"),
                 };
                 let written = self.svc.verify_and_complete(p, &place.target, req)?;
                 self.ack(&place, "work.verify-and-complete", &written)
@@ -619,6 +615,7 @@ impl Surface {
                     reviewed_hashes: hashes(&first, &path(0, "candidate_hashes"))?,
                     evidence: evidence(first.get("evidence")).unwrap_or_default(),
                     followups: first.strs("followups"),
+                    note: first.str("note"),
                 };
                 let written = self.svc.submit_review(p, &place.target, req)?;
                 self.ack(&place, "review.submit", &written)
@@ -697,6 +694,7 @@ impl Surface {
                 legacy_version_name: legacy && expected_version.is_some(),
                 status: c.status,
                 evidence: c.evidence,
+                note: a.str("note"),
             };
             let w = self.svc.update_checklist(p, &place.target, req)?;
             (w, "checklist.update")
@@ -721,6 +719,7 @@ impl Surface {
                         evidence: c.evidence,
                     })
                     .collect(),
+                note: a.str("note"),
             };
             let w = self.svc.update_checklist_batch(p, &place.target, req)?;
             (w, "checklist.update.batch")
@@ -1046,12 +1045,14 @@ pub const COMPOSITE: &[&str] = &[
     "checklist_batch",
 ];
 
-/// 每条 item 都能写的字段。
+/// 每条 item 都能写的字段。`note` 记成这个任务的一条进度（review_request 的是重新评估）：有的操作收、有的不收，
+/// Agent 记不住，照 fix 去掉重发时那句说明就丢了。
 pub const COMMON: &[&str] = &[
     "task_key",
     "operation",
     "expected_version",
     "takeover_stale",
+    "note",
 ];
 
 /// 一个 operation 额外接受的字段，与其中必填的。
@@ -1059,9 +1060,7 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
     match op {
         "block" => (&["blocked_reason"], &["blocked_reason"]),
         "wait_agent" | "wait_user" => (&["waiting_for"], &["waiting_for"]),
-        "complete" => (&["note", "evidence", "checklist"], &[]),
-        // ATM-T-1212：开工、领取、释放时顺手说一句，记成这个任务的一条进度。
-        "start" | "claim" | "release" => (&["note"], &[]),
+        "complete" => (&["evidence", "checklist"], &[]),
         "cancel" => (&["cancel_reason", "duplicate_of", "superseded_by"], &[]),
         "edit" => (
             &[
@@ -1084,7 +1083,6 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
                 "candidate_hashes",
                 "scenario",
                 "risk",
-                "note",
             ],
             &[
                 "parent_checklist_id",

@@ -9,12 +9,13 @@ import { useI18n, type Catalog } from "../i18n/index.js";
 import { formatTime } from "../presentation.js";
 
 /**
- * 「等你处理」：跨项目列出卡在人这边的任务——受阻、等你回复、待验收。
+ * 「等你处理」：跨项目列出卡在人这边的任务——等你回复、受阻、待验收。真有 Agent 在等着回话的排最前，
+ * 受阻的往往一放几个月，排前面会把它们压到几屏以下。
  * 颜色只在左侧图标块和类别字上出现，行本身保持中性。类别字取目录的 `overview.inbox.kind`。
  */
 const KINDS = {
-  BLOCKED: { Icon: Pause, order: 0 },
-  WAITING_USER: { Icon: ChatCircle, order: 1 },
+  WAITING_USER: { Icon: ChatCircle, order: 0 },
+  BLOCKED: { Icon: Pause, order: 1 },
   VERIFYING: { Icon: Check, order: 2 },
 } as const satisfies Record<string, { Icon: ComponentType<any>; order: number }>;
 

@@ -1547,20 +1547,21 @@ fn u6_the_rules_still_refuse_what_they_should() {
     let mut mine = Agent::start(&r, "claude-code");
     let (project, task) = u6_open(&mut mine, &cwd);
     let mut other = Agent::start(&r, "codex-mcp-client");
-    other.call(
+    let begun = other.call(
         "atm_begin",
         json!({"agent_id": "codex", "project": project}),
     );
+    let session = begun["session"].clone();
     assert_eq!(
         other.refused(
             "atm_task_patch",
-            json!({"task_key": task, "operation": "complete", "evidence": ["抢着完成"]})
+            json!({"session": session, "task_key": task, "operation": "complete", "evidence": ["抢着完成"]})
         ),
         "CLAIM_NOT_OWNED"
     );
     let cross = other.refused(
         "atm_task_patch",
-        json!({"task_key": task, "operation": "edit", "title": "被改名"}),
+        json!({"session": session, "task_key": task, "operation": "edit", "title": "被改名"}),
     );
     assert!(
         matches!(
@@ -1579,6 +1580,155 @@ fn u6_the_rules_still_refuse_what_they_should() {
     assert_eq!(status_of(&r, &project, &task), "IN_PROGRESS");
 }
 
+/// 有的客户端（Claude）只把 `content` 的文本交给模型。省略 op_id 的写在 resolve 就被拒、根本没发出，文本也要
+/// 说清是哪个参数；参数与别的冲突时 fix 是去掉它的同一调用，照做一次就成功。
+#[test]
+fn a_write_refused_before_it_is_sent_explains_itself_in_the_text() {
+    let r = rig("bridge-error-text");
+    let mut b = r.bridge();
+    b.initialize("claude-ai");
+    let begun = b.call(
+        "atm_begin",
+        json!({"agent_id": "claude-desktop", "project": r.w.project}),
+    );
+    let session = ok(&begun)["session"].as_str().unwrap().to_owned();
+    let before = r.proxy.writes().len();
+    let text = |reply: &Value| reply["content"][0]["text"].as_str().unwrap().to_owned();
+
+    // 任务进度带了只给项目用的 health。
+    let refused = b.call(
+        "atm_progress_add",
+        json!({"session": session, "task_key": r.w.task, "summary": "做了一半", "health": "AT_RISK"}),
+    );
+    assert_eq!(r.proxy.writes().len(), before, "写请求不该发出");
+    assert!(
+        text(&refused).contains(r#"problems: [{"path":"health","problem":"conflict""#),
+        "{refused}"
+    );
+    let e = err(&refused);
+    assert!(e.get("text").is_none(), "信封里不重复放文本：{e}");
+    let fix = &e["fix"]["call"];
+    assert!(fix["arguments"].get("health").is_none(), "{e}");
+    assert_eq!(fix["arguments"]["summary"], json!("做了一半"), "{e}");
+    ok(&b.call(fix["name"].as_str().unwrap(), fix["arguments"].clone()));
+
+    // 漏带 session：文本里列出这条连接上在线的会话，Agent 凭项目认出自己。
+    let refused = b.call(
+        "atm_record",
+        json!({"kind": "FACT", "title": "t", "summary": "s"}),
+    );
+    assert_eq!(err(&refused)["code"], json!("SESSION_REQUIRED"));
+    assert!(
+        text(&refused).contains(&format!("- {session} | {} | ", r.w.project)),
+        "{refused}"
+    );
+}
+
+/// 新仓库第一次开工：begin 报 PROJECT_REQUIRED，照 fix.call 原样执行一次就开好了。桥给第一次调用签发的目标
+/// （「没有匹配到项目」）不能留在 fix 里，留着第二次必定 TARGET_CHANGED；直连 HTTP 没有桥，抓不到这一条。
+#[test]
+fn following_the_first_begin_fix_once_opens_the_project() {
+    let r = rig("bridge-first-begin");
+    let cwd = u6_repo(&r, "fresh");
+    let mut a = Agent::start(&r, "claude-code");
+    let reply = a.b.call("atm_begin", json!({"cwd": cwd}));
+    let e = err(&reply);
+    assert_eq!(e["code"], json!("PROJECT_REQUIRED"), "{e}");
+    let fix = &e["fix"]["call"];
+    let begun = a.call(fix["name"].as_str().unwrap(), fix["arguments"].clone());
+    assert_eq!(begun["project_created"], json!(true), "{begun}");
+}
+
+/// session 写错、又没有别的线索能认出项目：在哪个目录只有 Agent 知道。fix 请它给 atm_begin 补 cwd，不给一个可以
+/// 原样执行的 begin——照做会建出一个「未命名项目」。
+#[test]
+fn a_begin_that_cannot_find_its_project_asks_for_the_directory() {
+    let r = rig("bridge-begin-cwd");
+    let cwd = u6_repo(&r, "repo");
+    let mut a = Agent::start(&r, "claude-code");
+    let mut opened = a.call(
+        "atm_begin",
+        json!({"cwd": cwd, "allow_project_create": true}),
+    );
+    let project = opened["project"].take();
+    let count = || -> i64 {
+        r.w.svc
+            .store()
+            .read(|tx| tx.query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0)))
+            .unwrap()
+    };
+    let before = count();
+    let bogus = "01NOSUCHSESSION0000000000";
+    for (tool, args) in [
+        (
+            "atm_record",
+            json!({"session": bogus, "kind": "FACT", "title": "t", "summary": "s"}),
+        ),
+        ("atm_begin", json!({"session": bogus})),
+        ("atm_begin", json!({})),
+    ] {
+        let reply = a.b.call(tool, args.clone());
+        let fix = &err(&reply)["fix"];
+        assert_eq!(
+            (&fix["kind"], &fix["tool"], &fix["param"]),
+            (&json!("add_param"), &json!("atm_begin"), &json!("cwd")),
+            "{tool} {args}: {reply}"
+        );
+    }
+    // 照做：给 atm_begin 补上 cwd，回到原来的项目，没有多出项目。
+    let begun = a.call("atm_begin", json!({"cwd": cwd}));
+    assert_eq!(begun["project"], project, "{begun}");
+    assert_eq!(count(), before);
+    // 只带有效的 session 也认得出项目：fix 是能直接执行的 begin。
+    let reply = a.b.call("atm_begin", json!({"session": begun["session"]}));
+    let fix = &err(&reply)["fix"]["call"];
+    assert_eq!(fix["arguments"]["project"], project, "{reply}");
+    let again = a.call("atm_begin", fix["arguments"].clone());
+    assert_eq!(again["session"], begun["session"], "{again}");
+    assert_eq!(count(), before);
+}
+
+/// 一个 Codex 进程同时开几个对话，全走同一条连接。省略 session 的写入不能落到别的对话的会话上，
+/// 再次 begin 也不能把别的对话的会话交出去（反馈 ZB-R-879：一个对话结束了另一个对话的会话）。
+#[test]
+fn codex_conversations_on_one_connection_stay_apart() {
+    let r = rig("bridge-codex-many");
+    let (first_repo, second_repo) = (u6_repo(&r, "first"), u6_repo(&r, "second"));
+    let mut codex = Agent::start(&r, "codex-mcp-client");
+    let mut begin = |cwd: &str| {
+        let begun = codex.call(
+            "atm_begin",
+            json!({"cwd": cwd, "allow_project_create": true}),
+        );
+        assert_eq!(begun["session_required"], json!(true), "{begun}");
+        begun["session"].as_str().unwrap().to_owned()
+    };
+    let first = begin(&first_repo);
+    let second = begin(&second_repo);
+    // 第三个对话在第一个的目录里开工：不拿到第一个对话的会话。
+    let third = begin(&first_repo);
+    assert_eq!(
+        BTreeSet::from([&first, &second, &third]).len(),
+        3,
+        "{first} {second} {third}"
+    );
+    // 省略 session 就拒绝，不猜是哪个对话；结束会话同样。
+    let record = json!({"kind": "FACT", "title": "t", "summary": "s"});
+    assert_eq!(
+        codex.refused("atm_record", record.clone()),
+        "SESSION_REQUIRED"
+    );
+    assert_eq!(
+        codex.refused("atm_end", json!({"summary": "收工"})),
+        "SESSION_REQUIRED"
+    );
+    // 带上自己的 session 照常写，落在自己的会话上。
+    let mut mine = record;
+    mine["session"] = json!(first);
+    let written = codex.call("atm_record", mine);
+    assert_eq!(written["session"], json!(first), "{written}");
+}
+
 /// ATM-T-1211 的原子 fix 经真实的桥也要成立。桥在根上补 `expected_target`（resolve 的结果），生成
 /// `[start, complete]` 时不能把它搬进 items：搬进去过不了 schema，fix 退回重读并标 `fix_degraded`。
 /// http 内的用例直接调服务、不经过桥，抓不到这一条（宣传视频录制时实测发现）。
@@ -1591,19 +1741,31 @@ fn the_atomic_complete_fix_survives_the_bridge() {
     ] {
         let cwd = u6_repo(&r, agent_id);
         let mut a = Agent::start(&r, client);
-        a.call(
+        let begun = a.call(
             "atm_begin",
             json!({"agent_id": agent_id, "cwd": cwd, "allow_project_create": true}),
         );
-        let created = a.call("atm_task_create", json!({"items": [{"title": "实现"}]}));
+        // 承载多个对话的客户端照回执的 session_required 每次带上 session，单对话客户端照旧省略。
+        let with_session = |mut args: Value| {
+            if begun["session_required"] == json!(true) {
+                args["session"] = begun["session"].clone();
+            }
+            args
+        };
+        let created = a.call(
+            "atm_task_create",
+            with_session(json!({"items": [{"title": "实现"}]})),
+        );
         let task = created["refs"]["1"].as_str().unwrap().to_owned();
         a.call(
             "atm_task_patch",
-            json!({"task_key": task, "operation": "block", "blocked_reason": "等接口"}),
+            with_session(
+                json!({"task_key": task, "operation": "block", "blocked_reason": "等接口"}),
+            ),
         );
         let reply = a.b.call(
             "atm_task_patch",
-            json!({"task_key": task, "operation": "complete", "note": "做完了"}),
+            with_session(json!({"task_key": task, "operation": "complete", "note": "做完了"})),
         );
         let e = &reply["structuredContent"];
         assert_eq!(e["code"], json!("COMPLETION_GATE_FAILED"), "{client}: {e}");

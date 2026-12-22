@@ -16,16 +16,15 @@ export const overview: Messages<typeof zh> = {
   },
   attention: {
     title: "Project alerts",
-    overdue: (code, count) =>
-      `${code}: ${plural(count, { one: "# item is", other: "# items are" })} overdue`,
-    staleClaims: (code, count) =>
-      `${code}: ${plural(count, { one: "# stale agent claim", other: "# stale agent claims" })}`,
-    unowned: (code, count) =>
-      `${code}: ${plural(count, { one: "# in-progress task is", other: "# in-progress tasks are" })} unattended`,
-    noUpdate: (code) => `${code}: no project update published yet`,
-    migrationFailed: (code) => `${code}: database migration failed`,
-    restoreRequest: (requestedBy, code) =>
-      `${requestedBy} asked to restore ${code} from the Trash. Approve or reject it in Projects → Trash`,
+    overdue: (project, count) =>
+      `${project}: ${plural(count, { one: "# item is", other: "# items are" })} overdue`,
+    staleClaims: (project, count) =>
+      `${project}: ${plural(count, { one: "# stale agent claim", other: "# stale agent claims" })}`,
+    unowned: (project, count) =>
+      `${project}: ${plural(count, { one: "# in-progress task is", other: "# in-progress tasks are" })} unattended`,
+    migrationFailed: (project) => `${project}: database migration failed`,
+    restoreRequest: (requestedBy, project) =>
+      `${requestedBy} asked to restore ${project} from the Trash. Approve or reject it in Projects → Trash`,
     backupFailed: "The last automatic backup failed. Check it in Settings and data tools",
   },
   recent: {
@@ -91,6 +90,7 @@ export const overview: Messages<typeof zh> = {
       status: "Status",
       assignee: "Assignee",
       progress: "Progress",
+      updatedAt: "Updated",
     },
     unassigned: "Unassigned",
   },

@@ -456,8 +456,8 @@ pub enum PatchKind {
 
 /// R11 P1-1：
 /// - edit、cancel、reopen（内容编辑类）永远要版本；review 两种复合操作绑定版本本身就是语义，也要；
-/// - 其余写入在**本 lineage 持有领取**（含这次 claim / start / 自动 start 刚拿到领取）时可省略，
-///   以执行那一刻的状态为准，由状态机、完成门和 R1 的领取归属把关；
+/// - 其余写入在**本 lineage 持有领取**（含这次 claim / start / 自动 start 刚拿到领取，以及没人领取时的
+///   [`unclaimed_needs_no_version`]）时可省略，以执行那一刻的状态为准，由状态机、完成门和 R1 的领取归属把关；
 /// - 非 owner 的写入（包括 User、release 别人的过期领取）都要版本。
 pub fn version_need(kind: PatchKind, holds_claim: bool) -> VersionNeed {
     match kind {
@@ -467,6 +467,24 @@ pub fn version_need(kind: PatchKind, holds_claim: bool) -> VersionNeed {
         _ if holds_claim => VersionNeed::Optional,
         _ => VersionNeed::Required,
     }
+}
+
+/// 没人领取的任务上，哪些写入可以不带版本。claim / start 拿得到领取；complete、verify、block、wait_* 本来就能先
+/// start 再做，直接做没有理由反而要版本：错误只会把当前版本填好让 Agent 原样重发，起不到保护作用。
+/// 两个会话同时收同一个空闲任务时，后到的由状态机拒绝。别人的领取（过期的也算）不在此列。
+pub const fn unclaimed_needs_no_version(kind: PatchKind) -> bool {
+    matches!(
+        kind,
+        PatchKind::Basic(
+            Operation::Claim
+                | Operation::Start
+                | Operation::Complete
+                | Operation::Verify
+                | Operation::Block
+                | Operation::WaitAgent
+                | Operation::WaitUser
+        ) | PatchKind::VerifyAndComplete
+    )
 }
 
 #[cfg(test)]

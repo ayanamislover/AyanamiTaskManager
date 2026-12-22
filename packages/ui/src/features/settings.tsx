@@ -28,6 +28,7 @@ import { KnowledgeBackupPanel } from "./knowledge-backup-panel.js";
 import { MobileSyncPanel } from "./mobile-sync-panel.js";
 import { NotificationPolicy, updateStatusText } from "./settings-panels.js";
 import { LanguageSetting } from "./language-setting.js";
+import { copyAndNotify } from "./mobile-sync-support.js";
 
 export function SettingsPage({
   client,
@@ -158,11 +159,8 @@ export function SettingsPage({
   const updateReady = updateStatus.data?.code === "UPDATE_READY";
   const updateInstalling = updateStatus.data?.code === "INSTALLING";
   const updateText = updateStatus.data ? updateStatusText(updateStatus.data, i18n) : null;
-  const copy = async (text: string, label: string) => {
-    if (desktop?.copyText) await desktop.copyText(text);
-    else await navigator.clipboard.writeText(text);
-    notify(t.mcp.copied(label));
-  };
+  const copy = (text: string, label: string) =>
+    copyAndNotify(desktop, text, t.mcp.copied(label), notify, i18n);
   return (
     <>
       <PageHead title={t.title} description={t.description} />

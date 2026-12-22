@@ -33,7 +33,7 @@ export const progressSourceLabels: Record<string, string> = {
 };
 
 export function statusClass(status: string): string {
-  if (["DONE", "ACTIVE", "ON_TRACK"].includes(status)) return "success";
+  if (["DONE", "ACTIVE", "ON_TRACK", "ONLINE"].includes(status)) return "success";
   if (["BLOCKED", "OFF_TRACK", "MIGRATION_FAILED"].includes(status)) return "danger";
   if (["WAITING_USER", "WAITING_AGENT", "AT_RISK"].includes(status)) return "warning";
   if (["IN_PROGRESS", "CLAIMED", "READY", "VERIFYING"].includes(status)) return "primary";

@@ -174,36 +174,70 @@ fn bounded_numbers_are_clamped_and_unbounded_ones_are_not() {
     assert_eq!(r.corrected, None);
 }
 
+/// 演示「不起作用的参数」：有 `list` 时 `limit` 不起作用；`list` 与 `query` 是真冲突。
+static UNUSED_FIELDS: [Field; 4] = [
+    Field::new("list", Ty::Bool),
+    Field::new("query", Ty::Str { max: 10 }),
+    Field::new("limit", Ty::Int { min: 1, max: 30 }),
+    Field::new("page", Ty::Int { min: 1, max: 30 }),
+];
+
+fn unused_check(args: &serde_json::Map<String, Value>) -> Vec<atm_domain::error::Problem> {
+    let mut out = Vec::new();
+    if args.contains_key("list") {
+        if args.contains_key("query") {
+            out.push(atm_domain::error::Problem::new(
+                "query",
+                ProblemKind::Conflict,
+            ));
+        }
+        if args.contains_key("limit") {
+            out.push(atm_domain::error::Problem::new(
+                "limit",
+                ProblemKind::Unused,
+            ));
+        }
+    }
+    out
+}
+
+static UNUSED: Tool = Tool {
+    name: "atm_unused",
+    summary: "演示。",
+    fields: &UNUSED_FIELDS,
+    check: Some(unused_check),
+    read_only: true,
+    destructive: false,
+};
+
 /// 只剩「不起作用的参数」时，更正就是去掉它们的同一调用（U-3）；与别的组合规则问题同时出现就不猜。
 #[test]
 fn unused_parameters_are_dropped_by_the_correction() {
-    let search = &atm_http::tools::SEARCH;
-    let r = search
-        .validate(&json!({"project": "P", "query": "登录", "session": "S"}))
+    let r = UNUSED
+        .validate(&json!({"list": true, "limit": 5}))
         .unwrap_err();
     assert_eq!(r.problems[0].problem, ProblemKind::Unused);
-    assert_eq!(
-        r.corrected.map(Value::Object),
-        Some(json!({"project": "P", "query": "登录"}))
-    );
-    let r = search
-        .validate(&json!({"project": "P", "list": "records", "session": "S"}))
-        .unwrap_err();
-    assert_eq!(
-        r.corrected.map(Value::Object),
-        Some(json!({"project": "P", "list": "records"}))
-    );
-    // 没有 project 时列表的 session 用来推出项目，不是多余的。
-    assert!(
-        search
-            .validate(&json!({"list": "records", "session": "S"}))
-            .is_ok()
-    );
+    assert_eq!(r.corrected.map(Value::Object), Some(json!({"list": true})));
     // list 与 query 同时给是真冲突：不知道调用方要哪一种，不给更正。
-    let r = search
-        .validate(&json!({"project": "P", "list": "records", "query": "x", "session": "S"}))
+    let r = UNUSED
+        .validate(&json!({"list": true, "query": "x", "limit": 5}))
         .unwrap_err();
     assert_eq!(r.corrected, None);
+}
+
+/// begin 要求每次调用都带上 session：atm_search 哪种用法都照收，不当成多余的参数拒绝。
+#[test]
+fn search_takes_a_session_in_every_mode() {
+    let search = &atm_http::tools::SEARCH;
+    for args in [
+        json!({"query": "登录", "session": "S"}),
+        json!({"project": "P", "query": "登录", "session": "S"}),
+        json!({"list": "records", "session": "S"}),
+        json!({"project": "P", "list": "records", "session": "S"}),
+        json!({"project": "P", "op_id": "O", "session": "S"}),
+    ] {
+        assert!(search.validate(&args).is_ok(), "{args}");
+    }
 }
 
 /// 给出的更正一定能通过同一次校验：去掉一个「不起作用」的参数后反而缺了必填项时，不给更正。
@@ -238,17 +272,14 @@ fn a_correction_that_would_not_pass_is_withheld() {
 /// 给出的更正一定能通过校验。
 #[test]
 fn field_corrections_still_meet_the_combination_rules() {
-    let search = &atm_http::tools::SEARCH;
-    // 夹取 + 不起作用的 session：一次更正两处。
-    let r = search
-        .validate(&json!({"project": "P", "session": "S", "list": "records", "limit": 50}))
+    // 夹取 + 不起作用的参数：一次更正两处。
+    let r = UNUSED
+        .validate(&json!({"list": true, "limit": 5, "page": 50}))
         .unwrap_err();
-    let corrected = Value::Object(r.corrected.expect("夹取与去掉 session 都能确定"));
-    assert_eq!(
-        corrected,
-        json!({"project": "P", "list": "records", "limit": 30})
-    );
-    assert!(search.validate(&corrected).is_ok(), "{corrected}");
+    let corrected = Value::Object(r.corrected.expect("夹取与去掉 limit 都能确定"));
+    assert_eq!(corrected, json!({"list": true, "page": 30}));
+    assert!(UNUSED.validate(&corrected).is_ok(), "{corrected}");
+    let search = &atm_http::tools::SEARCH;
     // 夹取 + list 与 query 的真冲突：不给更正。
     let r = search
         .validate(&json!({"project": "P", "list": "records", "query": "x", "limit": 50}))

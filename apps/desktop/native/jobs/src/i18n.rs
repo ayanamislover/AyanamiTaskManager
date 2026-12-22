@@ -7,10 +7,14 @@ use atm_locale::{Lang, Text, current};
 
 // ---------- 系统通知 ----------
 
+pub const NOTICE_ASKS_USER: Text = Text::new("等你回复", "A task is waiting on you");
 pub const NOTICE_WAITING: Text = Text::new("任务正在等待", "A task is waiting");
 pub const NOTICE_BLOCKED: Text = Text::new("任务受阻", "A task is blocked");
 pub const NOTICE_COMPLETED: Text = Text::new("任务已完成", "A task is done");
-pub const NOTICE_AGENT_EXITED: Text = Text::new("Agent 异常退出", "An agent exited unexpectedly");
+pub const NOTICE_LEFT_UNFINISHED: Text =
+    Text::new("任务做到一半没人了", "An agent left a task unfinished");
+/// 任务与原因之间。
+pub const NOTICE_COLON: Text = Text::new("：", ": ");
 pub const NOTICE_BACKUP_FAILED: Text = Text::new("备份失败", "Backup failed");
 
 // ---------- 更新：每个状态码的建议操作 ----------

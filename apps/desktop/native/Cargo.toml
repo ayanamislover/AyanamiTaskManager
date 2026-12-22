@@ -17,6 +17,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 windows-sys = { version = "0.61" }
 
+# 开发与测试构建只留「文件:行号」级的调试信息，第三方依赖一点不留：每个测试程序带一份完整的 PDB 时，
+# 一代就是 14 GB，cargo 又不清旧的，target/debug 十来天涨到 325 GB（ATM-T-1325）。panic 的位置与回溯照样
+# 有行号；要用调试器看局部变量时临时设 CARGO_PROFILE_DEV_DEBUG=2。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # 调试构建里也优化密钥库：2 MiB 的条目加密一次从约 390 ms 降到 30 ms（正式构建 13 ms）。不优化时 CI 慢机器上
 # 「修改最大条目」会超过写事务 2 秒的上限。断言与溢出检查照旧。
 [profile.dev.package.atm-vault]

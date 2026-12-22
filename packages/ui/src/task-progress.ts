@@ -50,7 +50,11 @@ export function taskProgressPresentation(task: TaskProgressInput, i18n: I18n = d
     totalWeight,
     doneStages: completed.length,
     totalStages: checklist.length,
-    blocker: blockedReason || waitingFor || null,
+    blocker: blockedReason
+      ? { text: blockedReason, kind: "BLOCKED" as const }
+      : waitingFor
+        ? { text: waitingFor, kind: waitingOn === "USER" ? ("USER" as const) : ("OTHER" as const) }
+        : null,
   };
 }
 

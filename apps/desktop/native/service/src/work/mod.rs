@@ -213,6 +213,7 @@ impl Service {
                 "expected_version 不能是负数",
             ));
         }
+        patch::check_note(req.note.as_deref())?;
         let fp_req = req.clone();
         let finished = vec![req.task_key.clone()];
         let fingerprint: FpInput = Box::new(move |_, family, _| {
@@ -223,8 +224,11 @@ impl Service {
                     opt(&mut m, "expected_version", fp_req.expected_version, |v| {
                         json!(v)
                     });
+                    opt(&mut m, "note", fp_req.note.as_deref(), trim);
                     Value::Object(m)
                 }
+                // 2.x 的复合操作没有 note：带了就和旧回执不是同一个请求。下同。
+                Family::KernelV1 if fp_req.note.is_some() => return None,
                 Family::KernelV1 => json!({
                     "taskKey": js_trim(&fp_req.task_key),
                     "expectedVersion": fp_req.expected_version?,
@@ -406,8 +410,10 @@ impl Service {
                     if !fp_req.followups.is_empty() {
                         m.insert("followups".into(), json!(fp_req.followups));
                     }
+                    opt(&mut m, "note", fp_req.note.as_deref(), trim);
                     Value::Object(m)
                 }
+                Family::KernelV1 if fp_req.note.is_some() => return None,
                 Family::KernelV1 => json!({
                     "requestKey": js_trim(&fp_req.request_key),
                     "reviewTaskKey": js_trim(fp_req.review_task_key.as_deref()?),
@@ -849,8 +855,10 @@ fn checklist_single_fp(
             );
             m.insert("status".into(), status);
             opt(&mut m, "evidence", evidence, |e| e);
+            opt(&mut m, "note", req.note.as_deref(), trim);
             Value::Object(m)
         }
+        Family::KernelV1 if req.note.is_some() => return None,
         Family::KernelV1 => {
             let mut m = Map::new();
             m.insert("checklistId".into(), s(&req.checklist_id));
@@ -902,8 +910,10 @@ fn checklist_batch_fp(
                 json!(v)
             });
             m.insert("items".into(), Value::Array(items));
+            opt(&mut m, "note", req.note.as_deref(), trim);
             Value::Object(m)
         }
+        Family::KernelV1 if req.note.is_some() => return None,
         Family::KernelV1 => json!({
             "taskKey": js_trim(&req.task_key),
             "expectedVersion": req.expected_version?,

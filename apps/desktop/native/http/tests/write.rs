@@ -4,6 +4,8 @@
 
 mod support;
 
+use atm_domain::work::Status;
+use atm_http::tools;
 use serde_json::{Value, json};
 use support::*;
 
@@ -29,6 +31,83 @@ fn task(w: &World, key: &str) -> Value {
         json!({"project": w.project, "task_key": key, "view": "full"}),
     ))
     .clone()
+}
+
+/// 清空可以清空的字段：JSON null、空串、字符串 "null" 是一回事。有的客户端把参数都当字符串传，没有别的写法。
+#[test]
+fn an_empty_or_null_string_clears_a_nullable_field() {
+    let w = world("write-clear");
+    let created = ok(&call(
+        &w,
+        "core",
+        "atm_task_create",
+        json!({"session": w.session, "items": [{"title": "父"}, {"title": "子", "parent": "1"}]}),
+    ))
+    .clone();
+    let (parent, child) = (
+        &created["refs"]["1"],
+        created["refs"]["2"].as_str().unwrap(),
+    );
+    let edit = |field: &str, value: &Value| {
+        let version = task(&w, child)["version"].clone();
+        let mut args = json!({"session": w.session, "task_key": child, "operation": "edit", "expected_version": version});
+        args[field] = value.clone();
+        ok(&call(&w, "core", "atm_task_patch", args));
+    };
+    let children = || {
+        let r = call(
+            &w,
+            "core",
+            "atm_task_list",
+            json!({"project": w.project, "parent_key": parent}),
+        );
+        ok(&r)["items"].as_array().unwrap().len()
+    };
+    for cleared in [Value::Null, json!("null"), json!(" NULL "), json!("")] {
+        edit("parent_key", parent);
+        assert_eq!(children(), 1);
+        edit("parent_key", &cleared);
+        assert_eq!(children(), 0, "{cleared:?}");
+
+        edit("assignee_agent_id", &json!("codex"));
+        assert_eq!(task(&w, child)["assignee_agent_id"], json!("codex"));
+        edit("assignee_agent_id", &cleared);
+        assert_eq!(
+            task(&w, child)["assignee_agent_id"],
+            Value::Null,
+            "{cleared:?}"
+        );
+    }
+}
+
+/// 建任务发布的状态正好是真收的那几个：照工具描述写就能成功，建出来就是写的那个状态。
+#[test]
+fn the_published_create_statuses_are_the_accepted_ones() {
+    let w = world("write-create-status");
+    let schema = tools::TASK_CREATE.input_schema();
+    let published = &schema["properties"]["items"]["items"]["properties"]["status"]["enum"];
+    assert_eq!(published, &json!(["BACKLOG", "READY", "IN_PROGRESS"]));
+    for status in Status::ALL {
+        let r = call(
+            &w,
+            "core",
+            "atm_task_create",
+            json!({"session": w.session, "items": [{"title": status.as_str(), "status": status.as_str()}]}),
+        );
+        if published.as_array().unwrap().contains(&json!(status)) {
+            let key = ok(&r)["refs"]["1"].as_str().unwrap();
+            assert_eq!(task(&w, key)["status"], json!(status));
+        } else {
+            // 出路直接写明能写哪几个。
+            let why = err(&r)["fix"]["why"].as_str().unwrap();
+            assert!(why.contains("BACKLOG / READY / IN_PROGRESS"), "{r}");
+        }
+    }
+    // 列任务按状态过滤收全部状态，自己写全，不指向建任务的那张短表。
+    let listing = tools::TASK_LIST.description();
+    for status in Status::ALL {
+        assert!(listing.contains(status.as_str()), "{status:?}: {listing}");
+    }
 }
 
 /// A3：省略 project 时按 session 推出，省略 op_id 时签发 `auto:`；别名记进 normalized；
@@ -782,11 +861,12 @@ fn review_request_and_submit_map_their_fields() {
         .as_str()
         .unwrap()
         .to_owned();
+    // 只领不 start：review_submit 会自己补上（AGENT-12）。
     ok(&call(
         &w,
         "core",
         "atm_task_patch",
-        json!({"session": reviewer, "task_key": review, "operation": "start", "expected_version": 1}),
+        json!({"session": reviewer, "task_key": review, "operation": "claim", "expected_version": 1}),
     ));
     let e = err(&call(
         &w,
@@ -804,9 +884,14 @@ fn review_request_and_submit_map_their_fields() {
         "atm_task_patch",
         json!({"session": reviewer, "task_key": review, "operation": "review_submit", "expected_version": 2,
                "request_key": request, "verdict": "approved", "candidate_hashes": {"source": "abcdef1"},
-               "evidence": [{"kind": "test_result", "value": "评审通过"}]}),
+               "evidence": [{"kind": "test_result", "value": "评审通过"}], "note": "只看了增量"}),
     ))
     .clone();
+    assert_eq!(
+        done["auto_applied"],
+        json!([{"task_key": review, "operations": ["start"]}]),
+        "{done}"
+    );
     let types: Vec<&str> = done["entities"]
         .as_array()
         .unwrap()

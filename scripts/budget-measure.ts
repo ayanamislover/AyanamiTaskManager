@@ -625,7 +625,7 @@ async function measureMemory(executable: string, probe: ProcessProbe, windows: N
       const closed = await sampleSeries(probe, host.pid, SAMPLES, SAMPLE_INTERVAL_MS);
       cyclesOut.push({ cycle, visibleMs, webviewGoneMs, open, closed });
     }
-    // 宿主每分钟记一次 rss（lifecycle heartbeat），与开关窗事件放在一起看有没有缓慢上涨。
+    // 宿主自己记的 rss：开关窗时各一条，心跳启动后一条、之后每小时一条，放在一起看有没有缓慢上涨。
     const lifecycle = join(v3Dir, "logs", "lifecycle.ndjson");
     const heartbeats = existsSync(lifecycle)
       ? readFileSync(lifecycle, "utf8")

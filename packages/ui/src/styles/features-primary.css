@@ -181,6 +181,21 @@
   min-height: 28px;
   margin: 0;
 }
+.atm-attention-grid .atm-row-sub > svg {
+  flex: none;
+}
+.atm-attention-grid button.atm-row-sub {
+  margin: 0 -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--atm-radius-row);
+  background: transparent;
+  text-align: left;
+}
+.atm-attention-grid button.atm-row-sub:hover {
+  color: var(--atm-text);
+  background: var(--atm-hover);
+}
 .atm-settings-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

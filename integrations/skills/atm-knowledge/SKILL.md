@@ -2,7 +2,7 @@
 name: atm-knowledge
 description: 查询与维护 ATM 本地共享知识库；处理跨项目规范、接口约定、排障经验或可复用结论时使用。
 metadata:
-  atm-integration-version: 5
+  atm-integration-version: 6
 ---
 
 # ATM Knowledge
@@ -26,7 +26,7 @@ cursor 续读，并保持相同条目和实际 revisionId；环境或版本不�
 
 有可复用结论时先查重，再用 `atm_knowledge_save` 直接发布；不要求用户逐篇手工导入或点发布，不为每次任务结束强制生成知识。
 
-- 写入需要活动会话：Claude Code、Codex 可以省略 `session`，其他客户端带上 begin 返回的 `session`；`project`、`op_id` 可以省略（要跨调用判重时自己传 `op_id`）。作者由服务端验证，不传 `actor`。只读查询不需要会话。
+- 写入需要活动会话：Claude Code 可以省略 `session`，其他客户端（包括 Codex）带上 begin 返回的 `session`；`project`、`op_id` 可以省略（要跨调用判重时自己传 `op_id`）。作者由服务端验证，不传 `actor`。只读查询不需要会话。
 - 新建：省略 `id` / `expected_revision_id`，提交 `slug`、`title`、`summary`、`body_markdown`，按需填写 `use_when`、`tags`、`aliases`、`applies_to`、`source_refs`。
 - 更新：先 `atm_knowledge_get(id, for_edit=true)`，沿同一 `revision_id` 与 cursor 读完整篇（不传 section）；保留首屏 `edit` 元数据及适用条件、来源。合并后提交完整内容，带 `id` / `expected_revision_id`。省略的可选字段会重置，不是局部补丁。
 - 首屏 `metadataTruncated=true` 表示元数据不完整：按 `metadataRead` 调用同一工具（`part=metadata`），沿 cursor 收集全部 `metadataJson` 字符串，拼接后 JSON.parse 得完整元数据。正文 cursor 和元数据 cursor 不可混用，均固定同一 revision_id。未完成元数据续读不能拿空的来源/适用范围覆盖原条目。

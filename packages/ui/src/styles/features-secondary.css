@@ -120,6 +120,21 @@
   color: var(--atm-text-muted);
   font-size: 11px;
 }
+.agent-project-title > .atm-key {
+  font-weight: 500;
+}
+.agent-session-task {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  color: var(--atm-primary-strong);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 650;
+}
+.agent-session-task:hover {
+  text-decoration: underline;
+}
 .agent-session-field strong,
 .agent-session-detail-grid strong {
   min-width: 0;

@@ -303,13 +303,17 @@ pub fn start(o: &Options) -> Result<Serving, BootError> {
                 continue;
             }
             Startup::Quarantine { reason } => {
-                eprintln!("atm-runtime: quarantining the publication: {reason}");
+                atm_domain::diag::emit(&format!(
+                    "atm-runtime: quarantining the publication: {reason}"
+                ));
                 cv::seal(&layout, Seal::Quarantine, &at).map_err(failed)?;
                 continue;
             }
             Startup::Damaged { generation, reason } | Startup::Untrusted { generation, reason } => {
                 // 不封存、不隔离、不重建：3.0 里的写入只能从这一代的备份找回（W8f-3）。
-                eprintln!("atm-runtime: generation {generation} cannot be served: {reason}");
+                atm_domain::diag::emit(&format!(
+                    "atm-runtime: generation {generation} cannot be served: {reason}"
+                ));
                 // 「只有 2.x 数据」的记录不再成立；CLI 与桥先读它，留着会盖住损坏状态。
                 cv::clear_legacy_data(&layout).map_err(failed)?;
                 return Err(BootError::Damaged { generation, reason });

@@ -209,9 +209,13 @@ class Sandbox {
   }
 }
 
+/**
+ * prefix 下在跑的产品进程。只按产品自己的名字查：取全机每个进程的路径一次要好几秒，一轮演练要查一百多次。
+ * 沙箱里起的只有 AyanamiTaskManager.exe、atm.exe、atm-mcp.exe 和 atm-setup*.exe，都带这两个前缀。
+ */
 function processes(prefix: string): Array<{ pid: number; path: string }> {
   const result = powershellText(
-    "Get-Process | Where-Object { $_.Path } | ForEach-Object { [pscustomobject]@{ pid = $_.Id; path = $_.Path } } | ConvertTo-Json -Compress",
+    "Get-Process -Name AyanamiTaskManager*,atm* -ErrorAction SilentlyContinue | Where-Object { $_.Path } | ForEach-Object { [pscustomobject]@{ pid = $_.Id; path = $_.Path } } | ConvertTo-Json -Compress",
   );
   const parsed = JSON.parse(result.stdout.trim() || "[]") as unknown;
   const list = (Array.isArray(parsed) ? parsed : [parsed]) as Array<{ pid: number; path: string }>;
@@ -1417,11 +1421,14 @@ async function scenarioJob(pkg: Packages): Promise<void> {
       encoding: "utf8",
       windowsHide: true,
       timeout: 180_000,
-    }).status;
-  check(
-    "install exit 0 (job allows breakaway)",
-    inJob([], ["install", pkg.a.manifest, "--quiet"]) === 0,
-  );
+    });
+  // 输出特意用管道捕获：装起来的宿主要是还握着它，这里会等满超时，而 status 照样是 0，只有 error 说得出来。
+  const finished = (run: ReturnType<typeof inJob>) => run.error === undefined && run.status === 0;
+  const install = inJob([], ["install", pkg.a.manifest, "--quiet"]);
+  check("install exit 0 (job allows breakaway), captured output closed", finished(install), {
+    status: install.status,
+    error: install.error?.message,
+  });
   // job-runner has exited: its job is closed and everything left inside it is gone.
   await sleep(3_000);
   check(
@@ -1437,7 +1444,7 @@ async function scenarioJob(pkg: Packages): Promise<void> {
   reset(sandbox);
   check(
     "install still commits when the job forbids breakaway",
-    inJob(["--no-breakaway"], ["install", pkg.a.manifest, "--quiet"]) === 0 &&
+    finished(inJob(["--no-breakaway"], ["install", pkg.a.manifest, "--quiet"])) &&
       sandbox.journal()?.outcome === "COMMITTED",
     sandbox.log(6),
   );

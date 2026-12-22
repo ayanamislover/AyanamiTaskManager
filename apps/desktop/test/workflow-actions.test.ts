@@ -124,6 +124,30 @@ function runViolations(source: string): string[] {
   return found;
 }
 
+/**
+ * 分支保护只要求名为 `verify` 的检查，它本身不跑测试，只汇总别的 job。写漏一处门槛就悄悄失效：没有
+ * always() 时前面的 job 失败它会被跳过，而被跳过的必需检查算通过；新加的 job 没写进来，红了也没人拦。
+ */
+function mergeGateViolations(source: string): string[] {
+  type Job = { if?: unknown; needs?: unknown; steps?: Step[] };
+  const { verify, ...rest } = (load(source) as { jobs: Record<string, Job> }).jobs;
+  const parts = Object.keys(rest).sort();
+  if (!verify || parts.length === 0) return ["没有汇总其他 job 的 verify"];
+  const found: string[] = [];
+  if (verify.if !== "${{ always() }}") found.push(`verify 的 if 不是 always()：${verify.if}`);
+  const needs = [verify.needs ?? []].flat().sort();
+  if (needs.join() !== parts.join()) found.push(`verify 的 needs 是 [${needs}]，job 有 [${parts}]`);
+  const fail = verify.steps?.find((step) => step.run === "exit 1")?.if;
+  const checked = String(fail)
+    .replace(/^\$\{\{|\}\}$/gu, "")
+    .split("||")
+    .map((part) => part.trim())
+    .sort();
+  if (checked.join() !== parts.map((job) => `needs.${job}.result != 'success'`).join())
+    found.push(`verify 没有逐个看 [${parts}] 的 result：${fail}`);
+  return found;
+}
+
 const isNative = (run: unknown) =>
   typeof run === "string" && /^(?:cargo|pnpm (?:test|build|release))\b/u.test(run.trim());
 
@@ -212,6 +236,25 @@ describe("GitHub Actions runtime policy", () => {
         jobSteps(ci).some(({ steps }) => steps.some((s) => s.run === command)),
         command,
       ).toBe(true);
+  });
+
+  it("the required check fails when any other CI job did not succeed", () => {
+    const ci = readFileSync(resolve(workflowDirectory, "ci.yml"), "utf8");
+    expect(mergeGateViolations(ci)).toEqual([]);
+    // 阳性对照：每一种写漏都要认得出来。
+    const without = (text: string, by = "") => {
+      expect(ci).toContain(text);
+      return ci.replace(text, by);
+    };
+    for (const broken of [
+      without("    if: ${{ always() }}\n"),
+      without("needs: [js, rust]", "needs: [js]"),
+      without(" || needs.rust.result != 'success'"),
+      without("needs.js.result != 'success' ||", "needs.js.result != 'success' &&"),
+      `${ci}  extra:\n    steps: []\n`,
+      "jobs:\n  verify:\n    steps:\n      - run: pnpm test\n",
+    ])
+      expect(mergeGateViolations(broken), broken).not.toEqual([]);
   });
 
   it("keeps every run to one command", () => {

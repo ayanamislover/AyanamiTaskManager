@@ -1,12 +1,20 @@
 name: ci
 
+# 功能分支只由它的 PR 触发：push 也触发时，同一份代码要跑两遍。
 on:
   push:
+    branches: [main]
   pull_request:
 
+# PR 推了新提交就取消旧的那次；main 上每个提交各跑各的。
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
-  verify:
+  js:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/setup@v2
@@ -23,13 +31,31 @@ jobs:
       - name: Install the pinned Rust toolchain
         working-directory: apps/desktop/native/mcp-shim
         run: rustup toolchain install
+      - name: Install the pinned Rust toolchain for the desktop workspace
+        working-directory: apps/desktop/native
+        run: rustup toolchain install
+      # 第三方许可证用例要读每个 crate 的源码；先下好，不算进它的超时。
+      - name: Fetch the crates whose licenses the notices test reads
+        working-directory: apps/desktop/native
+        run: cargo fetch --locked --target x86_64-pc-windows-msvc
+      - run: pnpm format:check
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+  rust:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      # atm-http 的桥用例会现场构建原生 shim。
+      - name: Install the pinned Rust toolchain
+        working-directory: apps/desktop/native/mcp-shim
+        run: rustup toolchain install
       # Host, root launcher and setup: their own workspace and toolchain file.
       - name: Install the pinned Rust toolchain for the desktop workspace
         working-directory: apps/desktop/native
         run: rustup toolchain install
-      - run: pnpm format:check
-      - run: pnpm lint
-      - run: pnpm typecheck
       # One command per step: a multi-line run block in pwsh only fails on its last command's exit
       # code, which once let fmt and clippy failures through while cargo test passed.
       - name: Check formatting of the desktop native workspace
@@ -47,5 +73,13 @@ jobs:
       - name: Test the desktop native workspace
         working-directory: apps/desktop/native
         run: cargo test --workspace --locked
-      - run: pnpm test
-      - run: pnpm build
+  # 分支保护只认名为 verify 的检查。必须写 always()：前面的 job 失败时它默认会被跳过，而被跳过的
+  # 必需检查算通过。新加的 job 要同时写进 needs 和下面的判断（workflow-actions.test.ts 守着）。
+  verify:
+    if: ${{ always() }}
+    needs: [js, rust]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed
+        if: ${{ needs.js.result != 'success' || needs.rust.result != 'success' }}
+        run: exit 1

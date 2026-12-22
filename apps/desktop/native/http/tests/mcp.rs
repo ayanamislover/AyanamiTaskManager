@@ -3,7 +3,9 @@
 
 mod support;
 
+use atm_domain::error::{Committed, DomainError, Envelope, ErrorCode, Fix};
 use atm_domain::principal::Principal;
+use atm_http::mcp::{DETAILS_TEXT_MAX, tool_result};
 use atm_http::tools::PROFILES;
 use atm_service::work::Target;
 use serde_json::{Value, json};
@@ -220,6 +222,141 @@ fn the_project_follows_the_session() {
         json!({"session": "01NOSUCHSESSION0000000000"}),
     );
     assert_eq!(r["structuredContent"]["code"], "SESSION_NOT_FOUND", "{r}");
+}
+
+/// 承载多个对话的客户端没有默认会话。任务编号自己写着项目：读它不必先有 session，带着别的项目的 session
+/// 也照编号读；本机没有编号里的项目时照旧报错。
+#[test]
+fn a_task_is_read_by_the_project_in_its_key() {
+    const DESKTOP: &str = "4343:1700000000@claude-ai";
+    let w = world("mcp-key-project");
+    let get = |args: Value| call_as(&w, Some(DESKTOP), "core", "atm_task_get", args);
+    // 另一个项目与它的会话、任务。
+    let repo = w.dir.join("other");
+    std::fs::create_dir_all(&repo).unwrap();
+    let begun = call(
+        &w,
+        "core",
+        "atm_begin",
+        json!({"agent_id": "claude-code", "cwd": repo.to_str().unwrap(), "allow_project_create": true}),
+    );
+    let other = begun["structuredContent"]["project"].as_str().unwrap();
+    let elsewhere = begun["structuredContent"]["session"].clone();
+    assert_ne!(other, w.project);
+
+    let r = get(json!({"task_key": w.task}));
+    assert_eq!(r["structuredContent"]["key"], json!(w.task), "{r}");
+    let r = get(json!({"task_key": w.task.to_lowercase(), "session": elsewhere}));
+    assert_eq!(r["structuredContent"]["key"], json!(w.task), "{r}");
+    // 编号里的项目在、任务不在：出路去那个项目里找，不是会话所在的项目。
+    let r = get(json!({"task_key": format!("{}-T-9999", w.project), "session": elsewhere}));
+    let e = &r["structuredContent"];
+    assert_eq!(e["code"], "WORK_ITEM_NOT_FOUND", "{r}");
+    assert_eq!(
+        e["fix"]["call"]["arguments"]["project"],
+        json!(w.project),
+        "{r}"
+    );
+    // 本机没有这个项目：没有 session 就要 session，有就在它的项目里找，都报错。
+    let r = get(json!({"task_key": "NOPE-T-0001"}));
+    assert_eq!(r["structuredContent"]["code"], "SESSION_REQUIRED", "{r}");
+    let r = get(json!({"task_key": "NOPE-T-0001", "session": w.session}));
+    assert_eq!(r["structuredContent"]["code"], "WORK_ITEM_NOT_FOUND", "{r}");
+}
+
+/// begin 说「之后每次调用都带上 session」：搜索照做不能报错，结果与不带时一样。
+#[test]
+fn search_accepts_the_session_it_does_not_need() {
+    let w = world("mcp-search-session");
+    for args in [
+        json!({"query": "第一个任务"}),
+        json!({"query": "第一个任务", "project": w.project}),
+        json!({"list": "sessions", "project": w.project}),
+    ] {
+        let plain = call(&w, "memory", "atm_search", args.clone());
+        assert_ne!(plain["isError"], json!(true), "{args}: {plain}");
+        let mut with_session = args.clone();
+        with_session["session"] = json!(w.session);
+        let r = call(&w, "memory", "atm_search", with_session);
+        assert_ne!(r["isError"], json!(true), "{args}: {r}");
+        assert_eq!(
+            r["structuredContent"], plain["structuredContent"],
+            "{args}: 结果应当相同"
+        );
+    }
+}
+
+/// 完成门没过时，文本里就有逐条原因：出路说「按 reasons 逐条处理」，只看得到文本的客户端也得有东西可照着做。
+#[test]
+fn the_error_text_lists_what_the_fix_refers_to() {
+    let w = world("mcp-error-text");
+    let created = call(
+        &w,
+        "core",
+        "atm_task_create",
+        json!({"session": w.session, "items": [{"title": "父"}, {"title": "子", "parent": "1"}]}),
+    )["structuredContent"]["refs"]
+        .clone();
+    call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": created["1"], "operation": "start"}),
+    );
+    let r = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": created["1"], "operation": "complete"}),
+    );
+    assert_eq!(r["structuredContent"]["code"], "COMPLETION_GATE_FAILED");
+    let text = r["content"][0]["text"].as_str().unwrap();
+    let child = created["2"].as_str().unwrap();
+    assert!(
+        text.contains("\nreasons:\n- {\"code\":\"CHILD_INCOMPLETE\"") && text.contains(child),
+        "{text}"
+    );
+}
+
+/// 文本只挑出路要靠它的几项 details，总长有上限，放不下时说还有多少。
+#[test]
+fn the_error_text_takes_a_bounded_part_of_the_details() {
+    let text = |e: DomainError| {
+        let r = tool_result(Err(Envelope::new(e, Committed::No, None, Fix::None)));
+        r["content"][0]["text"].as_str().unwrap().to_owned()
+    };
+    let mismatch = text(
+        DomainError::new(ErrorCode::CANDIDATE_HASH_MISMATCH, "m")
+            .detail("missing", json!(["src"]))
+            .detail("extra", json!(["lib"]))
+            .detail("mismatch", json!([]))
+            .detail("request", json!({"key": "ATM-RR-1"})),
+    );
+    assert!(
+        mismatch.contains("missing（") && mismatch.contains("- \"src\""),
+        "{mismatch}"
+    );
+    assert!(
+        mismatch.contains("extra（") && mismatch.contains("- \"lib\""),
+        "{mismatch}"
+    );
+    assert!(
+        !mismatch.contains("mismatch（") && !mismatch.contains("ATM-RR-1"),
+        "{mismatch}"
+    );
+    let reasons: Vec<Value> = (0..60)
+        .map(|i| json!({"code": "CHECKLIST_INCOMPLETE", "checklist_id": format!("C{i}"), "status": "TODO"}))
+        .collect();
+    let e = DomainError::new(ErrorCode::COMPLETION_GATE_FAILED, "m").detail("reasons", reasons);
+    let long = text(e);
+    let details = long.split_once("\nreasons:").unwrap().1;
+    assert!(details.chars().count() <= DETAILS_TEXT_MAX + 20, "{long}");
+    let shown = details.matches("CHECKLIST_INCOMPLETE").count();
+    assert!(shown > 5, "{long}");
+    assert!(
+        details.ends_with(&format!("（还有 {} 行没列出）", 60 - shown)),
+        "{long}"
+    );
 }
 
 /// view=reconcile 经 task_list 走对账视图。

@@ -26,7 +26,9 @@ import {
 import type { AyanamiTaskManagerProps, DataSourceState, DesktopBridge } from "./contracts.js";
 import "./styles.css";
 import { requestNewProjectTask } from "./hooks/new-project-task.js";
-import { useT } from "./i18n/index.js";
+import { requestProjectRecord } from "./hooks/requested-record.js";
+import { useI18n } from "./i18n/index.js";
+import { copyAndNotify } from "./features/mobile-sync-support.js";
 
 /**
  * 宿主里服务的状态（07 §7）：停下等用户时（只有 2.x 的数据、库读不出），内容区换成说明页。
@@ -69,7 +71,8 @@ function App({
   desktop?: DesktopBridge;
   brandLogoSrc?: string;
 }) {
-  const t = useT();
+  const i18n = useI18n();
+  const { t } = i18n;
   const projects = useQuery({ queryKey: ["projects"], queryFn: () => client.projects.list() });
   const dataSource = useDataSource(desktop);
   const [route, setRoute] = useAppRouteState();
@@ -79,11 +82,8 @@ function App({
   const { notice, notify } = useNotice();
   useRouteHash(route);
   const { theme, toggleTheme } = useTheme();
-  const copyForUser = async (text: string, label: string) => {
-    if (desktop?.copyText) await desktop.copyText(text);
-    else await navigator.clipboard.writeText(text);
-    notify(t.shell.copied(label));
-  };
+  const copyForUser = (text: string, label: string) =>
+    copyAndNotify(desktop, text, t.shell.copied(label), notify, i18n);
   useDesktopRouteNavigation(desktop, setRoute);
   useAppShortcuts(route, setRoute, setPalette);
   // 手动顺序在这里统一应用一次，侧栏和项目页拿到的是同一份排序结果。
@@ -139,9 +139,15 @@ function App({
         palette ? (
           <CommandPalette
             client={client}
+            projects={projectList}
             close={() => setPalette(false)}
             onProject={(code) => setRoute(`project:${code}`)}
             onTask={openTask}
+            onRecord={(project, key) => {
+              requestProjectRecord(project, key);
+              setRoute(`project:${project}`);
+            }}
+            onQuick={() => setRoute("quick")}
           />
         ) : null
       }

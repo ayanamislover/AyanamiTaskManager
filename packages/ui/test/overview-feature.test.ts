@@ -190,7 +190,7 @@ describe("Overview feature", () => {
           lifecycle: "TRASHED",
           restoreRequest: { requestedBy: "codex" },
         },
-        { ...project(), code: "QUIET", lifecycle: "TRASHED", restoreRequest: null },
+        { ...project(), code: "QUIET", name: "QUIET", lifecycle: "TRASHED", restoreRequest: null },
       ],
     );
     seedFirstScreen(queryClient);
@@ -205,7 +205,9 @@ describe("Overview feature", () => {
       }),
     );
     expect(markup).toContain("项目提醒");
-    expect(markup).toContain("codex 请求恢复垃圾箱里的 OLD，请在项目 → 垃圾箱授权或拒绝");
+    expect(markup).toContain(
+      "codex 请求恢复垃圾箱里的 AyanamiTaskManager，请在项目 → 垃圾箱授权或拒绝",
+    );
     expect(markup).not.toContain("QUIET");
   });
 
@@ -216,7 +218,12 @@ describe("Overview feature", () => {
       sequence: 47,
       projects: [
         { ...project(), last_project_update_at: "2026-08-28T00:00:00.000Z", unowned_count: 3 },
-        { ...project(), code: "CALM", last_project_update_at: "2026-08-28T00:00:00.000Z" },
+        {
+          ...project(),
+          code: "CALM",
+          name: "CALM",
+          last_project_update_at: "2026-08-28T00:00:00.000Z",
+        },
       ],
       quick: { blocked: 0 },
       recentEvents: [],
@@ -234,7 +241,7 @@ describe("Overview feature", () => {
         TimelineEventRow: () => createElement("div"),
       }),
     );
-    expect(markup).toContain("ATM 有 3 个进行中的任务没人在做");
+    expect(markup).toContain("AyanamiTaskManager 有 3 个进行中的任务没人在做");
     expect(markup).not.toContain("CALM 有");
   });
 
@@ -499,7 +506,7 @@ describe("Overview feature", () => {
     });
   });
 
-  it("等你处理按受阻、等你回复、待验收排序，只收这三类", () => {
+  it("等你处理按等你回复、受阻、待验收排序，只收这三类", () => {
     const tasks = needsYouTasks([
       {
         key: "ATM",
@@ -517,8 +524,8 @@ describe("Overview feature", () => {
         ],
       },
     ]);
-    expect(tasks.map((task) => task.key)).toEqual(["ATM-T-4", "ATM-T-3", "ATM-T-1"]);
-    expect(tasks.map((task) => task.reason)).toEqual(["缺真机", "包名", ""]);
+    expect(tasks.map((task) => task.key)).toEqual(["ATM-T-3", "ATM-T-4", "ATM-T-1"]);
+    expect(tasks.map((task) => task.reason)).toEqual(["包名", "缺真机", ""]);
     const markup = renderToStaticMarkup(createElement(NeedsYouList, { tasks, onTask: vi.fn() }));
     expect(markup).toContain('data-kind="BLOCKED"');
     expect(markup).toContain("<b>等你回复</b>");

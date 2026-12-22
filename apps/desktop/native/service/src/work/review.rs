@@ -13,8 +13,8 @@ use super::checklist::{self, checklist_conflict, status_str};
 use super::core::{Task, Work, db, invalid_argument, with_next};
 use super::create::{self, CreateItem, Internal};
 use super::patch::{
-    check_gate, checked_evidence, claim_not_owned, complete_write, invalid_transition,
-    version_required,
+    check_gate, check_note, checked_evidence, claim_not_owned, complete_write, invalid_transition,
+    op_note, start_first, version_required,
 };
 use crate::review_rounds;
 use crate::write::internal;
@@ -24,7 +24,7 @@ use atm_domain::gate::ChecklistStatus;
 use atm_domain::keys::{KeyClass, RecordLetter};
 use atm_domain::ownership;
 use atm_domain::text::{js_trim, utf16_len};
-use atm_domain::work::{Operation, Status, resolve};
+use atm_domain::work::{AutoStart, Operation, StateWrite, Status, auto_start, resolve};
 use atm_store::search::{self, Doc};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -104,6 +104,8 @@ pub struct ReviewSubmit {
     /// ATM-T-1278：非阻塞的发现，每条建一个跟进任务。APPROVED_WITH_FOLLOWUPS 必带，CHANGES_REQUESTED 可带，
     /// APPROVED 不收。
     pub followups: Vec<String>,
+    /// 记成 Review 任务的一条进度。
+    pub note: Option<String>,
 }
 
 pub const MAX_FOLLOWUPS: usize = 20;
@@ -153,6 +155,7 @@ pub(crate) fn validate_request(req: &ReviewRequest) -> Result<ReviewRequest, Dom
 pub(crate) fn validate_submit(req: &ReviewSubmit) -> Result<ReviewSubmit, DomainError> {
     let reviewed_hashes = hashes("reviewed_hashes", &req.reviewed_hashes)?;
     let evidence = checked_evidence("evidence", EvidenceSite::ReviewSubmit, &req.evidence)?;
+    check_note(req.note.as_deref())?;
     let followups = req
         .followups
         .iter()
@@ -876,7 +879,13 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
         )?
         .detail("request_key", request_key.as_str()));
     }
-    // 10. Review 任务自己要能 complete，并过完成门。
+    // 10. Review 任务自己要能 complete，并过完成门。领了没 start 的，与 complete 一样在这里补上（领取身份已在
+    //     第 6 步核对过，只会是本会话自己领的）。
+    let auto_started =
+        auto_start(StateWrite::Basic(Operation::Complete), review.status()) == AutoStart::Apply;
+    if auto_started {
+        start_first(w, &mut review, &review_key, false)?;
+    }
     let target = resolve(Operation::Complete, review.state, false)
         .map_err(|e| invalid_transition(&review_key, e, false))?;
     check_gate(w, &review, &review_key, false)?;
@@ -990,6 +999,7 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
     }
 
     // 3. Review 任务 DONE（C-03 清领取），会话 IDLE。
+    op_note(w, &review, &review_key, req.note.as_deref())?;
     let before = review.clone();
     review.last_evidence_at = Some(w.now_iso.clone());
     complete_write(
@@ -1063,6 +1073,9 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
     });
     if !followups.is_empty() {
         out["followups"] = json!(followups);
+    }
+    if auto_started {
+        out["autoApplied"] = json!([{ "taskKey": review_key, "operations": ["start"] }]);
     }
     Ok(out)
 }

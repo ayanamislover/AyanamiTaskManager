@@ -72,6 +72,8 @@ fn main() {
         (None, None) => None,
         _ => usage("--txn-start and --install-root go together"),
     };
+    // 库里的诊断在宿主进 host.log；这个开发用的独立程序有控制台，直接打印。
+    atm_domain::diag::set_sink(Box::new(|line| eprintln!("{line}")));
     let observe: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(|e| eprintln!("atm-runtime: {e:?}"));
     let options = Options {
         n,

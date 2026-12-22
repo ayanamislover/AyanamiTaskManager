@@ -29,7 +29,7 @@ describe("taskProgressPresentation", () => {
       totalWeight: 5,
       doneStages: 1,
       totalStages: 2,
-      blocker: "候选哈希未确认",
+      blocker: { text: "候选哈希未确认", kind: "BLOCKED" },
     });
   });
 
