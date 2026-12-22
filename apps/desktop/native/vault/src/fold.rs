@@ -61,7 +61,7 @@ fn unspaced(raw: &[u8]) -> (Zeroizing<Vec<u8>>, Vec<usize>) {
     let mut gap = 0;
     for (i, b) in raw.iter().enumerate() {
         gap = if blank(*b) { gap + 1 } else { 0 };
-        if gap == 0 || gap == GAP_MAX {
+        if gap == 0 || gap == GAP_MAX + 1 {
             view.push(if gap == 0 { *b } else { b'\n' });
             at.push(i);
         }
