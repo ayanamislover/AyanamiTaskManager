@@ -2,7 +2,7 @@
 name: atm-knowledge
 description: 查询与维护 ATM 本地共享知识库；处理跨项目规范、接口约定、排障经验或可复用结论时使用。
 metadata:
-  atm-integration-version: 5
+  atm-integration-version: 6
 ---
 
 # ATM Knowledge
