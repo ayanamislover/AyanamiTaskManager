@@ -965,6 +965,19 @@ fn create(c: &mut Ctx<'_>, b: &Begin, predecessor: Option<&str>) -> Result<Strin
         (opt_trim(&b.req.git_branch), opt_trim(&b.req.git_head))
     };
     let tri = |v: Option<bool>| v.map(i64::from);
+    // 父会话只是说明谁派的活，不该挡开工：它在别的项目里（子代理去别的仓库干活）或抄错了，就不记
+    // （以前撞上外键，报 INTERNAL_ERROR，会话开不成，ATM-T-1327）。
+    let parent: Option<String> = match opt_trim(&b.req.parent_session_id) {
+        Some(parent) => tx
+            .query_row(
+                "SELECT id FROM agent_sessions WHERE project_id = ?1 AND id = ?2",
+                params![c.project, parent],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db)?,
+        None => None,
+    };
     tx.execute(
         "INSERT INTO agent_sessions (project_id, id, agent_id, parent_session_id, thread_id, role, cwd, git_branch, git_head,
            work_state, connection_state, heartbeat_at, version, started_at, updated_at, predecessor_session_id,
@@ -976,7 +989,7 @@ fn create(c: &mut Ctx<'_>, b: &Begin, predecessor: Option<&str>) -> Result<Strin
             c.project,
             id,
             b.agent,
-            opt_trim(&b.req.parent_session_id),
+            parent,
             opt_trim(&b.req.thread_id),
             b.role,
             b.req.cwd,
@@ -1000,7 +1013,7 @@ fn create(c: &mut Ctx<'_>, b: &Begin, predecessor: Option<&str>) -> Result<Strin
         "agentId": b.agent,
         "displayName": b.display,
         "role": b.role,
-        "parentSessionId": opt_trim(&b.req.parent_session_id),
+        "parentSessionId": parent,
         "resume": b.resume().as_str(),
         "predecessorSessionId": predecessor,
         "git": { "available": git.available, "branch": branch, "head": head },

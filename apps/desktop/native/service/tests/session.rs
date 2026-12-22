@@ -1776,3 +1776,23 @@ fn shared_connections_never_resume_an_online_session_implicitly() {
     assert_eq!(sid(&again), a_id);
     assert_eq!(again.result["outcome"], "CURRENT");
 }
+
+/// 父会话只是说明谁派的活：不在这个项目里（子代理去别的仓库干活、ID 抄错）就不记，会话照样开
+/// （以前撞外键，报 INTERNAL_ERROR，ATM-T-1327）。
+#[test]
+fn a_parent_session_from_elsewhere_does_not_block_begin() {
+    let w = world("ss-foreign-parent");
+    let sub = |parent: &str, op: &str| {
+        let got = w.begin(BeginRequest {
+            parent_session_id: Some(parent.into()),
+            role: Some("SUBAGENT".into()),
+            op_id: Some(op.into()),
+            ..begin_req("helper")
+        });
+        w.session(&sid(&got), "parent_session_id")
+    };
+    // EX 在另一个项目（PE）里。
+    assert_eq!(sub("EX", "op-other-project"), Value::Null);
+    assert_eq!(sub("no-such-session", "op-typo"), Value::Null);
+    assert_eq!(sub("S1", "op-same-project"), "S1");
+}
