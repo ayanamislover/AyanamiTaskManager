@@ -100,6 +100,8 @@ pub enum GitError {
 
 /// 以固定参数跑一次 git，返回 stdout。没有 shell、没有输入、有时限；超时就结束这个子进程（它是我们起的）。
 pub fn git(cwd: &Path, args: &[&str]) -> Result<String, GitError> {
+    #[cfg(test)]
+    tests::RUNS.with(|runs| runs.set(runs.get() + 1));
     let mut cmd = Command::new("git");
     cmd.args(["-c", "core.fsmonitor=false", "-c", "core.quotepath=false"])
         .args(args)
@@ -164,6 +166,9 @@ pub fn git(cwd: &Path, args: &[&str]) -> Result<String, GitError> {
 }
 
 /// begin 的 git 上下文（2.x `inspectGitContext`）。
+///
+/// 每次开工、写进度、完成、收尾都要取一次，而每起一个 git 进程在 Windows 上要几十毫秒，所以能一次问完的就
+/// 一次问：主工作区两个进程，链接工作区三个（以前是七到八个，中位 420 ms，ATM-T-1323）。
 pub fn git_context(cwd: &str) -> GitContext {
     let unavailable = |error: &str| GitContext {
         available: false,
@@ -181,37 +186,64 @@ pub fn git_context(cwd: &str) -> GitContext {
         return unavailable("WORKTREE_MISSING");
     };
     let dir = PathBuf::from(&real);
-    let root = match git(&dir, &["rev-parse", "--show-toplevel"]) {
+    let places = match git(
+        &dir,
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-common-dir",
+        ],
+    ) {
         Ok(out) => out,
         Err(GitError::NotGit) => return unavailable("NOT_GIT"),
         Err(GitError::Timeout) => return unavailable("COMMAND_TIMEOUT"),
         Err(GitError::Failed) => return unavailable("COMMAND_FAILED"),
     };
-    let Some(worktree_root) = absolute(&dir, &root) else {
+    let mut places = places.lines().map(|line| absolute(&dir, line));
+    let Some(worktree_root) = places.next().flatten() else {
         return unavailable("COMMAND_FAILED");
     };
+    let (git_dir, common_dir) = (places.next().flatten(), places.next().flatten());
+    let is_linked_worktree = match (&git_dir, &common_dir) {
+        (Some(g), Some(c)) => Some(g.to_lowercase() != c.to_lowercase()),
+        _ => None,
+    };
     let run = |args: &[&str]| git(&dir, args).ok();
-    let git_dir = run(&["rev-parse", "--absolute-git-dir"]).and_then(|o| absolute(&dir, &o));
-    let common_dir = run(&["rev-parse", "--git-common-dir"]).and_then(|o| absolute(&dir, &o));
-    let head = run(&["rev-parse", "HEAD"])
-        .map(|o| o.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    let branch = run(&["branch", "--show-current"])
-        .map(|o| o.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    let dirty =
-        run(&["status", "--porcelain", "--untracked-files=normal"]).map(|o| !o.trim().is_empty());
-    let repo_root = run(&["worktree", "list", "--porcelain"])
+    // 仓库太大、扫不完工作区时只丢「有没有改动」这一项，提交与分支照取。
+    let (head, branch, dirty) = run(&[
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--no-ahead-behind",
+        "--untracked-files=normal",
+    ])
+    .map(|out| {
+        let (head, branch, dirty) = parse_status(&out);
+        (head, branch, Some(dirty))
+    })
+    .unwrap_or_else(|| {
+        let one = |args: &[&str]| {
+            run(args)
+                .map(|o| o.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        };
+        (
+            one(&["rev-parse", "HEAD"]),
+            one(&["branch", "--show-current"]),
+            None,
+        )
+    });
+    // 只有链接工作区的主仓库在别处，才要问它在哪。
+    let repo_root = (is_linked_worktree != Some(false))
+        .then(|| run(&["worktree", "list", "--porcelain"]))
+        .flatten()
         .and_then(|o| {
             o.lines()
                 .find_map(|l| l.strip_prefix("worktree "))
                 .and_then(|p| absolute(&dir, p))
         })
         .unwrap_or_else(|| worktree_root.clone());
-    let is_linked_worktree = match (&git_dir, &common_dir) {
-        (Some(g), Some(c)) => Some(g.to_lowercase() != c.to_lowercase()),
-        _ => None,
-    };
     GitContext {
         available: true,
         detached: head.as_ref().map(|_| branch.is_none()),
@@ -224,6 +256,24 @@ pub fn git_context(cwd: &str) -> GitContext {
         dirty,
         error: None,
     }
+}
+
+/// `git status --porcelain=v2 --branch` 的 `(提交, 分支, 有没有改动)`。还没有提交时提交是 `None`，
+/// 游离时分支是 `None`。
+fn parse_status(out: &str) -> (Option<String>, Option<String>, bool) {
+    let header = |name: &str, none: &str| {
+        out.lines()
+            .find_map(|line| line.strip_prefix(name))
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && *value != none)
+            .map(str::to_owned)
+    };
+    (
+        header("# branch.oid ", "(initial)"),
+        header("# branch.head ", "(detached)"),
+        out.lines()
+            .any(|line| !line.is_empty() && !line.starts_with('#')),
+    )
 }
 
 /// 建项目之后写 marker 与 git exclude（C-L03）。`marker` 是回执里的 `marker` 对象；返回是否写成。
@@ -263,4 +313,126 @@ pub fn write_marker(marker: &Value) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// 这个线程起过几个 git 进程。
+        pub(super) static RUNS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target/http-tests")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // git 不认 `\\?\` 开头的路径。
+        PathBuf::from(display_path(&std::fs::canonicalize(&dir).unwrap()))
+    }
+
+    fn sh(dir: &Path, args: &[&str]) -> String {
+        let identity = [
+            "-c",
+            "user.name=atm",
+            "-c",
+            "user.email=atm@example.invalid",
+        ];
+        git(dir, &[&identity[..], args].concat()).unwrap()
+    }
+
+    /// 取一次上下文，连同它起了几个 git 进程。
+    fn context(dir: &Path) -> (GitContext, usize) {
+        let before = RUNS.with(Cell::get);
+        let got = git_context(&display_path(dir));
+        (got, RUNS.with(Cell::get) - before)
+    }
+
+    #[test]
+    fn a_context_costs_two_git_processes_and_three_in_a_linked_worktree() {
+        let root = scratch("git-context");
+        let main = root.join("main");
+        std::fs::create_dir_all(main.join("sub")).unwrap();
+        sh(&main, &["init", "-q", "-b", "trunk"]);
+
+        // 还没有提交：分支有名字，没有提交，也说不上游离。
+        let (unborn, _) = context(&main);
+        assert_eq!(unborn.branch.as_deref(), Some("trunk"));
+        assert_eq!((unborn.head, unborn.detached), (None, None));
+
+        std::fs::write(main.join("a.txt"), "1").unwrap();
+        sh(&main, &["add", "."]);
+        sh(&main, &["commit", "-q", "-m", "one"]);
+        let head = sh(&main, &["rev-parse", "HEAD"]).trim().to_owned();
+        let here = display_path(&main);
+
+        // 从子目录看也是同一个仓库；干净。
+        let (clean, runs) = context(&main.join("sub"));
+        assert_eq!(runs, 2);
+        assert_eq!(clean.head.as_deref(), Some(head.as_str()));
+        assert_eq!(clean.branch.as_deref(), Some("trunk"));
+        assert_eq!(clean.worktree_root.as_deref(), Some(here.as_str()));
+        assert_eq!(clean.repo_root.as_deref(), Some(here.as_str()));
+        assert_eq!(
+            (clean.is_linked_worktree, clean.detached, clean.dirty),
+            (Some(false), Some(false), Some(false))
+        );
+
+        // 没跟踪的文件、改过的文件都算有改动。
+        std::fs::write(main.join("new.txt"), "x").unwrap();
+        assert_eq!(context(&main).0.dirty, Some(true));
+        std::fs::remove_file(main.join("new.txt")).unwrap();
+        std::fs::write(main.join("a.txt"), "changed").unwrap();
+        assert_eq!(context(&main).0.dirty, Some(true));
+        std::fs::write(main.join("a.txt"), "1").unwrap();
+
+        // 链接工作区：主仓库在别处；游离时没有分支名。
+        let linked = root.join("linked");
+        sh(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                linked.to_str().unwrap(),
+            ],
+        );
+        let (link, runs) = context(&linked);
+        assert_eq!(runs, 3);
+        assert_eq!(link.repo_root.as_deref(), Some(here.as_str()));
+        assert_eq!(
+            link.worktree_root.as_deref(),
+            Some(display_path(&linked).as_str())
+        );
+        assert_eq!(link.common_dir, clean.common_dir);
+        assert_eq!(
+            (link.is_linked_worktree, link.detached, link.branch),
+            (Some(true), Some(true), None)
+        );
+        assert_eq!(link.head.as_deref(), Some(head.as_str()));
+
+        assert_eq!(
+            git_context(&display_path(&root.join("missing")))
+                .error
+                .as_deref(),
+            Some("WORKTREE_MISSING")
+        );
+    }
+
+    #[test]
+    fn a_status_is_read_from_its_headers_and_entries() {
+        assert_eq!(
+            parse_status("# branch.oid abc\n# branch.head topic/x\n"),
+            (Some("abc".into()), Some("topic/x".into()), false)
+        );
+        assert_eq!(
+            parse_status("# branch.oid (initial)\n# branch.head (detached)\n? new.txt\n"),
+            (None, None, true)
+        );
+    }
 }
