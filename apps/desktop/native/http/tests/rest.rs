@@ -442,10 +442,21 @@ fn tool_routes_speak_the_tool_contract() {
         w.port,
         "POST",
         &format!("{base}/records"),
-        &json!({"session": w.session, "kind": "FACT", "title": "经 REST", "summary": "记一笔"})
-            .to_string(),
+        &json!({"session": w.session, "kind": "FACT", "title": "经 REST", "summary": "记一笔",
+                "topic": "  release/3.9  ", "subjectKey": "  candidate:a  "})
+        .to_string(),
     );
     assert_eq!(status, 201, "{text}");
+    // 主题与主体键（2.0 的 camelCase 写法）存得进、读得回。
+    let key = parse(&text)["entities"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, text) = http(w.port, "GET", &format!("{base}/search?query={key}"), "");
+    assert_eq!(status, 200, "{text}");
+    for value in ["release/3.9", "candidate:a"] {
+        assert!(text.contains(&format!("\"{value}\"")), "{text}");
+    }
 
     let (status, text) = http(
         w.port,

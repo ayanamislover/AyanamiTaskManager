@@ -29,13 +29,13 @@
  └──────────────────────┘           └──────────────────────────┘         └──────────────────────────┘
 ```
 
-| 包                       | 作用                                                                                       | workspace 依赖                                 |
-| ------------------------ | ------------------------------------------------------------------------------------------ | ---------------------------------------------- |
-| `packages/sync-protocol` | 同构（Node / WebView）：文档键、加密信封、分片、配对码、命令/快照 schema、中继 HTTP 客户端 | 无                                             |
-| `atm-sync`               | 电脑侧连接器（`apps/desktop/native/sync`，Rust）：配置与密钥、快照发布、命令处理、在线状态 | atm-service、atm-store、atm-sync-protocol      |
-| `atm-dispatch`           | Claude Code 无头派单（`apps/desktop/native/dispatch`，Rust）：排队、并发、进程、日志、历史 | atm-agents、atm-service、atm-sync              |
-| `apps/relay`             | 可自建中继，零第三方依赖（`node:http` + `node:sqlite`），附 Dockerfile                     | 无                                             |
-| `apps/mobile`            | 手机 App（Vite + React + Capacitor 8，资源打包进 APK）                                     | protocol、sync-protocol、ui（仅 `tokens.css`） |
+| 包                       | 作用                                                                                       | workspace 依赖                                                   |
+| ------------------------ | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| `packages/sync-protocol` | 同构（Node / WebView）：文档键、加密信封、分片、配对码、命令/快照 schema、中继 HTTP 客户端 | 无                                                               |
+| `atm-sync`               | 电脑侧连接器（`apps/desktop/native/sync`，Rust）：配置与密钥、快照发布、命令处理、在线状态 | atm-domain、atm-service、atm-store、atm-sync-protocol            |
+| `atm-dispatch`           | Claude Code 无头派单（`apps/desktop/native/dispatch`，Rust）：排队、并发、进程、日志、历史 | atm-agents、atm-domain、atm-service、atm-sync、atm-sync-protocol |
+| `apps/relay`             | 可自建中继，零第三方依赖（`node:http` + `node:sqlite`），附 Dockerfile                     | 无                                                               |
+| `apps/mobile`            | 手机 App（Vite + React + Capacitor 8，资源打包进 APK）                                     | protocol、sync-protocol、ui（仅 `tokens.css`）                   |
 
 ## 3. 传输层：应用数据 HTTP 子集
 
