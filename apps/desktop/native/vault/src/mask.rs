@@ -61,6 +61,10 @@ pub fn pattern_set(values: &[&[u8]]) -> Vec<Zeroizing<Vec<u8>>> {
             }
         }
     }
+    sorted_set(set)
+}
+
+fn sorted_set(mut set: Vec<Zeroizing<Vec<u8>>>) -> Vec<Zeroizing<Vec<u8>>> {
     set.sort_unstable_by(|a, b| a.as_slice().cmp(b.as_slice()));
     set.dedup_by(|a, b| a.as_slice() == b.as_slice());
     set
@@ -72,14 +76,14 @@ impl Patterns {
         Self::with_key_len(values, KEY_LEN)
     }
 
-    /// 同 [`Patterns::build`]，只留下合条件的模式（[`crate::fold`]）。
-    pub(crate) fn build_where(
-        values: &[&[u8]],
-        keep: impl Fn(&[u8]) -> bool,
-    ) -> std::io::Result<Arc<Self>> {
+    /// 同 [`Patterns::build`]，每条模式去掉空白，只留下去掉之后不短于 `min` 的（[`crate::fold`]）。
+    pub(crate) fn build_unspaced(values: &[&[u8]], min: usize) -> std::io::Result<Arc<Self>> {
         let mut set = pattern_set(values);
-        set.retain(|p| keep(p));
-        Self::from_set(set, KEY_LEN)
+        for p in &mut set {
+            p.retain(|b| !b" \t\r\n".contains(b));
+        }
+        set.retain(|p| p.len() >= min);
+        Self::from_set(sorted_set(set), KEY_LEN)
     }
 
     /// 同 [`Patterns::build`]，键长可换（用例用很短的键，把「键命中、整条核对不过」的路径压满）。
@@ -138,18 +142,13 @@ impl Patterns {
             .unwrap_or(0)
     }
 
-    /// 同 [`Patterns::matches`]；没有模式时没有匹配。
-    pub(crate) fn find(&self, bytes: &[u8], cut: usize) -> Vec<(usize, usize)> {
-        self.keys
-            .as_ref()
-            .map_or_else(Vec::new, |ac| self.matches(ac, bytes, cut))
-    }
-
-    /// `bytes` 里起点在 `[from, cut)` 的、不重叠的最左最长匹配（起点、终点）。调用方保证起点在 `cut` 之前的匹配
-    /// 都完整地在 `bytes` 里（`cut` 之后是扣住的后缀）。
-    fn matches(&self, ac: &AhoCorasick, bytes: &[u8], cut: usize) -> Vec<(usize, usize)> {
-        let mut hits: Vec<(usize, usize)> = ac
-            .find_overlapping_iter(bytes)
+    /// `bytes` 里起点在 `cut` 之前的全部命中（起点、终点；可以重叠，不排序）。调用方保证它们都完整地在 `bytes` 里
+    /// （`cut` 之后是扣住的后缀）。
+    pub(crate) fn hits(&self, bytes: &[u8], cut: usize) -> Vec<(usize, usize)> {
+        let Some(ac) = &self.keys else {
+            return Vec::new();
+        };
+        ac.find_overlapping_iter(bytes)
             .filter(|m| m.start() < cut)
             .flat_map(|m| {
                 self.by_key[m.pattern().as_usize()]
@@ -161,7 +160,12 @@ impl Patterns {
                             .then_some((m.start(), end))
                     })
             })
-            .collect();
+            .collect()
+    }
+
+    /// [`Patterns::hits`] 里不重叠的最左最长的那些，按起点排好。
+    fn matches(&self, bytes: &[u8], cut: usize) -> Vec<(usize, usize)> {
+        let mut hits = self.hits(bytes, cut);
         // 同一起点取最长：按起点升序、终点降序排，每个起点只看第一条。
         hits.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
         let mut out = Vec::new();
@@ -187,30 +191,6 @@ impl Patterns {
     }
 }
 
-/// 只做第 1 段（替换）的遮罩器：其余字节原样放出，不按行切、不解码（`inject`）。
-pub struct ByteMasker {
-    patterns: Arc<Patterns>,
-    pending: Zeroizing<Vec<u8>>,
-}
-
-impl ByteMasker {
-    pub fn new(patterns: Arc<Patterns>) -> Self {
-        Self {
-            patterns,
-            pending: Zeroizing::new(Vec::new()),
-        }
-    }
-
-    pub fn feed(&mut self, bytes: &[u8], out: &mut dyn FnMut(&[u8])) {
-        self.pending.extend_from_slice(bytes);
-        replace(&self.patterns, &mut self.pending, false, out);
-    }
-
-    pub fn finish(&mut self, out: &mut dyn FnMut(&[u8])) {
-        replace(&self.patterns, &mut self.pending, true, out);
-    }
-}
-
 /// 第 1 段：把 `pending` 里能定案的部分替换后放出，还可能长成匹配的尾巴留着。
 fn replace(
     patterns: &Patterns,
@@ -218,13 +198,13 @@ fn replace(
     eof: bool,
     out: &mut dyn FnMut(&[u8]),
 ) {
-    let Some(ac) = patterns.keys.as_ref() else {
+    if patterns.keys.is_none() {
         let all = Zeroizing::new(std::mem::take(&mut **pending));
         if !all.is_empty() {
             out(&all);
         }
         return;
-    };
+    }
     let hold = if eof { 0 } else { patterns.held(pending) };
     let cut = pending.len() - hold;
     if cut == 0 {
@@ -232,7 +212,7 @@ fn replace(
     }
     let taken = Zeroizing::new(std::mem::take(&mut **pending));
     let mut pos = 0;
-    for (start, end) in patterns.matches(ac, &taken, cut) {
+    for (start, end) in patterns.matches(&taken, cut) {
         out(&taken[pos..start]);
         out(REDACTED);
         pos = end;
