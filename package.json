@@ -25,13 +25,9 @@
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json --noEmit && pnpm -r --workspace-concurrency=1 typecheck",
     "test": "vitest run --maxWorkers=1 --no-file-parallelism",
-    "test:unit": "vitest run packages/protocol packages/domain",
-    "test:integration": "vitest run packages/storage-sqlite packages/application apps/daemon",
     "test:e2e": "tsx scripts/build-e2e.ts && playwright test",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "atm": "tsx packages/cli/src/bin.ts",
-    "doctor": "tsx packages/cli/src/bin.ts doctor",
     "package": "tsx scripts/package-native.ts --release",
     "release": "tsx scripts/release.ts",
     "smoke:packaged": "tsx scripts/packaged-smoke.ts",
@@ -39,8 +35,7 @@
     "smoke:window": "tsx scripts/window-smoke.ts",
     "benchmark:blur-packaged": "tsx scripts/packaged-blur-benchmark.ts",
     "smoke:history": "tsx scripts/default-history-smoke.ts",
-    "smoke:language": "tsx scripts/language-smoke.ts",
-    "benchmark": "tsx scripts/benchmark.ts"
+    "smoke:language": "tsx scripts/language-smoke.ts"
   },
   "dependencies": {
     "@fastify/cors": "11.0.1",
