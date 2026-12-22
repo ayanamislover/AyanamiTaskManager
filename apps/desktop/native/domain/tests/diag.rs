@@ -20,7 +20,7 @@ fn an_internal_error_reason_reaches_the_log_but_not_the_envelope() {
         *LINES.lock().unwrap(),
         ["request failed: INTERNAL_ERROR reason=SYNC_FLUSH_ORDER committed=No"]
     );
-    // 别的错误码的子码是给界面的；没有子码的内部错误没有可记的东西。
+    // 别的错误码的子码是给界面的。没有子码的内部错误也留一行，但不带说明文字：它可能带着任务内容。
     let _ = Envelope::new(
         DomainError::new(ErrorCode::VALIDATION_ERROR, "x").reason("SLUG_SYNCED"),
         Committed::No,
@@ -28,12 +28,18 @@ fn an_internal_error_reason_reaches_the_log_but_not_the_envelope() {
         Fix::None,
     );
     let _ = Envelope::new(
-        DomainError::new(ErrorCode::INTERNAL_ERROR, "x"),
+        DomainError::new(ErrorCode::INTERNAL_ERROR, "某个任务的标题"),
         Committed::No,
         None,
         Fix::None,
     );
-    assert_eq!(LINES.lock().unwrap().len(), 1);
+    let lines = LINES.lock().unwrap();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(
+        lines[1],
+        "request failed: INTERNAL_ERROR reason=none committed=No"
+    );
+    drop(lines);
     assert!(
         !atm_domain::diag::set_sink(Box::new(|_| {})),
         "installed once"

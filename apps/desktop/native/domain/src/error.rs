@@ -463,13 +463,13 @@ impl Envelope {
             .and_then(Value::as_bool)
             .unwrap_or_else(|| error.code.retryable());
         let committed = error.committed.unwrap_or(committed);
-        // 内部错误的子码只进日志（规格 §7.1），Agent 拿到的信封不变（评审 R2-P2-03）。
-        if error.code == ErrorCode::INTERNAL_ERROR
-            && let Some(reason) = error.reason
-        {
+        // 内部错误的子码只进日志（规格 §7.1），Agent 拿到的信封不变（评审 R2-P2-03）。没有子码的也留一行：
+        // 不然事后只能从 Agent 的对话里翻出来。说明文字不写——它可能带着任务内容。
+        if error.code == ErrorCode::INTERNAL_ERROR {
             crate::diag::emit(&format!(
-                "request failed: {} reason={reason} committed={committed:?}",
-                error.code
+                "request failed: {} reason={} committed={committed:?}",
+                error.code,
+                error.reason.unwrap_or("none"),
             ));
         }
         Envelope {

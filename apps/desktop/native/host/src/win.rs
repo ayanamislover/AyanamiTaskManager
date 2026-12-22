@@ -8,7 +8,7 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GlobalFree, HANDLE};
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::Registry::{
@@ -107,6 +107,35 @@ pub fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
         .collect()
 }
 
+/// 配对码带着中继令牌和空间密钥，是完整的凭据：不留在 Win+V 历史里，也不上传到云剪贴板。
+fn is_credential(text: &str) -> bool {
+    let text = text.trim_start();
+    text.starts_with("atmd1:") || text.starts_with("atm1:")
+}
+
+/// 往打开着的剪贴板放一种格式；成功后那块内存归系统。
+unsafe fn put_clipboard<T: Copy>(format: u32, data: &[T]) -> bool {
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of_val(data));
+        if memory.is_null() {
+            return false;
+        }
+        let target = GlobalLock(memory).cast::<T>();
+        if target.is_null() {
+            GlobalFree(memory);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), target, data.len());
+        GlobalUnlock(memory);
+        // On success the clipboard owns the memory.
+        if SetClipboardData(format, memory as HANDLE).is_null() {
+            GlobalFree(memory);
+            return false;
+        }
+        true
+    }
+}
+
 pub fn set_clipboard_text(text: &str) -> bool {
     let units: Vec<u16> = text
         .encode_utf16()
@@ -126,29 +155,22 @@ pub fn set_clipboard_text(text: &str) -> bool {
         if !opened {
             return false;
         }
-        let ok = (|| {
-            if EmptyClipboard() == 0 {
-                return false;
-            }
-            let bytes = units.len() * 2;
-            let memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-            if memory.is_null() {
-                return false;
-            }
-            let target = GlobalLock(memory) as *mut u16;
-            if target.is_null() {
-                GlobalFree(memory);
-                return false;
-            }
-            std::ptr::copy_nonoverlapping(units.as_ptr(), target, units.len());
-            GlobalUnlock(memory);
-            // On success the clipboard owns the memory.
-            if SetClipboardData(CF_UNICODETEXT, memory as HANDLE).is_null() {
-                GlobalFree(memory);
-                return false;
-            }
-            true
-        })();
+        if EmptyClipboard() == 0 {
+            CloseClipboard();
+            return false;
+        }
+        // 不收的标记先放，文字最后放：中途失败时剪贴板里没有这段码。
+        let marked = !is_credential(text)
+            || [
+                windows_sys::w!("CanIncludeInClipboardHistory"),
+                windows_sys::w!("CanUploadToCloudClipboard"),
+            ]
+            .into_iter()
+            .all(|name| {
+                let format = RegisterClipboardFormatW(name);
+                format != 0 && put_clipboard(format, &[0u32])
+            });
+        let ok = marked && put_clipboard(CF_UNICODETEXT, &units);
         CloseClipboard();
         ok
     }
@@ -260,4 +282,17 @@ pub fn set_autostart(launcher: &Path, enabled: bool) -> bool {
         }
     };
     status == ERROR_SUCCESS && autostart_enabled(launcher) == enabled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_credential;
+
+    #[test]
+    fn only_pairing_codes_are_kept_out_of_the_clipboard_history() {
+        assert!(is_credential("atmd1:abc"));
+        assert!(is_credential(" atm1:abc"));
+        assert!(!is_credential("ATM-T-0001"));
+        assert!(!is_credential("请看 atmd1: 开头的那段"));
+    }
 }

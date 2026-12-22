@@ -6,7 +6,7 @@ export const vault = {
   loadFailed: "读不到密钥库，暂时无法显示。",
   unavailable: "密钥库当前不可用",
   unavailableTip:
-    "Windows 数据保护或本机钥匙不可用（例如换了 Windows 账户）。密钥库不会退回明文，修复之前什么都不改。",
+    "密钥只有这台电脑的这个 Windows 账户解得开，重装系统或换账户后打不开，要从你另存的那份重新录入。密钥库不会退回明文，修复之前什么都不改。",
   tabs: { items: "密钥", access: "项目授权" },
   editor: {
     create: "新建密钥",
