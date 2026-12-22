@@ -14,7 +14,7 @@
 - **可以省略**：写操作可以省略 `op_id`，`atm_begin` 的 `agent_id` 省略时按客户端推出。begin 回执里有 `session_required: true` 时，ATM 在这条连接上无法可靠确定当前是哪个对话（例如 Codex、Claude 桌面版，几个对话共用一条连接），之后每次调用都要带上返回的 `session`，并把它写进压缩摘要；没有这个字段时 `project` 与 `session` 都可以省略。本会话持有的任务不需要 `expected_version`，只有 `edit`、`cancel`、`reopen` 和别人的任务需要。
 - **出错时**：照错误里的 `fix` 执行（见附录「错误信封」）。`fix.call` 是参数已经补齐的完整调用，可以原样执行。
 - **读 brief**：`next` 与 `nextTitles` 是可以开工的任务及标题，`ready`、`open` 是 READY 与未完成的任务数，`own` 是你已经领取的任务（直接写，不用再 `start`）。`stale` 是停在进行中却没人在做的任务（会话断了，或 `atm_end` 释放了领取），`mine: true` 的是你这个 agent_id 留下的，其中能直接 `start` 的（没有领取、依赖都已完成）排在 `next` 里新任务前面；`takeover: true` 的还挂着别人已过期的领取，接手或退回都要带条目里的 `version` 作 `expected_version` 并加 `takeover_stale: true`。开新任务前先给它们去向（接手、完成、退回或取消）。
-- **上下文压缩后**：调 `atm_brief()`（`session_required` 时带上 `session`），不要重新 begin。找不回 session 时，`SESSION_REQUIRED` 报错的 `details.connection_sessions` 列出这条连接上在线的会话，凭项目、目录和持有的任务认出自己；认不出就 `atm_begin(cwd, resume: false)` 开新会话，不要借用别人的。这类连接上 `resume: true` 不会隐式接回还在线的会话，要接回就显式带上 `session`。
+- **上下文压缩后**：调 `atm_brief()`（`session_required` 时带上 `session`），不要重新 begin。找不回 session 时，`SESSION_REQUIRED` 报错里的 `connection_sessions` 列出这条连接上在线的会话，凭项目、目录和持有的任务认出自己；认不出就 `atm_begin(cwd, resume: false)` 开新会话，不要借用别人的。这类连接上 `resume: true` 不会隐式接回还在线的会话，要接回就显式带上 `session`。
 - **子代理、复核**：`atm_begin(role: "SUBAGENT" | "REVIEWER")` 开自己的会话，之后显式传 `session`；它们不会顶替主会话。
 
 ## ATM 是什么
@@ -111,7 +111,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 
 ### 完成闸门
 
-`complete` 一次检查全部条件，不通过时在一个 `COMPLETION_GATE_FAILED` 里返回所有原因（`details.reasons[].code`）。先一次处理完全部原因，不要只修第一条就重试。
+`complete` 一次检查全部条件，不通过时在一个 `COMPLETION_GATE_FAILED` 里返回所有原因（错误里的 `reasons`，每条有 `code`）。先一次处理完全部原因，不要只修第一条就重试。
 
 | `code`                  | 含义与出路                                                                                                    |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -420,7 +420,7 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 
 ### 错误信封（自动生成）
 
-工具调用出错时 `isError: true`，`structuredContent` 是下面的信封。照 `fix` 执行就是下一步，不需要读文档。
+工具调用出错时 `isError: true`，`structuredContent` 是下面的信封；`content` 的文本里也有 code、message、`fix`、`problems`，以及照做要看的那几项 `details`（完成门的逐条原因、连接上在线的会话、候选哈希的差异）。照 `fix` 执行就是下一步，不需要读文档。
 
 | 字段 | 出现 | 含义 |
 | --- | --- | --- |

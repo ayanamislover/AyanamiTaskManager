@@ -1580,6 +1580,50 @@ fn u6_the_rules_still_refuse_what_they_should() {
     assert_eq!(status_of(&r, &project, &task), "IN_PROGRESS");
 }
 
+/// 有的客户端（Claude）只把 `content` 的文本交给模型。省略 op_id 的写在 resolve 就被拒、根本没发出，文本也要
+/// 说清是哪个参数；参数与别的冲突时 fix 是去掉它的同一调用，照做一次就成功。
+#[test]
+fn a_write_refused_before_it_is_sent_explains_itself_in_the_text() {
+    let r = rig("bridge-error-text");
+    let mut b = r.bridge();
+    b.initialize("claude-ai");
+    let begun = b.call(
+        "atm_begin",
+        json!({"agent_id": "claude-desktop", "project": r.w.project}),
+    );
+    let session = ok(&begun)["session"].as_str().unwrap().to_owned();
+    let before = r.proxy.writes().len();
+    let text = |reply: &Value| reply["content"][0]["text"].as_str().unwrap().to_owned();
+
+    // 任务进度带了只给项目用的 health。
+    let refused = b.call(
+        "atm_progress_add",
+        json!({"session": session, "task_key": r.w.task, "summary": "做了一半", "health": "AT_RISK"}),
+    );
+    assert_eq!(r.proxy.writes().len(), before, "写请求不该发出");
+    assert!(
+        text(&refused).contains(r#"problems: [{"path":"health","problem":"conflict""#),
+        "{refused}"
+    );
+    let e = err(&refused);
+    assert!(e.get("text").is_none(), "信封里不重复放文本：{e}");
+    let fix = &e["fix"]["call"];
+    assert!(fix["arguments"].get("health").is_none(), "{e}");
+    assert_eq!(fix["arguments"]["summary"], json!("做了一半"), "{e}");
+    ok(&b.call(fix["name"].as_str().unwrap(), fix["arguments"].clone()));
+
+    // 漏带 session：文本里列出这条连接上在线的会话，Agent 凭项目认出自己。
+    let refused = b.call(
+        "atm_record",
+        json!({"kind": "FACT", "title": "t", "summary": "s"}),
+    );
+    assert_eq!(err(&refused)["code"], json!("SESSION_REQUIRED"));
+    assert!(
+        text(&refused).contains(&format!("- {session} | {} | ", r.w.project)),
+        "{refused}"
+    );
+}
+
 /// 新仓库第一次开工：begin 报 PROJECT_REQUIRED，照 fix.call 原样执行一次就开好了。桥给第一次调用签发的目标
 /// （「没有匹配到项目」）不能留在 fix 里，留着第二次必定 TARGET_CHANGED；直连 HTTP 没有桥，抓不到这一条。
 #[test]

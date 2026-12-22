@@ -14,6 +14,7 @@ use atm_service::{knowledge, memory, session, work};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde_json::{Map, Value, json};
@@ -66,6 +67,23 @@ fn first(a: &Map<String, Value>, names: &[&str]) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// 拒绝就是这次工具调用的结果，桥会把它原样交给 Agent：信封之外多带一个 `text`，是 `tools/call` 出错时给的
+/// 那段文本（[`crate::mcp::error_text`]）。桥是独立程序，用不了这里的代码；让它自己拼，两条路迟早不一样。
+fn refused(envelope: Envelope) -> Response {
+    let mut body = serde_json::to_value(&envelope).unwrap_or(Value::Null);
+    if let Some(m) = body.as_object_mut() {
+        m.insert("text".into(), json!(crate::mcp::error_text(&envelope)));
+    }
+    let status = StatusCode::from_u16(envelope.code.http_status())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (
+        status,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        body.to_string(),
+    )
+        .into_response()
+}
+
 impl Surface {
     /// `/mcp/resolve` 的路由。
     pub fn resolve_routes(self: &Arc<Surface>) -> Router<AppState> {
@@ -101,7 +119,7 @@ impl Surface {
                 v.to_string(),
             )
                 .into_response(),
-            Ok(Err(e)) | Err(e) => reply(e),
+            Ok(Err(e)) | Err(e) => refused(e),
         }
     }
 

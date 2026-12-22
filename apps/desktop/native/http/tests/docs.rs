@@ -864,7 +864,7 @@ fn error_envelope(w: &World) -> String {
     }
 
     let mut out = String::from("### 错误信封（自动生成）\n\n");
-    out.push_str("工具调用出错时 `isError: true`，`structuredContent` 是下面的信封。照 `fix` 执行就是下一步，不需要读文档。\n\n");
+    out.push_str("工具调用出错时 `isError: true`，`structuredContent` 是下面的信封；`content` 的文本里也有 code、message、`fix`、`problems`，以及照做要看的那几项 `details`（完成门的逐条原因、连接上在线的会话、候选哈希的差异）。照 `fix` 执行就是下一步，不需要读文档。\n\n");
     let rows: Vec<Vec<String>> = fields
         .iter()
         .map(|(k, when, d)| vec![tick(k), (*when).into(), (*d).into()])

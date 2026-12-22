@@ -3,7 +3,9 @@
 
 mod support;
 
+use atm_domain::error::{Committed, DomainError, Envelope, ErrorCode, Fix};
 use atm_domain::principal::Principal;
+use atm_http::mcp::{DETAILS_TEXT_MAX, tool_result};
 use atm_http::tools::PROFILES;
 use atm_service::work::Target;
 use serde_json::{Value, json};
@@ -282,6 +284,79 @@ fn search_accepts_the_session_it_does_not_need() {
             "{args}: 结果应当相同"
         );
     }
+}
+
+/// 完成门没过时，文本里就有逐条原因：出路说「按 reasons 逐条处理」，只看得到文本的客户端也得有东西可照着做。
+#[test]
+fn the_error_text_lists_what_the_fix_refers_to() {
+    let w = world("mcp-error-text");
+    let created = call(
+        &w,
+        "core",
+        "atm_task_create",
+        json!({"session": w.session, "items": [{"title": "父"}, {"title": "子", "parent": "1"}]}),
+    )["structuredContent"]["refs"]
+        .clone();
+    call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": created["1"], "operation": "start"}),
+    );
+    let r = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": created["1"], "operation": "complete"}),
+    );
+    assert_eq!(r["structuredContent"]["code"], "COMPLETION_GATE_FAILED");
+    let text = r["content"][0]["text"].as_str().unwrap();
+    let child = created["2"].as_str().unwrap();
+    assert!(
+        text.contains("\nreasons:\n- {\"code\":\"CHILD_INCOMPLETE\"") && text.contains(child),
+        "{text}"
+    );
+}
+
+/// 文本只挑出路要靠它的几项 details，总长有上限，放不下时说还有多少。
+#[test]
+fn the_error_text_takes_a_bounded_part_of_the_details() {
+    let text = |e: DomainError| {
+        let r = tool_result(Err(Envelope::new(e, Committed::No, None, Fix::None)));
+        r["content"][0]["text"].as_str().unwrap().to_owned()
+    };
+    let mismatch = text(
+        DomainError::new(ErrorCode::CANDIDATE_HASH_MISMATCH, "m")
+            .detail("missing", json!(["src"]))
+            .detail("extra", json!(["lib"]))
+            .detail("mismatch", json!([]))
+            .detail("request", json!({"key": "ATM-RR-1"})),
+    );
+    assert!(
+        mismatch.contains("missing（") && mismatch.contains("- \"src\""),
+        "{mismatch}"
+    );
+    assert!(
+        mismatch.contains("extra（") && mismatch.contains("- \"lib\""),
+        "{mismatch}"
+    );
+    assert!(
+        !mismatch.contains("mismatch（") && !mismatch.contains("ATM-RR-1"),
+        "{mismatch}"
+    );
+    let reasons: Vec<Value> = (0..60)
+        .map(|i| json!({"code": "CHECKLIST_INCOMPLETE", "checklist_id": format!("C{i}"), "status": "TODO"}))
+        .collect();
+    let e = DomainError::new(ErrorCode::COMPLETION_GATE_FAILED, "m").detail("reasons", reasons);
+    let long = text(e);
+    let details = long.split_once("\nreasons:").unwrap().1;
+    assert!(details.chars().count() <= DETAILS_TEXT_MAX + 20, "{long}");
+    let shown = details.matches("CHECKLIST_INCOMPLETE").count();
+    assert!(shown > 5, "{long}");
+    assert!(
+        details.ends_with(&format!("（还有 {} 行没列出）", 60 - shown)),
+        "{long}"
+    );
 }
 
 /// view=reconcile 经 task_list 走对账视图。

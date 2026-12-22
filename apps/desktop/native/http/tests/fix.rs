@@ -515,6 +515,41 @@ fn parameters_that_are_not_accepted_are_dropped_not_added() {
     let created = guess(&w, "atm_task_create", args);
     assert_eq!(created["entity_count"], json!(1), "{created}");
 
+    // 与别的参数冲突的也是去掉，不是补上：health 只用于项目进度，complete 之类的复合操作不能接管过期领取。
+    for (tool, args, param) in [
+        (
+            "atm_progress_add",
+            json!({"session": w.session, "task_key": w.task, "summary": "s", "health": "AT_RISK"}),
+            "health",
+        ),
+        // 不认识的参数和冲突叠在一起：一次都去掉。
+        (
+            "atm_progress_add",
+            json!({"session": w.session, "summary": "s", "percent": 50, "zzzzzz": 1}),
+            "percent",
+        ),
+        (
+            "atm_task_patch",
+            json!({"session": w.session, "task_key": w.task, "operation": "verify_and_complete", "takeover_stale": true}),
+            "takeover_stale",
+        ),
+    ] {
+        let e = call(&w, "core", tool, args.clone())["structuredContent"].clone();
+        assert_eq!(e["fix"]["kind"], json!("call"), "{tool}: {e}");
+        assert!(
+            e["fix"]["call"]["arguments"].get(param).is_none(),
+            "{tool}: {e}"
+        );
+        assert!(
+            e["fix"]["why"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("`{param}` 与别的参数冲突")),
+            "{tool}: {e}"
+        );
+        guess(&w, tool, args);
+    }
+
     // 单条顶层写法：路径就是 `note`。
     let version = call(
         &w,
@@ -632,7 +667,7 @@ fn u3_guesses_succeed_directly_or_after_one_fix() {
         "atm_task_get",
         json!({"project": w.project, "task_key": a, "last_progress": 99}),
     );
-    // 习惯性地处处带 session：列表与全文搜索不收，fix.call 是去掉它的原调用，不是再补一次。
+    // 习惯性地处处带 session：列表与全文搜索用不上，照收。
     guess(
         &w,
         "atm_search",
@@ -643,7 +678,7 @@ fn u3_guesses_succeed_directly_or_after_one_fix() {
         "atm_search",
         json!({"project": w.project, "session": s, "query": "甲"}),
     );
-    // 两种猜错叠在一起（R1-P1-01）：limit 越界又带了 session，一次 fix 两处都改好。
+    // 带着 session 又把 limit 猜大了：一次 fix 就好。
     guess(
         &w,
         "atm_search",

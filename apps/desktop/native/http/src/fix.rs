@@ -16,7 +16,7 @@
 use crate::schema::Tool;
 use crate::tools;
 use atm_domain::error::{
-    Committed, DomainError, Envelope, ErrorCode, Fix, FixKind, ProblemKind, ToolCall,
+    Committed, DomainError, Envelope, ErrorCode, Fix, FixKind, Problem, ProblemKind, ToolCall,
 };
 use atm_domain::principal::Principal;
 use atm_domain::work::{Phase, WaitingOn, WorkState, legal_operations};
@@ -583,7 +583,7 @@ fn g_wait(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     })
 }
 
-/// 参数错误（服务层报的，例如某个 operation 不收的字段）：问题全是不收的参数时，给去掉它们的同一调用；
+/// 参数错误（服务层报的，例如某个 operation 不收的字段）：问题全是该去掉的参数时，给去掉它们的同一调用；
 /// 否则指向缺的、写错的那个参数。
 fn g_invalid_argument(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     let problems: Vec<(&str, &str)> = e
@@ -596,53 +596,72 @@ fn g_invalid_argument(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Opti
                 .collect()
         })
         .unwrap_or_default();
-    if !problems.is_empty() && problems.iter().all(|(_, kind)| *kind == "unknown") {
+    let refused = |kind: &str| matches!(kind, "unknown" | "conflict");
+    if !problems.is_empty() && problems.iter().all(|(_, kind)| refused(kind)) {
         let mut args = Value::Object(ctx.args.clone());
+        // 去掉的是必填项（例如批量里只能单独一条的 operation）就过不了校验：那种要调用方自己拆开。
         if problems
             .iter()
             .all(|(path, _)| remove_path(&mut args, path))
+            && ctx.tool.validate(&args).is_ok()
         {
-            let Value::Object(args) = args else {
-                unreachable!()
-            };
             return Some(Fix::Call {
-                call: call(ctx, ctx.tool.name, args),
-                why: without_unknown_why(problems.iter().map(|(path, _)| *path)),
+                call: call(ctx, ctx.tool.name, obj(args)),
+                why: without_refused_why(
+                    problems
+                        .iter()
+                        .map(|(path, kind)| (*path, *kind == "conflict")),
+                ),
             });
         }
     }
     let path = problems
         .iter()
         .find(|(_, kind)| *kind == "missing")
-        .or_else(|| problems.iter().find(|(_, kind)| *kind != "unknown"))
+        .or_else(|| problems.iter().find(|(_, kind)| !refused(kind)))
         .or(problems.first())
         .map(|(path, _)| *path)
         .or_else(|| e.details.get("field").and_then(Value::as_str))?;
     Some(add_param(ctx, path, &e.message))
 }
 
-/// 去掉工具不收的参数时 `fix.why` 的说法：点名去掉了什么，提醒想要的效果另找收的字段。
-pub fn without_unknown_why<'a>(paths: impl Iterator<Item = &'a str>) -> String {
-    let named: Vec<String> = paths.map(|p| format!("`{p}`")).collect();
-    format!(
-        "这里不收 {}：下面是去掉后的同一调用。要的效果如果靠它们，看 problems[].allowed 换成收的字段",
+/// 要去掉、不是要补上或改正的参数：工具不收的，或者与别的参数冲突的。
+pub fn refused(kind: ProblemKind) -> bool {
+    matches!(kind, ProblemKind::Unknown | ProblemKind::Conflict)
+}
+
+/// 去掉参数时 `fix.why` 的说法：点名去掉了什么（`(路径, 是不是冲突)`），提醒想要的效果另找收的写法。
+pub fn without_refused_why<'a>(paths: impl Iterator<Item = (&'a str, bool)>) -> String {
+    let (conflict, unknown): (Vec<_>, Vec<_>) = paths.partition(|(_, conflict)| *conflict);
+    let named = |list: Vec<(&str, bool)>| {
+        let named: Vec<String> = list.iter().map(|(p, _)| format!("`{p}`")).collect();
         named.join("、")
+    };
+    let what = match (unknown.is_empty(), conflict.is_empty()) {
+        (_, true) => format!("这里不收 {}", named(unknown)),
+        (true, _) => format!("{} 与别的参数冲突", named(conflict)),
+        _ => format!(
+            "这里不收 {}，{} 与别的参数冲突",
+            named(unknown),
+            named(conflict)
+        ),
+    };
+    format!(
+        "{what}：下面是去掉后的同一调用。要的效果如果靠它们，看 problems[].allowed 换成收的写法"
     )
 }
 
-/// `add_param` 指向哪一个问题：缺的必填项优先，其次是写错的值；不收的参数要的是去掉，排在最后。
-pub fn param_to_fix(
-    problems: &[atm_domain::error::Problem],
-) -> Option<&atm_domain::error::Problem> {
+/// `add_param` 指向哪一个问题：缺的必填项优先，其次是写错的值；不收的、冲突的参数要的是去掉，排在最后。
+pub fn param_to_fix(problems: &[Problem]) -> Option<&Problem> {
     problems
         .iter()
         .find(|p| p.problem == ProblemKind::Missing)
-        .or_else(|| problems.iter().find(|p| p.problem != ProblemKind::Unknown))
+        .or_else(|| problems.iter().find(|p| !refused(p.problem)))
         .or(problems.first())
 }
 
 /// 按 problems 的路径（`note`、`items[0].note`、`a.b`）删掉一个参数；路径不存在时返回 false。
-fn remove_path(v: &mut Value, path: &str) -> bool {
+pub(crate) fn remove_path(v: &mut Value, path: &str) -> bool {
     enum Seg<'a> {
         Key(&'a str),
         Index(usize),
@@ -917,7 +936,7 @@ fn g_unfinished(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix
 fn g_session_required(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
     let why = if e.details.contains_key("connection_sessions") {
         "这条连接上 ATM 无法可靠确定当前是哪个对话，每次调用都要带 session：用你 atm_begin 拿到的那个\
-         （details.connection_sessions 列出这条连接上在线的会话，可凭项目、目录、持有的任务认出自己）；\
+         （connection_sessions 列出这条连接上在线的会话，可凭项目、目录、持有的任务认出自己）；\
          认不出就 atm_begin(cwd, resume:false) 开新会话，别借用别人的"
     } else {
         "带上 atm_begin 返回的 session；还没开会话就先 atm_begin"

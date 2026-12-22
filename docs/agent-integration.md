@@ -202,7 +202,7 @@ MCP 登记两个 Profile，共用同一个服务与数据库：
 
 MCP 工具参数使用 `snake_case`，例如 `project`、`session`、`op_id`、`task_key`、`expected_version`、`field_mask`；常见的旧名与猜法（`project_code`、`session_id`、`key` 等）作为别名照收，回执里的 `normalized` 说明改成了哪个规范名。REST JSON 写 `camelCase`（`projectCode`、`sessionId`、`opId`、`taskKey`…）或 `snake_case` 都可以。
 
-参数错误的信封里 `problems[].path` 沿用规范字段名，批量条目会包含数组下标；调用方应一次修复全部问题后再重试，能自动更正时 `fix.call` 就是改好的调用。
+参数错误的信封里 `problems[].path` 沿用规范字段名，批量条目会包含数组下标；调用方应一次修复全部问题后再重试，能自动更正时 `fix.call` 就是改好的调用；问题只是工具不收、或与别的参数冲突的参数时，它是去掉这些参数后的同一调用。
 
 ## 恢复与交接
 
