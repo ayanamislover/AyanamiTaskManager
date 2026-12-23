@@ -28,6 +28,13 @@ export const samples: SamplesOf<typeof zh> = {
       claimed: [["ATM-T-1"]],
       released: [["ATM-T-1"]],
       verificationRequested: [["ATM-T-1"]],
+      replied: [
+        ["ATM-T-1", "use option two"],
+        ["ATM-T-1", null],
+      ],
+      shelved: [["ATM-T-1"]],
+      autoShelved: [[1], [12]],
+      unshelved: [["ATM-T-1"]],
       waiting: [
         ["ATM-T-1", "waiting on API"],
         ["ATM-T-1", null],

@@ -922,3 +922,25 @@
     border: 1px solid CanvasText;
   }
 }
+/* 搁置页：批量操作条与列表在同一块面板里。 */
+.atm-shelf-bar {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.atm-shelf-bar .atm-actions {
+  margin-left: auto;
+}
+.atm-shelf-failed {
+  display: grid;
+  gap: 6px;
+  margin: 0 12px 10px;
+}
+.atm-shelf-failed ul {
+  display: grid;
+  max-height: 160px;
+  margin: 0;
+  padding: 0;
+  gap: 4px;
+  overflow: auto;
+  list-style: none;
+}

@@ -55,6 +55,11 @@ export const timeline = {
         seq(label, " 进入等待", summary ? seq("：", summary) : null),
       cancelled: (label: ReactNode): ReactNode => seq("取消任务 ", label),
       reopened: (label: ReactNode): ReactNode => seq("重新打开 ", label),
+      replied: (label: ReactNode, text: ReactNode | null): ReactNode =>
+        seq("回复 ", label, text ? seq("：", text) : null),
+      shelved: (label: ReactNode): ReactNode => seq("搁置 ", label),
+      autoShelved: (count: number): ReactNode => `自动搁置 ${count} 个长期没动的任务`,
+      unshelved: (label: ReactNode): ReactNode => seq("恢复 ", label),
       moved: (label: ReactNode): ReactNode => seq("移动任务 ", label),
       readied: (label: ReactNode): ReactNode => seq(label, " 从待办转为就绪"),
       relations: (label: ReactNode, changes: readonly ReactNode[]): ReactNode =>
@@ -174,6 +179,9 @@ export const timeline = {
     "work.completed": "任务已完成",
     "work.cancelled": "任务已取消",
     "work.reopened": "任务已重新打开",
+    "work.replied": "已回复 Agent",
+    "work.shelved": "任务已搁置",
+    "work.unshelved": "任务已恢复",
     "work.verification_requested": "任务已提交验收",
     "work.progressed": "任务进度已更新",
     "progress.added": "任务进度已更新",

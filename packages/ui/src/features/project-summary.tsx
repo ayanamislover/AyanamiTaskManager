@@ -57,11 +57,13 @@ export function ProjectSummary({
   const projectSummary = ((overview.data?.projects ?? []) as any[]).find(
     (candidate) => candidate.code === projectCode,
   );
-  const inProgress = workItems.filter((task) =>
+  // 搁置的先放一边，这几张卡片都不提它（ATM-T-1336）。
+  const live = workItems.filter((task) => !task.shelvedAt);
+  const inProgress = live.filter((task) =>
     ["CLAIMED", "IN_PROGRESS", "VERIFYING"].includes(task.status),
   );
-  const ready = workItems.filter((task) => task.status === "READY");
-  const blockers = workItems.filter((task) =>
+  const ready = live.filter((task) => task.status === "READY");
+  const blockers = live.filter((task) =>
     ["BLOCKED", "WAITING_USER", "WAITING_AGENT"].includes(task.status),
   );
   const onlineAgents = (agents.data ?? []).filter((agent) => agent.connectionState === "ONLINE");

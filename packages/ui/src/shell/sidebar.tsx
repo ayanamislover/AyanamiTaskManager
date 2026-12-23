@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { ArchiveIcon as Archive } from "@phosphor-icons/react/dist/icons/Archive";
 import { CaretRightIcon as CaretRight } from "@phosphor-icons/react/dist/icons/CaretRight";
 import { CheckSquareIcon as CheckSquare } from "@phosphor-icons/react/dist/icons/CheckSquare";
 import { ClockCounterClockwiseIcon as ClockCounterClockwise } from "@phosphor-icons/react/dist/icons/ClockCounterClockwise";
@@ -57,6 +58,7 @@ export function Sidebar({
     ["my", nav.my, CheckSquare],
     ["quick", nav.quick, Lightning],
     ["blockers", nav.blockers, WarningCircle],
+    ["shelf", nav.shelf, Archive],
     ["agents", nav.agents, UsersThree],
     ["timeline", nav.timeline, ClockCounterClockwise],
   ] as const;

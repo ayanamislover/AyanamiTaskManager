@@ -94,6 +94,16 @@ function englishSentence(
           return s.work.cancelled(label);
         case "work.reopened":
           return s.work.reopened(label);
+        case "work.replied":
+          return s.work.replied(label, summary());
+        case "work.shelved": {
+          const count = finite(facts.count);
+          return facts.auto === true && count !== null
+            ? s.work.autoShelved(count)
+            : s.work.shelved(label);
+        }
+        case "work.unshelved":
+          return s.work.unshelved(label);
         case "work.moved":
           return s.work.moved(label);
         case "work.readied":

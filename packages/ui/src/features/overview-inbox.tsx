@@ -34,7 +34,8 @@ export function needsYouTasks(entries: Array<{ key: string; items: any[] }>): Ne
   return entries
     .flatMap((entry) =>
       entry.items
-        .filter((task) => task.status in KINDS)
+        // 搁置的先放一边，不催（ATM-T-1336）。
+        .filter((task) => task.status in KINDS && !task.shelvedAt)
         .map((task) => ({
           project: entry.key,
           key: String(task.key),

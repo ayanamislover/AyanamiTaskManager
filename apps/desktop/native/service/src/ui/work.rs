@@ -7,6 +7,7 @@ use super::cursor_page;
 use crate::read::cursor::{self, int_of, str_of};
 use crate::read::views::{self, TaskView};
 use crate::read::{Ctx, db};
+use crate::work::shelf::SHELVED_SQL;
 use crate::write::Service;
 use atm_domain::capability::Capability;
 use atm_domain::error::DomainError;
@@ -424,7 +425,7 @@ impl Service {
                                 COALESCE(SUM(CASE WHEN status IN {STRIP_ACTIVE} THEN 1 ELSE 0 END), 0),
                                 COALESCE(SUM(CASE WHEN status IN {STRIP_WAITING} THEN 1 ELSE 0 END), 0),
                                 COALESCE(SUM(CASE WHEN status = 'READY' THEN 1 ELSE 0 END), 0)
-                         FROM work_items WHERE project_id = ?1"
+                         FROM work_items w WHERE project_id = ?1 AND NOT {SHELVED_SQL}"
                     ),
                     [&cx.p.id, &since.to_owned()],
                     |r| {

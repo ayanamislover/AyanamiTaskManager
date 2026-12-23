@@ -3045,6 +3045,7 @@ test("冷启动直接打开项目页：先占位，读齐首屏再一次换上�
 for (const { route, empty, done, heads } of [
   { route: "my", empty: "没有活动任务", done: "活动任务", heads: 1 },
   { route: "blockers", empty: "没有阻塞或等待", done: "阻塞与等待", heads: 1 },
+  { route: "shelf", empty: "没有搁置的任务", done: "搁置", heads: 1 },
   { route: "agents", empty: "没有 Agent 会话", done: "Agent", heads: 1 },
   { route: "overview", empty: "没有等你处理的事", done: "总览", heads: 2 },
 ]) {

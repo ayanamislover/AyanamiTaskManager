@@ -46,6 +46,9 @@ const drawer = {
   waitAgent: { title: "等待 Agent", label: "需要 Agent 完成什么" },
   waitConfirm: "确认等待",
   cancel: { title: "取消任务", message: "确认取消这个任务？", confirm: "取消任务" },
+  shelve: "搁置",
+  unshelve: "恢复",
+  reply: { label: "回复 Agent", send: "回复", sent: "已回复，Agent 接着做时会看到" },
   /** 各区块标题；「尚未填写」那一行也用这几个叫法。 */
   section: {
     description: "说明",
@@ -114,6 +117,7 @@ const controls = {
   progressSourceFilter: "进度来源筛选",
   allProgressSources: "全部进度来源",
   blockedOnly: "仅阻塞",
+  shelved: "已搁置",
   saveView: {
     title: "保存当前视图",
     label: "视图名称",

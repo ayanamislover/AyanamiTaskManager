@@ -1,0 +1,241 @@
+import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+import {
+  expect,
+  request as createRequest,
+  test,
+  type APIRequestContext,
+  type Page,
+} from "@playwright/test";
+import { agentApi, agentContext } from "./agent.js";
+
+// ATM-T-1334：任务自己收口、搁置、应用内回复。界面走 ui-bridge、Agent 走 Agent HTTP，都是真的。截图留给人工验收。
+const apiUrl = "http://127.0.0.1:4394/api/v1";
+const headers = { authorization: "Bearer e2e-user-token" };
+const shots = resolve("output", "shelf-shots");
+// 用例失败后 Playwright 换一个 worker 重跑 beforeAll：代码带上 worker 编号，不和上一轮撞。
+const worker = process.env.TEST_WORKER_INDEX ?? "0";
+const A = { code: `SHA${worker}`, name: `搁置验收甲 ${worker}` };
+const B = { code: `SHB${worker}`, name: `搁置验收乙 ${worker}` };
+
+let api: APIRequestContext;
+let agent: APIRequestContext;
+const sessions = new Map<string, string>();
+let ops = 0;
+const op = () => `shelf-${worker}-${(ops += 1)}`;
+
+async function send(context: APIRequestContext, url: string, data: Record<string, unknown>) {
+  const response = await context.post(url, { data });
+  expect(response.ok(), `${url}: ${await response.text()}`).toBeTruthy();
+  return (await response.json()) as Record<string, any>;
+}
+
+type Seed = { parent?: string; acceptance?: string[]; checklist?: Array<{ title: string }> };
+async function task(code: string, title: string, more: Seed = {}): Promise<string> {
+  const { parent, ...rest } = more;
+  const ack = await send(agent, `${agentApi()}/projects/${code}/work-items`, {
+    session: sessions.get(code),
+    opId: op(),
+    items: [{ title, status: "READY", ...(parent ? { parentKey: parent } : {}), ...rest }],
+  });
+  return (ack.entities as Array<{ entity_type: string; key: string }>).find(
+    (entity) => entity.entity_type === "WORK_ITEM",
+  )!.key;
+}
+const asAgent = (code: string, item: Record<string, unknown>) =>
+  send(agent, `${agentApi()}/projects/${code}/work-items/patch`, {
+    session: sessions.get(code),
+    opId: op(),
+    items: [item],
+  });
+const asUser = (code: string, item: Record<string, unknown>) =>
+  send(api, `${apiUrl}/projects/${code}/ui/work-items/patch`, { opId: op(), items: [item] });
+const view = async (code: string, key: string) =>
+  (await (await api.get(`${apiUrl}/projects/${code}/ui/work-items/${key}`)).json()) as Record<
+    string,
+    any
+  >;
+
+test.beforeAll(async () => {
+  mkdirSync(shots, { recursive: true });
+  api = await createRequest.newContext({ extraHTTPHeaders: headers });
+  agent = await agentContext();
+  for (const { code, name } of [A, B]) {
+    await send(api, `${apiUrl}/projects`, { name, code, sourcePath: null });
+    await send(api, `${apiUrl}/projects/${code}/ui/objectives`, {
+      opId: op(),
+      title: "目标",
+      description: "",
+      definitionOfDone: [],
+    });
+    const begun = await send(agent, `${agentApi()}/sessions`, {
+      cwd: process.cwd(),
+      projectCode: code,
+      mode: "project",
+      agentId: "e2e-shelf",
+      displayName: "E2E Shelf",
+      clientKind: "playwright",
+      role: "SUBAGENT",
+      resume: false,
+      allowProjectCreate: false,
+    });
+    sessions.set(code, String(begun.session));
+  }
+});
+
+test.afterAll(async () => {
+  await api.dispose();
+  await agent.dispose();
+});
+
+async function open(page: Page, hash: string, theme: "light" | "dark" = "light") {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript((value) => window.localStorage.setItem("atm.theme", value), theme);
+  await page.addInitScript(
+    ({ endpoint, token }) => {
+      const state = window as any;
+      state.ayanamiDesktop = {
+        notifyRendererReady: () => undefined,
+        runtimeRequest: async (input: any) => {
+          const response = await fetch(`${endpoint}${input.path}`, {
+            method: input.method ?? "GET",
+            headers: { ...input.headers, authorization: `Bearer ${token}` },
+            ...(input.body === undefined ? {} : { body: input.body }),
+          });
+          return {
+            status: response.status,
+            statusText: response.statusText,
+            headers: Object.fromEntries(response.headers.entries()),
+            body: await response.text(),
+          };
+        },
+        isWindowMaximized: async () => false,
+        onWindowMaximizedChange: () => () => undefined,
+        // 宿主的「跳到」：用例拿到回调，当成点了系统通知。
+        onNavigate: (listener: (route: string) => void) => {
+          state.__navigate = listener;
+          return () => undefined;
+        },
+        copyText: async () => true,
+        getMcpConfigs: async () => ({ agentRule: "rule", stdio: "{}", http: "{}" }),
+      };
+    },
+    { endpoint: apiUrl.replace(/\/api\/v1$/u, ""), token: headers.authorization.slice(7) },
+  );
+  await page.goto(`/${hash}`);
+}
+
+const drawer = (page: Page) => page.getByRole("dialog", { name: "任务详情" });
+const row = (page: Page, key: string) =>
+  page.locator(".atm-shelf tbody tr").filter({ hasText: key });
+
+test("在任务里直接回复：离开「等你处理」，Agent 接着做时拿到原话", async ({ page }) => {
+  const key = await task(A.code, "发布到哪个地区");
+  await asAgent(A.code, { taskKey: key, operation: "wait_user", waitingFor: "先上哪个地区？" });
+  await open(page, "#overview");
+  const inbox = page.locator(".atm-inbox-row").filter({ hasText: key });
+  await inbox.click();
+  const box = drawer(page).getByRole("textbox", { name: "回复 Agent" });
+  const send = drawer(page).getByRole("button", { name: "回复", exact: true });
+  await expect(send).toBeDisabled();
+  await box.fill("先上新加坡，\n别动旧接口。");
+  // 抽屉滑进来之后再拍。
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: resolve(shots, "reply-light.png") });
+  await box.press("Control+Enter");
+  await expect(box).toHaveCount(0);
+  await expect(inbox).toHaveCount(0);
+  const ack = await asAgent(A.code, { taskKey: key, operation: "start" });
+  expect(ack.replies).toMatchObject([
+    { task_key: key, question: "先上哪个地区？", reply: "先上新加坡，\n别动旧接口。" },
+  ]);
+  expect((await asAgent(A.code, { taskKey: key, operation: "start" })).replies).toBeUndefined();
+});
+
+test("搁置整条线，各处不再提；在搁置页多选恢复，Agent 一动也会自己回来", async ({ page }) => {
+  const line = await task(A.code, "先放一放的整条线");
+  const stuck = await task(A.code, "等硬件到货", { parent: line });
+  await asAgent(A.code, { taskKey: stuck, operation: "block", blockedReason: "支架没到" });
+  await asUser(A.code, { taskKey: stuck, operation: "shelve" });
+  const other = await task(B.code, "另一个项目里放着的");
+  await asUser(B.code, { taskKey: other, operation: "shelve" });
+
+  await open(page, `#project:${A.code}`);
+  await page.evaluate(
+    ([code, key]) => (window as any).__navigate(`task:${code}:${key}`),
+    [A.code, line],
+  );
+  await expect(drawer(page).getByRole("heading", { name: "先放一放的整条线" })).toBeVisible();
+  await drawer(page).getByRole("button", { name: "搁置", exact: true }).click();
+  await expect(drawer(page).getByText("已搁置")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer(page)).toHaveCount(0);
+  await expect(page.locator(".atm-content").getByText("先放一放的整条线")).toHaveCount(0);
+
+  await page.locator(".atm-sidebar").getByRole("button", { name: "工作区" }).click();
+  await page.locator(".atm-sidebar").getByRole("button", { name: "搁置", exact: true }).click();
+  for (const key of [line, stuck, other]) await expect(row(page, key)).toHaveCount(1);
+  // 点复选框只是选中，不打开任务。
+  await row(page, line).getByRole("checkbox").click();
+  await expect(drawer(page)).toHaveCount(0);
+  await row(page, stuck).getByRole("checkbox").press("Space");
+  await expect(page.locator(".atm-shelf-bar")).toContainText("已选 2 项");
+  await page.screenshot({ path: resolve(shots, "shelf-light.png") });
+  await page.locator(".atm-shelf-bar").getByRole("button", { name: "恢复" }).click();
+  await expect(row(page, line)).toHaveCount(0);
+  await expect(row(page, stuck)).toHaveCount(0);
+  await expect(row(page, other)).toHaveCount(1);
+  expect((await view(A.code, stuck)).status).toBe("BLOCKED");
+
+  await asAgent(B.code, { taskKey: other, operation: "start" });
+  expect((await view(B.code, other)).shelvedAt).toBeUndefined();
+});
+
+test("一次完成一批：没做完的说清差什么，其余照样关掉；父任务跟着收口", async ({ page }) => {
+  const parent = await task(B.code, "旧的大任务");
+  const child = await task(B.code, "它的最后一步", { parent });
+  const owing = await task(B.code, "还欠一个检查项", { checklist: [{ title: "看过截图" }] });
+  const single = await task(A.code, "早就做完的");
+  for (const [code, key] of [
+    [B.code, parent],
+    [B.code, owing],
+    [A.code, single],
+  ] as const)
+    await asUser(code, { taskKey: key, operation: "shelve" });
+
+  await open(page, "#shelf", "dark");
+  const bar = page.locator(".atm-shelf-bar");
+  await expect(bar.getByRole("button", { name: "完成", exact: true })).toBeDisabled();
+  for (const key of [parent, child, owing, single])
+    await row(page, key).getByRole("checkbox").click();
+  await bar.getByRole("button", { name: "完成", exact: true }).click();
+  await page.getByRole("button", { name: "完成", exact: true }).last().click();
+  const failed = page.locator(".atm-shelf-failed");
+  await expect(failed).toContainText("1 项没有处理成");
+  await expect(failed).toContainText(`${owing} 还有 1 条检查项没完成`);
+  await page.screenshot({ path: resolve(shots, "shelf-failed-dark.png") });
+  for (const key of [parent, child, single]) await expect(row(page, key)).toHaveCount(0);
+  await expect(row(page, owing).getByRole("checkbox")).toBeChecked();
+  for (const [code, key] of [
+    [B.code, parent],
+    [B.code, child],
+    [A.code, single],
+  ] as const)
+    expect((await view(code, key)).status).toBe("DONE");
+  expect((await view(B.code, owing)).status).not.toBe("DONE");
+});
+
+test("最后一个子任务做完：没写验收的父任务自动完成，写了的当场交回来核对", async () => {
+  const plain = await task(A.code, "没写验收的父任务");
+  const judged = await task(A.code, "要核对的父任务", { acceptance: ["截图看过"] });
+  const first = await task(A.code, "甲", { parent: plain });
+  const second = await task(A.code, "乙", { parent: judged });
+  const closed = await asAgent(A.code, { taskKey: first, operation: "complete" });
+  expect(closed.parents_closed).toEqual([{ task_key: plain, title: "没写验收的父任务" }]);
+  expect((await view(A.code, plain)).status).toBe("DONE");
+  const ready = await asAgent(A.code, { taskKey: second, operation: "complete" });
+  expect(ready.parents_ready).toMatchObject([
+    { task_key: judged, acceptance: ["截图看过"], next: { operation: "complete" } },
+  ]);
+  expect((await view(A.code, judged)).status).toBe("READY");
+});
