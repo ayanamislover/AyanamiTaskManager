@@ -394,10 +394,9 @@ mod tests {
                 std::thread::spawn(move || p.auth(Path::new(r"C:\x\claude.exe"), false))
             })
             .collect();
+        // 机器忙时有的线程起得晚，等到的已经是缓存：是不是只探测了一次，看下面的调用次数。
         for t in threads {
-            let (state, cached) = t.join().unwrap();
-            assert_eq!(state.logged_in, Some(true));
-            assert!(!cached);
+            assert_eq!(t.join().unwrap().0.logged_in, Some(true));
         }
         assert_eq!(runner.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
