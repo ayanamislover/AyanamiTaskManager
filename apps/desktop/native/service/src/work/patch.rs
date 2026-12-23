@@ -414,6 +414,7 @@ pub(crate) fn run(w: &mut Work<'_>, items: &[PatchItem]) -> Result<Value, Domain
         result["autoApplied"] = Value::Array(auto);
     }
     closeout.attach(&mut result);
+    super::reply::attach(w, &ids, &mut result)?;
     Ok(result)
 }
 
@@ -1582,6 +1583,7 @@ pub(crate) fn verify_and_complete(
         result["autoApplied"] = json!([{ "taskKey": key, "operations": ["start"] }]);
     }
     closeout.attach(&mut result);
+    super::reply::attach(w, std::slice::from_ref(&task.id), &mut result)?;
     Ok(result)
 }
 

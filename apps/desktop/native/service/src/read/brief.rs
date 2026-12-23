@@ -21,7 +21,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
 /// 分节名 → 载荷字段（2.x `briefSections`）。顺序也是 include 掩码的位序。
-const SECTIONS: [(&str, &[&str]); 13] = [
+const SECTIONS: [(&str, &[&str]); 14] = [
     ("objective", &["objective", "milestone"]),
     (
         "counts",
@@ -48,10 +48,12 @@ const SECTIONS: [(&str, &[&str]); 13] = [
     ("stale", &["stale"]),
     // ATM-T-1221：相关知识，只在有命中时出现。
     ("knowledge", &["knowledge"]),
+    // ATM-T-1338：用户在 ATM 里写的、还没有 Agent 看到的回复，只在有时出现。
+    ("replies", &["replies"]),
 ];
 
 /// 装不下时的丢弃顺序（越靠前越先丢）。
-const DROP_ORDER: [&str; 13] = [
+const DROP_ORDER: [&str; 14] = [
     "artifacts",
     "records",
     "knowledge",
@@ -65,6 +67,7 @@ const DROP_ORDER: [&str; 13] = [
     "task",
     "current",
     "handoff",
+    "replies",
 ];
 
 const ALWAYS: [&str; 3] = ["truncated", "project", "seq"];
@@ -664,6 +667,13 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     {
         next.push(action.to_owned());
     }
+    // 用户刚回了话、没人接着的，最先接。
+    let replies = crate::work::reply::unseen(tx, pid, &cx.p.keys, None, 3)?;
+    for r in replies.iter().filter(|r| r["status"] == "READY") {
+        if let Some(k) = r["key"].as_str().filter(|k| !next.iter().any(|n| n == k)) {
+            next.push(k.to_owned());
+        }
+    }
     // 自己丢下的、能直接 start 接着做的无主任务排在新任务前面：先把干了一半的收掉，再开新的。
     for s in stale.iter().filter(|s| s.mine && s.resumable) {
         if !next.contains(&s.key) {
@@ -680,6 +690,12 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
         .iter()
         .map(|s| (s.key.clone(), s.title.clone()))
         .chain(ready_titled)
+        .chain(replies.iter().filter_map(|r| {
+            Some((
+                r["key"].as_str()?.to_owned(),
+                r["title"].as_str()?.to_owned(),
+            ))
+        }))
         .filter(|(k, _)| next.contains(k))
         .map(|(k, title)| (k, json!(title)))
         .collect();
@@ -730,6 +746,9 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     // 空的不写：它在丢弃顺序里排第一，留着只会让回执多一段 omitted_sections。
     if !artifacts.is_empty() {
         m.insert("artifacts".into(), Value::Array(artifacts));
+    }
+    if !replies.is_empty() {
+        m.insert("replies".into(), Value::Array(replies));
     }
     if !knowledge.is_empty() {
         m.insert("knowledge".into(), Value::Array(knowledge));
@@ -1288,6 +1307,7 @@ impl Service {
                 "nextTitles",
                 "stale",
                 "knowledge",
+                "replies",
             ] {
                 m.remove(k);
             }
@@ -1463,7 +1483,7 @@ impl Service {
                 Value::Object(m) => m,
                 _ => Map::new(),
             };
-            let minimal: [&'static str; 4] = ["counts", "next", "current", "handoff"];
+            let minimal: [&'static str; 5] = ["counts", "next", "current", "handoff", "replies"];
             let selected = if mode == BeginBrief::Minimal {
                 pick(&payload, &minimal)
             } else {

@@ -198,6 +198,12 @@ pub const OPS: &[Op] = &[
         indexed: false,
     },
     Op {
+        operation: crate::work::REPLY_OPERATION,
+        capabilities: &[C::WorkPatch],
+        targets: &[Project],
+        indexed: false,
+    },
+    Op {
         operation: crate::work::CHECKLIST_OPERATION,
         capabilities: &[C::ChecklistUpdate],
         targets: &[Project],

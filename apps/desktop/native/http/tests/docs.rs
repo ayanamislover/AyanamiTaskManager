@@ -562,6 +562,10 @@ const ACK_EXTRA: &[(&str, &str)] = &[
         "自动补了 `start` 时出现：`[{task_key, operations}]`。",
     ),
     (
+        "replies",
+        "用户在 ATM 窗口里回复了这个任务，你还没看过：`[{task_key, question, reply, at}]`，`reply` 是原话。只给一次；没动任务之前在 brief 的 `replies` 里也看得到。",
+    ),
+    (
         "parents_closed",
         "这次写入让父任务的子任务全部结束，父任务没有验收条件，已一并自动完成：`[{task_key, title}]`，逐级向上。之后再给它建子任务会自动重新打开。",
     ),
@@ -592,7 +596,7 @@ const ACK_EXTRA: &[(&str, &str)] = &[
 ];
 
 /// 不靠一次简单调用就能触发的字段（有各自的专门用例），不要求在样本里出现。
-const ACK_UNSAMPLED: &[&str] = &["merges"];
+const ACK_UNSAMPLED: &[&str] = &["merges", "replies"];
 
 const ENTITY_FIELDS: &[&str] = &[
     "entity_type",

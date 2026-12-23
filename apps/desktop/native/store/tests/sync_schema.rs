@@ -303,8 +303,10 @@ fn every_table_is_covered_by_the_external_change_evidence() {
         "classify these tables: {unclassified:?}"
     );
     // 后来的表：证据触发器逐字出现在建它的迁移里。
-    let later = atm_store::sync_schema::later_triggers_sql();
-    assert!(MIGRATIONS.iter().any(|m| m.sql.contains(&later)));
+    for t in atm_store::sync_schema::WATCHED_LATER {
+        let later = atm_store::sync_schema::later_triggers_sql(t);
+        assert!(MIGRATIONS.iter().any(|m| m.sql.contains(&later)), "{t}");
+    }
     // 清单里的表都真的存在、没有重复。
     let all: BTreeSet<&str> = tables.iter().map(String::as_str).collect();
     let watched: BTreeSet<&str> = atm_store::sync_schema::WATCHED.iter().copied().collect();

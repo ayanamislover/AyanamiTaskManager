@@ -55,7 +55,7 @@ pub(crate) fn entities(operation: &str, r: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     let null = Value::Null;
     match operation {
-        "work.create.batch" | "work.patch.batch" | "work.shelve" => {
+        "work.create.batch" | "work.patch.batch" | "work.shelve" | "work.reply" => {
             for item in r["items"].as_array().into_iter().flatten() {
                 add(
                     &mut out,

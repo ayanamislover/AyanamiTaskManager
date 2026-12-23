@@ -394,6 +394,10 @@ pub(crate) fn task_view(cx: &Ctx<'_>, t: &TaskRow, view: TaskView) -> Result<Val
         "blockedReason": t.blocked_reason,
     });
     extend(&mut v, extra);
+    let replies = crate::work::reply::unseen(cx.tx, &cx.p.id, &cx.p.keys, Some(&t.id), 3)?;
+    if !replies.is_empty() {
+        v["replies"] = Value::Array(replies);
+    }
     if view == TaskView::Full {
         let full = json!({
             "description": t.description,

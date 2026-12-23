@@ -67,6 +67,7 @@ pub const PROJECT_TABLES_HANDLED_ELSEWHERE: &[(&str, &str)] = &[
     ("project_paths", "kept (registry)"),
     ("saved_views", "kept (user preference)"),
     ("work_item_shelf", "kept (user preference)"),
+    ("work_item_replies", "kept (delivery state)"),
     ("project_restore_requests", "kept (lifecycle requests)"),
     ("legacy_backups", "kept (2.x backup catalog)"),
 ];

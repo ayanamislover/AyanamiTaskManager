@@ -45,6 +45,7 @@ fn title_of(kind: &str) -> Option<&'static str> {
         "work.relations_changed" => "调整任务关系",
         "work.released" => "释放任务",
         "work.reopened" => "重新打开任务",
+        "work.replied" => "回复 Agent",
         "work.shelved" => "搁置任务",
         "work.started" => "开始任务",
         "work.unshelved" => "取消搁置",
@@ -125,6 +126,7 @@ fn work_detail(kind: &str, key: &str, payload: &Map<String, Value>) -> String {
         "work.waiting" => format!("{label} 进入等待{}", colon(summary)),
         "work.cancelled" => format!("取消任务 {label}"),
         "work.reopened" => format!("重新打开 {label}"),
+        "work.replied" => format!("回复 {label}{}", colon(summary)),
         "work.shelved" if payload.get("auto") == Some(&Value::Bool(true)) => format!(
             "自动搁置 {} 个 {} 天没动过的任务",
             payload.get("count").and_then(Value::as_i64).unwrap_or(0),

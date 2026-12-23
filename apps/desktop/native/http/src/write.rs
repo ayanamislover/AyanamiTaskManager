@@ -27,7 +27,7 @@ use atm_service::read::BeginBrief;
 use atm_service::session::{BeginRequest, EndRequest, Outcome, Resume};
 use atm_service::work::{
     ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle, CompleteChecklist, CreateItem,
-    EditFields, ExpectedFields, NewChecklist, PatchItem, ReviewRequest, ReviewSubmit,
+    EditFields, ExpectedFields, NewChecklist, PatchItem, ReplyRequest, ReviewRequest, ReviewSubmit,
     ShelveRequest, Target, Verdict, VerifyAndComplete,
 };
 use atm_service::write::Written;
@@ -315,6 +315,17 @@ impl Surface {
                     .map(|x| json!({"task_key": x["taskKey"], "operations": x["operations"]}))
                     .collect();
                 m.insert("auto_applied".into(), Value::Array(auto));
+            }
+            // ATM-T-1338：用户在 ATM 里写的回复，第一次动这个任务时交给 Agent。
+            if let Some(Value::Array(replies)) = r.get("replies") {
+                let replies: Vec<Value> = replies
+                    .iter()
+                    .map(|x| {
+                        json!({"task_key": x["key"], "question": x["question"],
+                               "reply": x["reply"], "at": x["at"]})
+                    })
+                    .collect();
+                m.insert("replies".into(), Value::Array(replies));
             }
             // ATM-T-1335：最后一个子任务结束时父任务的去向。
             if let Some(Value::Array(closed)) = r.get("parentsClosed") {
@@ -645,6 +656,14 @@ impl Surface {
             }
             op @ ("checklist" | "checklist_single" | "checklist_batch") => {
                 self.checklist(p, &place, &first, op, flat)
+            }
+            "reply" => {
+                let req = ReplyRequest {
+                    task_key: first.str("task_key").unwrap_or_default(),
+                    text: first.str("reply").unwrap_or_default(),
+                };
+                let written = self.svc.reply_work_item(p, &place.target, req)?;
+                self.ack(&place, "work.reply", &written)
             }
             op @ ("shelve" | "unshelve") => {
                 let req = ShelveRequest {
@@ -1077,6 +1096,7 @@ pub const COMPOSITE: &[&str] = &[
     "checklist_batch",
     "shelve",
     "unshelve",
+    "reply",
 ];
 
 /// 每条 item 都能写的字段。`note` 记成这个任务的一条进度（review_request 的是重新评估）：有的操作收、有的不收，
@@ -1095,6 +1115,7 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
         "block" => (&["blocked_reason"], &["blocked_reason"]),
         "wait_agent" | "wait_user" => (&["waiting_for"], &["waiting_for"]),
         "complete" => (&["evidence", "checklist"], &[]),
+        "reply" => (&["reply"], &["reply"]),
         "cancel" => (&["cancel_reason", "duplicate_of", "superseded_by"], &[]),
         "edit" => (
             &[

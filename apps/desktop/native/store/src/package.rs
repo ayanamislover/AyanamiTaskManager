@@ -88,6 +88,10 @@ pub const NOT_PACKAGED: &[(&str, &str)] = &[
     ("saved_views", "user preferences"),
     ("work_item_shelf", "how this computer sorts its tasks"),
     (
+        "work_item_replies",
+        "delivery state of replies; the text is a progress update",
+    ),
+    (
         "project_restore_requests",
         "lifecycle requests of the original project",
     ),

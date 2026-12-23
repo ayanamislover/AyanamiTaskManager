@@ -512,6 +512,7 @@ pub const PROJECT_ROWS: &[&str] = &[
     "saved_views",
     "search_docs",
     "work_item_shelf",
+    "work_item_replies",
 ];
 
 /// Delete the *live* project. The caller must already have checked lifecycle, confirmation and

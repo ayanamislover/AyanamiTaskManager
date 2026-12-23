@@ -322,7 +322,7 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 | `shelve` | — | 是 |
 | `unshelve` | — | 是 |
 
-只能单条的操作不放进多条的 `items`，也不收 `takeover_stale`。旧名 `checklist_single`、`checklist_batch` 照收，等同于 `checklist`（按条数分派）。
+只能单条的操作不放进多条的 `items`，也不收 `takeover_stale`。旧名 `checklist_single`、`checklist_batch`、`reply` 照收，等同于 `checklist`（按条数分派）。
 
 <!-- prettier-ignore-end -->
 
@@ -350,6 +350,7 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 | `details_cursor` | 按需 | 只在 `entities_truncated` 为 `true` 时出现：可以原样执行的 `atm_search` 调用，回查这次写入的全部实体。 |
 | `normalized` | 按需 | 参数里用了别名或非规范写法时出现：`[{from, to}]`，说明改成了哪个规范名。下次直接用规范名。 |
 | `auto_applied` | 按需 | 自动补了 `start` 时出现：`[{task_key, operations}]`。 |
+| `replies` | 按需 | 用户在 ATM 窗口里回复了这个任务，你还没看过：`[{task_key, question, reply, at}]`，`reply` 是原话。只给一次；没动任务之前在 brief 的 `replies` 里也看得到。 |
 | `parents_closed` | 按需 | 这次写入让父任务的子任务全部结束，父任务没有验收条件，已一并自动完成：`[{task_key, title}]`，逐级向上。之后再给它建子任务会自动重新打开。 |
 | `parents_ready` | 按需 | 子任务全部结束、父任务还等你核对验收：`[{task_key, title, acceptance, acceptance_total, next}]`。满足就照 `next` 发 `complete`（带 `evidence`）。 |
 | `refs` | 按需 | `atm_task_create`：本批序号（`"1"` 起）与 `client_ref` 到任务 key 的对照。 |

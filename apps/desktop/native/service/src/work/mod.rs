@@ -15,6 +15,7 @@ mod graph;
 pub(crate) mod import;
 mod patch;
 pub(crate) mod planning;
+pub(crate) mod reply;
 pub(crate) mod review;
 pub(crate) mod shelf;
 
@@ -28,6 +29,7 @@ pub(crate) use patch::{auto_start_for_progress, claim_not_owned, invalid_transit
 pub use planning::{
     MILESTONE_OPERATION, MilestoneRequest, OBJECTIVE_OPERATION, ObjectiveRequest, PublishRequest,
 };
+pub use reply::{REPLY_MAX, REPLY_OPERATION, ReplyRequest};
 pub use review::{Hashes, ReviewRequest, ReviewSubmit, Verdict};
 pub use shelf::{AUTO_SHELVE_DAYS, SHELVE_OPERATION, ShelveRequest};
 

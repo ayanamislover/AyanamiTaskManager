@@ -42,6 +42,7 @@ pub(crate) fn operation_of(tool: &str, a: &Args<'_>) -> Option<&'static str> {
                 Some("checklist" | "checklist_single") => work::CHECKLIST_OPERATION,
                 Some("checklist_batch") => work::CHECKLIST_BATCH_OPERATION,
                 Some("shelve" | "unshelve") => work::SHELVE_OPERATION,
+                Some("reply") => work::REPLY_OPERATION,
                 _ => work::PATCH_OPERATION,
             }
         }

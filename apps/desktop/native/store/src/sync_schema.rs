@@ -502,14 +502,12 @@ pub const WATCHED: &[&str] = &[
 ];
 
 /// 建同步表的迁移之后才加的表，同样整表覆盖：证据触发器随建表的那次迁移一起建（已发布的迁移文本不能改）。
-pub const WATCHED_LATER: &[&str] = &["work_item_shelf"];
+pub const WATCHED_LATER: &[&str] = &["work_item_shelf", "work_item_replies"];
 
-/// [`WATCHED_LATER`] 的证据触发器；`tests/sync_schema.rs` 核对它们逐字出现在后来的迁移里。
-pub fn later_triggers_sql() -> String {
+/// [`WATCHED_LATER`] 里一张表的证据触发器；`tests/sync_schema.rs` 核对它们逐字出现在建表的迁移里。
+pub fn later_triggers_sql(table: &str) -> String {
     let mut out = String::new();
-    for t in WATCHED_LATER {
-        touch_triggers(t, &mut out);
-    }
+    touch_triggers(table, &mut out);
     out
 }
 

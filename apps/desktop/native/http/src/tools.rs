@@ -425,7 +425,8 @@ pub const OPERATIONS: &[&str] = &[
     "shelve",
     "unshelve",
 ];
-const OLD_OPERATIONS: &[&str] = &["checklist_single", "checklist_batch"];
+/// 照收，不发布：旧名，以及只由用户在窗口里发出的 `reply`（ATM-T-1338）。
+const OLD_OPERATIONS: &[&str] = &["checklist_single", "checklist_batch", "reply"];
 const CHECKLIST_STATUS: &[&str] = &["TODO", "DOING", "DONE", "SKIPPED"];
 
 static CHECK_CHANGE: [Field; 4] = [
@@ -461,7 +462,7 @@ const CHECKLIST_CHANGES: Ty = Ty::List {
 };
 
 /// 一条 patch 的字段：所有 operation 共用一张表，哪个 operation 用哪些由 W4d 的映射层判。
-const PATCH_ITEM_LEN: usize = 33;
+const PATCH_ITEM_LEN: usize = 34;
 const fn patch_item() -> [Field; PATCH_ITEM_LEN] {
     [
         TASK_KEY.required(),
@@ -543,6 +544,13 @@ const fn patch_item() -> [Field; PATCH_ITEM_LEN] {
         Field::new("checklist_id", Ty::Text { max: 128 }).hidden(),
         Field::new("status", Ty::Enum(CHECKLIST_STATUS)).hidden(),
         Field::new("review_task_key", Ty::Str { max: 40 }).hidden(),
+        Field::new(
+            "reply",
+            Ty::Str {
+                max: atm_service::work::REPLY_MAX,
+            },
+        )
+        .hidden(),
     ]
 }
 

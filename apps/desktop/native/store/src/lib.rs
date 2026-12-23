@@ -92,6 +92,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "work_item_shelf",
         sql: include_str!("../migrations/0009_work_item_shelf.sql"),
     },
+    // 用户给 Agent 的回复（ATM-T-1338）。
+    Migration {
+        version: 10,
+        name: "work_item_replies",
+        sql: include_str!("../migrations/0010_work_item_replies.sql"),
+    },
 ];
 
 #[derive(Clone, Copy, Debug)]
