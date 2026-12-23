@@ -4,7 +4,8 @@ mod support;
 
 use atm_domain::work::{Operation, Status};
 use atm_service::read::BriefRequest;
-use atm_service::work::{CreateItem, PatchItem, VerifyAndComplete};
+use atm_service::session::{EndRequest, Outcome};
+use atm_service::work::{CreateItem, PatchItem, ReplyRequest, VerifyAndComplete};
 use serde_json::{Value, json};
 use support::*;
 
@@ -294,4 +295,123 @@ fn the_brief_lists_unstarted_parents_whose_children_are_done() {
     let s = stale();
     assert_eq!(s[0]["key"], parent.as_str());
     assert_eq!(s[0]["childrenDone"], true);
+}
+
+fn answer(w: &World, key: &str, text: &str) {
+    let req = ReplyRequest {
+        task_key: key.into(),
+        text: text.into(),
+        question: None,
+    };
+    w.svc
+        .reply_work_item(&user(), &w.target(None), req)
+        .unwrap();
+}
+
+/// 用户刚在父任务上回了话：不能跟着子任务关掉，原话和提醒在同一个回执里。
+#[test]
+fn a_parent_with_an_unheard_reply_is_handed_back_with_it() {
+    let w = world("closeout-reply");
+    // 提问的会话走了，另一个会话做完最后一个子任务。
+    let gone = w.task("问完就走的");
+    let c = under(&w, &gone, "子");
+    w.patch_as(
+        &agent(),
+        Some("SX"),
+        vec![wait(&gone, Operation::WaitUser, "支持 CSV 吗？")],
+    )
+    .unwrap();
+    w.exec("UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE id = 'SX'");
+    answer(&w, &gone, "要支持");
+    let r = done(&w, &c);
+    assert_eq!(status(&w, &gone), "READY");
+    assert_eq!(r["parentsReady"][0]["taskKey"], gone.as_str());
+    assert_eq!(r["replies"][0]["reply"], "要支持");
+    // 自己领着、自己问的：先看到回复再决定关不关。
+    let mine = w.task("边问边做的");
+    let c = under(&w, &mine, "子");
+    w.s1(wait(&mine, Operation::WaitUser, "方案一还是二？"))
+        .unwrap();
+    answer(&w, &mine, "用方案二");
+    let r = done(&w, &c);
+    assert_eq!(r["parentsReady"][0]["taskKey"], mine.as_str());
+    assert_eq!(r["replies"][0]["reply"], "用方案二");
+}
+
+/// 收工时写了下一步的父任务还有话没接上；用户自己开工的不归 Agent 关。
+#[test]
+fn a_parent_someone_is_working_on_is_not_closed() {
+    let w = world("closeout-handoff");
+    let paused = w.task("做到一半交接的");
+    let c = under(&w, &paused, "子");
+    w.patch_as(&agent(), Some("SX"), vec![p(&paused, Operation::Start)])
+        .unwrap();
+    w.svc
+        .end_session(
+            &agent(),
+            &w.target(Some("SX")),
+            EndRequest {
+                outcome: Outcome::Paused,
+                summary: "收工".into(),
+                next: vec!["跑全量回归".into()],
+                release_claims: true,
+                retirement_reason: None,
+                git: None,
+            },
+        )
+        .unwrap();
+    let r = done(&w, &c);
+    assert_eq!(status(&w, &paused), "IN_PROGRESS");
+    assert_eq!(r["parentsReady"][0]["handoffNext"], "跑全量回归");
+
+    let users = w.task("用户自己开工的");
+    let c = under(&w, &users, "子");
+    w.patch_as(
+        &user(),
+        None,
+        vec![p(&users, Operation::Start).version(w.version(&users))],
+    )
+    .unwrap();
+    let r = done(&w, &c);
+    assert!(r.get("parentsClosed").is_none() && r.get("parentsReady").is_none());
+    assert_eq!(status(&w, &users), "IN_PROGRESS");
+}
+
+/// 上面还挂着断线会话的过期领取：下一步带着能用的版本。
+#[test]
+fn the_reminder_carries_the_version_a_stale_claim_needs() {
+    let w = world("closeout-version");
+    let parent = judged(&w, "父");
+    let c = under(&w, &parent, "子");
+    w.patch_as(&agent(), Some("SX"), vec![p(&parent, Operation::Start)])
+        .unwrap();
+    w.exec("UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE id = 'SX'");
+    w.exec("UPDATE work_items SET claim_lease_until = '2000-01-01T00:00:00.000Z' WHERE claimed_by_session_id = 'SX'");
+    let r = done(&w, &c);
+    let version = r["parentsReady"][0]["version"].as_i64().unwrap();
+    w.s1(p(&parent, Operation::Complete).version(version))
+        .unwrap();
+}
+
+/// 自动关掉的父任务，照指南用 verify_and_complete 再收一次也不报错。
+#[test]
+fn verify_and_complete_accepts_an_automatically_closed_parent() {
+    let w = world("closeout-again-composite");
+    let parent = w.task("父");
+    done(&w, &under(&w, &parent, "子"));
+    let req = VerifyAndComplete {
+        task_key: parent.clone(),
+        expected_version: None,
+        note: Some("回归全绿".into()),
+    };
+    let r = w
+        .svc
+        .verify_and_complete(&agent(), &w.target(Some("S1")), req)
+        .unwrap()
+        .result;
+    assert_eq!(r["status"], "DONE");
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM progress_updates WHERE summary = '回归全绿'"),
+        1
+    );
 }

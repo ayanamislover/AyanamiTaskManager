@@ -339,13 +339,21 @@ impl Surface {
                 let ready: Vec<Value> = ready
                     .iter()
                     .map(|x| {
-                        json!({
+                        let mut v = json!({
                             "task_key": x["taskKey"],
                             "title": x["title"],
                             "acceptance": x["acceptance"],
                             "acceptance_total": x["acceptanceTotal"],
-                            "next": {"task_key": x["taskKey"], "operation": "complete"},
-                        })
+                        });
+                        if let Some(next) = x.get("handoffNext") {
+                            v["handoff_next"] = next.clone();
+                        } else if x.get("replied").is_none() {
+                            v["next"] = json!({"task_key": x["taskKey"], "operation": "complete"});
+                            if let Some(version) = x.get("version") {
+                                v["next"]["expected_version"] = version.clone();
+                            }
+                        }
+                        v
                     })
                     .collect();
                 m.insert("parents_ready".into(), Value::Array(ready));
@@ -661,6 +669,7 @@ impl Surface {
                 let req = ReplyRequest {
                     task_key: first.str("task_key").unwrap_or_default(),
                     text: first.str("reply").unwrap_or_default(),
+                    question: first.str("waiting_for"),
                 };
                 let written = self.svc.reply_work_item(p, &place.target, req)?;
                 self.ack(&place, "work.reply", &written)
@@ -1115,7 +1124,7 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
         "block" => (&["blocked_reason"], &["blocked_reason"]),
         "wait_agent" | "wait_user" => (&["waiting_for"], &["waiting_for"]),
         "complete" => (&["evidence", "checklist"], &[]),
-        "reply" => (&["reply"], &["reply"]),
+        "reply" => (&["reply", "waiting_for"], &["reply"]),
         "cancel" => (&["cancel_reason", "duplicate_of", "superseded_by"], &[]),
         "edit" => (
             &[

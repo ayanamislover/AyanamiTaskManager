@@ -204,6 +204,29 @@ fn waiting_on_an_agent_does_not_swallow_waiting_on_the_user() {
     assert_eq!(notices(&round)[0].task, Some(("ATM".to_owned(), k)));
 }
 
+/// 用户回了话，Agent 几分钟内在同一个任务上又问：照样提醒。
+#[test]
+fn a_second_question_after_a_reply_is_announced() {
+    let w = world("notify-again");
+    let mut observer = Observer::new();
+    observer.step(&w.svc, T);
+    let k = w.task("一问一答");
+    w.s1(wait(&k, Operation::WaitUser, "选哪个")).unwrap();
+    assert_eq!(notices(&observer.step(&w.svc, T).observations).len(), 1);
+    let req = atm_service::work::ReplyRequest {
+        task_key: k.clone(),
+        text: "第二个".into(),
+        question: None,
+    };
+    w.svc
+        .reply_work_item(&user(), &w.target(None), req)
+        .unwrap();
+    w.s1(wait(&k, Operation::WaitUser, "旧接口留不留")).unwrap();
+    let round = notices(&observer.step(&w.svc, T + MINUTE).observations);
+    assert_eq!(round.len(), 1, "{round:?}");
+    assert!(round[0].body.contains("旧接口留不留"), "{round:?}");
+}
+
 /// 说的不是某个任务的通知，点了不跳转。
 #[test]
 fn a_notice_about_a_session_or_a_backup_opens_no_task() {

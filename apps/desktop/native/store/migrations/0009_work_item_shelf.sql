@@ -10,15 +10,29 @@ CREATE TABLE work_item_shelf (
   PRIMARY KEY (project_id, work_item_id)
 );
 -- 一动就回来。放在触发器里：改状态、记进展、别的电脑同步过来的改动，哪条写入路径都漏不掉。
+-- 两种写入不算动：子任务结束带来的进度重算，和会话收工时放掉领取（CLAIMED 随之回到 READY）。
 CREATE TRIGGER work_item_shelf_wake AFTER UPDATE OF updated_at ON work_items
 WHEN OLD.updated_at IS NOT NEW.updated_at
+  AND NOT (OLD.status IS NEW.status AND (OLD.computed_progress IS NOT NEW.computed_progress OR OLD.progress_source IS NOT NEW.progress_source))
+  AND NOT (OLD.claimed_by_session_id IS NOT NULL AND NEW.claimed_by_session_id IS NULL
+           AND (OLD.status IS NEW.status OR (OLD.status = 'CLAIMED' AND NEW.status = 'READY')))
 BEGIN DELETE FROM work_item_shelf WHERE project_id = NEW.project_id AND work_item_id = NEW.id; END;
+-- 按项目恢复会整表重插进展，那不是新的动静。
 CREATE TRIGGER work_item_shelf_wake_progress AFTER INSERT ON progress_updates
+WHEN NOT EXISTS (SELECT 1 FROM restore_guard)
 BEGIN DELETE FROM work_item_shelf WHERE project_id = NEW.project_id AND work_item_id = NEW.work_item_id; END;
 -- 下面有任务重新动起来或新加了任务，上面两层跟着回来；子任务结束不算。
 CREATE TRIGGER work_item_shelf_wake_parent AFTER UPDATE OF updated_at, parent_id ON work_items
 WHEN NEW.parent_id IS NOT NULL AND NEW.status NOT IN ('DONE','CANCELLED')
-  AND (OLD.updated_at IS NOT NEW.updated_at OR OLD.parent_id IS NOT NEW.parent_id)
+  AND (OLD.parent_id IS NOT NEW.parent_id OR (OLD.updated_at IS NOT NEW.updated_at
+    AND NOT (OLD.status IS NEW.status AND (OLD.computed_progress IS NOT NEW.computed_progress OR OLD.progress_source IS NOT NEW.progress_source))
+    AND NOT (OLD.claimed_by_session_id IS NOT NULL AND NEW.claimed_by_session_id IS NULL
+             AND (OLD.status IS NEW.status OR (OLD.status = 'CLAIMED' AND NEW.status = 'READY')))))
+BEGIN DELETE FROM work_item_shelf WHERE project_id = NEW.project_id AND work_item_id IN (
+  NEW.parent_id, (SELECT p.parent_id FROM work_items p WHERE p.project_id = NEW.project_id AND p.id = NEW.parent_id)); END;
+-- 同步过来的新任务直接带着父任务插入，不经过上面的 UPDATE。
+CREATE TRIGGER work_item_shelf_wake_child AFTER INSERT ON work_items
+WHEN NEW.parent_id IS NOT NULL AND NEW.status NOT IN ('DONE','CANCELLED') AND NOT EXISTS (SELECT 1 FROM restore_guard)
 BEGIN DELETE FROM work_item_shelf WHERE project_id = NEW.project_id AND work_item_id IN (
   NEW.parent_id, (SELECT p.parent_id FROM work_items p WHERE p.project_id = NEW.project_id AND p.id = NEW.parent_id)); END;
 -- 外部修改的证据（`sync_schema::WATCHED_LATER`；由 `later_triggers_sql` 生成，`tests/sync_schema.rs` 核对）。

@@ -82,6 +82,11 @@ export function TaskDrawer({
       ]);
       notify(input.operation === "reply" ? d.reply.sent : d.notifyUpdated);
     },
+    // 回复没收下多半是 Agent 换了问题：读回新的问题，草稿留着。
+    onError: (_, input) =>
+      input.operation === "reply"
+        ? queryClient.invalidateQueries({ queryKey: ["task", project, taskKey] })
+        : undefined,
   });
   const check = useMutation({
     mutationFn: async (input: {
@@ -98,6 +103,7 @@ export function TaskDrawer({
       }),
     onSuccess: async () => {
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["tasks", "all"] }),
         queryClient.invalidateQueries({ queryKey: ["task", project, taskKey] }),
         queryClient.invalidateQueries({ queryKey: ["tasks", project] }),
         queryClient.invalidateQueries({ queryKey: ["reconciliation", project] }),
@@ -299,9 +305,13 @@ export function TaskDrawer({
               ) : null}
               {query.data!.status === "WAITING_USER" ? (
                 <TaskReplyForm
+                  key={taskKey}
                   pending={patch.isPending}
                   onSend={(reply, sent) =>
-                    patch.mutate({ operation: "reply", reply }, { onSuccess: sent })
+                    patch.mutate(
+                      { operation: "reply", reply, waitingFor: query.data!.waitingFor },
+                      { onSuccess: sent },
+                    )
                   }
                 />
               ) : null}

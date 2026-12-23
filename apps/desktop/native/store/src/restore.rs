@@ -372,6 +372,14 @@ fn restore_project_tx(tx: &Transaction<'_>, c: &ProjectCtx) -> Result<RestoreOut
         [a],
     )?;
 
+    // 回复的正文是一条进展：那条进展被退掉了，就不再递给 Agent（ATM-T-1338）。
+    tx.execute(
+        "DELETE FROM main.work_item_replies WHERE project_id = ?1 AND NOT EXISTS (
+           SELECT 1 FROM main.progress_updates u WHERE u.project_id = main.work_item_replies.project_id
+             AND u.work_item_id = main.work_item_replies.work_item_id AND u.created_at = main.work_item_replies.at)",
+        [a],
+    )?;
+
     // 2. 回执。
     let (tombstoned, revived) = settle_receipts(tx, "PROJECT", a, generation, &c.at)?;
 

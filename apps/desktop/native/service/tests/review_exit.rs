@@ -377,7 +377,21 @@ fn an_approved_last_review_settles_the_parent() {
         .unwrap();
     let work = r.result["items"][0]["key"].as_str().unwrap().to_owned();
     w.s1(p(&work, Operation::Complete)).unwrap();
-    w.round(&key, &checklist, Verdict::ChangesRequested);
+    let review = review_task(&w, &key);
+    let r = w.ask(request(&review, &checklist)).unwrap();
+    let request_key = r.result["request"]["key"].as_str().unwrap().to_owned();
+    let r = w
+        .answer(submit(
+            &request_key,
+            &review,
+            Verdict::ChangesRequested,
+            &[],
+        ))
+        .unwrap();
+    assert!(
+        r.result.get("parentsReady").is_none(),
+        "刚要求修改，不提可以关"
+    );
     assert_eq!(status(&w, &key), "READY");
     let review = review_task(&w, &key);
     let r = w.ask(request(&review, &checklist)).unwrap();

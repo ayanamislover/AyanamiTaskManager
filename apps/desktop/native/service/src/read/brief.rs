@@ -13,6 +13,7 @@ use super::delta;
 use super::lists::READY_SQL;
 use super::views::{self, TaskView};
 use super::{Ctx, db, too_large};
+use crate::work::shelf::SHELVED_SQL;
 use crate::write::{Service, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
@@ -188,8 +189,8 @@ fn parse_include(include: &[String]) -> Result<Vec<&'static str>, DomainError> {
     Ok(out)
 }
 
-/// 3.1 及以前不带 include 时的 mask：那时的 12 个分节全选（knowledge 分节之前）。
-const LEGACY_DEFAULT_MASK: i64 = (1 << 12) - 1;
+/// 旧版不带 include 时的 mask：3.1 及以前 12 个分节全选（knowledge 之前），3.9 及以前 13 个（replies 之前）。
+const LEGACY_DEFAULT_MASKS: [i64; 2] = [(1 << 12) - 1, (1 << 13) - 1];
 
 fn mask(include: &[&str]) -> i64 {
     SECTIONS
@@ -480,8 +481,8 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     let own_titled: Vec<(String, String)> = match &who {
         Some(w) => {
             let sql = format!(
-                "SELECT local_no, title FROM work_items WHERE project_id = ? AND claimed_by_session_id IN ({})
-                 AND status NOT IN ('DONE','CANCELLED') ORDER BY updated_at DESC, local_no DESC LIMIT 5",
+                "SELECT local_no, title FROM work_items w WHERE project_id = ? AND claimed_by_session_id IN ({})
+                 AND status NOT IN ('DONE','CANCELLED') AND NOT {SHELVED_SQL} ORDER BY updated_at DESC, local_no DESC LIMIT 5",
                 in_list(w.lineage.len())
             );
             let mut args: Vec<&dyn rusqlite::ToSql> = vec![pid];
@@ -505,7 +506,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
             let sources = pending_sources(cx, w)?;
             let agent = w.agent.clone().unwrap_or_default();
             let sql = format!(
-                "SELECT {} FROM work_items w WHERE w.project_id = ? AND w.status NOT IN ('DONE','CANCELLED')
+                "SELECT {} FROM work_items w WHERE w.project_id = ? AND w.status NOT IN ('DONE','CANCELLED') AND NOT {SHELVED_SQL}
                    AND (w.claimed_by_session_id IN ({lin}) OR (w.assignee_agent_id = ?
                         -- ATM-T-1213：同一个 agent 的另一个活会话正领着的，不是「你的当前任务」。
                         AND NOT EXISTS (SELECT 1 FROM agent_sessions o WHERE o.project_id = w.project_id
@@ -668,10 +669,11 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
         next.push(action.to_owned());
     }
     // 用户刚回了话、没人接着的，最先接。
-    let replies = crate::work::reply::unseen(tx, pid, &cx.p.keys, None, 3)?;
-    for r in replies.iter().filter(|r| r["status"] == "READY") {
-        if let Some(k) = r["key"].as_str().filter(|k| !next.iter().any(|n| n == k)) {
-            next.push(k.to_owned());
+    let lineage = who.as_ref().map_or(&[][..], |w| w.lineage.as_slice());
+    let replies = crate::work::reply::heard(tx, pid, &cx.p.keys, lineage)?;
+    for r in replies.iter().filter(|r| r.startable) {
+        if !next.contains(&r.key) {
+            next.push(r.key.clone());
         }
     }
     // 自己丢下的、能直接 start 接着做的无主任务排在新任务前面：先把干了一半的收掉，再开新的。
@@ -690,12 +692,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
         .iter()
         .map(|s| (s.key.clone(), s.title.clone()))
         .chain(ready_titled)
-        .chain(replies.iter().filter_map(|r| {
-            Some((
-                r["key"].as_str()?.to_owned(),
-                r["title"].as_str()?.to_owned(),
-            ))
-        }))
+        .chain(replies.iter().map(|r| (r.key.clone(), r.title.clone())))
         .filter(|(k, _)| next.contains(k))
         .map(|(k, title)| (k, json!(title)))
         .collect();
@@ -748,7 +745,13 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
         m.insert("artifacts".into(), Value::Array(artifacts));
     }
     if !replies.is_empty() {
-        m.insert("replies".into(), Value::Array(replies));
+        // 默认上限只有 1200 字：两条够说明情况，其余的任务已经排在 next 里。
+        let views = replies
+            .iter()
+            .take(2)
+            .map(crate::work::reply::Heard::view)
+            .collect();
+        m.insert("replies".into(), Value::Array(views));
     }
     if !knowledge.is_empty() {
         m.insert("knowledge".into(), Value::Array(knowledge));
@@ -1341,18 +1344,13 @@ impl Service {
             let decoded = match &r.cursor {
                 Some(t) => {
                     let c = decode(cx, t)?;
-                    // 默认（不带 include）的 mask 是“全部分节”，加了 knowledge 分节之后从 12 位变成 13 位。
-                    // 3.1 及以前签发的默认游标绑的是 12 位的全选（peer ATM-T-1218 r1 F1）：同一请求不带 include
-                    // 时也认它，签名、期限、session、task_key、since_seq 照旧核对。
+                    // 默认（不带 include）的 mask 是“全部分节”，每加一个分节就多一位。旧版签发的默认游标绑的是
+                    // 当时的全选（peer ATM-T-1218 r1 F1）：同一请求不带 include 时也认它，签名、期限、session、
+                    // task_key、since_seq 照旧核对。
                     let legacy = include.is_empty()
-                        && c.target
-                            == target_hash(
-                                cx,
-                                &Target {
-                                    mask: LEGACY_DEFAULT_MASK,
-                                    ..target
-                                },
-                            );
+                        && LEGACY_DEFAULT_MASKS
+                            .iter()
+                            .any(|&mask| c.target == target_hash(cx, &Target { mask, ..target }));
                     if c.target != target_hash(cx, &target) && !legacy {
                         return Err(cursor::target_mismatch("brief"));
                     }

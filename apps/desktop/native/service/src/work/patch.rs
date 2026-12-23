@@ -15,6 +15,7 @@ use super::checklist::CompleteChecklist;
 use super::closeout;
 use super::core::{SessionEffect, Task, Work, db, invalid_argument, validation, with_next};
 use super::graph::{self, GraphError};
+use super::shelf;
 use crate::write::internal;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::evidence::{self, Evidence, EvidenceSite};
@@ -372,6 +373,11 @@ pub(crate) fn run(w: &mut Work<'_>, items: &[PatchItem]) -> Result<Value, Domain
     let mut auto = Vec::new();
     let mut ended = Vec::new();
     for (index, item) in items.iter().enumerate() {
+        // 找不到任务的错误由 `apply` 报，那里带着是第几条。
+        let held = match (item.operation, w.load_by_key(&item.task_key)) {
+            (Operation::Complete | Operation::Cancel, Ok(task)) => shelf::held_above(w, &task.id)?,
+            _ => Vec::new(),
+        };
         let outcome = apply(w, &relay, item).map_err(|e| {
             if items.len() > 1 {
                 e.detail("item_index", index)
@@ -379,6 +385,7 @@ pub(crate) fn run(w: &mut Work<'_>, items: &[PatchItem]) -> Result<Value, Domain
                 e
             }
         })?;
+        shelf::put_back(w, held)?;
         relay.insert(outcome.task_id.clone(), outcome.version);
         if let Some(m) = outcome.merge {
             merges.push(m);
@@ -413,8 +420,7 @@ pub(crate) fn run(w: &mut Work<'_>, items: &[PatchItem]) -> Result<Value, Domain
     if !auto.is_empty() {
         result["autoApplied"] = Value::Array(auto);
     }
-    closeout.attach(&mut result);
-    super::reply::attach(w, &ids, &mut result)?;
+    closeout.attach(w, &ids, &mut result)?;
     Ok(result)
 }
 
@@ -1495,6 +1501,27 @@ pub(crate) fn verify_and_complete(
     let from_status = task.status();
     let from_version = task.version;
 
+    // 父任务刚被自动收口：和 `complete` 一样收下说明，不报错。
+    if from_status == Status::Done && closeout::auto_closed(w, &task.id)? {
+        if req.note.is_some() {
+            op_note(w, &task, &key, req.note.as_deref())?;
+            task.version += 1;
+            w.save(&task)?;
+            w.finish()?;
+        }
+        let item = w.view(&task.id)?;
+        return Ok(json!({
+            "taskKey": key,
+            "fromStatus": from_status.as_str(),
+            "status": Status::Done.as_str(),
+            "fromVersion": from_version,
+            "taskVersion": item["version"],
+            "transitions": [],
+            "item": item,
+            "sequence": w.sequence,
+        }));
+    }
+
     // R1：verify_and_complete 改的是领取中的任务。
     let claim = task.claim();
     if let Err(e) = ownership::may_modify(claim, w.requester(&claim), w.now) {
@@ -1582,8 +1609,7 @@ pub(crate) fn verify_and_complete(
     if auto_applied {
         result["autoApplied"] = json!([{ "taskKey": key, "operations": ["start"] }]);
     }
-    closeout.attach(&mut result);
-    super::reply::attach(w, std::slice::from_ref(&task.id), &mut result)?;
+    closeout.attach(w, std::slice::from_ref(&task.id), &mut result)?;
     Ok(result)
 }
 

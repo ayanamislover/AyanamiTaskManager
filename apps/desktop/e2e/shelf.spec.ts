@@ -175,13 +175,20 @@ test("搁置整条线，各处不再提；在搁置页多选恢复，Agent 一�
   await page.locator(".atm-sidebar").getByRole("button", { name: "工作区" }).click();
   await page.locator(".atm-sidebar").getByRole("button", { name: "搁置", exact: true }).click();
   for (const key of [line, stuck, other]) await expect(row(page, key)).toHaveCount(1);
-  // 点复选框只是选中，不打开任务。
+  // 点复选框只是选中，不打开任务；勾父任务带上它下面的。
+  const bar = page.locator(".atm-shelf-bar");
   await row(page, line).getByRole("checkbox").click();
   await expect(drawer(page)).toHaveCount(0);
-  await row(page, stuck).getByRole("checkbox").press("Space");
-  await expect(page.locator(".atm-shelf-bar")).toContainText("已选 2 项");
+  await expect(row(page, stuck).getByRole("checkbox")).toBeChecked();
+  await row(page, other).getByRole("checkbox").press("Space");
+  await expect(bar).toContainText("已选 3 项");
+  // 只看甲：没筛出来的不算在内。清空之后回到全部，不留一张空表。
+  await bar.getByRole("combobox", { name: "项目筛选" }).click();
+  await page.getByRole("option", { name: A.name }).click();
+  await expect(row(page, other)).toHaveCount(0);
+  await expect(bar).toContainText("已选 2 项");
   await page.screenshot({ path: resolve(shots, "shelf-light.png") });
-  await page.locator(".atm-shelf-bar").getByRole("button", { name: "恢复" }).click();
+  await bar.getByRole("button", { name: "恢复" }).click();
   await expect(row(page, line)).toHaveCount(0);
   await expect(row(page, stuck)).toHaveCount(0);
   await expect(row(page, other)).toHaveCount(1);
@@ -206,8 +213,8 @@ test("一次完成一批：没做完的说清差什么，其余照样关掉；�
   await open(page, "#shelf", "dark");
   const bar = page.locator(".atm-shelf-bar");
   await expect(bar.getByRole("button", { name: "完成", exact: true })).toBeDisabled();
-  for (const key of [parent, child, owing, single])
-    await row(page, key).getByRole("checkbox").click();
+  for (const key of [parent, owing, single]) await row(page, key).getByRole("checkbox").click();
+  await expect(row(page, child).getByRole("checkbox")).toBeChecked();
   await bar.getByRole("button", { name: "完成", exact: true }).click();
   await page.getByRole("button", { name: "完成", exact: true }).last().click();
   const failed = page.locator(".atm-shelf-failed");
@@ -238,4 +245,22 @@ test("最后一个子任务做完：没写验收的父任务自动完成，写�
     { task_key: judged, acceptance: ["截图看过"], next: { operation: "complete" } },
   ]);
   expect((await view(A.code, judged)).status).toBe("READY");
+
+  // 用户刚在父任务上回了话：不跟着关，原话和提醒在同一个回执里，也不给「照发就能关」的下一步。
+  const asked = await task(A.code, "问过话的父任务");
+  const third = await task(A.code, "丙", { parent: asked });
+  await asAgent(A.code, { taskKey: asked, operation: "wait_user", waitingFor: "支持 CSV 吗？" });
+  const answer = { taskKey: asked, operation: "reply", reply: "要支持" };
+  const stale = { ...answer, waitingFor: "支持 Excel 吗？" };
+  const refused = await api.post(`${apiUrl}/projects/${A.code}/ui/work-items/patch`, {
+    data: { opId: op(), items: [stale] },
+  });
+  expect(refused.status()).toBe(409);
+  expect(await refused.text()).toContain("支持 CSV 吗？");
+  await asUser(A.code, { ...answer, waitingFor: "支持 CSV 吗？" });
+  const told = await asAgent(A.code, { taskKey: third, operation: "complete" });
+  expect(told.parents_closed).toBeUndefined();
+  expect(told.parents_ready).toMatchObject([{ task_key: asked }]);
+  expect(told.parents_ready[0].next).toBeUndefined();
+  expect(told.replies).toMatchObject([{ task_key: asked, reply: "要支持" }]);
 });

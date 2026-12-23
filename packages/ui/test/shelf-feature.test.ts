@@ -11,7 +11,12 @@ import {
   SHELVED_FILTER,
   filterProjectTasks,
 } from "../src/features/project-task-controls.js";
-import { runShelfAction, shelfOrder, type ShelfTask } from "../src/features/shelf-actions.js";
+import {
+  runShelfAction,
+  shelfOrder,
+  toggleLine,
+  type ShelfTask,
+} from "../src/features/shelf-actions.js";
 import { TaskDrawer } from "../src/features/task-drawer.js";
 import { taskFromRoute } from "../src/routes/use-app-route.js";
 
@@ -129,6 +134,16 @@ describe("批量处置搁置的任务", () => {
     const outcome = await runShelfAction(client, "complete", line);
     expect(outcome).toEqual({ done: 3, failed: [] });
     expect(calls.map((call) => call.item.taskKey)).toEqual(["G"]);
+  });
+
+  it("勾父任务带上整条线，去掉子任务连上面的一起去掉，别的不动", () => {
+    const all = [...line, task("X")];
+    const picked = toggleLine(all, new Set(["X"]), line[0]!);
+    expect([...picked].sort()).toEqual(["C", "G", "P", "X"]);
+    expect([...toggleLine(all, picked, line[1]!)].sort()).toEqual(["G", "X"]);
+    expect([...toggleLine(all, new Set(), line[2]!)]).toEqual(["G"]);
+    const loop = [task("A", { parentId: "B" }), task("B", { parentId: "A" })];
+    expect(toggleLine(loop, new Set(), loop[0]!).size).toBe(2);
   });
 
   it("取消带版本与原因；恢复什么都不多带", async () => {

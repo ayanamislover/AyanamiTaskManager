@@ -6,7 +6,8 @@ use atm_domain::principal::{JobId, Principal};
 use atm_domain::time::Timestamp;
 use atm_domain::work::Operation;
 use atm_service::read::{BriefRequest, ReconcileRequest, TaskListRequest, TaskSort};
-use atm_service::work::{AUTO_SHELVE_DAYS, CreateItem, ShelveRequest};
+use atm_service::session::{EndRequest, Outcome};
+use atm_service::work::{AUTO_SHELVE_DAYS, CreateItem, PatchItem, ShelveRequest};
 use atm_service::write::Written;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -251,13 +252,26 @@ fn idle_lines_are_shelved_after_a_month() {
     let old = w.task("老的");
     let busy = w.task("老父任务");
     under(&w, &busy, "新动的子任务");
-    under(&w, &busy, "老的子任务");
+    // 上面还在推进：没轮到的留着，做到一半丢下的收走。
+    let later = under(&w, &busy, "没轮到的");
+    under(&w, &later, "没轮到的下一层");
+    let dropped = under(&w, &busy, "老的子任务");
+    w.s1(block(&dropped, "等硬件")).unwrap();
+    w.exec("UPDATE work_items SET claimed_by_session_id = NULL, claim_lease_until = NULL WHERE title = '老的子任务'");
     let held = w.task("有人领着");
     w.s1(p(&held, Operation::Start)).unwrap();
     let done = w.task("早做完的");
     w.s1(p(&done, Operation::Complete)).unwrap();
     w.task("刚建的");
-    for t in ["老的", "老父任务", "老的子任务", "有人领着", "早做完的"] {
+    for t in [
+        "老的",
+        "老父任务",
+        "没轮到的",
+        "没轮到的下一层",
+        "老的子任务",
+        "有人领着",
+        "早做完的",
+    ] {
         age(&w, t, AUTO_SHELVE_DAYS + 1);
     }
     assert_eq!(sweep(&w), 2);
@@ -284,4 +298,104 @@ fn idle_lines_are_shelved_after_a_month() {
     w.exec("DELETE FROM work_item_shelf");
     w.exec("UPDATE projects SET lifecycle = 'ARCHIVED' WHERE id = 'PA'");
     assert_eq!(sweep(&w), 0);
+}
+
+/// 子任务做完、会话收工放掉领取，都不是父任务或它自己有了动静：照样搁着。
+#[test]
+fn bookkeeping_does_not_bring_a_task_back() {
+    let w = world("shelf-quiet");
+    let top = w.task("线");
+    let mid = under(&w, &top, "中间层");
+    let a = under(&w, &mid, "甲");
+    under(&w, &mid, "乙");
+    shelve(&w, &top, true);
+    w.patch_as(
+        &user(),
+        None,
+        vec![p(&a, Operation::Complete).version(w.version(&a))],
+    )
+    .unwrap();
+    assert_ne!(w.col(&mid, "computed_progress"), json!(0.0));
+    assert_eq!(shelved(&w), titles(&["线", "中间层", "乙"]));
+
+    let asking = w.task("在等回复");
+    w.s1(wait(&asking, Operation::WaitUser, "选哪个？"))
+        .unwrap();
+    let claimed = w.task("刚领的");
+    w.s1(p(&claimed, Operation::Claim)).unwrap();
+    for k in [&asking, &claimed] {
+        shelve(&w, k, true);
+    }
+    w.svc
+        .end_session(
+            &agent(),
+            &w.target(Some("S1")),
+            EndRequest {
+                outcome: Outcome::Paused,
+                summary: "收工".into(),
+                next: vec!["回头再看".into()],
+                release_claims: true,
+                retirement_reason: None,
+                git: None,
+            },
+        )
+        .unwrap();
+    assert!(w.col(&asking, "claimed_by_session_id").is_null());
+    assert!(
+        shelved(&w).is_superset(&titles(&["在等回复", "刚领的"])),
+        "{:?}",
+        shelved(&w)
+    );
+    // 同一个 Agent 再开工：搁置的不是它的当前任务，也不带着上次的交接。
+    w.exec("UPDATE agent_sessions SET connection_state = 'ONLINE' WHERE id = 'S2'");
+    let r = BriefRequest {
+        session: Some("S2".into()),
+        max_chars: 5000,
+        ..BriefRequest::default()
+    };
+    let b = w.svc.brief(&agent(), "ATM", &r).unwrap();
+    assert!(b["currentTask"].is_null() && b["handoff"].is_null(), "{b}");
+    assert_eq!(b["own"], json!([]));
+}
+
+/// 别的电脑同步来的新子任务直接带着父任务插入，也算这条线动了。
+#[test]
+fn a_synced_child_brings_the_line_back() {
+    let w = world("shelf-synced");
+    let top = w.task("线");
+    let mid = under(&w, &top, "中间层");
+    shelve(&w, &top, true);
+    let columns = w.scalar("SELECT group_concat(name) FROM pragma_table_info('work_items') WHERE name NOT IN ('id', 'local_no', 'parent_id')");
+    let columns = columns.as_str().unwrap();
+    w.exec(&format!(
+        "INSERT INTO work_items (id, local_no, parent_id, {columns}) SELECT 'SYNCED', 900, id, {columns} FROM work_items WHERE title = '中间层'"
+    ));
+    assert!(shelved(&w).is_empty(), "{mid}: {:?}", shelved(&w));
+}
+
+/// 搁置页「完成」要清的旧账：断线会话问过话、领取早过期的任务，用户能直接完成；还在线领着的照样拒绝。
+#[test]
+fn the_user_can_complete_a_task_a_lost_session_still_holds() {
+    let w = world("shelf-takeover");
+    let ask = |title: &str| {
+        let key = w.task(title);
+        w.patch_as(
+            &agent(),
+            Some("SX"),
+            vec![wait(&key, Operation::WaitUser, "选哪个？")],
+        )
+        .unwrap();
+        shelve(&w, &key, true);
+        key
+    };
+    let complete = |key: &str| PatchItem {
+        takeover_stale: true,
+        ..p(key, Operation::Complete).version(w.version(key))
+    };
+    let (old, live) = (ask("断线前问的"), ask("还在线问的"));
+    assert!(w.patch_as(&user(), None, vec![complete(&live)]).is_err());
+    w.exec("UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE id = 'SX'");
+    w.exec("UPDATE work_items SET claim_lease_until = '2000-01-01T00:00:00.000Z' WHERE title = '断线前问的'");
+    w.patch_as(&user(), None, vec![complete(&old)]).unwrap();
+    assert_eq!(status(&w, &old), "DONE");
 }

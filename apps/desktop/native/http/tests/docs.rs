@@ -502,7 +502,7 @@ fn task_patch_operations() -> String {
     let old: Vec<&str> = COMPOSITE
         .iter()
         .copied()
-        .filter(|op| !tools::OPERATIONS.contains(op))
+        .filter(|op| op.starts_with("checklist") && !tools::OPERATIONS.contains(op))
         .collect();
     out.push_str(&format!(
         "\n只能单条的操作不放进多条的 `items`，也不收 `takeover_stale`。旧名 {} 照收，等同于 `checklist`（按条数分派）。\n",
@@ -563,7 +563,7 @@ const ACK_EXTRA: &[(&str, &str)] = &[
     ),
     (
         "replies",
-        "用户在 ATM 窗口里回复了这个任务，你还没看过：`[{task_key, question, reply, at}]`，`reply` 是原话。只给一次；没动任务之前在 brief 的 `replies` 里也看得到。",
+        "用户在 ATM 窗口里回复了这个任务，你还没看过：`[{task_key, question, reply, at}]`，`reply` 是原话。只给一次；没动任务之前在 brief 的 `replies` 里也看得到（截短的）。",
     ),
     (
         "parents_closed",
@@ -571,7 +571,7 @@ const ACK_EXTRA: &[(&str, &str)] = &[
     ),
     (
         "parents_ready",
-        "子任务全部结束、父任务还等你核对验收：`[{task_key, title, acceptance, acceptance_total, next}]`。满足就照 `next` 发 `complete`（带 `evidence`）。",
+        "子任务全部结束、父任务等你核对：`[{task_key, title, acceptance, acceptance_total, next}]`。满足就照 `next` 发 `complete`（带 `evidence`）。没有 `next` 说明它自己还有事：`handoff_next` 是上次收工留下的下一步，用户刚回的话在 `replies` 里，做完再关。",
     ),
     (
         "refs",

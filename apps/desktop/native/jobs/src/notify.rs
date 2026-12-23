@@ -186,6 +186,13 @@ impl Observer {
                 if !project.active {
                     return None;
                 }
+                // 用户刚回了话：同一个任务接着再问，照样提醒。
+                if event.kind == "work.replied" {
+                    let task = event.key.as_deref().unwrap_or_default();
+                    self.dedup
+                        .remove(&format!("{}:work.waiting:true:{task}", project.code));
+                    return None;
+                }
                 let title = project_title(&event.kind, event.asks_user)?;
                 if !should_notify(mode, &event.kind, event.asks_user) {
                     return None;

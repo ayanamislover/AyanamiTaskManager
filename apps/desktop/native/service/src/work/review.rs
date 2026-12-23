@@ -642,6 +642,7 @@ pub(crate) fn request(w: &mut Work<'_>, req: &ReviewRequest) -> Result<Value, Do
     if let Some(m) = out.as_object_mut() {
         m.extend(extra);
     }
+    super::reply::attach(w, std::slice::from_ref(&parent.id), &mut out)?;
     Ok(out)
 }
 
@@ -1014,7 +1015,8 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
     )?;
     // 4. 父任务链统一重算一次（C-21）。
     w.recompute_from(&parent.id);
-    let closeout = super::closeout::settle(w, [parent.id.clone()])?;
+    // 要求修改的，父任务的活还没完。
+    let closeout = super::closeout::settle(w, req.verdict.approves().then(|| parent.id.clone()))?;
     w.finish()?;
 
     // 5. 提交行：版本取事务里的最终值。
@@ -1078,6 +1080,6 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
     if auto_started {
         out["autoApplied"] = json!([{ "taskKey": review_key, "operations": ["start"] }]);
     }
-    closeout.attach(&mut out);
+    closeout.attach(w, std::slice::from_ref(&review.id), &mut out)?;
     Ok(out)
 }

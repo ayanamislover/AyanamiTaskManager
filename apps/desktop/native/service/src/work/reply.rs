@@ -4,8 +4,12 @@
 //! - 没被看到的回复列在 brief 的 `replies` 里；Agent 第一次写这个任务时回执再带一次原话，从此算收到。
 
 use super::Target;
+use super::closeout::holder_online;
 use super::core::{NewProgress, Work, db};
+use super::patch::lineage_holds;
+use super::shelf::SHELVED_SQL;
 use crate::fp::JsValue;
+use crate::read::lists::READY_SQL;
 use crate::write::{Family, FpInput, Service, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
@@ -18,11 +22,15 @@ use serde_json::{Value, json};
 
 pub const REPLY_OPERATION: &str = "work.reply";
 pub const REPLY_MAX: usize = 4000;
+/// 一次最多交多少条；更多的下一次写再给。
+const SHOWN: i64 = 10;
 
 #[derive(Clone, Debug)]
 pub struct ReplyRequest {
     pub task_key: String,
     pub text: String,
+    /// 用户写回复时屏上的问题。Agent 期间换了问题就不收：答的不是这一句。
+    pub question: Option<String>,
 }
 
 pub(super) fn run(w: &mut Work<'_>, req: &ReplyRequest) -> Result<Value, DomainError> {
@@ -39,6 +47,15 @@ pub(super) fn run(w: &mut Work<'_>, req: &ReplyRequest) -> Result<Value, DomainE
     let text = js_trim(&req.text);
     let asked = task.status() == Status::WaitingUser;
     let question = task.waiting_for.clone().filter(|_| asked);
+    if let (Some(seen), Some(now)) = (&req.question, &question)
+        && js_trim(seen) != js_trim(now)
+    {
+        return Err(DomainError::new(
+            ErrorCode::VERSION_CONFLICT,
+            format!("Agent 换了问题：{now}"),
+        )
+        .detail("task_key", key));
+    }
     w.add_progress(
         &task,
         &key,
@@ -53,14 +70,7 @@ pub(super) fn run(w: &mut Work<'_>, req: &ReplyRequest) -> Result<Value, DomainE
         },
     )?;
     if asked {
-        let online: bool = w
-            .tx
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM agent_sessions WHERE project_id = ?1 AND id = ?2 AND connection_state = 'ONLINE')",
-                params![w.project, task.claimed_by],
-                |r| r.get(0),
-            )
-            .map_err(db)?;
+        let online = holder_online(w, &task)?;
         task.clear_waiting();
         if online {
             task.state = WorkState::from_status(Status::InProgress);
@@ -91,21 +101,37 @@ pub(super) fn run(w: &mut Work<'_>, req: &ReplyRequest) -> Result<Value, DomainE
     }))
 }
 
-/// Agent 刚写过的这些任务上还没看到的回复：交给它，并记为已看到。
-pub(crate) fn take(w: &Work<'_>, tasks: &[String]) -> Result<Vec<Value>, DomainError> {
+/// 这个任务上有还没有 Agent 看过的回复。
+pub(crate) fn pending(w: &Work<'_>, task: &str) -> Result<bool, DomainError> {
+    w.tx.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM work_item_replies WHERE project_id = ?1 AND work_item_id = ?2 AND seen_at IS NULL)",
+    )
+    .map_err(db)?
+    .query_row([w.project.as_str(), task], |r| r.get(0))
+    .map_err(db)
+}
+
+/// Agent 刚写过的这些任务上还没看到的回复：交给它，并记为已看到。提问的会话还在线、领着任务时，
+/// 别的会话顺手写一笔拿不走它的回复。
+fn take(w: &Work<'_>, tasks: &[String]) -> Result<Vec<Value>, DomainError> {
     if w.actor().kind != PrincipalKind::Agent {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
     for id in tasks {
-        let found = unseen(w.tx, &w.project, &w.keys, Some(id), 10)?;
-        if found.is_empty() {
+        if !pending(w, id)? {
             continue;
         }
-        out.extend(found);
+        let task = w.load(id)?;
+        if task.claimed_by.is_some() && !lineage_holds(w, &task) && holder_online(w, &task)? {
+            continue;
+        }
+        out.extend(unseen(w.tx, &w.project, &w.keys, id, SHOWN)?);
         w.tx.execute(
-            "UPDATE work_item_replies SET seen_at = ?3 WHERE project_id = ?1 AND work_item_id = ?2 AND seen_at IS NULL",
-            params![w.project, id, w.now_iso],
+            "UPDATE work_item_replies SET seen_at = ?3 WHERE project_id = ?1 AND id IN (
+               SELECT id FROM work_item_replies WHERE project_id = ?1 AND work_item_id = ?2 AND seen_at IS NULL
+               ORDER BY at DESC, id DESC LIMIT ?4)",
+            params![w.project, id, w.now_iso, SHOWN],
         )
         .map_err(db)?;
     }
@@ -125,19 +151,18 @@ pub(crate) fn attach(
     Ok(())
 }
 
-/// 还没有 Agent 看到的回复，最近的在前；只算没结束的任务。
+/// 一个任务上还没有 Agent 看到的回复，最近的在前，原话。
 pub(crate) fn unseen(
     tx: &rusqlite::Connection,
     project: &str,
     keys: &ProjectKeys,
-    task: Option<&str>,
+    task: &str,
     limit: i64,
 ) -> Result<Vec<Value>, DomainError> {
     tx.prepare_cached(
-        "SELECT w.local_no, w.title, w.status, r.question, r.reply, r.at
+        "SELECT w.local_no, w.title, r.question, r.reply, r.at
          FROM work_item_replies r JOIN work_items w ON w.project_id = r.project_id AND w.id = r.work_item_id
-         WHERE r.project_id = ?1 AND r.seen_at IS NULL AND (?2 IS NULL OR r.work_item_id = ?2)
-           AND (?2 IS NOT NULL OR w.status NOT IN ('DONE', 'CANCELLED'))
+         WHERE r.project_id = ?1 AND r.work_item_id = ?2 AND r.seen_at IS NULL
          ORDER BY r.at DESC, r.id DESC LIMIT ?3",
     )
     .map_err(db)?
@@ -145,11 +170,71 @@ pub(crate) fn unseen(
         Ok(json!({
             "key": keys.task(r.get(0)?),
             "title": r.get::<_, String>(1)?,
-            "status": r.get::<_, String>(2)?,
-            "question": r.get::<_, Option<String>>(3)?,
-            "reply": r.get::<_, String>(4)?,
-            "at": r.get::<_, String>(5)?,
+            "question": r.get::<_, Option<String>>(2)?,
+            "reply": r.get::<_, String>(3)?,
+            "at": r.get::<_, String>(4)?,
         }))
+    })
+    .map_err(db)?
+    .collect::<rusqlite::Result<_>>()
+    .map_err(db)
+}
+
+/// brief 里的一条：只够看出「谁回了什么」，原话在写回执和 `atm_task_get` 里。
+pub(crate) struct Heard {
+    pub key: String,
+    pub title: String,
+    /// 没人接着，现在就能开工。
+    pub startable: bool,
+    question: Option<String>,
+    reply: String,
+}
+
+impl Heard {
+    pub fn view(&self) -> Value {
+        let mut v =
+            json!({ "key": self.key, "title": self.title, "reply": clip(&self.reply, 100) });
+        if let Some(q) = &self.question {
+            v["question"] = json!(clip(q, 60));
+        }
+        v
+    }
+}
+
+fn clip(text: &str, max: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > max {
+        line.chars().take(max - 1).chain(['…']).collect()
+    } else {
+        line
+    }
+}
+
+/// 项目里等 Agent 看的回复，每个任务取最近一条。搁置着的、别的在线会话正领着的不算：不归这个会话接。
+pub(crate) fn heard(
+    tx: &rusqlite::Connection,
+    project: &str,
+    keys: &ProjectKeys,
+    lineage: &[String],
+) -> Result<Vec<Heard>, DomainError> {
+    tx.prepare_cached(&format!(
+        "SELECT w.local_no, w.title, r.question, r.reply, {READY_SQL}, MAX(r.at)
+         FROM work_item_replies r JOIN work_items w ON w.project_id = r.project_id AND w.id = r.work_item_id
+         WHERE r.project_id = ?1 AND r.seen_at IS NULL AND w.status NOT IN ('DONE', 'CANCELLED') AND NOT {SHELVED_SQL}
+           AND NOT EXISTS (SELECT 1 FROM agent_sessions s WHERE s.project_id = w.project_id
+                             AND s.id = w.claimed_by_session_id AND s.connection_state = 'ONLINE'
+                             AND s.id NOT IN (SELECT value FROM json_each(?2)))
+         GROUP BY w.id ORDER BY MAX(r.at) DESC LIMIT 3"
+    ))
+    .map_err(db)?
+    .query_map(params![project, json!(lineage).to_string()], |r| {
+        Ok(Heard {
+            key: keys.task(r.get(0)?),
+            title: r.get(1)?,
+            question: r.get(2)?,
+            reply: r.get(3)?,
+            startable: r.get(4)?,
+        })
     })
     .map_err(db)?
     .collect::<rusqlite::Result<_>>()
@@ -173,7 +258,7 @@ impl Service {
         if js_trim(&req.text).is_empty() {
             return Err(super::core::validation("reply", "回复不能为空"));
         }
-        let fp = json!({ "task_key": req.task_key.trim(), "reply": js_trim(&req.text) });
+        let fp = json!({ "task_key": req.task_key.trim(), "reply": js_trim(&req.text), "question": req.question });
         let fingerprint: FpInput = Box::new(move |_, family, _| {
             matches!(family, Family::CanonV2).then(|| JsValue::from_json(&fp))
         });

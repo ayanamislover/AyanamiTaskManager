@@ -17,7 +17,7 @@ import { useFirstScreen } from "../hooks/use-first-screen.js";
 import { useI18n } from "../i18n/index.js";
 import { Status, formatTime } from "../presentation.js";
 import { useAllProjectTasks } from "./overview.js";
-import { runShelfAction, type ShelfAction, type ShelfTask } from "./shelf-actions.js";
+import { runShelfAction, toggleLine, type ShelfAction, type ShelfTask } from "./shelf-actions.js";
 
 /** 搁置（ATM-T-1336、ATM-T-1337）：全部项目里先放一边的任务，多选后一次处置。 */
 export function ShelfPage({
@@ -39,7 +39,7 @@ export function ShelfPage({
   const queryClient = useQueryClient();
   const collection = useAllProjectTasks(client, projects);
   const entries = Object.values(collection.entries);
-  const [project, setProject] = useState("");
+  const [wanted, setWanted] = useState("");
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
 
   const all = useMemo(
@@ -53,6 +53,9 @@ export function ShelfPage({
         .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt))),
     [entries],
   );
+  const codes = [...new Set(all.map((task) => task.project))];
+  // 筛的那个项目已经清空，就回到全部。
+  const project = codes.includes(wanted) ? wanted : "";
   const shown = project ? all.filter((task) => task.project === project) : all;
   // 只算眼下看得见的：换了筛选、处置完消失了的，不留在「已选」里。
   const chosen = shown.filter((task) => picked.has(task.key));
@@ -101,7 +104,10 @@ export function ShelfPage({
   const firstScreen = useFirstScreen(!loading || Boolean(failure));
   const reading = loading || entries.some((entry) => entry.isFetchingNextPage);
   const unread = entries.some((entry) => entry.hasMore);
-  const codes = [...new Set(all.map((task) => task.project))];
+  // 没处理成、现在还看得见的：在抽屉里处理掉或换了筛选就不再提。
+  const failed = (run.data?.failed ?? []).filter(({ task }) =>
+    shown.some((row) => row.key === task.key),
+  );
   const everyShown = shown.length > 0 && chosen.length === shown.length;
 
   return (
@@ -153,7 +159,7 @@ export function ShelfPage({
                         { value: "", label: s.allProjects },
                         ...codes.map((code) => ({ value: code, label: nameOf(code) })),
                       ]}
-                      onChange={setProject}
+                      onChange={setWanted}
                     />
                   ) : null}
                   <div className="atm-actions">
@@ -171,11 +177,11 @@ export function ShelfPage({
                   </div>
                 </div>
                 <MutationErrorAlert errors={[run.error]} />
-                {run.data?.failed.length ? (
+                {failed.length ? (
                   <div className="atm-inline-error atm-shelf-failed" role="alert">
-                    <strong>{s.failed(run.data.failed.length)}</strong>
+                    <strong>{s.failed(failed.length)}</strong>
                     <ul>
-                      {run.data.failed.map(({ task, error }) => (
+                      {failed.map(({ task, error }) => (
                         <li key={task.key}>
                           <span className="atm-key">{task.key}</span> {i18n.errorText(error)}
                         </li>
@@ -217,13 +223,7 @@ export function ShelfPage({
                             type="checkbox"
                             aria-label={s.pickTask(task.key, task.title)}
                             checked={picked.has(task.key)}
-                            onChange={() =>
-                              setPicked((before) => {
-                                const next = new Set(before);
-                                if (!next.delete(task.key)) next.add(task.key);
-                                return next;
-                              })
-                            }
+                            onChange={() => setPicked((before) => toggleLine(all, before, task))}
                           />
                         </td>
                         <td>

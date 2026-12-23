@@ -2345,3 +2345,51 @@ fn a_synced_project_or_knowledge_base_cannot_be_restored_by_scope() {
     let n: i64 = i(&w, "SELECT count(*) FROM sync_outbox", &[]);
     assert_eq!(n, 0, "a restore is never captured");
 }
+
+/// 按项目恢复：本机的搁置留着（重插的旧进展不算动静）；被退掉的回复不再递给 Agent，备份里就有的照递。
+#[test]
+fn a_project_restore_keeps_the_shelf_and_drops_undone_replies() {
+    let w = world("restore-shelf");
+    let id = task(&w, "PA", "alpha", "op-1", None, T0);
+    let say = |n: &'static str, at: &'static str| {
+        let id = id.clone();
+        w.store
+            .write(move |tx| {
+                tx.execute(
+                    "INSERT INTO progress_updates (project_id, id, work_item_id, summary, summary_hash, actor, created_at)
+                     VALUES ('PA', ?1, ?2, '回复', ?1, 'USER', ?3)",
+                    params![n, id, at],
+                )?;
+                tx.execute(
+                    "INSERT INTO work_item_replies (project_id, id, work_item_id, reply, at) VALUES ('PA', ?1, ?2, '回复', ?3)",
+                    params![n, id, at],
+                )
+            })
+            .unwrap();
+    };
+    say("R1", T0);
+    let b = backup(&w);
+    say("R2", T2);
+    let shelved = id.clone();
+    w.store
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO work_item_shelf (project_id, work_item_id, state, source, at) VALUES ('PA', ?1, 'SHELVED', 'USER', ?2)",
+                params![shelved, T2],
+            )
+        })
+        .unwrap();
+    restore_project(&w.store, &b, "PA", &opts(&w)).unwrap();
+    assert_eq!(
+        i(
+            &w,
+            "SELECT count(*) FROM work_item_shelf WHERE state = 'SHELVED'",
+            &[]
+        ),
+        1
+    );
+    assert_eq!(
+        s(&w, "SELECT group_concat(id) FROM work_item_replies", &[]).as_deref(),
+        Some("R1")
+    );
+}

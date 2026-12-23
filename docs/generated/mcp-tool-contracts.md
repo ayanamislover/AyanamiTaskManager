@@ -12,7 +12,7 @@
 
 | Profile | 发布 | 只收不发布 | 字节 | 预算 | 余量 | tools SHA-256 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `core` | 9 | 2 | 16,173 | 16,180 | 7 | `7a39659efe2817647e77c11edcaddf430c9caf14b47b31fde6c94d1ed22cea3f` |
+| `core` | 9 | 2 | 16,179 | 16,180 | 1 | `529250d964b9b2903102648582c7afd784d46ab14f77d120eb29f501939032bb` |
 | `memory` | 4 | 2 | 4,709 | 9,728 | 5,019 | `80d598d19a36ae8343638f594331740de76f2bd4ee58e3569d7dc62ac647e702` |
 | `actions` | 1 | 10 | 4,291 | 9,728 | 5,437 | `1e884e69f8d1f7f1b6dd7aa0170ee352c991caf455bf593f1d9db1b3cafe94e4` |
 
@@ -35,7 +35,7 @@
 | Profile | 工具 | 只读 | destructive | schema hash |
 | --- | --- | --- | --- | --- |
 | `core` | `atm_begin` | false | false | `48b8ae933a32625b` |
-| `core` | `atm_brief` | true | false | `db1b77649b387460` |
+| `core` | `atm_brief` | true | false | `3f0b860dd122b350` |
 | `core` | `atm_task_list` | true | false | `9d674ccc0dd39a56` |
 | `core` | `atm_task_get` | true | false | `d93c8c56186a8ba5` |
 | `core` | `atm_task_create` | false | false | `8a080feb0126c0e8` |
@@ -67,7 +67,7 @@
 
 ### `atm_brief`
 
-重新取回 working set（begin 回执有 session_required 时带 session）。只在上下文压缩或长时间离开后调用。带 since_seq 时附带增量。 参数：project≤20；session≤128；task_key≤40；include 最多 13 项；include[]=objective|counts|own|next|records|current|handoff|progress|artifacts|task|delta|stale|knowledge；cursor≤4000；max_chars=300–5000，默认 1200。
+取回 working set（begin 回执有 session_required 时带 session）。只在上下文压缩或长时间离开后调用。带 since_seq 附增量。 参数：project≤20；session≤128；task_key≤40；include 最多 14 项；include[]=objective|counts|own|next|records|current|handoff|progress|artifacts|task|delta|stale|knowledge|replies；cursor≤4000；max_chars=300–5000，默认 1200。
 
 ### `atm_task_list`
 

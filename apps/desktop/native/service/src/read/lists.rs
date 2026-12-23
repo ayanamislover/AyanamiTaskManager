@@ -666,15 +666,15 @@ impl Service {
                     .collect::<Vec<_>>()
                     .join(", ");
                 let sql = format!(
-                    "SELECT {cols}, p.code FROM work_items w JOIN projects p ON p.id = w.project_id
+                    "SELECT {cols}, p.code, p.id FROM work_items w JOIN projects p ON p.id = w.project_id
                       WHERE {} ORDER BY w.updated_at DESC, p.code DESC, w.local_no DESC LIMIT ?",
                     clauses.join(" AND ")
                 );
-                let rows: Vec<(TaskRow, String)> = tx
+                let rows: Vec<(TaskRow, String, String)> = tx
                     .prepare(&sql)
                     .map_err(db)?
                     .query_map(params_from_iter(args), |row| {
-                        Ok((TaskRow::from_row(row)?, row.get(20)?))
+                        Ok((TaskRow::from_row(row)?, row.get(20)?, row.get(21)?))
                     })
                     .map_err(db)?
                     .collect::<rusqlite::Result<_>>()
@@ -689,16 +689,16 @@ impl Service {
                 let mut items = Vec::new();
                 let mut item_cursors = Vec::new();
                 let mut keys = crate::keyring::KeysCache::default();
-                for (t, code) in rows.iter().take(limit) {
+                for (t, code, project) in rows.iter().take(limit) {
                     let mut item = cross_core(t, code, keys.get(tx, code)?);
-                    if views::is_shelved(tx, &t.id)? {
+                    if views::is_shelved(tx, project, &t.id)? {
                         item.insert("shelved".into(), json!(true));
                     }
                     items.push(Value::Object(select(item, &r.field_mask)));
                     item_cursors.push(seal(json!([t.updated_at, code, t.local_no])));
                 }
                 let shape = match rows.first() {
-                    Some((t, code)) => Some(cross_core(t, code, keys.get(tx, code)?)),
+                    Some((t, code, _)) => Some(cross_core(t, code, keys.get(tx, code)?)),
                     None => None,
                 };
                 let ignored_fields =

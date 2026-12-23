@@ -44,6 +44,30 @@ export function shelfOrder(tasks: ShelfTask[], action: ShelfAction): ShelfTask[]
   return [...tasks].sort((left, right) => sign * (depth(left) - depth(right)));
 }
 
+/**
+ * 勾上一条就带上它下面搁置着的，去掉一条就连上面的一起去掉：恢复、完成一个父任务本来就带着整条线，
+ * 勾选如实反映会动到哪些。
+ */
+export function toggleLine(
+  all: ShelfTask[],
+  picked: ReadonlySet<string>,
+  task: ShelfTask,
+): Set<string> {
+  const next = new Set(picked);
+  const adding = !picked.has(task.key);
+  const seen = new Set<string>();
+  const queue = [task];
+  for (let row = queue.pop(); row; row = queue.pop()) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    if (adding) next.add(row.key);
+    else next.delete(row.key);
+    const { id, parentId } = row;
+    queue.push(...all.filter((other) => (adding ? other.parentId === id : other.id === parentId)));
+  }
+  return next;
+}
+
 /** 逐条处置：哪条没成只记哪条，成了的不回滚。 */
 export async function runShelfAction(
   client: AyanamiClient,
@@ -81,6 +105,8 @@ export async function runShelfAction(
                 taskKey: task.key,
                 operation: action,
                 ...(action === "unshelve" ? {} : { expectedVersion: version }),
+                // 旧任务多半还挂着早就断线的会话的领取；在线会话正领着的照样会被拒绝。
+                ...(action === "complete" ? { takeoverStale: true } : {}),
                 ...(action === "cancel" ? { cancelReason: reason ?? "" } : {}),
               },
             ],

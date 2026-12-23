@@ -2,7 +2,7 @@
 //!
 //! - 搁置一个任务，连同它下面没结束的一起；有在线会话正领着的子任务除外。
 //! - 一动就回来：解除搁置由触发器做（迁移 0009），改状态、记进展、同步过来的改动都算，这里不用管。
-//! - 整条线 [`AUTO_SHELVE_DAYS`] 天没动过的自动搁置；用户拿回来的，再过一整个期限没动才会再次搁置。
+//! - 整条线 [`AUTO_SHELVE_DAYS`] 天没动过的自动搁置，还在推进的计划里没轮到的不算；用户拿回来的，再过一整个期限没动才会再次搁置。
 
 use super::Target;
 use super::core::{SessionEffect, Work, db, event_error};
@@ -29,6 +29,7 @@ pub(crate) const SHELVED_SQL: &str = "EXISTS (SELECT 1 FROM work_item_shelf sh
 
 /// 该自动搁置的：活动项目里没结束、期限内没动过，它下面也没有还在动的（`alive` 沿父链向上）。
 /// 「在动」：改过、记过进展、有在线会话领着，或用户刚拿回来。`?1` 是期限的起点。
+/// 上面还在推进、自己没开过工的不算闲置，只是没轮到（`queued`）：收走了，这条线的下一步就没人看得到。
 const IDLE_SQL: &str = "
     WITH RECURSIVE alive(project_id, id) AS (
       SELECT w.project_id, w.id FROM work_items w JOIN projects p ON p.id = w.project_id AND p.lifecycle = 'ACTIVE'
@@ -43,12 +44,18 @@ const IDLE_SQL: &str = "
       UNION
       SELECT w.project_id, w.parent_id FROM alive a
       JOIN work_items w ON w.project_id = a.project_id AND w.id = a.id WHERE w.parent_id IS NOT NULL
+    ),
+    queued(project_id, id) AS (
+      SELECT project_id, id FROM alive
+      UNION
+      SELECT c.project_id, c.id FROM queued q
+      JOIN work_items c ON c.project_id = q.project_id AND c.parent_id = q.id WHERE c.status IN ('BACKLOG', 'READY')
     )
     SELECT w.project_id, w.id FROM work_items w JOIN projects p ON p.id = w.project_id AND p.lifecycle = 'ACTIVE'
     WHERE w.status NOT IN ('DONE', 'CANCELLED') AND w.updated_at < ?1
       AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id
                         AND sh.state = 'SHELVED')
-      AND NOT EXISTS (SELECT 1 FROM alive a WHERE a.project_id = w.project_id AND a.id = w.id)
+      AND NOT EXISTS (SELECT 1 FROM queued a WHERE a.project_id = w.project_id AND a.id = w.id)
     ORDER BY w.project_id, w.id";
 
 #[derive(Clone, Debug)]
@@ -151,6 +158,43 @@ fn put(
     .execute(params![project, id, if shelve { "SHELVED" } else { "KEPT" }, source, at])
     .map(|_| ())
     .map_err(db)
+}
+
+/// 这个任务上面正搁置着的各层，附搁置时写的来源与时间。
+pub(super) type Held = Vec<(String, String, String)>;
+
+/// 完成或取消一个没开过工的子任务，会先替它开工；那一步按「动了」算，会把上面各层带回来。
+/// 写之前记下来，写完由 [`put_back`] 放回去：子任务结束不是父任务的动静。
+pub(super) fn held_above(w: &Work<'_>, id: &str) -> Result<Held, DomainError> {
+    w.tx.prepare_cached(
+        "WITH RECURSIVE up(id) AS (
+           SELECT parent_id FROM work_items WHERE project_id = ?1 AND id = ?2
+           UNION SELECT t.parent_id FROM up JOIN work_items t ON t.project_id = ?1 AND t.id = up.id
+         )
+         SELECT sh.work_item_id, sh.source, sh.at FROM up JOIN work_item_shelf sh
+           ON sh.project_id = ?1 AND sh.work_item_id = up.id AND sh.state = 'SHELVED'",
+    )
+    .map_err(db)?
+    .query_map([w.project.as_str(), id], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })
+    .map_err(db)?
+    .collect::<rusqlite::Result<_>>()
+    .map_err(db)
+}
+
+pub(super) fn put_back(w: &Work<'_>, held: Held) -> Result<(), DomainError> {
+    for (id, source, at) in held {
+        w.tx.prepare_cached(
+            "INSERT OR IGNORE INTO work_item_shelf (project_id, work_item_id, state, source, at)
+             SELECT ?1, id, 'SHELVED', ?3, ?4 FROM work_items
+             WHERE project_id = ?1 AND id = ?2 AND status NOT IN ('DONE', 'CANCELLED')",
+        )
+        .map_err(db)?
+        .execute(params![w.project, id, source, at])
+        .map_err(db)?;
+    }
+    Ok(())
 }
 
 fn idle(tx: &Transaction<'_>, since: &str) -> rusqlite::Result<Vec<(String, String)>> {

@@ -121,7 +121,7 @@
 | `shelve` | — | 是 |
 | `unshelve` | — | 是 |
 
-只能单条的操作不放进多条的 `items`，也不收 `takeover_stale`。旧名 `checklist_single`、`checklist_batch`、`reply` 照收，等同于 `checklist`（按条数分派）。
+只能单条的操作不放进多条的 `items`，也不收 `takeover_stale`。旧名 `checklist_single`、`checklist_batch` 照收，等同于 `checklist`（按条数分派）。
 
 <!-- prettier-ignore-end -->
 

@@ -174,6 +174,7 @@ const BRIEF_INCLUDE: &[&str] = &[
     "delta",
     "stale",
     "knowledge",
+    "replies",
 ];
 
 static BRIEF_FIELDS: [Field; 7] = [
@@ -191,7 +192,7 @@ static BRIEF_FIELDS: [Field; 7] = [
         "include",
         Ty::List {
             of: &Ty::Enum(BRIEF_INCLUDE),
-            max: 13,
+            max: 14,
         },
     ),
     Field::new("cursor", Ty::Text { max: 4000 }),
@@ -207,7 +208,7 @@ static BRIEF_FIELDS: [Field; 7] = [
 
 pub static BRIEF: Tool = Tool {
     name: "atm_brief",
-    summary: "重新取回 working set（begin 回执有 session_required 时带 session）。只在上下文压缩或长时间离开后调用。带 since_seq 时附带增量。",
+    summary: "取回 working set（begin 回执有 session_required 时带 session）。只在上下文压缩或长时间离开后调用。带 since_seq 附增量。",
     fields: &BRIEF_FIELDS,
     check: None,
     read_only: true,
