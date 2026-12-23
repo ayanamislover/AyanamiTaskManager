@@ -500,6 +500,9 @@ pub(crate) fn run(
         }
         w.emit("work.created", "WORK_ITEM", &p.id, &payload)?;
     }
+    for p in &planned {
+        super::closeout::reopen(w, p.parent_id.clone())?;
+    }
     w.finish()?;
 
     // 2.0 的回执 items 是 hydrated 的任务（与界面列表同形，06 T-COMPAT）。同步中的项目先落账（规格 §6.1.1 ③）；

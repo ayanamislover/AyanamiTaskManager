@@ -316,6 +316,29 @@ impl Surface {
                     .collect();
                 m.insert("auto_applied".into(), Value::Array(auto));
             }
+            // ATM-T-1335：最后一个子任务结束时父任务的去向。
+            if let Some(Value::Array(closed)) = r.get("parentsClosed") {
+                let closed: Vec<Value> = closed
+                    .iter()
+                    .map(|x| json!({"task_key": x["taskKey"], "title": x["title"]}))
+                    .collect();
+                m.insert("parents_closed".into(), Value::Array(closed));
+            }
+            if let Some(Value::Array(ready)) = r.get("parentsReady") {
+                let ready: Vec<Value> = ready
+                    .iter()
+                    .map(|x| {
+                        json!({
+                            "task_key": x["taskKey"],
+                            "title": x["title"],
+                            "acceptance": x["acceptance"],
+                            "acceptance_total": x["acceptanceTotal"],
+                            "next": {"task_key": x["taskKey"], "operation": "complete"},
+                        })
+                    })
+                    .collect();
+                m.insert("parents_ready".into(), Value::Array(ready));
+            }
             // R11 P2-4：client_ref → key 与新检查项的 id。
             if operation == "work.create.batch" {
                 for k in ["refs", "checklist"] {

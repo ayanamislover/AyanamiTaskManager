@@ -562,6 +562,14 @@ const ACK_EXTRA: &[(&str, &str)] = &[
         "自动补了 `start` 时出现：`[{task_key, operations}]`。",
     ),
     (
+        "parents_closed",
+        "这次写入让父任务的子任务全部结束，父任务没有验收条件，已一并自动完成：`[{task_key, title}]`，逐级向上。之后再给它建子任务会自动重新打开。",
+    ),
+    (
+        "parents_ready",
+        "子任务全部结束、父任务还等你核对验收：`[{task_key, title, acceptance, acceptance_total, next}]`。满足就照 `next` 发 `complete`（带 `evidence`）。",
+    ),
+    (
         "refs",
         "`atm_task_create`：本批序号（`\"1\"` 起）与 `client_ref` 到任务 key 的对照。",
     ),
@@ -682,7 +690,37 @@ fn mutation_ack(w: &World) -> String {
         "atm_task_create",
         json!({"session": w.session, "items": (0..13).map(|i| json!({"title": format!("批{i}")})).collect::<Vec<_>>()}),
     ));
-    let samples = [&created, &example, &adjusted, &deprecated, &progress, &many];
+    // 子任务做完：没有验收条件的父任务自动关（parents_closed），有的交回来核对（parents_ready）。
+    let tree = ok(&call(
+        w,
+        "core",
+        "atm_task_create",
+        json!({"session": w.session, "items": [
+            {"title": "父甲"}, {"title": "子甲", "parent": "1"},
+            {"title": "父乙", "acceptance": ["门禁全绿"]}, {"title": "子乙", "parent": "3"}]}),
+    ));
+    let closeout = ok(&call(
+        w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "items": [
+            {"task_key": tree["refs"]["2"], "operation": "complete"},
+            {"task_key": tree["refs"]["4"], "operation": "complete"}]}),
+    ));
+    assert_eq!(closeout["parents_closed"][0]["task_key"], tree["refs"]["1"]);
+    assert_eq!(
+        closeout["parents_ready"][0]["next"],
+        json!({"task_key": tree["refs"]["3"], "operation": "complete"})
+    );
+    let samples = [
+        &created,
+        &example,
+        &adjusted,
+        &deprecated,
+        &progress,
+        &many,
+        &closeout,
+    ];
 
     let fixed: BTreeSet<String> = ACK_FIXED.iter().map(|(k, _)| k.to_string()).collect();
     let extra: BTreeSet<String> = ACK_EXTRA.iter().map(|(k, _)| k.to_string()).collect();

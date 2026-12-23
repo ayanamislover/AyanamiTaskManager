@@ -358,3 +358,33 @@ fn two_changes_requested_in_a_row_need_a_reevaluation() {
     let fourth = review_task(&w, &p);
     w.ask(request(&fourth, &c)).unwrap();
 }
+
+/// ATM-T-1335：复核是最后一个子任务时，通过之后没人领、没写验收条件的父任务跟着关；要求修改就不关。
+#[test]
+fn an_approved_last_review_settles_the_parent() {
+    let w = world("review-closeout");
+    let (key, checklist) = parent(&w);
+    w.s1(p(&key, Operation::Release)).unwrap();
+    let r = w
+        .create_as(
+            &agent(),
+            Some("S1"),
+            vec![CreateItem {
+                parent_key: Some(key.clone()),
+                ..item("实现")
+            }],
+        )
+        .unwrap();
+    let work = r.result["items"][0]["key"].as_str().unwrap().to_owned();
+    w.s1(p(&work, Operation::Complete)).unwrap();
+    w.round(&key, &checklist, Verdict::ChangesRequested);
+    assert_eq!(status(&w, &key), "READY");
+    let review = review_task(&w, &key);
+    let r = w.ask(request(&review, &checklist)).unwrap();
+    let request_key = r.result["request"]["key"].as_str().unwrap().to_owned();
+    let r = w
+        .answer(submit(&request_key, &review, Verdict::Approved, &[]))
+        .unwrap();
+    assert_eq!(r.result["parentsClosed"][0]["taskKey"], key.as_str());
+    assert_eq!(status(&w, &key), "DONE");
+}

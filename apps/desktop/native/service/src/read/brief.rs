@@ -300,11 +300,13 @@ struct Stale {
     /// 能照 `next` 的契约直接 `start`：状态在做、没有领取、依赖都已 DONE（R1-1、R1-2）。
     /// 等人、等别的 Agent、受阻、要接管、前置没好的只在 stale 里列着，不往 next 里塞。
     resumable: bool,
+    /// 子任务都已结束、至少做完了一个：差的是核对验收后关掉它，不是接着做（ATM-T-1335）。
+    children_done: bool,
 }
 
 impl Stale {
     fn view(&self) -> Value {
-        json!({
+        let mut v = json!({
             "key": self.key,
             "title": self.title,
             "status": self.status,
@@ -313,13 +315,17 @@ impl Stale {
             "mine": self.mine,
             "version": self.version,
             "takeover": self.takeover,
-        })
+        });
+        if self.children_done {
+            v["childrenDone"] = json!(true);
+        }
+        v
     }
 }
 
 /// 无主：没有领取，或领取它的 session 已关闭（或已不存在）且租约过期。租约过期但 session 仍在线的不算——
 /// 那个 Agent 可能还在干（对账视图的 `LEASE_EXPIRED_ONLINE`）。本 lineage 领着的已经在 `own` 里，不重复。
-/// 还有没结束的子任务的父任务不列：真正要接的是那些子任务。
+/// 还有没结束的子任务的父任务不列：真正要接的是那些子任务。子任务都做完了的，没开过工也列（ATM-T-1335）。
 const STALE_SQL: &str = "
     SELECT w.local_no, w.title, w.status, w.last_evidence_at IS NOT NULL,
            CAST(julianday(:now) - julianday(w.updated_at) AS INTEGER),
@@ -333,18 +339,23 @@ const STALE_SQL: &str = "
            NOT EXISTS (SELECT 1 FROM work_item_relations r
                        JOIN work_items d ON d.project_id = r.project_id AND d.id = r.source_id
                        WHERE r.project_id = w.project_id AND r.target_id = w.id
-                         AND r.relation_type = 'BLOCKS' AND d.status <> 'DONE')
+                         AND r.relation_type = 'BLOCKS' AND d.status <> 'DONE'),
+           EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
+                     AND c.status = 'DONE' AND c.type <> 'REVIEW')
     FROM work_items w
     LEFT JOIN agent_sessions s ON s.project_id = w.project_id AND s.id = w.claimed_by_session_id
     WHERE w.project_id = :pid
-      AND w.status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING', 'BLOCKED', 'WAITING_AGENT', 'WAITING_USER')
+      AND (w.status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING', 'BLOCKED', 'WAITING_AGENT', 'WAITING_USER')
+           OR (w.status IN ('BACKLOG', 'READY') AND EXISTS (
+                 SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
+                   AND c.status = 'DONE' AND c.type <> 'REVIEW')))
       AND (w.claimed_by_session_id IS NULL
            OR (w.claim_lease_until <= :now AND (s.id IS NULL OR s.connection_state = 'CLOSED')
                AND w.claimed_by_session_id NOT IN (SELECT value FROM json_each(:lineage))))
       AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
                         AND c.status NOT IN ('DONE', 'CANCELLED'))
     ORDER BY mine DESC,
-             CASE WHEN w.status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING') THEN 0 ELSE 1 END,
+             CASE WHEN w.status IN ('BLOCKED', 'WAITING_AGENT', 'WAITING_USER') THEN 1 ELSE 0 END,
              w.updated_at DESC, w.local_no DESC
     LIMIT 3";
 
@@ -377,6 +388,7 @@ fn stale(cx: &Ctx<'_>, who: Option<&Who>) -> Result<Vec<Stale>, DomainError> {
                     mine: r.get(5)?,
                     version: r.get(6)?,
                     takeover,
+                    children_done: r.get(9)?,
                 })
             },
         )

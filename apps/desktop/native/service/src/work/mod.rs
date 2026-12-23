@@ -8,6 +8,7 @@
 //! 复合操作各有自己的入口，结构上就不能与别的操作混在一个批次里（W-050 的混批拒绝在 W4 的适配层）。
 
 mod checklist;
+mod closeout;
 pub(crate) mod core;
 pub(crate) mod create;
 mod graph;
