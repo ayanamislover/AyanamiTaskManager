@@ -84,7 +84,6 @@ function App({
   const { theme, toggleTheme } = useTheme();
   const copyForUser = (text: string, label: string) =>
     copyAndNotify(desktop, text, t.shell.copied(label), notify, i18n);
-  useDesktopRouteNavigation(desktop, setRoute);
   useAppShortcuts(route, setRoute, setPalette);
   // 手动顺序在这里统一应用一次，侧栏和项目页拿到的是同一份排序结果。
   // 总览的项目卡片来自 client.overview 自己的数组，在 OverviewPage 里套同一个 hook（ATM-T-0421）。
@@ -98,6 +97,7 @@ function App({
     setDrawer({ project, key });
   };
   const openTaskInPlace = (project: string, key: string) => setDrawer({ project, key });
+  useDesktopRouteNavigation(desktop, setRoute, openTask);
   const title = appRouteTitle(route, selectedProject?.name, t);
   return (
     <AppShell

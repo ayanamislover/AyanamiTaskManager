@@ -198,8 +198,25 @@ fn waiting_on_an_agent_does_not_swallow_waiting_on_the_user() {
     assert_eq!(first.len(), 1, "{first:?}");
     w.s1(p(&k, Operation::Start)).unwrap();
     w.s1(wait(&k, Operation::WaitUser, "选哪个")).unwrap();
-    let second = titles(&observer.step(&w.svc, T + 2 * MINUTE).observations);
-    assert_eq!(second, ["ATM · 等你回复"]);
+    let round = observer.step(&w.svc, T + 2 * MINUTE).observations;
+    assert_eq!(titles(&round), ["ATM · 等你回复"]);
+    // 点通知打开的就是这个任务（ATM-T-1330）。
+    assert_eq!(notices(&round)[0].task, Some(("ATM".to_owned(), k)));
+}
+
+/// 说的不是某个任务的通知，点了不跳转。
+#[test]
+fn a_notice_about_a_session_or_a_backup_opens_no_task() {
+    let w = world("notify-no-task");
+    let mut observer = Observer::new();
+    observer.step(&w.svc, T);
+    let half = w.task("做到一半的");
+    w.s1(p(&half, Operation::Start)).unwrap();
+    recovered_stale(&w.svc, "S1");
+    backup_failed(&w.svc, "B-1");
+    let round = notices(&observer.step(&w.svc, T + MINUTE).observations);
+    assert_eq!(round.len(), 2, "{round:?}");
+    assert!(round.iter().all(|n| n.task.is_none()), "{round:?}");
 }
 
 #[test]
