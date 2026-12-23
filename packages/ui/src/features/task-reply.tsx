@@ -53,6 +53,8 @@ export function TaskReplyForm({
         aria-label={r.label}
         placeholder={r.label}
         maxLength={4000}
+        // 发送途中再改的字会被结果盖掉，先不让改。
+        readOnly={pending}
         value={draft?.text ?? ""}
         onChange={(event) => {
           const text = event.target.value;

@@ -15,6 +15,7 @@ import {
   runShelfAction,
   shelfOrder,
   toggleLine,
+  wholeLines,
   type ShelfTask,
 } from "../src/features/shelf-actions.js";
 import { TaskDrawer } from "../src/features/task-drawer.js";
@@ -159,13 +160,21 @@ describe("批量处置搁置的任务", () => {
       { ...task("copy-G", { parentId: "C", project: "ZB", ...on }), id: "G" },
     ];
     const pick = (before: Iterable<string>, key: string) =>
-      [...toggleLine(open, new Set(before), open.find((row) => row.key === key)!)].sort();
+      [
+        ...wholeLines(
+          open,
+          toggleLine(open, new Set(before), open.find((row) => row.key === key)!),
+        ),
+      ].sort();
     expect(pick(["X"], "P")).toEqual(["G", "P", "X"]);
     expect(pick(["G", "P", "X"], "P")).toEqual(["X"]);
     expect(pick(["G", "P", "X"], "G")).toEqual(["X"]);
     expect(pick([], "G")).toEqual(["G"]);
     const loop = [task("A", { parentId: "B", ...on }), task("B", { parentId: "A", ...on })];
-    expect(toggleLine(loop, new Set(), loop[0]!).size).toBe(2);
+    expect(wholeLines(loop, toggleLine(loop, new Set(), loop[0]!)).size).toBe(2);
+    // 勾上之后才读到的下一页：下面的自动跟着勾上。
+    expect([...wholeLines([open[0]!], new Set(["P"]))]).toEqual(["P"]);
+    expect([...wholeLines(open, new Set(["P"]))].sort()).toEqual(["G", "P"]);
   });
 
   it("取消带版本与原因；恢复什么都不多带", async () => {

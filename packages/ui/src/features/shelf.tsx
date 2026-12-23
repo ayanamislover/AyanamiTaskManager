@@ -20,6 +20,7 @@ import { useAllProjectTasks } from "./overview.js";
 import {
   runShelfAction,
   toggleLine,
+  wholeLines,
   type ShelfAction,
   type ShelfNode,
   type ShelfTask,
@@ -63,7 +64,8 @@ export function ShelfPage({
   const project = codes.includes(wanted) ? wanted : "";
   const shown = project ? all.filter((task) => task.project === project) : all;
   // 只算眼下看得见的：换了筛选、处置完消失了的，不留在「已选」里。
-  const chosen = shown.filter((task) => picked.has(task.key));
+  const selected = wholeLines(open, picked);
+  const chosen = shown.filter((task) => selected.has(task.key));
   const nameOf = (code: string) => projects.find((entry) => entry.code === code)?.name ?? code;
 
   const run = useMutation({
@@ -227,8 +229,8 @@ export function ShelfPage({
                           <input
                             type="checkbox"
                             aria-label={s.pickTask(task.key, task.title)}
-                            checked={picked.has(task.key)}
-                            onChange={() => setPicked((before) => toggleLine(open, before, task))}
+                            checked={selected.has(task.key)}
+                            onChange={() => setPicked(toggleLine(open, selected, task))}
                           />
                         </td>
                         <td>

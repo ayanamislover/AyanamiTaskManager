@@ -53,29 +53,42 @@ export type ShelfNode = Pick<ShelfTask, "project" | "id" | "key" | "parentId"> &
   shelvedAt?: string | null;
 };
 
+/** 从一条出发沿 `step` 能走到的全部，含它自己。 */
+function reach(from: ShelfNode, step: (row: ShelfNode) => ShelfNode[]): Set<ShelfNode> {
+  const seen = new Set([from]);
+  for (const row of seen) for (const next of step(row)) seen.add(next);
+  return seen;
+}
+
+/** 项目的副本里内部编号相同，只在自己的项目里找。 */
+const below = (open: ShelfNode[], task: ShelfNode) => {
+  const mine = open.filter((row) => row.project === task.project);
+  return reach(task, (row) => mine.filter((child) => child.parentId === row.id));
+};
+
 /**
- * 勾上一条就带上它下面搁置着的；去掉一条，下面的和上面的一起去掉。恢复、完成一个父任务本来就带着整条线，
- * 勾选如实反映会动到哪些。项目的副本里内部编号相同，只在自己的项目里找。
+ * 勾着的，连同它们下面搁置着的：恢复、完成一个父任务本来就带着整条线，勾选如实反映会动到哪些。
+ * 列表会刷新、会续读，每次都按眼下的父子关系现算。
  */
+export function wholeLines(open: ShelfNode[], picked: ReadonlySet<string>): Set<string> {
+  const all = new Set<string>();
+  for (const task of open)
+    if (picked.has(task.key))
+      for (const row of below(open, task)) if (row.shelvedAt) all.add(row.key);
+  return all;
+}
+
+/** 点一下复选框。去掉一条，下面的和上面的一起去掉：留着上面的，它照样会被带上。 */
 export function toggleLine(
   open: ShelfNode[],
-  picked: ReadonlySet<string>,
+  selected: ReadonlySet<string>,
   task: ShelfNode,
 ): Set<string> {
+  if (!selected.has(task.key)) return new Set([...selected, task.key]);
   const mine = open.filter((row) => row.project === task.project);
-  const walk = (step: (row: ShelfNode) => ShelfNode[]) => {
-    const seen = new Set([task]);
-    for (const row of seen) for (const next of step(row)) seen.add(next);
-    return seen;
-  };
-  const below = walk((row) => mine.filter((child) => child.parentId === row.id));
-  const next = new Set(picked);
-  if (picked.has(task.key)) {
-    const above = walk((row) => mine.filter((parent) => parent.id === row.parentId));
-    for (const row of [...below, ...above]) next.delete(row.key);
-  } else {
-    for (const row of below) if (row === task || row.shelvedAt) next.add(row.key);
-  }
+  const above = reach(task, (row) => mine.filter((parent) => parent.id === row.parentId));
+  const next = new Set(selected);
+  for (const row of [...below(open, task), ...above]) next.delete(row.key);
   return next;
 }
 
