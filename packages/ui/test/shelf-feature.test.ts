@@ -116,7 +116,7 @@ describe("批量处置搁置的任务", () => {
       (_, item) => {
         if (item.taskKey === "C") throw refused;
       },
-      { C: { status: "READY", version: 9 } },
+      { C: { status: "READY", version: 9 }, P: { status: "READY", version: 11 } },
     );
     const other = task("ZB-T-1", { project: "ZB" });
     const outcome = await runShelfAction(client, "complete", [...line, other]);
@@ -125,8 +125,10 @@ describe("批量处置搁置的任务", () => {
     expect(calls.filter((call) => call.project === "ATM").map((call) => call.item.taskKey)).toEqual(
       ["G", "C", "P"],
     );
-    // 子任务在同一批里刚完成过的，用重读到的版本；其余用屏上看到的。
-    expect(calls.map((call) => call.item.expectedVersion).sort()).toEqual([3, 3, 7, 9]);
+    // 下面在同一批里完成过的，用重读到的版本（隔着没做成的一层也一样）；其余用屏上看到的。
+    expect(
+      Object.fromEntries(calls.map(({ item }) => [item.taskKey, item.expectedVersion])),
+    ).toEqual({ G: 3, C: 9, P: 11, "ZB-T-1": 3 });
   });
 
   it("跟着子任务自动完成了的父任务算处理成，不再发一次", async () => {
@@ -136,13 +138,24 @@ describe("批量处置搁置的任务", () => {
     expect(calls.map((call) => call.item.taskKey)).toEqual(["G"]);
   });
 
-  it("勾父任务带上整条线，去掉子任务连上面的一起去掉，别的不动", () => {
-    const all = [...line, task("X")];
-    const picked = toggleLine(all, new Set(["X"]), line[0]!);
-    expect([...picked].sort()).toEqual(["C", "G", "P", "X"]);
-    expect([...toggleLine(all, picked, line[1]!)].sort()).toEqual(["G", "X"]);
-    expect([...toggleLine(all, new Set(), line[2]!)]).toEqual(["G"]);
-    const loop = [task("A", { parentId: "B" }), task("B", { parentId: "A" })];
+  it("勾父任务带上整条线；再点一次或去掉其中一条，上下一起去掉，别的不动", () => {
+    const on = { shelvedAt: AT };
+    const open = [
+      task("P", on),
+      // 有会话正领着的中间层没有搁置，下面的照样算这条线的。
+      task("C", { parentId: "P" }),
+      task("G", { parentId: "C", ...on }),
+      task("X", on),
+      // 项目的副本：内部编号相同。
+      { ...task("copy-G", { parentId: "C", project: "ZB", ...on }), id: "G" },
+    ];
+    const pick = (before: Iterable<string>, key: string) =>
+      [...toggleLine(open, new Set(before), open.find((row) => row.key === key)!)].sort();
+    expect(pick(["X"], "P")).toEqual(["G", "P", "X"]);
+    expect(pick(["G", "P", "X"], "P")).toEqual(["X"]);
+    expect(pick(["G", "P", "X"], "G")).toEqual(["X"]);
+    expect(pick([], "G")).toEqual(["G"]);
+    const loop = [task("A", { parentId: "B", ...on }), task("B", { parentId: "A", ...on })];
     expect(toggleLine(loop, new Set(), loop[0]!).size).toBe(2);
   });
 

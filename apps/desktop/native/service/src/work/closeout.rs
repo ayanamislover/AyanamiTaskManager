@@ -13,6 +13,7 @@
 use super::core::{Task, Work, db};
 use super::patch::{commit, complete_write, gate_input, lineage_holds};
 use super::reply;
+use crate::session::DEFAULT_NEXT;
 use crate::write::internal;
 use atm_domain::error::DomainError;
 use atm_domain::gate::{self, GateReason};
@@ -32,12 +33,13 @@ pub(crate) struct Closeout {
 }
 
 impl Closeout {
-    /// 写进服务结果；没有就不出现。`written` 是本次写过的任务：它们和待核对的父任务上，用户还没人看过的
-    /// 回复一起带走。在 `finish` 之后调用。
+    /// 写进服务结果；没有就不出现。`written` 是本次写过的任务：它们上面用户还没人看过的回复一起带走。
+    /// `takes_over`：写的人接着就要处理待核对的父任务，父任务上的也交给它；评审提交不算。在 `finish` 之后调用。
     pub fn attach(
         mut self,
         w: &Work<'_>,
         written: &[String],
+        takes_over: bool,
         result: &mut Value,
     ) -> Result<(), DomainError> {
         for (view, id) in self.ready.iter_mut().zip(&self.ready_ids) {
@@ -48,7 +50,9 @@ impl Closeout {
             }
         }
         let mut ids = written.to_vec();
-        ids.extend(self.ready_ids);
+        if takes_over {
+            ids.extend(self.ready_ids);
+        }
         if !self.closed.is_empty() {
             result["parentsClosed"] = Value::Array(self.closed);
         }
@@ -200,7 +204,7 @@ fn standing(w: &Work<'_>, task: &Task) -> Result<Standing, DomainError> {
     // 已经送验的是在等人看，不替人点头；有交接或没人看过的回复，说明它自己还有话没接上。
     let judged = !task.acceptance.is_empty()
         || task.status() == Status::Verifying
-        || handed_over(w, &task.id)?.is_some()
+        || handed_over(w, task)?.is_some()
         || reply::pending(w, &task.id)?;
     Ok(if !mine && !judged && gate.passed() {
         Standing::Close
@@ -228,16 +232,19 @@ pub(crate) fn holder_online(w: &Work<'_>, task: &Task) -> Result<bool, DomainErr
     .map_err(db)
 }
 
-/// 上一个会话收工时写给这个任务的下一步，最近的一条。
-fn handed_over(w: &Work<'_>, id: &str) -> Result<Option<String>, DomainError> {
+/// 上一个会话收工时写给这个任务的下一步，最近的一条。之后有人重新开过工的不算：已经接上了。
+fn handed_over(w: &Work<'_>, task: &Task) -> Result<Option<String>, DomainError> {
     w.tx.prepare_cached(
-        "SELECT next_action FROM handoffs WHERE project_id = ?1 AND work_item_id = ?2
+        "SELECT next_action FROM handoffs WHERE project_id = ?1 AND work_item_id = ?2 AND created_at >= ?3
          ORDER BY checkpoint_sequence DESC, created_at DESC, id DESC LIMIT 1",
     )
     .map_err(db)?
-    .query_row([w.project.as_str(), id], |r| r.get::<_, String>(0))
+    .query_row(
+        params![w.project, task.id, task.last_started_at.as_deref().unwrap_or("")],
+        |r| r.get::<_, String>(0),
+    )
     .optional()
-    .map(|v| v.filter(|s| !s.trim().is_empty()))
+    .map(|v| v.filter(|s| !s.trim().is_empty() && s != DEFAULT_NEXT))
     .map_err(db)
 }
 
@@ -265,10 +272,10 @@ fn ready_view(w: &Work<'_>, task: &Task, key: &str) -> Result<Value, DomainError
         "acceptance": acceptance,
         "acceptanceTotal": task.acceptance.len(),
     });
-    // 还有话没接上的，不附「照发就能关」的下一步。
-    if let Some(next) = handed_over(w, &task.id)? {
+    if let Some(next) = handed_over(w, task)? {
         view["handoffNext"] = json!(clip(&next));
     }
+    // 用户刚回了话：先照着做，不附「照发就能关」的下一步。
     if reply::pending(w, &task.id)? {
         view["replied"] = json!(true);
     }

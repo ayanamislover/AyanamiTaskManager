@@ -739,6 +739,14 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     m.insert("records".into(), Value::Array(records));
     m.insert("currentTask".into(), current_task);
     m.insert("handoff".into(), handoff.unwrap_or(Value::Null));
+    // 进展最多 500 字；更长的只会是用户的回复，已经另列在 `replies` 里。
+    let recent = recent.map(|r| {
+        if r.chars().count() > 500 {
+            crate::work::reply::clip(&r, 100)
+        } else {
+            r
+        }
+    });
     m.insert("recentProgress".into(), json!(recent));
     // 空的不写：它在丢弃顺序里排第一，留着只会让回执多一段 omitted_sections。
     if !artifacts.is_empty() {

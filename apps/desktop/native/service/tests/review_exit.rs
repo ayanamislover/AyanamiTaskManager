@@ -402,3 +402,44 @@ fn an_approved_last_review_settles_the_parent() {
     assert_eq!(r.result["parentsClosed"][0]["taskKey"], key.as_str());
     assert_eq!(status(&w, &key), "DONE");
 }
+
+/// 评审方不接手父任务：用户在父任务上的回复留给接着做的会话，不会被评审提交顺手拿走。
+#[test]
+fn a_review_leaves_the_reply_on_the_parent_alone() {
+    let w = world("review-reply");
+    let (key, checklist) = parent(&w);
+    let r = w
+        .create_as(
+            &agent(),
+            Some("S1"),
+            vec![CreateItem {
+                parent_key: Some(key.clone()),
+                ..item("实现")
+            }],
+        )
+        .unwrap();
+    let work = r.result["items"][0]["key"].as_str().unwrap().to_owned();
+    w.s1(p(&work, Operation::Complete)).unwrap();
+    let review = review_task(&w, &key);
+    let r = w.ask(request(&review, &checklist)).unwrap();
+    let request_key = r.result["request"]["key"].as_str().unwrap().to_owned();
+    w.s1(p(&key, Operation::Release)).unwrap();
+    w.svc
+        .reply_work_item(
+            &user(),
+            &w.target(None),
+            atm_service::work::ReplyRequest {
+                task_key: key.clone(),
+                text: "先别发".into(),
+                question: None,
+            },
+        )
+        .unwrap();
+    let r = w
+        .answer(submit(&request_key, &review, Verdict::Approved, &[]))
+        .unwrap();
+    assert!(r.result.get("replies").is_none(), "{}", r.result);
+    assert_eq!(r.result["parentsReady"][0]["taskKey"], key.as_str());
+    let r = w.s1(p(&key, Operation::Start)).unwrap();
+    assert_eq!(r.result["replies"][0]["reply"], "先别发");
+}

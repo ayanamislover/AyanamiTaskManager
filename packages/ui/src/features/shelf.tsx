@@ -17,7 +17,13 @@ import { useFirstScreen } from "../hooks/use-first-screen.js";
 import { useI18n } from "../i18n/index.js";
 import { Status, formatTime } from "../presentation.js";
 import { useAllProjectTasks } from "./overview.js";
-import { runShelfAction, toggleLine, type ShelfAction, type ShelfTask } from "./shelf-actions.js";
+import {
+  runShelfAction,
+  toggleLine,
+  type ShelfAction,
+  type ShelfNode,
+  type ShelfTask,
+} from "./shelf-actions.js";
 
 /** 搁置（ATM-T-1336、ATM-T-1337）：全部项目里先放一边的任务，多选后一次处置。 */
 export function ShelfPage({
@@ -42,17 +48,16 @@ export function ShelfPage({
   const [wanted, setWanted] = useState("");
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
 
-  const all = useMemo(
+  const open = useMemo(
     () =>
-      entries
-        .flatMap((entry) =>
-          entry.items
-            .filter((task: any) => task.shelvedAt)
-            .map((task: any): ShelfTask => ({ ...task, project: entry.key })),
-        )
-        .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt))),
+      entries.flatMap((entry) =>
+        entry.items.map((task: any): ShelfTask & ShelfNode => ({ ...task, project: entry.key })),
+      ),
     [entries],
   );
+  const all = open
+    .filter((task) => task.shelvedAt)
+    .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)));
   const codes = [...new Set(all.map((task) => task.project))];
   // 筛的那个项目已经清空，就回到全部。
   const project = codes.includes(wanted) ? wanted : "";
@@ -223,7 +228,7 @@ export function ShelfPage({
                             type="checkbox"
                             aria-label={s.pickTask(task.key, task.title)}
                             checked={picked.has(task.key)}
-                            onChange={() => setPicked((before) => toggleLine(all, before, task))}
+                            onChange={() => setPicked((before) => toggleLine(open, before, task))}
                           />
                         </td>
                         <td>

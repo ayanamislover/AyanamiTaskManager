@@ -347,7 +347,8 @@ impl Surface {
                         });
                         if let Some(next) = x.get("handoffNext") {
                             v["handoff_next"] = next.clone();
-                        } else if x.get("replied").is_none() {
+                        }
+                        if x.get("replied").is_none() {
                             v["next"] = json!({"task_key": x["taskKey"], "operation": "complete"});
                             if let Some(version) = x.get("version") {
                                 v["next"]["expected_version"] = version.clone();

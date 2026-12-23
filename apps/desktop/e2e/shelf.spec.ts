@@ -125,6 +125,14 @@ async function open(page: Page, hash: string, theme: "light" | "dark" = "light")
   await page.goto(`/${hash}`);
 }
 
+/** 切走再切回窗口：读回最新的内容。刚读过的不会重读，等它过了保鲜期。 */
+async function refocus(page: Page) {
+  await page.waitForTimeout(3_200);
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+  });
+}
+
 const drawer = (page: Page) => page.getByRole("dialog", { name: "任务详情" });
 const row = (page: Page, key: string) =>
   page.locator(".atm-shelf tbody tr").filter({ hasText: key });
@@ -142,6 +150,16 @@ test("在任务里直接回复：离开「等你处理」，Agent 接着做时�
   // 抽屉滑进来之后再拍。
   await page.waitForTimeout(500);
   await page.screenshot({ path: resolve(shots, "reply-light.png") });
+  // 写到一半，Agent 换了问题、抽屉也刷新了：第一次发送被拒绝，字还在；看过新问题再发才算数。
+  await asAgent(A.code, { taskKey: key, operation: "wait_user", waitingFor: "直接上正式版？" });
+  await refocus(page);
+  await expect(drawer(page)).toContainText("直接上正式版？");
+  await box.press("Control+Enter");
+  await expect(drawer(page).getByRole("alert")).toContainText("Agent 换了问题：直接上正式版？");
+  await expect(box).toHaveValue("先上新加坡，\n别动旧接口。");
+  await asAgent(A.code, { taskKey: key, operation: "wait_user", waitingFor: "先上哪个地区？" });
+  await refocus(page);
+  await expect(drawer(page)).toContainText("先上哪个地区？");
   await box.press("Control+Enter");
   await expect(box).toHaveCount(0);
   await expect(inbox).toHaveCount(0);

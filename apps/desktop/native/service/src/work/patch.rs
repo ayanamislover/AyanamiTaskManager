@@ -420,7 +420,7 @@ pub(crate) fn run(w: &mut Work<'_>, items: &[PatchItem]) -> Result<Value, Domain
     if !auto.is_empty() {
         result["autoApplied"] = Value::Array(auto);
     }
-    closeout.attach(w, &ids, &mut result)?;
+    closeout.attach(w, &ids, true, &mut result)?;
     Ok(result)
 }
 
@@ -1540,6 +1540,7 @@ pub(crate) fn verify_and_complete(
         }
     }
 
+    let held = shelf::held_above(w, &task.id)?;
     let auto = auto_start(StateWrite::VerifyAndComplete, task.status());
     let mut auto_applied = false;
     if auto == AutoStart::Apply {
@@ -1593,6 +1594,7 @@ pub(crate) fn verify_and_complete(
     if let Some(parent) = &parent_before {
         w.recompute_from(parent);
     }
+    shelf::put_back(w, held)?;
     let closeout = closeout::settle(w, parent_before)?;
     w.finish()?;
     let item = w.view(&task.id)?;
@@ -1609,7 +1611,7 @@ pub(crate) fn verify_and_complete(
     if auto_applied {
         result["autoApplied"] = json!([{ "taskKey": key, "operations": ["start"] }]);
     }
-    closeout.attach(w, std::slice::from_ref(&task.id), &mut result)?;
+    closeout.attach(w, std::slice::from_ref(&task.id), true, &mut result)?;
     Ok(result)
 }
 

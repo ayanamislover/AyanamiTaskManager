@@ -571,7 +571,7 @@ const ACK_EXTRA: &[(&str, &str)] = &[
     ),
     (
         "parents_ready",
-        "子任务全部结束、父任务等你核对：`[{task_key, title, acceptance, acceptance_total, next}]`。满足就照 `next` 发 `complete`（带 `evidence`）。没有 `next` 说明它自己还有事：`handoff_next` 是上次收工留下的下一步，用户刚回的话在 `replies` 里，做完再关。",
+        "子任务全部结束、父任务等你核对：`[{task_key, title, acceptance, acceptance_total, next}]`。满足就照 `next` 发 `complete`（带 `evidence`）。带 `handoff_next` 的，是上次收工留下的下一步，做完再关；没有 `next` 说明用户刚在它上面回了话，先照 `replies` 做。",
     ),
     (
         "refs",

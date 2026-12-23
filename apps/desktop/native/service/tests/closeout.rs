@@ -363,6 +363,13 @@ fn a_parent_someone_is_working_on_is_not_closed() {
     let r = done(&w, &c);
     assert_eq!(status(&w, &paused), "IN_PROGRESS");
     assert_eq!(r["parentsReady"][0]["handoffNext"], "跑全量回归");
+    // 有人接着开过工，那条交接就算接上了：再放下时照常关。
+    w.s1(p(&paused, Operation::Start)).unwrap();
+    w.exec("UPDATE handoffs SET created_at = '2026-01-01T00:00:00.000Z'");
+    w.exec("UPDATE work_items SET claimed_by_session_id = NULL, claim_lease_until = NULL WHERE title = '做到一半交接的'");
+    let more = under(&w, &paused, "又一个");
+    done(&w, &more);
+    assert_eq!(status(&w, &paused), "DONE");
 
     let users = w.task("用户自己开工的");
     let c = under(&w, &users, "子");
@@ -414,4 +421,31 @@ fn verify_and_complete_accepts_an_automatically_closed_parent() {
         w.count("SELECT COUNT(*) FROM progress_updates WHERE summary = '回归全绿'"),
         1
     );
+}
+
+/// 收工时没写下一步，交接里那句是填的：不拦着父任务收口。
+#[test]
+fn a_handoff_that_says_nothing_does_not_hold_the_parent() {
+    let w = world("closeout-handoff-default");
+    let parent = w.task("父");
+    let c = under(&w, &parent, "子");
+    w.patch_as(&agent(), Some("SX"), vec![p(&parent, Operation::Start)])
+        .unwrap();
+    w.svc
+        .end_session(
+            &agent(),
+            &w.target(Some("SX")),
+            EndRequest {
+                outcome: Outcome::Paused,
+                summary: "收工".into(),
+                next: Vec::new(),
+                release_claims: true,
+                retirement_reason: None,
+                git: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(w.count("SELECT COUNT(*) FROM handoffs"), 1);
+    done(&w, &c);
+    assert_eq!(status(&w, &parent), "DONE");
 }

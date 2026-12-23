@@ -226,6 +226,26 @@ fn a_reply_to_a_question_that_changed_is_refused() {
     assert!(e.message.contains("直接发正式版？"), "{}", e.message);
     assert_eq!(status(&w, &key), "WAITING_USER");
     send("直接发正式版？ ").unwrap();
+    // Agent 已经不等了：话照收，注明答的是哪一句。
+    send("方案一还是方案二？").unwrap();
+    let r = w.s1(p(&key, Operation::Start)).unwrap().result;
+    assert_eq!(r["replies"][0]["question"], "方案一还是方案二？");
+}
+
+/// 按项目恢复退掉了正文那条进展，回复就不再递；又恢复回来，照样递。
+#[test]
+fn a_reply_follows_its_progress_through_a_restore() {
+    let w = world("reply-restore");
+    let key = asked(&w, "选方案");
+    reply(&w, &key, TEXT);
+    w.exec("CREATE TABLE kept AS SELECT * FROM progress_updates");
+    w.exec("DELETE FROM progress_updates");
+    assert!(brief(&w, Some("S1")).get("replies").is_none());
+    w.exec("INSERT INTO progress_updates SELECT * FROM kept");
+    assert_eq!(
+        w.s1(p(&key, Operation::Start)).unwrap().result["replies"][0]["reply"],
+        TEXT
+    );
 }
 
 /// 长问长答：默认上限的 brief 里照样有下一步，回复截短；原话在第一次写时给。
@@ -259,6 +279,18 @@ fn long_replies_do_not_push_everything_else_out_of_the_brief() {
     assert_eq!(b["replies"].as_array().map(Vec::len), Some(2), "{b}");
     let r = w.s1(p(&keys[0], Operation::Start)).unwrap().result;
     assert_eq!(r["replies"][0]["reply"], long.as_str());
+    // 回复也是当前任务最近的一条进展：不再整段占一遍。
+    let r = BriefRequest {
+        session: Some("S1".into()),
+        max_chars: 5000,
+        ..BriefRequest::default()
+    };
+    let b = w.svc.brief(&agent(), "ATM", &r).unwrap();
+    assert_eq!(b["currentTask"]["key"], keys[0].as_str());
+    assert!(
+        b["recentProgress"].as_str().unwrap().chars().count() <= 100,
+        "{b}"
+    );
 }
 
 /// 搁置着的、前置没做完的，回了话也不排进下一步。

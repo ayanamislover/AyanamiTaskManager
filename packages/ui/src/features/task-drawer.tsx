@@ -306,12 +306,10 @@ export function TaskDrawer({
               {query.data!.status === "WAITING_USER" ? (
                 <TaskReplyForm
                   key={taskKey}
+                  question={String(query.data!.waitingFor ?? "")}
                   pending={patch.isPending}
-                  onSend={(reply, sent) =>
-                    patch.mutate(
-                      { operation: "reply", reply, waitingFor: query.data!.waitingFor },
-                      { onSuccess: sent },
-                    )
+                  onSend={(reply, waitingFor, settle) =>
+                    patch.mutate({ operation: "reply", reply, waitingFor }, settle)
                   }
                 />
               ) : null}

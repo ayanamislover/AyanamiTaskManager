@@ -7,7 +7,9 @@ use atm_domain::time::Timestamp;
 use atm_domain::work::Operation;
 use atm_service::read::{BriefRequest, ReconcileRequest, TaskListRequest, TaskSort};
 use atm_service::session::{EndRequest, Outcome};
-use atm_service::work::{AUTO_SHELVE_DAYS, CreateItem, PatchItem, ShelveRequest};
+use atm_service::work::{
+    AUTO_SHELVE_DAYS, CreateItem, PatchItem, ShelveRequest, VerifyAndComplete,
+};
 use atm_service::write::Written;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -398,4 +400,34 @@ fn the_user_can_complete_a_task_a_lost_session_still_holds() {
     w.exec("UPDATE work_items SET claim_lease_until = '2000-01-01T00:00:00.000Z' WHERE title = '断线前问的'");
     w.patch_as(&user(), None, vec![complete(&old)]).unwrap();
     assert_eq!(status(&w, &old), "DONE");
+}
+
+/// 很深的线：最下层动了，上面每一层都回来。一步完成没开过工的子任务则不带回来。
+#[test]
+fn every_level_above_a_moving_task_comes_back() {
+    let w = world("shelf-deep");
+    let mut keys = vec![w.task("一层")];
+    for title in ["二层", "三层", "四层", "五层"] {
+        let parent = keys.last().unwrap().clone();
+        keys.push(under(&w, &parent, title));
+    }
+    under(&w, &keys[3], "五层旁边");
+    shelve(&w, &keys[0], true);
+    let req = VerifyAndComplete {
+        task_key: keys[4].clone(),
+        expected_version: Some(w.version(&keys[4])),
+        note: None,
+    };
+    w.svc
+        .verify_and_complete(&user(), &w.target(None), req)
+        .unwrap();
+    assert_eq!(
+        shelved(&w),
+        titles(&["一层", "二层", "三层", "四层", "五层旁边"])
+    );
+    let last = w.scalar(
+        "SELECT 'ATM-T-' || printf('%04d', local_no) FROM work_items WHERE title = '五层旁边'",
+    );
+    w.s1(p(last.as_str().unwrap(), Operation::Start)).unwrap();
+    assert!(shelved(&w).is_empty(), "{:?}", shelved(&w));
 }

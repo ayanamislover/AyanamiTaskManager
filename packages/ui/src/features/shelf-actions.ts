@@ -44,26 +44,33 @@ export function shelfOrder(tasks: ShelfTask[], action: ShelfAction): ShelfTask[]
   return [...tasks].sort((left, right) => sign * (depth(left) - depth(right)));
 }
 
+/** 全部没结束的任务里的一条；勾选时要顺着父子关系走，没搁置的也得在。 */
+export type ShelfNode = Pick<ShelfTask, "project" | "id" | "key" | "parentId"> & {
+  shelvedAt?: string | null;
+};
+
 /**
- * 勾上一条就带上它下面搁置着的，去掉一条就连上面的一起去掉：恢复、完成一个父任务本来就带着整条线，
- * 勾选如实反映会动到哪些。
+ * 勾上一条就带上它下面搁置着的；去掉一条，下面的和上面的一起去掉。恢复、完成一个父任务本来就带着整条线，
+ * 勾选如实反映会动到哪些。项目的副本里内部编号相同，只在自己的项目里找。
  */
 export function toggleLine(
-  all: ShelfTask[],
+  open: ShelfNode[],
   picked: ReadonlySet<string>,
-  task: ShelfTask,
+  task: ShelfNode,
 ): Set<string> {
+  const mine = open.filter((row) => row.project === task.project);
+  const walk = (step: (row: ShelfNode) => ShelfNode[]) => {
+    const seen = new Set([task]);
+    for (const row of seen) for (const next of step(row)) seen.add(next);
+    return seen;
+  };
+  const below = walk((row) => mine.filter((child) => child.parentId === row.id));
   const next = new Set(picked);
-  const adding = !picked.has(task.key);
-  const seen = new Set<string>();
-  const queue = [task];
-  for (let row = queue.pop(); row; row = queue.pop()) {
-    if (seen.has(row.id)) continue;
-    seen.add(row.id);
-    if (adding) next.add(row.key);
-    else next.delete(row.key);
-    const { id, parentId } = row;
-    queue.push(...all.filter((other) => (adding ? other.parentId === id : other.id === parentId)));
+  if (picked.has(task.key)) {
+    const above = walk((row) => mine.filter((parent) => parent.id === row.parentId));
+    for (const row of [...below, ...above]) next.delete(row.key);
+  } else {
+    for (const row of below) if (row === task || row.shelvedAt) next.add(row.key);
   }
   return next;
 }
@@ -84,7 +91,17 @@ export async function runShelfAction(
   const outcome: ShelfOutcome = { done: 0, failed: [] };
   const worker = async () => {
     for (let queue = queues.shift(); queue; queue = queues.shift()) {
+      // 上面各层的版本都随着这一批里的完成变了。
+      const byId = new Map(queue.map((task) => [task.id, task]));
       const settled = new Set<string>();
+      const settle = (task: ShelfTask) => {
+        for (
+          let parent = byId.get(task.parentId ?? "");
+          parent && !settled.has(parent.id);
+          parent = byId.get(parent.parentId ?? "")
+        )
+          settled.add(parent.id);
+      };
       for (const task of queue) {
         try {
           let version = Number(task.version);
@@ -93,7 +110,7 @@ export async function runShelfAction(
             const now = await client.tasks.getForUi(task.project, task.key);
             if (now.status === "DONE") {
               outcome.done += 1;
-              if (task.parentId) settled.add(task.parentId);
+              settle(task);
               continue;
             }
             version = Number(now.version);
@@ -105,14 +122,14 @@ export async function runShelfAction(
                 taskKey: task.key,
                 operation: action,
                 ...(action === "unshelve" ? {} : { expectedVersion: version }),
-                // 旧任务多半还挂着早就断线的会话的领取；在线会话正领着的照样会被拒绝。
+                // 旧任务多半还挂着早就断线的会话的领取；领取还没过期的照样会被拒绝。
                 ...(action === "complete" ? { takeoverStale: true } : {}),
                 ...(action === "cancel" ? { cancelReason: reason ?? "" } : {}),
               },
             ],
           });
           outcome.done += 1;
-          if (task.parentId) settled.add(task.parentId);
+          settle(task);
         } catch (error) {
           outcome.failed.push({ task, error });
         }

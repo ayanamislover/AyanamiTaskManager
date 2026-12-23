@@ -642,7 +642,7 @@ pub(crate) fn request(w: &mut Work<'_>, req: &ReviewRequest) -> Result<Value, Do
     if let Some(m) = out.as_object_mut() {
         m.extend(extra);
     }
-    super::reply::attach(w, std::slice::from_ref(&parent.id), &mut out)?;
+    super::reply::attach(w, &[review.id, parent.id], &mut out)?;
     Ok(out)
 }
 
@@ -1080,6 +1080,6 @@ pub(crate) fn submit(w: &mut Work<'_>, req: &ReviewSubmit) -> Result<Value, Doma
     if auto_started {
         out["autoApplied"] = json!([{ "taskKey": review_key, "operations": ["start"] }]);
     }
-    closeout.attach(w, std::slice::from_ref(&review.id), &mut out)?;
+    closeout.attach(w, std::slice::from_ref(&review.id), false, &mut out)?;
     Ok(out)
 }

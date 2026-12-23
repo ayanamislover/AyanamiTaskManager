@@ -22,6 +22,9 @@ use serde_json::{Value, json};
 
 pub const REPLY_OPERATION: &str = "work.reply";
 pub const REPLY_MAX: usize = 4000;
+/// 还没有 Agent 看过的。正文那条进展被「按项目恢复」退掉了的不算；再恢复回来又算，所以不删记录。
+const UNSEEN_SQL: &str = "r.seen_at IS NULL AND EXISTS (SELECT 1 FROM progress_updates u
+    WHERE u.project_id = r.project_id AND u.work_item_id = r.work_item_id AND u.created_at = r.at)";
 /// 一次最多交多少条；更多的下一次写再给。
 const SHOWN: i64 = 10;
 
@@ -46,7 +49,7 @@ pub(super) fn run(w: &mut Work<'_>, req: &ReplyRequest) -> Result<Value, DomainE
     }
     let text = js_trim(&req.text);
     let asked = task.status() == Status::WaitingUser;
-    let question = task.waiting_for.clone().filter(|_| asked);
+    let mut question = task.waiting_for.clone().filter(|_| asked);
     if let (Some(seen), Some(now)) = (&req.question, &question)
         && js_trim(seen) != js_trim(now)
     {
@@ -56,6 +59,8 @@ pub(super) fn run(w: &mut Work<'_>, req: &ReplyRequest) -> Result<Value, DomainE
         )
         .detail("task_key", key));
     }
+    // 问题已经不在了（Agent 自己接着做了）：话照收，注明答的是哪一句。
+    question = question.or_else(|| req.question.clone());
     w.add_progress(
         &task,
         &key,
@@ -103,9 +108,7 @@ pub(super) fn run(w: &mut Work<'_>, req: &ReplyRequest) -> Result<Value, DomainE
 
 /// 这个任务上有还没有 Agent 看过的回复。
 pub(crate) fn pending(w: &Work<'_>, task: &str) -> Result<bool, DomainError> {
-    w.tx.prepare_cached(
-        "SELECT EXISTS (SELECT 1 FROM work_item_replies WHERE project_id = ?1 AND work_item_id = ?2 AND seen_at IS NULL)",
-    )
+    w.tx.prepare_cached(&format!("SELECT EXISTS (SELECT 1 FROM work_item_replies r WHERE r.project_id = ?1 AND r.work_item_id = ?2 AND {UNSEEN_SQL})"))
     .map_err(db)?
     .query_row([w.project.as_str(), task], |r| r.get(0))
     .map_err(db)
@@ -128,9 +131,11 @@ fn take(w: &Work<'_>, tasks: &[String]) -> Result<Vec<Value>, DomainError> {
         }
         out.extend(unseen(w.tx, &w.project, &w.keys, id, SHOWN)?);
         w.tx.execute(
-            "UPDATE work_item_replies SET seen_at = ?3 WHERE project_id = ?1 AND id IN (
-               SELECT id FROM work_item_replies WHERE project_id = ?1 AND work_item_id = ?2 AND seen_at IS NULL
-               ORDER BY at DESC, id DESC LIMIT ?4)",
+            &format!(
+                "UPDATE work_item_replies SET seen_at = ?3 WHERE project_id = ?1 AND id IN (
+                   SELECT r.id FROM work_item_replies r WHERE r.project_id = ?1 AND r.work_item_id = ?2 AND {UNSEEN_SQL}
+                   ORDER BY r.at DESC, r.id DESC LIMIT ?4)"
+            ),
             params![w.project, id, w.now_iso, SHOWN],
         )
         .map_err(db)?;
@@ -159,12 +164,12 @@ pub(crate) fn unseen(
     task: &str,
     limit: i64,
 ) -> Result<Vec<Value>, DomainError> {
-    tx.prepare_cached(
+    tx.prepare_cached(&format!(
         "SELECT w.local_no, w.title, r.question, r.reply, r.at
          FROM work_item_replies r JOIN work_items w ON w.project_id = r.project_id AND w.id = r.work_item_id
-         WHERE r.project_id = ?1 AND r.work_item_id = ?2 AND r.seen_at IS NULL
-         ORDER BY r.at DESC, r.id DESC LIMIT ?3",
-    )
+         WHERE r.project_id = ?1 AND r.work_item_id = ?2 AND {UNSEEN_SQL}
+         ORDER BY r.at DESC, r.id DESC LIMIT ?3"
+    ))
     .map_err(db)?
     .query_map(params![project, task, limit], |r| {
         Ok(json!({
@@ -201,7 +206,7 @@ impl Heard {
     }
 }
 
-fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() > max {
         line.chars().take(max - 1).chain(['…']).collect()
@@ -220,7 +225,7 @@ pub(crate) fn heard(
     tx.prepare_cached(&format!(
         "SELECT w.local_no, w.title, r.question, r.reply, {READY_SQL}, MAX(r.at)
          FROM work_item_replies r JOIN work_items w ON w.project_id = r.project_id AND w.id = r.work_item_id
-         WHERE r.project_id = ?1 AND r.seen_at IS NULL AND w.status NOT IN ('DONE', 'CANCELLED') AND NOT {SHELVED_SQL}
+         WHERE r.project_id = ?1 AND {UNSEEN_SQL} AND w.status NOT IN ('DONE', 'CANCELLED') AND NOT {SHELVED_SQL}
            AND NOT EXISTS (SELECT 1 FROM agent_sessions s WHERE s.project_id = w.project_id
                              AND s.id = w.claimed_by_session_id AND s.connection_state = 'ONLINE'
                              AND s.id NOT IN (SELECT value FROM json_each(?2)))
