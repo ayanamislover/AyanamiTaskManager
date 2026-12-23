@@ -28,6 +28,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { get as httpGet } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1890,7 +1891,8 @@ async function scenarioOlder(pkg: Packages): Promise<void> {
 
   process.stdout.write(`[${currentScenario}] 3.x installed, only the 2.x data left\n`);
   killAll(sandbox.dir);
-  rmSync(sandbox.v3, { recursive: true, force: true, maxRetries: 5 });
+  // 刚停下的服务要一会儿才放开文件。Node 24 的 rmSync 在 Windows 上不等就放弃，maxRetries 只对异步的 rm 有用。
+  await rm(sandbox.v3, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   check("the user's start exits 0", userStartOffDesktop(sandbox) === 0);
   const hostLog = () => {
     const path = join(sandbox.v3, "logs", "host.log");
