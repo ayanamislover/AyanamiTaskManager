@@ -115,6 +115,12 @@ export function ShelfPage({
   const failed = (run.data?.failed ?? []).filter(({ task }) =>
     shown.some((row) => row.key === task.key),
   );
+  // 选中的项目还没读全：下面可能还有没显示的，读完再处理。
+  const partial = entries.some(
+    (entry) =>
+      (entry.hasMore || entry.isLoading || entry.isFetchingNextPage || entry.error) &&
+      chosen.some((task) => task.project === entry.key),
+  );
   const everyShown = shown.length > 0 && chosen.length === shown.length;
 
   return (
@@ -175,7 +181,7 @@ export function ShelfPage({
                         type="button"
                         key={action}
                         className={`atm-button${action === "cancel" ? " danger" : ""}`}
-                        disabled={!chosen.length || run.isPending}
+                        disabled={!chosen.length || partial || run.isPending}
                         onClick={() => void act(action)}
                       >
                         {s[action]}

@@ -273,6 +273,44 @@ test("一次完成一批：没做完的说清差什么，其余照样关掉；�
   expect((await view(B.code, owing)).status).not.toBe("DONE");
 });
 
+test("列表没读全时先不让批量处理：看不到的下级也会跟着动", async ({ page }) => {
+  const line = await task(B.code, "分在两页的线");
+  const hidden = await task(B.code, "在第二页的", { parent: line });
+  await asUser(B.code, { taskKey: line, operation: "shelve" });
+  let broken = true;
+  await page.route(new RegExp(`/projects/${B.code}/ui/work-items\\?`, "u"), async (route) => {
+    if (route.request().url().includes("cursor="))
+      return broken
+        ? route.fulfill({
+            status: 503,
+            contentType: "application/json",
+            body: JSON.stringify({ error: { code: "E2E_INJECTED", message: "注入的读取故障" } }),
+          })
+        : route.continue({
+            url: route
+              .request()
+              .url()
+              .replace(/cursor=[^&]*&?/u, ""),
+          });
+    const response = await route.fetch();
+    const body = await response.json();
+    const items = body.items.filter((item: { key: string }) => item.key !== hidden);
+    return route.fulfill({
+      response,
+      json: { ...body, items, hasMore: true, nextCursor: "second" },
+    });
+  });
+  await open(page, "#shelf");
+  const restore = page.locator(".atm-shelf-bar").getByRole("button", { name: "恢复" });
+  await row(page, line).getByRole("checkbox").click();
+  await expect(page.locator(".atm-content").getByRole("alert")).toBeVisible();
+  await expect(restore).toBeDisabled();
+  broken = false;
+  await page.locator(".atm-content").getByRole("button", { name: "重试" }).click();
+  await expect(row(page, hidden).getByRole("checkbox")).toBeChecked();
+  await expect(restore).toBeEnabled();
+});
+
 test("最后一个子任务做完：没写验收的父任务自动完成，写了的当场交回来核对", async () => {
   const plain = await task(A.code, "没写验收的父任务");
   const judged = await task(A.code, "要核对的父任务", { acceptance: ["截图看过"] });
