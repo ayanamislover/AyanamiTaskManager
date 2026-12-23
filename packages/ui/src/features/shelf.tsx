@@ -68,7 +68,7 @@ export function ShelfPage({
 
   const run = useMutation({
     mutationFn: (input: { action: ShelfAction; tasks: ShelfTask[]; reason?: string }) =>
-      runShelfAction(client, input.action, input.tasks, input.reason),
+      runShelfAction(client, input.action, input.tasks, input.reason, open),
     onSuccess: async ({ done, failed }) => {
       setPicked(new Set(failed.map((entry) => entry.task.key)));
       await Promise.all(

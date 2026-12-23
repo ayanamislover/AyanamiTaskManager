@@ -224,6 +224,7 @@ fn a_reply_to_a_question_that_changed_is_refused() {
     let e = send("方案一还是方案二？").unwrap_err();
     assert_eq!(e.code.as_str(), "VERSION_CONFLICT");
     assert!(e.message.contains("直接发正式版？"), "{}", e.message);
+    assert_eq!(e.details["waiting_for"], "直接发正式版？");
     assert_eq!(status(&w, &key), "WAITING_USER");
     send("直接发正式版？ ").unwrap();
     // Agent 已经不等了：话照收，注明答的是哪一句。

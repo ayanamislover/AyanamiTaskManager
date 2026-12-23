@@ -25,8 +25,12 @@ const PROJECTS_AT_ONCE = 4;
  * 选中的任务里父子都有时的先后：完成从最里层开始（父任务要等子任务都结束），
  * 取消从最外层开始（先动子任务会推高父任务的版本，父任务那条就冲突了）。
  */
-export function shelfOrder(tasks: ShelfTask[], action: ShelfAction): ShelfTask[] {
-  const byId = new Map(tasks.map((task) => [task.id, task]));
+export function shelfOrder(
+  tasks: ShelfTask[],
+  action: ShelfAction,
+  open: ShelfNode[] = tasks,
+): ShelfTask[] {
+  const byId = new Map(open.map((task) => [task.id, task]));
   const depth = (task: ShelfTask): number => {
     let level = 0;
     const seen = new Set([task.id]);
@@ -81,18 +85,21 @@ export async function runShelfAction(
   action: ShelfAction,
   tasks: ShelfTask[],
   reason?: string,
+  open: ShelfNode[] = tasks,
 ): Promise<ShelfOutcome> {
+  const related = (project: string) => open.filter((row) => row.project === project);
   const queues = [...new Set(tasks.map((task) => task.project))].map((project) =>
     shelfOrder(
       tasks.filter((task) => task.project === project),
       action,
+      related(project),
     ),
   );
   const outcome: ShelfOutcome = { done: 0, failed: [] };
   const worker = async () => {
     for (let queue = queues.shift(); queue; queue = queues.shift()) {
       // 上面各层的版本都随着这一批里的完成变了。
-      const byId = new Map(queue.map((task) => [task.id, task]));
+      const byId = new Map(related(queue[0]!.project).map((row) => [row.id, row]));
       const settled = new Set<string>();
       const settle = (task: ShelfTask) => {
         for (

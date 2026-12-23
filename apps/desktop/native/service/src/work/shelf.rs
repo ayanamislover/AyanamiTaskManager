@@ -120,13 +120,15 @@ pub(super) fn run(w: &mut Work<'_>, req: &ShelveRequest) -> Result<Value, Domain
     }))
 }
 
-/// 任务自己，加上它下面没结束的；拿回来时只算正搁置着的。
+/// 任务自己，加上它下面没结束的；拿回来时只算正搁置着的。不穿过已经结束的任务：搁置页只看得到没结束的，
+/// 勾选的范围要和这里一致。
 fn line(w: &Work<'_>, id: &str, shelve: bool) -> Result<Vec<String>, DomainError> {
     let mut stmt =
         w.tx.prepare_cached(&format!(
             "WITH RECURSIVE line(id) AS (
                SELECT ?2 UNION
                SELECT c.id FROM line JOIN work_items c ON c.project_id = ?1 AND c.parent_id = line.id
+               WHERE c.status NOT IN ('DONE', 'CANCELLED')
              )
              SELECT w.id FROM line JOIN work_items w ON w.project_id = ?1 AND w.id = line.id
              WHERE w.id = ?2 OR (w.status NOT IN ('DONE', 'CANCELLED') AND CASE WHEN ?3

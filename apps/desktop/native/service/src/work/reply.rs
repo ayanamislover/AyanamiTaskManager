@@ -57,6 +57,7 @@ pub(super) fn run(w: &mut Work<'_>, req: &ReplyRequest) -> Result<Value, DomainE
             ErrorCode::VERSION_CONFLICT,
             format!("Agent 换了问题：{now}"),
         )
+        .detail("waiting_for", now.as_str())
         .detail("task_key", key));
     }
     // 问题已经不在了（Agent 自己接着做了）：话照收，注明答的是哪一句。

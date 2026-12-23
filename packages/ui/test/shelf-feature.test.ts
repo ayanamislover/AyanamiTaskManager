@@ -131,6 +131,15 @@ describe("批量处置搁置的任务", () => {
     ).toEqual({ G: 3, C: 9, P: 11, "ZB-T-1": 3 });
   });
 
+  it("中间隔着没选中的一层，先后与版本照样按真实的父子关系算", async () => {
+    const { client, calls } = patching(undefined, { P: { status: "READY", version: 11 } });
+    await runShelfAction(client, "complete", [line[0]!, line[2]!], undefined, line);
+    expect(calls.map(({ item }) => [item.taskKey, item.expectedVersion])).toEqual([
+      ["G", 3],
+      ["P", 11],
+    ]);
+  });
+
   it("跟着子任务自动完成了的父任务算处理成，不再发一次", async () => {
     const { client, calls } = patching(undefined, { C: { status: "DONE" }, P: { status: "DONE" } });
     const outcome = await runShelfAction(client, "complete", line);

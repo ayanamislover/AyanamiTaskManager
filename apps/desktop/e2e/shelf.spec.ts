@@ -150,6 +150,18 @@ test("在任务里直接回复：离开「等你处理」，Agent 接着做时�
   // 抽屉滑进来之后再拍。
   await page.waitForTimeout(500);
   await page.screenshot({ path: resolve(shots, "reply-light.png") });
+  // 因为别的原因没发成：答的还是原来那一句，之后换了问题照样拦下。
+  const patches = /\/ui\/work-items\/patch/u;
+  await page.route(patches, (route) =>
+    route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ error: { code: "E2E_INJECTED", message: "注入的写入故障" } }),
+    }),
+  );
+  await box.press("Control+Enter");
+  await expect(drawer(page).getByRole("alert")).toContainText("注入的写入故障");
+  await page.unroute(patches);
   // 写到一半，Agent 换了问题、抽屉也刷新了：第一次发送被拒绝，字还在；看过新问题再发才算数。
   await asAgent(A.code, { taskKey: key, operation: "wait_user", waitingFor: "直接上正式版？" });
   await refocus(page);
@@ -157,9 +169,17 @@ test("在任务里直接回复：离开「等你处理」，Agent 接着做时�
   await box.press("Control+Enter");
   await expect(drawer(page).getByRole("alert")).toContainText("Agent 换了问题：直接上正式版？");
   await expect(box).toHaveValue("先上新加坡，\n别动旧接口。");
+  // 看过了第二个问题，Agent 又换成第三个：照样拦下。
   await asAgent(A.code, { taskKey: key, operation: "wait_user", waitingFor: "先上哪个地区？" });
   await refocus(page);
   await expect(drawer(page)).toContainText("先上哪个地区？");
+  await box.press("Control+Enter");
+  await expect(drawer(page).getByRole("alert")).toContainText("Agent 换了问题：先上哪个地区？");
+  // Agent 不等了、自己接着做：草稿还在，照样能发。
+  await asAgent(A.code, { taskKey: key, operation: "start" });
+  await refocus(page);
+  await expect(drawer(page).getByText("等你回复")).toHaveCount(0);
+  await expect(box).toHaveValue("先上新加坡，\n别动旧接口。");
   await box.press("Control+Enter");
   await expect(box).toHaveCount(0);
   await expect(inbox).toHaveCount(0);

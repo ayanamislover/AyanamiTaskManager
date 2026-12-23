@@ -16,7 +16,7 @@ import { compactPath, Status } from "../presentation.js";
 import { workItemUiActions } from "../task-actions.js";
 import { phaseBadgeLabel, taskProgressPresentation } from "../task-progress.js";
 import { TaskDispatchBadge, TaskDispatchButton } from "./task-dispatch.js";
-import { TaskReplyForm } from "./task-reply.js";
+import { TaskReplyForm, useReplyDraft } from "./task-reply.js";
 import { TaskReviewSection } from "./task-review.js";
 
 export function TaskDrawer({
@@ -40,6 +40,7 @@ export function TaskDrawer({
   const { t } = i18n;
   const d = t.tasks.drawer;
   // 正在为哪个检查项补证据；null 表示没有展开的输入框。
+  const [draft, setDraft] = useReplyDraft(taskKey);
   const [evidenceDraft, setEvidenceDraft] = useState<{ id: string; text: string } | null>(null);
   const query = useQuery({
     queryKey: ["task", project, taskKey, "full"],
@@ -303,13 +304,18 @@ export function TaskDrawer({
                   {d.blocker[progress!.blocker.kind](progress!.blocker.text)}
                 </div>
               ) : null}
-              {query.data!.status === "WAITING_USER" ? (
+              {query.data!.status === "WAITING_USER" || draft ? (
                 <TaskReplyForm
-                  key={taskKey}
+                  task={taskKey}
                   question={String(query.data!.waitingFor ?? "")}
+                  draft={draft}
+                  onDraft={setDraft}
                   pending={patch.isPending}
-                  onSend={(reply, waitingFor, settle) =>
-                    patch.mutate({ operation: "reply", reply, waitingFor }, settle)
+                  onSend={({ text, question }, settle) =>
+                    patch.mutate(
+                      { operation: "reply", reply: text.trim(), waitingFor: question },
+                      settle,
+                    )
                   }
                 />
               ) : null}

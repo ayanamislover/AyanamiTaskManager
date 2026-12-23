@@ -375,7 +375,7 @@ fn a_synced_child_brings_the_line_back() {
     assert!(shelved(&w).is_empty(), "{mid}: {:?}", shelved(&w));
 }
 
-/// 搁置页「完成」要清的旧账：断线会话问过话、领取早过期的任务，用户能直接完成；还在线领着的照样拒绝。
+/// 搁置页「完成」要清的旧账：断线会话问过话、领取早过期的任务，用户能直接完成；领取还没过期的照样拒绝。
 #[test]
 fn the_user_can_complete_a_task_a_lost_session_still_holds() {
     let w = world("shelf-takeover");
@@ -430,4 +430,24 @@ fn every_level_above_a_moving_task_comes_back() {
     );
     w.s1(p(last.as_str().unwrap(), Operation::Start)).unwrap();
     assert!(shelved(&w).is_empty(), "{:?}", shelved(&w));
+}
+
+/// 已取消的中间层下面还开着的任务不算这条线的：搁置、拿回来都不动它，和搁置页勾选的范围一致。
+#[test]
+fn a_line_does_not_reach_through_a_finished_task() {
+    let w = world("shelf-gap");
+    let top = w.task("线");
+    let mid = under(&w, &top, "取消了的");
+    let leaf = under(&w, &mid, "还开着的");
+    under(&w, &top, "同一条线的");
+    w.s1(PatchItem {
+        cancel_reason: Some("不做了".into()),
+        ..p(&mid, Operation::Cancel).version(w.version(&mid))
+    })
+    .unwrap();
+    shelve(&w, &top, true);
+    assert_eq!(shelved(&w), titles(&["线", "同一条线的"]));
+    shelve(&w, &leaf, true);
+    shelve(&w, &top, false);
+    assert_eq!(shelved(&w), titles(&["还开着的"]));
 }
