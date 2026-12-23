@@ -501,6 +501,18 @@ pub const WATCHED: &[&str] = &[
     "legacy_backups",
 ];
 
+/// 建同步表的迁移之后才加的表，同样整表覆盖：证据触发器随建表的那次迁移一起建（已发布的迁移文本不能改）。
+pub const WATCHED_LATER: &[&str] = &["work_item_shelf"];
+
+/// [`WATCHED_LATER`] 的证据触发器；`tests/sync_schema.rs` 核对它们逐字出现在后来的迁移里。
+pub fn later_triggers_sql() -> String {
+    let mut out = String::new();
+    for t in WATCHED_LATER {
+        touch_triggers(t, &mut out);
+    }
+    out
+}
+
 /// 本机专用、不进外部修改证据的表（密钥库 `vault_*`）：永远不进同步捕获（不是复制单元，没有证据触发器），也不会被
 /// 读进项目的同步或手机出站。逐表列出，不按前缀放行：`tests/sync_schema.rs` 守着它们不在 [`WATCHED`] 与 [`UNITS`]
 /// 里，出站读取路径（`sync/src`、`store/src/sync`、`service/src/ui`、`service/src/read`）里不出现 `vault_` 与这里的

@@ -86,6 +86,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: vault_schema::GROUPS_MIGRATION_NAME,
         sql: include_str!("../migrations/0008_vault_project_groups.sql"),
     },
+    // 搁置（ATM-T-1336）。
+    Migration {
+        version: 9,
+        name: "work_item_shelf",
+        sql: include_str!("../migrations/0009_work_item_shelf.sql"),
+    },
 ];
 
 #[derive(Clone, Copy, Debug)]

@@ -179,10 +179,12 @@ impl Default for TaskListRequest {
     }
 }
 
-/// ready 的定义（02 §4.1）：READY 且没有未 DONE 的 BLOCKS 前置。
+/// ready 的定义（02 §4.1）：READY 且没有未 DONE 的 BLOCKS 前置；搁置着的不算（ATM-T-1336）。
 pub(crate) const READY_SQL: &str = "w.status = 'READY' AND NOT EXISTS (
     SELECT 1 FROM work_item_relations r JOIN work_items d ON d.project_id = r.project_id AND d.id = r.source_id
-    WHERE r.project_id = w.project_id AND r.target_id = w.id AND r.relation_type = 'BLOCKS' AND d.status <> 'DONE')";
+    WHERE r.project_id = w.project_id AND r.target_id = w.id AND r.relation_type = 'BLOCKS' AND d.status <> 'DONE')
+    AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh
+      WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id AND sh.state = 'SHELVED')";
 
 fn like(text: &str) -> String {
     let mut s = String::from("%");
@@ -688,10 +690,11 @@ impl Service {
                 let mut item_cursors = Vec::new();
                 let mut keys = crate::keyring::KeysCache::default();
                 for (t, code) in rows.iter().take(limit) {
-                    items.push(Value::Object(select(
-                        cross_core(t, code, keys.get(tx, code)?),
-                        &r.field_mask,
-                    )));
+                    let mut item = cross_core(t, code, keys.get(tx, code)?);
+                    if views::is_shelved(tx, &t.id)? {
+                        item.insert("shelved".into(), json!(true));
+                    }
+                    items.push(Value::Object(select(item, &r.field_mask)));
                     item_cursors.push(seal(json!([t.updated_at, code, t.local_no])));
                 }
                 let shape = match rows.first() {

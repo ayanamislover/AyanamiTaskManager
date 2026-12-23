@@ -27,8 +27,8 @@ use atm_service::read::BeginBrief;
 use atm_service::session::{BeginRequest, EndRequest, Outcome, Resume};
 use atm_service::work::{
     ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle, CompleteChecklist, CreateItem,
-    EditFields, ExpectedFields, NewChecklist, PatchItem, ReviewRequest, ReviewSubmit, Target,
-    Verdict, VerifyAndComplete,
+    EditFields, ExpectedFields, NewChecklist, PatchItem, ReviewRequest, ReviewSubmit,
+    ShelveRequest, Target, Verdict, VerifyAndComplete,
 };
 use atm_service::write::Written;
 use serde_json::{Map, Value, json};
@@ -646,6 +646,15 @@ impl Surface {
             op @ ("checklist" | "checklist_single" | "checklist_batch") => {
                 self.checklist(p, &place, &first, op, flat)
             }
+            op @ ("shelve" | "unshelve") => {
+                let req = ShelveRequest {
+                    task_key: first.str("task_key").unwrap_or_default(),
+                    shelve: op == "shelve",
+                    note: first.str("note"),
+                };
+                let written = self.svc.shelve_work_item(p, &place.target, req)?;
+                self.ack(&place, "work.shelve", &written)
+            }
             _ => {
                 let list = items
                     .iter()
@@ -1066,6 +1075,8 @@ pub const COMPOSITE: &[&str] = &[
     "checklist",
     "checklist_single",
     "checklist_batch",
+    "shelve",
+    "unshelve",
 ];
 
 /// 每条 item 都能写的字段。`note` 记成这个任务的一条进度（review_request 的是重新评估）：有的操作收、有的不收，

@@ -233,7 +233,9 @@ enum Class {
 }
 
 fn classify(table: &str) -> Option<Class> {
-    if atm_store::sync_schema::WATCHED.contains(&table) {
+    if atm_store::sync_schema::WATCHED.contains(&table)
+        || atm_store::sync_schema::WATCHED_LATER.contains(&table)
+    {
         Some(Class::Watched)
     } else if atm_store::sync_schema::LOCAL_ONLY.contains(&table) {
         Some(Class::LocalOnly)
@@ -300,6 +302,9 @@ fn every_table_is_covered_by_the_external_change_evidence() {
         unclassified.is_empty(),
         "classify these tables: {unclassified:?}"
     );
+    // 后来的表：证据触发器逐字出现在建它的迁移里。
+    let later = atm_store::sync_schema::later_triggers_sql();
+    assert!(MIGRATIONS.iter().any(|m| m.sql.contains(&later)));
     // 清单里的表都真的存在、没有重复。
     let all: BTreeSet<&str> = tables.iter().map(String::as_str).collect();
     let watched: BTreeSet<&str> = atm_store::sync_schema::WATCHED.iter().copied().collect();
@@ -453,6 +458,7 @@ fn every_replicated_column_is_watched_and_no_other_column_is() {
         .sum::<usize>()
         + 1
         + 3 * atm_store::sync_schema::WATCHED.len()
+        + 3 * atm_store::sync_schema::WATCHED_LATER.len()
         + 2;
     assert_eq!(triggers.len(), expected);
     assert!(triggers.contains_key("sync_kb_slug_bu"));

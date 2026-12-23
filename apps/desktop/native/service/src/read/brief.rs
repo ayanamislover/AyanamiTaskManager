@@ -32,6 +32,7 @@ const SECTIONS: [(&str, &[&str]); 13] = [
             "waitingAgent",
             "ready",
             "open",
+            "shelved",
         ],
     ),
     ("own", &["own"]),
@@ -354,6 +355,8 @@ const STALE_SQL: &str = "
                AND w.claimed_by_session_id NOT IN (SELECT value FROM json_each(:lineage))))
       AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
                         AND c.status NOT IN ('DONE', 'CANCELLED'))
+      AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id
+                        AND sh.state = 'SHELVED')
     ORDER BY mine DESC,
              CASE WHEN w.status IN ('BLOCKED', 'WAITING_AGENT', 'WAITING_USER') THEN 1 ELSE 0 END,
              w.updated_at DESC, w.local_no DESC
@@ -423,13 +426,18 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     };
     // U-1：冷启动的 Agent 要回答「还有几个没做完」、按标题找到要做的任务，原来只能再调一次 task_list。
     // 计数加上 ready 与 open（未终态），next 里的任务另给标题（nextTitles，key → 标题）。
-    let counts: (i64, i64, i64, i64, i64, i64) = tx
+    // 搁置着的不算在里面，另给一个数（ATM-T-1336）。
+    let counts: (i64, i64, i64, i64, i64, i64, i64) = tx
         .query_row(
             "SELECT COALESCE(SUM(status IN ('CLAIMED','IN_PROGRESS','VERIFYING')), 0),
                     COALESCE(SUM(status = 'BLOCKED'), 0), COALESCE(SUM(status = 'WAITING_USER'), 0),
                     COALESCE(SUM(status = 'WAITING_AGENT'), 0), COALESCE(SUM(status = 'READY'), 0),
-                    COALESCE(SUM(status NOT IN ('DONE','CANCELLED')), 0)
-             FROM work_items WHERE project_id = ?1",
+                    COALESCE(SUM(status NOT IN ('DONE','CANCELLED')), 0),
+                    (SELECT COUNT(*) FROM work_items w WHERE w.project_id = ?1
+                       AND w.status NOT IN ('DONE','CANCELLED') AND EXISTS (SELECT 1 FROM work_item_shelf sh
+                         WHERE sh.project_id = ?1 AND sh.work_item_id = w.id AND sh.state = 'SHELVED'))
+             FROM work_items WHERE project_id = ?1 AND id NOT IN (
+               SELECT work_item_id FROM work_item_shelf WHERE project_id = ?1 AND state = 'SHELVED')",
             [pid],
             |r| {
                 Ok((
@@ -439,6 +447,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             },
         )
@@ -704,6 +713,9 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     m.insert("waitingAgent".into(), json!(counts.3));
     m.insert("ready".into(), json!(counts.4));
     m.insert("open".into(), json!(counts.5));
+    if counts.6 > 0 {
+        m.insert("shelved".into(), json!(counts.6));
+    }
     m.insert("own".into(), json!(own));
     m.insert("next".into(), json!(next));
     m.insert("nextTitles".into(), Value::Object(next_titles));
@@ -1269,7 +1281,14 @@ impl Service {
         self.read_project(principal, Capability::ProjectRead, project, |cx| {
             let session = session.map(str::trim).filter(|s| !s.is_empty());
             let mut m = snapshot(cx, session)?;
-            for k in ["ready", "open", "nextTitles", "stale", "knowledge"] {
+            for k in [
+                "ready",
+                "open",
+                "shelved",
+                "nextTitles",
+                "stale",
+                "knowledge",
+            ] {
                 m.remove(k);
             }
             // Agent 的 brief 里空的不写；2.0 的形状里它恒在。

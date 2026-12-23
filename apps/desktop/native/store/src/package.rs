@@ -86,6 +86,7 @@ pub const NOT_PACKAGED: &[(&str, &str)] = &[
         "paths of this computer; the imported copy is not bound to a directory",
     ),
     ("saved_views", "user preferences"),
+    ("work_item_shelf", "how this computer sorts its tasks"),
     (
         "project_restore_requests",
         "lifecycle requests of the original project",

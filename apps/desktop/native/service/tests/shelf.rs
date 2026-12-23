@@ -1,0 +1,287 @@
+//! 搁置（ATM-T-1336）：不改状态，不再占「等你处理」、next / stale 与计数；一动就回来；长期没动的自动搁置。
+
+mod support;
+
+use atm_domain::principal::{JobId, Principal};
+use atm_domain::time::Timestamp;
+use atm_domain::work::Operation;
+use atm_service::read::{BriefRequest, ReconcileRequest, TaskListRequest, TaskSort};
+use atm_service::work::{AUTO_SHELVE_DAYS, CreateItem, ShelveRequest};
+use atm_service::write::Written;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use support::*;
+
+fn under(w: &World, parent: &str, title: &str) -> String {
+    let r = w
+        .create_as(
+            &agent(),
+            Some("S1"),
+            vec![CreateItem {
+                parent_key: Some(parent.into()),
+                ..item(title)
+            }],
+        )
+        .unwrap();
+    r.result["items"][0]["key"].as_str().unwrap().to_owned()
+}
+
+fn shelve(w: &World, key: &str, on: bool) -> Written {
+    let req = ShelveRequest {
+        task_key: key.into(),
+        shelve: on,
+        note: None,
+    };
+    w.svc
+        .shelve_work_item(&user(), &w.target(None), req)
+        .unwrap()
+}
+
+fn shelved(w: &World) -> BTreeSet<String> {
+    let list = w.scalar(
+        "SELECT json_group_array(w.title) FROM work_item_shelf s JOIN work_items w ON w.id = s.work_item_id WHERE s.state = 'SHELVED'",
+    );
+    serde_json::from_str(list.as_str().unwrap()).unwrap()
+}
+
+fn titles(list: &[&str]) -> BTreeSet<String> {
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn brief(w: &World) -> Value {
+    let r = BriefRequest {
+        max_chars: 5000,
+        ..BriefRequest::default()
+    };
+    w.svc.brief(&agent(), "ATM", &r).unwrap()
+}
+
+/// 全部任务都当成 `days` 天前动过的。
+fn age(w: &World, title: &str, days: i64) {
+    let at = now().plus_minutes(-days * 24 * 60);
+    w.exec(&format!(
+        "UPDATE work_items SET updated_at = '{at}' WHERE title = '{title}'"
+    ));
+}
+
+fn now() -> Timestamp {
+    let since = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
+    Timestamp::from_millis(i64::try_from(since.as_millis()).unwrap())
+}
+
+fn sweep(w: &World) -> usize {
+    w.svc
+        .shelve_idle(&Principal::system_job(JobId::StartupRecover))
+        .unwrap()
+        .values()
+        .sum()
+}
+
+/// 搁置整条线：状态不变，各处不再出现；拿回来原样恢复。
+#[test]
+fn shelving_a_line_hides_it_everywhere_and_keeps_every_status() {
+    let w = world("shelf-line");
+    let top = w.task("整条线");
+    let (a, b, c) = (
+        under(&w, &top, "在等"),
+        under(&w, &top, "就绪"),
+        under(&w, &top, "做完"),
+    );
+    w.s1(wait(&a, Operation::WaitUser, "选哪个？")).unwrap();
+    w.s1(p(&c, Operation::Complete)).unwrap();
+    w.exec("UPDATE work_items SET claimed_by_session_id = NULL, claim_lease_until = NULL");
+    let other = w.task("别的");
+    let before = brief(&w);
+    assert_eq!(
+        (&before["open"], &before["waitingUser"]),
+        (&json!(4), &json!(1))
+    );
+    assert!(before.get("shelved").is_none());
+
+    let r = shelve(&w, &top, true);
+    assert_eq!(r.result["count"], 3);
+    assert!(r.result["items"][0]["shelvedAt"].is_string());
+    assert_eq!(shelved(&w), titles(&["整条线", "在等", "就绪"]));
+    assert_eq!(
+        (status(&w, &a), status(&w, &b)),
+        ("WAITING_USER".into(), "READY".into())
+    );
+    let after = brief(&w);
+    assert_eq!(
+        (&after["open"], &after["waitingUser"], &after["shelved"]),
+        (&json!(1), &json!(0), &json!(3))
+    );
+    assert_eq!(after["next"], json!([other]));
+    assert_eq!(after["stale"], json!([]));
+    let flags = |project: &str| -> Vec<(String, bool)> {
+        let r = TaskListRequest {
+            status: Some("open".into()),
+            limit: 20,
+            sort: TaskSort::UpdatedDesc,
+            ..TaskListRequest::default()
+        };
+        let list = if project == "*" {
+            w.svc.task_list_all(&agent(), &r)
+        } else {
+            w.svc.task_list(&agent(), project, &r)
+        }
+        .unwrap();
+        let mut v: Vec<(String, bool)> = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["title"].as_str().unwrap().to_owned(),
+                    t["shelved"] == true,
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    for project in ["ATM", "*"] {
+        assert_eq!(
+            flags(project),
+            [
+                ("别的", false),
+                ("在等", true),
+                ("就绪", true),
+                ("整条线", true)
+            ]
+            .map(|(t, s)| (t.to_owned(), s))
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+        );
+    }
+    let open = ReconcileRequest {
+        limit: 50,
+        ..ReconcileRequest::default()
+    };
+    let left = w.svc.reconcile(&agent(), "ATM", &open).unwrap();
+    assert!(!left.to_string().contains(&a), "{left}");
+
+    shelve(&w, &top, false);
+    assert!(shelved(&w).is_empty());
+    let back = brief(&w);
+    assert_eq!(
+        (&back["open"], &back["waitingUser"]),
+        (&json!(4), &json!(1))
+    );
+    assert!(
+        w.svc
+            .shelve_work_item(
+                &user(),
+                &w.target(None),
+                ShelveRequest {
+                    task_key: c,
+                    shelve: true,
+                    note: None
+                }
+            )
+            .is_err()
+    );
+}
+
+/// 任何一种写入都让它回来；子任务动了，上面跟着回来，旁边的不动。
+#[test]
+fn any_write_brings_a_task_back() {
+    let w = world("shelf-wake");
+    let top = w.task("线");
+    let (a, _b) = (under(&w, &top, "甲"), under(&w, &top, "乙"));
+    shelve(&w, &top, true);
+    w.s1(p(&a, Operation::Start)).unwrap();
+    assert_eq!(shelved(&w), titles(&["乙"]));
+    // 只记一条进展，任务版本不变也算。
+    let r = ShelveRequest {
+        task_key: a.clone(),
+        shelve: true,
+        note: None,
+    };
+    w.svc
+        .shelve_work_item(&agent(), &w.target(Some("S1")), r)
+        .unwrap();
+    assert_eq!(shelved(&w), titles(&["甲", "乙"]));
+    assert!(
+        w.col(&a, "claimed_by_session_id").is_null(),
+        "自己领着的一并放手"
+    );
+    assert_eq!(status(&w, &a), "IN_PROGRESS");
+    w.exec(&format!(
+        "INSERT INTO progress_updates (project_id, id, work_item_id, summary, summary_hash, completed_json, next_json, actor, created_at, evidence_json)
+         VALUES ('PA', 'U1', (SELECT id FROM work_items WHERE title = '甲'), '进展', 'h', '[]', '[]', 'x', '{}', '[]')",
+        now()
+    ));
+    assert_eq!(shelved(&w), titles(&["乙"]));
+    // 新加子任务，父任务回来。
+    shelve(&w, &top, true);
+    under(&w, &top, "丙");
+    assert!(!shelved(&w).contains("线"));
+}
+
+/// 别人正领着的不许 Agent 搁置；搁置父任务时，有在线会话领着的子任务留下。
+#[test]
+fn work_in_someone_elses_hands_is_left_alone() {
+    let w = world("shelf-owner");
+    let top = w.task("线");
+    let a = under(&w, &top, "别人在做");
+    under(&w, &top, "没人做");
+    w.patch_as(&agent(), Some("SX"), vec![p(&a, Operation::Start)])
+        .unwrap();
+    let r = ShelveRequest {
+        task_key: a,
+        shelve: true,
+        note: None,
+    };
+    let e = w
+        .svc
+        .shelve_work_item(&agent(), &w.target(Some("S1")), r)
+        .unwrap_err();
+    assert_eq!(e.code.as_str(), "CLAIM_NOT_OWNED");
+    shelve(&w, &top, true);
+    assert_eq!(shelved(&w), titles(&["线", "没人做"]));
+}
+
+/// 一个月没动的自动搁置：下面还有在动的整条留下；正有人领着的留下；拿回来的一个月内不再收走。
+#[test]
+fn idle_lines_are_shelved_after_a_month() {
+    let w = world("shelf-auto");
+    let old = w.task("老的");
+    let busy = w.task("老父任务");
+    under(&w, &busy, "新动的子任务");
+    under(&w, &busy, "老的子任务");
+    let held = w.task("有人领着");
+    w.s1(p(&held, Operation::Start)).unwrap();
+    let done = w.task("早做完的");
+    w.s1(p(&done, Operation::Complete)).unwrap();
+    w.task("刚建的");
+    for t in ["老的", "老父任务", "老的子任务", "有人领着", "早做完的"] {
+        age(&w, t, AUTO_SHELVE_DAYS + 1);
+    }
+    assert_eq!(sweep(&w), 2);
+    assert_eq!(shelved(&w), titles(&["老的", "老的子任务"]));
+    assert_eq!(status(&w, &old), "READY");
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM events WHERE type = 'work.shelved'"),
+        1
+    );
+    assert_eq!(sweep(&w), 0, "再扫一遍不重复");
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM events WHERE type = 'work.shelved'"),
+        1
+    );
+
+    shelve(&w, &old, false);
+    assert_eq!(sweep(&w), 0, "刚拿回来的不收走");
+    let long_ago = now().plus_minutes(-(AUTO_SHELVE_DAYS + 1) * 24 * 60);
+    w.exec(&format!(
+        "UPDATE work_item_shelf SET at = '{long_ago}' WHERE state = 'KEPT'"
+    ));
+    assert_eq!(sweep(&w), 1);
+    // 归档的项目不碰。
+    w.exec("DELETE FROM work_item_shelf");
+    w.exec("UPDATE projects SET lifecycle = 'ARCHIVED' WHERE id = 'PA'");
+    assert_eq!(sweep(&w), 0);
+}

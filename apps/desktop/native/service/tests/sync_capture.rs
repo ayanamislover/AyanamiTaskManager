@@ -648,7 +648,14 @@ fn the_view_settles_first_and_the_pipeline_flushes_between_heartbeat_and_receipt
         }
     }
     hydrating.sort();
-    assert_eq!(hydrating, ["src/work/create.rs", "src/work/patch.rs"]);
+    assert_eq!(
+        hydrating,
+        [
+            "src/work/create.rs",
+            "src/work/patch.rs",
+            "src/work/shelf.rs"
+        ]
+    );
     let write = source("src/write.rs");
     let run = body(&write, "fn run<A>(");
     let at = |needle: &str| {

@@ -16,6 +16,7 @@ pub(crate) mod import;
 mod patch;
 pub(crate) mod planning;
 pub(crate) mod review;
+pub(crate) mod shelf;
 
 pub use checklist::{
     ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle, CompleteChecklist,
@@ -28,6 +29,7 @@ pub use planning::{
     MILESTONE_OPERATION, MilestoneRequest, OBJECTIVE_OPERATION, ObjectiveRequest, PublishRequest,
 };
 pub use review::{Hashes, ReviewRequest, ReviewSubmit, Verdict};
+pub use shelf::{AUTO_SHELVE_DAYS, SHELVE_OPERATION, ShelveRequest};
 
 use crate::fp::JsValue;
 use crate::receipts::ReceiptScope;

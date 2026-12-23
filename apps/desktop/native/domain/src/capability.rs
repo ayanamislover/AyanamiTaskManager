@@ -159,6 +159,8 @@ capabilities! {
     VaultRequest => "vault.request", Write, U false, A true, P false, session false, S [];
     VaultCleanup => "vault.cleanup", Write, U false, A false, P false, session false, S [VaultCleanup];
     // —— 03 §2.4 里 job 的「允许」列，表 §3 没有单列的内部能力 ——
+    // ATM-T-1336：自动搁置长期没动的任务。
+    WorkShelveIdle => "work.shelve_idle", Write, U false, A false, P false, session false, S [StartupRecover];
     StoreCleanup => "store.cleanup", Write, U false, A false, P false, session false, S [StartupRecover];
     StoreMaintain => "store.maintain", Write, U false, A false, P false, session false, S [Maintenance];
     NotifySend => "notify.send", Write, U false, A false, P false, session false, S [NotifyObserve];
