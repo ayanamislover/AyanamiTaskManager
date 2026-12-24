@@ -2213,7 +2213,10 @@ test("Agent Git context、冲突警告、刷新与项目执行 Session 可读", 
       .click();
     const drawer = page.getByRole("dialog", { name: "任务详情" });
     await expect(drawer).toBeVisible();
-    await drawer.getByText("执行记录", { exact: true }).click();
+    // 键盘走得到：从第一个往回一步就是最后一个，回车展开。
+    await drawer.getByRole("button", { name: "收起任务详情" }).press("Shift+Tab");
+    await expect(drawer.locator(".atm-drawer-more > summary")).toBeFocused();
+    await page.keyboard.press("Enter");
     await expect(drawer.getByRole("heading", { name: "执行 Session" })).toBeVisible();
     await expect(drawer).toContainText(`E2E Git Context primary ${suffix}`);
     await expect(drawer).toContainText(String(primaryGit.branch));

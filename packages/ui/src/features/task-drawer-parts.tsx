@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { ArrowCounterClockwiseIcon as Restore } from "@phosphor-icons/react/dist/icons/ArrowCounterClockwise";
 import { CaretRightIcon as CaretRight } from "@phosphor-icons/react/dist/icons/CaretRight";
 import { PaperclipIcon as Paperclip } from "@phosphor-icons/react/dist/icons/Paperclip";
@@ -56,20 +55,27 @@ export function TaskProgressLine({
 /** 检查项：一行一条；补证据、跳过是行尾的小图标，不再每条下面排两个按钮。 */
 export function TaskChecklist({
   items,
+  drafts,
+  onDraft,
   pending,
   onChange,
 }: {
   items: any[];
+  /** 每个检查项写到一半的证据；没有或 null 是没展开输入框。 */
+  drafts: Record<string, string | null>;
+  onDraft: (id: string, text: string | null) => void;
   pending: boolean;
   onChange: (input: ChecklistInput, done?: () => void) => void;
 }) {
   const { t } = useI18n();
   const c = t.tasks.drawer.checklist;
-  // 正在为哪个检查项补证据；null 表示没有展开的输入框。
-  const [draft, setDraft] = useState<{ id: string; text: string } | null>(null);
   return items.map((item) => {
     const evidence: unknown[] = item.evidence ?? [];
-    const editing = draft?.id === item.id ? draft : null;
+    const draft = drafts[item.id] ?? null;
+    const field = `evidence-${item.id}`;
+    // 已经在写了就回到输入框，不清空写好的。
+    const write = () =>
+      draft === null ? onDraft(item.id, "") : document.getElementById(field)?.focus();
     const skipped = item.status === "SKIPPED";
     return (
       <div className="atm-checkline" data-status={item.status} key={item.id}>
@@ -81,7 +87,7 @@ export function TaskChecklist({
               disabled={pending}
               onChange={() => {
                 const intent = checklistToggleIntent(item);
-                if (intent.action === "request-evidence") setDraft({ id: item.id, text: "" });
+                if (intent.action === "request-evidence") write();
                 else onChange({ item, status: intent.status });
               }}
             />
@@ -99,7 +105,7 @@ export function TaskChecklist({
             aria-label={c.addEvidence}
             title={c.addEvidence}
             disabled={pending}
-            onClick={() => setDraft({ id: item.id, text: "" })}
+            onClick={write}
           >
             <Paperclip size={15} aria-hidden="true" />
           </button>
@@ -125,27 +131,28 @@ export function TaskChecklist({
             ))}
           </ul>
         ) : null}
-        {editing ? (
+        {draft !== null ? (
           <div className="atm-field atm-evidence-form">
             <textarea
+              id={field}
               aria-label={c.evidence}
-              value={editing.text}
+              value={draft}
+              readOnly={pending}
               autoFocus
               placeholder={c.evidencePlaceholder}
-              onChange={(event) => setDraft({ id: item.id, text: event.target.value })}
+              onChange={(event) => onDraft(item.id, event.target.value)}
             />
             <div className="atm-actions">
-              <button className="atm-button" type="button" onClick={() => setDraft(null)}>
+              <button className="atm-button" type="button" onClick={() => onDraft(item.id, null)}>
                 {t.common.cancel}
               </button>
               <button
                 className="atm-button primary"
                 type="button"
-                disabled={!editing.text.trim() || pending}
+                disabled={!draft.trim() || pending}
                 onClick={() =>
-                  onChange(
-                    { item, status: "DONE", evidence: [...evidence, editing.text.trim()] },
-                    () => setDraft(null),
+                  onChange({ item, status: "DONE", evidence: [...evidence, draft.trim()] }, () =>
+                    onDraft(item.id, null),
                   )
                 }
               >

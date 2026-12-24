@@ -343,3 +343,51 @@ test("最后一个子任务做完：没写验收的父任务自动完成，写�
   expect(told.parents_ready[0].next).toBeUndefined();
   expect(told.replies).toMatchObject([{ task_key: asked, reply: "要支持" }]);
 });
+
+test("确认框开着时点了别的任务的通知：框收起，两个任务都不动", async ({ page }) => {
+  const first = await task(A.code, "正要取消的");
+  const second = await task(A.code, "通知里的");
+  await open(page, "#overview");
+  const navigate = (key: string) =>
+    page.evaluate((route) => (window as any).__navigate(route), `task:${A.code}:${key}`);
+  await page.waitForFunction(() => Boolean((window as any).__navigate));
+  await navigate(first);
+  await expect(drawer(page)).toContainText("正要取消的");
+  await drawer(page).getByRole("button", { name: "取消", exact: true }).click();
+  const confirm = page.getByRole("alertdialog", { name: "取消任务" });
+  await expect(confirm).toBeVisible();
+  await navigate(second);
+  await expect(drawer(page)).toContainText("通知里的");
+  await expect(confirm).toHaveCount(0);
+  for (const key of [first, second]) {
+    const response = await api.get(`${apiUrl}/projects/${A.code}/ui/work-items/${key}`);
+    expect((await response.json()).status).toBe("READY");
+  }
+});
+
+test("写到一半的证据：再点一次回形针、详情读失败都不丢", async ({ page }) => {
+  const key = await task(A.code, "补证据的", { checklist: [{ title: "跑一遍" }] });
+  await open(page, "#overview");
+  await page.waitForFunction(() => Boolean((window as any).__navigate));
+  await page.evaluate((route) => (window as any).__navigate(route), `task:${A.code}:${key}`);
+  const clip = drawer(page).getByRole("button", { name: "添加证据" });
+  await clip.click();
+  const field = drawer(page).getByLabel("证据", { exact: true });
+  await field.fill("commit ab06501");
+  await clip.click();
+  await expect(field).toHaveValue("commit ab06501");
+  await expect(field).toBeFocused();
+  const detail = new RegExp(`/work-items/${key}`, "u");
+  await page.route(detail, (route) =>
+    route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ error: { code: "E2E_INJECTED", message: "注入的读取故障" } }),
+    }),
+  );
+  await refocus(page);
+  await expect(drawer(page)).toContainText("注入的读取故障", { timeout: 15_000 });
+  await page.unroute(detail);
+  await refocus(page);
+  await expect(field).toHaveValue("commit ab06501");
+});

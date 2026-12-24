@@ -549,7 +549,8 @@ pub fn run(
         }
     }
     // 接收者的编号整台电脑只有一个：试跑的、演练的实例不来抢正式那个的点击。
-    if layout.packaged && crate::child_env::product_default_data_root(&layout.data_dir) {
+    if layout.packaged && crate::child_env::product_default_roots(&layout.data_dir, &layout.v3_root)
+    {
         let proxy = proxy.clone();
         crate::notify::receive_clicks(
             &layout.v3_root,
