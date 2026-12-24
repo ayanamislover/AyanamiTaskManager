@@ -404,3 +404,43 @@ fn the_environment_override_wins_and_is_checked() {
     assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
     assert!(!run.stdout.contains("wrong-token") && !run.stderr.contains("wrong-token"));
 }
+
+/// ATM-T-1347：任务正被一个会话领着，不带 `--session` 写不进去；带上它的会话就写在它名下，不另开会话、不放掉领取。
+#[test]
+fn progress_can_be_written_as_the_session_that_holds_the_task() {
+    let w = world("cli-progress-session");
+    w.svc
+        .patch_work_items(
+            &w.agent(),
+            &atm_service::work::Target::new(&w.project_id, Some(&w.session), "cli-start"),
+            vec![atm_service::work::PatchItem::new(
+                &w.task,
+                atm_domain::work::Operation::Start,
+            )],
+        )
+        .unwrap();
+    let args = [
+        "progress",
+        &w.task,
+        "--summary",
+        "测试全绿",
+        "--percent",
+        "60",
+    ];
+    let refused = w.atm(&[&["--json"][..], &args[..]].concat());
+    assert_ne!(refused.code, 0);
+    assert!(
+        refused.stdout.contains("CLAIM_NOT_OWNED") || refused.stderr.contains("CLAIM_NOT_OWNED")
+    );
+    let before = sessions(&w);
+    let done = w.ok(&[&args[..], &["--session", &w.session][..]].concat());
+    assert_eq!(done["session"], w.session.as_str(), "{done}");
+    assert_eq!(sessions(&w), before);
+    let shown = w.ok(&["task", "show", &w.task, "--view", "full"]);
+    assert_eq!(shown["progress"], 60, "{shown}");
+    assert_eq!(
+        shown["claimed_by_session_id"],
+        w.session.as_str(),
+        "{shown}"
+    );
+}

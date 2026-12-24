@@ -37,6 +37,11 @@ export const tasks: Messages<typeof zh> = {
     waitConfirm: "Start waiting",
     cancel: { title: "Cancel task", message: "Cancel this task?", confirm: "Cancel task" },
     shelve: "Shelve",
+    shelving: {
+      title: "Shelve until when?",
+      open: "Shelve with no date",
+      until: (day) => `Shelve until ${day}`,
+    },
     unshelve: "Restore",
     reply: {
       label: "Reply to the agent",

@@ -173,8 +173,25 @@ impl Service {
                                 text("key").map(|key| labelled(key, text("title").unwrap_or_default())),
                                 text("blockedReason").or(text("waitingFor")).map(str::to_owned),
                             ),
+                            // 别的电脑上到日子的：搁置是各机各的，这台不提醒。
+                            "work.due" if payload.contains_key("site") => (None, None),
+                            // 一起回来的说前几个（ATM-T-1348）。
+                            "work.due" => {
+                                let items = payload.get("items").and_then(Value::as_array);
+                                let mut named: Vec<String> = items
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|i| Some(labelled(i["key"].as_str()?, i["title"].as_str()?)))
+                                    .collect();
+                                let count = payload.get("count").and_then(Value::as_u64);
+                                if count.is_some_and(|n| n as usize > named.len()) {
+                                    named.push("…".into());
+                                }
+                                (Some(named.join(" · ")), None)
+                            }
                             _ => (None, None),
                         };
+                        let several = kind == "work.due" && text("key").is_none();
                         let asks_user = kind == "work.waiting" && text("waitingOn") == Some("USER");
                         let project = match r.get::<_, Option<String>>(5)? {
                             Some(code) => Some(FeedProject {
@@ -187,7 +204,8 @@ impl Service {
                         let event = FeedEvent {
                             seq: r.get(0)?,
                             kind,
-                            key: shown.key,
+                            // 几个一起回来的不指向某一个任务：没有编号可点开（ATM-T-1348）。
+                            key: shown.key.filter(|_| !several),
                             summary: shown.detail,
                             task,
                             reason,

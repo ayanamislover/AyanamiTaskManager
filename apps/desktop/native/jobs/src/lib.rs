@@ -40,6 +40,13 @@ pub fn shelve_once(svc: &Service) -> Result<usize, String> {
         .map_err(|e| e.to_string())
 }
 
+/// 搁置到日子的拿回来（ATM-T-1348）。
+pub fn wake_once(svc: &Service) -> Result<usize, String> {
+    svc.wake_due(&Principal::system_job(JobId::StartupRecover))
+        .map(|done| done.values().sum())
+        .map_err(|e| e.to_string())
+}
+
 /// 多久看一次有没有该自动搁置的。
 const SHELVE_EVERY: Duration = Duration::from_secs(3600);
 
@@ -57,6 +64,8 @@ impl Scheduler {
             .spawn(move || {
                 // 每分钟一轮：同一个原因只记一次，换了原因或好过之后再坏才再记。
                 let mut reported = None;
+                let mut wake_failed = None;
+                let mut first = true;
                 let mut shelved_at: Option<std::time::Instant> = None;
                 loop {
                     let failed = sweep_once(&svc).err();
@@ -66,6 +75,16 @@ impl Scheduler {
                         atm_domain::diag::emit(&format!("atm-runtime: sweep_sessions failed: {e}"));
                     }
                     reported = failed;
+                    // 第一轮不看：通知的观察器比调度器晚启动，这时拿回来的，提醒就丢了。
+                    if !std::mem::take(&mut first) {
+                        let failed = wake_once(&svc).err();
+                        if let Some(e) = &failed
+                            && failed != wake_failed
+                        {
+                            atm_domain::diag::emit(&format!("atm-runtime: wake_due failed: {e}"));
+                        }
+                        wake_failed = failed;
+                    }
                     if shelved_at.is_none_or(|t| t.elapsed() >= SHELVE_EVERY) {
                         shelved_at = Some(std::time::Instant::now());
                         match shelve_once(&svc) {

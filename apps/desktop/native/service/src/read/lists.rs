@@ -691,8 +691,11 @@ impl Service {
                 let mut keys = crate::keyring::KeysCache::default();
                 for (t, code, project) in rows.iter().take(limit) {
                     let mut item = cross_core(t, code, keys.get(tx, code)?);
-                    if views::is_shelved(tx, project, &t.id)? {
+                    if let Some(until) = views::shelved(tx, project, &t.id)? {
                         item.insert("shelved".into(), json!(true));
+                        if until.is_some() {
+                            item.insert("shelved_until".into(), json!(until));
+                        }
                     }
                     items.push(Value::Object(select(item, &r.field_mask)));
                     item_cursors.push(seal(json!([t.updated_at, code, t.local_no])));

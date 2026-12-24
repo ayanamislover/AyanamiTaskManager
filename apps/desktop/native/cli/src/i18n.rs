@@ -45,7 +45,7 @@ AyanamiTaskManager 命令行
   task show <任务键> [--view core|context|full]
   task create <项目> --file <计划.json>
   task patch <任务键> --version <版本> --operation <操作> [--reason <原因>] [--title <标题>]
-  progress <任务键> --summary <摘要> [--percent <0-100>] [--blocker <阻塞说明>]
+  progress <任务键> --summary <摘要> [--percent <0-100>] [--blocker <阻塞说明>] [--session <会话>]
   record <项目> --kind <类型> --summary <摘要> [--title <标题>] [--detail <详情>]
   events <项目> [--since <序列号>] [--limit <数量>]
   search <关键词> [--project <代码>]
@@ -92,7 +92,7 @@ Usage: atm [--json] [--compact] <command> [arguments]
   task show <task-key> [--view core|context|full]
   task create <project> --file <plan.json>
   task patch <task-key> --version <version> --operation <operation> [--reason <reason>] [--title <title>]
-  progress <task-key> --summary <summary> [--percent <0-100>] [--blocker <blocker>]
+  progress <task-key> --summary <summary> [--percent <0-100>] [--blocker <blocker>] [--session <session>]
   record <project> --kind <kind> --summary <summary> [--title <title>] [--detail <detail>]
   events <project> [--since <sequence>] [--limit <count>]
   search <query> [--project <code>]
@@ -437,8 +437,8 @@ pub mod usage {
         "atm task patch <task-key> --version <version> --operation <operation> [--reason <reason>] [--title <title>]",
     ));
     pub const PROGRESS: Words = Pair(Text::new(
-        "atm progress <任务键> --summary <摘要> [--percent <0-100>] [--blocker <阻塞说明>]",
-        "atm progress <task-key> --summary <summary> [--percent <0-100>] [--blocker <blocker>]",
+        "atm progress <任务键> --summary <摘要> [--percent <0-100>] [--blocker <阻塞说明>] [--session <会话>]",
+        "atm progress <task-key> --summary <summary> [--percent <0-100>] [--blocker <blocker>] [--session <session>]",
     ));
     pub const RECORD: Words = Pair(Text::new(
         "atm record <项目> --kind <类型> --summary <摘要> [--title <标题>] [--detail <详情>]",

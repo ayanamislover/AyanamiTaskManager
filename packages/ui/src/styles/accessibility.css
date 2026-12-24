@@ -156,6 +156,7 @@
   .atm-tabs button[aria-checked="true"],
   .atm-nav button[aria-current="page"],
   .atm-sidebar-settings[aria-current="page"],
+  .atm-day-picker-grid button[aria-selected="true"],
   .atm-knowledge-list-item[data-selected="true"] {
     color: HighlightText;
     background: Highlight;

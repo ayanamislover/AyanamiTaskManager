@@ -38,6 +38,7 @@ fn title_of(kind: &str) -> Option<&'static str> {
         "work.cancelled" => "取消任务",
         "work.claimed" => "领取任务",
         "work.completed" => "完成任务",
+        "work.due" => "搁置的任务到日子了",
         "work.created" => "创建任务",
         "work.moved" => "移动任务",
         "work.progressed" => "更新任务进度",
@@ -132,7 +133,15 @@ fn work_detail(kind: &str, key: &str, payload: &Map<String, Value>) -> String {
             payload.get("count").and_then(Value::as_i64).unwrap_or(0),
             payload.get("days").and_then(Value::as_i64).unwrap_or(0)
         ),
-        "work.shelved" => format!("搁置 {label}"),
+        "work.shelved" => match payload.get("until").and_then(Value::as_str) {
+            Some(until) => format!("搁置 {label}，到 {until}"),
+            None => format!("搁置 {label}"),
+        },
+        "work.due" if payload.contains_key("key") => format!("{label} 到日子了，已恢复"),
+        "work.due" => format!(
+            "{} 个搁置的任务到日子了，已恢复",
+            payload.get("count").and_then(Value::as_i64).unwrap_or(0)
+        ),
         "work.unshelved" => format!("取消搁置 {label}"),
         "work.moved" => format!("移动任务 {label}"),
         "work.readied" => format!("{label} 从待办转为就绪"),
@@ -376,6 +385,17 @@ pub(crate) fn facts(kind: &str, actor: &str, payload: &Map<String, Value>) -> Va
             out.insert("count".into(), Value::from(n));
         }
     }
+    // 搁到哪天、到日子回来几个（ATM-T-1348）。
+    if kind == "work.shelved"
+        && let Some(until) = payload.get("until").and_then(Value::as_str)
+    {
+        out.insert("until".into(), Value::from(until));
+    }
+    if kind == "work.due"
+        && let Some(n) = payload.get("count").and_then(Value::as_i64)
+    {
+        out.insert("count".into(), Value::from(n));
+    }
     if let Some(dirty) = payload.get("dirty").and_then(Value::as_bool) {
         out.insert("dirty".into(), Value::Bool(dirty));
     }
@@ -433,7 +453,29 @@ mod tests {
         );
         let one = json!({ "key": "ATM-T-1", "title": "一", "count": 3 });
         assert_eq!(p("work.shelved", one.clone()).detail, "搁置 ATM-T-1「一」");
-        assert_eq!(p("work.unshelved", one).detail, "取消搁置 ATM-T-1「一」");
+        assert_eq!(
+            p("work.unshelved", one.clone()).detail,
+            "取消搁置 ATM-T-1「一」"
+        );
+        assert_eq!(p("work.due", one).detail, "ATM-T-1「一」 到日子了，已恢复");
+        let dated = json!({ "key": "ATM-T-1", "title": "一", "count": 1, "until": "2027-01-02" });
+        assert_eq!(
+            p("work.shelved", dated.clone()).detail,
+            "搁置 ATM-T-1「一」，到 2027-01-02"
+        );
+        assert_eq!(
+            facts("work.shelved", "claude", dated.as_object().unwrap())["until"],
+            "2027-01-02"
+        );
+        let many = json!({ "count": 4, "items": [{ "key": "ATM-T-1", "title": "一" }] });
+        assert_eq!(
+            p("work.due", many.clone()).detail,
+            "4 个搁置的任务到日子了，已恢复"
+        );
+        assert_eq!(
+            facts("work.due", "SYSTEM", many.as_object().unwrap())["count"],
+            4
+        );
         let reply = json!({ "key": "ATM-T-1", "title": "一", "summary": "用方案二" });
         assert_eq!(
             p("work.replied", reply).detail,

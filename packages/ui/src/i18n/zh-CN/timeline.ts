@@ -57,7 +57,10 @@ export const timeline = {
       reopened: (label: ReactNode): ReactNode => seq("重新打开 ", label),
       replied: (label: ReactNode, text: ReactNode | null): ReactNode =>
         seq("回复 ", label, text ? seq("：", text) : null),
-      shelved: (label: ReactNode): ReactNode => seq("搁置 ", label),
+      shelved: (label: ReactNode, until: string | null): ReactNode =>
+        seq("搁置 ", label, until ? `，到 ${until}` : null),
+      due: (label: ReactNode): ReactNode => seq(label, " 到日子了，已恢复"),
+      dueMany: (count: number): ReactNode => `${count} 个搁置的任务到日子了，已恢复`,
       autoShelved: (count: number): ReactNode => `自动搁置 ${count} 个长期没动的任务`,
       unshelved: (label: ReactNode): ReactNode => seq("恢复 ", label),
       moved: (label: ReactNode): ReactNode => seq("移动任务 ", label),
@@ -181,6 +184,7 @@ export const timeline = {
     "work.reopened": "任务已重新打开",
     "work.replied": "已回复 Agent",
     "work.shelved": "任务已搁置",
+    "work.due": "搁置的任务到日子了",
     "work.unshelved": "任务已恢复",
     "work.verification_requested": "任务已提交验收",
     "work.progressed": "任务进度已更新",

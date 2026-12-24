@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AyanamiClient, RegisteredProject } from "@ayanami-task/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DayPicker } from "../src/components/day-picker.js";
 import {
   ProjectTaskControls,
   ProjectTaskSortHeader,
@@ -182,6 +183,11 @@ export function desktopStateCases(): ForcedStateCase[] {
   );
   const knowledge = knowledgeList();
   const select = selectPopover();
+  const days = desktopDocument(
+    ...renderModel(
+      createElement(DayPicker, { value: "2031-01-20", min: "2031-01-10", onChange: vi.fn() }),
+    ),
+  );
   const actions = buttons();
   return [
     {
@@ -218,6 +224,16 @@ export function desktopStateCases(): ForcedStateCase[] {
       label: "下拉弹层的选中项",
       on: querySelector(select, '.atm-select-option[data-selected="true"]'),
       off: querySelector(select, '.atm-select-option[data-selected="false"]'),
+    },
+    {
+      label: "小月历里选中的那天",
+      on: querySelector(days, 'button[aria-selected="true"]'),
+      off: first(days, 'button[aria-selected="false"]:not([disabled])'),
+    },
+    {
+      label: "小月历里能选与不能选的日子",
+      on: first(days, 'button[aria-selected="false"]:not([disabled])'),
+      off: first(days, 'button[role="gridcell"][disabled]'),
     },
     {
       label: "表头排序的当前列",
@@ -270,6 +286,7 @@ const SELECTED_RULE = [
   '  .atm-tabs button[aria-checked="true"],',
   '  .atm-nav button[aria-current="page"],',
   '  .atm-sidebar-settings[aria-current="page"],',
+  '  .atm-day-picker-grid button[aria-selected="true"],',
   '  .atm-knowledge-list-item[data-selected="true"] {',
   "    color: HighlightText;",
   "    background: Highlight;",
@@ -370,6 +387,7 @@ describe("forced-colors 下桌面端的状态看得出来", () => {
       "button:disabled {\n  cursor: not-allowed;\n}",
     );
     expect(desktopForcedViolations(disabled)).toEqual([
+      expect.stringMatching(/^小月历里能选与不能选的日子：forced-colors 下两态看起来一样/u),
       expect.stringMatching(/^主按钮的可用与禁用：forced-colors 下两态看起来一样/u),
       expect.stringMatching(/^普通按钮的可用与禁用：forced-colors 下两态看起来一样/u),
     ]);

@@ -5,6 +5,7 @@ import type { SamplesOf } from "../../src/i18n/types.js";
 export const samples: SamplesOf<typeof zh> = {
   drawer: {
     checklistFailed: [["Evidence is required"]],
+    shelving: { until: [["Jan 2"]] },
     derived: [[0], [40]],
     stages: [
       [0, 1, 0, 1],

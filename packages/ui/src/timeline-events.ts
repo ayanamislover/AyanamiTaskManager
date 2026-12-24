@@ -100,7 +100,11 @@ function englishSentence(
           const count = finite(facts.count);
           return facts.auto === true && count !== null
             ? s.work.autoShelved(count)
-            : s.work.shelved(label);
+            : s.work.shelved(label, text(facts.until));
+        }
+        case "work.due": {
+          const count = finite(facts.count);
+          return count !== null && count !== 1 ? s.work.dueMany(count) : s.work.due(label);
         }
         case "work.unshelved":
           return s.work.unshelved(label);

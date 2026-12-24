@@ -92,15 +92,18 @@ impl Service {
     /// 同一连接组（`X-ATM-Client`）上还在线的 PRIMARY 会话，最近活动的在前，最多 `limit` 个。
     ///
     /// 给承载多个对话的连接（Claude 桌面版共用一条 MCP 连接）报 SESSION_REQUIRED 时用：ATM 认不出是
-    /// 哪个对话，只列出来让 Agent 凭项目、目录、持有的任务认出自己，不替它挑（ATM-T-1210）。
+    /// 哪个对话，只列出来让 Agent 凭项目、目录、持有的任务认出自己，不替它挑（ATM-T-1210）。调用里写了项目时
+    /// 只列那个项目的：别的都不可能是它，还会把它自己挤出前几条（ATM-T-1346）。
     pub fn connection_sessions(
         &self,
         principal: &Principal,
         group: &str,
+        project: Option<&str>,
         limit: usize,
     ) -> Result<Vec<serde_json::Value>, DomainError> {
         capability::require(principal, Capability::SessionRead)?;
         let group = group.to_owned();
+        let project = project.map(atm_domain::keys::normalize);
         self.store()
             .read(move |tx| {
                 let mut stmt = tx
@@ -110,12 +113,12 @@ impl Service {
                            JOIN projects p ON p.id = s.project_id
                            LEFT JOIN work_items w ON w.project_id = s.project_id AND w.id = s.current_work_item_id
                           WHERE s.client_identity = ?1 AND s.connection_state = 'ONLINE' AND s.role = 'PRIMARY'
-                            AND p.lifecycle <> 'TRASHED'
+                            AND p.lifecycle <> 'TRASHED' AND (?3 IS NULL OR p.code = ?3)
                           ORDER BY COALESCE(s.heartbeat_at, s.started_at) DESC, s.id DESC LIMIT ?2",
                     )
                     .map_err(db)?;
                 let rows = stmt
-                    .query_map(rusqlite::params![group, limit as i64], |r| {
+                    .query_map(rusqlite::params![group, limit as i64, project], |r| {
                         Ok((
                             r.get::<_, String>(0)?,
                             r.get::<_, String>(1)?,

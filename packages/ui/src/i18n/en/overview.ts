@@ -95,7 +95,8 @@ export const overview: Messages<typeof zh> = {
     unassigned: "Unassigned",
   },
   shelf: {
-    description: "Tasks set aside for now. Any change brings one back.",
+    description: "Tasks set aside for now. A change, or the date you set, brings one back.",
+    back: (day) => `Back ${day}`,
     found: "nothing on the shelf",
     emptyTitle: "Nothing on the shelf",
     emptyText: "Tasks nobody has touched for a month move here by themselves.",

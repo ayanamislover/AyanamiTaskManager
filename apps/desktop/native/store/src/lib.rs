@@ -98,6 +98,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "work_item_replies",
         sql: include_str!("../migrations/0010_work_item_replies.sql"),
     },
+    // 搁置到某天，到日子自动回来（ATM-T-1348）。
+    Migration {
+        version: 11,
+        name: "work_item_shelf_until",
+        sql: include_str!("../migrations/0011_work_item_shelf_until.sql"),
+    },
 ];
 
 #[derive(Clone, Copy, Debug)]

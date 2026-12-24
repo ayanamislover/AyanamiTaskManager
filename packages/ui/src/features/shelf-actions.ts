@@ -11,6 +11,8 @@ export type ShelfTask = {
   version: number;
   updatedAt: string;
   parentId?: string | null;
+  /** 搁到哪天（`YYYY-MM-DD`）；没定日子就没有。 */
+  shelvedUntil?: string | null;
 };
 
 export type ShelfOutcome = {

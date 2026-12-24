@@ -22,6 +22,14 @@ const STRING_CLAMPS = new Map<string, string>([
     "错误消息夹到 500 字，补省略号",
   ],
   [
+    "packages/ui/src/components/day-picker.tsx|const dayAt = (time: number) => new Date(time).toISOString().slice(0, 10);",
+    "日期文本取到日或月",
+  ],
+  [
+    "packages/ui/src/components/day-picker.tsx|disabled={cursor.slice(0, 7) <= min.slice(0, 7)}",
+    "日期文本取到日或月",
+  ],
+  [
     "packages/ui/src/features/agents.tsx|{String(session.git?.head || i18n.t.common.unavailable).slice(0, 10)}",
     "git 短哈希",
   ],

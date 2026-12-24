@@ -57,4 +57,5 @@ export const common = {
     restore: "还原窗口",
     close: "关闭窗口并保留托盘运行",
   },
+  dayPicker: { previousMonth: "上个月", nextMonth: "下个月" },
 };

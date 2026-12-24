@@ -309,6 +309,7 @@ fn a_reply_does_not_make_a_task_ready() {
     let req = ShelveRequest {
         task_key: aside,
         shelve: true,
+        until: None,
         note: None,
     };
     w.svc

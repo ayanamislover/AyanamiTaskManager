@@ -2,13 +2,14 @@
 
 mod support;
 
+use atm_domain::error::DomainError;
 use atm_domain::principal::{JobId, Principal};
 use atm_domain::time::Timestamp;
 use atm_domain::work::Operation;
 use atm_service::read::{BriefRequest, ReconcileRequest, TaskListRequest, TaskSort};
 use atm_service::session::{EndRequest, Outcome};
 use atm_service::work::{
-    AUTO_SHELVE_DAYS, CreateItem, PatchItem, ShelveRequest, VerifyAndComplete,
+    AUTO_SHELVE_DAYS, CreateItem, PatchItem, ReplyRequest, ShelveRequest, VerifyAndComplete,
 };
 use atm_service::write::Written;
 use serde_json::{Value, json};
@@ -33,6 +34,7 @@ fn shelve(w: &World, key: &str, on: bool) -> Written {
     let req = ShelveRequest {
         task_key: key.into(),
         shelve: on,
+        until: None,
         note: None,
     };
     w.svc
@@ -181,6 +183,7 @@ fn shelving_a_line_hides_it_everywhere_and_keeps_every_status() {
                 ShelveRequest {
                     task_key: c,
                     shelve: true,
+                    until: None,
                     note: None
                 }
             )
@@ -201,6 +204,7 @@ fn any_write_brings_a_task_back() {
     let r = ShelveRequest {
         task_key: a.clone(),
         shelve: true,
+        until: None,
         note: None,
     };
     w.svc
@@ -236,6 +240,7 @@ fn work_in_someone_elses_hands_is_left_alone() {
     let r = ShelveRequest {
         task_key: a,
         shelve: true,
+        until: None,
         note: None,
     };
     let e = w
@@ -450,4 +455,236 @@ fn a_line_does_not_reach_through_a_finished_task() {
     shelve(&w, &leaf, true);
     shelve(&w, &top, false);
     assert_eq!(shelved(&w), titles(&["还开着的"]));
+}
+
+/// 本机的今天往后 `days` 天。
+fn day(w: &World, days: i64) -> String {
+    let at = w.scalar(&format!("SELECT date('now', 'localtime', '{days} days')"));
+    at.as_str().unwrap().to_owned()
+}
+
+fn shelve_until(w: &World, key: &str, until: &str) -> Result<Written, DomainError> {
+    let req = ShelveRequest {
+        task_key: key.into(),
+        shelve: true,
+        until: Some(until.into()),
+        note: None,
+    };
+    w.svc.shelve_work_item(&agent(), &w.target(Some("S1")), req)
+}
+
+/// 日子到了：把还搁着、定过日子的都改成今天。
+fn arrive(w: &World) {
+    w.exec("UPDATE work_item_shelf SET until = date('now', 'localtime') WHERE state = 'SHELVED' AND until IS NOT NULL");
+}
+
+fn wake(w: &World) -> usize {
+    w.svc
+        .wake_due(&Principal::system_job(JobId::StartupRecover))
+        .unwrap()
+        .values()
+        .sum()
+}
+
+/// 到日子自己回来，状态不变，排在 next 最前面；有了动静就不再特殊对待。没定日子的、没到日子的照样搁着。
+#[test]
+fn a_dated_task_comes_back_on_its_day_and_goes_first() {
+    let w = world("shelf-until");
+    let dated = w.task("等日子");
+    let half = w.task("做到一半等发版");
+    w.s1(p(&half, Operation::Start)).unwrap();
+    let (open, later) = (w.task("没定日子"), w.task("还没到"));
+    shelve(&w, &open, true);
+    let r = shelve_until(&w, &dated, &day(&w, 1)).unwrap();
+    assert_eq!(r.result["items"][0]["shelvedUntil"], day(&w, 1).as_str());
+    shelve_until(&w, &half, &day(&w, 1)).unwrap();
+    assert_eq!(wake(&w), 0, "明天才到");
+    arrive(&w);
+    shelve_until(&w, &later, &day(&w, 30)).unwrap();
+    // 比它们新、优先级更高的也排在后面。
+    for t in ["新的一", "新的二", "新的三"] {
+        let k = w.task(t);
+        w.exec(&format!(
+            "UPDATE work_items SET priority = 'HIGH' WHERE title = '{t}'"
+        ));
+        assert_ne!(k, dated);
+    }
+    let full = brief(&w);
+    assert!(!full["next"].to_string().contains(&dated), "{full}");
+
+    assert_eq!(wake(&w), 2);
+    assert_eq!(shelved(&w), titles(&["没定日子", "还没到"]));
+    assert_eq!(
+        (status(&w, &dated), status(&w, &half)),
+        ("READY".into(), "IN_PROGRESS".into())
+    );
+    let back = brief(&w);
+    assert_eq!(back["next"][0], half.as_str(), "{back}");
+    assert_eq!(back["next"][1], dated.as_str(), "{back}");
+    assert_eq!(back["stale"][0]["key"], half.as_str(), "{back}");
+    assert_eq!(wake(&w), 0, "只回来一次");
+    // 提问的会话断了，用户才一口气回复了三个：到日子的照样在前。
+    let asked: Vec<String> = ["问一", "问二", "问三"].iter().map(|t| w.task(t)).collect();
+    for k in &asked {
+        let ask = wait(k, Operation::WaitUser, "选哪个？");
+        w.patch_as(&agent(), Some("SX"), vec![ask]).unwrap();
+    }
+    w.exec("UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE id = 'SX'");
+    for k in &asked {
+        let answer = ReplyRequest {
+            task_key: k.clone(),
+            text: "第二个".into(),
+            question: None,
+        };
+        w.svc
+            .reply_work_item(&user(), &w.target(None), answer)
+            .unwrap();
+    }
+    let full = brief(&w);
+    assert_eq!(full["replies"].as_array().map(Vec::len), Some(2), "{full}");
+    let next = &full["next"];
+    assert_eq!(
+        (&next[0], &next[1]),
+        (&json!(half), &json!(dated)),
+        "{full}"
+    );
+    assert!(asked.iter().any(|k| next[2] == k.as_str()), "{full}");
+    assert_eq!(sweep(&w), 0, "刚回来的不会马上又被收走");
+
+    // 动过之后就是普通任务。
+    w.s1(p(&dated, Operation::Start)).unwrap();
+    w.s1(p(&dated, Operation::Release)).unwrap();
+    assert!(!brief(&w)["next"].to_string().contains(&dated));
+}
+
+/// 今天、过去和写错的日子都不收；恢复不带日子；重新搁置以最后一次为准。
+#[test]
+fn a_shelving_day_has_to_be_in_the_future() {
+    let w = world("shelf-until-check");
+    let k = w.task("甲");
+    for bad in [
+        day(&w, 0),
+        day(&w, -1),
+        "2027-02-30".into(),
+        "明天".into(),
+        String::new(),
+    ] {
+        let e = shelve_until(&w, &k, &bad).unwrap_err();
+        assert_eq!(e.code.as_str(), "INVALID_ARGUMENT", "{bad}");
+    }
+    assert!(shelved(&w).is_empty());
+    shelve_until(&w, &k, &day(&w, 3)).unwrap();
+    let until = || w.scalar("SELECT until FROM work_item_shelf");
+    assert_eq!(until(), json!(day(&w, 3)));
+    shelve(&w, &k, true);
+    assert_eq!(until(), Value::Null);
+    let r = ShelveRequest {
+        task_key: k,
+        shelve: false,
+        until: Some(day(&w, 3)),
+        note: None,
+    };
+    assert!(w.svc.shelve_work_item(&user(), &w.target(None), r).is_err());
+}
+
+/// 一条线一起搁、一起回来，只说最上面那个；几个各自的，一条事件说全。归档的项目先不动。
+#[test]
+fn a_line_comes_back_together_and_is_announced_once() {
+    let w = world("shelf-until-line");
+    let top = w.task("线");
+    let child = under(&w, &top, "子任务");
+    under(&w, &top, "又一个");
+    shelve_until(&w, &top, &day(&w, 2)).unwrap();
+    // 子任务做完时先替它开工，会把上面带回来再放回去：日子不能丢。
+    w.patch_as(
+        &user(),
+        None,
+        vec![p(&child, Operation::Complete).version(w.version(&child))],
+    )
+    .unwrap();
+    assert_eq!(
+        w.scalar(
+            "SELECT until FROM work_item_shelf WHERE state = 'SHELVED'
+               AND work_item_id = (SELECT id FROM work_items WHERE title = '线')"
+        ),
+        json!(day(&w, 2))
+    );
+    arrive(&w);
+    w.exec("UPDATE projects SET lifecycle = 'ARCHIVED' WHERE id = 'PA'");
+    assert_eq!(wake(&w), 0);
+    w.exec("UPDATE projects SET lifecycle = 'ACTIVE' WHERE id = 'PA'");
+    assert_eq!(wake(&w), 2);
+    let last = || -> Value {
+        let text = w.scalar(
+            "SELECT payload_json FROM events WHERE type = 'work.due' ORDER BY seq DESC LIMIT 1",
+        );
+        serde_json::from_str(text.as_str().unwrap()).unwrap()
+    };
+    assert_eq!(
+        last(),
+        json!({ "count": 1, "key": top, "title": "线", "items": [{ "key": top, "title": "线" }] })
+    );
+
+    // 回来之后直接做完一个没开过工的子任务：父任务还没人动过，照样排在最前。
+    w.exec("UPDATE work_items SET acceptance_json = '[\"用户看过\"]' WHERE title = '线'");
+    let rest = w.scalar("SELECT local_no FROM work_items WHERE title = '又一个'");
+    let rest = format!("ATM-T-{:04}", rest.as_i64().unwrap());
+    w.patch_as(
+        &user(),
+        None,
+        vec![p(&rest, Operation::Complete).version(w.version(&rest))],
+    )
+    .unwrap();
+    assert_eq!(status(&w, &rest), "DONE");
+    assert_eq!(
+        w.scalar("SELECT state FROM work_item_shelf WHERE until IS NOT NULL AND work_item_id = (SELECT id FROM work_items WHERE title = '线')"),
+        json!("KEPT")
+    );
+
+    let many: Vec<String> = ["甲", "乙", "丙", "丁"].iter().map(|t| w.task(t)).collect();
+    for k in &many {
+        shelve_until(&w, k, &day(&w, 2)).unwrap();
+    }
+    arrive(&w);
+    assert_eq!(wake(&w), 4);
+    let e = last();
+    assert_eq!((&e["count"], e.get("key")), (&json!(4), None));
+    assert_eq!(e["items"].as_array().unwrap().len(), 3);
+}
+
+/// 同一天到期的里头只有一个能直接开工（上游返工，下游三个都在等它）：它不能被另外三个挤掉。
+#[test]
+fn the_one_due_task_that_can_start_is_not_crowded_out() {
+    let w = world("shelf-until-crowd");
+    let up = w.task("上游");
+    w.s1(p(&up, Operation::Complete)).unwrap();
+    let down: Vec<String> = ["下游一", "下游二", "下游三"]
+        .iter()
+        .map(|t| {
+            let r = w
+                .create_as(
+                    &agent(),
+                    Some("S1"),
+                    vec![CreateItem {
+                        depends_on: vec![up.clone()],
+                        ..item(t)
+                    }],
+                )
+                .unwrap();
+            let key = r.result["items"][0]["key"].as_str().unwrap().to_owned();
+            w.s1(p(&key, Operation::Start)).unwrap();
+            key
+        })
+        .collect();
+    w.s1(p(&up, Operation::Reopen).version(w.version(&up)))
+        .unwrap();
+    w.s1(p(&up, Operation::Start)).unwrap();
+    for k in std::iter::once(&up).chain(&down) {
+        shelve_until(&w, k, &day(&w, 1)).unwrap();
+    }
+    arrive(&w);
+    assert_eq!(wake(&w), 4);
+    let b = brief(&w);
+    assert_eq!(b["next"], json!([up]), "{b}");
+    assert_eq!(b["nextTitles"][&up], "上游", "{b}");
 }

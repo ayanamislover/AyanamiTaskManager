@@ -4,8 +4,8 @@
 //! 这里只决定「发什么」，弹 toast、画菜单由宿主做（[`Observation`] 交给宿主给的回调）。
 //!
 //! 规则（去重与范围同 2.0，发哪些在 3.9 改过）：
-//! - 方式（`notification.mode`）：OFF 什么都不发；ALL 发全部五种；CRITICAL 只发要用户动手的：等用户回复的
-//!   `work.waiting`、`work.blocked`、`agent.recovered_stale`、`backup.failed`。
+//! - 方式（`notification.mode`）：OFF 什么都不发；ALL 发全部六种；CRITICAL 只发要用户动手的：等用户回复的
+//!   `work.waiting`、`work.blocked`、搁置到日子的 `work.due`、`agent.recovered_stale`、`backup.failed`。
 //! - `agent.recovered_stale` 只在那个会话名下还有做到一半的任务时才发，说的是哪个任务。会话闲置两小时就会被
 //!   回收，绝大多数手里什么都没有，逐个弹「异常退出」只会让人不再看通知。
 //! - 项目事件只看 ACTIVE 项目；同一项目、同一种事件、同一个 key 10 分钟内只发一次，去重表留 1 小时。
@@ -31,14 +31,20 @@ pub const DEDUP_RETENTION: Duration = Duration::from_secs(60 * 60);
 /// 一轮最多读几页（每页 [`OBSERVE_MAX`] 条）；读不完的下一轮立刻接着读。
 const PAGES_PER_STEP: usize = 20;
 
-const SUPPORTED: [&str; 5] = [
+const SUPPORTED: [&str; 6] = [
+    "work.due",
     "work.waiting",
     "work.blocked",
     "work.completed",
     "agent.recovered_stale",
     "backup.failed",
 ];
-const CRITICAL: [&str; 3] = ["work.blocked", "agent.recovered_stale", "backup.failed"];
+const CRITICAL: [&str; 4] = [
+    "work.due",
+    "work.blocked",
+    "agent.recovered_stale",
+    "backup.failed",
+];
 
 /// `asks_user`：等待类事件等的是用户（而不是别的 Agent）。
 pub fn should_notify(mode: &str, kind: &str, asks_user: bool) -> bool {
@@ -51,13 +57,15 @@ pub fn should_notify(mode: &str, kind: &str, asks_user: bool) -> bool {
 /// 标题按宿主进程的当前语言（ADR-018）：切换语言之后的下一条通知就是新语言。
 fn project_title(kind: &str, asks_user: bool) -> Option<&'static str> {
     use crate::i18n::{
-        NOTICE_ASKS_USER, NOTICE_BLOCKED, NOTICE_COMPLETED, NOTICE_LEFT_UNFINISHED, NOTICE_WAITING,
+        NOTICE_ASKS_USER, NOTICE_BLOCKED, NOTICE_COMPLETED, NOTICE_DUE, NOTICE_LEFT_UNFINISHED,
+        NOTICE_WAITING,
     };
     Some(
         match kind {
             "work.waiting" if asks_user => NOTICE_ASKS_USER,
             "work.waiting" => NOTICE_WAITING,
             "work.blocked" => NOTICE_BLOCKED,
+            "work.due" => NOTICE_DUE,
             "work.completed" => NOTICE_COMPLETED,
             "agent.recovered_stale" => NOTICE_LEFT_UNFINISHED,
             _ => return None,
@@ -197,7 +205,9 @@ impl Observer {
                 if !should_notify(mode, &event.kind, event.asks_user) {
                     return None;
                 }
-                if event.kind == "agent.recovered_stale" && event.task.is_none() {
+                if matches!(event.kind.as_str(), "agent.recovered_stale" | "work.due")
+                    && event.task.is_none()
+                {
                     return None;
                 }
                 let key = format!(

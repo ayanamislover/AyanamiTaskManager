@@ -208,6 +208,10 @@ test("搁置整条线，各处不再提；在搁置页多选恢复，Agent 一�
   );
   await expect(drawer(page).getByRole("heading", { name: "先放一放的整条线" })).toBeVisible();
   await drawer(page).getByRole("button", { name: "搁置", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "搁到哪天？" })
+    .getByRole("button", { name: "一直搁置" })
+    .click();
   await expect(drawer(page).getByText("已搁置")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(drawer(page)).toHaveCount(0);
@@ -237,6 +241,58 @@ test("搁置整条线，各处不再提；在搁置页多选恢复，Agent 一�
 
   await asAgent(B.code, { taskKey: other, operation: "start" });
   expect((await view(B.code, other)).shelvedAt).toBeUndefined();
+});
+
+test("搁到选好的那天：键盘和鼠标都能选，抽屉、搁置页都写着哪天回来", async ({ page }) => {
+  const key = await task(A.code, "等下一批发版");
+  await open(page, `#project:${A.code}`);
+  const show = () =>
+    page.evaluate(([code, id]) => (window as any).__navigate(`task:${code}:${id}`), [A.code, key]);
+  await show();
+  const shelve = drawer(page).getByRole("button", { name: "搁置", exact: true });
+  await shelve.click();
+  const box = page.getByRole("dialog", { name: "搁到哪天？" });
+  const days = box.getByRole("gridcell");
+  await expect(box.getByRole("button", { name: "一直搁置" })).toBeFocused();
+  // 键盘：往回走到日历，翻一个月、再往后一天，选中，回来确认。取消就什么都没变。
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("PageDown");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  await expect(box.locator('[aria-selected="true"]')).toBeFocused();
+  await expect(box.getByRole("button", { name: /^搁置到 / })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(box).toHaveCount(0);
+  await expect(drawer(page)).toBeVisible();
+  expect((await view(A.code, key)).shelvedAt).toBeUndefined();
+
+  await shelve.click();
+  await box.getByRole("button", { name: "下个月" }).click();
+  const target = days.filter({ hasText: /^15$/u });
+  await target.click();
+  await expect(target).toHaveAttribute("aria-selected", "true");
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: resolve(shots, "shelve-until-light.png") });
+  const confirm = box.getByRole("button", { name: /^搁置到 .*15日$/u });
+  const label = ((await confirm.textContent()) ?? "").replace("搁置到 ", "");
+  await confirm.click();
+  await expect(drawer(page).getByText(`搁置到 ${label}`)).toBeVisible();
+  const now = new Date();
+  const until = new Date(Date.UTC(now.getFullYear(), now.getMonth() + 1, 15));
+  expect((await view(A.code, key)).shelvedUntil).toBe(until.toISOString().slice(0, 10));
+
+  await open(page, "#shelf", "dark");
+  await page.reload();
+  await expect(row(page, key)).toContainText(`${label}回来`);
+  await page.screenshot({ path: resolve(shots, "shelf-until-dark.png") });
+  await show();
+  await drawer(page).getByRole("button", { name: "恢复" }).click();
+  await shelve.click();
+  await box.getByRole("button", { name: "下个月" }).click();
+  await target.click();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: resolve(shots, "shelve-until-dark.png") });
 });
 
 test("一次完成一批：没做完的说清差什么，其余照样关掉；父任务跟着收口", async ({ page }) => {

@@ -13,7 +13,7 @@ use super::delta;
 use super::lists::READY_SQL;
 use super::views::{self, TaskView};
 use super::{Ctx, db, too_large};
-use crate::work::shelf::SHELVED_SQL;
+use crate::work::shelf::{BACK_SQL, SHELVED_SQL};
 use crate::write::{Service, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
@@ -307,6 +307,8 @@ struct Stale {
     resumable: bool,
     /// 子任务都已结束、至少做完了一个：差的是核对验收后关掉它，不是接着做（ATM-T-1335）。
     children_done: bool,
+    /// 搁置到日子刚回来，还没人动过（ATM-T-1348）。
+    back: bool,
 }
 
 impl Stale {
@@ -344,9 +346,11 @@ const STALE_SQL: &str = "
            NOT EXISTS (SELECT 1 FROM work_item_relations r
                        JOIN work_items d ON d.project_id = r.project_id AND d.id = r.source_id
                        WHERE r.project_id = w.project_id AND r.target_id = w.id
-                         AND r.relation_type = 'BLOCKS' AND d.status <> 'DONE'),
+                         AND r.relation_type = 'BLOCKS' AND d.status <> 'DONE') AS unblocked,
            EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
-                     AND c.status = 'DONE' AND c.type <> 'REVIEW')
+                     AND c.status = 'DONE' AND c.type <> 'REVIEW'),
+           EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id
+                     AND sh.state = 'KEPT' AND sh.until IS NOT NULL) AS back
     FROM work_items w
     LEFT JOIN agent_sessions s ON s.project_id = w.project_id AND s.id = w.claimed_by_session_id
     WHERE w.project_id = :pid
@@ -361,7 +365,10 @@ const STALE_SQL: &str = "
                         AND c.status NOT IN ('DONE', 'CANCELLED'))
       AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id
                         AND sh.state = 'SHELVED')
-    ORDER BY mine DESC,
+    ORDER BY back DESC,
+             back AND unblocked AND w.claimed_by_session_id IS NULL
+               AND w.status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING') DESC, -- 到日子又能直接开工的，不被同一天的别的挤掉
+             mine DESC,
              CASE WHEN w.status IN ('BLOCKED', 'WAITING_AGENT', 'WAITING_USER') THEN 1 ELSE 0 END,
              w.updated_at DESC, w.local_no DESC
     LIMIT 3";
@@ -396,6 +403,7 @@ fn stale(cx: &Ctx<'_>, who: Option<&Who>) -> Result<Vec<Stale>, DomainError> {
                     version: r.get(6)?,
                     takeover,
                     children_done: r.get(9)?,
+                    back: r.get(10)?,
                 })
             },
         )
@@ -456,23 +464,23 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
             },
         )
         .map_err(db)?;
-    // next：近 30 天动过的在前，再按优先级，同级里最近动过的在前；同一批建的（时间相同）仍按计划次序。
+    // next：搁置到日子刚回来的最先（ATM-T-1348），其余近 30 天动过的在前，再按优先级，同级里最近动过的在前；同一批建的（时间相同）仍按计划次序。
     // sort_key 只是创建次序，不能排在时间前面，否则永远是最老的那几个。
     let fresh_since = cx.now.plus_minutes(-NEXT_FRESH_DAYS * 24 * 60).to_string();
-    let ready_titled: Vec<(String, String)> = tx
+    let ready_rows: Vec<(String, String, bool)> = tx
         .prepare_cached(&format!(
-            "SELECT w.local_no, w.title FROM work_items w WHERE w.project_id = ?1 AND {READY_SQL}
-             ORDER BY w.updated_at < ?2,
+            "SELECT w.local_no, w.title, {BACK_SQL} AS back FROM work_items w WHERE w.project_id = ?1 AND {READY_SQL}
+             ORDER BY back DESC, w.updated_at < ?2,
                       CASE w.priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,
                       w.updated_at DESC, w.sort_key, w.local_no LIMIT 3"
         ))
         .map_err(db)?
-        .query_map([pid, &fresh_since], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .query_map([pid, &fresh_since], |r| {
+            Ok((views::task_key(cx, r.get::<_, i64>(0)?), r.get(1)?, r.get(2)?))
+        })
         .map_err(db)?
-        .map(|n| n.map(|(n, title)| (views::task_key(cx, n), title)))
         .collect::<rusqlite::Result<_>>()
         .map_err(db)?;
-    let ready: Vec<String> = ready_titled.iter().map(|(k, _)| k.clone()).collect();
 
     let who = match session {
         Some(s) => Some(who(cx, s)?),
@@ -508,9 +516,12 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
             let sql = format!(
                 "SELECT {} FROM work_items w WHERE w.project_id = ? AND w.status NOT IN ('DONE','CANCELLED') AND NOT {SHELVED_SQL}
                    AND (w.claimed_by_session_id IN ({lin}) OR (w.assignee_agent_id = ?
-                        -- ATM-T-1213：同一个 agent 的另一个活会话正领着的，不是「你的当前任务」。
-                        AND NOT EXISTS (SELECT 1 FROM agent_sessions o WHERE o.project_id = w.project_id
-                                          AND o.id = w.claimed_by_session_id AND o.connection_state <> 'CLOSED')))
+                        -- ATM-T-1213、ATM-T-1346：同一个 agent 的别的会话领着的，不是「你的当前任务」，那个会话断了也一样
+                        -- （要接手的在 stale 里）；它自己留了还没人接的交接才算。
+                        AND (w.claimed_by_session_id IS NULL OR EXISTS (
+                              SELECT 1 FROM handoffs h WHERE h.project_id = w.project_id AND h.work_item_id = w.id
+                                AND h.from_session_id = w.claimed_by_session_id AND h.to_session_id IS NULL
+                                AND h.acknowledged_at IS NULL))))
                  ORDER BY CASE
                    WHEN w.claimed_by_session_id IN ({lin}) THEN 0
                    WHEN EXISTS (SELECT 1 FROM handoffs h WHERE h.project_id = w.project_id AND h.work_item_id = w.id
@@ -668,7 +679,17 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     {
         next.push(action.to_owned());
     }
-    // 用户刚回了话、没人接着的，最先接。
+    // 定了日子的，到日子就是今天该做的：排在最前，不被回复、旧账挤掉（那两样另有 replies、stale 列着）。
+    let back = stale
+        .iter()
+        .filter(|s| s.back && s.resumable)
+        .map(|s| &s.key);
+    for k in back.chain(ready_rows.iter().filter(|r| r.2).map(|r| &r.0)) {
+        if !next.contains(k) {
+            next.push(k.clone());
+        }
+    }
+    // 接着是用户刚回了话、没人接着的。
     let lineage = who.as_ref().map_or(&[][..], |w| w.lineage.as_slice());
     let replies = crate::work::reply::heard(tx, pid, &cx.p.keys, lineage)?;
     for r in replies.iter().filter(|r| r.startable) {
@@ -682,16 +703,16 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
             next.push(s.key.clone());
         }
     }
-    for k in ready {
-        if !next.contains(&k) {
-            next.push(k);
+    for (k, ..) in &ready_rows {
+        if !next.contains(k) {
+            next.push(k.clone());
         }
     }
     next.truncate(3);
     let next_titles: Map<String, Value> = stale
         .iter()
         .map(|s| (s.key.clone(), s.title.clone()))
-        .chain(ready_titled)
+        .chain(ready_rows.into_iter().map(|(k, title, _)| (k, title)))
         .chain(replies.iter().map(|r| (r.key.clone(), r.title.clone())))
         .filter(|(k, _)| next.contains(k))
         .map(|(k, title)| (k, json!(title)))

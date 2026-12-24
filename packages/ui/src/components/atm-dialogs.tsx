@@ -10,6 +10,7 @@ import {
 import { XIcon as X } from "@phosphor-icons/react/dist/icons/X";
 import { useDialogAccessibility } from "../hooks/use-dialog-accessibility.js";
 import { useT } from "../i18n/index.js";
+import { DayPicker, addDays, localToday } from "./day-picker.js";
 import { Presence, type PresenceRootProps } from "./presence.js";
 
 /**
@@ -42,17 +43,29 @@ export type PromptOptions = {
   verbatim?: boolean;
 };
 
+export type DayOptions = {
+  title: string;
+  /** 按钮上直接写出选了哪天；还没选时是 null。 */
+  confirmLabel: (day: string | null) => string;
+};
+
 export type Dialogs = {
   confirm: (options: ConfirmOptions) => Promise<boolean>;
   /** 取消返回 null；确认时返回去掉首尾空白后的非空文本（`verbatim` 时返回原文）。 */
   prompt: (options: PromptOptions) => Promise<string | null>;
+  /** 选一个今天之后的日子（`YYYY-MM-DD`），也可以不选；取消返回 null。 */
+  day: (options: DayOptions) => Promise<{ day: string | null } | null>;
   /** 问的那件事已经不在眼前了（抽屉换了任务）：收起还开着的框，按取消结算。 */
   dismiss: () => void;
 };
 
 type DialogRequest =
   | ({ kind: "confirm"; id: number; resolve: (value: boolean) => void } & ConfirmOptions)
-  | ({ kind: "prompt"; id: number; resolve: (value: string | null) => void } & PromptOptions);
+  | ({ kind: "prompt"; id: number; resolve: (value: string | null) => void } & PromptOptions)
+  | ({ kind: "day"; id: number; resolve: (value: Picked | null) => void } & DayOptions);
+
+type Picked = { day: string | null };
+type Answer = boolean | string | Picked | null;
 
 /** 输入框确认时交出去的值：全是空白算没填（null）；`verbatim` 交原文，否则交去掉首尾空白的文本。 */
 export function promptValue(value: string, verbatim?: boolean): string | null {
@@ -68,6 +81,7 @@ const missingProvider = () => Promise.reject(new Error("ATM_DIALOG_PROVIDER_MISS
 const DialogContext = createContext<Dialogs>({
   confirm: missingProvider,
   prompt: missingProvider,
+  day: missingProvider,
   dismiss: () => undefined,
 });
 
@@ -80,12 +94,13 @@ export function DialogProvider({ children }: { children: ReactNode }) {
   const nextId = useRef(0);
   const pending = useRef<DialogRequest | null>(null);
 
-  const settle = useCallback((value: boolean | string | null) => {
+  const settle = useCallback((value: Answer) => {
     const current = pending.current;
     if (!current) return;
     pending.current = null;
     setRequest(null);
     if (current.kind === "confirm") current.resolve(value === true);
+    else if (current.kind === "day") current.resolve(typeof value === "object" ? value : null);
     else current.resolve(typeof value === "string" ? value : null);
   }, []);
 
@@ -109,6 +124,10 @@ export function DialogProvider({ children }: { children: ReactNode }) {
         new Promise<string | null>((resolve) =>
           open({ ...options, kind: "prompt", id: ++nextId.current, resolve }),
         ),
+      day: (options) =>
+        new Promise<Picked | null>((resolve) =>
+          open({ ...options, kind: "day", id: ++nextId.current, resolve }),
+        ),
       dismiss: () => settle(null),
     }),
     [open, settle],
@@ -130,19 +149,21 @@ function RequestDialog({
   ...presenceRootProps
 }: {
   request: DialogRequest;
-  settle: (value: boolean | string | null) => void;
+  settle: (value: Answer) => void;
 } & PresenceRootProps) {
   const t = useT();
   const closing = presenceRootProps["data-presence"] === "closing";
   const cancel = () => settle(request.kind === "confirm" ? false : null);
   const dialogRef = useDialogAccessibility(cancel, !closing);
   const [value, setValue] = useState(request.kind === "prompt" ? (request.initial ?? "") : "");
+  const [day, setDay] = useState<string | null>(null);
   const trimmed = value.trim();
   const titleId = `atm-dialog-title-${request.id}`;
   const bodyId = `atm-dialog-body-${request.id}`;
-  const danger = request.tone === "danger";
+  const danger = request.kind !== "day" && request.tone === "danger";
   const submit = () => {
     if (request.kind === "confirm") settle(true);
+    else if (request.kind === "day") settle({ day });
     else {
       const result = promptValue(value, request.verbatim);
       if (result !== null) settle(result);
@@ -183,6 +204,8 @@ function RequestDialog({
               <p id={bodyId} className="atm-dialog-message">
                 {request.message}
               </p>
+            ) : request.kind === "day" ? (
+              <DayPicker value={day} min={addDays(localToday(), 1)} onChange={setDay} />
             ) : (
               <div className="atm-field">
                 <label htmlFor={bodyId}>{request.label}</label>
@@ -228,9 +251,9 @@ function RequestDialog({
               className={`atm-button ${danger ? "danger" : "primary"}`}
               type="submit"
               disabled={request.kind === "prompt" && !trimmed}
-              {...(request.kind === "confirm" && !danger ? { "data-dialog-autofocus": true } : {})}
+              {...(request.kind !== "prompt" && !danger ? { "data-dialog-autofocus": true } : {})}
             >
-              {request.confirmLabel}
+              {request.kind === "day" ? request.confirmLabel(day) : request.confirmLabel}
             </button>
           </footer>
         </form>

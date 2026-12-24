@@ -4,17 +4,17 @@
 
 ## 最短流程
 
-1. `atm_begin(agent_id, cwd)`：开工只调这一次，直接用返回的 brief。在仓库里第一次用时加 `allow_project_create: true`。新项目以目录名命名（`title` 只是这一次会话的标题），用户可以在项目页改名。
-2. 没有现成任务就 `atm_task_create(items: [{title, acceptance}])`，新任务默认 `READY`。
+1. `atm_begin(agent_id, cwd)`：同一个项目整段对话只调这一次，直接用返回的 brief。在仓库里第一次用时加 `allow_project_create: true`。新项目以目录名命名（`title` 只是这一次会话的标题），用户可以在项目页改名。
+2. 没有对得上的任务就先 `atm_task_create(items: [{title, acceptance}])`，别空着手做：新任务默认 `READY`，写 `status: "IN_PROGRESS"` 建好即开工。
 3. `atm_task_patch(task_key, operation: "start")`：`start` 就是领取并开工，不需要先 `claim`。
-4. 干活。阶段性结果写 `atm_progress_add(task_key, summary)`；决策、事实、风险写 `atm_record(kind, title, summary)`。
+4. 干活。阶段性结果写 `atm_progress_add(task_key, summary)`，想接在 git、测试命令后面就用命令行 `atm.exe progress <任务> --summary "…" --session <你的会话>`；决策、事实、风险写 `atm_record(kind, title, summary)`。
 5. `atm_task_patch(task_key, operation: "complete", note, evidence)`：没 `start` 过的会自动先 `start`。
-6. `atm_end(summary)`。
+6. 整段对话收工时 `atm_end(summary)`。做完一个任务、答完一轮都不用 end；没 end 就断开也不会丢任务。
 
 - **可以省略**：写操作可以省略 `op_id`，`atm_begin` 的 `agent_id` 省略时按客户端推出。begin 回执里有 `session_required: true` 时，ATM 在这条连接上无法可靠确定当前是哪个对话（例如 Codex、Claude 桌面版，几个对话共用一条连接），之后每次调用都要带上返回的 `session`，并把它写进压缩摘要；没有这个字段时 `project` 与 `session` 都可以省略。本会话持有的任务不需要 `expected_version`，没人领取的任务直接 `complete`、`verify`、`block`、`wait_*` 也不需要，只有 `edit`、`cancel`、`reopen` 和别人的任务需要。
 - **出错时**：照错误里的 `fix` 执行（见附录「错误信封」）。`fix.call` 是参数已经补齐的完整调用，可以原样执行。
-- **读 brief**：`next` 与 `nextTitles` 是可以开工的任务及标题（近 30 天动过的在前，再按优先级），`ready`、`open` 是 READY 与未完成的任务数，`own` 是你已经领取的任务（直接写，不用再 `start`）。`stale` 是停在进行中却没人在做的任务（会话断了，或 `atm_end` 释放了领取），`mine: true` 的是你这个 agent_id 留下的，其中能直接 `start` 的（没有领取、依赖都已完成）排在 `next` 里新任务前面；`takeover: true` 的还挂着别人已过期的领取，接手或退回都要带条目里的 `version` 作 `expected_version` 并加 `takeover_stale: true`。开新任务前先给它们去向（接手、完成、退回或取消）。
-- **上下文压缩后**：调 `atm_brief()`（`session_required` 时带上 `session`），不要重新 begin。找不回 session 时，`SESSION_REQUIRED` 报错里的 `connection_sessions` 列出这条连接上在线的会话，凭项目、目录和持有的任务认出自己；认不出就 `atm_begin(cwd, resume: false)` 开新会话，不要借用别人的。这类连接上 `resume: true` 不会隐式接回还在线的会话，要接回就显式带上 `session`。
+- **读 brief**：`next` 与 `nextTitles` 是可以开工的任务及标题（搁置到日子刚回来的最先，其余近 30 天动过的在前，再按优先级），`ready`、`open` 是 READY 与未完成的任务数，`own` 是你已经领取的任务（直接写，不用再 `start`）。`stale` 是停在进行中却没人在做的任务（会话断了，或 `atm_end` 释放了领取），`mine: true` 的是你这个 agent_id 留下的，其中能直接 `start` 的（没有领取、依赖都已完成）排在 `next` 里新任务前面；`takeover: true` 的还挂着别人已过期的领取，接手或退回都要带条目里的 `version` 作 `expected_version` 并加 `takeover_stale: true`。开新任务前先给它们去向（接手、完成、退回或取消）。
+- **上下文压缩后**：调 `atm_brief()`（`session_required` 时带上 `session`），不要重新 begin。`recentProgress` 是当前任务最近一条进度（用户的回复也算一条；预算不够没带出来时，用 `atm_task_get(task_key, last_progress: 3)`）：做到哪、哪个提交已推、后台在跑什么、下一步是什么，写在进度的 `summary` 里就接得上，不用另记一份文件。找不回 session 时，`SESSION_REQUIRED` 报错里的 `connection_sessions` 列出这条连接上在线的会话（调用里写了 `project` 就只列那个项目的），凭项目、目录和持有的任务认出自己；认不出就 `atm_begin(cwd, resume: false)` 开新会话，不要借用别人的。这类连接上 `resume: true` 不会隐式接回还在线的会话，要接回就显式带上 `session`。
 - **子代理、复核**：`atm_begin(role: "SUBAGENT" | "REVIEWER")` 开自己的会话，之后显式传 `session`；它们不会顶替主会话。
 
 ## ATM 是什么
@@ -72,11 +72,11 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
   - begin 之后省略 `project` 时从 `session` 推出。`atm_task_get` 按任务编号里的项目读，`project` 与 `session` 都可以不带。
   - 省略 `op_id` 时由 `atm-mcp.exe` 为这次调用生成，网络或服务重启导致的重试复用同一个，所以响应丢了也只执行一次。要跨调用判重（例如你自己隔了别的写入再重试），自己传 `op_id`；直接调 HTTP 时不传 `op_id` 就没有幂等保护。
   - 省略 `session`：只有 Claude Code 这种「一个连接一个对话」的客户端有默认会话，取的是本连接最近活跃的主会话（PRIMARY）。Codex 一个进程同时承载多个对话，和其他客户端一样每次都要带；省略时报 `SESSION_REQUIRED`，`fix` 是补上 `session` 再调同一个工具。
-- **别名**：`project_code` → `project`，`session_id` → `session`，`key` / `task` / `work_item_key` → `task_key`，`op` → `operation`，`checklist_items` → `checklist`；`description` 也收 `detail`、`details`、`body`，进度与结束的 `summary` 也收 `content`、`body`，记录的 `detail` 也收 `details`、`content`、`body`。用了别名时回执里有 `normalized`，下次直接用规范名。
+- **别名**：`project_code` → `project`，`session_id` → `session`，`key` / `task` / `work_item_key` → `task_key`，`op` → `operation`，`checklist_items` → `checklist`；`description` 也收 `detail`、`details`、`body`，进度与结束的 `summary` 也收 `content`、`body`，记录的 `detail` 也收 `details`、`content`、`body`，证据对象的 `kind` / `value` / `note` 也收 `type` / `ref` / `summary`。用了别名时回执里有 `normalized`，下次直接用规范名。
 - **宽松解析**：字段名和枚举都不分大小写；显式 `null` 视同省略，只有能清空的字段（`parent_key`、`assignee_agent_id`、`target_date`、`discovered_from` 等）是清空，空串和 `"null"` 也算；`"true"`、数字字符串照收；只给一个值的列表可以不包数组；未知字段报 `INVALID_ARGUMENT`，带 `did_you_mean`。
 - **单条 patch** 直接把字段写在顶层：`{task_key, operation, …}`；多条才放 `items`。
 - **建任务**：`client_ref` 可选，默认是本批序号（`"1"` 起）；`depends_on`、`parent`、`discovered_from` 可以写已有任务 key、本批 `client_ref` 或序号。回执里 `refs` 给出序号和 `client_ref` 到任务 key 的对照，`checklist` 给出新检查项的 id。项目还没有活动目标时，ATM 自动补一个「项目名（自动补建）」目标和一个「执行」里程碑，之后按实际规划改写或另建目标。
-- **推断**：`atm_progress_add` 有 `task_key` 就是任务进度，否则是项目进度；不带 `percent` 时保留原来的进度。`atm_end` 不带 `outcome` 时，本会话链还持有未完成的领取就是 `paused`，否则 `completed`。
+- **推断**：`atm_progress_add` 有 `task_key` 就是任务进度，否则是项目进度；不带 `percent` 时保留原来的进度；上报的 `percent` 按 10% 取整后算进任务的 `progress`，进度条目里保留你报的原值。`atm_end` 不带 `outcome` 时，本会话链还持有未完成的领取就是 `paused`，否则 `completed`。
 - **长 summary**：`atm_record` 的 `summary` 超过 300 个字符时，服务端截断它，全文移进 `detail`，回执里给出 `adjusted`。进度与结束的 `summary` 上限 500。
 - **搜索**：`atm_search` 的 `query` 按空白拆词，每个词都要命中，最多 8 个词，超出直接报错；双引号括起的一段按相邻短语匹配；任务或记录 key 直接精确读取。写回执的 `details_cursor` 就是一次 `atm_search` 调用。
 - **REST** 用同一个 endpoint 和 token，JSON 字段写 `camelCase` 或 `snake_case` 都行。
@@ -94,7 +94,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 - `mode` 默认 `auto`：认不出项目时报 `PROJECT_REQUIRED`，`fix` 是带 `allow_project_create: true` 的同一次 begin；不会悄悄建临时任务。cwd 绑定的项目在垃圾箱里时报 `PROJECT_DB_UNAVAILABLE`，只有用户能在「项目 → 垃圾箱」恢复。
 - **超时按客户端进程判断**：客户端进程退出，会话立即关闭；进程还在时 120 分钟没有任何调用才关闭；识别不出客户端进程时 5 分钟。安静写代码不会丢会话。
 - **领取租约** 10 分钟。本会话的写入，以及本会话的 `atm_brief`、`atm_task_list`、`atm_task_get` 都会续租。
-- **`atm_end`** 只能结束自己会话链上的会话；结束别人的会话要用户在界面里强制关闭（Agent 得到 `403 USER_AUTHORIZATION_REQUIRED`）。`release_claims` 默认 `true`；`paused`、`retired` 会给未完成的领取写交接；释放后仍停在进行中的任务列在回执的 `unowned_items` 里，下一个会话在 brief 的 `stale` 里看得到。`outcome: "completed"` 时本会话链还领着 IN*PROGRESS / VERIFYING 的任务会被拒绝（`UNFINISHED_CLAIMS`，零写入）：做完的先 `complete`，没做完就照 `fix` 改成 `paused`；BLOCKED、WAITING*\* 已写明去向，不拦。会话已经超时关闭时，`atm_end` 只认它已有的接续会话，没有就报 `SESSION_CLOSED`。
+- **`atm_end`** 只能结束自己会话链上的会话；结束别人的会话要用户在界面里强制关闭（Agent 得到 `403 USER_AUTHORIZATION_REQUIRED`）。`release_claims` 默认 `true`；`paused`、`retired` 会给未完成的领取写交接（只取 `next` 的第一条，手上没有未完成的任务就不写）；释放后仍停在进行中的任务列在回执的 `unowned_items` 里，下一个会话在 brief 的 `stale` 里看得到。`outcome: "completed"` 时本会话链还领着 IN*PROGRESS / VERIFYING 的任务会被拒绝（`UNFINISHED_CLAIMS`，零写入）：做完的先 `complete`，没做完就照 `fix` 改成 `paused`；BLOCKED、WAITING*\* 已写明去向，不拦。会话已经超时关闭时，`atm_end` 只认它已有的接续会话，没有就报 `SESSION_CLOSED`。
 - 回执或 brief 里出现 `session_state` 时，说明这个会话已经不是在线状态（例如按 `op_id` 重放到了一个已关闭的会话）。
 
 ## 领取与版本
@@ -126,8 +126,9 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 ## 阻塞与等待
 
 - 推荐用 `atm_task_patch(operation: "block", blocked_reason)`：任务转 BLOCKED，同时建一条阻塞记录，完成闸门认它。`atm_progress_add` 的 `blocker` 字段仍然有效，效果相同，只为兼容保留。
-- 转成外部等待用 `wait_agent` / `wait_user`（带 `waiting_for`）：从 BLOCKED 转过来时会解除原阻塞。
-- `start` 会解除阻塞，所以 BLOCKED / WAITING\_\* 的任务不会被自动补 start；这时 `complete` 被拒，`fix` 就是那条 `start`。
+- 等别的 Agent 用 `wait_agent`，等用户动手或确认用 `wait_user`（都带 `waiting_for`；`wait_user` 会通知用户，用户能直接在 ATM 里回复，只写在 `atm_end` 里用户收不到）。从 BLOCKED 转过来时会解除原阻塞。
+- 等发版、等日子、等样本够了，用 `shelve`：不再占进行中与 `next`，状态不变，再写就恢复。`until` 写日期（`YYYY-MM-DD`，要晚于今天，按本机时区），到那天自己回来，排在 `next` 最前面，并通知用户；在等什么写在 `note` 里。
+- `start` 会解除阻塞，所以 BLOCKED 的任务不会被自动补 start；这时 `complete` 被拒，`fix` 就是那条 `start`。WAITING\_\* 上可以直接 `complete`。
 
 ## 复核
 
@@ -166,7 +167,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 
 ## 取用密钥
 
-`atm_begin` 回执里有 `secrets` 时，这个项目获准取用密钥库：`names` 是名字，`run` 是可以照抄的命令（路径带引号时，PowerShell 里前面加 `&`）。需要密钥的命令都这样跑：
+`atm_begin` 回执里有 `secrets` 时，这个项目获准取用密钥库：`names` 是名字（太多时是空的，`more` 是总数，用 `list` 那条命令看），`run` 是可以照抄的命令（路径带引号时，PowerShell 里前面加 `&`）。需要密钥的命令都这样跑：
 
 ```text
 <atm.exe> secret run -e OPENAI_API_KEY -- python app.py
@@ -319,7 +320,7 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 | `checklist` | `checklist`、`evidence` | 是 |
 | `review_request` | **`parent_checklist_id`**、**`expected_parent_checklist_version`**、**`candidate_hashes`**、`scenario`、`risk` | 是 |
 | `review_submit` | **`request_key`**、**`verdict`**、**`candidate_hashes`**、**`evidence`**、`followups` | 是 |
-| `shelve` | — | 是 |
+| `shelve` | `until` | 是 |
 | `unshelve` | — | 是 |
 
 只能单条的操作不放进多条的 `items`，也不收 `takeover_stale`。旧名 `checklist_single`、`checklist_batch` 照收，等同于 `checklist`（按条数分派）。

@@ -58,4 +58,5 @@ export const common: Messages<typeof zh> = {
     restore: "Restore window",
     close: "Close the window; ATM keeps running in the tray",
   },
+  dayPicker: { previousMonth: "Previous month", nextMonth: "Next month" },
 };

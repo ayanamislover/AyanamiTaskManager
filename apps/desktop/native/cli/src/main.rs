@@ -510,8 +510,15 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
             if let Some(blocker) = p.opt("blocker") {
                 body["blocker"] = json!(blocker);
             }
+            let path = format!("/api/v1/projects/{}/progress-updates", seg(&project));
+            // 任务正被一个会话领着，只有它能写：用它的名义写，不另开会话（ATM-T-1347）。
+            if let Some(session) = p.opt("session") {
+                body["session"] = json!(session);
+                body["op_id"] = json!(op_id("write"));
+                return Ok(Plan::Post { path, body });
+            }
             Plan::Session {
-                path: format!("/api/v1/projects/{}/progress-updates", seg(&project)),
+                path,
                 title: summary,
                 body,
                 project,
@@ -639,7 +646,7 @@ fn spec(name: &str) -> Option<&'static Spec> {
         "progress" => s!(
             usage::PROGRESS,
             [arg::TASK_KEY],
-            ["summary", "percent", "blocker"],
+            ["summary", "percent", "blocker", "session"],
             ["summary"],
             []
         ),
