@@ -1,23 +1,30 @@
-import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AyanamiClient } from "@ayanami-task/client";
 import { CaretRightIcon as CaretRight } from "@phosphor-icons/react/dist/icons/CaretRight";
 import { CheckCircleIcon as CheckCircle } from "@phosphor-icons/react/dist/icons/CheckCircle";
 import type { WorkItemStatus } from "@ayanami-task/protocol";
-import { checklistToggleIntent, evidenceText } from "../checklist-evidence.js";
 import { useDialogs } from "../components/atm-dialogs.js";
 import { ErrorState, LoadingRows, MutationErrorAlert } from "../components/async-state.js";
 import type { PresenceRootProps } from "../components/presence.js";
 import type { Notify } from "../contracts.js";
 import { useCursorCollection } from "../cursor-collection.js";
 import { useDialogAccessibility } from "../hooks/use-dialog-accessibility.js";
-import { defaultI18n, useI18n, type Catalog, type I18n } from "../i18n/index.js";
-import { compactPath, Status } from "../presentation.js";
+import { useI18n } from "../i18n/index.js";
+import { Status } from "../presentation.js";
 import { workItemUiActions } from "../task-actions.js";
 import { phaseBadgeLabel, taskProgressPresentation } from "../task-progress.js";
 import { TaskDispatchBadge, TaskDispatchButton } from "./task-dispatch.js";
+import {
+  TaskActivity,
+  TaskChecklist,
+  TaskProgressLine,
+  TaskRelations,
+} from "./task-drawer-parts.js";
 import { TaskReplyForm, useReplyDraft } from "./task-reply.js";
 import { TaskReviewSection } from "./task-review.js";
+
+/** 往前推进的操作：用主按钮，排在最前。 */
+const PRIMARY: ReadonlySet<string> = new Set(["start", "verify", "complete"]);
 
 export function TaskDrawer({
   client,
@@ -39,9 +46,7 @@ export function TaskDrawer({
   const i18n = useI18n();
   const { t } = i18n;
   const d = t.tasks.drawer;
-  // 正在为哪个检查项补证据；null 表示没有展开的输入框。
   const [draft, setDraft] = useReplyDraft(taskKey);
-  const [evidenceDraft, setEvidenceDraft] = useState<{ id: string; text: string } | null>(null);
   const query = useQuery({
     queryKey: ["task", project, taskKey, "full"],
     queryFn: async () => {
@@ -111,7 +116,6 @@ export function TaskDrawer({
         queryClient.invalidateQueries({ queryKey: ["brief", project] }),
         queryClient.invalidateQueries({ queryKey: ["overview"] }),
       ]);
-      setEvidenceDraft(null);
     },
     // 失败必须可见：证据闸门是最常见的拒绝原因，静默会让人以为勾选框坏了。
     onError: (error) => notify(d.checklistFailed(i18n.errorText(error))),
@@ -159,6 +163,39 @@ export function TaskDrawer({
   const closed = ["DONE", "CANCELLED"].includes(String(query.data?.status));
   const phaseBadge =
     progress && query.data ? phaseBadgeLabel(progress, String(query.data.status)) : null;
+  const task = query.data as (Record<string, any> & { status: WorkItemStatus }) | undefined;
+  const asking = task?.status === "WAITING_USER" || draft !== null;
+  const blocker = progress?.blocker ?? null;
+  // Agent 自己接着做了、草稿还没发：不再说「等你回复」。
+  const askTitle = blocker
+    ? d.blocker[blocker.kind]
+    : task?.status === "WAITING_USER"
+      ? d.blocker.USER
+      : d.reply.label;
+  const askText = blocker?.text ?? draft?.question;
+  const actions = task
+    ? workItemUiActions(
+        {
+          status: task.status,
+          actor: "USER",
+          claimOwner: typeof task.assigneeAgentId === "string" ? task.assigneeAgentId : null,
+          claimStale: Boolean(
+            task.claimLeaseUntil && Date.parse(String(task.claimLeaseUntil)) <= Date.now(),
+          ),
+        },
+        i18n,
+      )
+    : [];
+  const actionButton = ({ operation, label }: (typeof actions)[number]) => (
+    <button
+      className={`atm-button ${PRIMARY.has(operation) ? "primary" : operation === "cancel" ? "danger" : ""}`}
+      disabled={patch.isPending}
+      key={operation}
+      onClick={() => void runAction(operation)}
+    >
+      {label}
+    </button>
+  );
   return (
     <div
       {...presenceRootProps}
@@ -185,56 +222,36 @@ export function TaskDrawer({
           >
             <CaretRight size={18} weight="bold" aria-hidden="true" />
           </button>
-          <div>
-            {query.data ? (
-              <>
-                <span className="atm-key">{taskKey}</span>
-                <h2 style={{ margin: "6px 0 0", fontSize: 19 }}>{String(query.data.title)}</h2>
-              </>
-            ) : (
-              <span>{d.loading}</span>
-            )}
+          <div className="atm-drawer-status">
+            <span className="atm-key">{taskKey}</span>
+            {task ? <Status value={task.status} /> : null}
+            {phaseBadge ? <span className="atm-badge">{phaseBadge}</span> : null}
+            {shelved ? <span className="atm-badge">{t.tasks.controls.shelved}</span> : null}
+            {task?.targetDate ? (
+              <span className="atm-badge">
+                {d.section.targetDate} {String(task.targetDate)}
+              </span>
+            ) : null}
+            <TaskDispatchBadge client={client} project={project} taskKey={taskKey} />
           </div>
+          <h2>{task ? String(task.title) : query.isLoading ? d.loading : taskKey}</h2>
         </header>
-        {query.isLoading ? (
-          <LoadingRows />
+        {!task ? (
+          query.error ? (
+            <ErrorState error={query.error} />
+          ) : (
+            <LoadingRows />
+          )
         ) : query.error ? (
           <ErrorState error={query.error} />
         ) : (
           <div className="atm-drawer-body">
-            <div className="atm-drawer-status">
-              <span className="atm-drawer-status-label">{d.status}</span>
-              <Status value={String(query.data!.status)} />
-              {phaseBadge ? <span className="atm-badge">{phaseBadge}</span> : null}
-              {shelved ? <span className="atm-badge">{t.tasks.controls.shelved}</span> : null}
-              <TaskDispatchBadge client={client} project={project} taskKey={taskKey} />
-            </div>
+            {/* 往前推的在左，取消单独靠右：不和常用的挨着。 */}
             <div className="atm-actions atm-drawer-actions">
-              {workItemUiActions(
-                {
-                  status: String(query.data!.status) as WorkItemStatus,
-                  actor: "USER",
-                  claimOwner:
-                    typeof (query.data as Record<string, unknown>).assigneeAgentId === "string"
-                      ? String((query.data as Record<string, unknown>).assigneeAgentId)
-                      : null,
-                  claimStale: Boolean(
-                    (query.data as Record<string, unknown>).claimLeaseUntil &&
-                      Date.parse(String((query.data as Record<string, unknown>).claimLeaseUntil)) <=
-                        Date.now(),
-                  ),
-                },
-                i18n,
-              ).map(({ operation, label }) => (
-                <button
-                  className={`atm-button ${["start", "verify", "complete"].includes(operation) ? "primary" : operation === "cancel" ? "danger" : ""}`}
-                  disabled={patch.isPending}
-                  key={operation}
-                  onClick={() => void runAction(operation)}
-                >
-                  {label}
-                </button>
-              ))}
+              {actions.filter(({ operation }) => PRIMARY.has(operation)).map(actionButton)}
+              {actions
+                .filter(({ operation }) => !PRIMARY.has(operation) && operation !== "cancel")
+                .map(actionButton)}
               {closed ? null : (
                 <button
                   type="button"
@@ -250,346 +267,88 @@ export function TaskDrawer({
                 project={project}
                 taskKey={taskKey}
                 task={{
-                  status: String(query.data!.status),
-                  claimedBySessionId: (query.data as Record<string, unknown>).claimedBySessionId,
-                  claimLeaseUntil: (query.data as Record<string, unknown>).claimLeaseUntil,
+                  status: task.status,
+                  claimedBySessionId: task.claimedBySessionId,
+                  claimLeaseUntil: task.claimLeaseUntil,
                 }}
                 notify={notify}
               />
+              {actions.filter(({ operation }) => operation === "cancel").map(actionButton)}
             </div>
             <MutationErrorAlert errors={[patch.error, check.error]} />
-            {query.data!.description ? (
+            {blocker || asking ? (
+              // 整页唯一的一张色卡：卡在哪、要你答什么，回复就写在问题下面。
+              <section
+                className="atm-drawer-ask"
+                data-kind={blocker?.kind ?? "USER"}
+                aria-label={askTitle}
+              >
+                <h3>{askTitle}</h3>
+                {askText ? <p>{askText}</p> : null}
+                {asking ? (
+                  <TaskReplyForm
+                    task={taskKey}
+                    question={String(task.waitingFor ?? "")}
+                    draft={draft}
+                    onDraft={setDraft}
+                    pending={patch.isPending}
+                    onSend={({ text, question }, settle) =>
+                      patch.mutate(
+                        { operation: "reply", reply: text.trim(), waitingFor: question },
+                        settle,
+                      )
+                    }
+                  />
+                ) : null}
+              </section>
+            ) : null}
+            {closed ? null : <TaskProgressLine progress={progress!} />}
+            {task.description ? (
               <section className="atm-section">
                 <h3>{d.section.description}</h3>
-                <div className="atm-description">{String(query.data!.description)}</div>
+                <div className="atm-description">{String(task.description)}</div>
               </section>
             ) : null}
-            <TaskReviewSection
-              task={query.data as Parameters<typeof TaskReviewSection>[0]["task"]}
-            />
-            {/*
-              计划日只有真设了才出现。任务列表里原来常驻一整列，可实际上一条都没设过，
-              整列全是「—」，白占一列宽度。字段本身 MCP 还能写，所以留在这里。
-            */}
-            {query.data!.targetDate ? (
-              <section className="atm-section">
-                <h3>{d.section.targetDate}</h3>
-                <div className="atm-row-sub">{String(query.data!.targetDate)}</div>
-              </section>
-            ) : null}
-            <section className="atm-section">
-              <h3>{d.section.progress}</h3>
-              <div className="atm-progress">
-                <span style={{ width: `${progress!.computed}%` }} />
-              </div>
-              <div className="atm-row-sub">
-                {d.derived(Math.round(progress!.computed))}
-                {" · "}
-                {(t.status.progressSource as Record<string, string>)[progress!.source] ??
-                  t.status.progressSource.STATUS}
-                {progress!.totalStages
-                  ? ` · ${d.stages(progress!.doneStages, progress!.totalStages, progress!.doneWeight, progress!.totalWeight)}`
-                  : ""}
-              </div>
-              {progress!.reported !== null && progress!.reported !== progress!.computed ? (
-                <div className="atm-row-sub">{d.reported(Math.round(progress!.reported))}</div>
-              ) : null}
-              {progress!.blocker ? (
-                // 等你回复不是出错：Agent 问的话用等待色，红色只留给受阻。
-                <div
-                  className={
-                    progress!.blocker.kind === "BLOCKED" ? "atm-inline-error" : "atm-inline-warning"
-                  }
-                >
-                  {d.blocker[progress!.blocker.kind](progress!.blocker.text)}
-                </div>
-              ) : null}
-              {query.data!.status === "WAITING_USER" || draft ? (
-                <TaskReplyForm
-                  task={taskKey}
-                  question={String(query.data!.waitingFor ?? "")}
-                  draft={draft}
-                  onDraft={setDraft}
-                  pending={patch.isPending}
-                  onSend={({ text, question }, settle) =>
-                    patch.mutate(
-                      { operation: "reply", reply: text.trim(), waitingFor: question },
-                      settle,
-                    )
-                  }
-                />
-              ) : null}
-            </section>
-            <section className="atm-section">
-              <h3>{d.section.sessions}</h3>
-              {executionSessionCollection.isLoading &&
-              executionSessionCollection.loadedCount === 0 ? (
-                <LoadingRows count={1} />
-              ) : executionSessions.length ? (
-                <div className="atm-list">
-                  {executionSessions.map((session) => (
-                    <article className="atm-row atm-execution-session" key={session.id}>
-                      <div className="atm-execution-session-copy">
-                        <div className="atm-row-title">
-                          {session.displayName || session.agentId || d.session.unnamed}
-                        </div>
-                        <div className="atm-row-sub">
-                          <Status value={String(session.connectionState || "UNKNOWN")} />
-                          {" · "}
-                          {d.session.branch}
-                          <span title={session.git?.branch || ""}>
-                            {session.git?.branch || d.session.noGit}
-                          </span>
-                        </div>
-                        <div className="atm-row-sub" title={session.git?.worktreeRoot || ""}>
-                          {d.session.worktree}
-                          {compactPath(session.git?.worktreeRoot, i18n)}
-                        </div>
-                        <div className="atm-row-sub" title={session.git?.head || ""}>
-                          {d.session.head}
-                          {String(session.git?.head || t.common.unavailable).slice(0, 12)}
-                        </div>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              ) : executionSessionCollection.error ? (
-                <div className="atm-row-sub">{d.session.unavailable}</div>
-              ) : (
-                <div className="atm-row-sub">{d.session.none}</div>
-              )}
-            </section>
-            {(query.data!.acceptance as string[]).length ? (
+            {(task.acceptance as string[]).length ? (
               <section className="atm-section">
                 <h3>{d.section.acceptance}</h3>
-                {(query.data!.acceptance as string[]).map((item) => (
-                  <div className="atm-check" key={item}>
-                    <CheckCircle size={17} color="var(--atm-success)" />
-                    <span>{item}</span>
-                  </div>
-                ))}
+                <ul className="atm-drawer-acceptance" data-met={task.status === "DONE"}>
+                  {(task.acceptance as string[]).map((item) => (
+                    <li key={item}>
+                      {task.status === "DONE" ? <CheckCircle size={16} aria-hidden="true" /> : null}
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
               </section>
             ) : null}
-            {(query.data!.checklist as any[]).length ? (
+            {(task.checklist as any[]).length ? (
               <section className="atm-section">
                 <h3>{d.section.checklist}</h3>
-                {(query.data!.checklist as any[]).map((item) => {
-                  const evidence: unknown[] = item.evidence ?? [];
-                  const draft = evidenceDraft?.id === item.id ? evidenceDraft : null;
-                  return (
-                    <div className="atm-checkline" key={item.id}>
-                      <label className="atm-check">
-                        <input
-                          type="checkbox"
-                          checked={item.status === "DONE"}
-                          disabled={check.isPending}
-                          onChange={() => {
-                            const intent = checklistToggleIntent(item);
-                            if (intent.action === "request-evidence") {
-                              setEvidenceDraft({ id: item.id, text: "" });
-                              return;
-                            }
-                            check.mutate({ item, status: intent.status });
-                          }}
-                        />
-                        <span>
-                          {item.title}
-                          {item.evidenceRequired ? (
-                            <span className="atm-row-sub">{d.checklist.evidenceRequired}</span>
-                          ) : null}
-                          {item.status === "SKIPPED" ? (
-                            <span className="atm-row-sub">{d.checklist.skipped}</span>
-                          ) : null}
-                        </span>
-                      </label>
-                      {evidence.length ? (
-                        <ul className="atm-evidence">
-                          {evidence.map((entry, index) => (
-                            <li key={index}>{evidenceText(entry)}</li>
-                          ))}
-                        </ul>
-                      ) : null}
-                      {draft ? (
-                        <div className="atm-field atm-evidence-form">
-                          <label htmlFor={`evidence-${item.id}`}>{d.checklist.evidence}</label>
-                          <textarea
-                            id={`evidence-${item.id}`}
-                            value={draft.text}
-                            autoFocus
-                            placeholder={d.checklist.evidencePlaceholder}
-                            onChange={(event) =>
-                              setEvidenceDraft({ id: item.id, text: event.target.value })
-                            }
-                          />
-                          <div className="atm-actions">
-                            <button
-                              className="atm-button"
-                              type="button"
-                              disabled={!draft.text.trim() || check.isPending}
-                              onClick={() =>
-                                check.mutate({
-                                  item,
-                                  status: "DONE",
-                                  evidence: [...evidence, draft.text.trim()],
-                                })
-                              }
-                            >
-                              {d.checklist.attachAndComplete}
-                            </button>
-                            <button
-                              className="atm-button"
-                              type="button"
-                              onClick={() => setEvidenceDraft(null)}
-                            >
-                              {t.common.cancel}
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="atm-actions atm-evidence-actions">
-                          <button
-                            className="atm-button"
-                            type="button"
-                            disabled={check.isPending}
-                            onClick={() => setEvidenceDraft({ id: item.id, text: "" })}
-                          >
-                            {d.checklist.addEvidence}
-                          </button>
-                          {item.status === "SKIPPED" ? (
-                            <button
-                              className="atm-button"
-                              type="button"
-                              disabled={check.isPending}
-                              onClick={() => check.mutate({ item, status: "TODO" })}
-                            >
-                              {d.checklist.restore}
-                            </button>
-                          ) : (
-                            <button
-                              className="atm-button"
-                              type="button"
-                              disabled={check.isPending}
-                              onClick={() => check.mutate({ item, status: "SKIPPED" })}
-                            >
-                              {d.checklist.skip}
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                <TaskChecklist
+                  items={task.checklist}
+                  pending={check.isPending}
+                  onChange={(input, done) => check.mutate(input, done ? { onSuccess: done } : {})}
+                />
               </section>
             ) : null}
-            {query.data!.relations.length ? (
+            <TaskReviewSection task={task as Parameters<typeof TaskReviewSection>[0]["task"]} />
+            {task.relations.length ? (
               <section className="atm-section">
                 <h3>{d.section.relations}</h3>
-                <div className="atm-actions">
-                  {query.data!.relations.map((relation) => {
-                    const label = d.relation[relationKind(relation.type, relation.direction)];
-                    return (
-                      <span
-                        className={`atm-badge ${relation.type === "DISCOVERED_FROM" ? "primary" : ""}`}
-                        key={`${relation.type}-${relation.direction}-${relation.taskKey}`}
-                      >
-                        {label} {relation.taskKey}
-                      </span>
-                    );
-                  })}
-                </div>
+                <TaskRelations relations={task.relations} />
               </section>
             ) : null}
-            {missingDetails(query.data!, i18n).length ? (
-              <section className="atm-section atm-drawer-missing" aria-label={d.section.missing}>
-                <h3>{d.section.missing}</h3>
-                <div className="atm-actions">
-                  {missingDetails(query.data!, i18n).map((label) => (
-                    <span className="atm-badge" key={label}>
-                      {label}
-                    </span>
-                  ))}
-                </div>
-              </section>
-            ) : null}
-            {engineering.data?.available && engineering.data.workItem?.metrics ? (
-              <section className="atm-section">
-                <h3>{d.section.engineering}</h3>
-                <div className="atm-engineering-kpis compact">
-                  <div>
-                    <span>{d.metrics.filesChanged}</span>
-                    <strong>{engineering.data.workItem.metrics.filesChanged}</strong>
-                  </div>
-                  <div>
-                    <span>{d.metrics.filesCreated}</span>
-                    <strong>{engineering.data.workItem.metrics.filesCreated}</strong>
-                  </div>
-                  <div>
-                    <span>{d.metrics.filesDeleted}</span>
-                    <strong>{engineering.data.workItem.metrics.filesDeleted}</strong>
-                  </div>
-                  <div>
-                    <span>{d.metrics.linesAdded}</span>
-                    <strong>+{engineering.data.workItem.metrics.linesAdded}</strong>
-                  </div>
-                  <div>
-                    <span>{d.metrics.linesDeleted}</span>
-                    <strong>-{engineering.data.workItem.metrics.linesDeleted}</strong>
-                  </div>
-                  <div>
-                    <span>{d.metrics.netLines}</span>
-                    <strong>{engineering.data.workItem.metrics.netLines}</strong>
-                  </div>
-                  <div>
-                    <span>{d.metrics.sourceLines}</span>
-                    <strong>{engineering.data.workItem.metrics.sourceLinesAdded}</strong>
-                  </div>
-                  <div>
-                    <span>{d.metrics.testLines}</span>
-                    <strong>{engineering.data.workItem.metrics.testLinesAdded}</strong>
-                  </div>
-                </div>
-                <div className="atm-row-sub">
-                  {d.metrics.dependencies(
-                    (engineering.data.workItem.metrics.dependenciesAdded as string[]) ?? [],
-                  )}
-                </div>
-              </section>
-            ) : null}
+            <TaskActivity
+              sessions={executionSessions}
+              sessionsFailed={Boolean(executionSessionCollection.error)}
+              metrics={
+                engineering.data?.available ? (engineering.data.workItem?.metrics ?? null) : null
+              }
+            />
           </div>
         )}
       </aside>
     </div>
   );
-}
-
-/** 关系徽标用哪种叫法：`BLOCKS` 与 `DISCOVERED_FROM` 按方向区分，认不得的类型算「相关」。 */
-function relationKind(
-  type: string,
-  direction: string,
-): keyof Catalog["tasks"]["drawer"]["relation"] {
-  if (type === "PARENT" || type === "CHILD" || type === "DUPLICATES") return type;
-  if (type === "BLOCKS") return direction === "INCOMING" ? "DEPENDS_ON" : "BLOCKS";
-  if (type === "DISCOVERED_FROM")
-    return direction === "OUTGOING" ? "DISCOVERED_FROM" : "DISCOVERED";
-  return "RELATED";
-}
-
-/** 空着的详情不各占一块写「未设置」，收成一行「尚未填写」。 */
-export function missingDetails(
-  task: {
-    description?: unknown;
-    acceptance?: unknown;
-    checklist?: unknown;
-    relations?: unknown;
-  },
-  i18n: I18n = defaultI18n,
-): string[] {
-  const { section } = i18n.t.tasks.drawer;
-  const empty = (value: unknown) => !Array.isArray(value) || value.length === 0;
-  return [
-    ...(task.description ? [] : [section.description]),
-    ...(empty(task.acceptance) ? [section.acceptance] : []),
-    ...(empty(task.checklist) ? [section.checklist] : []),
-    ...(empty(task.relations) ? [section.relations] : []),
-  ];
 }

@@ -33,7 +33,6 @@ const drawer = {
   dialogAria: "任务详情",
   collapse: "收起任务详情",
   loading: "载入任务",
-  status: "状态",
   notifyUpdated: "任务状态已更新",
   checklistFailed: (message: string) => `检查项更新失败：${message}`,
   block: {
@@ -49,7 +48,7 @@ const drawer = {
   shelve: "搁置",
   unshelve: "恢复",
   reply: { label: "回复 Agent", send: "回复", sent: "已回复，Agent 接着做时会看到" },
-  /** 各区块标题；「尚未填写」那一行也用这几个叫法。 */
+  /** 各区块标题。 */
   section: {
     description: "说明",
     targetDate: "计划日",
@@ -58,7 +57,7 @@ const drawer = {
     acceptance: "验收标准",
     checklist: "检查项",
     relations: "任务关系",
-    missing: "尚未填写",
+    activity: "执行记录",
     engineering: "工程变更",
   },
   derived: (percent: number) => `派生 ${percent}%`,
@@ -66,18 +65,17 @@ const drawer = {
     `${done}/${total} 阶段 · 权重 ${doneWeight}/${totalWeight}`,
   reported: (percent: number) => `Agent 报告：${percent}%`,
   blocker: {
-    BLOCKED: (reason: string) => `受阻：${reason}`,
-    USER: (question: string) => `等你回复：${question}`,
-    OTHER: (reason: string) => `等待中：${reason}`,
+    BLOCKED: "受阻",
+    USER: "等你回复",
+    OTHER: "等待中",
   },
   session: {
     unnamed: "未命名 Agent",
-    branch: "Git branch：",
+    branch: "分支",
     noGit: "非 Git",
-    worktree: "Worktree：",
-    head: "HEAD：",
+    worktree: "Worktree",
+    head: "HEAD",
     unavailable: "执行 Session 暂时不可用，任务详情仍可继续使用。",
-    none: "当前没有领取此任务的 Session。",
   },
   checklist: {
     evidenceRequired: " · 需要证据",

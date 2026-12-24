@@ -160,7 +160,7 @@
 .atm-drawer {
   position: absolute;
   inset: 10px 10px 10px auto;
-  width: min(540px, calc(100vw - var(--atm-sidebar) - 20px));
+  width: min(600px, calc(100vw - var(--atm-sidebar) - 20px));
   border: 1px solid var(--atm-border);
   border-radius: 28px;
   background: var(--atm-surface);
@@ -181,19 +181,19 @@
     transform: translateX(calc(100% + 20px));
   }
 }
+/* 标题与正文共用一条左边线（58px 让出左缘的收起把手），右边留 30px。 */
 .atm-drawer-head {
   position: sticky;
   top: 0;
   z-index: 1;
-  display: flex;
-  justify-content: flex-start;
-  gap: 16px;
-  min-height: 68px;
-  padding: 20px 22px 16px 58px;
+  padding: 26px 30px 14px 58px;
   background: var(--atm-surface);
 }
-.atm-drawer-head > div {
-  min-width: 0;
+.atm-drawer-head > h2 {
+  margin: 10px 0 0;
+  font-size: 20px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .atm-drawer-collapse {
   /* 点击区是左缘一整条 44px 宽的把手（键盘与触控的最小目标）；看得见的只有中间那颗圆钮。 */
@@ -236,30 +236,66 @@
 }
 .atm-drawer-body {
   display: grid;
-  gap: 10px;
-  padding: 8px 22px 22px;
+  gap: 28px;
+  padding: 4px 30px 34px 58px;
 }
 .atm-section h3 {
   margin: 0 0 10px;
   font-size: 13px;
 }
-/* 抽屉里每个分区是一张柔色小卡，不用分隔线；分区标题降成小号淡色标签。 */
-.atm-drawer .atm-section {
-  padding: 14px 16px;
-  border-radius: 18px;
-  background: var(--atm-surface-muted);
-}
+/* 抽屉里的分区不画框，靠间距分开；只有「等你回复 / 受阻」是一张色卡。 */
 .atm-drawer .atm-section h3 {
   margin: 0 0 8px;
   color: var(--atm-text-faint);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
 }
 .atm-drawer-status {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+.atm-drawer-status > .atm-key {
+  margin-right: 4px;
+}
+.atm-drawer-ask {
+  --tone: var(--atm-warning);
+  padding: 18px 20px 20px;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
+}
+.atm-drawer-ask[data-kind="BLOCKED"] {
+  --tone: var(--atm-danger);
+}
+.atm-drawer-ask > h3 {
+  margin: 0;
+  color: var(--tone);
+  font-size: 12px;
+  font-weight: 600;
+}
+.atm-drawer-ask > p {
+  margin: 6px 0 0;
+  font-size: 15px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.atm-drawer-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--atm-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.atm-drawer-progress > .atm-progress {
+  flex: 1;
+  margin: 0;
+}
+.atm-drawer-progress > strong {
+  color: var(--atm-text);
+  font-size: 13px;
 }
 /* 抽屉「复核」一节（ATM-T-1286）：轮次与派单进展一行排开，失败原因与怎么办在下面。 */
 .atm-task-review-line {
@@ -272,20 +308,127 @@
   margin-top: 4px;
   line-height: 1.55;
 }
-.atm-drawer-status-label {
-  min-width: 48px;
+.atm-drawer-actions > .atm-button:not(.primary) {
+  min-height: 32px;
+  padding: 5px 13px;
+  font-size: 13px;
+}
+/* 只剩文字，字的右边与正文右边线对齐。 */
+.atm-drawer-actions > .atm-button.danger {
+  margin: 0 -13px 0 auto;
+  background: transparent;
+}
+.atm-drawer-acceptance {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  line-height: 1.6;
+  list-style: none;
+}
+.atm-drawer-acceptance > li {
+  position: relative;
+  padding-left: 26px;
+  overflow-wrap: anywhere;
+}
+/* 没做完的是个小圆点；任务完成后换成对勾。 */
+.atm-drawer-acceptance > li::before {
+  position: absolute;
+  top: 0.65em;
+  left: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--atm-st-ready);
+  content: "";
+}
+.atm-drawer-acceptance[data-met="true"] > li::before {
+  content: none;
+}
+.atm-drawer-acceptance > li > svg {
+  position: absolute;
+  top: 0.3em;
+  left: 0;
+  color: var(--atm-success);
+}
+.atm-drawer-facts {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.atm-drawer-facts > div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+}
+.atm-drawer-facts dt,
+.atm-drawer-figures dt {
   color: var(--atm-text-faint);
   font-size: 12px;
 }
-.atm-drawer-actions {
+.atm-drawer-facts dd {
+  display: flex;
   flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  font: 12px/1.6 var(--atm-mono);
+  overflow-wrap: anywhere;
 }
-.atm-drawer .atm-progress {
-  background: color-mix(in srgb, var(--atm-surface) 70%, transparent);
+.atm-drawer-figures {
+  display: grid;
+  grid-template-columns: repeat(6, auto);
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
 }
-.atm-drawer-missing .atm-badge {
+.atm-drawer-figures dd {
+  margin: 4px 0 0;
+  font: 600 14px var(--atm-mono);
+}
+.atm-drawer-more > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin: 0 -10px;
+  padding: 0 10px;
+  border-radius: 10px;
   color: var(--atm-text-muted);
-  background: var(--atm-surface);
+  font-size: 13px;
+  cursor: pointer;
+  list-style: none;
+}
+.atm-drawer-more > summary::-webkit-details-marker {
+  display: none;
+}
+.atm-drawer-more > summary > svg {
+  transition: transform var(--atm-duration-hover) var(--atm-ease-out);
+}
+.atm-drawer-more[open] > summary > svg {
+  transform: rotate(90deg);
+}
+.atm-drawer-more > .atm-section {
+  margin-top: 18px;
+}
+.atm-drawer-diff {
+  display: flex;
+  gap: 10px;
+  margin-left: auto;
+  font: 12px var(--atm-mono);
+}
+.atm-drawer-diff > ins {
+  color: var(--atm-success);
+  text-decoration: none;
+}
+.atm-drawer-diff > del {
+  color: var(--atm-danger);
+  text-decoration: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .atm-drawer-more > summary:hover {
+    background: var(--atm-hover);
+  }
 }
 .atm-description {
   color: var(--atm-text-muted);
@@ -299,6 +442,7 @@
   padding: 9px 0;
 }
 .atm-check input {
+  flex: none;
   margin-top: 3px;
 }
 /* 勾选框旁的标题与副标题各占一行（总览的临时任务）：都是 span，不设块级会接在一起，长标题折到副标题里。 */
@@ -308,11 +452,41 @@
 .atm-check > span > :is(.atm-row-title, .atm-row-sub) {
   display: block;
 }
-.atm-checkline {
-  padding: 2px 0;
+.atm-checkline-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
 }
-.atm-checkline .atm-check {
-  padding-bottom: 3px;
+.atm-checkline-row > .atm-check {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 8px 7px 0;
+  line-height: 1.55;
+}
+.atm-checkline .atm-check > span > .atm-row-sub {
+  display: inline;
+}
+.atm-checkline[data-status="SKIPPED"] .atm-check {
+  color: var(--atm-text-faint);
+}
+.atm-checkline-tool {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  color: var(--atm-text-faint);
+  background: transparent;
+  transition: background-color var(--atm-duration-hover) var(--atm-ease-hover);
+}
+@media (hover: hover) and (pointer: fine) {
+  .atm-checkline-tool:hover:not(:disabled) {
+    color: var(--atm-control-text);
+    background: var(--atm-control-fill);
+  }
 }
 .atm-evidence {
   margin: 0 0 6px;
@@ -327,27 +501,27 @@
   line-height: 1.6;
   word-break: break-word;
 }
-.atm-evidence li::before {
-  content: "· ";
-}
 .atm-reply-form {
-  margin-top: 10px;
+  margin-top: 14px;
 }
 .atm-evidence-form {
-  padding: 0 0 10px 29px;
+  padding: 4px 0 12px 29px;
 }
-.atm-evidence-actions {
-  padding: 0 0 8px 29px;
+.atm-drawer :is(.atm-reply-form, .atm-evidence-form) > .atm-actions {
+  justify-content: flex-end;
 }
-.atm-execution-session {
-  align-items: flex-start;
+.atm-execution-session + .atm-execution-session {
+  margin-top: 18px;
 }
-.atm-execution-session-copy {
-  min-width: 0;
-  max-width: 100%;
+.atm-execution-session > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
 }
-.atm-execution-session-copy .atm-row-sub {
-  overflow-wrap: anywhere;
+.atm-execution-session > .atm-drawer-facts {
+  display: grid;
+  margin: 0;
 }
 .atm-command {
   width: min(720px, 100%);

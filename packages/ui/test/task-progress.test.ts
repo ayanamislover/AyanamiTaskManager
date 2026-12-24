@@ -59,6 +59,8 @@ describe("taskProgressPresentation", () => {
     expect(badge({ status: "IN_PROGRESS", phase: "IN_PROGRESS", waitingOn: "USER" })).toBe(
       "进行中 · 等待用户",
     );
-    expect(badge({ status: "WAITING_USER" })).toBe("进行中 · 等待用户");
+    // 状态本身就是「等待用户」：再放一个「进行中 · 等待用户」是重复。
+    expect(badge({ status: "WAITING_USER" })).toBeNull();
+    expect(badge({ status: "WAITING_USER", phase: "VERIFYING" })).toBe("待验收 · 等待用户");
   });
 });

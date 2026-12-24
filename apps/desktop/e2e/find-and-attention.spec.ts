@@ -235,7 +235,9 @@ test("总览：等你回复排最前，项目提醒点得开；Agent 卡片的�
 
   await kinds.filter({ hasText: seed.ask }).click();
   const drawer = page.getByRole("dialog", { name: "任务详情" });
-  await expect(drawer.locator(".atm-inline-warning")).toHaveText("等你回复：先上哪个地区？");
+  const ask = drawer.locator(".atm-drawer-ask");
+  await expect(ask).toHaveAttribute("data-kind", "USER");
+  await expect(ask.locator("p")).toHaveText("先上哪个地区？");
   await expect(drawer.locator(".atm-inline-error")).toHaveCount(0);
   await drawer.evaluate((element) =>
     Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished)),
@@ -244,7 +246,8 @@ test("总览：等你回复排最前，项目提醒点得开；Agent 卡片的�
   await page.keyboard.press("Escape");
   await expect(drawer).toBeHidden();
   await kinds.filter({ hasText: seed.stuck }).click();
-  await expect(drawer.locator(".atm-inline-error")).toHaveText("受阻：对方接口还没上线");
+  await expect(ask).toHaveAttribute("data-kind", "BLOCKED");
+  await expect(ask.locator("p")).toHaveText("对方接口还没上线");
   await page.keyboard.press("Escape");
 
   // 路由只在载入时读地址：先离开再进，不然只是改了 hash。
