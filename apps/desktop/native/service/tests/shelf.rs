@@ -523,29 +523,32 @@ fn a_dated_task_comes_back_on_its_day_and_goes_first() {
     assert_eq!(back["next"][1], dated.as_str(), "{back}");
     assert_eq!(back["stale"][0]["key"], half.as_str(), "{back}");
     assert_eq!(wake(&w), 0, "只回来一次");
-    // 用户刚回复了好几个、旧会话又断了：到日子的照样在前。
+    // 提问的会话断了，用户才一口气回复了三个：到日子的照样在前。
     let asked: Vec<String> = ["问一", "问二", "问三"].iter().map(|t| w.task(t)).collect();
     for k in &asked {
-        w.s1(wait(k, Operation::WaitUser, "选哪个？")).unwrap();
+        let ask = wait(k, Operation::WaitUser, "选哪个？");
+        w.patch_as(&agent(), Some("SX"), vec![ask]).unwrap();
+    }
+    w.exec("UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE id = 'SX'");
+    for k in &asked {
+        let answer = ReplyRequest {
+            task_key: k.clone(),
+            text: "第二个".into(),
+            question: None,
+        };
         w.svc
-            .reply_work_item(
-                &user(),
-                &w.target(None),
-                ReplyRequest {
-                    task_key: k.clone(),
-                    text: "第二个".into(),
-                    question: None,
-                },
-            )
+            .reply_work_item(&user(), &w.target(None), answer)
             .unwrap();
     }
-    w.exec("UPDATE work_items SET claimed_by_session_id = NULL, claim_lease_until = NULL");
-    let next = brief(&w)["next"].clone();
+    let full = brief(&w);
+    assert_eq!(full["replies"].as_array().map(Vec::len), Some(2), "{full}");
+    let next = &full["next"];
     assert_eq!(
         (&next[0], &next[1]),
         (&json!(half), &json!(dated)),
-        "{next}"
+        "{full}"
     );
+    assert!(asked.iter().any(|k| next[2] == k.as_str()), "{full}");
     assert_eq!(sweep(&w), 0, "刚回来的不会马上又被收走");
 
     // 动过之后就是普通任务。
