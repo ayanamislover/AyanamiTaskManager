@@ -346,7 +346,7 @@ const STALE_SQL: &str = "
            NOT EXISTS (SELECT 1 FROM work_item_relations r
                        JOIN work_items d ON d.project_id = r.project_id AND d.id = r.source_id
                        WHERE r.project_id = w.project_id AND r.target_id = w.id
-                         AND r.relation_type = 'BLOCKS' AND d.status <> 'DONE'),
+                         AND r.relation_type = 'BLOCKS' AND d.status <> 'DONE') AS unblocked,
            EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
                      AND c.status = 'DONE' AND c.type <> 'REVIEW'),
            EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id
@@ -365,7 +365,10 @@ const STALE_SQL: &str = "
                         AND c.status NOT IN ('DONE', 'CANCELLED'))
       AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id
                         AND sh.state = 'SHELVED')
-    ORDER BY back DESC, mine DESC,
+    ORDER BY back DESC,
+             back AND unblocked AND w.claimed_by_session_id IS NULL
+               AND w.status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING') DESC, -- 到日子又能直接开工的，不被同一天的别的挤掉
+             mine DESC,
              CASE WHEN w.status IN ('BLOCKED', 'WAITING_AGENT', 'WAITING_USER') THEN 1 ELSE 0 END,
              w.updated_at DESC, w.local_no DESC
     LIMIT 3";

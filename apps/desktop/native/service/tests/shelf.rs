@@ -651,3 +651,40 @@ fn a_line_comes_back_together_and_is_announced_once() {
     assert_eq!((&e["count"], e.get("key")), (&json!(4), None));
     assert_eq!(e["items"].as_array().unwrap().len(), 3);
 }
+
+/// 同一天到期的里头只有一个能直接开工（上游返工，下游三个都在等它）：它不能被另外三个挤掉。
+#[test]
+fn the_one_due_task_that_can_start_is_not_crowded_out() {
+    let w = world("shelf-until-crowd");
+    let up = w.task("上游");
+    w.s1(p(&up, Operation::Complete)).unwrap();
+    let down: Vec<String> = ["下游一", "下游二", "下游三"]
+        .iter()
+        .map(|t| {
+            let r = w
+                .create_as(
+                    &agent(),
+                    Some("S1"),
+                    vec![CreateItem {
+                        depends_on: vec![up.clone()],
+                        ..item(t)
+                    }],
+                )
+                .unwrap();
+            let key = r.result["items"][0]["key"].as_str().unwrap().to_owned();
+            w.s1(p(&key, Operation::Start)).unwrap();
+            key
+        })
+        .collect();
+    w.s1(p(&up, Operation::Reopen).version(w.version(&up)))
+        .unwrap();
+    w.s1(p(&up, Operation::Start)).unwrap();
+    for k in std::iter::once(&up).chain(&down) {
+        shelve_until(&w, k, &day(&w, 1)).unwrap();
+    }
+    arrive(&w);
+    assert_eq!(wake(&w), 4);
+    let b = brief(&w);
+    assert_eq!(b["next"], json!([up]), "{b}");
+    assert_eq!(b["nextTitles"][&up], "上游", "{b}");
+}
