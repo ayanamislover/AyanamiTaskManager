@@ -37,6 +37,13 @@ export const tasks: Messages<typeof zh> = {
     waitAgent: { title: "Wait on agent", label: "What the agent needs to finish" },
     waitConfirm: "Start waiting",
     cancel: { title: "Cancel task", message: "Cancel this task?", confirm: "Cancel task" },
+    shelve: "Shelve",
+    unshelve: "Restore",
+    reply: {
+      label: "Reply to the agent",
+      send: "Reply",
+      sent: "Reply saved. The agent sees it when it picks the task up.",
+    },
     section: {
       description: "Description",
       targetDate: "Target date",
@@ -117,6 +124,7 @@ export const tasks: Messages<typeof zh> = {
     progressSourceFilter: "Filter by progress source",
     allProgressSources: "All progress sources",
     blockedOnly: "Blocked only",
+    shelved: "Shelved",
     saveView: {
       title: "Save current view",
       label: "View name",

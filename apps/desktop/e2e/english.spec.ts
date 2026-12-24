@@ -191,6 +191,7 @@ test("英文界面：主要页面没有漏翻的中文（数据与诊断原话�
     "my",
     "quick",
     "blockers",
+    "shelf",
     "agents",
     "timeline",
     "knowledge",

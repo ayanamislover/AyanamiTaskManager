@@ -13,6 +13,7 @@ use super::delta;
 use super::lists::READY_SQL;
 use super::views::{self, TaskView};
 use super::{Ctx, db, too_large};
+use crate::work::shelf::SHELVED_SQL;
 use crate::write::{Service, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
@@ -21,7 +22,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
 /// 分节名 → 载荷字段（2.x `briefSections`）。顺序也是 include 掩码的位序。
-const SECTIONS: [(&str, &[&str]); 13] = [
+const SECTIONS: [(&str, &[&str]); 14] = [
     ("objective", &["objective", "milestone"]),
     (
         "counts",
@@ -32,6 +33,7 @@ const SECTIONS: [(&str, &[&str]); 13] = [
             "waitingAgent",
             "ready",
             "open",
+            "shelved",
         ],
     ),
     ("own", &["own"]),
@@ -47,10 +49,12 @@ const SECTIONS: [(&str, &[&str]); 13] = [
     ("stale", &["stale"]),
     // ATM-T-1221：相关知识，只在有命中时出现。
     ("knowledge", &["knowledge"]),
+    // ATM-T-1338：用户在 ATM 里写的、还没有 Agent 看到的回复，只在有时出现。
+    ("replies", &["replies"]),
 ];
 
 /// 装不下时的丢弃顺序（越靠前越先丢）。
-const DROP_ORDER: [&str; 13] = [
+const DROP_ORDER: [&str; 14] = [
     "artifacts",
     "records",
     "knowledge",
@@ -64,6 +68,7 @@ const DROP_ORDER: [&str; 13] = [
     "task",
     "current",
     "handoff",
+    "replies",
 ];
 
 const ALWAYS: [&str; 3] = ["truncated", "project", "seq"];
@@ -184,8 +189,8 @@ fn parse_include(include: &[String]) -> Result<Vec<&'static str>, DomainError> {
     Ok(out)
 }
 
-/// 3.1 及以前不带 include 时的 mask：那时的 12 个分节全选（knowledge 分节之前）。
-const LEGACY_DEFAULT_MASK: i64 = (1 << 12) - 1;
+/// 旧版不带 include 时的 mask：3.1 及以前 12 个分节全选（knowledge 之前），3.9 及以前 13 个（replies 之前）。
+const LEGACY_DEFAULT_MASKS: [i64; 2] = [(1 << 12) - 1, (1 << 13) - 1];
 
 fn mask(include: &[&str]) -> i64 {
     SECTIONS
@@ -300,11 +305,13 @@ struct Stale {
     /// 能照 `next` 的契约直接 `start`：状态在做、没有领取、依赖都已 DONE（R1-1、R1-2）。
     /// 等人、等别的 Agent、受阻、要接管、前置没好的只在 stale 里列着，不往 next 里塞。
     resumable: bool,
+    /// 子任务都已结束、至少做完了一个：差的是核对验收后关掉它，不是接着做（ATM-T-1335）。
+    children_done: bool,
 }
 
 impl Stale {
     fn view(&self) -> Value {
-        json!({
+        let mut v = json!({
             "key": self.key,
             "title": self.title,
             "status": self.status,
@@ -313,13 +320,17 @@ impl Stale {
             "mine": self.mine,
             "version": self.version,
             "takeover": self.takeover,
-        })
+        });
+        if self.children_done {
+            v["childrenDone"] = json!(true);
+        }
+        v
     }
 }
 
 /// 无主：没有领取，或领取它的 session 已关闭（或已不存在）且租约过期。租约过期但 session 仍在线的不算——
 /// 那个 Agent 可能还在干（对账视图的 `LEASE_EXPIRED_ONLINE`）。本 lineage 领着的已经在 `own` 里，不重复。
-/// 还有没结束的子任务的父任务不列：真正要接的是那些子任务。
+/// 还有没结束的子任务的父任务不列：真正要接的是那些子任务。子任务都做完了的，没开过工也列（ATM-T-1335）。
 const STALE_SQL: &str = "
     SELECT w.local_no, w.title, w.status, w.last_evidence_at IS NOT NULL,
            CAST(julianday(:now) - julianday(w.updated_at) AS INTEGER),
@@ -333,18 +344,25 @@ const STALE_SQL: &str = "
            NOT EXISTS (SELECT 1 FROM work_item_relations r
                        JOIN work_items d ON d.project_id = r.project_id AND d.id = r.source_id
                        WHERE r.project_id = w.project_id AND r.target_id = w.id
-                         AND r.relation_type = 'BLOCKS' AND d.status <> 'DONE')
+                         AND r.relation_type = 'BLOCKS' AND d.status <> 'DONE'),
+           EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
+                     AND c.status = 'DONE' AND c.type <> 'REVIEW')
     FROM work_items w
     LEFT JOIN agent_sessions s ON s.project_id = w.project_id AND s.id = w.claimed_by_session_id
     WHERE w.project_id = :pid
-      AND w.status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING', 'BLOCKED', 'WAITING_AGENT', 'WAITING_USER')
+      AND (w.status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING', 'BLOCKED', 'WAITING_AGENT', 'WAITING_USER')
+           OR (w.status IN ('BACKLOG', 'READY') AND EXISTS (
+                 SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
+                   AND c.status = 'DONE' AND c.type <> 'REVIEW')))
       AND (w.claimed_by_session_id IS NULL
            OR (w.claim_lease_until <= :now AND (s.id IS NULL OR s.connection_state = 'CLOSED')
                AND w.claimed_by_session_id NOT IN (SELECT value FROM json_each(:lineage))))
       AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
                         AND c.status NOT IN ('DONE', 'CANCELLED'))
+      AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id
+                        AND sh.state = 'SHELVED')
     ORDER BY mine DESC,
-             CASE WHEN w.status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING') THEN 0 ELSE 1 END,
+             CASE WHEN w.status IN ('BLOCKED', 'WAITING_AGENT', 'WAITING_USER') THEN 1 ELSE 0 END,
              w.updated_at DESC, w.local_no DESC
     LIMIT 3";
 
@@ -377,6 +395,7 @@ fn stale(cx: &Ctx<'_>, who: Option<&Who>) -> Result<Vec<Stale>, DomainError> {
                     mine: r.get(5)?,
                     version: r.get(6)?,
                     takeover,
+                    children_done: r.get(9)?,
                 })
             },
         )
@@ -411,13 +430,18 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     };
     // U-1：冷启动的 Agent 要回答「还有几个没做完」、按标题找到要做的任务，原来只能再调一次 task_list。
     // 计数加上 ready 与 open（未终态），next 里的任务另给标题（nextTitles，key → 标题）。
-    let counts: (i64, i64, i64, i64, i64, i64) = tx
+    // 搁置着的不算在里面，另给一个数（ATM-T-1336）。
+    let counts: (i64, i64, i64, i64, i64, i64, i64) = tx
         .query_row(
             "SELECT COALESCE(SUM(status IN ('CLAIMED','IN_PROGRESS','VERIFYING')), 0),
                     COALESCE(SUM(status = 'BLOCKED'), 0), COALESCE(SUM(status = 'WAITING_USER'), 0),
                     COALESCE(SUM(status = 'WAITING_AGENT'), 0), COALESCE(SUM(status = 'READY'), 0),
-                    COALESCE(SUM(status NOT IN ('DONE','CANCELLED')), 0)
-             FROM work_items WHERE project_id = ?1",
+                    COALESCE(SUM(status NOT IN ('DONE','CANCELLED')), 0),
+                    (SELECT COUNT(*) FROM work_items w WHERE w.project_id = ?1
+                       AND w.status NOT IN ('DONE','CANCELLED') AND EXISTS (SELECT 1 FROM work_item_shelf sh
+                         WHERE sh.project_id = ?1 AND sh.work_item_id = w.id AND sh.state = 'SHELVED'))
+             FROM work_items WHERE project_id = ?1 AND id NOT IN (
+               SELECT work_item_id FROM work_item_shelf WHERE project_id = ?1 AND state = 'SHELVED')",
             [pid],
             |r| {
                 Ok((
@@ -427,6 +451,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             },
         )
@@ -456,8 +481,8 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     let own_titled: Vec<(String, String)> = match &who {
         Some(w) => {
             let sql = format!(
-                "SELECT local_no, title FROM work_items WHERE project_id = ? AND claimed_by_session_id IN ({})
-                 AND status NOT IN ('DONE','CANCELLED') ORDER BY updated_at DESC, local_no DESC LIMIT 5",
+                "SELECT local_no, title FROM work_items w WHERE project_id = ? AND claimed_by_session_id IN ({})
+                 AND status NOT IN ('DONE','CANCELLED') AND NOT {SHELVED_SQL} ORDER BY updated_at DESC, local_no DESC LIMIT 5",
                 in_list(w.lineage.len())
             );
             let mut args: Vec<&dyn rusqlite::ToSql> = vec![pid];
@@ -481,7 +506,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
             let sources = pending_sources(cx, w)?;
             let agent = w.agent.clone().unwrap_or_default();
             let sql = format!(
-                "SELECT {} FROM work_items w WHERE w.project_id = ? AND w.status NOT IN ('DONE','CANCELLED')
+                "SELECT {} FROM work_items w WHERE w.project_id = ? AND w.status NOT IN ('DONE','CANCELLED') AND NOT {SHELVED_SQL}
                    AND (w.claimed_by_session_id IN ({lin}) OR (w.assignee_agent_id = ?
                         -- ATM-T-1213：同一个 agent 的另一个活会话正领着的，不是「你的当前任务」。
                         AND NOT EXISTS (SELECT 1 FROM agent_sessions o WHERE o.project_id = w.project_id
@@ -643,6 +668,14 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     {
         next.push(action.to_owned());
     }
+    // 用户刚回了话、没人接着的，最先接。
+    let lineage = who.as_ref().map_or(&[][..], |w| w.lineage.as_slice());
+    let replies = crate::work::reply::heard(tx, pid, &cx.p.keys, lineage)?;
+    for r in replies.iter().filter(|r| r.startable) {
+        if !next.contains(&r.key) {
+            next.push(r.key.clone());
+        }
+    }
     // 自己丢下的、能直接 start 接着做的无主任务排在新任务前面：先把干了一半的收掉，再开新的。
     for s in stale.iter().filter(|s| s.mine && s.resumable) {
         if !next.contains(&s.key) {
@@ -659,6 +692,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
         .iter()
         .map(|s| (s.key.clone(), s.title.clone()))
         .chain(ready_titled)
+        .chain(replies.iter().map(|r| (r.key.clone(), r.title.clone())))
         .filter(|(k, _)| next.contains(k))
         .map(|(k, title)| (k, json!(title)))
         .collect();
@@ -692,6 +726,9 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     m.insert("waitingAgent".into(), json!(counts.3));
     m.insert("ready".into(), json!(counts.4));
     m.insert("open".into(), json!(counts.5));
+    if counts.6 > 0 {
+        m.insert("shelved".into(), json!(counts.6));
+    }
     m.insert("own".into(), json!(own));
     m.insert("next".into(), json!(next));
     m.insert("nextTitles".into(), Value::Object(next_titles));
@@ -702,10 +739,27 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     m.insert("records".into(), Value::Array(records));
     m.insert("currentTask".into(), current_task);
     m.insert("handoff".into(), handoff.unwrap_or(Value::Null));
+    // 进展最多 500 字；更长的只会是用户的回复，已经另列在 `replies` 里。
+    let recent = recent.map(|r| {
+        if r.chars().count() > 500 {
+            crate::work::reply::clip(&r, 100)
+        } else {
+            r
+        }
+    });
     m.insert("recentProgress".into(), json!(recent));
     // 空的不写：它在丢弃顺序里排第一，留着只会让回执多一段 omitted_sections。
     if !artifacts.is_empty() {
         m.insert("artifacts".into(), Value::Array(artifacts));
+    }
+    if !replies.is_empty() {
+        // 默认上限只有 1200 字：两条够说明情况，其余的任务已经排在 next 里。
+        let views = replies
+            .iter()
+            .take(2)
+            .map(crate::work::reply::Heard::view)
+            .collect();
+        m.insert("replies".into(), Value::Array(views));
     }
     if !knowledge.is_empty() {
         m.insert("knowledge".into(), Value::Array(knowledge));
@@ -1257,7 +1311,15 @@ impl Service {
         self.read_project(principal, Capability::ProjectRead, project, |cx| {
             let session = session.map(str::trim).filter(|s| !s.is_empty());
             let mut m = snapshot(cx, session)?;
-            for k in ["ready", "open", "nextTitles", "stale", "knowledge"] {
+            for k in [
+                "ready",
+                "open",
+                "shelved",
+                "nextTitles",
+                "stale",
+                "knowledge",
+                "replies",
+            ] {
                 m.remove(k);
             }
             // Agent 的 brief 里空的不写；2.0 的形状里它恒在。
@@ -1290,18 +1352,13 @@ impl Service {
             let decoded = match &r.cursor {
                 Some(t) => {
                     let c = decode(cx, t)?;
-                    // 默认（不带 include）的 mask 是“全部分节”，加了 knowledge 分节之后从 12 位变成 13 位。
-                    // 3.1 及以前签发的默认游标绑的是 12 位的全选（peer ATM-T-1218 r1 F1）：同一请求不带 include
-                    // 时也认它，签名、期限、session、task_key、since_seq 照旧核对。
+                    // 默认（不带 include）的 mask 是“全部分节”，每加一个分节就多一位。旧版签发的默认游标绑的是
+                    // 当时的全选（peer ATM-T-1218 r1 F1）：同一请求不带 include 时也认它，签名、期限、session、
+                    // task_key、since_seq 照旧核对。
                     let legacy = include.is_empty()
-                        && c.target
-                            == target_hash(
-                                cx,
-                                &Target {
-                                    mask: LEGACY_DEFAULT_MASK,
-                                    ..target
-                                },
-                            );
+                        && LEGACY_DEFAULT_MASKS
+                            .iter()
+                            .any(|&mask| c.target == target_hash(cx, &Target { mask, ..target }));
                     if c.target != target_hash(cx, &target) && !legacy {
                         return Err(cursor::target_mismatch("brief"));
                     }
@@ -1432,7 +1489,7 @@ impl Service {
                 Value::Object(m) => m,
                 _ => Map::new(),
             };
-            let minimal: [&'static str; 4] = ["counts", "next", "current", "handoff"];
+            let minimal: [&'static str; 5] = ["counts", "next", "current", "handoff", "replies"];
             let selected = if mode == BeginBrief::Minimal {
                 pick(&payload, &minimal)
             } else {

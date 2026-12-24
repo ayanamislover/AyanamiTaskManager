@@ -86,6 +86,29 @@ export const overview = {
     },
     unassigned: "未分配",
   },
+  /** 搁置页。 */
+  shelf: {
+    description: "先放一边的任务，有改动会自动回来。",
+    found: "没有搁置的任务",
+    emptyTitle: "没有搁置的任务",
+    emptyText: "一个月没动过的任务会自动放到这里。",
+    pick: "选择",
+    pickTask: (key: string, title: string) => `选择 ${key}：${title}`,
+    selectAll: (count: number) => `全选 ${count} 项`,
+    selected: (count: number) => `已选 ${count} 项`,
+    projectFilter: "项目筛选",
+    allProjects: "全部项目",
+    unshelve: "恢复",
+    complete: "完成",
+    cancel: "取消任务",
+    completeConfirm: {
+      title: (count: number) => `完成 ${count} 项任务`,
+      message: "这些任务都做完了？",
+    },
+    cancelPrompt: { title: (count: number) => `取消 ${count} 项任务`, label: "取消原因" },
+    done: (count: number) => `已处理 ${count} 项`,
+    failed: (count: number) => `${count} 项没有处理成`,
+  },
   /** 临时任务页。 */
   quickPage: {
     title: "临时任务",

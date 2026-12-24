@@ -9,6 +9,7 @@ export const shell = {
     my: "活动任务",
     quick: "临时任务",
     blockers: "阻塞与等待",
+    shelf: "搁置",
     agents: "Agent",
     timeline: "全局时间线",
     settings: "设置",

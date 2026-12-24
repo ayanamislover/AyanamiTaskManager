@@ -12,8 +12,10 @@
 //! 批内任一条失败，整个事务回滚（W-041）。
 
 use super::checklist::CompleteChecklist;
+use super::closeout;
 use super::core::{SessionEffect, Task, Work, db, invalid_argument, validation, with_next};
 use super::graph::{self, GraphError};
+use super::shelf;
 use crate::write::internal;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::evidence::{self, Evidence, EvidenceSite};
@@ -369,7 +371,13 @@ pub(crate) fn run(w: &mut Work<'_>, items: &[PatchItem]) -> Result<Value, Domain
     let mut ids = Vec::with_capacity(items.len());
     let mut merges = Vec::new();
     let mut auto = Vec::new();
+    let mut ended = Vec::new();
     for (index, item) in items.iter().enumerate() {
+        // 找不到任务的错误由 `apply` 报，那里带着是第几条。
+        let held = match (item.operation, w.load_by_key(&item.task_key)) {
+            (Operation::Complete | Operation::Cancel, Ok(task)) => shelf::held_above(w, &task.id)?,
+            _ => Vec::new(),
+        };
         let outcome = apply(w, &relay, item).map_err(|e| {
             if items.len() > 1 {
                 e.detail("item_index", index)
@@ -377,6 +385,7 @@ pub(crate) fn run(w: &mut Work<'_>, items: &[PatchItem]) -> Result<Value, Domain
                 e
             }
         })?;
+        shelf::put_back(w, held)?;
         relay.insert(outcome.task_id.clone(), outcome.version);
         if let Some(m) = outcome.merge {
             merges.push(m);
@@ -384,8 +393,18 @@ pub(crate) fn run(w: &mut Work<'_>, items: &[PatchItem]) -> Result<Value, Domain
         if outcome.auto_started {
             auto.push(json!({ "taskKey": outcome.key, "operations": ["start"] }));
         }
+        match item.operation {
+            Operation::Complete | Operation::Cancel => ended.extend(outcome.parent),
+            // 子任务重新打开，或挪到了别的父任务下面。
+            Operation::Reopen | Operation::Edit if outcome.open => {
+                closeout::reopen(w, outcome.parent)?;
+            }
+            _ => {}
+        }
         ids.push(outcome.task_id);
     }
+    // 整批写完再看父任务：同一批里自己关了父任务的，不用再提。
+    let closeout = closeout::settle(w, ended)?;
     w.finish()?;
     // 视图取事务提交时的最终状态：末尾的统一重算（C-21）也已反映在里面。形状是 2.0 回执的 hydrated 任务。
     // 同步中的项目先落账（规格 §6.1.1 ③：投影与派生进度在 flush 里算）；从未开启同步时什么都不做。
@@ -401,6 +420,7 @@ pub(crate) fn run(w: &mut Work<'_>, items: &[PatchItem]) -> Result<Value, Domain
     if !auto.is_empty() {
         result["autoApplied"] = Value::Array(auto);
     }
+    closeout.attach(w, &ids, true, &mut result)?;
     Ok(result)
 }
 
@@ -410,6 +430,9 @@ struct Outcome {
     version: i64,
     merge: Option<Value>,
     auto_started: bool,
+    /// 写完之后的父任务，以及自己是否还没结束（父任务收口用）。
+    parent: Option<String>,
+    open: bool,
 }
 
 fn apply(
@@ -421,6 +444,28 @@ fn apply(
     // ① key
     let mut task = w.load_by_key(&item.task_key)?;
     let key = w.task_key(&task);
+
+    // 父任务刚被自动收口，Agent 照习惯再 complete 一次：收下它带的说明和证据，不报错。
+    if op == Operation::Complete
+        && task.status() == Status::Done
+        && item.checklist.is_none()
+        && closeout::auto_closed(w, &task.id)?
+    {
+        if item.note.is_some() || item.evidence.is_some() {
+            complete_note(w, &mut task, &key, item)?;
+            task.version += 1;
+            w.save(&task)?;
+        }
+        return Ok(Outcome {
+            task_id: task.id.clone(),
+            key,
+            version: task.version,
+            merge: None,
+            auto_started: false,
+            parent: None,
+            open: false,
+        });
+    }
 
     // ② 领取归属（R1）
     if op.guarded_by_claim() {
@@ -641,6 +686,8 @@ fn apply(
         version: task.version,
         merge,
         auto_started,
+        open: !task.status().is_terminal(),
+        parent: task.parent_id,
     })
 }
 
@@ -768,7 +815,7 @@ fn complete_note(
 
 /// 写回一行并发一条事件。`transfer`：R2 的自动转移与续租（领取仍在、写入者在领取的 lineage 里）。
 #[allow(clippy::too_many_arguments)]
-fn commit(
+pub(super) fn commit(
     w: &mut Work<'_>,
     task: &mut Task,
     key: &str,
@@ -1454,6 +1501,27 @@ pub(crate) fn verify_and_complete(
     let from_status = task.status();
     let from_version = task.version;
 
+    // 父任务刚被自动收口：和 `complete` 一样收下说明，不报错。
+    if from_status == Status::Done && closeout::auto_closed(w, &task.id)? {
+        if req.note.is_some() {
+            op_note(w, &task, &key, req.note.as_deref())?;
+            task.version += 1;
+            w.save(&task)?;
+            w.finish()?;
+        }
+        let item = w.view(&task.id)?;
+        return Ok(json!({
+            "taskKey": key,
+            "fromStatus": from_status.as_str(),
+            "status": Status::Done.as_str(),
+            "fromVersion": from_version,
+            "taskVersion": item["version"],
+            "transitions": [],
+            "item": item,
+            "sequence": w.sequence,
+        }));
+    }
+
     // R1：verify_and_complete 改的是领取中的任务。
     let claim = task.claim();
     if let Err(e) = ownership::may_modify(claim, w.requester(&claim), w.now) {
@@ -1472,6 +1540,7 @@ pub(crate) fn verify_and_complete(
         }
     }
 
+    let held = shelf::held_above(w, &task.id)?;
     let auto = auto_start(StateWrite::VerifyAndComplete, task.status());
     let mut auto_applied = false;
     if auto == AutoStart::Apply {
@@ -1522,9 +1591,11 @@ pub(crate) fn verify_and_complete(
         extra,
     )?;
     transitions.push(Status::Done.as_str());
-    if let Some(parent) = parent_before {
-        w.recompute_from(&parent);
+    if let Some(parent) = &parent_before {
+        w.recompute_from(parent);
     }
+    shelf::put_back(w, held)?;
+    let closeout = closeout::settle(w, parent_before)?;
     w.finish()?;
     let item = w.view(&task.id)?;
     let mut result = json!({
@@ -1540,6 +1611,7 @@ pub(crate) fn verify_and_complete(
     if auto_applied {
         result["autoApplied"] = json!([{ "taskKey": key, "operations": ["start"] }]);
     }
+    closeout.attach(w, std::slice::from_ref(&task.id), true, &mut result)?;
     Ok(result)
 }
 

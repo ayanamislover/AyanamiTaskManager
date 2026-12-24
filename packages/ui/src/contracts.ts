@@ -12,6 +12,7 @@ export type Route =
   | "my"
   | "quick"
   | "blockers"
+  | "shelf"
   | "agents"
   | "timeline"
   | "knowledge"

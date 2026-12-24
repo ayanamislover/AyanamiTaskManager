@@ -410,6 +410,7 @@ fn task_progress(w: &mut Work<'_>, r: &ProgressRequest) -> Result<Value, DomainE
     if auto_started {
         receipt["autoApplied"] = json!([{ "taskKey": key, "operations": ["start"] }]);
     }
+    crate::work::reply::attach(w, std::slice::from_ref(&task.id), &mut receipt)?;
     Ok(receipt)
 }
 

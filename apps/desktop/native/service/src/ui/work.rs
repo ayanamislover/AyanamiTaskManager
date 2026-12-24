@@ -7,6 +7,7 @@ use super::cursor_page;
 use crate::read::cursor::{self, int_of, str_of};
 use crate::read::views::{self, TaskView};
 use crate::read::{Ctx, db};
+use crate::work::shelf::SHELVED_SQL;
 use crate::write::Service;
 use atm_domain::capability::Capability;
 use atm_domain::error::DomainError;
@@ -81,7 +82,9 @@ fn hydrated_sql(where_sql: &str, tail: &str, order: &str) -> String {
                 COALESCE(checklist_summary.total_weight, 0) AS checklist_total_weight,
                 COALESCE(checklist_summary.done_stages, 0) AS checklist_done_stages,
                 COALESCE(checklist_summary.total_stages, 0) AS checklist_total_stages,
-                blocker.reason AS active_blocker_reason
+                blocker.reason AS active_blocker_reason,
+                (SELECT sh.at FROM work_item_shelf sh WHERE sh.project_id = ?1 AND sh.work_item_id = selected.id
+                   AND sh.state = 'SHELVED') AS shelved_at
          FROM selected
          LEFT JOIN work_items parent ON parent.project_id = ?1 AND parent.id = selected.parent_id
          LEFT JOIN work_items duplicate ON duplicate.project_id = ?1 AND duplicate.id = selected.duplicate_of_id
@@ -164,6 +167,10 @@ fn work_item(keys: &ProjectKeys, r: &Row<'_>) -> rusqlite::Result<Value> {
         "version": r.get::<_, i64>("version")?,
         "updatedAt": r.get::<_, String>("updated_at")?,
     });
+    // 搁置着才有（ATM-T-1336）。
+    if let Some(at) = r.get::<_, Option<String>>("shelved_at")? {
+        view["shelvedAt"] = json!(at);
+    }
     crate::keyring::put_site(&mut view, keys, local_no);
     Ok(view)
 }
@@ -297,7 +304,9 @@ impl Service {
                        JOIN work_items dependency ON dependency.project_id = relation.project_id
                          AND dependency.id = relation.source_id
                        WHERE relation.project_id = work_items.project_id AND relation.target_id = work_items.id
-                         AND relation.relation_type = 'BLOCKS' AND dependency.status <> 'DONE')"
+                         AND relation.relation_type = 'BLOCKS' AND dependency.status <> 'DONE')
+                       AND id NOT IN (SELECT work_item_id FROM work_item_shelf
+                         WHERE project_id = ?1 AND state = 'SHELVED')"
                         .to_owned(),
                 );
             }
@@ -416,7 +425,7 @@ impl Service {
                                 COALESCE(SUM(CASE WHEN status IN {STRIP_ACTIVE} THEN 1 ELSE 0 END), 0),
                                 COALESCE(SUM(CASE WHEN status IN {STRIP_WAITING} THEN 1 ELSE 0 END), 0),
                                 COALESCE(SUM(CASE WHEN status = 'READY' THEN 1 ELSE 0 END), 0)
-                         FROM work_items WHERE project_id = ?1"
+                         FROM work_items w WHERE project_id = ?1 AND NOT {SHELVED_SQL}"
                     ),
                     [&cx.p.id, &since.to_owned()],
                     |r| {

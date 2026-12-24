@@ -287,6 +287,7 @@ fn keepalive_user_started(v3_root: &Path, lifecycle: &lifecycle::Lifecycle) {
         v3_root,
         i18n::KEEPALIVE_RESET_TITLE.get(),
         &i18n::keepalive_reset_body(exits),
+        None,
     );
 }
 

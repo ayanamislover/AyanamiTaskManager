@@ -78,6 +78,12 @@ const ADDED: &[(&str, &str, &str, &str)] = &[
         "ATM-T-1192：总览的「没人在做」提醒",
     ),
     (
+        "overview",
+        "$.projects[]",
+        "shelved_count",
+        "ATM-T-1336：搁置着的任务数",
+    ),
+    (
         "imports.preview",
         "$",
         "warningCodes",

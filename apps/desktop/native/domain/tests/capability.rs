@@ -216,7 +216,7 @@ fn m12_system_job_snapshot() {
     let expected: Vec<(&str, Vec<&str>)> = vec![
         (
             "startup.recover",
-            vec!["session.recover_stale", "store.cleanup"],
+            vec!["session.recover_stale", "work.shelve_idle", "store.cleanup"],
         ),
         (
             "maintenance",

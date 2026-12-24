@@ -75,5 +75,6 @@ export const reconcile = {
     verificationRequired: "这个任务要求先验证",
     stateInvalid: "当前状态不能直接完成",
     unmet: "还有完成条件没满足",
+    separator: "；",
   },
 };

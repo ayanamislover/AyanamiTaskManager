@@ -8,13 +8,16 @@
 //! 复合操作各有自己的入口，结构上就不能与别的操作混在一个批次里（W-050 的混批拒绝在 W4 的适配层）。
 
 mod checklist;
+mod closeout;
 pub(crate) mod core;
 pub(crate) mod create;
 mod graph;
 pub(crate) mod import;
 mod patch;
 pub(crate) mod planning;
+pub(crate) mod reply;
 pub(crate) mod review;
+pub(crate) mod shelf;
 
 pub use checklist::{
     ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle, CompleteChecklist,
@@ -26,7 +29,9 @@ pub(crate) use patch::{auto_start_for_progress, claim_not_owned, invalid_transit
 pub use planning::{
     MILESTONE_OPERATION, MilestoneRequest, OBJECTIVE_OPERATION, ObjectiveRequest, PublishRequest,
 };
+pub use reply::{REPLY_MAX, REPLY_OPERATION, ReplyRequest};
 pub use review::{Hashes, ReviewRequest, ReviewSubmit, Verdict};
+pub use shelf::{AUTO_SHELVE_DAYS, SHELVE_OPERATION, ShelveRequest};
 
 use crate::fp::JsValue;
 use crate::receipts::ReceiptScope;

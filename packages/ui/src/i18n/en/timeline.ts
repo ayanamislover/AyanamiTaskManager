@@ -47,6 +47,11 @@ export const timeline: Messages<typeof zh> = {
       waiting: (label, summary) => seq(label, " is waiting", summary ? seq(": ", summary) : null),
       cancelled: (label) => seq("Cancelled task ", label),
       reopened: (label) => seq("Reopened ", label),
+      replied: (label, text) => seq("Replied on ", label, text ? seq(": ", text) : null),
+      shelved: (label) => seq("Shelved ", label),
+      autoShelved: (count) =>
+        `Shelved ${plural(count, { one: "# idle task", other: "# idle tasks" })} automatically`,
+      unshelved: (label) => seq("Restored ", label),
       moved: (label) => seq("Moved task ", label),
       readied: (label) => seq(label, " moved from Backlog to Ready"),
       relations: (label, changes) =>
@@ -141,6 +146,9 @@ export const timeline: Messages<typeof zh> = {
     "work.completed": "Task completed",
     "work.cancelled": "Task cancelled",
     "work.reopened": "Task reopened",
+    "work.replied": "Replied to the agent",
+    "work.shelved": "Task shelved",
+    "work.unshelved": "Task restored",
     "work.verification_requested": "Task submitted for review",
     "work.progressed": "Task progress updated",
     "progress.added": "Task progress updated",

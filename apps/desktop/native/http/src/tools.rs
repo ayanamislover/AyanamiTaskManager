@@ -174,6 +174,7 @@ const BRIEF_INCLUDE: &[&str] = &[
     "delta",
     "stale",
     "knowledge",
+    "replies",
 ];
 
 static BRIEF_FIELDS: [Field; 7] = [
@@ -191,7 +192,7 @@ static BRIEF_FIELDS: [Field; 7] = [
         "include",
         Ty::List {
             of: &Ty::Enum(BRIEF_INCLUDE),
-            max: 13,
+            max: 14,
         },
     ),
     Field::new("cursor", Ty::Text { max: 4000 }),
@@ -207,7 +208,7 @@ static BRIEF_FIELDS: [Field; 7] = [
 
 pub static BRIEF: Tool = Tool {
     name: "atm_brief",
-    summary: "重新取回 working set（begin 回执有 session_required 时带 session）。只在上下文压缩或长时间离开后调用。带 since_seq 时附带增量。",
+    summary: "取回 working set（begin 回执有 session_required 时带 session）。只在上下文压缩或长时间离开后调用。带 since_seq 附增量。",
     fields: &BRIEF_FIELDS,
     check: None,
     read_only: true,
@@ -422,8 +423,11 @@ pub const OPERATIONS: &[&str] = &[
     "checklist",
     "review_request",
     "review_submit",
+    "shelve",
+    "unshelve",
 ];
-const OLD_OPERATIONS: &[&str] = &["checklist_single", "checklist_batch"];
+/// 照收，不发布：旧名，以及只由用户在窗口里发出的 `reply`（ATM-T-1338）。
+const OLD_OPERATIONS: &[&str] = &["checklist_single", "checklist_batch", "reply"];
 const CHECKLIST_STATUS: &[&str] = &["TODO", "DOING", "DONE", "SKIPPED"];
 
 static CHECK_CHANGE: [Field; 4] = [
@@ -459,7 +463,7 @@ const CHECKLIST_CHANGES: Ty = Ty::List {
 };
 
 /// 一条 patch 的字段：所有 operation 共用一张表，哪个 operation 用哪些由 W4d 的映射层判。
-const PATCH_ITEM_LEN: usize = 33;
+const PATCH_ITEM_LEN: usize = 34;
 const fn patch_item() -> [Field; PATCH_ITEM_LEN] {
     [
         TASK_KEY.required(),
@@ -541,6 +545,13 @@ const fn patch_item() -> [Field; PATCH_ITEM_LEN] {
         Field::new("checklist_id", Ty::Text { max: 128 }).hidden(),
         Field::new("status", Ty::Enum(CHECKLIST_STATUS)).hidden(),
         Field::new("review_task_key", Ty::Str { max: 40 }).hidden(),
+        Field::new(
+            "reply",
+            Ty::Str {
+                max: atm_service::work::REPLY_MAX,
+            },
+        )
+        .hidden(),
     ]
 }
 
@@ -600,7 +611,7 @@ fn patch_check(args: &Map<String, Value>) -> Vec<Problem> {
 
 pub static TASK_PATCH: Tool = Tool {
     name: "atm_task_patch",
-    summary: "改任务状态。单条直接写 {task_key, operation, …}，多条放 items。complete、verify、block、wait_user、wait_agent 会自动先 start；本会话持有的任务不需要 expected_version，edit、cancel、reopen 和别人的任务需要。每种操作都可带 note（记一条进度）；complete 另可带 evidence、checklist（item 写检查项 id、序号或标题）。block 填 blocked_reason，wait_* 填 waiting_for。例：{task_key:\"ATM-T-1\", operation:\"complete\", evidence:[\"cargo test 全绿\"]}",
+    summary: "改任务状态。单条直接写 {task_key, operation, …}，多条放 items。complete、verify、block、wait_user、wait_agent 会自动先 start；本会话持有的任务不需要 expected_version，edit、cancel、reopen 和别人的任务需要。每种操作都可带 note（记一条进度）；complete 另可带 evidence、checklist（item 写检查项 id、序号或标题）。block 填 blocked_reason，wait_* 填 waiting_for。先放着的用 shelve（连同子任务，状态不变，再写就恢复）。例：{task_key:\"ATM-T-1\", operation:\"complete\", evidence:[\"cargo test 全绿\"]}",
     fields: &TASK_PATCH_FIELDS,
     check: Some(patch_check),
     read_only: false,

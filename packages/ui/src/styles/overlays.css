@@ -330,6 +330,9 @@
 .atm-evidence li::before {
   content: "· ";
 }
+.atm-reply-form {
+  margin-top: 10px;
+}
 .atm-evidence-form {
   padding: 0 0 10px 29px;
 }

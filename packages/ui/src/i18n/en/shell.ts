@@ -11,6 +11,7 @@ export const shell: Messages<typeof zh> = {
     my: "Active tasks",
     quick: "Quick tasks",
     blockers: "Blocked & waiting",
+    shelf: "Shelf",
     agents: "Agents",
     timeline: "Global timeline",
     settings: "Settings",

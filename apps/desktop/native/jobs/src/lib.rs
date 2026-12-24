@@ -33,6 +33,16 @@ pub fn sweep_once(svc: &Service) -> Result<SweepReport, String> {
     .map_err(|e| e.to_string())
 }
 
+/// 自动搁置长期没动的任务（ATM-T-1336）。
+pub fn shelve_once(svc: &Service) -> Result<usize, String> {
+    svc.shelve_idle(&Principal::system_job(JobId::StartupRecover))
+        .map(|done| done.values().sum())
+        .map_err(|e| e.to_string())
+}
+
+/// 多久看一次有没有该自动搁置的。
+const SHELVE_EVERY: Duration = Duration::from_secs(3600);
+
 pub struct Scheduler {
     stop: mpsc::Sender<()>,
     thread: JoinHandle<()>,
@@ -47,6 +57,7 @@ impl Scheduler {
             .spawn(move || {
                 // 每分钟一轮：同一个原因只记一次，换了原因或好过之后再坏才再记。
                 let mut reported = None;
+                let mut shelved_at: Option<std::time::Instant> = None;
                 loop {
                     let failed = sweep_once(&svc).err();
                     if let Some(e) = &failed
@@ -55,6 +66,18 @@ impl Scheduler {
                         atm_domain::diag::emit(&format!("atm-runtime: sweep_sessions failed: {e}"));
                     }
                     reported = failed;
+                    if shelved_at.is_none_or(|t| t.elapsed() >= SHELVE_EVERY) {
+                        shelved_at = Some(std::time::Instant::now());
+                        match shelve_once(&svc) {
+                            Ok(0) => {}
+                            Ok(n) => atm_domain::diag::emit(&format!(
+                                "atm-runtime: shelved {n} idle tasks"
+                            )),
+                            Err(e) => atm_domain::diag::emit(&format!(
+                                "atm-runtime: shelve_idle failed: {e}"
+                            )),
+                        }
+                    }
                     match stopped.recv_timeout(every) {
                         Err(RecvTimeoutError::Timeout) => continue,
                         _ => break,

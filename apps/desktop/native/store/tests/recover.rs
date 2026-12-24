@@ -684,7 +684,9 @@ fn to_v1(c: &Connection) {
               WHERE ((name LIKE 'sync\\_%' ESCAPE '\\'
                       AND name NOT IN ('sync_state', 'sync_processed', 'sync_published'))
                      -- 密钥库阶段 A 的表（迁移 3）。
-                     OR name LIKE 'vault\\_%' ESCAPE '\\')
+                     OR name LIKE 'vault\\_%' ESCAPE '\\'
+                     -- 搁置与回复（迁移 9、10）。
+                     OR name LIKE 'work_item_shelf%' OR name LIKE 'work_item_replies%')
                AND type IN ('trigger', 'table') ORDER BY type = 'table', name NOT IN ('vault_project_items', 'vault_project_groups')",
         )
         .unwrap()

@@ -64,6 +64,7 @@ struct Task {
     evidence: bool,
     reported_progress: Option<f64>,
     last_progress: Option<String>,
+    shelved: bool,
 }
 
 struct Session {
@@ -225,7 +226,9 @@ fn load(c: &Ctx<'_>) -> Result<Loaded, DomainError> {
                        AND c.status NOT IN ('DONE', 'CANCELLED')),
                     w.last_evidence_at IS NOT NULL, w.reported_progress,
                     (SELECT u.summary FROM progress_updates u WHERE u.project_id = w.project_id AND u.work_item_id = w.id
-                      ORDER BY u.created_at DESC, u.id DESC LIMIT 1)
+                      ORDER BY u.created_at DESC, u.id DESC LIMIT 1),
+                    EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id
+                              AND sh.work_item_id = w.id AND sh.state = 'SHELVED')
                FROM work_items w WHERE w.project_id = ?1
               ORDER BY {rank}, w.sort_key, w.created_at, w.local_no"
         ))
@@ -248,6 +251,7 @@ fn load(c: &Ctx<'_>) -> Result<Loaded, DomainError> {
                 evidence: r.get(11)?,
                 reported_progress: r.get(12)?,
                 last_progress: r.get(13)?,
+                shelved: r.get(14)?,
             })
         })
         .map_err(db)?
@@ -358,6 +362,17 @@ fn classify(
             }),
         )
     };
+    // 用户已经放一边了：不用再要去向（ATM-T-1336）。
+    if t.shelved && !terminal {
+        return item(
+            "ACTIVE",
+            "shelved",
+            Some(&t.updated_at),
+            "已搁置；要接着做时直接 start。",
+            Vec::new(),
+            present_session(session),
+        );
+    }
     if lease_expired && session.is_some_and(|s| s.connection_state == "ONLINE") {
         return item(
             "LEASE_EXPIRED_ONLINE",

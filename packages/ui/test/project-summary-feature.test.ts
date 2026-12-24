@@ -124,6 +124,14 @@ function renderSummary() {
       status: "BLOCKED",
       blockedReason: "等待上游",
     },
+    // 搁置的哪张卡片都不提（ATM-T-1336）。
+    ...["READY", "BLOCKED", "IN_PROGRESS"].map((status) => ({
+      id: `shelved-${status}`,
+      key: `ATM-T-09-${status}`,
+      title: "先放一边",
+      status,
+      shelvedAt: "2026-08-28T00:00:00.000Z",
+    })),
   ];
   return renderToStaticMarkup(
     createElement(
@@ -162,6 +170,10 @@ function missingProjectContracts(source: string): string[] {
 }
 
 describe("Project summary feature", () => {
+  it("搁置的任务不进当前进行、阻塞与等待、下一步", () => {
+    expect(renderSummary()).not.toContain("先放一边");
+  });
+
   it("保持项目指标与管理卡 DOM；排障面板不再平铺在项目摘要里", () => {
     const markup = renderSummary();
 

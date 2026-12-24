@@ -198,8 +198,48 @@ fn waiting_on_an_agent_does_not_swallow_waiting_on_the_user() {
     assert_eq!(first.len(), 1, "{first:?}");
     w.s1(p(&k, Operation::Start)).unwrap();
     w.s1(wait(&k, Operation::WaitUser, "选哪个")).unwrap();
-    let second = titles(&observer.step(&w.svc, T + 2 * MINUTE).observations);
-    assert_eq!(second, ["ATM · 等你回复"]);
+    let round = observer.step(&w.svc, T + 2 * MINUTE).observations;
+    assert_eq!(titles(&round), ["ATM · 等你回复"]);
+    // 点通知打开的就是这个任务（ATM-T-1330）。
+    assert_eq!(notices(&round)[0].task, Some(("ATM".to_owned(), k)));
+}
+
+/// 用户回了话，Agent 几分钟内在同一个任务上又问：照样提醒。
+#[test]
+fn a_second_question_after_a_reply_is_announced() {
+    let w = world("notify-again");
+    let mut observer = Observer::new();
+    observer.step(&w.svc, T);
+    let k = w.task("一问一答");
+    w.s1(wait(&k, Operation::WaitUser, "选哪个")).unwrap();
+    assert_eq!(notices(&observer.step(&w.svc, T).observations).len(), 1);
+    let req = atm_service::work::ReplyRequest {
+        task_key: k.clone(),
+        text: "第二个".into(),
+        question: None,
+    };
+    w.svc
+        .reply_work_item(&user(), &w.target(None), req)
+        .unwrap();
+    w.s1(wait(&k, Operation::WaitUser, "旧接口留不留")).unwrap();
+    let round = notices(&observer.step(&w.svc, T + MINUTE).observations);
+    assert_eq!(round.len(), 1, "{round:?}");
+    assert!(round[0].body.contains("旧接口留不留"), "{round:?}");
+}
+
+/// 说的不是某个任务的通知，点了不跳转。
+#[test]
+fn a_notice_about_a_session_or_a_backup_opens_no_task() {
+    let w = world("notify-no-task");
+    let mut observer = Observer::new();
+    observer.step(&w.svc, T);
+    let half = w.task("做到一半的");
+    w.s1(p(&half, Operation::Start)).unwrap();
+    recovered_stale(&w.svc, "S1");
+    backup_failed(&w.svc, "B-1");
+    let round = notices(&observer.step(&w.svc, T + MINUTE).observations);
+    assert_eq!(round.len(), 2, "{round:?}");
+    assert!(round.iter().all(|n| n.task.is_none()), "{round:?}");
 }
 
 #[test]

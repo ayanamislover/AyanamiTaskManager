@@ -5,7 +5,7 @@
 use atm_domain::error::ErrorCode;
 use atm_domain::work::{Operation, Status};
 use atm_service::ui::WorkItemFilter;
-use atm_service::work::{CreateItem, EditFields, PatchItem, Target};
+use atm_service::work::{CreateItem, EditFields, PatchItem, ShelveRequest, Target};
 use serde_json::{Value, json};
 
 mod support;
@@ -103,6 +103,15 @@ fn the_progress_strip_counts_four_segments_and_only_this_run() {
     let before = driven("上次启动完成", &[start(), p("", Operation::Complete)]);
     let untimed = driven("历史补登", &[start(), p("", Operation::Complete)]);
     let after = w.task("本次启动完成");
+    // 搁置的先放一边，哪一段都不算它（ATM-T-1336）。
+    let aside = ShelveRequest {
+        task_key: w.task("先放一边的"),
+        shelve: true,
+        note: None,
+    };
+    w.svc
+        .shelve_work_item(&user(), &w.target(None), aside)
+        .unwrap();
     other_project(&w, &["别的项目的任务"]);
     // 每个状态各有一条，状态表本身先站得住。
     for (key, expected) in [

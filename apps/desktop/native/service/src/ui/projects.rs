@@ -446,18 +446,21 @@ fn summary(
     let mut v = tx
         .query_row(
             "SELECT
-               COALESCE(SUM(CASE WHEN status IN ('CLAIMED','IN_PROGRESS','VERIFYING') THEN 1 ELSE 0 END), 0),
-               COALESCE(SUM(CASE WHEN status = 'READY' THEN 1 ELSE 0 END), 0),
-               COALESCE(SUM(CASE WHEN status = 'BLOCKED' THEN 1 ELSE 0 END), 0),
-               COALESCE(SUM(CASE WHEN status = 'WAITING_USER' THEN 1 ELSE 0 END), 0),
-               COALESCE(SUM(CASE WHEN status = 'WAITING_AGENT' THEN 1 ELSE 0 END), 0),
-               COALESCE(SUM(CASE WHEN claimed_by_session_id IS NOT NULL AND claim_lease_until IS NOT NULL
+               COALESCE(SUM(CASE WHEN live AND status IN ('CLAIMED','IN_PROGRESS','VERIFYING') THEN 1 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN live AND status = 'READY' THEN 1 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN live AND status = 'BLOCKED' THEN 1 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN live AND status = 'WAITING_USER' THEN 1 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN live AND status = 'WAITING_AGENT' THEN 1 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN live AND claimed_by_session_id IS NOT NULL AND claim_lease_until IS NOT NULL
                  AND claim_lease_until < ?2 AND status NOT IN ('DONE','CANCELLED') THEN 1 ELSE 0 END), 0),
-               COALESCE(SUM(CASE WHEN target_date IS NOT NULL AND target_date < date('now')
+               COALESCE(SUM(CASE WHEN live AND target_date IS NOT NULL AND target_date < date('now')
                  AND status NOT IN ('DONE','CANCELLED') THEN 1 ELSE 0 END), 0),
                MAX(updated_at),
-               MIN(CASE WHEN status NOT IN ('DONE','CANCELLED') THEN target_date END)
-             FROM work_items WHERE project_id = ?1",
+               MIN(CASE WHEN live AND status NOT IN ('DONE','CANCELLED') THEN target_date END),
+               COALESCE(SUM(NOT live AND status NOT IN ('DONE','CANCELLED')), 0)
+             FROM (SELECT w.*, w.id NOT IN (SELECT work_item_id FROM work_item_shelf
+                     WHERE project_id = ?1 AND state = 'SHELVED') AS live
+                   FROM work_items w WHERE w.project_id = ?1)",
             params![id, now],
             |r| {
                 Ok(json!({
@@ -470,6 +473,7 @@ fn summary(
                     "overdue_count": r.get::<_, i64>(6)?,
                     "last_activity_at": r.get::<_, Option<String>>(7)?,
                     "next_target_date": r.get::<_, Option<String>>(8)?,
+                    "shelved_count": r.get::<_, i64>(9)?,
                 }))
             },
         )
@@ -506,6 +510,8 @@ fn summary(
             "SELECT COUNT(*) FROM work_items w WHERE w.project_id = ?1
                AND w.status IN ('CLAIMED','IN_PROGRESS','VERIFYING','BLOCKED','WAITING_AGENT','WAITING_USER')
                AND w.claimed_by_session_id IS NULL
+               AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id
+                                 AND sh.work_item_id = w.id AND sh.state = 'SHELVED')
                AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id)",
             [id],
             |r| r.get(0),

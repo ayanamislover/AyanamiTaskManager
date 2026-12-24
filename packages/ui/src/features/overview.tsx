@@ -317,7 +317,8 @@ export function OverviewPage({
   );
 }
 
-function useAllProjectTasks(client: AyanamiClient, projects: RegisteredProject[]) {
+/** 全部活动项目里没结束的任务；活动任务、阻塞与等待、搁置三页共用一份缓存。 */
+export function useAllProjectTasks(client: AyanamiClient, projects: RegisteredProject[]) {
   const sources = projects
     .filter((project) => project.lifecycle === "ACTIVE")
     .map((project) => ({
@@ -415,7 +416,7 @@ export function TasksAcrossProjectsView({
       ...task,
       projectName: projects.find((project) => project.code === task.project)?.name ?? task.project,
     }))
-    .filter((task: any) => statuses.includes(task.status))
+    .filter((task: any) => statuses.includes(task.status) && !task.shelvedAt)
     // 各项目的任务拼在一起时没有先后；最近动过的在前，才找得到「刚才在做的那个」。
     .sort((left: any, right: any) =>
       String(right.updatedAt ?? "").localeCompare(String(left.updatedAt ?? "")),
