@@ -1525,3 +1525,71 @@ fn evidence_kind_aliases_are_normalized() {
         .collect();
     assert_eq!(kinds, ["git_sha", "test_result", "file"], "{json}");
 }
+
+/// ATM-T-1348：shelve 带日子；别的操作不收，过去的日子不收，读回来看得到。
+#[test]
+fn shelving_can_name_a_day() {
+    let w = world("write-shelve-until");
+    let shelve = |op: &str, until: &str| {
+        call(
+            &w,
+            "core",
+            "atm_task_patch",
+            json!({"session": w.session, "task_key": w.task, "operation": op, "until": until}),
+        )
+    };
+    assert_eq!(
+        err(&shelve("shelve", "2020-01-01"))["code"],
+        json!("INVALID_ARGUMENT")
+    );
+    assert_eq!(
+        err(&shelve("unshelve", "2999-01-01"))["code"],
+        json!("INVALID_ARGUMENT")
+    );
+    ok(&shelve("shelve", "2999-01-01"));
+    for (tool, args) in [
+        (
+            "atm_task_get",
+            json!({"project": w.project, "task_key": w.task}),
+        ),
+        (
+            "atm_task_list",
+            json!({"project": w.project, "status": "open"}),
+        ),
+        ("atm_task_list", json!({"project": "*", "status": "open"})),
+    ] {
+        let r = call(&w, "core", tool, args)["structuredContent"].clone();
+        assert!(
+            r.to_string().contains(r#""shelved_until":"2999-01-01""#),
+            "{tool}: {r}"
+        );
+    }
+}
+
+/// ATM-T-1346：证据对象写成 `{type, ref, summary}` 也照收（反馈里第一次就这么写、被拒）。
+#[test]
+fn evidence_objects_accept_the_usual_field_names() {
+    let w = world("write-evidence-fields");
+    let r = call(
+        &w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": w.task, "operation": "complete",
+               "evidence": [{"type": "commit", "ref": "abcdef1", "summary": "修好了"}, "测试全绿"]}),
+    );
+    ok(&r);
+    let db = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
+    let stored: String = db
+        .query_row(
+            "SELECT evidence_json FROM progress_updates ORDER BY created_at DESC, id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(
+        stored[0],
+        json!({"kind": "git_sha", "value": "abcdef1", "note": "修好了"}),
+        "{stored}"
+    );
+}

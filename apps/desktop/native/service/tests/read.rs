@@ -2210,8 +2210,8 @@ fn r2_own_follows_the_lineage() {
     let other = with("SX");
     assert_eq!(other["own"], json!([]));
     assert_eq!(other["currentTask"], Value::Null);
-    // ATM-T-1213：派给 claude、正被 claude 的另一个活会话 S3 领着的任务，不是 S4 的 currentTask；
-    // S3 关了之后按 assignee 才算。
+    // ATM-T-1213、ATM-T-1346：派给 claude、被 claude 的另一个会话 S3 领着的任务，不是 S4 的 currentTask；
+    // S3 断了也一样，要接手的在 stale 里。S3 自己留了交接、或已经没人领着，才算。
     let c = w.task("三");
     w.exec(&format!(
         "INSERT INTO agent_sessions (project_id, id, agent_id, role, work_state, connection_state, started_at, updated_at)
@@ -2223,7 +2223,14 @@ fn r2_own_follows_the_lineage() {
         n = c.rsplit('-').next().unwrap().parse::<i64>().unwrap()
     ));
     assert_eq!(with("S4")["currentTask"], Value::Null);
-    w.exec("UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE project_id = 'PA' AND id = 'S3'");
+    w.exec(
+        "UPDATE agent_sessions SET connection_state = 'CLOSED' WHERE project_id = 'PA' AND id = 'S3';
+         UPDATE work_items SET claim_lease_until = '2026-01-01T00:10:00.000Z' WHERE title = '三'",
+    );
+    let lost = with("S4");
+    assert_eq!(lost["currentTask"], Value::Null);
+    assert_eq!(lost["stale"][0]["key"], c.as_str(), "{lost}");
+    w.exec("UPDATE work_items SET claimed_by_session_id = NULL, claim_lease_until = NULL WHERE title = '三'");
     assert_eq!(with("S4")["currentTask"]["key"], c.as_str());
 }
 

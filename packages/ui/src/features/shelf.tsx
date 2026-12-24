@@ -242,6 +242,11 @@ export function ShelfPage({
                         <td>
                           <div className="atm-row-title">{task.title}</div>
                           <span className="atm-key">{task.key}</span>
+                          {task.shelvedUntil ? (
+                            <span className="atm-badge atm-shelf-until">
+                              {s.back(i18n.format.day(task.shelvedUntil))}
+                            </span>
+                          ) : null}
                         </td>
                         <td>{nameOf(task.project)}</td>
                         <td>

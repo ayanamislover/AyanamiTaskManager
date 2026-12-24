@@ -132,6 +132,14 @@ export function TaskDrawer({
   });
   const runAction = async (operation: string) => {
     const input: Record<string, unknown> = { operation };
+    if (operation === "shelve") {
+      const picked = await dialogs.day({
+        title: d.shelving.title,
+        confirmLabel: (day) => (day ? d.shelving.until(i18n.format.day(day)) : d.shelving.open),
+      });
+      if (!picked) return;
+      if (picked.day) input.until = picked.day;
+    }
     if (operation === "block") {
       const reason = await dialogs.prompt({
         title: d.block.title,
@@ -170,6 +178,7 @@ export function TaskDrawer({
   };
   const progress = query.data ? taskProgressPresentation(query.data, i18n) : null;
   const shelved = Boolean((query.data as Record<string, unknown> | undefined)?.shelvedAt);
+  const shelvedUntil = (query.data as Record<string, unknown> | undefined)?.shelvedUntil;
   const closed = ["DONE", "CANCELLED"].includes(String(query.data?.status));
   const phaseBadge =
     progress && query.data ? phaseBadgeLabel(progress, String(query.data.status)) : null;
@@ -236,7 +245,13 @@ export function TaskDrawer({
             <span className="atm-key">{taskKey}</span>
             {task ? <Status value={task.status} /> : null}
             {phaseBadge ? <span className="atm-badge">{phaseBadge}</span> : null}
-            {shelved ? <span className="atm-badge">{t.tasks.controls.shelved}</span> : null}
+            {shelved ? (
+              <span className="atm-badge">
+                {shelvedUntil
+                  ? d.shelving.until(i18n.format.day(String(shelvedUntil)))
+                  : t.tasks.controls.shelved}
+              </span>
+            ) : null}
             {task?.targetDate ? (
               <span className="atm-badge">
                 {d.section.targetDate} {String(task.targetDate)}
@@ -267,7 +282,7 @@ export function TaskDrawer({
                   type="button"
                   className="atm-button"
                   disabled={patch.isPending}
-                  onClick={() => patch.mutate({ operation: shelved ? "unshelve" : "shelve" })}
+                  onClick={() => void runAction(shelved ? "unshelve" : "shelve")}
                 >
                   {shelved ? d.unshelve : d.shelve}
                 </button>

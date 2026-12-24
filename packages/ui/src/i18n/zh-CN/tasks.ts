@@ -46,6 +46,11 @@ const drawer = {
   waitConfirm: "确认等待",
   cancel: { title: "取消任务", message: "确认取消这个任务？", confirm: "取消任务" },
   shelve: "搁置",
+  shelving: {
+    title: "搁到哪天？",
+    open: "一直搁置",
+    until: (day: string) => `搁置到 ${day}`,
+  },
   unshelve: "恢复",
   reply: { label: "回复 Agent", send: "回复", sent: "已回复，Agent 接着做时会看到" },
   /** 各区块标题。 */

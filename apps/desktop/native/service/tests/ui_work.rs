@@ -107,6 +107,7 @@ fn the_progress_strip_counts_four_segments_and_only_this_run() {
     let aside = ShelveRequest {
         task_key: w.task("先放一边的"),
         shelve: true,
+        until: None,
         note: None,
     };
     w.svc

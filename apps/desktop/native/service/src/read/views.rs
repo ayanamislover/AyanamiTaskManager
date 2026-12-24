@@ -353,17 +353,18 @@ fn review_request(cx: &Ctx<'_>, task: &str) -> Result<Option<Value>, DomainError
 }
 
 /// 2.x `projectTaskView`（camelCase）。
-/// 搁置着（ATM-T-1336）。列表里带上标记，Agent 不会把用户放一边的又捡起来做。
-pub(crate) fn is_shelved(
+/// 搁置着（ATM-T-1336）。列表里带上标记，Agent 不会把用户放一边的又捡起来做；里面是搁到哪天（ATM-T-1348）。
+pub(crate) fn shelved(
     tx: &rusqlite::Connection,
     project: &str,
     task: &str,
-) -> Result<bool, DomainError> {
+) -> Result<Option<Option<String>>, DomainError> {
     tx.prepare_cached(
-        "SELECT EXISTS (SELECT 1 FROM work_item_shelf WHERE project_id = ?1 AND work_item_id = ?2 AND state = 'SHELVED')",
+        "SELECT until FROM work_item_shelf WHERE project_id = ?1 AND work_item_id = ?2 AND state = 'SHELVED'",
     )
     .map_err(db)?
     .query_row([project, task], |r| r.get(0))
+    .optional()
     .map_err(db)
 }
 
@@ -380,8 +381,11 @@ pub(crate) fn task_view(cx: &Ctx<'_>, t: &TaskRow, view: TaskView) -> Result<Val
         // core 也带标题：只看 key 和状态认不出是哪个任务，Agent 只能逐条 get 补标题（ATM-T-1203）。
         "title": t.title,
     });
-    if is_shelved(cx.tx, &cx.p.id, &t.id)? {
+    if let Some(until) = shelved(cx.tx, &cx.p.id, &t.id)? {
         v["shelved"] = json!(true);
+        if until.is_some() {
+            v["shelvedUntil"] = json!(until);
+        }
     }
     if view == TaskView::Core {
         return Ok(v);

@@ -106,8 +106,9 @@ fn every_project_event(w: &World) -> String {
 }
 
 #[test]
-fn the_policy_is_all_five_or_only_what_needs_the_user() {
+fn the_policy_is_all_six_or_only_what_needs_the_user() {
     let kinds = [
+        "work.due",
         "work.waiting",
         "work.blocked",
         "work.completed",
@@ -122,12 +123,15 @@ fn the_policy_is_all_five_or_only_what_needs_the_user() {
             .map(|k| should_notify(mode, k, false))
             .collect()
     };
-    assert_eq!(expect("ALL"), [true, true, true, true, true, false, false]);
+    assert_eq!(
+        expect("ALL"),
+        [true, true, true, true, true, true, false, false]
+    );
     assert_eq!(
         expect("CRITICAL"),
-        [false, true, false, true, true, false, false]
+        [true, false, true, false, true, true, false, false]
     );
-    assert_eq!(expect("OFF"), [false; 7]);
+    assert_eq!(expect("OFF"), [false; 8]);
     // 等的是用户：只发严重事件时也要发，关掉时照样不发。
     assert!(should_notify("CRITICAL", "work.waiting", true));
     assert!(!should_notify("OFF", "work.waiting", true));
@@ -481,4 +485,91 @@ fn a_long_backlog_is_read_over_several_rounds_without_losing_any() {
     assert!(!second.more);
     assert_eq!(notices(&second.observations).len(), 100);
     assert!(observer.step(&w.svc, T).observations.is_empty());
+}
+
+/// 搁置到日子的任务回来（ATM-T-1348）：一个就说它、点了打开它；几个一起回来只弹一条。
+#[test]
+fn a_shelved_task_reaching_its_day_is_announced() {
+    let w = world("notify-due");
+    let mut observer = Observer::new();
+    let arrive = |keys: &[&String]| {
+        for k in keys {
+            let req = atm_service::work::ShelveRequest {
+                task_key: (*k).clone(),
+                shelve: true,
+                until: Some("2999-01-01".into()),
+                note: None,
+            };
+            w.svc
+                .shelve_work_item(&user(), &w.target(None), req)
+                .unwrap();
+        }
+        w.exec("UPDATE work_item_shelf SET until = '2020-01-01' WHERE state = 'SHELVED'");
+        atm_jobs::wake_once(&w.svc).unwrap()
+    };
+    let (a, b, c, d) = (w.task("甲"), w.task("乙"), w.task("丙"), w.task("丁"));
+    observer.step(&w.svc, T);
+    assert_eq!(arrive(&[&a]), 1);
+    let one = notices(&observer.step(&w.svc, T + MINUTE).observations);
+    assert_eq!(one.len(), 1, "{one:?}");
+    assert_eq!(one[0].title, "ATM · 搁置的任务到日子了");
+    assert_eq!(one[0].body, format!("{a}「甲」"));
+    assert_eq!(one[0].task, Some(("ATM".to_owned(), a.clone())));
+
+    assert_eq!(arrive(&[&a, &b, &c, &d]), 4);
+    let many = notices(&observer.step(&w.svc, T + 2 * MINUTE).observations);
+    assert_eq!(many.len(), 1, "{many:?}");
+    assert_eq!(
+        many[0].body,
+        format!("{a}「甲」 · {b}「乙」 · {c}「丙」 · …")
+    );
+    assert_eq!(many[0].task, None);
+}
+
+/// 开机那一轮不拿：观察器比调度器晚启动，那时拿回来的提醒会丢。下一轮再拿，提醒照到。
+#[test]
+fn the_scheduler_leaves_due_tasks_for_the_notifier_to_see() {
+    let w = world("notify-due-start");
+    let k = w.task("开机那天到期");
+    w.exec(&format!(
+        "INSERT INTO work_item_shelf (project_id, work_item_id, state, source, at, until)
+         SELECT 'PA', id, 'SHELVED', 'AGENT', '{T0}', '2020-01-01' FROM work_items WHERE title = '开机那天到期'"
+    ));
+    let svc = Arc::new(w.svc);
+    let left = |svc: &Service| -> i64 {
+        svc.store()
+            .read(|tx| {
+                tx.query_row(
+                    "SELECT count(*) FROM work_item_shelf WHERE state = 'SHELVED'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap()
+    };
+    // 下一轮在一小时之后：只跑得到第一轮。
+    let first = atm_jobs::Scheduler::start(svc.clone(), Duration::from_secs(3600));
+    std::thread::sleep(Duration::from_millis(300));
+    first.stop();
+    assert_eq!(left(&svc), 1);
+
+    let (tx, rx) = channel();
+    let tx = std::sync::Mutex::new(tx);
+    let scheduler = atm_jobs::Scheduler::start(svc.clone(), Duration::from_millis(500));
+    let notifier = Notifier::start(
+        svc.clone(),
+        Arc::new(move |o| {
+            let _ = tx.lock().unwrap().send(o);
+        }),
+        Duration::from_secs(3600),
+    );
+    let notice = loop {
+        if let Observation::Notice(n) = next(&rx) {
+            break n;
+        }
+    };
+    assert_eq!(notice.body, format!("{k}「开机那天到期」"));
+    assert_eq!(left(&svc), 0);
+    scheduler.stop();
+    stop_within(notifier, Duration::from_secs(10));
 }

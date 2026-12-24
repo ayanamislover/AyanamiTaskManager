@@ -495,6 +495,30 @@ fn shared_connections_list_their_online_sessions_on_session_required() {
         "{e}"
     );
     assert!(e.get("session").is_none_or(Value::is_null), "不替它挑：{e}");
+    // 写了项目就只列那个项目的（ATM-T-1346）：别的项目的不可能是它，也不能把它挤出去。
+    let there = w.dir.join("别的项目");
+    std::fs::create_dir_all(&there).unwrap();
+    let mut other = Value::Null;
+    for _ in 0..6 {
+        other = call_as(
+            &w,
+            Some(shared),
+            "core",
+            "atm_begin",
+            json!({"cwd": there.to_str().unwrap(), "allow_project_create": true, "resume": false, "brief": "none"}),
+        )["structuredContent"]["project"]
+            .clone();
+    }
+    let listed = |project: &Value| -> Vec<Value> {
+        let args = json!({"project": project, "kind": "fact", "title": "t", "summary": "s"});
+        let (_, e) = resolve(&w, Some(shared), "atm_record", args);
+        assert_eq!(e["code"], json!("SESSION_REQUIRED"), "{e}");
+        let list = e["details"]["connection_sessions"].as_array().unwrap();
+        list.iter().map(|s| s["project"].clone()).collect()
+    };
+    assert_eq!(listed(&Value::Null), vec![other.clone(); 5]);
+    assert_eq!(listed(&json!(w.project.to_lowercase())), [json!(w.project)]);
+    assert_eq!(listed(&other), vec![other.clone(); 5]);
     // 另一条认不出的连接上没有在线会话：不附清单。
     let (_, e) = resolve(
         &w,

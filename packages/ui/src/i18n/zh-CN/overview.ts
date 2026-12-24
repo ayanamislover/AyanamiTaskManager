@@ -88,7 +88,8 @@ export const overview = {
   },
   /** 搁置页。 */
   shelf: {
-    description: "先放一边的任务，有改动会自动回来。",
+    description: "先放一边的任务，有改动或到了日子会自动回来。",
+    back: (day: string) => `${day}回来`,
     found: "没有搁置的任务",
     emptyTitle: "没有搁置的任务",
     emptyText: "一个月没动过的任务会自动放到这里。",

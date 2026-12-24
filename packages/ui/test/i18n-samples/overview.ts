@@ -37,6 +37,7 @@ export const samples: SamplesOf<typeof zh> = {
     ],
   },
   shelf: {
+    back: [["Jan 2"]],
     pickTask: [["ATM-T-1", "Ship it"]],
     selectAll: [[1], [12]],
     selected: [[1], [12]],

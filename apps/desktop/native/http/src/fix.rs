@@ -965,7 +965,12 @@ fn with_connection_sessions(e: DomainError, ctx: &Ctx<'_>) -> DomainError {
     let Some(group) = ctx.principal.client_group() else {
         return e;
     };
-    match ctx.svc.connection_sessions(ctx.principal, group, 5) {
+    let project = ctx.str("project").filter(|p| p.trim() != "*");
+    let project = project.as_deref();
+    match ctx
+        .svc
+        .connection_sessions(ctx.principal, group, project, 5)
+    {
         Ok(list) if !list.is_empty() => e.detail("connection_sessions", list),
         _ => e,
     }

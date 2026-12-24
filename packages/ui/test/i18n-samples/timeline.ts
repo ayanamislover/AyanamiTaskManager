@@ -32,7 +32,12 @@ export const samples: SamplesOf<typeof zh> = {
         ["ATM-T-1", "use option two"],
         ["ATM-T-1", null],
       ],
-      shelved: [["ATM-T-1"]],
+      shelved: [
+        ["ATM-T-1", null],
+        ["ATM-T-1", "2027-01-02"],
+      ],
+      due: [["ATM-T-1"]],
+      dueMany: [[2], [12]],
       autoShelved: [[1], [12]],
       unshelved: [["ATM-T-1"]],
       waiting: [

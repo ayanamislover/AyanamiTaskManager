@@ -84,7 +84,9 @@ fn hydrated_sql(where_sql: &str, tail: &str, order: &str) -> String {
                 COALESCE(checklist_summary.total_stages, 0) AS checklist_total_stages,
                 blocker.reason AS active_blocker_reason,
                 (SELECT sh.at FROM work_item_shelf sh WHERE sh.project_id = ?1 AND sh.work_item_id = selected.id
-                   AND sh.state = 'SHELVED') AS shelved_at
+                   AND sh.state = 'SHELVED') AS shelved_at,
+                (SELECT sh.until FROM work_item_shelf sh WHERE sh.project_id = ?1 AND sh.work_item_id = selected.id
+                   AND sh.state = 'SHELVED') AS shelved_until
          FROM selected
          LEFT JOIN work_items parent ON parent.project_id = ?1 AND parent.id = selected.parent_id
          LEFT JOIN work_items duplicate ON duplicate.project_id = ?1 AND duplicate.id = selected.duplicate_of_id
@@ -170,6 +172,10 @@ fn work_item(keys: &ProjectKeys, r: &Row<'_>) -> rusqlite::Result<Value> {
     // 搁置着才有（ATM-T-1336）。
     if let Some(at) = r.get::<_, Option<String>>("shelved_at")? {
         view["shelvedAt"] = json!(at);
+        // 定了日子才有（ATM-T-1348）。
+        if let Some(until) = r.get::<_, Option<String>>("shelved_until")? {
+            view["shelvedUntil"] = json!(until);
+        }
     }
     crate::keyring::put_site(&mut view, keys, local_no);
     Ok(view)

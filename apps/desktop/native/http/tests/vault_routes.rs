@@ -286,7 +286,7 @@ fn an_agent_is_refused_on_every_vault_user_route_without_side_effects() {
 #[test]
 fn begin_names_the_secrets_only_in_an_allowed_project() {
     let w = vault_world("vault-begin-hint");
-    for name in ["B_TOKEN", "A_TOKEN"] {
+    let store = |name: &str| {
         w.svc
             .vault_create_item(
                 &user(),
@@ -300,6 +300,9 @@ fn begin_names_the_secrets_only_in_an_allowed_project() {
                 },
             )
             .unwrap();
+    };
+    for name in ["B_TOKEN", "A_TOKEN"] {
+        store(name);
     }
     let begin = || {
         call(
@@ -335,6 +338,23 @@ fn begin_names_the_secrets_only_in_an_allowed_project() {
             .ends_with(" secret set <NAME> --from-file <path>")
     );
     assert!(!after.to_string().contains("tok-begin-hint"));
+    assert!(after["secrets"].get("list").is_none(), "{after}");
+    // 放不下就一个都不列，只给总数和列出它们的命令（ATM-T-1346）。
+    for n in 0..19 {
+        store(&format!("C_TOKEN_{n:02}"));
+    }
+    let crowded = begin();
+    assert_eq!(
+        (&crowded["secrets"]["names"], &crowded["secrets"]["more"]),
+        (&serde_json::json!([]), &serde_json::json!(21)),
+        "{crowded}"
+    );
+    assert!(
+        crowded["secrets"]["list"]
+            .as_str()
+            .unwrap()
+            .ends_with(" secret list")
+    );
 
     // 存密钥（ATM-D-807）的错误不带回值：类型不对、多出来的字段、名字不合格、同名。
     for body in [

@@ -129,6 +129,56 @@
 .atm-field small {
   color: var(--atm-text-muted);
 }
+/* 选日子的小月历：七列等宽，格子和按钮同一套圆角、底色与悬停；选中用主按钮的填充。 */
+.atm-day-picker {
+  display: grid;
+  gap: 10px;
+}
+.atm-day-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+/* 按最多的六周留高度：翻月时对话框不跳，箭头一直在鼠标底下。 */
+.atm-day-picker-grid {
+  display: grid;
+  min-height: 266px;
+  align-content: start;
+  gap: 2px;
+}
+.atm-day-picker-grid [role="row"] {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  justify-items: center;
+}
+.atm-day-picker-grid [role="columnheader"] {
+  padding: 4px 0;
+  color: var(--atm-text-muted);
+  font-size: 12px;
+}
+.atm-day-picker-grid button {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--atm-text);
+  background: transparent;
+  font-variant-numeric: tabular-nums;
+  transition: background-color var(--atm-duration-hover) var(--atm-ease-hover);
+}
+.atm-day-picker-grid button[aria-selected="true"] {
+  color: var(--atm-on-primary);
+  background: var(--atm-primary-fill);
+}
+@media (hover: hover) and (pointer: fine) {
+  .atm-day-picker-grid button:not(:disabled, [aria-selected="true"]):hover {
+    background-color: var(--atm-control-fill-hover);
+  }
+}
+.atm-shelf-until {
+  margin: 3px 0 0 8px;
+}
 .atm-form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

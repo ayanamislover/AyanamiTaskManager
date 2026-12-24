@@ -64,9 +64,13 @@ const EVIDENCE_KIND_ALIASES: &[(&str, &str)] = &[
     ("link", "url"),
 ];
 static EVIDENCE_OBJ: [Field; 3] = [
-    Field::new("kind", Ty::EnumAlias(EVIDENCE_KINDS, EVIDENCE_KIND_ALIASES)).required(),
-    Field::new("value", Ty::Text { max: 2000 }).required(),
-    Field::new("note", Ty::Str { max: 500 }),
+    Field::new("kind", Ty::EnumAlias(EVIDENCE_KINDS, EVIDENCE_KIND_ALIASES))
+        .required()
+        .aliases(&["type"]),
+    Field::new("value", Ty::Text { max: 2000 })
+        .required()
+        .aliases(&["ref", "reference"]),
+    Field::new("note", Ty::Str { max: 500 }).aliases(&["summary"]),
 ];
 /// 证据：文本，或 `{kind, value, note}`。
 const EVIDENCE: Ty = Ty::List {
@@ -153,7 +157,7 @@ fn begin_check(args: &Map<String, Value>) -> Vec<Problem> {
 
 pub static BEGIN: Tool = Tool {
     name: "atm_begin",
-    summary: "开始或接续会话并返回 brief。开工只调这一次，直接用返回的 brief；压缩后改调 atm_brief。在仓库里首次使用加 allow_project_create:true。agent_id 省略时按客户端推出。要新会话传 resume:false。例：{cwd:\"D:/repo\"}",
+    summary: "开始或接续会话并返回 brief。同一个项目整段对话只调一次；压缩后改调 atm_brief。在仓库里首次使用加 allow_project_create:true。agent_id 省略时按客户端推出。要新会话传 resume:false。例：{cwd:\"D:/repo\"}",
     fields: &BEGIN_FIELDS,
     check: Some(begin_check),
     read_only: false,
@@ -463,7 +467,7 @@ const CHECKLIST_CHANGES: Ty = Ty::List {
 };
 
 /// 一条 patch 的字段：所有 operation 共用一张表，哪个 operation 用哪些由 W4d 的映射层判。
-const PATCH_ITEM_LEN: usize = 34;
+const PATCH_ITEM_LEN: usize = 35;
 const fn patch_item() -> [Field; PATCH_ITEM_LEN] {
     [
         TASK_KEY.required(),
@@ -483,6 +487,8 @@ const fn patch_item() -> [Field; PATCH_ITEM_LEN] {
         Field::new("checklist", CHECKLIST_CHANGES).aliases(&["checklist_items"]),
         Field::new("blocked_reason", Ty::Text { max: 2000 }),
         Field::new("waiting_for", Ty::Text { max: 1000 }),
+        // 搁到哪天（ATM-T-1348）。
+        Field::new("until", Ty::Str { max: 10 }),
         Field::new("cancel_reason", Ty::Text { max: 2000 }),
         Field::new("duplicate_of", Ty::Str { max: 100 }).nullable(),
         Field::new("superseded_by", Ty::Str { max: 100 }).nullable(),
@@ -611,7 +617,7 @@ fn patch_check(args: &Map<String, Value>) -> Vec<Problem> {
 
 pub static TASK_PATCH: Tool = Tool {
     name: "atm_task_patch",
-    summary: "改任务状态。单条直接写 {task_key, operation, …}，多条放 items。complete、verify、block、wait_user、wait_agent 会自动先 start；本会话持有的任务不需要 expected_version，edit、cancel、reopen 和别人的任务需要。每种操作都可带 note（记一条进度）；complete 另可带 evidence、checklist（item 写检查项 id、序号或标题）。block 填 blocked_reason，wait_* 填 waiting_for。先放着的用 shelve（连同子任务，状态不变，再写就恢复）。例：{task_key:\"ATM-T-1\", operation:\"complete\", evidence:[\"cargo test 全绿\"]}",
+    summary: "改任务状态。单条直接写 {task_key, operation, …}，多条放 items。complete、verify、block、wait_user、wait_agent 会自动先 start；本会话持有的任务不需要 expected_version，edit、cancel、reopen 和别人的任务需要。每种操作都可带 note（记一条进度）；complete 另可带 evidence、checklist（item 写检查项 id、序号或标题）。block 填 blocked_reason，wait_* 填 waiting_for。先放着的用 shelve（连同子任务，再写就恢复；until 写日期，到日自动恢复）。例：{task_key:\"ATM-T-1\", operation:\"complete\", evidence:[\"cargo test 全绿\"]}",
     fields: &TASK_PATCH_FIELDS,
     check: Some(patch_check),
     read_only: false,
@@ -731,7 +737,7 @@ static RECORD_FIELDS: [Field; 15] = [
 
 pub static RECORD: Tool = Tool {
     name: "atm_record",
-    summary: "写长期记录（决策、约束、事实、风险、参考、教训）。summary 建议 300 字以内，超出部分自动移到 detail。kind=ATM_FEEDBACK 是给 ATM 本身的使用反馈。",
+    summary: "写长期记录。summary 建议 300 字以内，超出部分自动移到 detail。kind=ATM_FEEDBACK 是给 ATM 本身的使用反馈。",
     fields: &RECORD_FIELDS,
     check: None,
     read_only: false,
@@ -1066,7 +1072,7 @@ pub fn find(name: &str) -> Option<&'static Tool> {
 pub static PROFILES: [Profile; 3] = [
     Profile {
         name: "core",
-        instructions: "MCP surface v6 · core。ATM 是本机任务账本。流程：atm_begin(cwd) 只调一次，直接用返回的 brief（next 与 nextTitles 是可以开工的任务及标题，own 是你已领取的任务，直接写、不用再 start；stale 是没人在做的进行中任务，开新任务前先给它们去向）→ atm_task_patch(task_key, operation:\"start\") → 干活 → atm_task_patch(task_key, operation:\"complete\", note, evidence) → atm_end(summary)。在仓库里首次使用时 begin 加 allow_project_create:true。写操作可以省略 op_id。begin 回执里有 session_required:true 时，之后每次调用都带上返回的 session（把它写进压缩摘要）；没有这个字段时 project 与 session 都可以省略。子代理和复核会话用 role 开自己的会话并显式传 session。只有 edit、cancel、reopen 和别人的任务需要 expected_version。出错时照 error.fix 执行。上下文压缩后调 atm_brief()（session_required 时带上 session），不要重新 begin。",
+        instructions: "MCP surface v6 · core。ATM 是本机任务账本。流程：atm_begin(cwd) 同一个项目整段对话只调一次，直接用返回的 brief（next 与 nextTitles 是可以开工的任务及标题，own 是你已领取的任务，直接写、不用再 start；stale 是没人在做的进行中任务，开新任务前先给它们去向）→ atm_task_patch(task_key, operation:\"start\")，没有对得上的任务就先 atm_task_create（status:\"IN_PROGRESS\" 建好即开工）→ 干活 → atm_task_patch(task_key, operation:\"complete\", note, evidence:[\"提交 a..b，测试全绿\"]) → 整段对话收工才 atm_end(summary)，答完一轮不要 end。收工前别把在等的任务留在进行中：要用户动手或确认的用 wait_user（只写在 atm_end 里，用户收不到提醒），等发版、等日子、等样本的用 shelve（until 写日期，到那天自己回来）。在仓库里首次使用时 begin 加 allow_project_create:true。写操作可以省略 op_id。begin 回执里有 session_required:true 时，之后每次调用都带上返回的 session（把它写进压缩摘要）；没有这个字段时 project 与 session 都可以省略。子代理和复核会话用 role 开自己的会话并显式传 session。只有 edit、cancel、reopen 和别人的任务需要 expected_version。出错时照 error.fix 执行。上下文压缩后调 atm_brief()（session_required 时带上 session），不要重新 begin；其中 recentProgress 是当前任务最近一条进度的原文，所以做到哪、下一步是什么要写进进度。",
         tools: &CORE_TOOLS,
         hidden: &OLD_TOOLS,
         budget: CORE_BUDGET,
