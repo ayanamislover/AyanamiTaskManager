@@ -8,6 +8,8 @@ import { join, resolve } from "node:path";
  * output/ 下的临时根（固定前缀 + mkdtemp），用完连同目录一起删。
  */
 export type PowerShellScratch = {
+  /** 这次建的临时根（TEMP 与 TMP 都指向它）；只认这一个，别拿 output/ 下同前缀的目录做差。 */
+  directory: string;
   env: NodeJS.ProcessEnv;
   /**
    * 删掉临时根；删成功（或早已删掉）返回 true。删不掉（被扫描、编译进程还没走）不抛：
@@ -65,6 +67,7 @@ export function powershellScratch(
   const directory = mkdtempSync(join(outputRoot, POWERSHELL_SCRATCH_PREFIX));
   let disposed = false;
   return {
+    directory,
     env: { ...base, TEMP: directory, TMP: directory },
     dispose() {
       if (disposed) return true;
