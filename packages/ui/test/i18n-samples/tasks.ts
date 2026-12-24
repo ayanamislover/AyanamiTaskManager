@@ -11,11 +11,6 @@ export const samples: SamplesOf<typeof zh> = {
       [1, 3, 2, 5],
     ],
     reported: [[50]],
-    blocker: {
-      BLOCKED: [["Waiting for the upstream API"]],
-      USER: [["Which region should this ship to?"]],
-      OTHER: [["Waiting for the review"]],
-    },
     metrics: {
       dependencies: [[[]], [["react"]], [["react", "vitest"]]],
     },

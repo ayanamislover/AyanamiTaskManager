@@ -7,7 +7,13 @@ import type { AyanamiClient } from "@ayanami-task/client";
 import { describe, expect, it, vi } from "vitest";
 import { TaskDrawer } from "../src/features/task-drawer.js";
 
-const drawerPath = join(process.cwd(), "packages", "ui", "src", "features", "task-drawer.tsx");
+const features = join(process.cwd(), "packages", "ui", "src", "features");
+const drawerPath = join(features, "task-drawer.tsx");
+/** 抽屉与它的分块（检查项、关系、执行记录）合起来看。 */
+const drawerSource = () =>
+  ["task-drawer.tsx", "task-drawer-parts.tsx"]
+    .map((file) => readFileSync(join(features, file), "utf8"))
+    .join("\n");
 
 function client(): AyanamiClient {
   return {
@@ -21,7 +27,19 @@ function client(): AyanamiClient {
   } as unknown as AyanamiClient;
 }
 
-function renderDrawer() {
+const METRICS = {
+  filesChanged: 2,
+  filesCreated: 1,
+  filesDeleted: 0,
+  linesAdded: 120,
+  linesDeleted: 20,
+  netLines: 100,
+  sourceLinesAdded: 80,
+  testLinesAdded: 40,
+  dependenciesAdded: [],
+};
+
+function renderDrawer(overrides: Record<string, unknown> = {}, metrics: unknown = METRICS) {
   const queryClient = new QueryClient();
   queryClient.setQueryData(["task", "ATM", "ATM-T-0263", "full"], {
     id: "task-263",
@@ -54,22 +72,11 @@ function renderDrawer() {
       { type: "PARENT", direction: "OUTGOING", taskKey: "ATM-T-0250" },
       { type: "DISCOVERED_FROM", direction: "OUTGOING", taskKey: "ATM-T-0248" },
     ],
+    ...overrides,
   });
   queryClient.setQueryData(["engineering-metrics", "ATM", "ATM-T-0263"], {
-    available: true,
-    workItem: {
-      metrics: {
-        filesChanged: 2,
-        filesCreated: 1,
-        filesDeleted: 0,
-        linesAdded: 120,
-        linesDeleted: 20,
-        netLines: 100,
-        sourceLinesAdded: 80,
-        testLinesAdded: 40,
-        dependenciesAdded: [],
-      },
-    },
+    available: Boolean(metrics),
+    workItem: { metrics },
   });
   return renderToStaticMarkup(
     createElement(
@@ -119,14 +126,16 @@ describe("TaskDrawer feature", () => {
       "取消",
       "派生 40%",
       "Agent 报告：50%",
-      "执行 Session",
+      "执行记录",
       "详情与检查项行为等价",
       "附带证据",
       "focused 通过",
       "添加证据",
       "跳过",
-      "父任务 ATM-T-0250",
-      "发现于 ATM-T-0248",
+      "<dt>父任务</dt>",
+      "ATM-T-0250",
+      "<dt>发现于</dt>",
+      "ATM-T-0248",
       "工程变更",
       "+120",
     ]) {
@@ -138,15 +147,50 @@ describe("TaskDrawer feature", () => {
     expect(markup).not.toContain('aria-label="关闭"');
   });
 
+  it("空着的详情不占地方，已完成的不再画进度条", () => {
+    const empty = {
+      description: "",
+      acceptance: [],
+      checklist: [],
+      relations: [],
+      progress: 0,
+      reportedProgress: null,
+    };
+    const markup = renderDrawer(empty, null);
+    for (const gone of ["<h3>", "atm-progress", "atm-drawer-more", "尚未填写"])
+      expect(markup).not.toContain(gone);
+    expect(renderDrawer({ status: "DONE" })).not.toContain("atm-progress");
+  });
+
+  it("卡在哪、要你答什么是唯一的色卡；状态已经说了在等你，不再重复", () => {
+    const asking = renderDrawer({ status: "WAITING_USER", waitingFor: "先上哪个地区？" });
+    expect(asking).toMatch(
+      /data-kind="USER"[^>]*>\s*<h3>等你回复<\/h3><p>先上哪个地区？<\/p><form/u,
+    );
+    expect(asking).not.toContain("进行中 · 等待用户");
+    const stuck = renderDrawer({ status: "BLOCKED", blockedReason: "对方接口还没上线" });
+    expect(stuck).toContain('data-kind="BLOCKED"');
+    expect(stuck).not.toContain("<form");
+    expect(renderDrawer()).not.toContain("atm-drawer-ask");
+  });
+
+  it("往前推的操作在最前，取消在最后", () => {
+    const markup = renderDrawer({ status: "IN_PROGRESS", phase: "IN_PROGRESS" });
+    const at = (label: string) => markup.indexOf(`>${label}</button>`);
+    expect(at("提交验收")).toBeGreaterThan(0);
+    expect(at("提交验收")).toBeLessThan(at("搁置"));
+    expect(at("搁置")).toBeLessThan(at("取消"));
+  });
+
   it("保持 query/mutation/invalidation 与对话框可访问性契约", () => {
-    const source = readFileSync(drawerPath, "utf8");
+    const source = drawerSource();
     expect(missingDrawerContracts(source)).toEqual([]);
     expect(source).not.toMatch(/from\s+["']\.\.\/app\.js["']/u);
-    expect(source.split(/\r?\n/u).length).toBeLessThan(600);
+    expect(readFileSync(drawerPath, "utf8").split(/\r?\n/u).length).toBeLessThan(600);
   });
 
   it("关键 Drawer 契约逐项变异时守卫验红", () => {
-    const source = readFileSync(drawerPath, "utf8");
+    const source = drawerSource();
     for (const contract of [
       'queryKey: ["task", project, taskKey, "full"]',
       "client.tasks.patchAsUser",

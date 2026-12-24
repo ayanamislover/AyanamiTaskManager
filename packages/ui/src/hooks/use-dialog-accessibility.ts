@@ -15,7 +15,7 @@ export function useDialogAccessibility(close: () => void, active = true) {
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
     const focusableSelector =
-      "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex='-1'])";
+      "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, a[href], [tabindex]:not([tabindex='-1'])";
     const frame = window.requestAnimationFrame(() => {
       const preferred = dialog?.querySelector<HTMLElement>("[data-dialog-autofocus]");
       if (preferred) preferred.focus();

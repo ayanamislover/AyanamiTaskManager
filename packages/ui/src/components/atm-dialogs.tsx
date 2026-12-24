@@ -46,6 +46,8 @@ export type Dialogs = {
   confirm: (options: ConfirmOptions) => Promise<boolean>;
   /** 取消返回 null；确认时返回去掉首尾空白后的非空文本（`verbatim` 时返回原文）。 */
   prompt: (options: PromptOptions) => Promise<string | null>;
+  /** 问的那件事已经不在眼前了（抽屉换了任务）：收起还开着的框，按取消结算。 */
+  dismiss: () => void;
 };
 
 type DialogRequest =
@@ -63,7 +65,11 @@ const missingProvider = () => Promise.reject(new Error("ATM_DIALOG_PROVIDER_MISS
 
 // 渲染期拿不到 Provider 不报错（静态渲染的组件测试不挂 Provider），真正调用时才失败，
 // 不会悄悄当成「用户取消」吞掉。
-const DialogContext = createContext<Dialogs>({ confirm: missingProvider, prompt: missingProvider });
+const DialogContext = createContext<Dialogs>({
+  confirm: missingProvider,
+  prompt: missingProvider,
+  dismiss: () => undefined,
+});
 
 export function useDialogs(): Dialogs {
   return useContext(DialogContext);
@@ -103,8 +109,9 @@ export function DialogProvider({ children }: { children: ReactNode }) {
         new Promise<string | null>((resolve) =>
           open({ ...options, kind: "prompt", id: ++nextId.current, resolve }),
         ),
+      dismiss: () => settle(null),
     }),
-    [open],
+    [open, settle],
   );
 
   return (

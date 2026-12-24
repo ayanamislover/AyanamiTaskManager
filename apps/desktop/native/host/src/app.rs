@@ -548,6 +548,20 @@ pub fn run(
             );
         }
     }
+    // 接收者的编号整台电脑只有一个：试跑的、演练的实例不来抢正式那个的点击。
+    if layout.packaged && crate::child_env::product_default_roots(&layout.data_dir, &layout.v3_root)
+    {
+        let proxy = proxy.clone();
+        crate::notify::receive_clicks(
+            &layout.v3_root,
+            Arc::new(move |open| {
+                let _ = proxy.send_event(match open {
+                    Some(route) => UserEvent::OpenTask(route),
+                    None => UserEvent::Second(Command::Show),
+                });
+            }),
+        );
+    }
     let web_context = WebContext::new(Some(layout.v3_root.join("webview")));
     let mut app = App {
         proxy,
@@ -975,14 +989,15 @@ impl App {
     fn on_observed(&mut self, observation: Observation) {
         match observation {
             Observation::Notice(notice) => {
-                let on_click = notice.task.map(|(project, key)| {
-                    let proxy = self.proxy.clone();
-                    Box::new(move || {
-                        let _ =
-                            proxy.send_event(UserEvent::OpenTask(format!("task:{project}:{key}")));
-                    }) as crate::notify::OnClick
-                });
-                crate::notify::show(&self.layout.v3_root, &notice.title, &notice.body, on_click)
+                let open = notice
+                    .task
+                    .map(|(project, key)| format!("task:{project}:{key}"));
+                crate::notify::show(
+                    &self.layout.v3_root,
+                    &notice.title,
+                    &notice.body,
+                    open.as_deref(),
+                )
             }
             Observation::Tray(counts) => {
                 self.snapshot.blocked = counts.blocked;

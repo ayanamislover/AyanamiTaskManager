@@ -11,8 +11,9 @@ import {
   type ProjectTaskView,
 } from "../src/features/project-task-controls.js";
 import { ProjectTaskViews } from "../src/features/project-task-views.js";
-import { missingDetails, TaskDrawer } from "../src/features/task-drawer.js";
-import { i18nFor, LanguageProvider, type LanguageState } from "../src/i18n/index.js";
+import { TaskActivity } from "../src/features/task-drawer-parts.js";
+import { TaskDrawer } from "../src/features/task-drawer.js";
+import { LanguageProvider, type LanguageState } from "../src/i18n/index.js";
 import { CJK } from "./i18n-guard.js";
 
 /**
@@ -217,28 +218,33 @@ describe("task area renders in English", () => {
       "From checklist",
       "1/1 stage · weight 2/2",
       "Agent reported: 50%",
-      "Waiting: Review the draft",
-      "Agent sessions",
+      "<h3>Waiting</h3><p>Review the draft</p>",
+      "Activity",
       "Target date",
       "Checklist",
-      " · evidence required",
       "Restore",
-      "Depends on ATM-T-9",
-      "Discovered ATM-T-8",
-      "Related ATM-T-7",
-      "Not filled in",
+      "<dt>Depends on</dt>",
+      "<dt>Discovered</dt>",
+      "<dt>Related</dt>",
       "Code changes",
       "New dependencies: react",
     ]) {
       expect(markup).toContain(text);
     }
     expectNoChinese(markup);
-    expect(missingDetails({}, i18nFor("en"))).toEqual([
-      "Description",
-      "Acceptance criteria",
-      "Checklist",
-      "Relations",
-    ]);
+    const activity = render(
+      createElement(TaskActivity, {
+        sessions: [
+          { id: "s-1", agentId: "", connectionState: "ONLINE", git: null },
+          { id: "s-2", agentId: "codex", connectionState: "CLOSED", git: { branch: "main" } },
+        ],
+        sessionsFailed: true,
+        metrics: null,
+      }),
+    );
+    for (const text of ["Agent sessions", "Unnamed agent", "Not a Git repo", "Branch", "HEAD"])
+      expect(activity).toContain(text);
+    expectNoChinese(activity);
   });
 
   it("controls, list, board, tree and records views", () => {

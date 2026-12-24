@@ -47,6 +47,17 @@ pub(crate) fn product_default_data_root(data_dir: &Path) -> bool {
     same_path(Path::new(&local), &known) && same_path(data_dir, &known.join("AyanamiTaskManager"))
 }
 
+/// 正式安装用的两个数据根：共享的 L 和服务的 N（`ATM3_DATA_DIR` 能单独把 N 指到别处）。
+pub(crate) fn product_default_roots(data_dir: &Path, v3_root: &Path) -> bool {
+    product_default_data_root(data_dir)
+        && crate::win::known_local_app_data().is_some_and(|local| {
+            same_path(
+                v3_root,
+                &local.join(atm_install_state::startup::V3_DIR_NAME),
+            )
+        })
+}
+
 pub fn scrub_environment(command: &mut Command) {
     for (key, _) in std::env::vars_os() {
         if let Some(key) = key.to_str().filter(|key| scrubbed(key)) {
