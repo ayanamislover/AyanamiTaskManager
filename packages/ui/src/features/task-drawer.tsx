@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AyanamiClient } from "@ayanami-task/client";
 import { CaretRightIcon as CaretRight } from "@phosphor-icons/react/dist/icons/CaretRight";
@@ -48,7 +48,12 @@ export function TaskDrawer({
   const { t } = i18n;
   const d = t.tasks.drawer;
   // 开着确认框时点了别的任务的通知：抽屉换成那个任务，问的还是原来这个，不能接着确认。
-  useEffect(() => () => dialogs.dismiss(), [dialogs, project, taskKey]);
+  const shown = useRef(`${project}:${taskKey}`);
+  useEffect(() => {
+    if (shown.current === `${project}:${taskKey}`) return;
+    shown.current = `${project}:${taskKey}`;
+    dialogs.dismiss();
+  }, [dialogs, project, taskKey]);
   const [draft, setDraft] = useReplyDraft(taskKey);
   // 写到一半的证据，按检查项放。留在抽屉里：详情读失败时检查项会整块换掉。
   const [evidence, setEvidence] = useState<Record<string, string | null>>({});

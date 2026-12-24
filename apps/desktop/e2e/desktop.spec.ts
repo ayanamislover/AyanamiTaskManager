@@ -2213,7 +2213,8 @@ test("Agent Git context、冲突警告、刷新与项目执行 Session 可读", 
       .click();
     const drawer = page.getByRole("dialog", { name: "任务详情" });
     await expect(drawer).toBeVisible();
-    // 键盘走得到：从第一个往回一步就是最后一个，回车展开。
+    // 键盘走得到：从第一个往回一步就是最后一个，回车展开。它要等会话读到才出现。
+    await expect(drawer.locator(".atm-drawer-more > summary")).toBeVisible();
     await drawer.getByRole("button", { name: "收起任务详情" }).press("Shift+Tab");
     await expect(drawer.locator(".atm-drawer-more > summary")).toBeFocused();
     await page.keyboard.press("Enter");
