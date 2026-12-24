@@ -41,7 +41,7 @@ stdio MCP 由原生转发程序 `atm-mcp.exe` 承担：它每次请求都重新�
 3. 选择 `READY` 工作项后，`atm_task_patch(task_key, operation: "start")`：`start` 即领取并开工。
 4. 只在阶段完成、进度显著变化、出现阻塞/等待或产生关键证据时调用 `atm_progress_add`；`summary` 最长 500 字，应写清结果与下一步而不是拆成多次短更新。
 5. 决策、约束、事实、风险、参考和经验写入 `atm_record`；使用 ATM 时遇到产品问题写 `atm_record(kind: "ATM_FEEDBACK")`。
-6. 完成任务时 `complete`（可同时带 `evidence`、`checklist`）；每种操作都可以带 `note`，记成这个任务的一条进度；会话结束必须调用 `atm_end`。
+6. 完成任务时 `complete`（可同时带 `evidence`、`checklist`）；每种操作都可以带 `note`，记成这个任务的一条进度；整段对话收工时调用 `atm_end`，做完一个任务、答完一轮不用。
 
 正常开工不要在 `atm_begin` 后紧接 `atm_brief`。只有发生上下文压缩、长时间离开，或明确需要恢复 working set 时才调用 `atm_brief`；Claude Code 上它可以不带任何参数；begin 回执里有 `session_required` 的客户端（Codex、Claude 桌面版等）带上 `session`。需要增量时用 `atm_brief(since_seq)`。
 
@@ -224,20 +224,20 @@ begin 默认 `resume: "auto"`：
 ## CLI 等价入口
 
 ```powershell
-$atm = "$env:LOCALAPPDATA\AyanamiTaskManager\current\AyanamiTaskManager.exe"
-& $atm --cli status
-& $atm --cli brief ATM
-& $atm --cli task list ATM --ready
-& $atm --cli task show ATM-T-0003 --view context
-& $atm --cli progress ATM-T-0003 --percent 50 --summary "文档已完成一半"
-& $atm --cli record ATM --kind FACT --summary "验收证据已生成"
+$atm = "$env:LOCALAPPDATA\AyanamiTaskManager\current\resources\atm.exe"
+& $atm status
+& $atm brief ATM
+& $atm task list ATM --ready
+& $atm task show ATM-T-0003 --view context
+& $atm progress ATM-T-0003 --summary "测试全绿，提交已推" --session <begin 返回的会话>
+& $atm record ATM --kind FACT --summary "验收证据已生成"
 ```
 
-CLI 从 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json` 找到服务，带的是 Agent 凭证；备份新建与恢复、导出、不带 `--preview` 的导入、项目归档与恢复在本地直接拒绝（退出码 3）。CLI 写操作会创建短生命周期会话并在结束时关闭。需要持续领取、交接或多 Agent 协作时，应使用 MCP 或 REST 的正式会话。
+CLI 从 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json` 找到服务，带的是 Agent 凭证；备份新建与恢复、导出、不带 `--preview` 的导入、项目归档与恢复在本地直接拒绝（退出码 3）。CLI 写操作会创建短生命周期会话并在结束时关闭；`progress` 带 `--session` 时用那个会话的名义写，给自己正领着的任务写进度要带上它，不然会被 `CLAIM_NOT_OWNED` 拒绝。`atm.exe` 等写完才退出，退出码可靠，能接在别的命令后面。需要持续领取、交接或多 Agent 协作时，应使用 MCP 或 REST 的正式会话。
 
 ## 取用密钥
 
-用户打开这个项目页顶部的「密钥库」开关之后（一次，直到关掉），`atm_begin` 的回执会带 `secrets`：能取用的密钥名字，与可以照抄的命令。用户可以开放全部，也可以只开放选中的；没开放的列不出、取不到，也换不掉。
+用户打开这个项目页顶部的「密钥库」开关之后（一次，直到关掉），`atm_begin` 的回执会带 `secrets`：能取用的密钥名字（太多时只给总数 `more` 与列出它们的命令 `list`），与可以照抄的命令。用户可以开放全部，也可以只开放选中的；没开放的列不出、取不到，也换不掉。
 
 ```text
 <atm.exe> secret list
