@@ -153,6 +153,9 @@ async function seedSampleLibrary(executable: string, probe: ProcessProbe) {
   }
 }
 
+/** 别的程序在库旁边随建随删的 `ATM.SQLITE-WAL.tmp`（store/REPORT.md）：不是库的一部分，列出后就可能没了。 */
+const strayTemp = (path: string) => /-(?:wal|shm)\.tmp$/iu.test(path);
+
 /** 宿主退出之后：补上检索文档，N 存成快照（运行文件、WebView 数据与日志不进快照）。 */
 function snapshotSampleLibrary(): void {
   seedSearchDocuments(join(v3Dir, "data", "atm.sqlite"));
@@ -160,7 +163,7 @@ function snapshotSampleLibrary(): void {
   rmSync(sampleDir, { recursive: true, force: true, maxRetries: 2 });
   cpSync(v3Dir, sampleDir, {
     recursive: true,
-    filter: (source) => !transient.includes(source.toLowerCase()),
+    filter: (source) => !transient.includes(source.toLowerCase()) && !strayTemp(source),
   });
 }
 
@@ -172,7 +175,7 @@ function sampleRunData(keepWebview = false): void {
   if (!existsSync(join(sampleDir, "data", "atm.sqlite")))
     throw new Error("没有样本库的快照：先建样本库");
   resetHome(keepWebview);
-  cpSync(sampleDir, v3Dir, { recursive: true });
+  cpSync(sampleDir, v3Dir, { recursive: true, filter: (source) => !strayTemp(source) });
 }
 
 /** 合成 home 清空（keepWebview 时只留 N\webview）。 */
