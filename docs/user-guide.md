@@ -2,7 +2,7 @@
 
 ## 安装与首次启动
 
-把 Release 里的 `atm-setup.exe`、`atm-<版本>-win-x64.json`、`atm-<版本>-win-x64.zip` 下载到同一个文件夹，运行 `atm-setup.exe`（当前版本 3.10.1）完成当前用户安装；安装器从它所在的文件夹读取清单和安装包，只有 `atm-setup.exe` 时会报「没有找到安装包清单」。也可以解压 portable ZIP 后运行 `AyanamiTaskManager.exe`。界面由系统自带的 Microsoft Edge WebView2 运行时渲染，Windows 10/11 一般已预装；缺失或版本过旧时安装器会停在预检，报 `WEBVIEW2_RUNTIME_MISSING` 或 `WEBVIEW2_RUNTIME_TOO_OLD`，不改动任何文件。应用在本机启动内置服务，不需要云端账号。
+把 Release 里的 `atm-setup.exe`、`atm-<版本>-win-x64.json`、`atm-<版本>-win-x64.zip` 下载到同一个文件夹，运行 `atm-setup.exe`（当前版本 3.10.2）完成当前用户安装；安装器从它所在的文件夹读取清单和安装包，只有 `atm-setup.exe` 时会报「没有找到安装包清单」。也可以解压 portable ZIP 后运行 `AyanamiTaskManager.exe`。界面由系统自带的 Microsoft Edge WebView2 运行时渲染，Windows 10/11 一般已预装；缺失或版本过旧时安装器会停在预检，报 `WEBVIEW2_RUNTIME_MISSING` 或 `WEBVIEW2_RUNTIME_TOO_OLD`，不改动任何文件。应用在本机启动内置服务，不需要云端账号。
 
 3.x 之间升级与首次安装一样：把 `atm-setup.exe`、`atm-<版本>-win-x64.json`、`atm-<版本>-win-x64.zip` 下载到同一个文件夹，运行 `atm-setup.exe`。数据原地保留，升级失败会自动回到原来的版本。应用内的「立即更新」不联网，只读本机数据目录下的 `updates\`。
 
