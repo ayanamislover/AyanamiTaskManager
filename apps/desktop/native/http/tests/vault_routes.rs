@@ -329,13 +329,19 @@ fn begin_names_the_secrets_only_in_an_allowed_project() {
         after["secrets"]["run"]
             .as_str()
             .unwrap()
-            .ends_with(" secret run -e <NAME> -- <command>")
+            .ends_with(&format!(
+                " secret run --project {} -e <NAME> -- <command>",
+                w.project
+            ))
     );
     assert!(
         after["secrets"]["set"]
             .as_str()
             .unwrap()
-            .ends_with(" secret set <NAME> --from-file <path>")
+            .ends_with(&format!(
+                " secret set <NAME> --from-file <path> --project {}",
+                w.project
+            ))
     );
     assert!(!after.to_string().contains("tok-begin-hint"));
     assert!(after["secrets"].get("list").is_none(), "{after}");
@@ -353,7 +359,7 @@ fn begin_names_the_secrets_only_in_an_allowed_project() {
         crowded["secrets"]["list"]
             .as_str()
             .unwrap()
-            .ends_with(" secret list")
+            .ends_with(&format!(" secret list --project {}", w.project))
     );
 
     // 存密钥（ATM-D-807）的错误不带回值：类型不对、多出来的字段、名字不合格、同名。

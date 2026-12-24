@@ -14,7 +14,7 @@
 - **可以省略**：写操作可以省略 `op_id`，`atm_begin` 的 `agent_id` 省略时按客户端推出。begin 回执里有 `session_required: true` 时，ATM 在这条连接上无法可靠确定当前是哪个对话（例如 Codex、Claude 桌面版，几个对话共用一条连接），之后每次调用都要带上返回的 `session`，并把它写进压缩摘要；没有这个字段时 `project` 与 `session` 都可以省略。本会话持有的任务不需要 `expected_version`，没人领取的任务直接 `complete`、`verify`、`block`、`wait_*` 也不需要，只有 `edit`、`cancel`、`reopen` 和别人的任务需要。
 - **出错时**：照错误里的 `fix` 执行（见附录「错误信封」）。`fix.call` 是参数已经补齐的完整调用，可以原样执行。
 - **读 brief**：`next` 与 `nextTitles` 是可以开工的任务及标题（搁置到日子刚回来的最先，其余近 30 天动过的在前，再按优先级），`ready`、`open` 是 READY 与未完成的任务数，`own` 是你已经领取的任务（直接写，不用再 `start`）。`stale` 是停在进行中却没人在做的任务（会话断了，或 `atm_end` 释放了领取），`mine: true` 的是你这个 agent_id 留下的，其中能直接 `start` 的（没有领取、依赖都已完成）排在 `next` 里新任务前面；`takeover: true` 的还挂着别人已过期的领取，接手或退回都要带条目里的 `version` 作 `expected_version` 并加 `takeover_stale: true`。开新任务前先给它们去向（接手、完成、退回或取消）。
-- **上下文压缩后**：调 `atm_brief()`（`session_required` 时带上 `session`），不要重新 begin。`recentProgress` 是当前任务最近一条进度的原文：做到哪、哪个提交已推、后台在跑什么、下一步是什么，写在进度的 `summary` 里就接得上，不用另记一份文件。找不回 session 时，`SESSION_REQUIRED` 报错里的 `connection_sessions` 列出这条连接上在线的会话（调用里写了 `project` 就只列那个项目的），凭项目、目录和持有的任务认出自己；认不出就 `atm_begin(cwd, resume: false)` 开新会话，不要借用别人的。这类连接上 `resume: true` 不会隐式接回还在线的会话，要接回就显式带上 `session`。
+- **上下文压缩后**：调 `atm_brief()`（`session_required` 时带上 `session`），不要重新 begin。`recentProgress` 是当前任务最近一条进度（用户的回复也算一条；预算不够没带出来时，用 `atm_task_get(task_key, last_progress: 3)`）：做到哪、哪个提交已推、后台在跑什么、下一步是什么，写在进度的 `summary` 里就接得上，不用另记一份文件。找不回 session 时，`SESSION_REQUIRED` 报错里的 `connection_sessions` 列出这条连接上在线的会话（调用里写了 `project` 就只列那个项目的），凭项目、目录和持有的任务认出自己；认不出就 `atm_begin(cwd, resume: false)` 开新会话，不要借用别人的。这类连接上 `resume: true` 不会隐式接回还在线的会话，要接回就显式带上 `session`。
 - **子代理、复核**：`atm_begin(role: "SUBAGENT" | "REVIEWER")` 开自己的会话，之后显式传 `session`；它们不会顶替主会话。
 
 ## ATM 是什么
@@ -76,7 +76,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 - **宽松解析**：字段名和枚举都不分大小写；显式 `null` 视同省略，只有能清空的字段（`parent_key`、`assignee_agent_id`、`target_date`、`discovered_from` 等）是清空，空串和 `"null"` 也算；`"true"`、数字字符串照收；只给一个值的列表可以不包数组；未知字段报 `INVALID_ARGUMENT`，带 `did_you_mean`。
 - **单条 patch** 直接把字段写在顶层：`{task_key, operation, …}`；多条才放 `items`。
 - **建任务**：`client_ref` 可选，默认是本批序号（`"1"` 起）；`depends_on`、`parent`、`discovered_from` 可以写已有任务 key、本批 `client_ref` 或序号。回执里 `refs` 给出序号和 `client_ref` 到任务 key 的对照，`checklist` 给出新检查项的 id。项目还没有活动目标时，ATM 自动补一个「项目名（自动补建）」目标和一个「执行」里程碑，之后按实际规划改写或另建目标。
-- **推断**：`atm_progress_add` 有 `task_key` 就是任务进度，否则是项目进度；不带 `percent` 时保留原来的进度；任务的 `progress` 按 10% 取整，进度条目里的 `percent` 是你报的原值。`atm_end` 不带 `outcome` 时，本会话链还持有未完成的领取就是 `paused`，否则 `completed`。
+- **推断**：`atm_progress_add` 有 `task_key` 就是任务进度，否则是项目进度；不带 `percent` 时保留原来的进度；上报的 `percent` 按 10% 取整后算进任务的 `progress`，进度条目里保留你报的原值。`atm_end` 不带 `outcome` 时，本会话链还持有未完成的领取就是 `paused`，否则 `completed`。
 - **长 summary**：`atm_record` 的 `summary` 超过 300 个字符时，服务端截断它，全文移进 `detail`，回执里给出 `adjusted`。进度与结束的 `summary` 上限 500。
 - **搜索**：`atm_search` 的 `query` 按空白拆词，每个词都要命中，最多 8 个词，超出直接报错；双引号括起的一段按相邻短语匹配；任务或记录 key 直接精确读取。写回执的 `details_cursor` 就是一次 `atm_search` 调用。
 - **REST** 用同一个 endpoint 和 token，JSON 字段写 `camelCase` 或 `snake_case` 都行。

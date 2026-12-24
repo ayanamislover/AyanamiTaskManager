@@ -676,15 +676,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     {
         next.push(action.to_owned());
     }
-    // 用户刚回了话、没人接着的，最先接。
-    let lineage = who.as_ref().map_or(&[][..], |w| w.lineage.as_slice());
-    let replies = crate::work::reply::heard(tx, pid, &cx.p.keys, lineage)?;
-    for r in replies.iter().filter(|r| r.startable) {
-        if !next.contains(&r.key) {
-            next.push(r.key.clone());
-        }
-    }
-    // 定了日子的，到日子就是今天该做的。
+    // 定了日子的，到日子就是今天该做的：排在最前，不被回复、旧账挤掉（那两样另有 replies、stale 列着）。
     let back = stale
         .iter()
         .filter(|s| s.back && s.resumable)
@@ -692,6 +684,14 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     for k in back.chain(ready_rows.iter().filter(|r| r.2).map(|r| &r.0)) {
         if !next.contains(k) {
             next.push(k.clone());
+        }
+    }
+    // 接着是用户刚回了话、没人接着的。
+    let lineage = who.as_ref().map_or(&[][..], |w| w.lineage.as_slice());
+    let replies = crate::work::reply::heard(tx, pid, &cx.p.keys, lineage)?;
+    for r in replies.iter().filter(|r| r.startable) {
+        if !next.contains(&r.key) {
+            next.push(r.key.clone());
         }
     }
     // 自己丢下的、能直接 start 接着做的无主任务排在新任务前面：先把干了一半的收掉，再开新的。

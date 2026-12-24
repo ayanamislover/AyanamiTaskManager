@@ -173,6 +173,8 @@ impl Service {
                                 text("key").map(|key| labelled(key, text("title").unwrap_or_default())),
                                 text("blockedReason").or(text("waitingFor")).map(str::to_owned),
                             ),
+                            // 别的电脑上到日子的：搁置是各机各的，这台不提醒。
+                            "work.due" if payload.contains_key("site") => (None, None),
                             // 一起回来的说前几个（ATM-T-1348）。
                             "work.due" => {
                                 let items = payload.get("items").and_then(Value::as_array);

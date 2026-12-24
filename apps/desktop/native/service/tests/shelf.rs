@@ -9,7 +9,7 @@ use atm_domain::work::Operation;
 use atm_service::read::{BriefRequest, ReconcileRequest, TaskListRequest, TaskSort};
 use atm_service::session::{EndRequest, Outcome};
 use atm_service::work::{
-    AUTO_SHELVE_DAYS, CreateItem, PatchItem, ShelveRequest, VerifyAndComplete,
+    AUTO_SHELVE_DAYS, CreateItem, PatchItem, ReplyRequest, ShelveRequest, VerifyAndComplete,
 };
 use atm_service::write::Written;
 use serde_json::{Value, json};
@@ -523,6 +523,29 @@ fn a_dated_task_comes_back_on_its_day_and_goes_first() {
     assert_eq!(back["next"][1], dated.as_str(), "{back}");
     assert_eq!(back["stale"][0]["key"], half.as_str(), "{back}");
     assert_eq!(wake(&w), 0, "只回来一次");
+    // 用户刚回复了好几个、旧会话又断了：到日子的照样在前。
+    let asked: Vec<String> = ["问一", "问二", "问三"].iter().map(|t| w.task(t)).collect();
+    for k in &asked {
+        w.s1(wait(k, Operation::WaitUser, "选哪个？")).unwrap();
+        w.svc
+            .reply_work_item(
+                &user(),
+                &w.target(None),
+                ReplyRequest {
+                    task_key: k.clone(),
+                    text: "第二个".into(),
+                    question: None,
+                },
+            )
+            .unwrap();
+    }
+    w.exec("UPDATE work_items SET claimed_by_session_id = NULL, claim_lease_until = NULL");
+    let next = brief(&w)["next"].clone();
+    assert_eq!(
+        (&next[0], &next[1]),
+        (&json!(half), &json!(dated)),
+        "{next}"
+    );
     assert_eq!(sweep(&w), 0, "刚回来的不会马上又被收走");
 
     // 动过之后就是普通任务。
@@ -597,6 +620,22 @@ fn a_line_comes_back_together_and_is_announced_once() {
     assert_eq!(
         last(),
         json!({ "count": 1, "key": top, "title": "线", "items": [{ "key": top, "title": "线" }] })
+    );
+
+    // 回来之后直接做完一个没开过工的子任务：父任务还没人动过，照样排在最前。
+    w.exec("UPDATE work_items SET acceptance_json = '[\"用户看过\"]' WHERE title = '线'");
+    let rest = w.scalar("SELECT local_no FROM work_items WHERE title = '又一个'");
+    let rest = format!("ATM-T-{:04}", rest.as_i64().unwrap());
+    w.patch_as(
+        &user(),
+        None,
+        vec![p(&rest, Operation::Complete).version(w.version(&rest))],
+    )
+    .unwrap();
+    assert_eq!(status(&w, &rest), "DONE");
+    assert_eq!(
+        w.scalar("SELECT state FROM work_item_shelf WHERE until IS NOT NULL AND work_item_id = (SELECT id FROM work_items WHERE title = '线')"),
+        json!("KEPT")
     );
 
     let many: Vec<String> = ["甲", "乙", "丙", "丁"].iter().map(|t| w.task(t)).collect();

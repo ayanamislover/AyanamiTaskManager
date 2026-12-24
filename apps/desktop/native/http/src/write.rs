@@ -160,7 +160,8 @@ thread_local! {
 
 /// 开工回执里的 `secrets`：名字，与能直接照抄的取用、保存命令。名字放不下（超过 20 个，或合计超过 400 个字符）时
 /// 一个都不列，只给总数与列出它们的命令：按字母截下来的前几个多半用不上，还看着像是全部（ATM-T-1346）。
-fn secrets_hint(names: &[String]) -> Value {
+/// 命令都写明项目：命令行按所在目录认项目，不一定就是开工的这个。
+fn secrets_hint(names: &[String], project: &str) -> Value {
     let fits = names.len() <= 20 && names.iter().map(String::len).sum::<usize>() <= 400;
     let cli = std::env::current_exe()
         .ok()
@@ -178,12 +179,12 @@ fn secrets_hint(names: &[String]) -> Value {
     };
     let mut hint = json!({
         "names": if fits { names } else { &[] },
-        "run": format!("{cli} secret run -e <NAME> -- <command>"),
-        "set": format!("{cli} secret set <NAME> --from-file <path>"),
+        "run": format!("{cli} secret run --project {project} -e <NAME> -- <command>"),
+        "set": format!("{cli} secret set <NAME> --from-file <path> --project {project}"),
     });
     if !fits {
         hint["more"] = json!(names.len());
-        hint["list"] = json!(format!("{cli} secret list"));
+        hint["list"] = json!(format!("{cli} secret list --project {project}"));
     }
     hint
 }
@@ -477,7 +478,7 @@ impl Surface {
             && let Some(names) = self.svc.vault_names_for_begin(code)
             && let Value::Object(m) = &mut out
         {
-            m.insert("secrets".into(), secrets_hint(&names));
+            m.insert("secrets".into(), secrets_hint(&names, code));
         }
         Ok(out)
     }

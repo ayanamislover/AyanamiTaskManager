@@ -516,8 +516,38 @@ fn a_shelved_task_reaching_its_day_is_announced() {
     assert_eq!(one[0].body, format!("{a}「甲」"));
     assert_eq!(one[0].task, Some(("ATM".to_owned(), a.clone())));
 
+    // 另一台电脑上到日子的同步过来：搁置各机各的，这台不提醒。
+    w.svc
+        .store()
+        .write({
+            let key = a.clone();
+            move |tx| {
+                let payload =
+                    serde_json::json!({"key": key, "title": "甲", "count": 1, "site": "other",
+                    "items": [{"key": key, "title": "甲"}]})
+                    .to_string();
+                let event = NewEvent {
+                    project_id: "PA",
+                    kind: "work.due",
+                    actor_type: "SYSTEM",
+                    actor_id: "SYSTEM",
+                    session_id: None,
+                    aggregate_type: "WORK_ITEM",
+                    aggregate_id: "x",
+                    correlation_id: None,
+                    op_id: None,
+                    payload_json: &payload,
+                    at: T0,
+                };
+                append_event(tx, &event).map(|_| ())
+            }
+        })
+        .unwrap();
+    let later = T + 30 * MINUTE;
+    assert!(notices(&observer.step(&w.svc, later).observations).is_empty());
+
     assert_eq!(arrive(&[&a, &b, &c, &d]), 4);
-    let many = notices(&observer.step(&w.svc, T + 2 * MINUTE).observations);
+    let many = notices(&observer.step(&w.svc, later + MINUTE).observations);
     assert_eq!(many.len(), 1, "{many:?}");
     assert_eq!(
         many[0].body,

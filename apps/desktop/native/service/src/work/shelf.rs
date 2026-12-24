@@ -39,12 +39,12 @@ const DUE_SQL: &str = "
     WITH due(project_id, id) AS (
       SELECT sh.project_id, sh.work_item_id FROM work_item_shelf sh
       JOIN projects p ON p.id = sh.project_id AND p.lifecycle = 'ACTIVE'
-      WHERE sh.state = 'SHELVED' AND sh.until <= date(?1, 'localtime')
+      JOIN work_items t ON t.project_id = sh.project_id AND t.id = sh.work_item_id
+      WHERE sh.state = 'SHELVED' AND sh.until <= date(?1, 'localtime') AND t.status NOT IN ('DONE', 'CANCELLED')
     )
     SELECT w.project_id, w.id, w.local_no, w.title,
            NOT EXISTS (SELECT 1 FROM due u WHERE u.project_id = w.project_id AND u.id = w.parent_id)
     FROM due JOIN work_items w ON w.project_id = due.project_id AND w.id = due.id
-    WHERE w.status NOT IN ('DONE', 'CANCELLED')
     ORDER BY w.project_id, w.local_no";
 
 /// 该自动搁置的：活动项目里没结束、期限内没动过，它下面也没有还在动的（`alive` 沿父链向上）。
@@ -210,8 +210,8 @@ fn put(
     .map_err(db)
 }
 
-/// 这个任务上面正搁置着的各层，附搁置时写的来源、时间与搁到哪天。
-pub(super) type Held = Vec<(String, String, String, Option<String>)>;
+/// 这个任务上面正搁置着的、与到日子刚回来的各层：编号、状态、来源、时间、搁到哪天。
+pub(super) type Held = Vec<(String, String, String, String, Option<String>)>;
 
 /// 完成或取消一个没开过工的子任务，会先替它开工；那一步按「动了」算，会把上面各层带回来。
 /// 写之前记下来，写完由 [`put_back`] 放回去：子任务结束不是父任务的动静。
@@ -221,12 +221,12 @@ pub(super) fn held_above(w: &Work<'_>, id: &str) -> Result<Held, DomainError> {
            SELECT parent_id FROM work_items WHERE project_id = ?1 AND id = ?2
            UNION SELECT t.parent_id FROM up JOIN work_items t ON t.project_id = ?1 AND t.id = up.id
          )
-         SELECT sh.work_item_id, sh.source, sh.at, sh.until FROM up JOIN work_item_shelf sh
-           ON sh.project_id = ?1 AND sh.work_item_id = up.id AND sh.state = 'SHELVED'",
+         SELECT sh.work_item_id, sh.state, sh.source, sh.at, sh.until FROM up JOIN work_item_shelf sh
+           ON sh.project_id = ?1 AND sh.work_item_id = up.id AND (sh.state = 'SHELVED' OR sh.until IS NOT NULL)",
     )
     .map_err(db)?
     .query_map([w.project.as_str(), id], |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
     })
     .map_err(db)?
     .collect::<rusqlite::Result<_>>()
@@ -234,14 +234,14 @@ pub(super) fn held_above(w: &Work<'_>, id: &str) -> Result<Held, DomainError> {
 }
 
 pub(super) fn put_back(w: &Work<'_>, held: Held) -> Result<(), DomainError> {
-    for (id, source, at, until) in held {
+    for (id, state, source, at, until) in held {
         w.tx.prepare_cached(
             "INSERT OR IGNORE INTO work_item_shelf (project_id, work_item_id, state, source, at, until)
-             SELECT ?1, id, 'SHELVED', ?3, ?4, ?5 FROM work_items
+             SELECT ?1, id, ?3, ?4, ?5, ?6 FROM work_items
              WHERE project_id = ?1 AND id = ?2 AND status NOT IN ('DONE', 'CANCELLED')",
         )
         .map_err(db)?
-        .execute(params![w.project, id, source, at, until])
+        .execute(params![w.project, id, state, source, at, until])
         .map_err(db)?;
     }
     Ok(())

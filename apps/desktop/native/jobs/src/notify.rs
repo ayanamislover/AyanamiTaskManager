@@ -205,7 +205,9 @@ impl Observer {
                 if !should_notify(mode, &event.kind, event.asks_user) {
                     return None;
                 }
-                if event.kind == "agent.recovered_stale" && event.task.is_none() {
+                if matches!(event.kind.as_str(), "agent.recovered_stale" | "work.due")
+                    && event.task.is_none()
+                {
                     return None;
                 }
                 let key = format!(

@@ -11,7 +11,7 @@ metadata:
 
 1. **先收旧账**：brief 的 `stale` 是停在进行中、却没人在做的任务（`mine: true` 是你这个 agent_id 留下的，已排进 `next` 最前）。开新任务前先逐条给去向：还要做就 `start` 接手；其实做完了就带证据 `complete`，要人验就 `verify`；不做了就 `release` 退回 READY，或 `cancel` 写明原因。条目带 `takeover: true` 的还挂着别人已过期的领取：`start`、`release` 等写入都要带上条目里的 `version` 作 `expected_version`，并加 `takeover_stale: true`；`takeover: false` 的没有领取，`next` 里列出的直接 `start` 即可。看不出做没做完时先 `atm_task_get` 读最后进度与证据。
 2. 没有对得上的任务就先 `atm_task_create` 建一个再做。从 brief 或 `atm_task_list`（`status: "open"`；只看自己领取的用 `mine: true`）找到 READY leaf；需要完整上下文时才 `atm_task_get`。`atm_task_patch(task_key, operation: "start")`：`start` 就是领取并开工。`claim` 只用于先占住、晚点再开工。
-3. 执行实现；仅在阶段完成、显著变化、阻塞或关键证据出现时写 `atm_progress_add`。`summary` 写清做到哪、下一步是什么：上下文压缩后 `atm_brief` 的 `recentProgress` 会原样给回来，不用另记一份文件。
+3. 执行实现；仅在阶段完成、显著变化、阻塞或关键证据出现时写 `atm_progress_add`。`summary` 写清做到哪、下一步是什么：上下文压缩后 `atm_brief` 的 `recentProgress` 给回最近一条，更早的用 `atm_task_get(last_progress: N)`，不用另记一份文件。
 4. 长期事实、决策、风险和参考写 `atm_record`。
 5. 工作中发现独立事项时创建新 WorkItem，并传 `discovered_from`（已有任务 key，或同批的 `client_ref` / 序号）记录来源；不要把它误写成阻塞依赖，也不要顺手扩大范围。
 6. 如果当前任务实际过大，停止继续塞入同一任务，回到 `atm-plan` 拆分剩余工作。
