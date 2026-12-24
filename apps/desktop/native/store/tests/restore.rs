@@ -2345,3 +2345,38 @@ fn a_synced_project_or_knowledge_base_cannot_be_restored_by_scope() {
     let n: i64 = i(&w, "SELECT count(*) FROM sync_outbox", &[]);
     assert_eq!(n, 0, "a restore is never captured");
 }
+
+/// 按项目恢复：本机的搁置留着，重插的旧进展不算动静。
+#[test]
+fn a_project_restore_keeps_the_shelf() {
+    let w = world("restore-shelf");
+    let id = task(&w, "PA", "alpha", "op-1", None, T0);
+    let own = id.clone();
+    w.store
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO progress_updates (project_id, id, work_item_id, summary, summary_hash, actor, created_at)
+                 VALUES ('PA', 'U1', ?1, '进展', 'h', 'USER', ?2)",
+                params![own, T0],
+            )
+        })
+        .unwrap();
+    let b = backup(&w);
+    w.store
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO work_item_shelf (project_id, work_item_id, state, source, at) VALUES ('PA', ?1, 'SHELVED', 'USER', ?2)",
+                params![id, T2],
+            )
+        })
+        .unwrap();
+    restore_project(&w.store, &b, "PA", &opts(&w)).unwrap();
+    assert_eq!(
+        i(
+            &w,
+            "SELECT count(*) FROM work_item_shelf WHERE state = 'SHELVED'",
+            &[]
+        ),
+        1
+    );
+}

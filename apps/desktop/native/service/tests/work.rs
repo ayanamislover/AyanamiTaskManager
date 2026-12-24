@@ -997,7 +997,21 @@ fn w035_c13_c14_edit() {
 #[test]
 fn w036_w006_move() {
     let w = world("move");
-    let p1 = w.task("P1");
+    // 有验收条件：子任务做完后 P1 不自动收口（ATM-T-1335），看得到派生进度。
+    let p1 = w
+        .create_as(
+            &agent(),
+            Some("S1"),
+            vec![CreateItem {
+                acceptance: vec!["验收".into()],
+                ..item("P1")
+            }],
+        )
+        .unwrap()
+        .result["items"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let p2 = w.task("P2");
     let t = w
         .create_as(
@@ -1835,7 +1849,21 @@ fn w080_create_receipt_and_created_payload() {
 #[test]
 fn w105_w113_a_finished_child_stales_the_parent_version() {
     let w = world("stale-parent");
-    let parent = w.task("P");
+    // 有验收条件：子任务做完后父任务留着等核对，不自动收口（ATM-T-1335）。
+    let parent = w
+        .create_as(
+            &agent(),
+            Some("S1"),
+            vec![CreateItem {
+                acceptance: vec!["验收".into()],
+                ..item("P")
+            }],
+        )
+        .unwrap()
+        .result["items"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let child = w
         .create_as(
             &agent(),

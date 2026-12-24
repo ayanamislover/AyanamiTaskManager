@@ -76,7 +76,9 @@
         "edit",
         "checklist",
         "review_request",
-        "review_submit"
+        "review_submit",
+        "shelve",
+        "unshelve"
       ]
     }
   ]

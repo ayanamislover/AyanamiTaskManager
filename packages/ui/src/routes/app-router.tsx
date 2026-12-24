@@ -13,6 +13,7 @@ import { ProjectPage } from "../features/project.js";
 import { ProjectsPage } from "../features/projects.js";
 import { QuickPage } from "../features/quick.js";
 import { SettingsPage } from "../features/settings.js";
+import { ShelfPage } from "../features/shelf.js";
 import { GlobalTimelinePage, TimelineEventRow } from "../features/timeline.js";
 import { KnowledgePage, type KnowledgeDraftSeed } from "../features/knowledge.js";
 import { VaultPage } from "../features/vault.js";
@@ -139,6 +140,15 @@ function routePage(
           <TasksAcrossProjects client={client} projects={projects} mode="blocked" onTask={onTask} />
         )}
       </>
+    );
+  if (route === "shelf")
+    return projectsPending ? (
+      <>
+        <PageHead title={t.shell.nav.shelf} description={t.overview.shelf.description} />
+        {awaitingProjects}
+      </>
+    ) : (
+      <ShelfPage client={client} projects={projects} onTask={onTask} notify={notify} />
     );
   if (route === "agents")
     return projectsPending ? (

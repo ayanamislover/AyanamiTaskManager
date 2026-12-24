@@ -70,6 +70,8 @@ fn project_title(kind: &str, asks_user: bool) -> Option<&'static str> {
 pub struct Notice {
     pub title: String,
     pub body: String,
+    /// 点了通知打开哪个任务：`(项目代码, 任务 key)`；说的不是某个任务时为 None（ATM-T-1330）。
+    pub task: Option<(String, String)>,
 }
 
 /// 托盘要画的那部分（待安装的更新由宿主自己补）。
@@ -177,10 +179,18 @@ impl Observer {
                 Some(Notice {
                     title: crate::i18n::NOTICE_BACKUP_FAILED.get().into(),
                     body: event.summary.clone(),
+                    task: None,
                 })
             }
             Some(project) => {
                 if !project.active {
+                    return None;
+                }
+                // 用户刚回了话：同一个任务接着再问，照样提醒。
+                if event.kind == "work.replied" {
+                    let task = event.key.as_deref().unwrap_or_default();
+                    self.dedup
+                        .remove(&format!("{}:work.waiting:true:{task}", project.code));
                     return None;
                 }
                 let title = project_title(&event.kind, event.asks_user)?;
@@ -222,6 +232,11 @@ impl Observer {
                 Some(Notice {
                     title: format!("{} · {title}", project.code),
                     body,
+                    task: event
+                        .key
+                        .clone()
+                        .filter(|_| event.kind.starts_with("work."))
+                        .map(|key| (project.code.clone(), key)),
                 })
             }
         }

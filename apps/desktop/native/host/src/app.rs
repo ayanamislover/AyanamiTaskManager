@@ -123,6 +123,8 @@ pub enum UserEvent {
     Ping,
     /// 观察器（W5f）：要弹的通知、托盘计数的变化、或一轮读失败。
     Observed(Observation),
+    /// 点了任务的通知（ATM-T-1330）：打开窗口并跳到这个任务，`task:<项目代码>:<任务 key>`。
+    OpenTask(String),
     /// 托盘切换通知方式的写入结束了（成功时观察器会随后推来新的托盘快照）。
     ModeSet(Result<(), String>),
     /// 待安装的版本变了（W5g）：刷托盘，有了新版本时按通知方式提示。
@@ -881,6 +883,7 @@ impl App {
             }
             UserEvent::Ping => self.pulse.beat(),
             UserEvent::Observed(observation) => self.on_observed(observation),
+            UserEvent::OpenTask(route) => self.request_show(Some(&route), target),
             UserEvent::UpdatePending(version) => self.on_update_pending(version),
             UserEvent::InstallUpdate(manifest) => self.install_update(&manifest),
             UserEvent::HostReply {
@@ -972,7 +975,14 @@ impl App {
     fn on_observed(&mut self, observation: Observation) {
         match observation {
             Observation::Notice(notice) => {
-                crate::notify::show(&self.layout.v3_root, &notice.title, &notice.body)
+                let on_click = notice.task.map(|(project, key)| {
+                    let proxy = self.proxy.clone();
+                    Box::new(move || {
+                        let _ =
+                            proxy.send_event(UserEvent::OpenTask(format!("task:{project}:{key}")));
+                    }) as crate::notify::OnClick
+                });
+                crate::notify::show(&self.layout.v3_root, &notice.title, &notice.body, on_click)
             }
             Observation::Tray(counts) => {
                 self.snapshot.blocked = counts.blocked;
@@ -1053,6 +1063,7 @@ impl App {
                 &self.layout.v3_root,
                 i18n::UPDATE_TOAST_TITLE.get(),
                 &i18n::update_toast_body(&version),
+                None,
             );
         }
     }
@@ -1652,11 +1663,7 @@ impl App {
         let _ = self.proxy.send_event(UserEvent::Second(Command::Show));
     }
 
-    fn request_show(
-        &mut self,
-        route: Option<&'static str>,
-        target: &EventLoopWindowTarget<UserEvent>,
-    ) {
+    fn request_show(&mut self, route: Option<&str>, target: &EventLoopWindowTarget<UserEvent>) {
         self.show_pending = true;
         // An explicit destination (tray menu, NAVIGATE) beats the route saved at close.
         if let Some(route) = route {

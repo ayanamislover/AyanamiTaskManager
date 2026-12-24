@@ -4,11 +4,14 @@
 //! keeps per-app notification settings under it, so the user's choices survive the move
 //! off Electron. Text goes into the toast XML escaped; nothing else from the core does.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::path::Path;
 
 use windows::Data::Xml::Dom::XmlDocument;
+use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
-use windows::core::HSTRING;
+use windows::core::{HSTRING, IInspectable};
 
 use crate::win::APP_USER_MODEL_ID;
 
@@ -36,19 +39,44 @@ pub fn toast_xml(title: &str, body: &str) -> String {
     )
 }
 
-fn show_toast(title: &str, body: &str) -> windows::core::Result<()> {
+/// 点了通知要做的事。在系统的线程上调用。
+pub type OnClick = Box<dyn Fn() + Send + 'static>;
+
+/// 点击回调挂在通知对象上：对象放掉了，点它就没有反应。留住最近这么多条。
+const KEPT: usize = 16;
+
+thread_local! {
+    static SHOWN: RefCell<VecDeque<ToastNotification>> = const { RefCell::new(VecDeque::new()) };
+}
+
+fn show_toast(title: &str, body: &str, on_click: Option<OnClick>) -> windows::core::Result<()> {
     let document = XmlDocument::new()?;
     document.LoadXml(&HSTRING::from(toast_xml(title, body)))?;
     let toast = ToastNotification::CreateToastNotification(&document)?;
     let notifier =
         ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_USER_MODEL_ID))?;
-    notifier.Show(&toast)
+    if let Some(on_click) = on_click {
+        toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
+            move |_, _| {
+                on_click();
+                Ok(())
+            },
+        ))?;
+    }
+    notifier.Show(&toast)?;
+    SHOWN.with_borrow_mut(|kept| {
+        kept.push_back(toast);
+        while kept.len() > KEPT {
+            kept.pop_front();
+        }
+    });
+    Ok(())
 }
 
 /// Logs the outcome either way, never the text (task titles stay out of the log), so
 /// whether a toast actually reached Windows can be checked.
-pub fn show(data_dir: &Path, title: &str, body: &str) {
-    match show_toast(title, body) {
+pub fn show(data_dir: &Path, title: &str, body: &str, on_click: Option<OnClick>) {
+    match show_toast(title, body, on_click) {
         Ok(()) => crate::log(data_dir, "toast shown"),
         Err(error) => crate::log(data_dir, &format!("toast failed: {error}")),
     }

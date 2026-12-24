@@ -95,5 +95,6 @@ export const reconcile: Messages<typeof zh> = {
     verificationRequired: "This task has to be reviewed first",
     stateInvalid: "It can't be completed from its current status",
     unmet: "Some completion conditions aren't met",
+    separator: "; ",
   },
 };

@@ -1708,6 +1708,9 @@ fn validate_end(r: &EndRequest) -> Result<(), DomainError> {
     bounded("retirement_reason", r.retirement_reason.as_deref(), 500)
 }
 
+/// 收工时没写下一步，交接里填的那句：等于没说。
+pub(crate) const DEFAULT_NEXT: &str = "继续当前任务";
+
 /// 释放 session 持有的领取（end、强制关闭共用；02 §2.6、§2.8；00 02 C-06：CLAIMED 回 READY 时连 assignee 一起清）。
 /// 返回释放的任务 `(key, version)`。
 fn release(
@@ -2012,7 +2015,7 @@ fn end_action(tx: &Transaction<'_>, ctx: &WriteCtx, r: &EndRequest) -> Result<Va
         let next_action = r
             .next
             .first()
-            .map_or("继续当前任务".to_owned(), |n| js_trim(n).to_owned());
+            .map_or(DEFAULT_NEXT.to_owned(), |n| js_trim(n).to_owned());
         for item in open {
             let id = store_events::ulid(tx).map_err(db)?;
             tx.execute(

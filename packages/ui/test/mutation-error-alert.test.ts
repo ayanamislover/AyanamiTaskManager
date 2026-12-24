@@ -53,6 +53,22 @@ describe("MutationErrorAlert", () => {
     expect(bounded).not.toContain("x".repeat(500));
   });
 
+  it("完成被闸门拒绝时说清差什么，不照搬写给 Agent 的那句", () => {
+    const refused = Object.assign(new Error("任务尚未满足完成条件：按 reasons 逐条处理"), {
+      code: "COMPLETION_GATE_FAILED",
+      details: {
+        reasons: [
+          { code: "CHECKLIST_INCOMPLETE", checklist_id: "c1", status: "TODO" },
+          { code: "CHILD_INCOMPLETE", task_key: "ATM-T-9", status: "READY" },
+        ],
+      },
+    });
+    const markup = renderToStaticMarkup(createElement(MutationErrorAlert, { error: refused }));
+    expect(markup).toContain("还有 1 条检查项没完成");
+    expect(markup).toContain("子任务 ATM-T-9 还没结束");
+    expect(markup).not.toContain("reasons");
+  });
+
   it("递归覆盖所有 production useMutation，且不再手写 mutation 错误框", () => {
     const mutationFiles = productionTsx().filter((file) => mutationNames(file.source).length);
     expect(mutationFiles.length).toBeGreaterThanOrEqual(10);

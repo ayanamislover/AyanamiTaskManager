@@ -36,6 +36,15 @@ export const samples: SamplesOf<typeof zh> = {
       [3, 0],
     ],
   },
+  shelf: {
+    pickTask: [["ATM-T-1", "Ship it"]],
+    selectAll: [[1], [12]],
+    selected: [[1], [12]],
+    completeConfirm: { title: [[1], [12]] },
+    cancelPrompt: { title: [[1], [12]] },
+    done: [[1], [12]],
+    failed: [[1], [12]],
+  },
   quickPage: {
     updated: [["Dec 8, 14:05"]],
     promoted: [["ATM"]],

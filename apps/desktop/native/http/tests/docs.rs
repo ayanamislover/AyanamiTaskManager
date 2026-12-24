@@ -502,7 +502,7 @@ fn task_patch_operations() -> String {
     let old: Vec<&str> = COMPOSITE
         .iter()
         .copied()
-        .filter(|op| !tools::OPERATIONS.contains(op))
+        .filter(|op| op.starts_with("checklist") && !tools::OPERATIONS.contains(op))
         .collect();
     out.push_str(&format!(
         "\n只能单条的操作不放进多条的 `items`，也不收 `takeover_stale`。旧名 {} 照收，等同于 `checklist`（按条数分派）。\n",
@@ -562,6 +562,18 @@ const ACK_EXTRA: &[(&str, &str)] = &[
         "自动补了 `start` 时出现：`[{task_key, operations}]`。",
     ),
     (
+        "replies",
+        "用户在 ATM 窗口里回复了这个任务，你还没看过：`[{task_key, question, reply, at}]`，`reply` 是原话。只给一次；没动任务之前在 brief 的 `replies` 里也看得到（截短的）。",
+    ),
+    (
+        "parents_closed",
+        "这次写入让父任务的子任务全部结束，父任务没有验收条件，已一并自动完成：`[{task_key, title}]`，逐级向上。之后再给它建子任务会自动重新打开。",
+    ),
+    (
+        "parents_ready",
+        "子任务全部结束、父任务等你核对：`[{task_key, title, acceptance, acceptance_total, next}]`。满足就照 `next` 发 `complete`（带 `evidence`）。带 `handoff_next` 的，是上次收工留下的下一步，做完再关；没有 `next` 说明用户刚在它上面回了话，先照 `replies` 做（评审提交的回执不带，留给接着做的会话）。",
+    ),
+    (
         "refs",
         "`atm_task_create`：本批序号（`\"1\"` 起）与 `client_ref` 到任务 key 的对照。",
     ),
@@ -584,7 +596,7 @@ const ACK_EXTRA: &[(&str, &str)] = &[
 ];
 
 /// 不靠一次简单调用就能触发的字段（有各自的专门用例），不要求在样本里出现。
-const ACK_UNSAMPLED: &[&str] = &["merges"];
+const ACK_UNSAMPLED: &[&str] = &["merges", "replies"];
 
 const ENTITY_FIELDS: &[&str] = &[
     "entity_type",
@@ -682,7 +694,37 @@ fn mutation_ack(w: &World) -> String {
         "atm_task_create",
         json!({"session": w.session, "items": (0..13).map(|i| json!({"title": format!("批{i}")})).collect::<Vec<_>>()}),
     ));
-    let samples = [&created, &example, &adjusted, &deprecated, &progress, &many];
+    // 子任务做完：没有验收条件的父任务自动关（parents_closed），有的交回来核对（parents_ready）。
+    let tree = ok(&call(
+        w,
+        "core",
+        "atm_task_create",
+        json!({"session": w.session, "items": [
+            {"title": "父甲"}, {"title": "子甲", "parent": "1"},
+            {"title": "父乙", "acceptance": ["门禁全绿"]}, {"title": "子乙", "parent": "3"}]}),
+    ));
+    let closeout = ok(&call(
+        w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "items": [
+            {"task_key": tree["refs"]["2"], "operation": "complete"},
+            {"task_key": tree["refs"]["4"], "operation": "complete"}]}),
+    ));
+    assert_eq!(closeout["parents_closed"][0]["task_key"], tree["refs"]["1"]);
+    assert_eq!(
+        closeout["parents_ready"][0]["next"],
+        json!({"task_key": tree["refs"]["3"], "operation": "complete"})
+    );
+    let samples = [
+        &created,
+        &example,
+        &adjusted,
+        &deprecated,
+        &progress,
+        &many,
+        &closeout,
+    ];
 
     let fixed: BTreeSet<String> = ACK_FIXED.iter().map(|(k, _)| k.to_string()).collect();
     let extra: BTreeSet<String> = ACK_EXTRA.iter().map(|(k, _)| k.to_string()).collect();

@@ -164,7 +164,7 @@ describe("UI foundation boundaries", () => {
     for (const call of [
       "const [route, setRoute] = useAppRouteState();",
       "useRouteHash(route);",
-      "useDesktopRouteNavigation(desktop, setRoute);",
+      "useDesktopRouteNavigation(desktop, setRoute, openTask);",
       "useAppShortcuts(route, setRoute, setPalette);",
       "appRouteTitle(route, selectedProject?.name, t)",
     ]) {

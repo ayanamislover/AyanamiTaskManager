@@ -10,8 +10,9 @@ const sourceRoot = join(process.cwd(), "packages", "ui", "src");
 const routeContracts = {
   initial: /useState<Route>\(\(\) => \(location\.hash\.slice\(1\) as Route\) \|\| "overview"\)/u,
   hashWrite: /useEffect\(\(\) => \{\s*location\.hash = route;\s*\}, \[route\]\)/u,
+  // 普通地址当页面；`task:` 开头的是点了通知，打开那个任务（ATM-T-1330）。订阅只随宿主建一次。
   desktopNavigate:
-    /useEffect\(\(\) => desktop\?\.onNavigate\?\.\(\(next\) => setRoute\(next as Route\)\), \[desktop\]\)/u,
+    /desktop\?\.onNavigate\?\.\(\(next\) => \{\s*const task = taskFromRoute\(next\);\s*if \(task\) open\.current\(task\.project, task\.key\);\s*else setRoute\(next as Route\);\s*\}\),\s*\[desktop\]/u,
 } as const;
 
 const shortcutContracts = {

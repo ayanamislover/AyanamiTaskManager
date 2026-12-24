@@ -45,7 +45,10 @@ fn title_of(kind: &str) -> Option<&'static str> {
         "work.relations_changed" => "调整任务关系",
         "work.released" => "释放任务",
         "work.reopened" => "重新打开任务",
+        "work.replied" => "回复 Agent",
+        "work.shelved" => "搁置任务",
         "work.started" => "开始任务",
+        "work.unshelved" => "取消搁置",
         "work.updated" => "更新任务",
         "work.verification_requested" => "请求任务验收",
         "work.waiting" => "任务进入等待",
@@ -123,6 +126,14 @@ fn work_detail(kind: &str, key: &str, payload: &Map<String, Value>) -> String {
         "work.waiting" => format!("{label} 进入等待{}", colon(summary)),
         "work.cancelled" => format!("取消任务 {label}"),
         "work.reopened" => format!("重新打开 {label}"),
+        "work.replied" => format!("回复 {label}{}", colon(summary)),
+        "work.shelved" if payload.get("auto") == Some(&Value::Bool(true)) => format!(
+            "自动搁置 {} 个 {} 天没动过的任务",
+            payload.get("count").and_then(Value::as_i64).unwrap_or(0),
+            payload.get("days").and_then(Value::as_i64).unwrap_or(0)
+        ),
+        "work.shelved" => format!("搁置 {label}"),
+        "work.unshelved" => format!("取消搁置 {label}"),
         "work.moved" => format!("移动任务 {label}"),
         "work.readied" => format!("{label} 从待办转为就绪"),
         "work.relations_changed" => {
@@ -358,6 +369,13 @@ pub(crate) fn facts(kind: &str, actor: &str, payload: &Map<String, Value>) -> Va
             out.insert(k.into(), Value::from(n));
         }
     }
+    // 自动搁置：一条事件说一批（ATM-T-1336）。
+    if kind == "work.shelved" && payload.get("auto") == Some(&Value::Bool(true)) {
+        out.insert("auto".into(), Value::Bool(true));
+        if let Some(n) = payload.get("count").and_then(Value::as_i64) {
+            out.insert("count".into(), Value::from(n));
+        }
+    }
     if let Some(dirty) = payload.get("dirty").and_then(Value::as_bool) {
         out.insert("dirty".into(), Value::Bool(dirty));
     }
@@ -402,6 +420,25 @@ mod tests {
             Some("claude"),
             payload.as_object().unwrap(),
         )
+    }
+
+    #[test]
+    fn shelving_and_replies_read_as_sentences() {
+        let auto = json!({ "auto": true, "count": 12, "days": 30 });
+        let e = p("work.shelved", auto.clone());
+        assert_eq!(e.detail, "自动搁置 12 个 30 天没动过的任务");
+        assert_eq!(
+            facts("work.shelved", "SYSTEM", auto.as_object().unwrap()),
+            json!({ "auto": true, "count": 12 })
+        );
+        let one = json!({ "key": "ATM-T-1", "title": "一", "count": 3 });
+        assert_eq!(p("work.shelved", one.clone()).detail, "搁置 ATM-T-1「一」");
+        assert_eq!(p("work.unshelved", one).detail, "取消搁置 ATM-T-1「一」");
+        let reply = json!({ "key": "ATM-T-1", "title": "一", "summary": "用方案二" });
+        assert_eq!(
+            p("work.replied", reply).detail,
+            "回复 ATM-T-1「一」：用方案二"
+        );
     }
 
     #[test]

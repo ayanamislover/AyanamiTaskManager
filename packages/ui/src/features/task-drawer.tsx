@@ -16,6 +16,7 @@ import { compactPath, Status } from "../presentation.js";
 import { workItemUiActions } from "../task-actions.js";
 import { phaseBadgeLabel, taskProgressPresentation } from "../task-progress.js";
 import { TaskDispatchBadge, TaskDispatchButton } from "./task-dispatch.js";
+import { TaskReplyForm, useReplyDraft } from "./task-reply.js";
 import { TaskReviewSection } from "./task-review.js";
 
 export function TaskDrawer({
@@ -39,6 +40,7 @@ export function TaskDrawer({
   const { t } = i18n;
   const d = t.tasks.drawer;
   // 正在为哪个检查项补证据；null 表示没有展开的输入框。
+  const [draft, setDraft] = useReplyDraft(taskKey);
   const [evidenceDraft, setEvidenceDraft] = useState<{ id: string; text: string } | null>(null);
   const query = useQuery({
     queryKey: ["task", project, taskKey, "full"],
@@ -69,16 +71,23 @@ export function TaskDrawer({
         opId: `ui-patch-${crypto.randomUUID()}`,
         items: [{ taskKey, expectedVersion: Number(query.data!.version), ...input }],
       }),
-    onSuccess: async () => {
+    onSuccess: async (_, input) => {
       await Promise.all([
+        // 总览、搁置页的列表跨项目，键里没有单个项目。
+        queryClient.invalidateQueries({ queryKey: ["tasks", "all"] }),
         queryClient.invalidateQueries({ queryKey: ["tasks", project] }),
         queryClient.invalidateQueries({ queryKey: ["task", project, taskKey] }),
         queryClient.invalidateQueries({ queryKey: ["reconciliation", project] }),
         queryClient.invalidateQueries({ queryKey: ["brief", project] }),
         queryClient.invalidateQueries({ queryKey: ["overview"] }),
       ]);
-      notify(d.notifyUpdated);
+      notify(input.operation === "reply" ? d.reply.sent : d.notifyUpdated);
     },
+    // 回复没收下多半是 Agent 换了问题：读回新的问题，草稿留着。
+    onError: (_, input) =>
+      input.operation === "reply"
+        ? queryClient.invalidateQueries({ queryKey: ["task", project, taskKey] })
+        : undefined,
   });
   const check = useMutation({
     mutationFn: async (input: {
@@ -95,6 +104,7 @@ export function TaskDrawer({
       }),
     onSuccess: async () => {
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["tasks", "all"] }),
         queryClient.invalidateQueries({ queryKey: ["task", project, taskKey] }),
         queryClient.invalidateQueries({ queryKey: ["tasks", project] }),
         queryClient.invalidateQueries({ queryKey: ["reconciliation", project] }),
@@ -145,6 +155,8 @@ export function TaskDrawer({
     patch.mutate(input);
   };
   const progress = query.data ? taskProgressPresentation(query.data, i18n) : null;
+  const shelved = Boolean((query.data as Record<string, unknown> | undefined)?.shelvedAt);
+  const closed = ["DONE", "CANCELLED"].includes(String(query.data?.status));
   const phaseBadge =
     progress && query.data ? phaseBadgeLabel(progress, String(query.data.status)) : null;
   return (
@@ -194,6 +206,7 @@ export function TaskDrawer({
               <span className="atm-drawer-status-label">{d.status}</span>
               <Status value={String(query.data!.status)} />
               {phaseBadge ? <span className="atm-badge">{phaseBadge}</span> : null}
+              {shelved ? <span className="atm-badge">{t.tasks.controls.shelved}</span> : null}
               <TaskDispatchBadge client={client} project={project} taskKey={taskKey} />
             </div>
             <div className="atm-actions atm-drawer-actions">
@@ -222,6 +235,16 @@ export function TaskDrawer({
                   {label}
                 </button>
               ))}
+              {closed ? null : (
+                <button
+                  type="button"
+                  className="atm-button"
+                  disabled={patch.isPending}
+                  onClick={() => patch.mutate({ operation: shelved ? "unshelve" : "shelve" })}
+                >
+                  {shelved ? d.unshelve : d.shelve}
+                </button>
+              )}
               <TaskDispatchButton
                 client={client}
                 project={project}
@@ -280,6 +303,21 @@ export function TaskDrawer({
                 >
                   {d.blocker[progress!.blocker.kind](progress!.blocker.text)}
                 </div>
+              ) : null}
+              {query.data!.status === "WAITING_USER" || draft ? (
+                <TaskReplyForm
+                  task={taskKey}
+                  question={String(query.data!.waitingFor ?? "")}
+                  draft={draft}
+                  onDraft={setDraft}
+                  pending={patch.isPending}
+                  onSend={({ text, question }, settle) =>
+                    patch.mutate(
+                      { operation: "reply", reply: text.trim(), waitingFor: question },
+                      settle,
+                    )
+                  }
+                />
               ) : null}
             </section>
             <section className="atm-section">

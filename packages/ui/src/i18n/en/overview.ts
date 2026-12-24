@@ -94,6 +94,31 @@ export const overview: Messages<typeof zh> = {
     },
     unassigned: "Unassigned",
   },
+  shelf: {
+    description: "Tasks set aside for now. Any change brings one back.",
+    found: "nothing on the shelf",
+    emptyTitle: "Nothing on the shelf",
+    emptyText: "Tasks nobody has touched for a month move here by themselves.",
+    pick: "Select",
+    pickTask: (key, title) => `Select ${key}: ${title}`,
+    selectAll: (count) => `Select all ${count}`,
+    selected: (count) => `${count} selected`,
+    projectFilter: "Filter by project",
+    allProjects: "All projects",
+    unshelve: "Restore",
+    complete: "Complete",
+    cancel: "Cancel task",
+    completeConfirm: {
+      title: (count) => `Complete ${plural(count, { one: "# task", other: "# tasks" })}`,
+      message: "Are all of these done?",
+    },
+    cancelPrompt: {
+      title: (count) => `Cancel ${plural(count, { one: "# task", other: "# tasks" })}`,
+      label: "Reason",
+    },
+    done: (count) => `${plural(count, { one: "# task", other: "# tasks" })} updated`,
+    failed: (count) => `${plural(count, { one: "# task", other: "# tasks" })} couldn't be updated`,
+  },
   quickPage: {
     title: "Quick tasks",
     description:

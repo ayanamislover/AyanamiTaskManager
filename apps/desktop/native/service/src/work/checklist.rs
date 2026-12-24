@@ -517,6 +517,7 @@ pub(crate) fn single(w: &mut Work<'_>, req: &ChecklistSingle) -> Result<Value, D
             "message": "checklist 的 expected_version 已改名为 expected_checklist_version（比的是检查项自己的版本）",
         }]);
     }
+    super::reply::attach(w, std::slice::from_ref(&task.id), &mut result)?;
     Ok(result)
 }
 
@@ -702,14 +703,16 @@ pub(crate) fn batch(w: &mut Work<'_>, req: &ChecklistBatch) -> Result<Value, Dom
     op_note(w, &task, &key, req.note.as_deref())?;
     w.finish()?;
     let view = w.view(&task.id)?;
-    Ok(json!({
+    let mut result = json!({
         "taskKey": key,
         "checklist": views,
         "taskProgress": view["progress"],
         "taskVersion": view["version"],
         "updatedCount": planned.len(),
         "sequence": w.sequence,
-    }))
+    });
+    super::reply::attach(w, std::slice::from_ref(&task.id), &mut result)?;
+    Ok(result)
 }
 
 fn batch_rejected(

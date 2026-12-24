@@ -48,9 +48,15 @@ export const EMPTY_PROJECT_TASK_FILTERS: ProjectTaskFilters = {
   progressSource: "",
 };
 
+/** 状态筛选里的「已搁置」：不是任务状态，是另一个维度。 */
+export const SHELVED_FILTER = "SHELVED";
+
 export function filterProjectTasks(tasks: any[], filters: ProjectTaskFilters): any[] {
   return tasks.filter((task: any) => {
-    if (filters.status && task.status !== filters.status) return false;
+    // 搁置的平时不列，选了「已搁置」才只列它们（ATM-T-1336）。
+    if (Boolean(task.shelvedAt) !== (filters.status === SHELVED_FILTER)) return false;
+    if (filters.status && filters.status !== SHELVED_FILTER && task.status !== filters.status)
+      return false;
     if (filters.assignee && task.assigneeAgentId !== filters.assignee) return false;
     if (filters.milestone && task.milestoneId !== filters.milestone) return false;
     if (filters.blockedOnly && !task.blockedReason && task.status !== "BLOCKED") return false;
@@ -255,6 +261,7 @@ function ProjectTaskFilterBar({
           { value: "", label: c.allStatuses },
           // 工作项的全部状态，顺序与目录 `status.workItem` 一致。
           ...Object.entries(t.status.workItem).map(([key, label]) => ({ value: key, label })),
+          { value: SHELVED_FILTER, label: c.shelved },
         ]}
         onChange={(status) => patch({ status })}
       />

@@ -27,8 +27,8 @@ use atm_service::read::BeginBrief;
 use atm_service::session::{BeginRequest, EndRequest, Outcome, Resume};
 use atm_service::work::{
     ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle, CompleteChecklist, CreateItem,
-    EditFields, ExpectedFields, NewChecklist, PatchItem, ReviewRequest, ReviewSubmit, Target,
-    Verdict, VerifyAndComplete,
+    EditFields, ExpectedFields, NewChecklist, PatchItem, ReplyRequest, ReviewRequest, ReviewSubmit,
+    ShelveRequest, Target, Verdict, VerifyAndComplete,
 };
 use atm_service::write::Written;
 use serde_json::{Map, Value, json};
@@ -315,6 +315,49 @@ impl Surface {
                     .map(|x| json!({"task_key": x["taskKey"], "operations": x["operations"]}))
                     .collect();
                 m.insert("auto_applied".into(), Value::Array(auto));
+            }
+            // ATM-T-1338：用户在 ATM 里写的回复，第一次动这个任务时交给 Agent。
+            if let Some(Value::Array(replies)) = r.get("replies") {
+                let replies: Vec<Value> = replies
+                    .iter()
+                    .map(|x| {
+                        json!({"task_key": x["key"], "question": x["question"],
+                               "reply": x["reply"], "at": x["at"]})
+                    })
+                    .collect();
+                m.insert("replies".into(), Value::Array(replies));
+            }
+            // ATM-T-1335：最后一个子任务结束时父任务的去向。
+            if let Some(Value::Array(closed)) = r.get("parentsClosed") {
+                let closed: Vec<Value> = closed
+                    .iter()
+                    .map(|x| json!({"task_key": x["taskKey"], "title": x["title"]}))
+                    .collect();
+                m.insert("parents_closed".into(), Value::Array(closed));
+            }
+            if let Some(Value::Array(ready)) = r.get("parentsReady") {
+                let ready: Vec<Value> = ready
+                    .iter()
+                    .map(|x| {
+                        let mut v = json!({
+                            "task_key": x["taskKey"],
+                            "title": x["title"],
+                            "acceptance": x["acceptance"],
+                            "acceptance_total": x["acceptanceTotal"],
+                        });
+                        if let Some(next) = x.get("handoffNext") {
+                            v["handoff_next"] = next.clone();
+                        }
+                        if x.get("replied").is_none() {
+                            v["next"] = json!({"task_key": x["taskKey"], "operation": "complete"});
+                            if let Some(version) = x.get("version") {
+                                v["next"]["expected_version"] = version.clone();
+                            }
+                        }
+                        v
+                    })
+                    .collect();
+                m.insert("parents_ready".into(), Value::Array(ready));
             }
             // R11 P2-4：client_ref → key 与新检查项的 id。
             if operation == "work.create.batch" {
@@ -622,6 +665,24 @@ impl Surface {
             }
             op @ ("checklist" | "checklist_single" | "checklist_batch") => {
                 self.checklist(p, &place, &first, op, flat)
+            }
+            "reply" => {
+                let req = ReplyRequest {
+                    task_key: first.str("task_key").unwrap_or_default(),
+                    text: first.str("reply").unwrap_or_default(),
+                    question: first.str("waiting_for"),
+                };
+                let written = self.svc.reply_work_item(p, &place.target, req)?;
+                self.ack(&place, "work.reply", &written)
+            }
+            op @ ("shelve" | "unshelve") => {
+                let req = ShelveRequest {
+                    task_key: first.str("task_key").unwrap_or_default(),
+                    shelve: op == "shelve",
+                    note: first.str("note"),
+                };
+                let written = self.svc.shelve_work_item(p, &place.target, req)?;
+                self.ack(&place, "work.shelve", &written)
             }
             _ => {
                 let list = items
@@ -1043,6 +1104,9 @@ pub const COMPOSITE: &[&str] = &[
     "checklist",
     "checklist_single",
     "checklist_batch",
+    "shelve",
+    "unshelve",
+    "reply",
 ];
 
 /// 每条 item 都能写的字段。`note` 记成这个任务的一条进度（review_request 的是重新评估）：有的操作收、有的不收，
@@ -1061,6 +1125,7 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
         "block" => (&["blocked_reason"], &["blocked_reason"]),
         "wait_agent" | "wait_user" => (&["waiting_for"], &["waiting_for"]),
         "complete" => (&["evidence", "checklist"], &[]),
+        "reply" => (&["reply", "waiting_for"], &["reply"]),
         "cancel" => (&["cancel_reason", "duplicate_of", "superseded_by"], &[]),
         "edit" => (
             &[

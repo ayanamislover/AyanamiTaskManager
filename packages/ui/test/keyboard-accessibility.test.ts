@@ -91,10 +91,10 @@ describe("keyboard accessibility primitives", () => {
       /const openTaskInPlace = \(project: string, key: string\) => setDrawer\(\{ project, key \}\)/u,
     );
     expect(app).toContain("onTask={openTaskInPlace}");
-    // 总览「等你处理」、活动任务、阻塞与等待、Agent 卡片的当前任务四处都原地打开抽屉。
-    expect(inPlaceBindings(router)).toBe(4);
+    // 总览「等你处理」、活动任务、阻塞与等待、搁置、Agent 卡片的当前任务五处都原地打开抽屉。
+    expect(inPlaceBindings(router)).toBe(5);
     expect(inPlaceBindings(router.replace("onTask={onTask}", "onTask={() => undefined}"))).not.toBe(
-      4,
+      5,
     );
   });
 

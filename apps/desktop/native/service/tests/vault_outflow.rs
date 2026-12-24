@@ -229,7 +229,14 @@ fn a_known_value_is_found_nowhere_but_in_ciphertext() {
         "{paths:?}"
     );
     for p in paths.iter().filter(|p| **p != keyring) {
-        let bytes = std::fs::read(p).unwrap();
+        // 库正开着：碰上 SQLite 加锁的那一瞬读不到，等一下再读。
+        let bytes = (0..40)
+            .find_map(|_| {
+                std::fs::read(p)
+                    .map_err(|_| std::thread::sleep(std::time::Duration::from_millis(50)))
+                    .ok()
+            })
+            .unwrap_or_else(|| std::fs::read(p).unwrap());
         assert_eq!(find(&bytes, &all), None, "{}", p.display());
     }
     // 2. 项目包解开之后（zip 是压缩的，按条目逐个查）。

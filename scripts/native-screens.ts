@@ -293,6 +293,7 @@ async function shots(page: Page): Promise<void> {
         [ui.shell.nav.my, "my"],
         [ui.shell.nav.quick, "quick"],
         [ui.shell.nav.blockers, "blockers"],
+        [ui.shell.nav.shelf, "shelf"],
         [ui.shell.nav.agents, "agents"],
         [ui.shell.nav.timeline, "timeline"],
       ] as const)

@@ -112,7 +112,8 @@ impl Service {
                         "SELECT COALESCE(SUM(CASE WHEN w.status = 'BLOCKED' THEN 1 ELSE 0 END), 0),
                                 COALESCE(SUM(CASE WHEN w.status = 'WAITING_USER' THEN 1 ELSE 0 END), 0)
                          FROM work_items w JOIN projects p ON p.id = w.project_id
-                         WHERE p.lifecycle <> 'TRASHED'",
+                         WHERE p.lifecycle <> 'TRASHED' AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh
+                           WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id AND sh.state = 'SHELVED')",
                         [],
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
