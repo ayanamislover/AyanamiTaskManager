@@ -36,6 +36,10 @@ windows-sys = { workspace = true, features = [
   "Win32_System_Threading",
 ] }
 
+# 冻结源库的字节锁（`detached`）。
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # 多台电脑同步的参考模型（WI-04）：应用器与模型的随机比对（`tests/sync_apply_model.rs`）。
 atm-sync-model = { path = "../sync-model" }

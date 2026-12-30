@@ -2236,10 +2236,13 @@ fn a_sweep_round_is_bounded_and_the_chosen_backup_is_reinstated_anyway() {
         b.dir.join("atm.sqlite").is_file(),
         "the chosen backup is back"
     );
-    // 恢复里那一轮只清了 SWEEP_MAX_ENTRIES 条孤儿。
-    assert_eq!(
-        withdrawn_pending(&w.backups),
-        (orphans - SWEEP_MAX_ENTRIES, PendingCount::Exact)
+    // 恢复里那一轮只清了 SWEEP_MAX_ENTRIES 条孤儿。别的文件系统列目录不保证次序：选中的那份可能也占掉这一轮的一条。
+    let (left, count) = withdrawn_pending(&w.backups);
+    let expected = orphans - SWEEP_MAX_ENTRIES;
+    assert_eq!(count, PendingCount::Exact);
+    assert!(
+        left == expected || (cfg!(not(windows)) && left == expected + 1),
+        "{left}"
     );
 
     let round = sweep_withdrawn(&w.store, &w.backups).unwrap();

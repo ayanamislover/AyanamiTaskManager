@@ -1,6 +1,8 @@
 //! 派单器（2.x `test/dispatcher.test.ts`、`cancel.test.ts`、`closing.test.ts`、`auth.test.ts`）：用例真的拉起
 //! `atm-fake-claude.exe`，核对参数、stdin、工作目录、日志、环境剥离、结局、并发、取消与关闭。
 
+#![cfg(windows)]
+
 mod support;
 
 use std::path::Path;

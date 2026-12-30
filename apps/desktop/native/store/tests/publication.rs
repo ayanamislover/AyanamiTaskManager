@@ -53,6 +53,23 @@ fn a_publication_killed_before_published_is_written_is_finished() {
     }
 }
 
+/// 2.x 没有 Mac 版：Finder 打开过旧根、留下 `.DS_Store`，不等于有 2.x 的数据。
+#[test]
+#[cfg(not(windows))]
+fn a_root_finder_has_opened_is_not_2x_data() {
+    let d = dir("finder");
+    let legacy = d.join("L");
+    std::fs::create_dir_all(&legacy).unwrap();
+    for name in ["ATM_AGENT_GUIDE.md", ".DS_Store"] {
+        std::fs::write(legacy.join(name), "x").unwrap();
+    }
+    let present = cv::legacy_present(&legacy).unwrap();
+    assert_eq!(
+        cv::decide(&Layout::new(d.join("N")), present),
+        Startup::FreshInstall
+    );
+}
+
 /// 隔离在发布物移走之后、或清单副本写好（或只写了一半）时被杀：按记下的目标续做完，发布物、`M`、`A` 都完整地在
 /// 同一个隔离目录里，`N` 里不留半份，随后按全新安装继续。
 #[test]

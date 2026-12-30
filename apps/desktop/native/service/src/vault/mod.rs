@@ -77,7 +77,11 @@ impl Unavailable {
     pub fn error(self) -> DomainError {
         allowed::error(
             ErrorCode::VAULT_UNAVAILABLE,
-            "密钥库当前不可用（Windows 数据保护或本机钥匙不可用），没有做任何改动",
+            if cfg!(windows) {
+                "密钥库当前不可用（Windows 数据保护或本机钥匙不可用），没有做任何改动"
+            } else {
+                "密钥库只在 Windows 上可用，没有做任何改动"
+            },
             Some(self.reason()),
             Vec::new(),
         )

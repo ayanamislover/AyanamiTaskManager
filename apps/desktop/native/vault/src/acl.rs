@@ -1,4 +1,4 @@
-//! 仅当前用户 + SYSTEM 的受保护 ACL（规格 §3.2）：
+//! 仅当前用户 + SYSTEM 的受保护 ACL（规格 §3.2；macOS 上是权限位 0700 / 0600）：
 //! 目录 `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;<用户 SID>)`（带继承标志），文件 `D:P(A;;FA;;;SY)(A;;FA;;;<用户 SID>)`。
 //! `P` 让 DACL 不继承上层目录的 ACE（照开发胶囊 `strictACL`）。
 
@@ -16,41 +16,34 @@ pub fn file_sddl(user_sid: &str) -> String {
 }
 
 /// 给目录设受保护 ACL。
+#[cfg(windows)]
 pub fn protect_dir(path: &Path) -> io::Result<()> {
-    apply(path, &dir_sddl(&current_user_sid()?))
+    imp::apply(path, &dir_sddl(&current_user_sid()?))
 }
 
 /// 给文件设受保护 ACL。
+#[cfg(windows)]
 pub fn protect_file(path: &Path) -> io::Result<()> {
-    apply(path, &file_sddl(&current_user_sid()?))
+    imp::apply(path, &file_sddl(&current_user_sid()?))
 }
 
 #[cfg(windows)]
 pub use imp::{canonical_sddl, current_user_sid, dacl_sddl};
 
-#[cfg(windows)]
-fn apply(path: &Path, sddl: &str) -> io::Result<()> {
-    imp::apply(path, sddl)
+#[cfg(not(windows))]
+pub fn protect_dir(path: &Path) -> io::Result<()> {
+    set_mode(path, 0o700)
 }
 
 #[cfg(not(windows))]
-pub fn current_user_sid() -> io::Result<String> {
-    Err(io::Error::other("ACLs are Windows-only"))
+pub fn protect_file(path: &Path) -> io::Result<()> {
+    set_mode(path, 0o600)
 }
 
 #[cfg(not(windows))]
-fn apply(_: &Path, _: &str) -> io::Result<()> {
-    Err(io::Error::other("ACLs are Windows-only"))
-}
-
-#[cfg(not(windows))]
-pub fn dacl_sddl(_: &Path) -> io::Result<String> {
-    Err(io::Error::other("ACLs are Windows-only"))
-}
-
-#[cfg(not(windows))]
-pub fn canonical_sddl(_: &str) -> io::Result<String> {
-    Err(io::Error::other("ACLs are Windows-only"))
+fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 #[cfg(windows)]

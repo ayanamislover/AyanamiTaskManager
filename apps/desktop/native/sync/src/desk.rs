@@ -147,13 +147,16 @@ fn local<E: std::fmt::Debug>(e: E) -> Failure {
     Failure::Other(format!("本机库读写失败：{e:?}"))
 }
 
-/// 中继报的错里认出「云端满了」（设置页的入口也经它，`desk_admin::public_error`）。
+/// 中继报的错里认出「云端满了」与「这台连不了别处的中继」（设置页的入口也经它，`desk_admin::public_error`）。
 pub fn explain(f: Failure) -> Failure {
     match &f {
         Failure::Relay(RelayError {
             code: RelayErrorCode::InsufficientStorage,
             ..
         }) => Failure::command("DESK_QUOTA_FULL", QUOTA_FULL),
+        Failure::Relay(e) if e.code == RelayErrorCode::Unsupported => {
+            Failure::command("DESK_RELAY_UNSUPPORTED", &e.message)
+        }
         _ => f,
     }
 }

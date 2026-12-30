@@ -132,9 +132,7 @@ fn main() {
                     .filter(|p| !p.is_empty())
                     .map(std::path::PathBuf::from)
             }),
-            transport: Arc::new(atm_runtime::sync::winhttp::WinHttp::new(
-                "AyanamiTaskManager/3.0.0-e2e",
-            )),
+            transport: atm_runtime::sync::transport::native("AyanamiTaskManager/3.0.0-e2e"),
             log: Arc::new(StderrLog),
             base_env: std::env::vars_os().collect(),
             comspec: std::env::var_os("ComSpec").map(std::path::PathBuf::from),

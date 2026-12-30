@@ -111,6 +111,9 @@ pub fn git(cwd: &Path, args: &[&str]) -> Result<String, GitError> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // 下面靠英文原文认「不在仓库里」。
+    #[cfg(unix)]
+    cmd.env("LC_ALL", "C");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -416,6 +419,9 @@ mod tests {
         );
         assert_eq!(link.head.as_deref(), Some(head.as_str()));
 
+        // 盘的根不在任何仓库里：说得出来，不当成命令失败。
+        let top = display_path(root.ancestors().last().unwrap());
+        assert_eq!(git_context(&top).error.as_deref(), Some("NOT_GIT"));
         assert_eq!(
             git_context(&display_path(&root.join("missing")))
                 .error

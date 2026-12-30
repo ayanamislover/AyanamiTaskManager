@@ -509,7 +509,9 @@ mod tests {
     }
 
     /// 刷盘：被短暂占着（不共享写）就等它放开；列出之后消失的文件在整树刷盘里跳过，单个刷盘时照样报错。
+    /// 只有 Windows 有「不共享写」。
     #[test]
+    #[cfg(windows)]
     fn a_briefly_held_file_is_still_flushed_and_a_vanished_one_is_skipped() {
         use std::os::windows::fs::OpenOptionsExt;
         let d = scratch("sync-held");

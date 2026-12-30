@@ -2,22 +2,16 @@
 //! 健康只认 SERVICE_HEALTHY 见证；进度只让等待继续；预算记账落盘，setup 重启后接管同一进程时续算。
 
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crate::ProcessIdentity;
 use crate::procs;
 use crate::service;
+pub use crate::startup::now_ms;
 use crate::startup::{self, ProgressWatch, WaitLedger, WaitPolicy, WaitVerdict};
 
 /// 记账文件的名字（在 txn 目录里）。
 pub const LEDGER_FILE: &str = "start-wait.json";
-
-pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 /// 一次等待的全部输入。
 pub struct Await<'a> {

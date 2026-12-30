@@ -4,6 +4,8 @@
 //! 客户端拉起的桥）；再由用例自己直接拉起一份同路径的副本（父进程不是 Agent 客户端，不算）。两个副本都只跑
 //! 下面的 `bridge_helper`：等停止文件出现就退出。观测本身不起任何进程（静态守卫）。
 
+#![cfg(windows)]
+
 use atm_agents::env::{AgentEnv, Cli};
 use atm_agents::integrations::{Agents, Gate};
 use atm_agents::{AgentError, Settings};

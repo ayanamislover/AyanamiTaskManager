@@ -1,6 +1,8 @@
 //! 宿主重启与请求账本（2.x `residual.test.ts`、`request-ledger.test.ts`、`ledger-recovery.test.ts`；05 M-08）：
 //! 在途会话被新实例接管、身份不符的不碰；同一个命令 ID 只起一次会话；账本坏了设水位线、读不出来 503。
 
+#![cfg(windows)]
+
 mod support;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

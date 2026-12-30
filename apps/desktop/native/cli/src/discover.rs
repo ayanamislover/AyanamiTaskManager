@@ -1,7 +1,7 @@
 //! 找到正在运行的服务（06 §6）：
 //!
 //! 1. `ATM_ENDPOINT` + `ATM_TOKEN` 覆盖，只允许 `http://127.0.0.1[:端口]`；只给一个算错。
-//! 2. 否则读 3.0 根 `N`（`ATM3_DATA_DIR`，否则 `%LOCALAPPDATA%\AyanamiTaskManager3`）的 `runtime\daemon.json`，
+//! 2. 否则读 3.0 根 `N`（[`atm_install_state::startup::v3_root`]）的 `runtime\daemon.json`，
 //!    用 `GET /api/v1/system/status` 在 750 ms 内探活。2.x 根一概不看：3.0 的 CLI 连 2.x 服务会说错话。
 //! 3. 连不上时：只有 atm.exe 在安装布局里（`<安装目录>\resources\atm.exe`，旁边一级有 `AyanamiTaskManager.exe`）
 //!    才用 `--background --agent-wake` 拉起桌面端，轮询 45 s。开发构建与随便拷走的 atm.exe 不拉起任何东西，
@@ -323,11 +323,10 @@ pub fn pid_alive(pid: u32) -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn pid_alive(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
-}
+pub use atm_install_state::procs::pid_alive;
 
 /// `<安装目录>\resources\atm.exe` 旁边一级的 `<安装目录>\AyanamiTaskManager.exe`（与 atm-mcp 同一个位置关系）。
+#[cfg(windows)]
 pub fn desktop_executable(cli: &Path) -> Option<PathBuf> {
     let resources = cli.parent()?;
     if !resources
@@ -338,6 +337,15 @@ pub fn desktop_executable(cli: &Path) -> Option<PathBuf> {
     }
     let desktop = resources.parent()?.join("AyanamiTaskManager.exe");
     desktop.is_file().then_some(desktop)
+}
+
+/// macOS：两者都在 `<名字>.app/Contents` 里（与 atm-mcp 同一个位置关系）；PATH 上的符号链接先解开。
+#[cfg(not(windows))]
+pub fn desktop_executable(cli: &Path) -> Option<PathBuf> {
+    let cli = cli.canonicalize().ok()?;
+    let contents = cli.parent()?.parent()?;
+    let desktop = contents.join("MacOS").join("AyanamiTaskManager");
+    (contents.ends_with("Contents") && desktop.is_file()).then_some(desktop)
 }
 
 /// 隐藏地拉起桌面端（不带窗口、自成进程组），返回拉起了没有。
@@ -357,6 +365,9 @@ fn wake(desktop: &Path) -> bool {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
+    // 自成进程组：终端里按 Ctrl-C 不波及它。
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     command.spawn().is_ok()
 }
 
@@ -439,6 +450,34 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
+    fn only_the_app_it_is_in_is_woken() {
+        let root = scratch_root("app");
+        let contents = root.join("ATM.app").join("Contents");
+        for folder in ["MacOS", "Resources"] {
+            std::fs::create_dir_all(contents.join(folder)).unwrap();
+        }
+        let desktop = contents.join("MacOS").join("AyanamiTaskManager");
+        std::fs::write(&desktop, b"").unwrap();
+        let cli = contents.join("Resources").join("atm");
+        std::fs::write(&cli, b"").unwrap();
+        let desktop = desktop.canonicalize().unwrap();
+        assert_eq!(desktop_executable(&cli), Some(desktop.clone()));
+        let link = root.join("atm");
+        std::os::unix::fs::symlink(&cli, &link).unwrap();
+        assert_eq!(desktop_executable(&link), Some(desktop));
+        // 开发构建旁边就算有同名的目录，也不是应用。
+        for folder in ["debug", "MacOS"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        std::fs::write(root.join("debug").join("atm"), b"").unwrap();
+        std::fs::write(root.join("MacOS").join("AyanamiTaskManager"), b"").unwrap();
+        assert_eq!(desktop_executable(&root.join("debug").join("atm")), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn only_the_installed_layout_wakes_the_desktop() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")

@@ -1,15 +1,53 @@
-//! Windows 显示语言（ADR-018 第 2 节）。用户首选界面语言列表的第一项，失败时退回 `GetUserDefaultUILanguage`。
-//! 不用 `GetUserDefaultLocaleName`：那是区域格式，不是显示语言。
+//! 系统显示语言（ADR-018 第 2 节）。Windows：用户首选界面语言列表的第一项，失败时退回 `GetUserDefaultUILanguage`。
+//! 不用 `GetUserDefaultLocaleName`：那是区域格式，不是显示语言。macOS：「语言与地区」里排第一的语言。
 
-/// 系统显示语言的标签（`zh-CN`、`en-US`…）；两个 API 都失败时为 `None`（调用方按英文处理）。
+/// 系统显示语言的标签（`zh-CN`、`en-US`，macOS 上是 `zh-Hans-CN`…）；读不到为 `None`（调用方按英文处理）。
 #[cfg(windows)]
 pub fn system_language() -> Option<String> {
     preferred().or_else(default_ui)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn system_language() -> Option<String> {
     None
+}
+
+#[cfg(target_os = "macos")]
+pub fn system_language() -> Option<String> {
+    use std::ffi::{CStr, c_char, c_void};
+    const UTF8: u32 = 0x0800_0100;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFLocaleCopyPreferredLanguages() -> *const c_void;
+        fn CFArrayGetCount(array: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
+        fn CFStringGetCString(
+            string: *const c_void,
+            buffer: *mut c_char,
+            size: isize,
+            encoding: u32,
+        ) -> u8;
+        fn CFRelease(object: *const c_void);
+    }
+    let mut buffer = [0u8; 64];
+    // SAFETY: 数组归本函数（Copy 规则），用完释放；取出的字符串只在数组活着时用；缓冲区长度如实给出，成功时以 0 结尾。
+    let read = unsafe {
+        let languages = CFLocaleCopyPreferredLanguages();
+        if languages.is_null() {
+            return None;
+        }
+        let read = CFArrayGetCount(languages) > 0
+            && CFStringGetCString(
+                CFArrayGetValueAtIndex(languages, 0),
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as isize,
+                UTF8,
+            ) != 0;
+        CFRelease(languages);
+        read
+    };
+    let tag = CStr::from_bytes_until_nul(&buffer).ok()?.to_str().ok()?;
+    (read && !tag.is_empty()).then(|| tag.to_owned())
 }
 
 #[cfg(windows)]
@@ -67,9 +105,9 @@ fn default_ui() -> Option<String> {
 mod tests {
     /// 与机器语言无关：只要求读得出一个形如 `xx` / `xx-YY` 的标签。
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn the_system_language_reads_as_a_tag() {
-        let tag = super::system_language().expect("a Windows display language");
+        let tag = super::system_language().expect("a display language");
         let primary = tag.split('-').next().unwrap();
         assert!(
             (2..=3).contains(&primary.len()) && primary.chars().all(|c| c.is_ascii_alphabetic()),

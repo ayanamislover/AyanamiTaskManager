@@ -33,3 +33,7 @@ windows-sys = { workspace = true, features = [
   # procs 的用例：起来的控制台程序有没有可见窗口。
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+# 按 pid 查进程（procs_macos.rs，atm-mcp 桥用同一个文件）。
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

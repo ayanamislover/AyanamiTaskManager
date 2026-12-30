@@ -38,19 +38,33 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// The service compares the birth time this bridge reports with the one it reads itself, so
+/// both compile the same file.
 #[cfg(not(windows))]
-pub fn pid_alive(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
-}
+#[path = "../../install-state/src/procs_macos.rs"]
+pub mod macos;
+#[cfg(not(windows))]
+pub use macos::pid_alive;
 
 /// Where the desktop executable sits relative to this shim:
 /// `<install>\resources\atm-mcp.exe` next to `<install>\AyanamiTaskManager.exe`.
 /// Started through the data root's `current` junction, both paths stay on the junction,
 /// so the woken desktop is always the currently installed version.
+#[cfg(windows)]
 pub fn desktop_executable(shim: &Path) -> Option<PathBuf> {
     let install = shim.parent()?.parent()?;
     let desktop = install.join("AyanamiTaskManager.exe");
     desktop.is_file().then_some(desktop)
+}
+
+/// On macOS both are inside `<name>.app/Contents`: the desktop is `MacOS/AyanamiTaskManager`,
+/// this bridge is in any folder of it. A symbolic link on PATH leads back into the app.
+#[cfg(not(windows))]
+pub fn desktop_executable(shim: &Path) -> Option<PathBuf> {
+    let shim = shim.canonicalize().ok()?;
+    let contents = shim.parent()?.parent()?;
+    let desktop = contents.join("MacOS").join("AyanamiTaskManager");
+    (contents.ends_with("Contents") && desktop.is_file()).then_some(desktop)
 }
 
 /// Whether this bridge has asked the desktop to start yet, and whether one was started.
@@ -110,6 +124,9 @@ pub fn wake_desktop() -> bool {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
+    // Its own group: Ctrl-C in the Agent's terminal must not reach it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     // Dropping the Child neither waits for nor kills it.
     command.spawn().is_ok()
 }
@@ -127,13 +144,18 @@ mod tests {
 
     #[test]
     fn an_exited_process_is_not_alive() {
-        let mut child = std::process::Command::new("cmd")
-            .args(["/c", "exit", "0"])
+        let (shell, run) = if cfg!(windows) {
+            ("cmd", "/c")
+        } else {
+            ("/bin/sh", "-c")
+        };
+        let mut child = std::process::Command::new(shell)
+            .args([run, "exit 0"])
             .spawn()
             .unwrap();
         let pid = child.id();
         child.wait().unwrap();
-        // The handle is still held by `child`, so the PID cannot be reused yet.
+        // On Windows the handle is still held by `child`, so the PID cannot be reused yet.
         assert!(!pid_alive(pid));
     }
 
@@ -147,6 +169,40 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
+    fn desktop_is_looked_up_in_the_same_app() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("test-app-{}", std::process::id()));
+        let scratch = Scratch(root);
+        let contents = scratch.0.join("ATM.app").join("Contents");
+        for folder in ["MacOS", "Resources"] {
+            std::fs::create_dir_all(contents.join(folder)).unwrap();
+        }
+        let shim = contents.join("Resources").join("atm-mcp");
+        std::fs::write(&shim, b"").unwrap();
+        assert_eq!(desktop_executable(&shim), None);
+        let desktop = contents.join("MacOS").join("AyanamiTaskManager");
+        std::fs::write(&desktop, b"").unwrap();
+        let desktop = desktop.canonicalize().unwrap();
+        assert_eq!(desktop_executable(&shim), Some(desktop.clone()));
+        let link = scratch.0.join("atm-mcp");
+        std::os::unix::fs::symlink(&shim, &link).unwrap();
+        assert_eq!(desktop_executable(&link), Some(desktop));
+        // A development build next to a folder of that name is not an app.
+        let loose = scratch.0.join("target");
+        std::fs::create_dir_all(loose.join("debug")).unwrap();
+        std::fs::create_dir_all(loose.join("MacOS")).unwrap();
+        std::fs::write(loose.join("debug").join("atm-mcp"), b"").unwrap();
+        std::fs::write(loose.join("MacOS").join("AyanamiTaskManager"), b"").unwrap();
+        assert_eq!(
+            desktop_executable(&loose.join("debug").join("atm-mcp")),
+            None
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn desktop_is_looked_up_one_level_above_resources() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target")

@@ -11,6 +11,8 @@
 //! 中继是用例进程里的内存中继，前面挂一个只听 127.0.0.1 的最小 HTTP 转发（端口取自真实的 bind，不猜）。
 //! 子进程的 stderr 写到用例目录里的文件。
 
+#![cfg(windows)]
+
 mod support;
 
 #[path = "../../sync/tests/support/mod.rs"]

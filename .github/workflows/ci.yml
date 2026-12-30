@@ -73,13 +73,38 @@ jobs:
       - name: Test the desktop native workspace
         working-directory: apps/desktop/native
         run: cargo test --workspace --locked
+  # ADR-021：账本服务、命令行与 MCP 桥在 Apple 芯片的 macOS 上真的跑一遍。宿主、启动器与安装器只有 Windows 版。
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned Rust toolchain
+        working-directory: apps/desktop/native/mcp-shim
+        run: rustup toolchain install
+      - name: Install the pinned Rust toolchain for the desktop workspace
+        working-directory: apps/desktop/native
+        run: rustup toolchain install
+      - name: Test the MCP bridge
+        working-directory: apps/desktop/native/mcp-shim
+        run: cargo test --locked
+      # 一次报全：这里的失败在 Windows 上复现不了。
+      - name: Test the service, the command line and the bridge together
+        working-directory: apps/desktop/native
+        run: >-
+          cargo test --locked --no-fail-fast --features atm-e2e-adapter/e2e
+          -p atm-domain -p atm-damaged-state -p atm-locale -p atm-metrics
+          -p atm-sync-model -p atm-sync-protocol -p atm-install-state -p atm-store
+          -p atm-service -p atm-http -p atm-jobs -p atm-sync -p atm-vault
+          -p atm-dispatch -p atm-agents -p atm-ui-bridge -p atm-runtime -p atm-cli
+          -p atm-e2e-adapter
   # 分支保护只认名为 verify 的检查。必须写 always()：前面的 job 失败时它默认会被跳过，而被跳过的
   # 必需检查算通过。新加的 job 要同时写进 needs 和下面的判断（workflow-actions.test.ts 守着）。
   verify:
     if: ${{ always() }}
-    needs: [js, rust]
+    needs: [js, rust, macos]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed
-        if: ${{ needs.js.result != 'success' || needs.rust.result != 'success' }}
+        if: ${{ needs.js.result != 'success' || needs.rust.result != 'success' || needs.macos.result != 'success' }}
         run: exit 1

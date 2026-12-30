@@ -543,6 +543,7 @@ mod tests {
 
     /// 与 `whoami /logonid` 报的登录 SID 是同一个（不是 token 的 AuthenticationId：提权与否两者不同）。
     #[test]
+    #[cfg(windows)]
     fn the_logon_id_is_the_logon_sid_whoami_reports() {
         let id = logon_id().expect("the process token has a logon SID");
         assert_eq!(id.len(), 16);

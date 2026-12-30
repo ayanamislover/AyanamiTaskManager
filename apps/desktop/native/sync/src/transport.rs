@@ -52,6 +52,8 @@ pub enum NetFailure {
     Timeout,
     /// 取消令牌已触发。
     Cancelled,
+    /// 这个系统上没有连别处中继的实现（[`native`]）。
+    Unsupported,
     /// 其它失败；`code` 是形如 `ERROR_WINHTTP_CANNOT_CONNECT` 的名字，认不出就是 `None`。
     Failed {
         code: Option<String>,
@@ -61,6 +63,24 @@ pub enum NetFailure {
 pub trait Transport: Send + Sync {
     /// 发一个请求。`cancel` 里任一令牌触发时尽快返回 [`NetFailure::Cancelled`]。
     fn send(&self, request: &HttpRequest, cancel: &[&Cancel]) -> Result<HttpResponse, NetFailure>;
+}
+
+/// 本机连中继的正式实现。`agent` 是 User-Agent。
+#[cfg(windows)]
+pub fn native(agent: &str) -> Arc<dyn Transport> {
+    Arc::new(crate::winhttp::WinHttp::new(agent))
+}
+
+/// macOS 上还没有连别处中继的实现：主机的连接器在进程内直接调自己的中继（ADR-021），不经这里。
+#[cfg(not(windows))]
+pub fn native(_agent: &str) -> Arc<dyn Transport> {
+    struct Unsupported;
+    impl Transport for Unsupported {
+        fn send(&self, _: &HttpRequest, _: &[&Cancel]) -> Result<HttpResponse, NetFailure> {
+            Err(NetFailure::Unsupported)
+        }
+    }
+    Arc::new(Unsupported)
 }
 
 #[derive(Default)]

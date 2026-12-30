@@ -68,7 +68,7 @@ pub fn run(out: Out, r: Request) -> i32 {
             );
         }
     };
-    let Some(_primary) = atm_install_state::ipc::acquire(&legacy) else {
+    let Some(_primary) = primary(&legacy) else {
         return say(
             out,
             "ATM_ADMISSION_CONFLICT",
@@ -82,7 +82,11 @@ pub fn run(out: Out, r: Request) -> i32 {
             return say(
                 out,
                 "ATM_ADMISSION_CONFLICT",
-                i18n::RECOVER_SERVICE_HOLDS.get(),
+                if cfg!(windows) {
+                    i18n::RECOVER_SERVICE_HOLDS.get()
+                } else {
+                    i18n::RECOVER_ATM_RUNNING.get()
+                },
                 ADMISSION,
             );
         }
@@ -185,7 +189,7 @@ pub fn run(out: Out, r: Request) -> i32 {
         }
     }
 
-    let now = atm_install_state::handoff::now_ms();
+    let now = atm_install_state::startup::now_ms();
     let at = atm_install_state::startup::iso_utc(now);
     let pin_until = atm_install_state::startup::iso_utc(now + PIN_DAYS * 86_400_000);
     match recover::recover(
@@ -222,6 +226,18 @@ pub fn run(out: Out, r: Request) -> i32 {
             FAILED,
         ),
     }
+}
+
+/// 宿主的单实例互斥。
+#[cfg(windows)]
+fn primary(legacy: &Path) -> Option<atm_install_state::ipc::Primary> {
+    atm_install_state::ipc::acquire(legacy)
+}
+
+/// macOS 的宿主没有单独的一把：运行时持有的 `service.lock` 就说明它在跑。
+#[cfg(not(windows))]
+fn primary(_legacy: &Path) -> Option<()> {
+    Some(())
 }
 
 fn list(out: Out, layout: &Layout) -> i32 {

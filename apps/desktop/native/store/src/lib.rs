@@ -17,10 +17,17 @@ pub mod events;
 pub mod jsjson;
 #[cfg(all(test, windows))]
 mod late_links;
+#[cfg(windows)]
+mod location;
+#[cfg(not(windows))]
+#[path = "location_posix.rs"]
+mod location;
 pub mod numbering;
 pub mod package;
 pub mod paths;
 mod pin;
+#[cfg(all(test, not(windows)))]
+mod posix_tests;
 pub mod probe;
 pub mod publication;
 pub mod purge;
@@ -166,6 +173,11 @@ pub fn configure(conn: &Connection) -> Result<()> {
         )));
     }
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    // macOS 的 fsync 只交给磁盘、不等它落盘；这两项让 SQLite 用 F_FULLFSYNC，断电时才有先后保证。
+    #[cfg(target_os = "macos")]
+    for pragma in ["checkpoint_fullfsync", "fullfsync"] {
+        conn.pragma_update(None, pragma, true)?;
+    }
     conn.pragma_update(None, "foreign_keys", "ON")?;
     harden(conn)?;
     // 规格 §3.4：每个读写连接都注册同步钩子（标脏而未 flush 时否决提交）。

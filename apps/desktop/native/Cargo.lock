@@ -207,6 +207,7 @@ name = "atm-install-state"
 version = "0.0.0"
 dependencies = [
  "atm-locale",
+ "libc",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
@@ -319,6 +320,7 @@ dependencies = [
  "atm-install-state",
  "atm-sync-model",
  "atm-sync-protocol",
+ "libc",
  "rusqlite",
  "serde_json",
  "sha2",
@@ -330,11 +332,13 @@ dependencies = [
 name = "atm-sync"
 version = "0.0.0"
 dependencies = [
+ "aes-gcm",
  "atm-domain",
  "atm-service",
  "atm-store",
  "atm-sync-protocol",
  "atm-vault",
+ "libc",
  "rusqlite",
  "serde_json",
  "url",

@@ -118,7 +118,7 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
     let runtime_dir = p.layout.runtime();
     std::fs::create_dir_all(&runtime_dir).map_err(|e| e.to_string())?;
     // 库要套用新迁移时先做 PRE_MIGRATION 备份（ADR-009、ADR-019 §12）；做不成就不迁移、不开入口。
-    let at = atm_install_state::startup::iso_utc(atm_install_state::handoff::now_ms());
+    let at = atm_install_state::startup::iso_utc(atm_install_state::startup::now_ms());
     atm_store::backup_before_migration(&p.layout.database(), &p.layout.root.join("backups"), &at)
         .map_err(|e| {
         format!(
@@ -129,7 +129,7 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
     let store = Store::open(&p.layout.database(), Config::default())
         .map_err(|e| format!("open {}: {e}", p.layout.database().display()))?;
     // 离线恢复之后的第一次启动（R4）：推进各范围的 scope generation，记 `database.recovered`，删标记。
-    let at = atm_install_state::startup::iso_utc(atm_install_state::handoff::now_ms());
+    let at = atm_install_state::startup::iso_utc(atm_install_state::startup::now_ms());
     atm_store::recover::settle(&store, p.layout, &at)
         .map_err(|e| format!("settle the offline recovery: {e}"))?;
     // A previous permanent deletion may have committed while its marker/attachment cleanup was
@@ -148,17 +148,18 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
         // would let Agent reads see a database whose external files are temporarily elsewhere.
         Err(e) => return Err(format!("settle pending project deletion: {e}")),
     }
-    let svc = Arc::new(
-        Service::new(store)
-            .with_backups_root(p.layout.root.join("backups"))
-            .with_exchange(atm_service::exchange::ExchangeConfig {
-                exports: p.layout.root.join("exports"),
-                app_version: p.version.to_string(),
-            })
-            .with_liveness(Arc::new(atm_jobs::liveness::alive))
-            // 加密密钥库（ADR-020）：DPAPI 自检与 keyring 在这里读；不可用时密钥库整体不可用，别的功能照常。
-            .with_vault(crate::vault_keys::open(&p.layout.data())),
-    );
+    let svc = Service::new(store)
+        .with_backups_root(p.layout.root.join("backups"))
+        .with_exchange(atm_service::exchange::ExchangeConfig {
+            exports: p.layout.root.join("exports"),
+            app_version: p.version.to_string(),
+        })
+        .with_liveness(Arc::new(atm_jobs::liveness::alive));
+    // 加密密钥库（ADR-020）：DPAPI 自检与 keyring 在这里读；不可用时密钥库整体不可用，别的功能照常。
+    // macOS 上不接（ADR-021）。
+    #[cfg(windows)]
+    let svc = svc.with_vault(crate::vault_keys::open(&p.layout.data()));
+    let svc = Arc::new(svc);
     // 密钥库运行器的启动回收（规格 §6.7）：上一个宿主留下的运行改成 INTERRUPTED（其中的进程已随它的 Job 句柄关闭而
     // 结束），删掉私有目录。持有 service.lock 的只有本进程，入口还没开放，不会有本宿主的运行。
     if let Err(code) = atm_jobs::vault::recover_runs(&svc) {

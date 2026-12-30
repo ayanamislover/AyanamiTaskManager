@@ -7,7 +7,7 @@
 //! 新目录用 `NtCreateFile(FILE_CREATE)` 相对父目录的句柄排他新建，建出来就是钉住的：名字已经存在
 //! （目录、文件、junction）就失败，中间没有「先建再打开」的空档可以被换掉。
 //!
-//! 其他平台没有这层保护：按路径建（产品只在 Windows 上发布）。
+//! macOS 没有这层保护：按路径打开、新建，身份是设备号 + inode。
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -72,7 +72,7 @@ pub(crate) struct Dir {
     #[cfg_attr(not(windows), allow(dead_code))]
     file: File,
     path: PathBuf,
-    /// (卷序列号, 文件号)。
+    /// (卷序列号, 文件号)；macOS 是 (设备号, inode)。
     id: (u32, u64),
 }
 
@@ -85,6 +85,12 @@ impl Dir {
     /// (卷序列号, 文件号)：同一个目录任何时候读到的都相同。
     pub(crate) fn id(&self) -> (u32, u64) {
         self.id
+    }
+
+    /// `path`（跟随链接）现在就是这个目录。
+    #[cfg(not(windows))]
+    pub(crate) fn is(&self, path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|meta| imp::identity(&meta) == self.id)
     }
 
     /// 测试用：让守卫的身份核对对不上，等于「钉住之后这个名字被换成了别的目录」。
@@ -441,28 +447,36 @@ mod imp {
 mod imp {
     use super::Dir;
     use std::ffi::OsStr;
-    use std::fs::File;
-    use std::path::Path;
+    use std::fs::{File, Metadata};
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Path, PathBuf};
 
-    pub(super) fn open(path: &Path) -> std::io::Result<Dir> {
-        let path = std::fs::canonicalize(path)?;
+    pub(super) fn identity(meta: &Metadata) -> (u32, u64) {
+        // 设备号本来就是 32 位。
+        (meta.dev() as u32, meta.ino())
+    }
+
+    fn hold(path: PathBuf) -> std::io::Result<Dir> {
         let file = File::open(&path)?;
+        let meta = file.metadata()?;
+        if !meta.is_dir() {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotADirectory));
+        }
         Ok(Dir {
             file,
             path,
-            id: (0, 0),
+            id: identity(&meta),
         })
+    }
+
+    pub(super) fn open(path: &Path) -> std::io::Result<Dir> {
+        hold(std::fs::canonicalize(path)?)
     }
 
     pub(super) fn create(parent: &Dir, name: &OsStr) -> std::io::Result<Dir> {
         let path = parent.path.join(name);
         std::fs::create_dir(&path)?;
-        let file = File::open(&path)?;
-        Ok(Dir {
-            file,
-            path,
-            id: (0, 0),
-        })
+        hold(path)
     }
 
     pub(super) fn open_movable(path: &Path) -> std::io::Result<File> {

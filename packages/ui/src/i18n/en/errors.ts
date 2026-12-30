@@ -459,6 +459,9 @@ const code: ErrorTexts = {
     "The sync records on the relay don't match this computer (was the data folder copied?). Uploads from it are paused.",
   ),
   DESK_RANDOM_UNAVAILABLE: say("The system random number source isn't available."),
+  DESK_RELAY_UNSUPPORTED: say(
+    "This Mac can't connect to a relay yet. Under Multiple computers, let your other computer connect to this one.",
+  ),
   DESK_RELAY_FAILED: say("The relay couldn't be reached or refused the request. Try again later."),
   DESK_FAILED: say("Sync didn't finish. Try again later."),
   // 电脑同步把密钥存储的子码直接当顶层码回（`desk_admin` 的 `fail(e.reason(), …)`），与手机同步的子码同一句

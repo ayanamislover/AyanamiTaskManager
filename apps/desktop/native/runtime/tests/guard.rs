@@ -1,5 +1,5 @@
-//! 开发二进制的真实根守卫（W4i peer r1 P1-01）：合成的 LOCALAPPDATA 下，受保护的根怎么拼都拒绝，
-//! 拒绝发生在任何写入之前（受保护的目录前后一模一样）。正常的沙箱根能起来由 `handoff.rs` 的用例覆盖。
+//! 开发二进制的真实根守卫（W4i peer r1 P1-01）：合成的 LOCALAPPDATA（macOS 上是 HOME）下，受保护的根怎么拼都拒绝，
+//! 拒绝发生在任何写入之前（受保护的目录前后一模一样）。正常的沙箱根能起来由 `handoff.rs`、`agent.rs` 的用例覆盖。
 
 mod support;
 
@@ -32,11 +32,21 @@ fn listing(root: &Path) -> Vec<(String, bool, u64)> {
     out
 }
 
-/// 拉起开发二进制：LOCALAPPDATA 换成 `local`，三个数据根的覆盖先清掉再按 `envs` 设。返回退出码与 stderr。
+/// 合成的应用数据目录：默认的数据根都在它下面。
+fn app_data(d: &Path) -> PathBuf {
+    if cfg!(windows) {
+        d.join("local")
+    } else {
+        d.join("Library").join("Application Support")
+    }
+}
+
+/// 拉起开发二进制：应用数据目录换成 `local`（[`app_data`]），三个数据根的覆盖先清掉再按 `envs` 设。返回退出码与 stderr。
 fn run(local: &Path, args: &[String], envs: &[(&str, &Path)]) -> (Option<i32>, String) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_atm-runtime"));
     cmd.args(args)
         .env("LOCALAPPDATA", local)
+        .env("HOME", local.ancestors().nth(2).unwrap())
         .env_remove("ATM_DATA_DIR")
         .env_remove("AYANAMI_TASK_DATA_DIR")
         .env_remove("ATM3_DATA_DIR")
@@ -71,7 +81,7 @@ fn s(p: &Path) -> String {
 #[test]
 fn every_spelling_of_a_protected_root_is_refused_before_any_write() {
     let d = dir("guard");
-    let local = d.join("local");
+    let local = app_data(&d);
     let (v2, v3, install) = (
         local.join("AyanamiTaskManager"),
         local.join("AyanamiTaskManager3"),
@@ -85,16 +95,12 @@ fn every_spelling_of_a_protected_root_is_refused_before_any_write() {
     std::fs::create_dir_all(&overridden).unwrap();
     std::fs::write(overridden.join("marker"), b"real").unwrap();
     let link = d.join("link-to-3x");
-    let made = Command::new("cmd")
-        .args(["/c", "mklink", "/J", &s(&link), &s(&v3)])
-        .stdout(Stdio::null())
-        .status()
-        .unwrap();
-    assert!(made.success(), "mklink /J");
+    junction(&link, &v3);
     let (n, l) = (d.join("N"), d.join("L"));
     let before = (listing(&local), listing(&overridden));
 
     let plain = |n: &Path, l: &Path| vec!["--n".into(), s(n), "--legacy".into(), s(l)];
+    #[cfg(windows)]
     let extended = PathBuf::from(format!(r"\\?\{}", s(&v3)));
     let cases: Vec<Case> = vec![
         ("the 3.x default", plain(&v3, &l), vec![]),
@@ -103,6 +109,7 @@ fn every_spelling_of_a_protected_root_is_refused_before_any_write() {
             plain(&v3, &l),
             vec![("ATM3_DATA_DIR", &overridden)],
         ),
+        #[cfg(windows)]
         (
             "the 3.x default as an extended path",
             plain(&extended, &l),
@@ -168,6 +175,12 @@ fn every_spelling_of_a_protected_root_is_refused_before_any_write() {
     assert!(!n.exists() && !l.exists(), "a refused start created a root");
 }
 
+#[cfg(not(windows))]
+fn junction(link: &Path, target: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[cfg(windows)]
 fn junction(link: &Path, target: &Path) {
     let made = Command::new("cmd")
         .args(["/c", "mklink", "/J", &s(link), &s(target)])
@@ -200,7 +213,7 @@ fn contents(root: &Path) -> Vec<(String, bool, Vec<u8>)> {
 #[test]
 fn links_inside_a_given_root_are_refused_before_any_write() {
     let d = dir("guard-links");
-    let local = d.join("local");
+    let local = app_data(&d);
     let (v2, v3, install) = (
         local.join("AyanamiTaskManager"),
         local.join("AyanamiTaskManager3"),
@@ -316,13 +329,17 @@ fn links_inside_a_given_root_are_refused_before_any_write() {
 #[test]
 fn a_file_symbolic_link_inside_a_root_is_refused_before_admission() {
     let d = dir("guard-symlink");
-    let local = d.join("local");
+    let local = app_data(&d);
     let v3 = local.join("AyanamiTaskManager3");
     std::fs::create_dir_all(v3.join("data")).unwrap();
     std::fs::write(v3.join("data").join("marker"), b"real").unwrap();
     let n = d.join("N");
     std::fs::create_dir_all(n.join("data")).unwrap();
-    if let Err(e) = std::os::windows::fs::symlink_file(
+    #[cfg(not(windows))]
+    use std::os::unix::fs::symlink as symlink_file;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file;
+    if let Err(e) = symlink_file(
         v3.join("data").join("marker"),
         n.join("data").join("atm.sqlite"),
     ) {
@@ -347,7 +364,7 @@ fn a_file_symbolic_link_inside_a_root_is_refused_before_admission() {
 #[test]
 fn a_txn_that_is_not_one_name_is_refused_before_any_write() {
     let d = dir("guard-txn");
-    let local = d.join("local");
+    let local = app_data(&d);
     let v3 = local.join("AyanamiTaskManager3");
     std::fs::create_dir_all(v3.join("data")).unwrap();
     std::fs::write(v3.join("data").join("marker"), b"real").unwrap();
@@ -356,8 +373,8 @@ fn a_txn_that_is_not_one_name_is_refused_before_any_write() {
     std::fs::create_dir_all(&install).unwrap();
     let absolute = s(&v3.join("witness"));
     for txn in [
-        "x/../../../../local/AyanamiTaskManager3/witness",
-        r"x\..\..\..\..\local\AyanamiTaskManager3\witness",
+        "x/../../../../elsewhere/witness",
+        r"x\..\..\..\..\elsewhere\witness",
         "..",
         absolute.as_str(),
         "CON",
