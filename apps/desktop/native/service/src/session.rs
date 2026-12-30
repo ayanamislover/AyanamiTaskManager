@@ -31,7 +31,7 @@ pub const BEGIN_OPERATION: &str = "session.recover-or-begin";
 pub const END_OPERATION: &str = "session.end";
 pub const FORCE_CLOSE_OPERATION: &str = "session.force-close";
 
-fn now() -> Timestamp {
+pub(crate) fn now() -> Timestamp {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());

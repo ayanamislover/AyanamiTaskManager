@@ -1396,12 +1396,8 @@ fn the_code_comes_from_where_the_work_is_done() {
         }
         last
     };
-    let main = begin(&t.pc, &dir);
-
-    // 昨天的会话没有收工，窗口直接关了：领取还在它名下，过了期。今天在主检出新开的会话来交。
-    let (sa, a) = tree("昨天的");
-    patch(&t.pc, &sa, &t.key, Operation::Start);
-    let close = |session: String| {
+    let close = |session: &str| {
+        let session = session.to_owned();
         t.pc.service
             .store()
             .write(move |tx| {
@@ -1416,41 +1412,110 @@ fn the_code_comes_from_where_the_work_is_done() {
             })
             .unwrap();
     };
-    close(sa.clone());
+    // 接续着前一个会话，开在另一个工作区。
+    let follow = |before: &str, name: &str| {
+        git(&dir, &["worktree", "add", "-q", &format!("../{name}")]);
+        let at = t.pc.dir.join(name);
+        std::fs::write(at.join("half.txt"), name).unwrap();
+        let next = BeginRequest {
+            selector: ProjectSelector {
+                code: Some("PA".into()),
+                ..ProjectSelector::default()
+            },
+            cwd: Some(at.display().to_string()),
+            git: Some(atm_service::session::GitContext {
+                available: true,
+                common_dir: Some(common.display().to_string()),
+                ..Default::default()
+            }),
+            predecessor_session_id: Some(before.to_owned()),
+            ..BeginRequest::new("claude")
+        };
+        let next = t.pc.service.begin(&agent(), next).unwrap();
+        let next = next.result["session"]["id"].as_str().unwrap().to_owned();
+        (next, at)
+    };
+    let main = begin(&t.pc, &dir);
+
+    // 昨天的会话没有收工，窗口直接关了：领取还在它名下，过了期。今天在主检出新开的会话来交。主检出里别的事的改动与它无关，不提。
+    let (sa, a) = tree("昨天的");
+    patch(&t.pc, &sa, &t.key, Operation::Start);
+    close(&sa);
+    std::fs::write(dir.join("别的事.txt"), "没提交\n").unwrap();
     let r = twice(&main, &t.key, &a);
     assert!(r.get("warning").is_none(), "{r}");
 
     // 接续着它的会话换到了另一个工作区：看新的那个，旧的那里还有没提交的改动，说一声。
-    git(&dir, &["worktree", "add", "-q", "../今天的"]);
-    let b = t.pc.dir.join("今天的");
-    std::fs::write(b.join("half.txt"), "今天的").unwrap();
-    let next = BeginRequest {
-        selector: ProjectSelector {
-            code: Some("PA".into()),
-            ..ProjectSelector::default()
-        },
-        cwd: Some(b.display().to_string()),
-        git: Some(atm_service::session::GitContext {
-            available: true,
-            common_dir: Some(common.display().to_string()),
-            ..Default::default()
-        }),
-        predecessor_session_id: Some(sa),
-        ..BeginRequest::new("claude")
-    };
-    let next = t.pc.service.begin(&agent(), next).unwrap();
-    let next = next.result["session"]["id"].as_str().unwrap().to_owned();
+    let (next, b) = follow(&sa, "今天的");
     let r = twice(&next, &t.key, &b);
     let warning = r["warning"].as_str().unwrap();
     assert!(warning.contains("昨天的 里没提交的改动"), "{r}");
 
-    // 交的是父任务，活在子任务那里。
+    // 接续来的会话直接接着写，不用再开工；收了工，由别的会话来交。拿着前一个会话来交也一样。
+    let task = t.pc.seed_task("PA", "接续着做的");
+    let (first, _) = tree("前一个");
+    patch(&t.pc, &first, &task, Operation::Start);
+    close(&first);
+    let (second, d) = follow(&first, "后一个");
+    let progress = atm_service::memory::ProgressRequest::task(&task, "接着写了一段");
+    let done =
+        t.pc.service
+            .add_progress(&agent(), &target(&second), progress);
+    done.unwrap();
+    patch(&t.pc, &second, &task, Operation::Release);
+    twice(&main, &task, &d);
+    twice(&first, &task, &d);
+
+    // 交的是父任务：自己没人干过的，看子任务那里。
     let parent = t.pc.seed_task("PA", "整个功能");
     let child = t.pc.seed_under("PA", Some(&parent), "其中一块");
     let (sc, c) = tree("子任务的");
     patch(&t.pc, &sc, &child, Operation::Start);
-    close(sc);
+    close(&sc);
     twice(&main, &parent, &c);
+
+    // 别的会话做过一块，来交的会话正做着另一块：正做着的跟着走，看它的，做过的那里点名。
+    let parent = t.pc.seed_task("PA", "分两块的功能");
+    let [one, two] =
+        ["先做的一块", "正在做的一块"].map(|n| t.pc.seed_under("PA", Some(&parent), n));
+    let (earlier, _) = tree("先做的");
+    patch(&t.pc, &earlier, &one, Operation::Start);
+    patch(&t.pc, &earlier, &one, Operation::Release);
+    let (now, e) = tree("正在做的");
+    patch(&t.pc, &now, &two, Operation::Start);
+    let r = twice(&now, &parent, &e);
+    let warning = r["warning"].as_str().unwrap();
+    assert!(warning.contains("先做的 里没提交的改动"), "{r}");
+
+    // 父任务自己有人干，子任务别人正做着、不跟着走：都不看子任务的。
+    for own in [true, false] {
+        let parent = t.pc.seed_task("PA", &format!("又一个功能 {own}"));
+        let child =
+            t.pc.seed_under("PA", Some(&parent), &format!("别人在做 {own}"));
+        let (busy, theirs) = tree(if own { "别人甲" } else { "别人乙" });
+        patch(&t.pc, &busy, &child, Operation::Start);
+        if own {
+            patch(&t.pc, &main, &parent, Operation::Start);
+        }
+        let progress = atm_service::memory::ProgressRequest::task(&child, "子任务写了一段");
+        let done =
+            t.pc.service
+                .add_progress(&agent(), &target(&busy), progress);
+        done.unwrap();
+        twice(&main, &parent, &dir);
+        // 子任务后来放下了，跟着一起走：父任务自己有人干过的，仍然看父任务那里，子任务那里没提交的说一声。
+        if own {
+            patch(&t.pc, &busy, &child, Operation::Release);
+            let r = twice(&busy, &parent, &dir);
+            let warning = r["warning"].as_str().unwrap();
+            assert!(warning.contains("别人甲 里没提交的改动"), "{r}");
+            commit(&theirs, "子任务做完了");
+            let r = twice(&busy, &parent, &dir);
+            let warning = r["warning"].as_str().unwrap();
+            assert!(warning.contains("别人甲 里没推送的提交"), "{r}");
+            assert!(!warning.contains("没提交的改动"), "{r}");
+        }
+    }
 }
 
 /// 先后交的两个任务，各是各的一份：交回时另一个分支上的提交带不走，没取过的也不冒充，取另一份时原来分支上的提交留在那里，

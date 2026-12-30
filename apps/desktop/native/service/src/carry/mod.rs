@@ -642,9 +642,22 @@ fn in_repo(dir: &Path) -> bool {
         .is_ok()
 }
 
-/// 依次是这几个会话所在的目录（只认这台电脑的），再是项目登记过的目录里现在有仓库的。
+/// 依次是这几个会话所在的目录，再是项目登记过的目录里现在有仓库的。
 fn places(c: &Connection, project: &str, sessions: &[&str]) -> rusqlite::Result<Places> {
     let known = crate::project::known(c, project)?;
+    let mut out = session_places(c, project, &known, sessions)?;
+    let registered = known.iter().filter(|k| k.has_repo());
+    out.dirs.extend(registered.map(|k| PathBuf::from(&k.dir)));
+    Ok(out)
+}
+
+/// 这几个会话所在的目录里，是这个项目的仓库的；只认这台电脑的会话。
+fn session_places(
+    c: &Connection,
+    project: &str,
+    known: &[crate::project::Known],
+    sessions: &[&str],
+) -> rusqlite::Result<Places> {
     // 目录、当时在哪个仓库、那个仓库是不是别的项目的。
     let mut find = c.prepare_cached(
         "SELECT s.cwd, s.git_common_dir,
@@ -676,31 +689,49 @@ fn places(c: &Connection, project: &str, sessions: &[&str]) -> rusqlite::Result<
             continue;
         };
         if ours(&cwd, &repo, theirs) {
-            out.dirs.push(PathBuf::from(cwd));
+            let dir = PathBuf::from(cwd);
+            if !out.dirs.contains(&dir) {
+                out.dirs.push(dir);
+            }
         } else {
             // 开工以后才 `git init` 的，会话上还没有记。
             out.elsewhere |= repo.is_some() || in_repo(Path::new(&cwd));
         }
     }
-    let registered = known.iter().filter(|k| k.has_repo());
-    out.dirs.extend(registered.map(|k| PathBuf::from(&k.dir)));
     Ok(out)
 }
 
-/// 给这个任务、或它下面哪个子任务开过工的会话，最近的在前。重新打开也算：那之后不用再开一次。
-fn begun(c: &Connection, project: &str, task: &str) -> rusqlite::Result<Vec<String>> {
+/// 在这个任务上干过活的会话，最近的在前：开工、进度、受阻、收工留话、放下、完成都算，交接说明自己记成的那条进度不算。接续来的会话
+/// 直接写、不用再开工，领取放掉以后也只有这里还看得出是谁。任务自己没人干过的（父任务常常是），看会跟着一起走的子任务：别人正做
+/// 着的留在原地，不算；来交的会话自己（`line` 是它的接续线）正做着的跟着走。
+fn workers(
+    c: &Connection,
+    project: &str,
+    task: &str,
+    line: &[String],
+) -> rusqlite::Result<Vec<String>> {
     c.prepare_cached(
-        "WITH RECURSIVE down(id) AS (
-           VALUES (?2)
+        "WITH RECURSIVE down(id, depth) AS (
+           VALUES (?2, 0)
            UNION
-           SELECT w.id FROM down JOIN work_items w ON w.project_id = ?1 AND w.parent_id = down.id
+           SELECT w.id, 1 FROM down JOIN work_items w ON w.project_id = ?1 AND w.parent_id = down.id
+            WHERE NOT EXISTS (SELECT 1 FROM agent_sessions s
+                               WHERE s.project_id = ?1 AND s.id = w.claimed_by_session_id
+                                 AND s.id NOT IN (SELECT value FROM json_each(?4))
+                                 AND (w.claim_lease_until > ?3 OR s.connection_state = 'ONLINE' AND s.origin_site IS NULL))
          )
-         SELECT session_id FROM events
-          WHERE project_id = ?1 AND type IN ('work.started', 'work.reopened') AND session_id IS NOT NULL
-            AND aggregate_id IN (SELECT id FROM down)
-          GROUP BY session_id ORDER BY MAX(seq) DESC LIMIT 8",
+         SELECT e.session_id FROM down JOIN events e ON e.project_id = ?1 AND e.aggregate_id = down.id
+          WHERE e.session_id IS NOT NULL
+            AND e.type IN ('work.started', 'work.reopened', 'work.progressed', 'work.blocked', 'work.waiting',
+                           'work.verification_requested', 'work.released', 'work.completed')
+            AND NOT EXISTS (SELECT 1 FROM events a
+                             WHERE a.project_id = ?1 AND a.op_id = e.op_id AND a.type = 'work.assigned')
+          GROUP BY e.session_id ORDER BY MIN(down.depth), MAX(e.seq) DESC",
     )?
-    .query_map([project, task], |r| r.get(0))?
+    .query_map(
+        params![project, task, crate::session::now().to_string(), serde_json::json!(line).to_string()],
+        |r| r.get(0),
+    )?
     .collect()
 }
 
@@ -749,15 +780,23 @@ fn errand(
     let Some((task, holder)) = found else {
         return Ok(None);
     };
-    // 活是谁在干，就看谁的目录：领着任务的会话；没人领着，是最后开工的。来交的会话就是它、或接续着它的，看来交的那个（换过工作区
-    // 的，只有它是新的）；不是的，只是来说一声「交出去」。不看进度：交接说明自己就记成一条进度，再交一次就认错了。
-    let begun = begun(c, project, &task).map_err(db)?;
-    let doer = holder.as_ref().or(begun.first()).map(String::as_str);
+    // 活是谁在干，就看谁的目录：领着任务的会话；没人领着，是最后干过活的。来交的会话就是它、或接续着它的，看来交的那个（换过工作区
+    // 的，只有它是新的）；不是的，只是来说一声「交出去」。
+    let line = match session {
+        Some(session) => crate::lineage::lineage(c, project, session).map_err(db)?,
+        None => Vec::new(),
+    };
+    let workers = workers(c, project, &task, &line).map_err(db)?;
+    let doer = holder.as_ref().or(workers.first()).map(String::as_str);
     let same = match (session, doer) {
-        (Some(session), Some(doer)) => crate::lineage::lineage(c, project, session)
-            .map_err(db)?
-            .iter()
-            .any(|id| id == doer),
+        (Some(session), Some(doer)) => {
+            // 拿着已经关了的会话来交的，写入会换成它的后继：目录也不看它的。
+            let closed = "SELECT EXISTS (SELECT 1 FROM agent_sessions WHERE project_id = ?1 AND id = ?2 AND connection_state = 'CLOSED')";
+            let closed: bool = c
+                .query_row(closed, [project, session], |r| r.get(0))
+                .map_err(db)?;
+            !closed && line.iter().any(|id| id == doer)
+        }
         _ => true,
     };
     let order = if same {
@@ -766,8 +805,9 @@ fn errand(
         [doer, session]
     };
     let order: Vec<&str> = order.into_iter().flatten().collect();
-    let all: Vec<&str> = holder.iter().chain(&begun).map(String::as_str).collect();
-    let others = self::places(c, project, &all).map_err(db)?.dirs;
+    let all: Vec<&str> = holder.iter().chain(&workers).map(String::as_str).collect();
+    let known = crate::project::known(c, project).map_err(db)?;
+    let others = session_places(c, project, &known, &all).map_err(db)?.dirs;
     let places = places(c, project, &order).map_err(db)?;
     let had_code = c
         .query_row(

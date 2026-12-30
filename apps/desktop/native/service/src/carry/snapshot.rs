@@ -274,18 +274,34 @@ fn other_branches(git: &Git, key: &str, came: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// 干过这个任务的其他工作区里，还有没提交的改动的。
-fn left_elsewhere(git: &Git, others: &[PathBuf]) -> Vec<String> {
+/// 干过这个任务的其他工作区里，还有没提交的改动、或这里没有的没推送的提交的。
+fn left_elsewhere(here: &Git, others: &[PathBuf]) -> Vec<String> {
     let top = |git: &Git| git.line(&["rev-parse", "--show-toplevel"]).ok();
-    let mut seen: Vec<String> = top(git).into_iter().collect();
+    let mut seen: Vec<String> = top(here).into_iter().collect();
     let mut out = Vec::new();
     for dir in others {
-        let git = git.at(dir);
+        let git = here.at(dir);
         let Some(at) = top(&git).filter(|at| !seen.contains(at)) else {
             continue;
         };
-        if look(&git, None).is_ok_and(|s| s.facts.uncommitted > 0) {
-            out.push(format!("{at} 里没提交的改动"));
+        if let Ok(there) = look(&git, None) {
+            let only_there = |head: &String| {
+                let args = [
+                    "rev-list",
+                    "--max-count=1",
+                    head,
+                    "--not",
+                    "HEAD",
+                    "--remotes",
+                ];
+                here.line(&args).is_ok_and(|out| !out.is_empty())
+            };
+            if there.facts.uncommitted > 0 {
+                out.push(format!("{at} 里没提交的改动"));
+            }
+            if there.facts.head.as_ref().is_some_and(only_there) {
+                out.push(format!("{at} 里没推送的提交"));
+            }
         }
         seen.push(at);
     }
