@@ -530,6 +530,7 @@ impl Desk {
                 lifecycle::leave(tx)
             })
             .map_err(local)?;
+        self.o.service.drop_outgoing_code();
         let s = &self.o.secrets;
         for name in [
             SecretName::DeskRelayUrl,
@@ -592,6 +593,8 @@ impl Desk {
                 ))
             })
             .map_err(local)?;
+        // 没送到的代码也算：待上传为 0 就是都到那边了，可以关机（ADR-021）。
+        let pending = pending + self.o.service.code_waiting()?.len() as i64;
         let (last, last_at, usage, secrets_problem) = lock(&self.connector)
             .as_ref()
             .map_or((None, None, None, None), |c| {

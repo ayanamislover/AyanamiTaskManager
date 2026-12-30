@@ -23,10 +23,15 @@ fn now() -> Timestamp {
     Timestamp::from_millis(i64::try_from(ms).unwrap_or(i64::MAX))
 }
 
-/// 跑一轮（以 job `maintenance` 的身份）。
+/// 跑一轮（以 job `maintenance` 的身份）：备份与修剪，以及清掉用不着的代码快照（ADR-021 第 4 节）。
 pub fn run_once(svc: &Service, at: Timestamp) -> Result<MaintenanceReport, String> {
-    svc.run_maintenance(&Principal::system_job(JobId::Maintenance), at)
-        .map_err(|e| e.to_string())
+    let me = Principal::system_job(JobId::Maintenance);
+    let tidied = svc.tidy_code(&me, at);
+    let mut report = svc.run_maintenance(&me, at).map_err(|e| e.to_string())?;
+    if let Err(e) = tidied {
+        report.errors.push(format!("CODE: {e}"));
+    }
+    Ok(report)
 }
 
 pub struct Maintenance {

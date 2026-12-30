@@ -240,7 +240,7 @@ pub fn round(c: &Ctx<'_>, held: &mut Held, progress: &mut Progress) -> Result<Va
     Ok(r)
 }
 
-fn limited(e: &Failure) -> bool {
+pub(crate) fn limited(e: &Failure) -> bool {
     matches!(
         e,
         Failure::Relay(RelayError {
