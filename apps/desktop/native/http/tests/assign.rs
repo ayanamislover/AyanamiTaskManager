@@ -223,7 +223,8 @@ fn the_receipts_say_how_to_take_the_code() {
         .unwrap_or_else(|| panic!("{r}"));
     // 这台还没有登记过仓库：先建出来。
     assert!(
-        command.starts_with("git init \"repo\"; git -C \"repo\" fetch \"")
+        command.starts_with("git init \"")
+            && command.contains("/assign-take/repo\"; git -C \"")
             && command.contains("/sync/handoff/in/"),
         "{command}"
     );
@@ -231,9 +232,15 @@ fn the_receipts_say_how_to_take_the_code() {
     let s = r["session"].as_str().unwrap();
     let r = ok(&patch(&w, s, start.clone()));
     assert_eq!(r["code"], json!(command), "{r}");
-    // 再开一次工（已经在做了）就不再提。
+    // 还没取，再开一次工、一次开几个，都还给。
     let r = ok(&patch(&w, s, start));
-    assert!(r.get("code").is_none(), "{r}");
+    assert_eq!(r["code"], json!(command), "{r}");
+    let new = json!({"session": s, "items": [{"title": "另一个", "status": "READY"}]});
+    let new = ok(&call(&w, "core", "atm_task_create", new));
+    let both = [&new["refs"]["1"], &json!(w.task)]
+        .map(|k| json!({"task_key": k, "operation": "start", "note": "先看一遍"}));
+    let r = ok(&patch(&w, s, json!({ "items": both })));
+    assert_eq!(r["code"], json!(command), "{r}");
 }
 
 /// 直接收工、没有交：还有没提交、没推送的代码时，回执和写给那台看的进度都说代码留在这台。干净的、没开同步的不提。

@@ -13,7 +13,7 @@ mod snapshot;
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::DomainError;
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::git::Git;
 use crate::project::{db, dom_read_error};
-use crate::sites::{HERE_SQL, OURS_SQL, Sites, begun_sql};
+use crate::sites::{HERE_SQL, OURS_SQL, Sites};
 use crate::work::GitFacts;
 use crate::write::Service;
 
@@ -330,14 +330,6 @@ impl Carry {
         read_all(&self.inbox())
     }
 
-    /// 什么时候收下的。
-    fn received_at(&self, p: &Parcel) -> Option<Timestamp> {
-        let at = std::fs::metadata(self.in_stem(p).with_extension("json"));
-        let at = at.ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        let ms = i64::try_from(at.as_millis()).ok()?;
-        Some(Timestamp::from_millis(ms))
-    }
-
     /// 收到的这一份怎么取。
     fn command(&self, p: &Parcel, repo: &Repo) -> String {
         let take = command(p, &self.in_stem(p).with_extension("bundle"), repo);
@@ -379,55 +371,85 @@ fn quote(s: &str) -> String {
     format!("{q}{s}{q}")
 }
 
-/// 在哪个仓库里取。
+/// 在哪个仓库里取。目录都是绝对的：Agent 执行命令时在哪，不一定与开会话时相同。
 enum Repo {
-    /// 会话就开在这个项目的仓库里：在它自己的工作区里取。
-    Here,
+    /// 会话就开在这个项目的仓库里（这个目录）：在它自己的工作区里取。
+    Here(String),
     /// 会话在别处（别的仓库、上一层目录）：取到这个仓库里。
     At(String),
-    /// 这台还没有：在会话的目录下一层建这么一个。
+    /// 这台还没有：建在这里，现在没有这个目录。
     New(String),
+}
+
+/// 命令里的路径。git 在 Windows 上也认正斜杠，而反斜杠在 bash 里会被吃掉。
+fn path(dir: &str) -> String {
+    quote(&dir.replace('\\', "/"))
 }
 
 /// 命令里的 git，写明在哪个仓库。
 fn git_in(repo: &Repo) -> String {
     match repo {
-        Repo::Here => "git".to_owned(),
-        // git 在 Windows 上也认正斜杠，而反斜杠在 bash 里会被吃掉。
-        Repo::At(path) => format!("git -C {}", quote(&path.replace('\\', "/"))),
-        Repo::New(name) => format!("git -C {}", quote(name)),
+        Repo::Here(_) => "git".to_owned(),
+        Repo::At(dir) | Repo::New(dir) => format!("git -C {}", path(dir)),
     }
 }
 
-/// 目录 `at` 下一层里放这个项目代码的那个。已经有的：照我们的命令取过这个项目的代码（留着 `handoff/<项目>-…` 分支），或者
-/// 就是同一个远端的克隆。名字被别的占了就往后换，绝不在别人的仓库里取。
+/// 快照在这个仓库里取过了。只看仓库里的样子，不看任务开没开工、写没写进度：开工的先后、一次开几个，都说明不了代码取没取。
+///
+/// 切换过去的那一刻，HEAD 到过快照，记在 reflog 里；被拒了就没有，得再跑一遍。之后分支删了、合并了、改名了都不影响。各个工作区的
+/// reflog 是分开的，在别的工作区里取的看分支：它离开了快照，或者正在哪个工作区里开着。
+fn taken(repo: &Repo, tip: &str) -> bool {
+    let git = match repo {
+        Repo::New(_) => return false,
+        Repo::Here(dir) | Repo::At(dir) => Git::new(Path::new(dir), LOOK),
+    };
+    let short: String = tip.chars().take(7).collect();
+    let branch = format!("refs/heads/handoff/*-{short}");
+    let any = |args: &[&str], is: &dyn Fn(&str) -> bool| {
+        git.line(args).is_ok_and(|out| out.lines().any(is))
+    };
+    any(&["reflog", "show", "--format=%H", "HEAD"], &|at| at == tip)
+        || any(
+            &[
+                "for-each-ref",
+                "--format=%(objectname)%(worktreepath)",
+                &branch,
+            ],
+            &|at| at != tip,
+        )
+}
+
+/// 目录 `at` 下一层里放这个项目代码的那个。已经有的：照我们的命令取过这个项目的代码（有 `handoff/<项目>-…` 分支，或 HEAD 到过
+/// 这份快照），或者就是同一个远端的克隆。名字被别的占了就往后换，绝不在别人的仓库里取。
 fn below(at: &Path, code: &str, p: &Parcel) -> Repo {
     let name = folder(&p.repo);
-    let taken = format!("refs/heads/handoff/{}-*", safe(code));
-    let ours = |dir: &Path| {
+    // 任务键是 `<代码>-T-<号>` 或 `<代码>-S<机器>-T-<号>`：代码里也能有连字符，要对到 `-T-`，免得 `APP` 认下 `APP-V2` 的。
+    let key = format!("refs/heads/handoff/{}", safe(code));
+    let branches = [format!("{key}-T-*"), format!("{key}-S[0-9]*-T-*")];
+    let ours = |repo: &Repo, dir: &Path| {
         let git = Git::new(dir, LOOK);
-        let is =
-            |args: &[&str], want: &dyn Fn(&str) -> bool| git.line(args).is_ok_and(|s| want(&s));
-        let same = |r: &Remote| {
-            let url = format!("remote.{}.url", r.name);
-            is(&["config", "--get", &url], &|s| s == r.url)
-        };
-        is(&["for-each-ref", "--count=1", &taken], &|s| !s.is_empty())
+        let said = |args: &[&str]| git.line(args).unwrap_or_default();
+        let same =
+            |r: &Remote| said(&["config", "--get", &format!("remote.{}.url", r.name)]) == r.url;
+        !said(&["for-each-ref", "--count=1", &branches[0], &branches[1]]).is_empty()
             || p.remote.as_ref().is_some_and(same)
+            || taken(repo, &p.tip)
     };
-    let mut names = (1..20).map(|n| match n {
+    let nth = |n: usize| match n {
         1 => name.clone(),
         2 => format!("{name}-{}", folder(code)),
         n => format!("{name}-{}-{n}", folder(code)),
-    });
-    let found = names.find_map(|name| {
-        let dir = at.join(&name);
-        match dir.exists() {
-            false => Some(Repo::New(name)),
-            true => ours(&dir).then(|| Repo::At(dir.display().to_string())),
+    };
+    let mut dirs = (1..).map(|n| at.join(nth(n)));
+    let found = dirs.find_map(|dir| {
+        let text = dir.display().to_string();
+        if !dir.exists() {
+            return Some(Repo::New(text));
         }
+        let there = Repo::At(text);
+        ours(&there, &dir).then_some(there)
     });
-    found.unwrap_or(Repo::New(format!("{name}-{}", safe(&p.key))))
+    found.expect("names never run out")
 }
 
 /// 交回来的代码切换被拒时怎么收拾。没带走的文件（`.env` 之类）不收：收了程序就跑不起来。名字在哪种 shell 里拼不进命令、
@@ -438,7 +460,7 @@ fn put_away(repo: &Repo, left: &[String]) -> String {
     let how = if left.len() > 20 || !left.iter().all(plain) {
         format!(
             "先把它们 stash 起来（当初没带走的留在原地：{}）",
-            crate::work::reply::clip(&left.join("、"), 200)
+            crate::work::reply::clip(&left.join("、"), 1000)
         )
     } else {
         let mut stash = format!("先 {} stash push -u", git_in(repo));
@@ -480,15 +502,15 @@ fn command(p: &Parcel, bundle: &Path, repo: &Repo) -> String {
                 "origin" => String::new(),
                 name => format!("-o {name} "),
             };
-            steps.push(format!("git clone {named}{} {}", quote(&r.url), quote(new)));
+            steps.push(format!("git clone {named}{} {}", quote(&r.url), path(new)));
         }
-        (Repo::New(new), None) => steps.push(format!("git init {}", quote(new))),
+        (Repo::New(new), None) => steps.push(format!("git init {}", path(new))),
         (_, Some(r)) if p.needs_remote => steps.push(format!("{git} fetch {}", r.name)),
         _ => {}
     }
     steps.push(format!(
         "{git} fetch {} {}:refs/heads/{branch}",
-        quote(&bundle.display().to_string().replace('\\', "/")),
+        path(&bundle.display().to_string()),
         reference(&p.key)
     ));
     steps.push(format!("{git} switch --no-overwrite-ignore {branch}"));
@@ -506,13 +528,9 @@ fn command(p: &Parcel, bundle: &Path, repo: &Repo) -> String {
 struct Named {
     /// 当时交的是哪个任务。
     task: String,
-    /// 那次是第几号事件。
-    seq: i64,
     tip: String,
     /// 从哪台来；在这台上指定的是 `None`。
     from: Option<u16>,
-    /// 交过来还没满 [`KEEP_MS`]：代码要是不在，就是还没到，不是清掉了。
-    fresh: bool,
 }
 
 fn named(c: &Connection, project: &str, task: &str) -> rusqlite::Result<Option<Named>> {
@@ -524,22 +542,19 @@ fn named(c: &Connection, project: &str, task: &str) -> rusqlite::Result<Option<N
                SELECT w.parent_id FROM line JOIN work_items w ON w.project_id = ?1 AND w.id = line.id
                 WHERE w.parent_id IS NOT NULL
              )
-             SELECT e.aggregate_id, e.seq, json_extract(e.payload_json, '$.snapshot'),
-                    NULLIF(json_extract(e.payload_json, '$.site'), (SELECT site FROM sync_space)),
-                    unixepoch(e.created_at) * 1000 > unixepoch('now') * 1000 - ?3
+             SELECT e.aggregate_id, json_extract(e.payload_json, '$.snapshot'),
+                    NULLIF(json_extract(e.payload_json, '$.site'), (SELECT site FROM sync_space))
              FROM events e
              WHERE e.project_id = ?1 AND e.type = 'work.assigned' AND e.aggregate_id IN (SELECT id FROM line)
              ORDER BY e.seq DESC LIMIT 1",
         )?
-        .query_row(params![project, task, KEEP_MS], |r| {
-            let tip: Option<String> = r.get(2)?;
+        .query_row([project, task], |r| {
+            let tip: Option<String> = r.get(1)?;
             Ok(tip.map(|tip| {
                 Ok(Named {
                     task: r.get(0)?,
-                    seq: r.get(1)?,
                     tip,
-                    from: r.get(3)?,
-                    fresh: r.get(4)?,
+                    from: r.get(2)?,
                 })
             }))
         })
@@ -547,37 +562,49 @@ fn named(c: &Connection, project: &str, task: &str) -> rusqlite::Result<Option<N
     row.flatten().transpose()
 }
 
-/// 这份代码交过来以后，这台上已经开过工的任务，先开工的在前，连同什么时候开的工：它自己、跟着它走的子任务，还有带着同一份
-/// 代码的别的任务。
-fn takers(c: &Connection, project: &str, n: &Named) -> rusqlite::Result<Vec<(String, String)>> {
-    c.prepare_cached(&format!(
-        "WITH RECURSIVE given(id, seq) AS (
-           SELECT e.aggregate_id, e.seq FROM events e
-            WHERE e.project_id = ?1 AND e.type = 'work.assigned' AND json_extract(e.payload_json, '$.snapshot') = ?2
-              AND NOT {OURS_SQL} AND (e.aggregate_id <> ?3 OR e.seq = ?4)
-         ), {}
-         SELECT t.who, e.created_at FROM (
-             SELECT begun.who, MIN(begun.seq) AS seq FROM given JOIN begun ON begun.id = given.id AND begun.seq > given.seq
-              GROUP BY begun.who
-           ) t JOIN events e ON e.project_id = ?1 AND e.seq = t.seq ORDER BY t.seq",
-        begun_sql("given")
-    ))?
-    .query_map(params![project, n.tip, n.task, n.seq], |r| {
-        Ok((r.get(0)?, r.get(1)?))
-    })?
-    .collect()
+/// 收到的这一份取到哪个仓库里：项目登记过的，这台以前交出去时用的，会话目录下一层的。都没有、又不知道会话在哪是 `None`。
+fn locate(
+    c: &Connection,
+    carry: &Carry,
+    project: &str,
+    session: Option<&str>,
+    p: &Parcel,
+) -> rusqlite::Result<Option<Repo>> {
+    let bound = c
+        .query_row(
+            "SELECT canonical_path, (
+                      SELECT s.cwd FROM agent_sessions s JOIN project_paths q
+                          ON q.project_id = s.project_id AND q.git_common_dir = s.git_common_dir
+                       WHERE s.project_id = ?1 AND s.id = ?2)
+             FROM project_paths WHERE project_id = ?1 AND git_common_dir IS NOT NULL
+             ORDER BY is_primary DESC, last_seen_at DESC LIMIT 1",
+            params![project, session],
+            |r| match r.get(1)? {
+                Some(cwd) => Ok(Repo::Here(cwd)),
+                None => r.get(0).map(Repo::At),
+            },
+        )
+        .optional()?;
+    if bound.is_some() {
+        return Ok(bound);
+    }
+    if let Some(dir) = carry.sent_from(project) {
+        return Ok(Some(Repo::At(dir.display().to_string())));
+    }
+    let (code, cwd): (String, Option<String>) = c.query_row(
+        "SELECT code, (SELECT cwd FROM agent_sessions WHERE project_id = ?1 AND id = ?2) FROM projects WHERE id = ?1",
+        params![project, session],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(cwd.map(|cwd| below(Path::new(&cwd), &code, p)))
 }
 
-/// 归这台电脑的任务，另一台带过来的代码怎么取；没带代码、已经取过是 `None`。
-///
-/// 只给第一个开工的（`started`：`task` 已经开了工）：之后的改动都做在这份代码上面，再取一次会切回当初的半成品。代码到之前就
-/// 开了工的，谁都还没见过命令，先来问的那个拿到。开了工又写过进度，就当已经取过；代码到之前写的不算。
-fn to_take(
+/// 归这台电脑的任务，另一台带过来的代码怎么取；没带代码、已经取过（[`taken`]）是 `None`。
+pub(crate) fn to_take(
     c: &Connection,
     project: &str,
     task: &str,
     session: Option<&str>,
-    started: bool,
 ) -> rusqlite::Result<Option<String>> {
     let here: bool = c
         .prepare_cached(&format!(
@@ -590,109 +617,25 @@ fn to_take(
     let Some(n) = named(c, project, task)?.filter(|n| n.from.is_some()) else {
         return Ok(None);
     };
+    let say = |text: &str| Ok(Some(text.to_owned()));
     let carry = Carry::at(Path::new(c.path().unwrap_or_default()));
-    let here = carry
-        .received()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|p| p.project == project && p.task == n.task && p.tip == n.tip);
-    let first = match started {
-        true => {
-            let came = here.as_ref().and_then(|p| carry.received_at(p));
-            let begun = takers(c, project, &n)?;
-            let early =
-                |at: &str| here.is_none() || came.is_some_and(|came| at < &*came.to_string());
-            // 排在它前面、见过命令的一个都没有。代码交过来之前它就开着工的（先拿回来，那台后来才交）不在里面，算头一个。
-            let mine = begun.iter().position(|(id, _)| id == task).unwrap_or(0);
-            let mut taken = false;
-            if here.is_some() || !n.fresh {
-                for id in begun.iter().map(|(id, _)| &**id).chain([task]) {
-                    taken = taken || written(c, project, id, n.seq, came)?;
-                }
-            }
-            !taken && begun[..mine].iter().all(|(_, at)| early(at))
-        }
-        false => takers(c, project, &n)?.is_empty(),
+    let mut received = carry.received().unwrap_or_default().into_iter();
+    let Some(p) = received.find(|p| p.project == project && p.task == n.task && p.tip == n.tip)
+    else {
+        return say(
+            "代码还没到这台：过一会儿再调一次 atm_brief；一直没有就是那台关着或没传完，要那台重新交一次",
+        );
     };
-    if !first {
+    let Some(repo) = locate(c, &carry, project, session, &p)? else {
+        return say("代码已经到这台了：在放项目的目录里 atm_begin 带上 cwd，就给出取它的命令");
+    };
+    if taken(&repo, &p.tip) {
         return Ok(None);
     }
-    let Some(p) = here else {
-        return Ok(Some(
-            "代码还没到这台：过一会儿再调一次 atm_brief；一直没有就是那台关着或没传完；交过来超过 14 天的已经清掉，要那台重新交一次"
-                .to_owned(),
-        ));
-    };
-    let repo = c
-        .query_row(
-            "SELECT canonical_path, EXISTS (
-                      SELECT 1 FROM agent_sessions s JOIN project_paths q
-                          ON q.project_id = s.project_id AND q.git_common_dir = s.git_common_dir
-                       WHERE s.project_id = ?1 AND s.id = ?2)
-             FROM project_paths WHERE project_id = ?1 AND git_common_dir IS NOT NULL
-             ORDER BY is_primary DESC, last_seen_at DESC LIMIT 1",
-            params![project, session],
-            |r| match r.get(1)? {
-                true => Ok(Repo::Here),
-                false => r.get(0).map(Repo::At),
-            },
-        )
-        .optional()?;
-    let repo = match repo {
-        Some(repo) => repo,
-        None => {
-            let (code, cwd): (String, Option<String>) = c.query_row(
-                "SELECT code, (SELECT cwd FROM agent_sessions WHERE project_id = ?1 AND id = ?2) FROM projects WHERE id = ?1",
-                params![project, session],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            match (carry.sent_from(project), cwd) {
-                (Some(dir), _) => Repo::At(dir.display().to_string()),
-                (None, Some(cwd)) => below(Path::new(&cwd), &code, &p),
-                (None, None) => Repo::New(folder(&p.repo)),
-            }
-        }
-    };
+    if !carry.in_stem(&p).with_extension("bundle").exists() {
+        return say("那台带来的代码放了 14 天，已经清掉了：还没取过的话，要那台重新交一次");
+    }
     Ok(Some(carry.command(&p, &repo)))
-}
-
-/// 第 `seq` 号事件之后（给了 `since` 时，还要在那之后），这台给这个任务写过进度。
-fn written(
-    c: &Connection,
-    project: &str,
-    task: &str,
-    seq: i64,
-    since: Option<Timestamp>,
-) -> rusqlite::Result<bool> {
-    c.prepare_cached(&format!(
-        "SELECT EXISTS (SELECT 1 FROM events e WHERE e.project_id = ?1 AND e.seq > ?3 AND e.aggregate_id = ?2
-                          AND e.type IN ('work.progressed', 'work.blocked') AND {OURS_SQL}
-                          AND (?4 IS NULL OR e.created_at > ?4))"
-    ))?
-    .query_row(
-        params![project, task, seq, since.map(|t| t.to_string())],
-        |r| r.get(0),
-    )
-}
-
-/// 还没开工的（brief 的 `assigned`、开工的回执）。
-pub(crate) fn before_start(
-    c: &Connection,
-    project: &str,
-    task: &str,
-    session: Option<&str>,
-) -> rusqlite::Result<Option<String>> {
-    to_take(c, project, task, session, false)
-}
-
-/// 开了工、还没写过进度的（brief 的 `currentTask`）。
-pub(crate) fn after_start(
-    c: &Connection,
-    project: &str,
-    task: &str,
-    session: Option<&str>,
-) -> rusqlite::Result<Option<String>> {
-    to_take(c, project, task, session, true)
 }
 
 /// 要交出去的任务，以及到哪些目录里找它的代码：第一个在仓库里的算。
@@ -715,8 +658,10 @@ fn unbound_sql() -> String {
     )
 }
 
-/// 到哪些目录里找这个项目的代码，依次是：调用方自己的会话、领着任务的会话、最后写过进度的会话（只认这台电脑的），再是项目
-/// 登记过的仓库。会话开在别的仓库里、只是带着 `project` 来看的，不算：那是别的项目的代码；有这样的，第二项是真。
+/// 到哪些目录里找这个项目的代码。会话依次是：调用方自己的、领着任务的、最后写过进度的（只认这台电脑的）。先看它们下一层里照
+/// 我们的命令取出来的，再看它们自己，再是项目登记过的仓库，最后是以前交出去时用的那个。
+///
+/// 会话开在别的仓库里、只是带着 `project` 来看的，它自己不算：那是别的项目的代码。有这样的，第二项是真。
 fn places(
     c: &Connection,
     project: &str,
@@ -749,12 +694,27 @@ fn places(
             Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(2)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
+    let carry = Carry::at(Path::new(c.path().unwrap_or_default()));
+    let mut out = Vec::new();
+    let received = carry.received().unwrap_or_default();
+    if let Some(p) = received.iter().find(|p| p.project == project) {
+        let code: String =
+            c.query_row("SELECT code FROM projects WHERE id = ?1", [project], |r| {
+                r.get(0)
+            })?;
+        for (dir, _) in &seen {
+            if let Repo::At(dir) = below(dir, &code, p) {
+                out.push(PathBuf::from(dir));
+            }
+        }
+    }
     let elsewhere = seen.iter().any(|(_, ours)| !ours);
-    let places = seen
-        .into_iter()
-        .filter_map(|(p, ours)| ours.then_some(p))
-        .collect();
-    Ok((places, elsewhere))
+    out.extend(
+        seen.into_iter()
+            .filter_map(|(dir, ours)| ours.then_some(dir)),
+    );
+    out.extend(carry.sent_from(project));
+    Ok((out, elsewhere))
 }
 
 /// 交给别的电脑时才有。
@@ -842,41 +802,7 @@ impl Service {
             .store()
             .read(|tx| errand(tx, &target.project_id, task_key, to, session))
             .map_err(dom_read_error)?;
-        let Some(mut e) = errand else {
-            return Ok(None);
-        };
-        let carry = self.carry();
-        e.places = self.with_taken(e.places, &e.project)?;
-        Ok(snapshot::pack(&carry, &e))
-    }
-
-    /// 项目登记过的以外，还有两处也是它的仓库：照我们的命令在会话目录下一层建出来的（先看），这台以前交出去时用的（最后看）。
-    fn with_taken(&self, places: Vec<PathBuf>, project: &str) -> Result<Vec<PathBuf>, DomainError> {
-        if places.is_empty() {
-            return Ok(places);
-        }
-        let carry = self.carry();
-        let sent = carry.sent_from(project);
-        let received = carry.received().unwrap_or_default();
-        let mut out = Vec::new();
-        if let Some(p) = received.iter().find(|p| p.project == project) {
-            let code: String = self
-                .store()
-                .read(|tx| {
-                    tx.query_row("SELECT code FROM projects WHERE id = ?1", [project], |r| {
-                        r.get(0)
-                    })
-                })
-                .map_err(crate::write::read_error)?;
-            for place in &places {
-                if let Repo::At(dir) = below(place, &code, p) {
-                    out.push(PathBuf::from(dir));
-                }
-            }
-        }
-        out.extend(places);
-        out.extend(sent);
-        Ok(out)
+        Ok(errand.and_then(|e| snapshot::pack(&self.carry(), &e)))
     }
 
     /// 收工前看一眼这个项目的代码：与交出去时查的一样，只是不带走。没开同步、手上没有开过工的任务、项目只留在这台时不看。
@@ -903,8 +829,7 @@ impl Service {
                 }
             })
             .map_err(crate::write::read_error)?;
-        let places = self.with_taken(found, project)?;
-        Ok(snapshot::facts(&places))
+        Ok(snapshot::facts(&found))
     }
 
     /// 开工之前问：这个任务带过来的代码怎么取（见 [`to_take`]）。
@@ -931,7 +856,7 @@ impl Service {
                     .optional()
                     .map_err(db)?;
                 match id {
-                    Some(id) => before_start(tx, project, &id, session).map_err(db),
+                    Some(id) => to_take(tx, project, &id, session).map_err(db),
                     None => Ok(None),
                 }
             })
@@ -984,7 +909,7 @@ impl Service {
             out.iter()
                 .any(|x| x.parcel.task == o.parcel.task && x.parcel.rev > o.parcel.rev && x.sent)
         };
-        // 查不到的：送出去的是任务已经不在了；收到的是任务还没到，留着。
+        // 查不到的：送出去的是任务已经不在了；收到的是任务还没到，留着，满 14 天还没到就不等了。
         let ended = self
             .store()
             .read(|tx| -> rusqlite::Result<Vec<String>> {
@@ -995,7 +920,7 @@ impl Service {
                 let mut ended = Vec::new();
                 for (p, gone) in all.chain(received.iter().map(|p| (p, false))) {
                     let is = status.query_row([&p.project, &p.task], |r| r.get(0));
-                    if is.optional()?.unwrap_or(gone) {
+                    if is.optional()?.unwrap_or(gone || old(p, KEEP_MS)) {
                         ended.push(p.task.clone());
                     }
                 }
@@ -1010,9 +935,12 @@ impl Service {
             }
         }
         for p in &received {
-            if ended.contains(&p.task) || old(p, KEEP_MS) {
-                let stem = carry.in_stem(p);
+            let (ended, stem) = (ended.contains(&p.task), carry.in_stem(p));
+            // 说明留到任务结束：靠它认得代码取到哪个仓库里了。
+            if ended {
                 remove(&stem.with_extension("json"));
+            }
+            if ended || old(p, KEEP_MS) {
                 remove(&stem.with_extension("bundle"));
             }
         }
@@ -1082,7 +1010,7 @@ mod tests {
         };
         let file = Path::new("/Users/a b/中文/ATM-T-1.bundle");
         assert_eq!(
-            command(&p, file, &Repo::Here),
+            command(&p, file, &Repo::Here("/src/a".into())),
             format!("git fetch origin; {}", take("git"))
         );
         // 会话开在别处：每一步都写明是哪个仓库。
@@ -1094,10 +1022,10 @@ mod tests {
             )
         );
         assert_eq!(
-            command(&p, file, &Repo::New("我的 项目".into())),
+            command(&p, file, &Repo::New(r"C:\src\我的 项目".into())),
             format!(
-                "git clone \"https://example.com/a.git\" \"我的 项目\"; {}",
-                take("git -C \"我的 项目\"")
+                "git clone \"https://example.com/a.git\" \"C:/src/我的 项目\"; {}",
+                take("git -C \"C:/src/我的 项目\"")
             )
         );
         let alone = Parcel {

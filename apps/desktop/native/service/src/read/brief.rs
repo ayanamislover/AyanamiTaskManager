@@ -515,8 +515,7 @@ fn handed_over(cx: &Ctx<'_>, session: Option<&str>) -> Result<Vec<Value>, Domain
         }
         // 只给第一条；别的在开工的回执里。
         if out.is_empty()
-            && let Some(code) =
-                crate::carry::before_start(cx.tx, &cx.p.id, &id, session).map_err(db)?
+            && let Some(code) = crate::carry::to_take(cx.tx, &cx.p.id, &id, session).map_err(db)?
         {
             v["code"] = json!(code);
         }
@@ -793,11 +792,10 @@ fn snapshot(
             // 末行还说了代码留在哪台的不算同一段：交接里没有那一行。
             let repeated = recent.first() == Some(&told);
             let recent = recent.into_iter().nth(usize::from(repeated));
-            // 开了工、还没写过进度：代码可能还没取，上下文压缩之后也找得到。
+            // 开了工、代码还没取：上下文压缩之后也找得到。
             // 还没开工的，`assigned` 里已经给了。
             if t.claimed_by.is_some()
-                && let Some(code) =
-                    crate::carry::after_start(tx, pid, &t.id, session).map_err(db)?
+                && let Some(code) = crate::carry::to_take(tx, pid, &t.id, session).map_err(db)?
             {
                 task["code"] = json!(code);
             }

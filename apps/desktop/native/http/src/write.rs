@@ -722,19 +722,18 @@ impl Surface {
                     .iter()
                     .map(|m| patch_item(&Args(m)))
                     .collect::<Vec<_>>();
-                // 另一台带过来的代码怎么取：开工前问，开了工就不再是「刚交过来」。读不出来不挡住开工。
-                let code = match (&ops[..], first.str("task_key")) {
-                    ([op], Some(key)) if op == "start" => self
-                        .svc
-                        .code_to_take(
-                            p,
-                            &place.target.project_id,
-                            &key,
-                            place.target.session.as_deref(),
-                        )
-                        .unwrap_or_default(),
-                    _ => None,
-                };
+                // 另一台带过来的代码怎么取。一次开几个的，多半是同一份：给第一个还没取的。读不出来不挡住开工。
+                let session = place.target.session.as_deref();
+                let project = &place.target.project_id;
+                let code = (ops.iter().all(|op| op == "start"))
+                    .then_some(items)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| Args(m).str("task_key"))
+                    .find_map(|key| {
+                        let code = self.svc.code_to_take(p, project, &key, session);
+                        code.unwrap_or_default()
+                    });
                 let written = self.svc.patch_work_items(p, &place.target, list)?;
                 let mut ack = self.ack(&place, "work.patch.batch", &written)?;
                 if let (Some(code), Value::Object(m)) = (code, &mut ack) {
