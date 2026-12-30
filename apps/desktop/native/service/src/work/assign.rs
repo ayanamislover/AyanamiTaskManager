@@ -340,8 +340,8 @@ impl Service {
         Ok(written)
     }
 
-    /// 交出去之前在哪个目录查代码状态：调用方自己的会话；用户从窗口里交时，是领着它的、或最后写过进度的会话。
-    /// 只认这台电脑的会话。
+    /// 交出去之前在哪个目录查代码状态：调用方自己的会话；它没有目录（从窗口、命令行交）时，是领着这个任务的、
+    /// 或最后写过进度的会话。只认这台电脑的会话。
     pub fn assign_cwd(
         &self,
         principal: &Principal,
@@ -352,45 +352,32 @@ impl Service {
         capability::require(principal, Capability::WorkPatch)?;
         self.store()
             .read(|tx| -> Result<Option<String>, DomainError> {
-                let session: Option<String> = match session {
-                    Some(s) => Some(s.to_owned()),
-                    None => {
-                        let keys = crate::keyring::load(tx, project_id)?;
-                        let Some(no) = crate::keyring::resolve(
-                            tx,
-                            &keys,
-                            project_id,
-                            KeyClass::Task,
-                            task_key,
-                            crate::keyring::Intent::Read,
-                        )?
-                        else {
-                            return Ok(None);
-                        };
-                        tx.query_row(
-                            "SELECT COALESCE(w.claimed_by_session_id,
-                               (SELECT u.session_id FROM progress_updates u WHERE u.project_id = w.project_id
-                                  AND u.work_item_id = w.id AND u.session_id IS NOT NULL
-                                ORDER BY u.created_at DESC, u.id DESC LIMIT 1))
-                             FROM work_items w WHERE w.project_id = ?1 AND w.local_no = ?2",
-                            params![project_id, no],
-                            |r| r.get(0),
-                        )
-                        .optional()
-                        .map_err(db)?
-                        .flatten()
-                    }
-                };
-                let Some(session) = session else {
-                    return Ok(None);
-                };
+                let keys = crate::keyring::load(tx, project_id)?;
+                let task = crate::keyring::resolve(
+                    tx,
+                    &keys,
+                    project_id,
+                    KeyClass::Task,
+                    task_key,
+                    crate::keyring::Intent::Read,
+                )?;
                 tx.query_row(
-                    "SELECT cwd FROM agent_sessions WHERE project_id = ?1 AND id = ?2 AND origin_site IS NULL",
-                    [project_id, &session],
+                    "WITH who(rank, id) AS (
+                       SELECT 0, ?2
+                       UNION ALL
+                       SELECT 1, claimed_by_session_id FROM work_items WHERE project_id = ?1 AND local_no = ?3
+                       UNION ALL
+                       SELECT 2, (SELECT u.session_id FROM progress_updates u WHERE u.project_id = w.project_id
+                                    AND u.work_item_id = w.id AND u.session_id IS NOT NULL
+                                  ORDER BY u.created_at DESC, u.id DESC LIMIT 1)
+                       FROM work_items w WHERE w.project_id = ?1 AND w.local_no = ?3
+                     )
+                     SELECT s.cwd FROM who JOIN agent_sessions s ON s.project_id = ?1 AND s.id = who.id
+                     WHERE s.origin_site IS NULL AND s.cwd IS NOT NULL ORDER BY who.rank LIMIT 1",
+                    params![project_id, session, task],
                     |r| r.get(0),
                 )
                 .optional()
-                .map(Option::flatten)
                 .map_err(db)
             })
             .map_err(crate::project::dom_read_error)

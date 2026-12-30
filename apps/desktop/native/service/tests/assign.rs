@@ -1,4 +1,4 @@
-//! 两台电脑之间交任务（ADR-021 第 3 节）。两个世界各是一台：A 是 1 号 `mac-mini`，B 是 2 号「办公室」，
+//! 两台电脑之间交任务（ADR-021 第 3 节）。两个世界各是一台：A 是 0 号 `mac-mini`（建项目的那台），B 是 1 号「办公室」，
 //! 发件表互相交给对方的应用器（与 sync_derive 同一套办法）。
 
 mod support;
@@ -34,11 +34,11 @@ fn join(w: &World, site: u16) {
     w.exec(&format!(
         "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
            VALUES (1, 'SP', 'pc-00000000000{site}', {site}, '{:016x}', 1, '0000000000000000', 'ACTIVE', '{T0}');
-         UPDATE projects SET home_site = 1;
+         UPDATE projects SET home_site = 0;
          INSERT INTO sync_scope VALUES ('PA', 'base'), ('PA', 'records'), ('PA', 'sessions');",
         0x5a5a_0000_0000_0000u64 + u64::from(site)
     ));
-    let names = BTreeMap::from([(1, "mac-mini".to_owned()), (2, OFFICE.to_owned())]);
+    let names = BTreeMap::from([(0, "mac-mini".to_owned()), (1, OFFICE.to_owned())]);
     w.svc
         .store()
         .write(move |tx| sites::store_names(tx, &names).map(|_| ()))
@@ -48,8 +48,8 @@ fn join(w: &World, site: u16) {
 fn pair(name: &str) -> Pair {
     let a = world(&format!("{name}-a"));
     let b = world(&format!("{name}-b"));
-    join(&a, 1);
-    join(&b, 2);
+    join(&a, 0);
+    join(&b, 1);
     Pair {
         a,
         b,
@@ -242,7 +242,7 @@ fn a_half_done_task_moves_with_its_note_and_starts_on_the_other_computer() {
     // 状态留着，领取放掉，说明是一条进度；会话腾出手来。
     assert_eq!(status(&p2.a, &k), "IN_PROGRESS");
     assert_eq!(p2.a.col(&k, "claimed_by_session_id"), Value::Null);
-    assert_eq!(p2.a.col(&k, "assigned_site"), 2);
+    assert_eq!(p2.a.col(&k, "assigned_site"), 1);
     assert_eq!(p2.a.version(&k), before + 1);
     assert_eq!(
         p2.a.scalar(
@@ -290,11 +290,11 @@ fn an_unstarted_task_only_gets_the_owner() {
         &sa,
         AssignRequest {
             note: Some("在那台上装了工具链".into()),
-            ..to(&k, "s2")
+            ..to(&k, "s1")
         },
     );
     assert_eq!(status(&p2.a, &k), "READY");
-    assert_eq!(p2.a.col(&k, "assigned_site"), 2);
+    assert_eq!(p2.a.col(&k, "assigned_site"), 1);
 
     let on_a = brief(&p2.a, &sa);
     assert_eq!(listed(&on_a, &k), [""; 0], "{on_a}");
@@ -414,7 +414,7 @@ fn the_user_can_take_a_live_remote_claim() {
         .assign_work_item(&user(), &p2.b.target(None), to(&k, "here"))
         .unwrap();
     assert_eq!(p2.b.col(&k, "claimed_by_session_id"), Value::Null);
-    assert_eq!(p2.b.col(&k, "assigned_site"), 2);
+    assert_eq!(p2.b.col(&k, "assigned_site"), 1);
 }
 
 /// 换一个 Agent 接：它看到的与原来那个一样；它自己名下一堆旧账也不把交来的挤掉。
@@ -522,7 +522,7 @@ fn a_reply_frees_a_task_held_from_the_other_computer() {
     patch(&p2.a, &sa, wait(&k, Operation::WaitUser, "选哪个"));
     p2.sync();
     assert_eq!(p2.b.session(&sa, "connection_state"), "ONLINE");
-    assert_eq!(p2.b.session(&sa, "origin_site"), 1);
+    assert_eq!(p2.b.session(&sa, "origin_site"), 0);
     // 等着的任务不占租约；那边领着它的会话在这台上看不出在不在。
     p2.b.svc
         .reply_work_item(
@@ -572,7 +572,7 @@ fn open_subtasks_go_along() {
     let site = |k: &str| p2.a.col(k, "assigned_site");
     assert_eq!(
         [site(&parent), site(&open), site(&deep)],
-        [json!(2), json!(2), json!(2)]
+        [json!(1), json!(1), json!(1)]
     );
     assert_eq!([site(&done), site(&busy)], [Value::Null, Value::Null]);
     assert_eq!(p2.a.col(&busy, "claimed_by_session_id"), sx.as_str());
@@ -630,7 +630,7 @@ fn the_wrong_name_the_wrong_task_and_someone_elses_task_are_refused() {
 
     let e = assign_refused(&p2.a, &sa, ErrorCode::INVALID_ARGUMENT, to(&k, "笔记本"));
     assert!(
-        e.message.contains("mac-mini（S1）") && e.message.contains("办公室（S2）"),
+        e.message.contains("mac-mini（S0）") && e.message.contains("办公室（S1）"),
         "{}",
         e.message
     );
@@ -653,13 +653,13 @@ fn the_wrong_name_the_wrong_task_and_someone_elses_task_are_refused() {
         .write(|tx| {
             sites::store_names(
                 tx,
-                &BTreeMap::from([(1, "PC".to_owned()), (2, "pc".to_owned())]),
+                &BTreeMap::from([(0, "PC".to_owned()), (1, "pc".to_owned())]),
             )
             .map(|_| ())
         })
         .unwrap();
     let e = assign_refused(&p2.a, &sa, ErrorCode::INVALID_ARGUMENT, to(&k, "PC"));
-    assert!(e.message.contains("S2"), "{}", e.message);
+    assert!(e.message.contains("S1"), "{}", e.message);
 }
 
 #[test]
@@ -752,6 +752,27 @@ fn remote_sessions_do_not_count_as_online() {
         "SELECT count(*) FROM agent_sessions WHERE project_id = 'PA' AND connection_state = 'ONLINE' AND origin_site IS NULL",
     );
     assert_eq!(atm["active_agent_count"], local, "{atm}");
+    let shown = |w: &World| {
+        let page = w.svc.ui_sessions(&user(), "ATM", None, None, None).unwrap();
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == sa.as_str())
+            .unwrap()["connectionState"]
+            .clone()
+    };
+    assert_eq!(
+        (shown(&p2.a), shown(&p2.b)),
+        (json!("ONLINE"), json!("REMOTE"))
+    );
+    // 过期以后算停下了，不说它在线。
+    lease_ran_out(&p2.b, &k);
+    let r =
+        p2.b.svc
+            .reconcile(&agent(), "ATM", &ReconcileRequest::default())
+            .unwrap();
+    assert_eq!(r["items"][0]["classification"], "STALLED", "{r}");
 
     assign(&p2.a, &sa, to(&k, OFFICE));
     let list = |include_active: bool| {
@@ -782,12 +803,12 @@ fn views_say_which_computer() {
     assert_eq!(
         view["computers"],
         json!([
-            { "site": 1, "name": "mac-mini", "here": true },
-            { "site": 2, "name": OFFICE, "here": false },
+            { "site": 0, "name": "mac-mini", "here": true },
+            { "site": 1, "name": OFFICE, "here": false },
         ])
     );
     let r = assign(&p2.a, &sa, to(&k, OFFICE));
-    let there = json!({ "site": 2, "name": OFFICE, "here": false });
+    let there = json!({ "site": 1, "name": OFFICE, "here": false });
     assert_eq!(r.result["items"][0]["assignedTo"], there);
     assert_eq!(
         p2.a.svc.ui_work_item(&user(), "ATM", &k).unwrap()["assignedTo"],
@@ -825,7 +846,7 @@ fn begin_in(dir: &str, repo: Option<&str>, code: Option<&str>) -> BeginRequest {
 /// B 上：ATM 与 EMP 都是 A 同步来的，还没有目录。
 fn second_computer(name: &str) -> World {
     let w = world(name);
-    join(&w, 2);
+    join(&w, 1);
     w.exec("UPDATE projects SET name = 'AyanamiTaskManager' WHERE id = 'PA'");
     w
 }
@@ -948,9 +969,9 @@ fn a_directory_that_is_no_repository_is_not_taken() {
 #[test]
 fn the_first_computer_creates_as_before() {
     let a = world("as-bind-first");
-    join(&a, 1);
+    join(&a, 0);
     let off = world("as-bind-off");
-    off.exec("UPDATE projects SET home_site = 1");
+    off.exec("UPDATE projects SET home_site = 0");
     for w in [&a, &off] {
         assert_eq!(
             code_of(

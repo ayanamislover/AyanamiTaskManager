@@ -264,7 +264,9 @@ fn load(c: &Ctx<'_>) -> Result<Loaded, DomainError> {
         .map_err(db)?;
     let mut stmt =
         c.tx.prepare(
-            "SELECT s.id, s.agent_id, COALESCE(a.display_name, s.agent_id), s.connection_state,
+            "SELECT s.id, s.agent_id, COALESCE(a.display_name, s.agent_id),
+                    CASE WHEN s.origin_site IS NOT NULL AND s.connection_state = 'ONLINE' THEN 'REMOTE'
+                         ELSE s.connection_state END,
                     s.heartbeat_at, s.closed_at
                FROM agent_sessions s
                LEFT JOIN agents a ON a.project_id = s.project_id AND a.id = s.agent_id
@@ -399,11 +401,14 @@ fn classify(
             present_session(session),
         );
     }
-    if lease_expired && session.is_none_or(|s| s.connection_state == "CLOSED") {
-        let reason = if session.is_some() {
-            "session_closed_and_lease_expired"
-        } else {
-            "claim_session_missing_and_lease_expired"
+    // 别的电脑的会话（REMOTE）看不出在不在，过期了就算停下了。
+    if lease_expired
+        && session.is_none_or(|s| matches!(s.connection_state.as_str(), "CLOSED" | "REMOTE"))
+    {
+        let reason = match session.map(|s| s.connection_state.as_str()) {
+            None => "claim_session_missing_and_lease_expired",
+            Some("REMOTE") => "session_on_another_computer_and_lease_expired",
+            Some(_) => "session_closed_and_lease_expired",
         };
         return item(
             "STALLED",

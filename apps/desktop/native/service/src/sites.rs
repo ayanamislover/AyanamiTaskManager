@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use atm_domain::error::{DomainError, ErrorCode};
+use atm_domain::error::{DomainError, ErrorCode, Problem, ProblemKind};
 use atm_domain::text::js_trim;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -123,27 +123,39 @@ impl Sites {
         if named.is_empty() && numbered.is_some() {
             return Ok(numbered);
         }
-        let allowed: Vec<String> = self
+        let known: Vec<String> = self
             .names
             .iter()
             .map(|(s, n)| format!("{n}（S{s}）"))
-            .chain(["here".to_owned()])
+            .chain(["here（这台）".to_owned()])
             .collect();
         let message = if named.len() > 1 {
             format!(
-                "有不止一台电脑叫 {to}：assign_to 写机器号，可以写 {}",
-                allowed.join("、")
+                "有不止一台电脑叫 {to}：assign_to 写机器号，有 {}",
+                known.join("、")
             )
         } else {
             format!(
                 "没有叫 {to} 的电脑：assign_to 可以写 {}，或空串（不指定）",
-                allowed.join("、")
+                known.join("、")
             )
         };
-        Err(DomainError::new(ErrorCode::INVALID_ARGUMENT, message)
-            .detail("field", "assign_to")
-            .detail("got", to)
-            .detail("allowed", allowed))
+        let allowed: Vec<String> = self
+            .names
+            .iter()
+            .map(|(s, n)| match named.is_empty() {
+                true => n.clone(),
+                false => format!("S{s}"),
+            })
+            .chain(["here".to_owned()])
+            .collect();
+        let mut e = DomainError::invalid_argument(vec![
+            Problem::new("assign_to", ProblemKind::Enum)
+                .got(to)
+                .allowed(allowed),
+        ]);
+        e.message = message;
+        Err(e)
     }
 }
 
