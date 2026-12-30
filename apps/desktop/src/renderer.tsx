@@ -171,10 +171,14 @@ declare global {
   }
 }
 
+/** 窗口的外框由界面画。Mac 用系统标题栏，桥上没有窗口的这些方法（ADR-021 第 5 节）。 */
+const drawsFrame = (desktop: DesktopBridge) => "minimizeWindow" in desktop;
+
 function useWindowMaximized(desktop: DesktopBridge) {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
+    if (!drawsFrame(desktop)) return;
     let mounted = true;
     void desktop.isWindowMaximized().then((value) => {
       if (mounted) setMaximized(value);
@@ -235,6 +239,7 @@ function DesktopWindowChrome({ desktop }: { desktop: DesktopBridge }) {
   const [maximized, setMaximized] = useWindowMaximized(desktop);
   const t = useT().common.window;
 
+  if (!drawsFrame(desktop)) return null;
   return (
     <div className="atm-window-chrome" role="toolbar" aria-label={t.controls}>
       <button
