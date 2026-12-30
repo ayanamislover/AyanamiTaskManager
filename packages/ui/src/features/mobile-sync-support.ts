@@ -43,6 +43,11 @@ export function featureUnavailable(error: unknown): boolean {
   );
 }
 
+/** 这个宿主压根不带这项功能（Mac 上的手机同步、派单）：整块不画。起不来、正在退出也是 404，那时要说一声。 */
+export function featureAbsent(error: unknown): boolean {
+  return featureUnavailable(error) && (error as { reason?: unknown }).reason === "NOT_ENABLED";
+}
+
 export type SyncLampState = "ok" | "connecting" | "error" | "off";
 
 /** 状态灯沿用侧栏「本地服务」那一盏：正常 / 连接中 / 出错，未启用时是灰灯。 */

@@ -51,6 +51,8 @@ describe("UI presentation", () => {
     expect(formatTime(null)).toBe("暂无");
     expect(formatTime("invalid-time")).toBe("invalid-time");
     expect(compactPath("C:/one/two/three")).toBe("…\\two\\three");
+    expect(compactPath("/Users/me/code/atm")).toBe("…/code/atm");
+    expect(compactPath("/Users/me")).toBe("/Users/me");
     expect(compactPath(undefined)).toBe("不可用");
     expect(formatDuration("invalid-time")).toBe("未知");
     expect(sidebarProjectHint("AyanamiTaskManager")).toBe("AyanamiTaskManager");

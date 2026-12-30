@@ -1,6 +1,7 @@
 import { Empty, ErrorState, LoadingRows, PageHead } from "../components/async-state.js";
 import type { DamagedBackup, DataSourceState } from "../contracts.js";
 import { useI18n } from "../i18n/index.js";
+import { isMac } from "../hooks/platform.js";
 import { backupKindLabel, formatTime } from "../presentation.js";
 
 type Damaged = Extract<DataSourceState, { state: "DAMAGED" }>;
@@ -72,6 +73,7 @@ export function DamagedDatabasePage({
 }) {
   const { t: all } = useI18n();
   const t = all.data.damaged;
+  const mac = isMac();
   return (
     <div className="atm-source-choice">
       <PageHead title={t.title} description={t.description} />
@@ -81,9 +83,9 @@ export function DamagedDatabasePage({
         </div>
         <div className="atm-panel-body atm-source-choice-body">
           <ol className="atm-damaged-steps">
-            <li>{t.stepQuit}</li>
+            <li>{mac ? t.stepQuitMac : t.stepQuit}</li>
             <li>
-              {t.stepRun.before}
+              {mac ? t.stepRun.beforeMac : t.stepRun.before}
               <code>{QUARANTINE_DIR}</code>
               {t.stepRun.after}
             </li>

@@ -11,6 +11,7 @@ import { PairingDialog } from "./mobile-sync-pairing.js";
 import {
   deviceKindLabel,
   deviceOnline,
+  featureAbsent,
   featureUnavailable,
   pollingLabel,
   relativeTime,
@@ -42,6 +43,7 @@ export function MobileSyncPanel({
   const t = i18n.t.mobileSync;
   const [pairingOpen, setPairingOpen] = useState(false);
   const lamp = status.data ? syncLamp(status.data, i18n) : null;
+  if (featureAbsent(status.error)) return null;
   return (
     <>
       <section className="atm-panel atm-settings-sync" aria-labelledby="sync-panel-title">

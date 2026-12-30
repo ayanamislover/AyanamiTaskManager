@@ -8,4 +8,15 @@ describe("ATM 客户端刷新策略", () => {
     expect(ATM_QUERY_REFRESH_INTERVAL_MS).toBe(30_000);
     expect(client.getDefaultOptions().queries?.refetchInterval).toBe(30_000);
   });
+
+  it("失败再问一次；404 是宿主没有这一项，不再问", () => {
+    const retry = createAyanamiQueryClient().getDefaultOptions().queries?.retry as (
+      failures: number,
+      error: unknown,
+    ) => boolean;
+    expect(retry(0, Object.assign(new Error("忙"), { status: 503 }))).toBe(true);
+    expect(retry(0, new Error("断网"))).toBe(true);
+    expect(retry(1, new Error("断网"))).toBe(false);
+    expect(retry(0, Object.assign(new Error("没有"), { status: 404 }))).toBe(false);
+  });
 });

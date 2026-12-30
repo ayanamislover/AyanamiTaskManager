@@ -19,6 +19,7 @@ export const shell: Messages<typeof zh> = {
   },
   search: "Search tasks, records, and projects",
   shortcuts: { search: "Ctrl K", create: "Ctrl N" },
+  shortcutsMac: { search: "⌘ K", create: "⌘ N" },
   theme: {
     toDark: "Switch to dark mode",
     toLight: "Switch to light mode",

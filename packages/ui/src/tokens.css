@@ -76,8 +76,8 @@
   --atm-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --atm-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --atm-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-  --atm-font: "Segoe UI Variable", "Microsoft YaHei UI", "PingFang SC", sans-serif;
-  --atm-mono: "Cascadia Mono", "SFMono-Regular", Consolas, "Microsoft YaHei UI", monospace;
+  --atm-font: "Segoe UI Variable", "Microsoft YaHei UI", -apple-system, "PingFang SC", sans-serif;
+  --atm-mono: "Cascadia Mono", ui-monospace, Menlo, Consolas, "Microsoft YaHei UI", monospace;
 }
 
 :root[data-theme="dark"] {

@@ -95,8 +95,11 @@ export const data = {
       "ATM 这次没能打开 3.0 的数据库。为了不丢数据，ATM 没有改动它，也没有新建空库；恢复之前 Agent 暂时连不上。",
     restore: "从备份恢复",
     stepQuit: "从托盘菜单选「完全退出」，关掉 ATM。恢复时 ATM 不能开着。",
+    stepQuitMac: "从菜单栏的 ATM 图标退出 ATM。恢复时 ATM 不能开着。",
     /** 第二步句中嵌 `<code>quarantine</code>`，按「前 / 后」拆开。 */
     stepRun: {
+      beforeMac:
+        "打开「终端」，运行下面这条命令。它会选最近一份可用的整库备份，输入它显示的备份 ID 确认后开始恢复；当前的数据库整体移进 ",
       before:
         "打开 PowerShell（开始菜单搜索「PowerShell」），运行下面这条命令。它会选最近一份可用的整库备份，输入它显示的备份 ID 确认后开始恢复；当前的数据库整体移进 ",
       after: "，不会删除。备份之后的修改不会回来。",

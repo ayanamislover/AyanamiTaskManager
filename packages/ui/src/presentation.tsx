@@ -57,8 +57,10 @@ export function formatTime(value?: string | null, i18n: I18n = defaultI18n): str
 
 export function compactPath(value?: unknown, i18n: I18n = defaultI18n): string {
   if (typeof value !== "string" || !value.trim()) return i18n.t.common.unavailable;
-  const parts = value.replaceAll("/", "\\").split("\\").filter(Boolean);
-  return parts.length > 2 ? `…\\${parts.slice(-2).join("\\")}` : value;
+  // Mac 的路径从 `/` 起，照原来的分隔符写。
+  const separator = value.startsWith("/") ? "/" : "\\";
+  const parts = value.split(/[\\/]/u).filter(Boolean);
+  return parts.length > 2 ? `…${separator}${parts.slice(-2).join(separator)}` : value;
 }
 
 export function formatDuration(value?: string | null, i18n: I18n = defaultI18n): string {

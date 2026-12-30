@@ -20,7 +20,7 @@ import {
   VAULT_ITEMS_KEY,
   VAULT_QUERY_KEY,
 } from "../src/features/vault-parts.js";
-import { LanguageProvider, type LanguageState } from "../src/i18n/index.js";
+import { i18nFor, LanguageProvider, type LanguageState } from "../src/i18n/index.js";
 import { CJK } from "./i18n-guard.js";
 
 const read = (name: string) =>
@@ -182,6 +182,40 @@ describe("密钥库页", () => {
     expect(items).not.toMatch(
       /mutateAsync|console\.|navigator\.clipboard|copyToClipboard|copyText/u,
     );
+  });
+});
+
+describe("宿主没有密钥库（Mac）", () => {
+  const none = { ...status, states: ["VAULT_UNAVAILABLE"], reason: "VAULT_NOT_CONFIGURED" };
+  it("项目页不画开关：授权表照样读得到，不能凭它判断", () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData([...VAULT_QUERY_KEY, "access"], [access("WEB")]);
+    const draw = () =>
+      renderToStaticMarkup(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(ProjectVaultAccess, { client, project: WEB, notify }),
+        ),
+      );
+    queryClient.setQueryData([...VAULT_QUERY_KEY, "status"], status);
+    expect(draw()).toContain("atm-vault-pill");
+    queryClient.setQueryData([...VAULT_QUERY_KEY, "status"], none);
+    expect(draw()).toBe("");
+  });
+
+  it("直接打开密钥库页：说明这个宿主没有，不拿 Windows 账户的提醒吓人", () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData([...VAULT_QUERY_KEY, "status"], none);
+    const markup = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(VaultPage, { client, notify }),
+      ),
+    );
+    expect(markup).toContain(i18nFor("zh-CN").t.vault.hostWithout);
+    expect(markup).not.toContain("Windows");
   });
 });
 

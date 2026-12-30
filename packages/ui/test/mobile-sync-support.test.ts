@@ -11,6 +11,7 @@ import {
   dispatchLedgerNotice,
   dispatchRefetchInterval,
   dispatchRunError,
+  featureAbsent,
   featureUnavailable,
   formatCountdown,
   formatLatency,
@@ -81,6 +82,14 @@ describe("同步状态灯", () => {
     expect(featureUnavailable({ status: 500 })).toBe(false);
     expect(featureUnavailable(new Error("断网"))).toBe(false);
     expect(featureUnavailable(null)).toBe(false);
+  });
+
+  it("宿主压根不带的（NOT_ENABLED）整块不画；起不来、正在退出也是 404，照旧要说一声", () => {
+    expect(featureAbsent({ status: 404, reason: "NOT_ENABLED" })).toBe(true);
+    expect(featureAbsent({ status: 404, reason: "START_FAILED" })).toBe(false);
+    expect(featureAbsent({ status: 404, reason: null })).toBe(false);
+    expect(featureAbsent({ status: 500, reason: "NOT_ENABLED" })).toBe(false);
+    expect(featureAbsent(null)).toBe(false);
   });
 
   it("错误可能是一句话，也可能是 {code, message}", () => {

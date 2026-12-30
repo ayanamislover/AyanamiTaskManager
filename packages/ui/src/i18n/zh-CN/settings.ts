@@ -1,9 +1,9 @@
 import type { UpdateStatusCode } from "../error-codes.js";
 
-/** 设置页：服务、Agent 接入、维护与 Windows、更新、MCP 连接配置（ADR-018 第 7 节第 5 批）。 */
+/** 设置页：服务、Agent 接入、维护与启动、更新、MCP 连接配置（ADR-018 第 7 节第 5 批）。 */
 export const settings = {
   title: "设置",
-  description: "本地服务、Agent 接入、手机同步、自动备份和 Windows 启动行为。",
+  description: "本地服务、Agent 接入、同步、自动备份和启动。",
   saved: "设置已保存",
   service: {
     title: "服务与数据库",
@@ -34,7 +34,7 @@ export const settings = {
     browserText: "Agent 自动安装仅在桌面应用内可用。",
   },
   maintenance: {
-    title: "维护与 Windows",
+    title: "维护与启动",
     dailyBackup: "每日首次空闲时自动备份活动项目",
     dailyBackupHint:
       "内容与上一份完全一致时沿用旧备份，不会多占空间；超出保留份数的旧备份在维护时删除。",
@@ -43,7 +43,7 @@ export const settings = {
     otherKeep: "手动与操作前备份保留数",
     loadFailed: "备份与通知设置没能读出来，暂时无法显示或修改。",
     autoLaunch: "登录时启动",
-    autoLaunchHint: "登录后随机延迟 8–45 秒启动，并常驻托盘",
+    autoLaunchHint: "登录后一会儿自动启动，留在后台运行",
   },
   notification: {
     title: "系统通知",
