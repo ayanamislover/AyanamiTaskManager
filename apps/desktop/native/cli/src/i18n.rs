@@ -45,6 +45,7 @@ AyanamiTaskManager 命令行
   task show <任务键> [--view core|context|full]
   task create <项目> --file <计划.json>
   task patch <任务键> --version <版本> --operation <操作> [--reason <原因>] [--title <标题>]
+  task assign <任务键> --to <电脑名|here> [--note <做到哪了>] [--session <会话>]
   progress <任务键> --summary <摘要> [--percent <0-100>] [--blocker <阻塞说明>] [--session <会话>]
   record <项目> --kind <类型> --summary <摘要> [--title <标题>] [--detail <详情>]
   events <项目> [--since <序列号>] [--limit <数量>]
@@ -92,6 +93,7 @@ Usage: atm [--json] [--compact] <command> [arguments]
   task show <task-key> [--view core|context|full]
   task create <project> --file <plan.json>
   task patch <task-key> --version <version> --operation <operation> [--reason <reason>] [--title <title>]
+  task assign <task-key> --to <computer|here> [--note <where-it-stands>] [--session <session>]
   progress <task-key> --summary <summary> [--percent <0-100>] [--blocker <blocker>] [--session <session>]
   record <project> --kind <kind> --summary <summary> [--title <title>] [--detail <detail>]
   events <project> [--since <sequence>] [--limit <count>]
@@ -436,6 +438,10 @@ pub mod usage {
         "atm task patch <任务键> --version <版本> --operation <操作> [--reason <原因>] [--title <标题>]",
         "atm task patch <task-key> --version <version> --operation <operation> [--reason <reason>] [--title <title>]",
     ));
+    pub const TASK_ASSIGN: Words = Pair(Text::new(
+        "atm task assign <任务键> --to <电脑名|here> [--note <做到哪了>] [--session <会话>]",
+        "atm task assign <task-key> --to <computer|here> [--note <where-it-stands>] [--session <session>]",
+    ));
     pub const PROGRESS: Words = Pair(Text::new(
         "atm progress <任务键> --summary <摘要> [--percent <0-100>] [--blocker <阻塞说明>] [--session <会话>]",
         "atm progress <task-key> --summary <summary> [--percent <0-100>] [--blocker <blocker>] [--session <session>]",
@@ -469,8 +475,8 @@ pub mod usage {
         "atm quick add <title> | list | promote <id> --project <code> --version <version>",
     ));
     pub const GROUP_TASK: Words = Pair(Text::new(
-        "atm task list <项目> | show <任务键> | create <项目> --file <计划.json> | patch <任务键> …",
-        "atm task list <project> | show <task-key> | create <project> --file <plan.json> | patch <task-key> ...",
+        "atm task list <项目> | show <任务键> | create <项目> --file <计划.json> | patch <任务键> … | assign <任务键> --to <电脑名>",
+        "atm task list <project> | show <task-key> | create <project> --file <plan.json> | patch <task-key> ... | assign <task-key> --to <computer>",
     ));
     pub const GROUP_BACKUP: Words = Same("atm backup list");
 }
@@ -813,6 +819,8 @@ pub const DESKTOP_APP_ZH: &str = "ATM 桌面端";
 pub const SESSION_CREATE_PLAN: &str = "CLI 创建计划";
 /// `task patch` 开的 session 标题前缀（后接任务键）。
 pub const SESSION_PATCH_PREFIX: &str = "CLI 更新";
+/// `task assign` 开的 session 标题前缀（后接任务键）。
+pub const SESSION_ASSIGN_PREFIX: &str = "CLI 交接";
 /// session 结束摘要：服务回了没有 message 的错误、没收到完整响应、标题为空。
 pub const SESSION_FAILED: &str = "CLI 操作失败";
 pub const SESSION_INCOMPLETE: &str = "CLI 操作没有收到完整的响应";

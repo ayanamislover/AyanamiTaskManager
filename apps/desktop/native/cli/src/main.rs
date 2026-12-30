@@ -499,6 +499,25 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
                 project,
             }
         }
+        "task assign" => {
+            let key = pos(0);
+            let project = project_of(&key).map_err(bad)?;
+            let mut body = json!({
+                "task_key": key,
+                "operation": "assign",
+                "assign_to": p.opt("to"),
+            });
+            if let Some(note) = p.opt("note") {
+                body["note"] = json!(note);
+            }
+            write_as(
+                &p,
+                project.clone(),
+                format!("/api/v1/projects/{}/work-items/patch", seg(&project)),
+                format!("{} {key}", i18n::SESSION_ASSIGN_PREFIX),
+                body,
+            )
+        }
         "progress" => {
             let key = pos(0);
             let project = project_of(&key).map_err(bad)?;
@@ -511,18 +530,7 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
                 body["blocker"] = json!(blocker);
             }
             let path = format!("/api/v1/projects/{}/progress-updates", seg(&project));
-            // 任务正被一个会话领着，只有它能写：用它的名义写，不另开会话（ATM-T-1347）。
-            if let Some(session) = p.opt("session") {
-                body["session"] = json!(session);
-                body["op_id"] = json!(op_id("write"));
-                return Ok(Plan::Post { path, body });
-            }
-            Plan::Session {
-                path,
-                title: summary,
-                body,
-                project,
-            }
+            write_as(&p, project, path, summary, body)
         }
         "record" => {
             let project = pos(0);
@@ -643,6 +651,13 @@ fn spec(name: &str) -> Option<&'static Spec> {
             ["version", "operation"],
             []
         ),
+        "task assign" => s!(
+            usage::TASK_ASSIGN,
+            [arg::TASK_KEY],
+            ["to", "note", "session"],
+            ["to"],
+            []
+        ),
         "progress" => s!(
             usage::PROGRESS,
             [arg::TASK_KEY],
@@ -697,6 +712,23 @@ fn project_of(key: &str) -> Result<String, String> {
             Ok(upper[..at].to_owned())
         }
         _ => Err(i18n::invalid_task_key(key)),
+    }
+}
+
+/// 对任务的一次写入。给了 `--session` 就用它的名义写，不另开会话：任务正被它领着时只有它能写（ATM-T-1347）。
+fn write_as(p: &Parsed, project: String, path: String, title: String, mut body: Value) -> Plan {
+    match p.opt("session") {
+        Some(session) => {
+            body["session"] = json!(session);
+            body["op_id"] = json!(op_id("write"));
+            Plan::Post { path, body }
+        }
+        None => Plan::Session {
+            project,
+            title,
+            path,
+            body,
+        },
     }
 }
 
