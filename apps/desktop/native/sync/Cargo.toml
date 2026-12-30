@@ -27,6 +27,11 @@ windows-sys = { workspace = true, features = [
   "Win32_System_Time",
 ] }
 
+# macOS：同步密钥的封存（`dpapi`，与 atm-sync-protocol 同一版本）、主机名与时区。
+[target.'cfg(unix)'.dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+libc = "0.2"
+
 [target.'cfg(windows)'.dev-dependencies]
 # 用例里独立写一份 2.x 宿主的 DPAPI 调用（tests/secrets.rs 的 `legacy`）。
 windows-sys = { workspace = true, features = [

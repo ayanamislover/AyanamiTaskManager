@@ -58,7 +58,15 @@ pub fn hostname() -> String {
     }
     #[cfg(not(windows))]
     {
-        String::new()
+        let mut buf = [0u8; 256];
+        // SAFETY: 缓冲区长度如实给出；留着最后一个 0，截断时也以 0 结尾。
+        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) } != 0 {
+            return String::new();
+        }
+        let end = buf.iter().position(|b| *b == 0).unwrap_or(0);
+        // macOS 给的常带局域网的后缀（`<电脑名>.local`、`.lan`）；Windows 那边没有。
+        let name = String::from_utf8_lossy(&buf[..end]);
+        name.split('.').next().unwrap_or_default().to_owned()
     }
 }
 
@@ -129,6 +137,12 @@ pub fn remember_processed(
 mod tests {
     use super::*;
     use atm_sync_protocol::keys::command_id;
+
+    #[test]
+    fn this_computer_has_a_name() {
+        let name = hostname();
+        assert!(!name.is_empty() && !name.contains('.'), "{name:?}");
+    }
 
     #[test]
     fn device_names_are_trimmed_and_clipped() {

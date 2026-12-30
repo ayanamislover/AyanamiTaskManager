@@ -385,6 +385,7 @@ fn entries(source: &str) -> Vec<(String, String)> {
 /// 密钥文件读不出来（这里被别的进程独占打开）：开启、加入在第一个请求之前拒绝，退出在提交之前拒绝
 /// （`SECRET_STORE_UNREADABLE`），什么都没改；文件恢复后照常（评审 sync-tail R2-1）。
 #[test]
+#[cfg(windows)]
 fn an_unreadable_secret_file_stops_enable_join_and_leave_before_anything_changes() {
     use std::os::windows::fs::OpenOptionsExt;
     let relay = MemoryRelay::new(false);

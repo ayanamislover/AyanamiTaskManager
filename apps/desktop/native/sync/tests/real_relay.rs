@@ -20,8 +20,7 @@ use atm_sync::desk_admin::{DeskAdmin, DeskAdminOptions};
 use atm_sync::relay::{RelayClient, RelayClientOptions, RelayErrorCode};
 use atm_sync::secrets::{Dpapi, DpapiSecretStore};
 use atm_sync::space::{DeviceRef, SpaceStore, SpaceStoreOptions, StoreError};
-use atm_sync::transport::Transport;
-use atm_sync::winhttp::WinHttp;
+use atm_sync::transport::{Transport, native};
 use atm_sync_protocol::SpaceKeys;
 use atm_sync_protocol::pairing::decode_pairing_code;
 use serde_json::{Value, json};
@@ -122,7 +121,7 @@ impl Drop for RealRelay {
 }
 
 fn transport() -> Arc<dyn Transport> {
-    Arc::new(WinHttp::new("AyanamiTaskManager-test/3.0"))
+    native("AyanamiTaskManager-test/3.0")
 }
 
 /// 手机一侧的轮询放慢到 100 ms 一次：手机和电脑共用一枚 token，atm-relay 默认每 token 每秒 50 次。

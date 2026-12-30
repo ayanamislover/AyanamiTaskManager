@@ -63,6 +63,26 @@ pub trait Transport: Send + Sync {
     fn send(&self, request: &HttpRequest, cancel: &[&Cancel]) -> Result<HttpResponse, NetFailure>;
 }
 
+/// 本机连中继的正式实现。`agent` 是 User-Agent。
+#[cfg(windows)]
+pub fn native(agent: &str) -> Arc<dyn Transport> {
+    Arc::new(crate::winhttp::WinHttp::new(agent))
+}
+
+/// macOS 上还没有连别处中继的实现：主机的连接器在进程内直接调自己的中继（ADR-021），不经这里。
+#[cfg(not(windows))]
+pub fn native(_agent: &str) -> Arc<dyn Transport> {
+    struct Unsupported;
+    impl Transport for Unsupported {
+        fn send(&self, _: &HttpRequest, _: &[&Cancel]) -> Result<HttpResponse, NetFailure> {
+            Err(NetFailure::Failed {
+                code: Some("ERROR_NOT_SUPPORTED".into()),
+            })
+        }
+    }
+    Arc::new(Unsupported)
+}
+
 #[derive(Default)]
 struct CancelState {
     cancelled: Mutex<bool>,

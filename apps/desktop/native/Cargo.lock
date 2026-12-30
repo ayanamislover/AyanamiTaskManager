@@ -332,11 +332,13 @@ dependencies = [
 name = "atm-sync"
 version = "0.0.0"
 dependencies = [
+ "aes-gcm",
  "atm-domain",
  "atm-service",
  "atm-store",
  "atm-sync-protocol",
  "atm-vault",
+ "libc",
  "rusqlite",
  "serde_json",
  "url",

@@ -978,6 +978,8 @@ type HangIf = Box<dyn Fn(&HttpRequest) -> bool + Send + Sync>;
 struct Hanging {
     inner: MemoryRelay,
     hang: Mutex<HangIf>,
+    /// 卡住过的请求数。
+    held: std::sync::atomic::AtomicUsize,
     /// 卡住的请求里，被令牌掐断（Cancelled）返回的个数。
     cut: std::sync::atomic::AtomicUsize,
 }
@@ -987,6 +989,7 @@ impl Hanging {
         Hanging {
             inner,
             hang: Mutex::new(hang),
+            held: Default::default(),
             cut: Default::default(),
         }
     }
@@ -995,6 +998,7 @@ impl Hanging {
 impl Transport for Hanging {
     fn send(&self, r: &HttpRequest, cancel: &[&Cancel]) -> Result<HttpResponse, NetFailure> {
         if (self.hang.lock().unwrap())(r) {
+            self.held.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let out = atm_sync::transport::run_cancellable(cancel, None, || {
                 std::thread::sleep(Duration::from_secs(30));
                 Err(NetFailure::Timeout)
@@ -1056,7 +1060,10 @@ fn a_stuck_relay_write_is_cut_within_the_budget_and_no_offline_presence_is_attem
     // 发布卡住：下一次写项目文档的请求一直不回。
     *hanging.hang.lock().unwrap() = Box::new(|r| r.method == "PUT");
     let _key = w.seed_task("ALPHA", "触发发布");
-    std::thread::sleep(Duration::from_millis(100));
+    wait_for(
+        || hanging.held.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+        "发布卡在请求上",
+    );
     let mark = w.relay.request_count();
     let began = Instant::now();
     c.stop();
@@ -1140,6 +1147,7 @@ fn reset_space_leaves_only_a_revocation_and_the_new_code_works() {
 /// 重置配对时密钥文件读不出来（被别的进程独占打开）：在清理、撤销旧空间之前就报 `SECRET_STORE_UNREADABLE`，
 /// 旧空间没被撤销、同步循环照跑，配对码仍是能用的旧空间；文件恢复后再重置照常（评审 sync-tail R2-1）。
 #[test]
+#[cfg(windows)]
 fn a_reset_with_an_unreadable_secret_file_leaves_the_old_space_alone() {
     use std::os::windows::fs::OpenOptionsExt;
     let w = world("pair-reset-locked", &[("PA", "ALPHA", true)]);
