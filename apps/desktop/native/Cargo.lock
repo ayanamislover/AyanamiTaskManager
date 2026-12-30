@@ -230,6 +230,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "atm-lan-relay"
+version = "0.0.0"
+dependencies = [
+ "atm-sync-protocol",
+ "axum",
+ "libc",
+ "rusqlite",
+ "serde_json",
+ "socket2",
+ "tokio",
+]
+
+[[package]]
 name = "atm-launcher"
 version = "0.0.0"
 dependencies = [
@@ -331,6 +344,7 @@ name = "atm-sync"
 version = "0.0.0"
 dependencies = [
  "atm-domain",
+ "atm-lan-relay",
  "atm-service",
  "atm-store",
  "atm-sync-protocol",
