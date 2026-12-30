@@ -26,7 +26,42 @@ fn host_name() -> Option<String> {
     std::env::var("COMPUTERNAME").ok()
 }
 
-#[cfg(unix)]
+/// 「共享」设置里的本地主机名。`gethostname` 不行：没有手工设过时它跟着路由器给的名字走，`.local` 解析不到。
+#[cfg(target_os = "macos")]
+fn host_name() -> Option<String> {
+    use std::ffi::{CStr, c_char, c_void};
+    const UTF8: u32 = 0x0800_0100;
+    #[link(name = "SystemConfiguration", kind = "framework")]
+    unsafe extern "C" {
+        fn SCDynamicStoreCopyLocalHostName(store: *const c_void) -> *const c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringGetCString(
+            string: *const c_void,
+            buffer: *mut c_char,
+            size: isize,
+            encoding: u32,
+        ) -> u8;
+        fn CFRelease(object: *const c_void);
+    }
+    let mut buffer = [0u8; 256];
+    // SAFETY: 字符串归本函数（Copy 规则），用完释放；缓冲区长度如实给出，成功时以 0 结尾。
+    let read = unsafe {
+        let name = SCDynamicStoreCopyLocalHostName(std::ptr::null());
+        if name.is_null() {
+            return None;
+        }
+        let size = buffer.len() as isize;
+        let read = CFStringGetCString(name, buffer.as_mut_ptr().cast(), size, UTF8);
+        CFRelease(name);
+        read
+    };
+    let name = CStr::from_bytes_until_nul(&buffer).ok()?.to_str().ok()?;
+    (read != 0 && !name.is_empty()).then(|| name.to_owned())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn host_name() -> Option<String> {
     let mut buf = [0u8; 256];
     // SAFETY: 缓冲区长度如实给出，末尾留一个 0。
@@ -95,4 +130,18 @@ fn all() -> Vec<Ipv4Addr> {
     // SAFETY: `head` 来自上面成功的 getifaddrs，只释放这一次。
     unsafe { libc::freeifaddrs(head) };
     out
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    /// 给另一台电脑填的 `<名字>.local` 与系统自己广播的一致。
+    #[test]
+    fn a_mac_is_named_the_way_it_announces_itself() {
+        let out = std::process::Command::new("/usr/sbin/scutil")
+            .args(["--get", "LocalHostName"])
+            .output()
+            .unwrap();
+        let announced = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(super::host_name().unwrap_or_default(), announced.trim());
+    }
 }
