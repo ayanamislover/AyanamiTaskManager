@@ -35,6 +35,8 @@ pub enum RelayErrorCode {
     Internal,
     InsufficientStorage,
     Network,
+    /// 这个系统上没有连别处中继的实现：重试、查网络都没有用。
+    Unsupported,
     KeyInvalid,
     AppIdInvalid,
     AppMismatch,
@@ -122,6 +124,11 @@ const REMOTE: &[(RelayErrorCode, &str, u16, &str)] = &[
 
 const LOCAL: &[(RelayErrorCode, &str, &str)] = &[
     (RelayErrorCode::Network, "NETWORK", "连不上中继"),
+    (
+        RelayErrorCode::Unsupported,
+        "UNSUPPORTED",
+        "这台 Mac 还不能连别处的中继：请在「多台电脑」里让另一台电脑连到这台",
+    ),
     (RelayErrorCode::KeyInvalid, "KEY_INVALID", "文档键不合法"),
     (
         RelayErrorCode::AppIdInvalid,
@@ -255,6 +262,7 @@ fn is_system_code(code: &str) -> bool {
 fn network_error(failure: NetFailure) -> RelayError {
     match failure {
         NetFailure::Cancelled => RelayError::aborted(),
+        NetFailure::Unsupported => RelayError::local(RelayErrorCode::Unsupported),
         NetFailure::Timeout => {
             RelayError::local_with(RelayErrorCode::Network, "连接中继超时".to_owned())
         }

@@ -202,6 +202,7 @@ export const UI_ONLY_ERROR_CODES = [
   "DESK_MANIFEST_INVALID",
   "DESK_STREAM_TAKEN",
   "DESK_RANDOM_UNAVAILABLE",
+  "DESK_RELAY_UNSUPPORTED",
   "DESK_RELAY_FAILED",
   "DESK_FAILED",
   // 密钥存储的子码：电脑同步当顶层码回（`desk_admin` 的 `fail(e.reason(), …)`，评审 sync-tail R2-6）。

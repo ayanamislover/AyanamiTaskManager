@@ -52,6 +52,8 @@ pub enum NetFailure {
     Timeout,
     /// 取消令牌已触发。
     Cancelled,
+    /// 这个系统上没有连别处中继的实现（[`native`]）。
+    Unsupported,
     /// 其它失败；`code` 是形如 `ERROR_WINHTTP_CANNOT_CONNECT` 的名字，认不出就是 `None`。
     Failed {
         code: Option<String>,
@@ -75,9 +77,7 @@ pub fn native(_agent: &str) -> Arc<dyn Transport> {
     struct Unsupported;
     impl Transport for Unsupported {
         fn send(&self, _: &HttpRequest, _: &[&Cancel]) -> Result<HttpResponse, NetFailure> {
-            Err(NetFailure::Failed {
-                code: Some("ERROR_NOT_SUPPORTED".into()),
-            })
+            Err(NetFailure::Unsupported)
         }
     }
     Arc::new(Unsupported)

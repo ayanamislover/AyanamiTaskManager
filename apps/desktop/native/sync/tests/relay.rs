@@ -315,6 +315,30 @@ fn network_failures_carry_no_peer_text() {
     }
 }
 
+/// 这个系统上没有连别处中继的实现（macOS）：说的是换哪条路走，不像网络故障。
+#[test]
+fn a_system_that_cannot_reach_a_relay_says_what_to_do_instead() {
+    let says = |e: RelayError| {
+        assert_eq!((e.status, e.code), (0, RelayErrorCode::Unsupported));
+        assert!(e.message.contains("让另一台电脑连到这台"), "{e}");
+        assert!(!e.message.contains("连不上"), "{e}");
+    };
+    says(failure(|_| Err(NetFailure::Unsupported)));
+    #[cfg(not(windows))]
+    says(failure(|_| {
+        atm_sync::transport::native("test").send(
+            &HttpRequest {
+                method: "GET",
+                url: "https://relay.example.com".into(),
+                headers: Vec::new(),
+                body: None,
+                timeout: Duration::from_secs(1),
+            },
+            &[],
+        )
+    }));
+}
+
 #[test]
 fn invalid_keys_are_not_spelled_into_the_error() {
     let client = hostile(|_| body(200, json!({})));
