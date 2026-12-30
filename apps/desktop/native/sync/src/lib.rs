@@ -24,6 +24,7 @@ pub mod config;
 pub mod connector;
 pub mod desk;
 pub mod desk_admin;
+pub mod desk_code;
 pub mod desk_lan;
 pub mod desk_scope;
 pub mod desk_vault;

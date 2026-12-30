@@ -61,6 +61,25 @@ pub(crate) const ELSEWHERE_SQL: &str =
 pub(crate) const HERE_SQL: &str =
     "EXISTS (SELECT 1 FROM sync_space sp WHERE sp.state = 'ACTIVE' AND w.assigned_site = sp.site)";
 
+/// 事件 `e` 是这台写的。库退回去过、从中继补回来的也算，它们带着这台的机器号。
+pub(crate) const OURS_SQL: &str =
+    "COALESCE(json_extract(e.payload_json, '$.site'), (SELECT site FROM sync_space))
+                                     = (SELECT site FROM sync_space)";
+
+/// `WITH RECURSIVE` 里的一项：这台上的每次开工，在它上面的各层父任务名下也各算一次。`id` 是算在谁名下，`seq` 是第几号
+/// 事件，`who` 是真正开工的那个。`?1` 是项目；只看 `since` 那一项里最早的 `seq` 之后的，免得把全部事件再走一遍。
+pub(crate) fn begun_sql(since: &str) -> String {
+    format!(
+        "begun(id, seq, who) AS (
+           SELECT e.aggregate_id, e.seq, e.aggregate_id FROM events e
+            WHERE e.project_id = ?1 AND e.seq > (SELECT MIN(seq) FROM {since}) AND e.type = 'work.started' AND {OURS_SQL}
+           UNION
+           SELECT c.parent_id, begun.seq, begun.who FROM begun JOIN work_items c ON c.project_id = ?1 AND c.id = begun.id
+            WHERE c.parent_id IS NOT NULL
+         )"
+    )
+}
+
 /// 同步开着时的几台电脑。
 pub(crate) struct Sites {
     pub me: u16,

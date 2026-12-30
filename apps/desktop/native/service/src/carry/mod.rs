@@ -1,0 +1,814 @@
+//! 半成品代码随任务过去（ADR-021 第 4 节）。
+//!
+//! 任务交给别的电脑时，把那台拿不到的部分（没提交的改动、没推送的提交）做成一个快照，打成 `git bundle`（[`snapshot`]），
+//! 放进 `<数据目录>/sync/handoff/out`，由 `atm_sync::desk_code` 经加密通道送过去。收到的放在 `in`，不碰任何仓库：
+//! brief 与开工的回执给出一条命令，由 Agent 在自己的仓库里取。
+//!
+//! 哪一份算数，只看任务（连同它上面的父任务：子任务是跟着走的）最近一次 `work.assigned` 事件的 `snapshot` 点了谁：点了名的
+//! 才传、才算待上传，那台也只给它的命令。
+//! 文件先于写事务落盘，所以事务没成、是重放、或在两步之间断电，剩下的只是一份没人点名的文件，之后清掉；点了名的则
+//! 一定已经在盘上。
+
+mod snapshot;
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use atm_domain::capability::{self, Capability};
+use atm_domain::error::DomainError;
+use atm_domain::keys::KeyClass;
+use atm_domain::principal::Principal;
+use atm_domain::time::Timestamp;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::project::{db, dom_read_error};
+use crate::sites::{HERE_SQL, OURS_SQL, Sites, begun_sql};
+use crate::work::GitFacts;
+use crate::write::Service;
+
+/// 代码包的上限；再大就不送，说清怎么手工带。
+pub const MAX_BUNDLE: usize = 24 * 1024 * 1024;
+/// 任务没结束也只留这么久。
+const KEEP_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+/// 没人点名的等这么久再清：点它名的那个写事务可能还没提交。
+const UNNAMED_MS: i64 = 10 * 60 * 1000;
+
+/// 快照的 ref。
+fn reference(key: &str) -> String {
+    format!("refs/atm/handoff/{}", safe(key))
+}
+
+/// 用在文件名、ref 与分支名里的写法：任务键里只有 `~` 要换掉；另一台来的更不能带路径。
+fn safe(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | '_' | '-' => c,
+            _ => '-',
+        })
+        .collect()
+}
+
+/// 仓库目录的名字，那台照着建：只留文字、数字与几个安全的符号。
+fn folder(name: &str) -> String {
+    let kept: String = name
+        .chars()
+        .map(|c| match c {
+            '_' | '-' | '.' | ' ' => c,
+            c if c.is_alphanumeric() => c,
+            _ => '-',
+        })
+        .collect();
+    match kept.trim_matches(['-', '.', ' ']) {
+        "" => "code".to_owned(),
+        kept => kept.to_owned(),
+    }
+}
+
+/// 代码随任务过去的情况：写进交接说明与回执。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Carried {
+    /// 快照的提交号；没有要带的、没带成是 `None`。
+    pub tip: Option<String>,
+    /// 代码包有多大。
+    pub size: u64,
+    /// 没带上的文件，各带原因。
+    pub left_out: Vec<String>,
+    /// 没带成：`(原因, 手工带过去的办法)`。
+    pub failed: Option<(String, String)>,
+}
+
+/// 一份快照的说明，与代码包一起传。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parcel {
+    pub project: String,
+    /// 任务的 ID（任务键会随项目代码改）。
+    pub task: String,
+    pub key: String,
+    /// 先后与内容（`atm_sync_protocol::desk::keys::is_code_rev`）。
+    pub rev: String,
+    pub tip: String,
+    /// 最上面的提交是没提交的改动时，它下面的那个。
+    pub base: Option<String>,
+    /// 仓库目录叫什么：那台还没有仓库时照着建。
+    pub repo: String,
+    /// 那台也够得到的远端；没有就是把全部历史都装进了包里。
+    pub remote: Option<Remote>,
+    /// 包里不含已经推送的提交：要先从远端取。
+    pub needs_remote: bool,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remote {
+    pub name: String,
+    pub url: String,
+}
+
+impl Parcel {
+    fn at_ms(&self) -> i64 {
+        self.rev
+            .get(..12)
+            .and_then(|at| i64::from_str_radix(at, 16).ok())
+            .unwrap_or(0)
+    }
+}
+
+/// 这台送出去的一份。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outgoing {
+    #[serde(flatten)]
+    pub parcel: Parcel,
+    pub to: u16,
+    /// 从哪个目录做的：清的时候删掉那个仓库里的 ref。
+    pub dir: String,
+    /// 送到了，或者太大没送（留着只为清掉 ref）。
+    pub sent: bool,
+}
+
+/// `<数据目录>/sync/handoff` 里的文件。每份两个：`<名字>.json` 是说明，后写，它在就是齐了；`<名字>.bundle` 是代码包。
+pub struct Carry {
+    home: PathBuf,
+}
+
+fn read_all<T: DeserializeOwned>(dir: &Path) -> Vec<(PathBuf, T)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter_map(|p| {
+            let text = std::fs::read(&p).ok()?;
+            Some((p, serde_json::from_slice(&text).ok()?))
+        })
+        .collect()
+}
+
+/// 整份替换；macOS 上只有本人能读（目录与文件都是）。
+fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        private_dir(dir)?;
+    }
+    atm_store::publication::write_atomic(path, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+fn private_dir(dir: &Path) -> io::Result<()> {
+    let mut make = std::fs::DirBuilder::new();
+    make.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        make.mode(0o700);
+    }
+    make.create(dir)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn is_hex(s: &str) -> bool {
+    (40..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// 代码包开头那几行：`(要先有的提交, [(提交, ref)])`。不是 bundle 是 `None`。
+fn bundle_head(bytes: &[u8]) -> Option<(bool, Vec<(String, String)>)> {
+    let end = bytes.windows(2).position(|w| w == b"\n\n")?;
+    let head = std::str::from_utf8(&bytes[..end]).ok()?;
+    let mut lines = head.lines();
+    if !matches!(lines.next()?, "# v2 git bundle" | "# v3 git bundle") {
+        return None;
+    }
+    let (mut needs, mut refs) = (false, Vec::new());
+    for line in lines.filter(|l| !l.starts_with('@')) {
+        if line.starts_with('-') {
+            needs = true;
+        } else if let Some((sha, name)) = line.split_once(' ') {
+            refs.push((sha.to_owned(), name.to_owned()));
+        }
+    }
+    Some((needs, refs))
+}
+
+impl Carry {
+    fn at(db: &Path) -> Carry {
+        let data = db.parent().unwrap_or(Path::new(""));
+        Carry {
+            home: data.join("sync").join("handoff"),
+        }
+    }
+
+    fn out(&self) -> PathBuf {
+        self.home.join("out")
+    }
+
+    fn inbox(&self) -> PathBuf {
+        self.home.join("in")
+    }
+
+    fn out_stem(&self, p: &Parcel) -> PathBuf {
+        self.out().join(format!("{}-{}", safe(&p.key), p.rev))
+    }
+
+    /// 这台送出去的，还没清掉的都在。
+    pub fn outgoing(&self) -> Vec<Outgoing> {
+        read_all(&self.out()).into_iter().map(|(_, o)| o).collect()
+    }
+
+    fn put_out(&self, o: &Outgoing, bundle: &[u8]) -> io::Result<()> {
+        let stem = self.out_stem(&o.parcel);
+        if !o.sent {
+            write(&stem.with_extension("bundle"), bundle)?;
+        }
+        write(&stem.with_extension("json"), &serde_json::to_vec(o)?)
+    }
+
+    /// 要传的全部内容：一行说明，接着代码包。盘上的包不见了、变了是 `None`。
+    pub fn blob(&self, o: &Outgoing) -> Option<Vec<u8>> {
+        let bundle = std::fs::read(self.out_stem(&o.parcel).with_extension("bundle")).ok()?;
+        if sha256_hex(&bundle) != o.parcel.sha256 {
+            return None;
+        }
+        let mut blob = serde_json::to_vec(&o.parcel).ok()?;
+        blob.push(b'\n');
+        blob.extend(bundle);
+        Some(blob)
+    }
+
+    /// 送到了：代码包用不着了，说明留到任务结束，好把仓库里的 ref 与中继上的一起清掉。
+    pub fn mark_sent(&self, o: &Outgoing) -> io::Result<()> {
+        let o = Outgoing {
+            sent: true,
+            ..o.clone()
+        };
+        self.put_out(&o, b"")?;
+        remove(&self.out_stem(&o.parcel).with_extension("bundle"));
+        Ok(())
+    }
+
+    /// 清掉一份送出去的，连同仓库里还指着它的 ref；同样的内容又交过一次时，ref 归后来的那一份。
+    fn forget(&self, o: &Outgoing) {
+        let same = |x: &Outgoing| {
+            x.parcel.rev != o.parcel.rev
+                && (&x.parcel.task, &x.parcel.tip, &x.dir)
+                    == (&o.parcel.task, &o.parcel.tip, &o.dir)
+        };
+        if !self.outgoing().iter().any(same) {
+            let git = crate::git::Git::new(Path::new(&o.dir), std::time::Duration::from_secs(5));
+            let _ = git.line(&["update-ref", "-d", &reference(&o.parcel.key), &o.parcel.tip]);
+        }
+        let stem = self.out_stem(&o.parcel);
+        remove(&stem.with_extension("json"));
+        remove(&stem.with_extension("bundle"));
+    }
+
+    /// 从开头一段读出说明与全部内容的长度；说明还没收全、读不懂、大小不对是 `None`。
+    pub fn peek(first: &[u8]) -> Option<(Parcel, usize)> {
+        let line = first.split(|b| *b == b'\n').next()?;
+        if line.len() == first.len() {
+            return None;
+        }
+        let p: Parcel = serde_json::from_slice(line).ok()?;
+        let size = usize::try_from(p.size).ok().filter(|n| *n <= MAX_BUNDLE)?;
+        Some((p, line.len() + 1 + size))
+    }
+
+    /// 收下另一台送来的一份，换掉同一个任务上一次的。内容对不上是 `false`，什么都不留。
+    pub fn receive(&self, blob: &[u8]) -> io::Result<bool> {
+        let Some((p, len)) = Self::peek(blob).filter(|(_, len)| *len == blob.len()) else {
+            return Ok(false);
+        };
+        let bundle = &blob[len - p.size as usize..];
+        let listed = bundle_head(bundle)
+            .is_some_and(|(_, refs)| refs.contains(&(p.tip.clone(), reference(&p.key))));
+        let sound = is_hex(&p.tip) && p.base.as_deref().is_none_or(is_hex);
+        if !listed || !sound || sha256_hex(bundle) != p.sha256 {
+            return Ok(false);
+        }
+        let stem = self.in_stem(&p);
+        // 说明先撤下：换到一半断电时，不会拿旧的说明配新的包。
+        remove(&stem.with_extension("json"));
+        write(&stem.with_extension("bundle"), bundle)?;
+        write(&stem.with_extension("json"), &serde_json::to_vec(&p)?)?;
+        Ok(true)
+    }
+
+    fn in_stem(&self, p: &Parcel) -> PathBuf {
+        self.inbox().join(safe(&p.key))
+    }
+
+    /// 收到的，还没清掉的都在。
+    pub fn received(&self) -> Vec<Parcel> {
+        read_all(&self.inbox())
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect()
+    }
+
+    /// 收到的这一份怎么取。
+    fn command(&self, p: &Parcel, has_repo: bool) -> String {
+        command(p, &self.in_stem(p).with_extension("bundle"), has_repo)
+    }
+}
+
+fn remove(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+/// 在 PowerShell（含 5.1）、zsh、bash 里都是同一个意思的引号。
+fn quote(s: &str) -> String {
+    let q = if s.contains(['$', '`', '"', '\\', '!']) {
+        '\''
+    } else {
+        '"'
+    };
+    format!("{q}{s}{q}")
+}
+
+/// 一条命令把代码取成与那台一样的状态：一个新分支，没提交的改动仍然没提交（都已暂存）。
+///
+/// 几步之间用 `;`：Windows 自带的 PowerShell 5.1 不认 `&&`。所以每一步都写成「前一步没成就什么也做不了」：分支由取的那
+/// 一步建；最后一步只在 HEAD 就是快照时才退回去。切换没成时分支还停在快照上，内容都在，以后只切换过去、或整条再跑都行。
+fn command(p: &Parcel, bundle: &Path, has_repo: bool) -> String {
+    let short = |sha: &str, n: usize| sha.chars().take(n).collect::<String>();
+    let branch = format!("handoff/{}-{}", safe(&p.key), short(&p.tip, 7));
+    // 地址是那台来的：引号圈不住的、会被当成选项的，都不拼进命令。
+    let plain = |url: &str| {
+        !url.starts_with('-') && !url.contains(|c: char| c.is_control() || "'‘’‚‛“”„".contains(c))
+    };
+    let remote = p
+        .remote
+        .as_ref()
+        .filter(|r| plain(&r.url) && safe(&r.name) == r.name && !r.name.starts_with('-'));
+    let mut steps = Vec::new();
+    match remote {
+        _ if has_repo => {
+            if let Some(r) = remote.filter(|_| p.needs_remote) {
+                steps.push(format!("git fetch {}", r.name));
+            }
+        }
+        Some(r) => steps.push(format!(
+            "git clone {} {}",
+            quote(&r.url),
+            quote(&folder(&p.repo))
+        )),
+        None => steps.push(format!("git init {}", quote(&folder(&p.repo)))),
+    }
+    if !has_repo {
+        steps.push(format!("cd {}", quote(&folder(&p.repo))));
+    }
+    // git 在 Windows 上也认正斜杠，而反斜杠在 bash 里会被吃掉。
+    let path = bundle.display().to_string().replace('\\', "/");
+    steps.push(format!(
+        "git fetch {} {}:refs/heads/{branch}",
+        quote(&path),
+        reference(&p.key)
+    ));
+    steps.push(format!("git switch {branch}"));
+    if let Some(base) = &p.base {
+        steps.push(format!(
+            "git update-ref HEAD {} {}",
+            short(base, 12),
+            short(&p.tip, 12)
+        ));
+    }
+    steps.join("; ")
+}
+
+/// 任务最近一次指定电脑时点名的快照；跟着父任务走的，看父任务那一次。
+struct Named {
+    /// 当时交的是哪个任务。
+    task: String,
+    /// 那次是第几号事件。
+    seq: i64,
+    tip: String,
+    /// 从哪台来；在这台上指定的是 `None`。
+    from: Option<u16>,
+}
+
+fn named(c: &Connection, project: &str, task: &str) -> rusqlite::Result<Option<Named>> {
+    let row = c
+        .prepare_cached(
+            "WITH RECURSIVE line(id) AS (
+               VALUES (?2)
+               UNION
+               SELECT w.parent_id FROM line JOIN work_items w ON w.project_id = ?1 AND w.id = line.id
+                WHERE w.parent_id IS NOT NULL
+             )
+             SELECT e.aggregate_id, e.seq, json_extract(e.payload_json, '$.snapshot'),
+                    NULLIF(json_extract(e.payload_json, '$.site'), (SELECT site FROM sync_space))
+             FROM events e
+             WHERE e.project_id = ?1 AND e.type = 'work.assigned' AND e.aggregate_id IN (SELECT id FROM line)
+             ORDER BY e.seq DESC LIMIT 1",
+        )?
+        .query_row([project, task], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?, r.get(3)?))
+        })
+        .optional()?;
+    Ok(row.and_then(|(task, seq, tip, from)| {
+        Some(Named {
+            task,
+            seq,
+            tip: tip?,
+            from,
+        })
+    }))
+}
+
+/// 这份代码交过来以后，这台上已经开过工的任务：它自己、跟着它走的子任务，还有带着同一份代码的别的任务。
+fn takers(c: &Connection, project: &str, n: &Named) -> rusqlite::Result<Vec<String>> {
+    c.prepare_cached(&format!(
+        "WITH RECURSIVE given(id, seq) AS (
+           SELECT e.aggregate_id, e.seq FROM events e
+            WHERE e.project_id = ?1 AND e.type = 'work.assigned' AND json_extract(e.payload_json, '$.snapshot') = ?2
+              AND NOT {OURS_SQL} AND (e.aggregate_id <> ?3 OR e.seq = ?4)
+         ), {}
+         SELECT DISTINCT begun.who FROM given JOIN begun ON begun.id = given.id AND begun.seq > given.seq",
+        begun_sql("given")
+    ))?
+    .query_map(params![project, n.tip, n.task, n.seq], |r| r.get(0))?
+    .collect()
+}
+
+/// 归这台电脑的任务，另一台带过来的代码怎么取；没带代码、已经取过是 `None`。
+///
+/// 只给第一个开工的（`started`：它就是 `task`，刚开了工）：之后的改动都做在这份代码上面，再取一次会切回当初的半成品。
+fn to_take(
+    c: &Connection,
+    project: &str,
+    task: &str,
+    started: bool,
+) -> rusqlite::Result<Option<String>> {
+    let here: bool = c
+        .prepare_cached(&format!(
+            "SELECT EXISTS (SELECT 1 FROM work_items w WHERE w.project_id = ?1 AND w.id = ?2 AND {HERE_SQL})"
+        ))?
+        .query_row([project, task], |r| r.get(0))?;
+    if !here {
+        return Ok(None);
+    }
+    let Some(n) = named(c, project, task)?.filter(|n| n.from.is_some()) else {
+        return Ok(None);
+    };
+    let first = match started {
+        true => !written(c, project, task, n.seq)? && takers(c, project, &n)? == [task],
+        false => takers(c, project, &n)?.is_empty(),
+    };
+    if !first {
+        return Ok(None);
+    }
+    let carry = Carry::at(Path::new(c.path().unwrap_or_default()));
+    let Some(p) = carry
+        .received()
+        .into_iter()
+        .find(|p| p.project == project && p.task == n.task && p.tip == n.tip)
+    else {
+        return Ok(Some(
+            "代码还没到这台：等那台「多台电脑」里的待上传归零，再调一次 atm_brief；交过来超过 14 天的已经清掉，要那台重新交一次"
+                .to_owned(),
+        ));
+    };
+    let has_repo: bool = c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM project_paths WHERE project_id = ?1 AND git_common_dir IS NOT NULL)",
+        [project],
+        |r| r.get(0),
+    )?;
+    Ok(Some(carry.command(&p, has_repo)))
+}
+
+/// 第 `seq` 号事件之后，这台给这个任务写过进度。
+fn written(c: &Connection, project: &str, task: &str, seq: i64) -> rusqlite::Result<bool> {
+    c.prepare_cached(&format!(
+        "SELECT EXISTS (SELECT 1 FROM events e WHERE e.project_id = ?1 AND e.seq > ?3 AND e.aggregate_id = ?2
+                          AND e.type IN ('work.progressed', 'work.blocked') AND {OURS_SQL})"
+    ))?
+    .query_row(params![project, task, seq], |r| r.get(0))
+}
+
+/// 还没开工的（brief 的 `assigned`、开工的回执）。
+pub(crate) fn before_start(
+    c: &Connection,
+    project: &str,
+    task: &str,
+) -> rusqlite::Result<Option<String>> {
+    to_take(c, project, task, false)
+}
+
+/// 开了工、还没写过进度的（brief 的 `currentTask`）。
+pub(crate) fn after_start(
+    c: &Connection,
+    project: &str,
+    task: &str,
+) -> rusqlite::Result<Option<String>> {
+    to_take(c, project, task, true)
+}
+
+/// 要交出去的任务，以及到哪些目录里找它的代码：第一个在仓库里的算。
+struct Errand {
+    places: Vec<PathBuf>,
+    project: String,
+    task: String,
+    key: String,
+    to: u16,
+    /// 这台有过它的代码：登记过仓库，或者收到过另一台带来的。
+    had_code: bool,
+}
+
+/// 交给别的电脑时才有。目录依次是：调用方自己的会话、领着这个任务的会话、最后写过进度的会话（只认这台电脑的），
+/// 再是项目登记过的仓库。
+fn errand(
+    c: &rusqlite::Transaction<'_>,
+    project: &str,
+    task_key: &str,
+    to: &str,
+    session: Option<&str>,
+) -> Result<Option<Errand>, DomainError> {
+    let Some(sites) = Sites::load(c).map_err(db)? else {
+        return Ok(None);
+    };
+    // 名字写错由写入那一步报。
+    let Some(to) = sites.resolve(to).ok().flatten().filter(|s| *s != sites.me) else {
+        return Ok(None);
+    };
+    let keys = crate::keyring::load(c, project)?;
+    let intent = crate::keyring::Intent::Read;
+    let no = crate::keyring::resolve(c, &keys, project, KeyClass::Task, task_key, intent)?;
+    let Some(no) = no else {
+        return Ok(None);
+    };
+    let found: Option<(String, Option<String>)> = c
+        .query_row(
+            "SELECT id, claimed_by_session_id FROM work_items
+              WHERE project_id = ?1 AND local_no = ?2 AND status NOT IN ('DONE', 'CANCELLED')",
+            params![project, no],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(db)?;
+    let Some((task, holder)) = found else {
+        return Ok(None);
+    };
+    let places = c
+        .prepare_cached(
+            "WITH who(rank, id) AS (
+               VALUES (0, ?2), (1, ?3), (2, (SELECT session_id FROM progress_updates
+                                              WHERE project_id = ?1 AND work_item_id = ?4 AND session_id IS NOT NULL
+                                              ORDER BY created_at DESC, id DESC LIMIT 1))
+             )
+             SELECT s.cwd, who.rank FROM who JOIN agent_sessions s ON s.project_id = ?1 AND s.id = who.id
+              WHERE s.origin_site IS NULL AND s.cwd IS NOT NULL
+             UNION ALL
+             SELECT canonical_path, 4 - is_primary FROM project_paths
+              WHERE project_id = ?1 AND git_common_dir IS NOT NULL
+             ORDER BY 2",
+        )
+        .map_err(db)?
+        .query_map(params![project, session, holder, task], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(db)?
+        .map(|place| place.map(PathBuf::from))
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db)?;
+    let had_code = c
+        .query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM project_paths WHERE project_id = ?1 AND git_common_dir IS NOT NULL)
+                     OR EXISTS (SELECT 1 FROM events e WHERE e.project_id = ?1 AND e.type = 'work.assigned'
+                                   AND json_extract(e.payload_json, '$.snapshot') IS NOT NULL AND NOT {OURS_SQL})"
+            ),
+            [project],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    Ok(Some(Errand {
+        had_code,
+        places,
+        project: project.to_owned(),
+        task,
+        key: keys.task(no),
+        to,
+    }))
+}
+
+impl Service {
+    pub fn carry(&self) -> Carry {
+        Carry::at(self.store().path())
+    }
+
+    /// 交给别的电脑之前：现查代码状态，那台拿不到的部分做成快照、放进待传。总共不超过十秒左右；做不成也不挡住交接，
+    /// 原因在返回的 [`GitFacts::code`] 里。不是交给别的电脑、从来没有过仓库的项目是 `None`。
+    pub fn pack_code(
+        &self,
+        principal: &Principal,
+        target: &crate::work::Target,
+        task_key: &str,
+        to: &str,
+    ) -> Result<Option<GitFacts>, DomainError> {
+        capability::require(principal, Capability::WorkPatch)?;
+        let session = target.session.as_deref();
+        let errand = self
+            .store()
+            .read(|tx| errand(tx, &target.project_id, task_key, to, session))
+            .map_err(dom_read_error)?;
+        let Some(mut e) = errand else {
+            return Ok(None);
+        };
+        let carry = self.carry();
+        // 这个项目的代码是照我们的命令取来的：仓库建在会话目录的下一层，先看那里。
+        if let Some(p) = carry.received().iter().find(|p| p.project == e.project) {
+            let folder = folder(&p.repo);
+            let inside = |place: &PathBuf| [place.join(&folder), place.clone()];
+            e.places = e.places.iter().flat_map(inside).collect();
+        }
+        Ok(snapshot::pack(&carry, &e))
+    }
+
+    /// 开工之前问：这个任务带过来的代码怎么取（见 [`to_take`]）。
+    pub fn code_to_take(
+        &self,
+        principal: &Principal,
+        project: &str,
+        task_key: &str,
+    ) -> Result<Option<String>, DomainError> {
+        capability::require(principal, Capability::ProjectRead)?;
+        self.store()
+            .read(|tx| {
+                let keys = crate::keyring::load(tx, project)?;
+                let intent = crate::keyring::Intent::Read;
+                let no =
+                    crate::keyring::resolve(tx, &keys, project, KeyClass::Task, task_key, intent)?;
+                let id: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM work_items WHERE project_id = ?1 AND local_no = ?2",
+                        params![project, no],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(db)?;
+                match id {
+                    Some(id) => before_start(tx, project, &id).map_err(db),
+                    None => Ok(None),
+                }
+            })
+            .map_err(dom_read_error)
+    }
+
+    /// 等着送过去的：点了名、还没送到。
+    pub fn code_waiting(&self) -> Result<Vec<Outgoing>, DomainError> {
+        let mut out = self.carry().outgoing();
+        out.retain(|o| !o.sent);
+        // 新的在前：同样的内容交了两次（只改了说明）时，送后来的那一份。
+        out.sort_by(|a, b| b.parcel.rev.cmp(&a.parcel.rev));
+        if out.is_empty() {
+            return Ok(out);
+        }
+        self.store()
+            .read(|tx| {
+                let mut waiting: Vec<Outgoing> = Vec::new();
+                for o in out {
+                    let p = &o.parcel;
+                    if waiting.iter().any(|w| w.parcel.task == p.task) {
+                        continue;
+                    }
+                    let named = named(tx, &p.project, &p.task).map_err(db)?;
+                    if named.is_some_and(|n| {
+                        n.from.is_none() && (n.task, n.tip) == (p.task.clone(), p.tip.clone())
+                    }) {
+                        waiting.push(o);
+                    }
+                }
+                Ok(waiting)
+            })
+            .map_err(dom_read_error)
+    }
+
+    /// 清掉用不着的快照，收到的、送出去的都看（每小时一次的维护）：任务结束了、满 14 天、被更新的一份取代、没人点名。
+    pub fn tidy_code(&self, principal: &Principal, at: Timestamp) -> Result<(), DomainError> {
+        capability::require(principal, Capability::StoreMaintain)?;
+        let carry = self.carry();
+        let (out, received) = (carry.outgoing(), carry.received());
+        if out.is_empty() && received.is_empty() {
+            return Ok(());
+        }
+        let waiting = self.code_waiting()?;
+        let old = |p: &Parcel, ms: i64| at.millis() - p.at_ms() > ms;
+        let newer = |o: &Outgoing| {
+            out.iter()
+                .any(|x| x.parcel.task == o.parcel.task && x.parcel.rev > o.parcel.rev && x.sent)
+        };
+        let ended = self
+            .store()
+            .read(|tx| -> rusqlite::Result<Vec<String>> {
+                let mut open = tx.prepare(
+                    "SELECT 1 FROM work_items WHERE project_id = ?1 AND id = ?2 AND status NOT IN ('DONE', 'CANCELLED')",
+                )?;
+                let mut ended = Vec::new();
+                for p in out.iter().map(|o| &o.parcel).chain(&received) {
+                    if !open.exists([&p.project, &p.task])? {
+                        ended.push(p.task.clone());
+                    }
+                }
+                Ok(ended)
+            })
+            .map_err(|e| crate::write::internal(format!("{e:?}")))?;
+        for o in &out {
+            let p = &o.parcel;
+            let unnamed = !o.sent && old(p, UNNAMED_MS) && !waiting.contains(o);
+            if ended.contains(&p.task) || old(p, KEEP_MS) || newer(o) || unnamed {
+                carry.forget(o);
+            }
+        }
+        for p in &received {
+            if ended.contains(&p.task) || old(p, KEEP_MS) {
+                let stem = carry.in_stem(p);
+                remove(&stem.with_extension("json"));
+                remove(&stem.with_extension("bundle"));
+            }
+        }
+        Ok(())
+    }
+
+    /// 退出同步：没有别的电脑可送了。收到的留着。
+    pub fn drop_outgoing_code(&self) {
+        let carry = self.carry();
+        for o in carry.outgoing() {
+            carry.forget(&o);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parcel() -> Parcel {
+        Parcel {
+            project: "P".into(),
+            task: "T".into(),
+            key: "ATM-T-1".into(),
+            rev: "0123456789ab-0123456789ab".into(),
+            tip: "a".repeat(40),
+            base: Some("b".repeat(40)),
+            repo: "我的 项目".into(),
+            remote: Some(Remote {
+                name: "origin".into(),
+                url: "https://example.com/a.git".into(),
+            }),
+            needs_remote: true,
+            size: 0,
+            sha256: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_command_fits_what_this_computer_has() {
+        let p = parcel();
+        let take = "git fetch \"/Users/a b/中文/ATM-T-1.bundle\" refs/atm/handoff/ATM-T-1:refs/heads/handoff/ATM-T-1-aaaaaaa; \
+                    git switch handoff/ATM-T-1-aaaaaaa; \
+                    git update-ref HEAD bbbbbbbbbbbb aaaaaaaaaaaa";
+        let file = Path::new("/Users/a b/中文/ATM-T-1.bundle");
+        assert_eq!(command(&p, file, true), format!("git fetch origin; {take}"));
+        assert_eq!(
+            command(&p, file, false),
+            format!(
+                "git clone \"https://example.com/a.git\" \"我的 项目\"; cd \"我的 项目\"; {take}"
+            )
+        );
+        let alone = Parcel {
+            remote: None,
+            needs_remote: false,
+            base: None,
+            repo: "../a$tm".into(),
+            ..p.clone()
+        };
+        assert_eq!(
+            command(&alone, file, false),
+            "git init \"a-tm\"; cd \"a-tm\"; git fetch \"/Users/a b/中文/ATM-T-1.bundle\" \
+             refs/atm/handoff/ATM-T-1:refs/heads/handoff/ATM-T-1-aaaaaaa; git switch handoff/ATM-T-1-aaaaaaa"
+        );
+        // 那台来的地址不能变成别的命令、别的选项。
+        for url in ["-u calc", "https://a/'; calc; '", "https://a/”; calc; “"] {
+            let mut odd = p.clone();
+            odd.remote.as_mut().unwrap().url = url.into();
+            let made = command(&odd, file, false);
+            assert!(
+                made.starts_with("git init ") && !made.contains("calc"),
+                "{made}"
+            );
+        }
+    }
+}

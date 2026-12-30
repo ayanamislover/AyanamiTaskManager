@@ -177,6 +177,23 @@ fn daily_and_weekly_backups_are_made_when_due_and_pruned_by_policy() {
     assert_eq!(kinds(&w, "DAILY").len(), 3);
 }
 
+/// 同一轮里也清掉用不着的代码快照（ADR-021 第 4 节）：这一份的任务已经不在了。
+#[test]
+fn the_round_also_clears_code_that_nobody_needs() {
+    let w = world("maint-code");
+    let dir = w.dir.join("sync/handoff/in");
+    std::fs::create_dir_all(&dir).unwrap();
+    let said = serde_json::json!({
+        "project": "GONE", "task": "GONE", "key": "ATM-T-1", "rev": "019b6f0a1c2d-0123456789ab",
+        "tip": "a".repeat(40), "base": null, "repo": "x", "remote": null, "needs_remote": false,
+        "size": 1, "sha256": "",
+    });
+    std::fs::write(dir.join("ATM-T-1.json"), said.to_string()).unwrap();
+    std::fs::write(dir.join("ATM-T-1.bundle"), "x").unwrap();
+    run_once(&w.svc, day(0)).unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+}
+
 /// 2.x 原样转换来的保留数是字符串、布尔、空串、数组时，读出来的数和 2.x 的 `Number(value ?? fallback)` 一样
 /// （peer W5 r1 P1-01）：`"20"` 留 20 份而不是退回默认 2 份；`""` 与 `false` 是 0，夹到 1；`null` 用默认。
 #[test]

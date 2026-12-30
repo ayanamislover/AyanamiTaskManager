@@ -96,13 +96,10 @@ fn the_window_hands_a_task_over_with_the_holders_code_state() {
         200,
     );
     assert_eq!(r["assigned"]["to"], "mac-mini", "{r}");
-    assert!(
-        r["assigned"]["warning"]
-            .as_str()
-            .unwrap()
-            .contains("1 处改动没提交"),
-        "{r}"
-    );
+    // 没推送的提交与没提交的改动随任务带过去，不用提醒。
+    let code = r["assigned"]["code"].as_str().unwrap();
+    assert!(code.contains("1 处改动没提交"), "{r}");
+    assert!(r["assigned"].get("warning").is_none(), "{r}");
     let there = json!({ "site": 2, "name": "mac-mini", "here": false });
     assert_eq!(r["items"][0]["assignedTo"], there);
     let after = w.get(&item);

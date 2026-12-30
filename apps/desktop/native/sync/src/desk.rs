@@ -13,6 +13,7 @@
 //!              错误不挡别的，留在收件表里下一轮再试
 //!   密钥库     同一个通道上的密钥库条目（`crate::desk_vault`，ATM-D-797）：补齐、上传、拉取、回收。密钥库没接上
 //!              或不可用时一个请求都不发；它自己的服务层错误不挡项目的同步（下一轮再试）
+//!   代码       随任务带过去的半成品代码（`crate::desk_code`，ADR-021 第 4 节）：收、清、发，排在最后
 //! start/stop   后台线程按间隔调 `sync_now`；stop 打断等待，等在途的这一轮做完；nudge 让下一轮马上开始
 //! ```
 //!
@@ -92,6 +93,8 @@ pub struct Round {
     pub paused: bool,
     /// 密钥库这一轮（ATM-D-797）。不进 `round_value`：设置页从状态里读计数。
     pub vault: crate::desk_vault::VaultRound,
+    /// 随任务带过去的代码这一轮（ADR-021 第 4 节）。同样不进 `round_value`。
+    pub code: crate::desk_code::CodeRound,
 }
 
 /// 云端满时给人看的话（满额自动清理推迟，ATM-D-796）。
@@ -126,6 +129,7 @@ struct Inner {
     /// 密钥库这一步最近一次被当成「这一轮不做」的本机错误（码与原文）；之后成功一轮就清掉。
     /// 不算这一轮失败（项目的同步已经做完），但不能无声：设置页的状态里看得到。
     secrets_problem: Mutex<Option<String>>,
+    code: Mutex<crate::desk_code::Inbox>,
     /// 同一时刻只有一轮；里面是本进程读过的批键 → 它的末尾 `q`（不用每轮重读已经收下的最后一批）。
     round: Mutex<HashMap<String, u64>>,
     last: Mutex<Option<Result<Round, Failure>>>,
@@ -245,6 +249,7 @@ impl DeskConnector {
                 held: Mutex::new(crate::desk_vault::Held::new()),
                 progress: Mutex::new(crate::desk_vault::Progress::default()),
                 secrets_problem: Mutex::new(None),
+                code: Mutex::default(),
                 round: Mutex::new(HashMap::new()),
                 last: Mutex::new(None),
                 last_at: Mutex::new(None),
@@ -450,7 +455,30 @@ impl Inner {
                 )
             })
             .map_err(local)? as usize;
+        r.code = self.code()?;
         Ok(r)
+    }
+
+    /// 随任务带过去的代码这一轮。本机不在空间里（正在退出）时什么都不做。
+    fn code(&self) -> Result<crate::desk_code::CodeRound, Failure> {
+        let me = self
+            .service
+            .store()
+            .read(|tx| atm_service::sites::me(tx))
+            .map_err(local)?;
+        let Some(me) = me else {
+            return Ok(Default::default());
+        };
+        let relay = crate::relay::Patient::new(&self.client);
+        let ctx = crate::desk_code::Ctx {
+            service: &self.service,
+            relay: &relay,
+            keys: &self.keys,
+            space_id: &self.space_id,
+            me,
+            lan: self.client.is_lan(),
+        };
+        crate::desk_code::round(&ctx, &mut lock(&self.code))
     }
 
     /// 密钥库这一轮。它自己的服务层错误（密钥库此刻不可用、本机库忙）不挡项目的同步，留到下一轮；中继与协议的

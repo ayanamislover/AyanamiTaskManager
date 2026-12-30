@@ -575,7 +575,11 @@ const ACK_EXTRA: &[(&str, &str)] = &[
     ),
     (
         "assigned",
-        "`assign`：`{to, with_subtasks, warning, next}`。`to` 是电脑名（不指定时为 null）；`with_subtasks` 是一起走的子任务个数；`warning` 说哪些改动没提交、没推送，另一台拿不到；拿到这台来的带 `next`，是填好的 `start`。",
+        "`assign`：`{to, with_subtasks, code, warning, next}`。`to` 是电脑名（不指定时为 null）；`with_subtasks` 是一起走的子任务个数；`code` 说没提交、没推送的代码随任务带过去了，以及什么时候才能关机；`warning` 说哪些文件没带、或为什么没带成与怎么办；拿到这台来的带 `next`，是填好的 `start`。",
+    ),
+    (
+        "code",
+        "`start`：任务带着另一台没提交、没推送的代码，这台还没取过。值是取代码的命令，照原样执行；代码还没到这台时，说明怎么等。",
     ),
     (
         "refs",
@@ -600,7 +604,7 @@ const ACK_EXTRA: &[(&str, &str)] = &[
 ];
 
 /// 不靠一次简单调用就能触发的字段（有各自的专门用例），不要求在样本里出现。
-const ACK_UNSAMPLED: &[&str] = &["merges", "replies"];
+const ACK_UNSAMPLED: &[&str] = &["merges", "replies", "code"];
 
 const ENTITY_FIELDS: &[&str] = &[
     "entity_type",

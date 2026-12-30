@@ -53,7 +53,8 @@ impl Kind {
             | DeskKeyKind::Partition(..)
             | DeskKeyKind::RecordBlock(..)
             | DeskKeyKind::PublisherBlock(..)
-            | DeskKeyKind::VaultItem(..) => Kind::Immutable,
+            | DeskKeyKind::VaultItem(..)
+            | DeskKeyKind::CodePart { .. } => Kind::Immutable,
         }
     }
 

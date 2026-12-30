@@ -11,7 +11,7 @@ use atm_service::session::{BeginRequest, EndRequest, Outcome, ProjectSelector};
 use atm_service::sites;
 use atm_service::ui::WorkItemFilter;
 use atm_service::work::{
-    AssignRequest, CreateItem, GitFacts, PatchItem, ReplyRequest, ShelveRequest,
+    AssignRequest, Carried, CreateItem, GitFacts, PatchItem, ReplyRequest, ShelveRequest,
 };
 use atm_service::write::Written;
 use atm_store::sync::apply::{self, Ctx, Incoming};
@@ -247,6 +247,19 @@ fn git(uncommitted: usize, unpushed: bool) -> Option<GitFacts> {
         head: Some("0123456789abcdef".into()),
         uncommitted,
         unpushed: Some(unpushed),
+        code: None,
+    })
+}
+
+/// 代码没带成：原因，以及怎么办。
+fn stuck(uncommitted: usize, unpushed: bool) -> Option<GitFacts> {
+    let failed = ("超过 24 MB".to_owned(), "提交并推送后再发一次".to_owned());
+    git(uncommitted, unpushed).map(|g| GitFacts {
+        code: Some(Carried {
+            failed: Some(failed),
+            ..Carried::default()
+        }),
+        ..g
     })
 }
 
@@ -260,16 +273,19 @@ fn a_half_done_task_moves_with_its_note_and_starts_on_the_other_computer() {
         &sa,
         AssignRequest {
             note: Some("接口写完了，剩测试".into()),
-            git: git(3, true),
+            git: stuck(3, true),
             // 电脑名不分大小写。
             ..to(&k, OFFICE)
         },
     );
-    let note = "接口写完了，剩测试\n代码：分支 feat/x @ 01234567，3 处改动没提交，有提交没推送";
+    let note = "接口写完了，剩测试\n代码：分支 feat/x @ 01234567，3 处改动没提交，有提交没推送；没能带过去（超过 24 MB）";
     assert_eq!(r.result["assigned"]["to"], OFFICE);
     assert_eq!(r.result["assigned"]["here"], false);
     let warning = r.result["assigned"]["warning"].as_str().unwrap();
-    assert!(warning.contains("3 处改动没提交"), "{warning}");
+    assert!(
+        warning.contains("3 处改动没提交") && warning.ends_with("：提交并推送后再发一次"),
+        "{warning}"
+    );
 
     // 状态留着，领取放掉，说明是一条进度；会话腾出手来。
     assert_eq!(status(&p2.a, &k), "IN_PROGRESS");
@@ -407,7 +423,7 @@ fn sending_it_again_keeps_the_first_note() {
             },
         )
     };
-    let r = send(Some("做到一半，剩测试"), git(1, true));
+    let r = send(Some("做到一半，剩测试"), stuck(1, true));
     assert!(r.result["assigned"]["warning"].is_string());
     assign(&p2.a, &sa, to(&k, "here"));
     let r = send(None, git(0, false));

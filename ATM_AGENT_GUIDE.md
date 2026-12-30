@@ -135,8 +135,8 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 
 用户开了「设置 → 多台电脑」同步时才有。
 
-- **交出去**：`atm_task_patch(operation: "assign", assign_to: "<电脑名>", note: "做到哪、下一步")`。电脑名不分大小写，写错时报错会列出有哪些；`here` 是拿到这台，空串是不指定。做到一半的会放掉领取、保留状态，`note` 连同当下的分支、提交和没提交、没推送的情况记成一条进度；没结束的子任务一起走。不带 `note` 时沿用任务最近一条进度，连同用户刚回的话。回执的 `assigned.warning` 说有改动没提交或没推送：代码不随任务过去，提交并推送后再发一次，说明不用重写。
-- **接过来**：另一台 `atm_begin` 的 brief 里，`next` 最前面就是它，`assigned` 带交接说明，直接 `start`。原来那台不再列出它，`start` 会报 `TASK_ALREADY_CLAIMED`，`fix` 是先 `assign_to: "here"`。
+- **交出去**：`atm_task_patch(operation: "assign", assign_to: "<电脑名>", note: "做到哪、下一步")`。电脑名不分大小写，写错时报错会列出有哪些；`here` 是拿到这台，空串是不指定。做到一半的会放掉领取、保留状态，`note` 连同当下的分支、提交和没提交、没推送的情况记成一条进度；没结束的子任务一起走。不带 `note` 时沿用任务最近一条进度，连同用户刚回的话。没提交的改动、没推送的提交随任务带过去，不用先提交：回执的 `assigned.code` 说带上了，「多台电脑」里的待上传归零之前别关机。`assigned.warning` 说哪些没带：像密钥的文件（`.env`、`*.pem`、`*.key` 等）、超过 10 MB 的新文件、子模块里的改动；整个没带成时（例如超过 24 MB、没找到仓库）它写着怎么办，照做后再发一次，说明不用重写。
+- **接过来**：另一台 `atm_begin` 的 brief 里，`next` 最前面就是它，`assigned` 带交接说明，直接 `start`。带 `code` 时，它是把那台的代码取过来的命令，原样执行：取成一个新分支 `handoff/<任务键>-…`，那边没提交的改动仍然没提交（都已暂存）。这台上直接 `start` 的，`code` 在开工的回执里；开工后还没写过进度，brief 的 `currentTask.code` 也有。工作树有没提交的改动时命令会停在切换分支那一步，先 `git stash -u`，再原样执行一遍。几个任务、或父任务带着子任务一起过来时，同一份代码只给第一个开工的，后面的没有 `code`，接着现在的代码做。`code` 说代码还没到，就等那台传完再看一次 brief。原来那台不再列出它，`start` 会报 `TASK_ALREADY_CLAIMED`，`fix` 是先 `assign_to: "here"`。
 - **那台没来得及交**（断电、合上了盖子）：在这台 `assign_to: "here"`。那边的领取最多 10 分钟后过期，没过期时报错写明是哪台、到几点，`fix` 是等多久再拿。直接 `start` 也会得到同样的报错。
 - 正常收工（`atm_end(outcome: "paused")`）不用交：领取已经放掉，`summary` 和 `next` 的第一条记成任务的一条进度，另一台从 `next`、`stale` 接着做，`recentProgress` 就是这段话。
 
@@ -365,7 +365,8 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 | `replies` | 按需 | 用户在 ATM 窗口里回复了这个任务，你还没看过：`[{task_key, question, reply, at}]`，`reply` 是原话。只给一次；没动任务之前在 brief 的 `replies` 里也看得到（截短的）。 |
 | `parents_closed` | 按需 | 这次写入让父任务的子任务全部结束，父任务没有验收条件，已一并自动完成：`[{task_key, title}]`，逐级向上。之后再给它建子任务会自动重新打开。 |
 | `parents_ready` | 按需 | 子任务全部结束、父任务等你核对：`[{task_key, title, acceptance, acceptance_total, next}]`。满足就照 `next` 发 `complete`（带 `evidence`）。带 `handoff_next` 的，是上次收工留下的下一步，做完再关；没有 `next` 说明用户刚在它上面回了话，先照 `replies` 做（评审提交的回执不带，留给接着做的会话）。 |
-| `assigned` | 按需 | `assign`：`{to, with_subtasks, warning, next}`。`to` 是电脑名（不指定时为 null）；`with_subtasks` 是一起走的子任务个数；`warning` 说哪些改动没提交、没推送，另一台拿不到；拿到这台来的带 `next`，是填好的 `start`。 |
+| `assigned` | 按需 | `assign`：`{to, with_subtasks, code, warning, next}`。`to` 是电脑名（不指定时为 null）；`with_subtasks` 是一起走的子任务个数；`code` 说没提交、没推送的代码随任务带过去了，以及什么时候才能关机；`warning` 说哪些文件没带、或为什么没带成与怎么办；拿到这台来的带 `next`，是填好的 `start`。 |
+| `code` | 按需 | `start`：任务带着另一台没提交、没推送的代码，这台还没取过。值是取代码的命令，照原样执行；代码还没到这台时，说明怎么等。 |
 | `refs` | 按需 | `atm_task_create`：本批序号（`"1"` 起）与 `client_ref` 到任务 key 的对照。 |
 | `checklist` | 按需 | `atm_task_create`：每个新任务的检查项 id，按任务 key 分组。 |
 | `adjusted` | 按需 | 服务端调整了参数时出现，例如 summary 太长被截断、全文移到 detail：`[{field, action, moved_to, kept_chars}]`，`kept_chars` 是 summary 保留的字数（含末尾省略号）。 |

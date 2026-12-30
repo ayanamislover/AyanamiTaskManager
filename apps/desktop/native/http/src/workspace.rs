@@ -6,16 +6,13 @@
 //! - `git rev-parse --git-common-dir`（同一仓库的其他 worktree 归同一个项目）与 begin 的 git 上下文；
 //! - 建项目之后在用户目录写 marker 与 git `info/exclude`（不能放进写事务，失败如实报告）。
 //!
-//! git 只以固定参数直接启动（不经 shell），有时限，并关掉 `core.fsmonitor`：仓库配置里的 fsmonitor
-//! 钩子会被 `git status` 执行，Agent 给的 cwd 不可信（2.x 没有这道防护）。
+//! 怎么起 git 见 [`atm_service::git`]。
 
+use atm_service::git::{Git, GitError, STATUS, parse_status};
 use atm_service::session::{GitContext, ProjectSelector};
-use atm_service::work::GitFacts;
 use serde_json::Value;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// 单个 git 命令的时限（2.x：1.5 s）。
 const GIT_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -91,82 +88,13 @@ fn absolute(cwd: &Path, out: &str) -> Option<String> {
     Some(std::fs::canonicalize(&p).map_or_else(|_| display_path(&p), |r| display_path(&r)))
 }
 
-/// git 失败的原因（与 2.x `GitContextError` 同名）。
-#[derive(Debug, PartialEq, Eq)]
-pub enum GitError {
-    NotGit,
-    Timeout,
-    Failed,
-}
-
-/// 以固定参数跑一次 git，返回 stdout。没有 shell、没有输入、有时限；超时就结束这个子进程（它是我们起的）。
+/// 跑一次 git，返回 stdout；超出上限的部分丢掉。
 pub fn git(cwd: &Path, args: &[&str]) -> Result<String, GitError> {
     #[cfg(test)]
     tests::RUNS.with(|runs| runs.set(runs.get() + 1));
-    let mut cmd = Command::new("git");
-    cmd.args(["-c", "core.fsmonitor=false", "-c", "core.quotepath=false"])
-        .args(args)
-        .current_dir(cwd)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // 下面靠英文原文认「不在仓库里」。
-    #[cfg(unix)]
-    cmd.env("LC_ALL", "C");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = cmd.spawn().map_err(|_| GitError::Failed)?;
-    // 先把两路输出读走，免得子进程写满管道卡住。
-    let mut stdout = child.stdout.take().ok_or(GitError::Failed)?;
-    let mut stderr = child.stderr.take().ok_or(GitError::Failed)?;
-    let out = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = (&mut stdout)
-            .take(GIT_OUTPUT_MAX as u64)
-            .read_to_end(&mut buf);
-        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
-        buf
-    });
-    let err = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = (&mut stderr)
-            .take(GIT_OUTPUT_MAX as u64)
-            .read_to_end(&mut buf);
-        let _ = std::io::copy(&mut stderr, &mut std::io::sink());
-        buf
-    });
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < GIT_TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(5))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(GitError::Timeout);
-            }
-        }
-    };
-    let out = String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();
-    let err = String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned();
-    if status.success() {
-        Ok(out)
-    } else if format!("{err}\n{out}")
-        .to_lowercase()
-        .contains("not a git repository")
-    {
-        Err(GitError::NotGit)
-    } else {
-        Err(GitError::Failed)
-    }
+    Git::new(cwd, GIT_TIMEOUT)
+        .run(args, b"", GIT_OUTPUT_MAX)
+        .map(|o| o.text())
 }
 
 /// begin 的 git 上下文（2.x `inspectGitContext`）。
@@ -202,7 +130,7 @@ pub fn git_context(cwd: &str) -> GitContext {
         Ok(out) => out,
         Err(GitError::NotGit) => return unavailable("NOT_GIT"),
         Err(GitError::Timeout) => return unavailable("COMMAND_TIMEOUT"),
-        Err(GitError::Failed) => return unavailable("COMMAND_FAILED"),
+        Err(GitError::Failed(_)) => return unavailable("COMMAND_FAILED"),
     };
     let mut places = places.lines().map(|line| absolute(&dir, line));
     let Some(worktree_root) = places.next().flatten() else {
@@ -215,29 +143,23 @@ pub fn git_context(cwd: &str) -> GitContext {
     };
     let run = |args: &[&str]| git(&dir, args).ok();
     // 仓库太大、扫不完工作区时只丢「有没有改动」这一项，提交与分支照取。
-    let (head, branch, dirty) = run(&[
-        "status",
-        "--porcelain=v2",
-        "--branch",
-        "--no-ahead-behind",
-        "--untracked-files=normal",
-    ])
-    .map(|out| {
-        let (head, branch, dirty) = parse_status(&out);
-        (head, branch, Some(dirty))
-    })
-    .unwrap_or_else(|| {
-        let one = |args: &[&str]| {
-            run(args)
-                .map(|o| o.trim().to_owned())
-                .filter(|s| !s.is_empty())
-        };
-        (
-            one(&["rev-parse", "HEAD"]),
-            one(&["branch", "--show-current"]),
-            None,
-        )
-    });
+    let (head, branch, dirty) = run(&STATUS)
+        .map(|out| {
+            let (head, branch, dirty) = parse_status(&out);
+            (head, branch, Some(dirty))
+        })
+        .unwrap_or_else(|| {
+            let one = |args: &[&str]| {
+                run(args)
+                    .map(|o| o.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            };
+            (
+                one(&["rev-parse", "HEAD"]),
+                one(&["branch", "--show-current"]),
+                None,
+            )
+        });
     // 只有链接工作区的主仓库在别处，才要问它在哪。
     let repo_root = (is_linked_worktree != Some(false))
         .then(|| run(&["worktree", "list", "--porcelain"]))
@@ -260,63 +182,6 @@ pub fn git_context(cwd: &str) -> GitContext {
         dirty,
         error: None,
     }
-}
-
-/// 交给另一台电脑那一刻的代码状态（ADR-021）：分支、提交、几处没提交、有没有没推送的。两个 git 进程，各有时限；
-/// 不在仓库里、或没查出来是 `None`。
-pub fn git_facts(cwd: &str) -> Option<GitFacts> {
-    let dir = PathBuf::from(canonical(cwd)?);
-    let status = git(
-        &dir,
-        &[
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--no-ahead-behind",
-            "--untracked-files=normal",
-        ],
-    )
-    .ok()?;
-    let (head, branch, _) = parse_status(&status);
-    // 哪个远端分支上都没有的提交，一个就够说明问题；从来没推过的分支、没有远端的仓库也认得出。
-    let unpushed = head.as_ref().and_then(|_| {
-        git(
-            &dir,
-            &["rev-list", "--max-count=1", "HEAD", "--not", "--remotes"],
-        )
-        .ok()
-        .map(|out| !out.trim().is_empty())
-    });
-    Some(GitFacts {
-        branch,
-        head,
-        uncommitted: changed(&status).count(),
-        unpushed,
-    })
-}
-
-/// 状态输出里每处改动一行。
-fn changed(status: &str) -> impl Iterator<Item = &str> {
-    status
-        .lines()
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-}
-
-/// `git status --porcelain=v2 --branch` 的 `(提交, 分支, 有没有改动)`。还没有提交时提交是 `None`，
-/// 游离时分支是 `None`。
-fn parse_status(out: &str) -> (Option<String>, Option<String>, bool) {
-    let header = |name: &str, none: &str| {
-        out.lines()
-            .find_map(|line| line.strip_prefix(name))
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && *value != none)
-            .map(str::to_owned)
-    };
-    (
-        header("# branch.oid ", "(initial)"),
-        header("# branch.head ", "(detached)"),
-        changed(out).next().is_some(),
-    )
 }
 
 /// 建项目之后写 marker 与 git exclude（C-L03）。`marker` 是回执里的 `marker` 对象；返回是否写成。
@@ -467,18 +332,6 @@ mod tests {
                 .error
                 .as_deref(),
             Some("WORKTREE_MISSING")
-        );
-    }
-
-    #[test]
-    fn a_status_is_read_from_its_headers_and_entries() {
-        assert_eq!(
-            parse_status("# branch.oid abc\n# branch.head topic/x\n"),
-            (Some("abc".into()), Some("topic/x".into()), false)
-        );
-        assert_eq!(
-            parse_status("# branch.oid (initial)\n# branch.head (detached)\n? new.txt\n"),
-            (None, None, true)
         );
     }
 }

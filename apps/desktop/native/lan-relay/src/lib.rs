@@ -12,8 +12,8 @@
 //! ```
 //!
 //! 它只见到密文。局域网里是明文 http，令牌可能被同网段的人看到，所以只许追加：覆盖只许名册，删除只许密钥库的旧
-//! 版本；只收一个空间；只收局域网里的来源；浏览器发来的一律拒绝。主机自己的连接器在进程内直接调 [`Relay::handle`]，
-//! 不走网络。Agent 的接口不在这里，这个端口上也够不着。
+//! 版本与随任务带过去的代码（取走就删）；只收一个空间；只收局域网里的来源；浏览器发来的一律拒绝。主机自己的连接器在
+//! 进程内直接调 [`Relay::handle`]，不走网络。Agent 的接口不在这里，这个端口上也够不着。
 
 pub mod net;
 mod server;
@@ -24,7 +24,7 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use atm_sync_protocol::desk::keys::{roster_key, space_prefix, vault_prefix};
+use atm_sync_protocol::desk::keys::{code_prefix, roster_key, space_prefix, vault_prefix};
 use atm_sync_protocol::desk::lan::is_lan_ip;
 use atm_sync_protocol::keys::is_doc_key;
 use serde_json::{Value, json};
@@ -149,7 +149,8 @@ pub struct Relay {
     /// `atm2/<空间>/`：只收这个空间的键。
     space: String,
     roster: String,
-    vault: String,
+    /// 许删的两个前缀：密钥库、随任务带过去的代码。
+    removable: [String; 2],
     /// 机器号 → 最近一次请求的 Unix 毫秒。只算从网络来、令牌与版本都对的。
     seen: Mutex<HashMap<u16, i64>>,
     /// 主机自己的 `(机器号, 用过的机器号都小于它)`（[`Relay::introduce`]）。
@@ -178,7 +179,7 @@ impl Relay {
             token: token.to_owned(),
             schema: schema.to_string(),
             roster: key(roster_key(space_id))?,
-            vault: key(vault_prefix(space_id))?,
+            removable: [key(vault_prefix(space_id))?, key(code_prefix(space_id))?],
             space,
             seen: Mutex::default(),
             host: Mutex::default(),
@@ -414,8 +415,10 @@ impl Relay {
             .param("expected_revision")
             .and_then(|r| r.parse().ok())
             .ok_or_else(|| invalid("缺少 expected_revision"))?;
-        if !key.starts_with(&self.vault) {
-            return Err(forbidden("只许追加：除了密钥库的旧版本，写过的文档不能删"));
+        if !self.removable.iter().any(|p| key.starts_with(p)) {
+            return Err(forbidden(
+                "只许追加：除了密钥库的旧版本和随任务带过去的代码，写过的文档不能删",
+            ));
         }
         let mut store = lock(&self.store);
         let current = store.get(key).map_err(broken)?.ok_or_else(missing)?;

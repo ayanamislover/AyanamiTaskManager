@@ -204,6 +204,8 @@ fn document_keys_have_the_documented_maximum_lengths() {
     assert!(keys::device_key(SPACE, "m-0123456789ab").is_err());
 }
 
+const CODE_REV: &str = "019b6f0a1c2d-0123456789ab";
+
 #[test]
 fn keys_classify_back_to_what_built_them() {
     let p = Scope::project(&"0a".repeat(10)).unwrap();
@@ -261,6 +263,17 @@ fn keys_classify_back_to_what_built_them() {
             keys::vault_item_key(SPACE, &"0b".repeat(10), "0000018f2c3a0001-0012").unwrap(),
             DeskKeyKind::VaultItem("0b".repeat(10), "0000018f2c3a0001-0012".into()),
         ),
+        // 随任务带过去的代码的一段（ADR-021 第 4 节）。
+        (
+            keys::code_part_key(SPACE, (1, 0), &"e".repeat(20), CODE_REV, 10).unwrap(),
+            DeskKeyKind::CodePart {
+                from: 1,
+                to: 0,
+                task: "e".repeat(20),
+                rev: CODE_REV.into(),
+                i: 10,
+            },
+        ),
     ];
     for (key, kind) in cases {
         let c = keys::classify(SPACE, &key).unwrap_or_else(|| panic!("{key}"));
@@ -292,6 +305,15 @@ fn keys_classify_back_to_what_built_them() {
         format!("atm2/{SPACE}/v/{}/0000018F2C3A0001-0012", "0b".repeat(10)),
         format!("atm2/{SPACE}/v/{}/0000018f2c3a0001-0012", "0b".repeat(9)),
         format!("atm2/{SPACE}/v/{}", "0b".repeat(10)),
+        format!("atm2/{SPACE}/h/1-0/{}/{CODE_REV}/01", "e".repeat(20)),
+        format!("atm2/{SPACE}/h/1-0/{}/{CODE_REV}/", "e".repeat(20)),
+        format!("atm2/{SPACE}/h/1/{}/{CODE_REV}/0", "e".repeat(20)),
+        format!("atm2/{SPACE}/h/01-0/{}/{CODE_REV}/0", "e".repeat(20)),
+        format!("atm2/{SPACE}/h/1-0/{}/{CODE_REV}/0", "e".repeat(19)),
+        format!(
+            "atm2/{SPACE}/h/1-0/{}/9b6f0a1c2d-0123456789ab/0",
+            "e".repeat(20)
+        ),
         format!("atm2/{SPACE}/roster.0123456789abcdef.48"),
         format!("atm2/{SPACE}/roster.0123456789abcdef.0"),
         "atm2/fedcba9876543210fedcba98/roster".to_owned(),

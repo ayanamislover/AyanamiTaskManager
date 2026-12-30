@@ -247,6 +247,10 @@ impl World {
 
     /// 直接在库里建一个任务（用户建的）。
     pub fn seed_task(&self, code: &str, title: &str) -> String {
+        self.seed_under(code, None, title)
+    }
+
+    pub fn seed_under(&self, code: &str, parent: Option<&str>, title: &str) -> String {
         let id = self.service.ui_project(&user(), code).unwrap()["id"]
             .as_str()
             .unwrap()
@@ -258,6 +262,7 @@ impl World {
             .to_owned();
         let item = atm_service::work::CreateItem {
             objective_id: Some(objective),
+            parent_key: parent.map(str::to_owned),
             title: title.into(),
             ..Default::default()
         };
