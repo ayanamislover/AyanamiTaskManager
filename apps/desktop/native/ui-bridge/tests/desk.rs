@@ -11,10 +11,19 @@ use std::time::Duration;
 
 use atm_sync::desk_admin::{DeskAdmin, DeskAdminOptions};
 use atm_sync::secrets::{Dpapi, DpapiSecretStore};
-use atm_sync::transport::NoNetwork;
+use atm_sync::transport::{Cancel, HttpRequest, HttpResponse, NetFailure, Transport};
 use atm_ui_bridge::{Reply, Request, Ui};
 use serde_json::{Value, json};
 use support::*;
+
+/// 网络不通：对方没开机。
+struct Down;
+
+impl Transport for Down {
+    fn send(&self, _: &HttpRequest, _: &[&Cancel]) -> Result<HttpResponse, NetFailure> {
+        Err(NetFailure::Failed { code: None })
+    }
+}
 
 fn bridge(w: &World, desk: bool) -> Ui {
     let runtime: atm_ui_bridge::RuntimeStatus = Arc::new(|| json!({ "version": "3.0.0-test" }));
@@ -25,7 +34,7 @@ fn bridge(w: &World, desk: bool) -> Ui {
     ui.with_desk(Arc::new(DeskAdmin::new(DeskAdminOptions {
         service: w.svc.clone(),
         secrets: DpapiSecretStore::open(&w.dir.join("sync"), Some(Dpapi)),
-        transport: Arc::new(NoNetwork),
+        transport: Arc::new(Down),
         app_version: "3.0.0-test".into(),
         device_name: Some("书房电脑".into()),
         poll: Some(Duration::from_secs(600)),
