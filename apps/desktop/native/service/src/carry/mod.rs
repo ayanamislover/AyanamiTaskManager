@@ -4,7 +4,8 @@
 //! 放进 `<数据目录>/sync/handoff/out`，由 `atm_sync::desk_code` 经加密通道送过去。收到的放在 `in`，不碰任何仓库：
 //! brief 与开工的回执给出一条命令，由 Agent 在自己的仓库里取。
 //!
-//! 哪一份算数，只看任务最近一次 `work.assigned` 事件的 `snapshot` 点了谁：点了名的才传、才算待上传，那台也只给它的命令。
+//! 哪一份算数，只看任务（连同它上面的父任务：子任务是跟着走的）最近一次 `work.assigned` 事件的 `snapshot` 点了谁：点了名的
+//! 才传、才算待上传，那台也只给它的命令。
 //! 文件先于写事务落盘，所以事务没成、是重放、或在两步之间断电，剩下的只是一份没人点名的文件，之后清掉；点了名的则
 //! 一定已经在盘上。
 
@@ -22,7 +23,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::project::{db, dom_read_error};
-use crate::sites::{HERE_SQL, OURS_SQL, Sites};
+use crate::sites::{HERE_SQL, OURS_SQL, Sites, begun_sql};
 use crate::work::GitFacts;
 use crate::write::Service;
 
@@ -258,10 +259,17 @@ impl Carry {
         Ok(())
     }
 
-    /// 清掉一份送出去的，连同仓库里还指着它的 ref。
+    /// 清掉一份送出去的，连同仓库里还指着它的 ref；同样的内容又交过一次时，ref 归后来的那一份。
     fn forget(&self, o: &Outgoing) {
-        let git = crate::git::Git::new(Path::new(&o.dir), std::time::Duration::from_secs(5));
-        let _ = git.line(&["update-ref", "-d", &reference(&o.parcel.key), &o.parcel.tip]);
+        let same = |x: &Outgoing| {
+            x.parcel.rev != o.parcel.rev
+                && (&x.parcel.task, &x.parcel.tip, &x.dir)
+                    == (&o.parcel.task, &o.parcel.tip, &o.dir)
+        };
+        if !self.outgoing().iter().any(same) {
+            let git = crate::git::Git::new(Path::new(&o.dir), std::time::Duration::from_secs(5));
+            let _ = git.line(&["update-ref", "-d", &reference(&o.parcel.key), &o.parcel.tip]);
+        }
         let stem = self.out_stem(&o.parcel);
         remove(&stem.with_extension("json"));
         remove(&stem.with_extension("bundle"));
@@ -380,45 +388,69 @@ fn command(p: &Parcel, bundle: &Path, has_repo: bool) -> String {
     steps.join("; ")
 }
 
-/// 任务最近一次指定电脑时点名的快照。
+/// 任务最近一次指定电脑时点名的快照；跟着父任务走的，看父任务那一次。
 struct Named {
+    /// 当时交的是哪个任务。
+    task: String,
+    /// 那次是第几号事件。
+    seq: i64,
     tip: String,
     /// 从哪台来；在这台上指定的是 `None`。
     from: Option<u16>,
-    note: Option<String>,
-    /// 之后还没有开过工。
-    waiting: bool,
 }
 
 fn named(c: &Connection, project: &str, task: &str) -> rusqlite::Result<Option<Named>> {
     let row = c
         .prepare_cached(
-            "SELECT json_extract(e.payload_json, '$.snapshot'), json_extract(e.payload_json, '$.site'),
-                    json_extract(e.payload_json, '$.note'), e.created_at >= COALESCE(w.last_started_at, '')
-             FROM events e JOIN work_items w ON w.project_id = e.project_id AND w.id = e.aggregate_id
-             WHERE e.project_id = ?1 AND e.type = 'work.assigned' AND e.aggregate_id = ?2
+            "WITH RECURSIVE line(id) AS (
+               VALUES (?2)
+               UNION
+               SELECT w.parent_id FROM line JOIN work_items w ON w.project_id = ?1 AND w.id = line.id
+                WHERE w.parent_id IS NOT NULL
+             )
+             SELECT e.aggregate_id, e.seq, json_extract(e.payload_json, '$.snapshot'),
+                    NULLIF(json_extract(e.payload_json, '$.site'), (SELECT site FROM sync_space))
+             FROM events e
+             WHERE e.project_id = ?1 AND e.type = 'work.assigned' AND e.aggregate_id IN (SELECT id FROM line)
              ORDER BY e.seq DESC LIMIT 1",
         )?
         .query_row([project, task], |r| {
-            Ok((r.get::<_, Option<String>>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?, r.get(3)?))
         })
         .optional()?;
-    Ok(row.and_then(|(tip, from, note, waiting)| {
+    Ok(row.and_then(|(task, seq, tip, from)| {
         Some(Named {
+            task,
+            seq,
             tip: tip?,
             from,
-            note,
-            waiting,
         })
     }))
 }
 
-/// 归这台电脑的任务，另一台带过来的代码怎么取；没带代码是 `None`。`when` 决定这个时候还要不要给。
+/// 这份代码交过来以后，这台上已经开过工的任务：它自己、跟着它走的子任务，还有带着同一份代码的别的任务。
+fn takers(c: &Connection, project: &str, n: &Named) -> rusqlite::Result<Vec<String>> {
+    c.prepare_cached(&format!(
+        "WITH RECURSIVE given(id, seq) AS (
+           SELECT e.aggregate_id, e.seq FROM events e
+            WHERE e.project_id = ?1 AND e.type = 'work.assigned' AND json_extract(e.payload_json, '$.snapshot') = ?2
+              AND NOT {OURS_SQL} AND (e.aggregate_id <> ?3 OR e.seq = ?4)
+         ), {}
+         SELECT DISTINCT begun.who FROM given JOIN begun ON begun.id = given.id AND begun.seq > given.seq",
+        begun_sql("given")
+    ))?
+    .query_map(params![project, n.tip, n.task, n.seq], |r| r.get(0))?
+    .collect()
+}
+
+/// 归这台电脑的任务，另一台带过来的代码怎么取；没带代码、已经取过是 `None`。
+///
+/// 只给第一个开工的（`started`：它就是 `task`，刚开了工）：之后的改动都做在这份代码上面，再取一次会切回当初的半成品。
 fn to_take(
     c: &Connection,
     project: &str,
     task: &str,
-    when: impl FnOnce(&Named) -> bool,
+    started: bool,
 ) -> rusqlite::Result<Option<String>> {
     let here: bool = c
         .prepare_cached(&format!(
@@ -428,14 +460,21 @@ fn to_take(
     if !here {
         return Ok(None);
     }
-    let Some(n) = named(c, project, task)?.filter(|n| n.from.is_some() && when(n)) else {
+    let Some(n) = named(c, project, task)?.filter(|n| n.from.is_some()) else {
         return Ok(None);
     };
+    let first = match started {
+        true => !written(c, project, task, n.seq)? && takers(c, project, &n)? == [task],
+        false => takers(c, project, &n)?.is_empty(),
+    };
+    if !first {
+        return Ok(None);
+    }
     let carry = Carry::at(Path::new(c.path().unwrap_or_default()));
     let Some(p) = carry
         .received()
         .into_iter()
-        .find(|p| p.project == project && p.task == task && p.tip == n.tip)
+        .find(|p| p.project == project && p.task == n.task && p.tip == n.tip)
     else {
         return Ok(Some(
             "代码还没到这台：等那台「多台电脑」里的待上传归零，再调一次 atm_brief；交过来超过 14 天的已经清掉，要那台重新交一次"
@@ -450,25 +489,31 @@ fn to_take(
     Ok(Some(carry.command(&p, has_repo)))
 }
 
+/// 第 `seq` 号事件之后，这台给这个任务写过进度。
+fn written(c: &Connection, project: &str, task: &str, seq: i64) -> rusqlite::Result<bool> {
+    c.prepare_cached(&format!(
+        "SELECT EXISTS (SELECT 1 FROM events e WHERE e.project_id = ?1 AND e.seq > ?3 AND e.aggregate_id = ?2
+                          AND e.type IN ('work.progressed', 'work.blocked') AND {OURS_SQL})"
+    ))?
+    .query_row(params![project, task, seq], |r| r.get(0))
+}
+
 /// 还没开工的（brief 的 `assigned`、开工的回执）。
 pub(crate) fn before_start(
     c: &Connection,
     project: &str,
     task: &str,
 ) -> rusqlite::Result<Option<String>> {
-    to_take(c, project, task, |n| n.waiting)
+    to_take(c, project, task, false)
 }
 
-/// 开了工、最近一条进度 `last` 仍是那台的交接说明（brief 的 `currentTask`）。
+/// 开了工、还没写过进度的（brief 的 `currentTask`）。
 pub(crate) fn after_start(
     c: &Connection,
     project: &str,
     task: &str,
-    last: &str,
 ) -> rusqlite::Result<Option<String>> {
-    to_take(c, project, task, |n| {
-        !n.waiting && n.note.as_deref() == Some(last)
-    })
+    to_take(c, project, task, true)
 }
 
 /// 要交出去的任务，以及到哪些目录里找它的代码：第一个在仓库里的算。
@@ -626,15 +671,23 @@ impl Service {
     pub fn code_waiting(&self) -> Result<Vec<Outgoing>, DomainError> {
         let mut out = self.carry().outgoing();
         out.retain(|o| !o.sent);
+        // 新的在前：同样的内容交了两次（只改了说明）时，送后来的那一份。
+        out.sort_by(|a, b| b.parcel.rev.cmp(&a.parcel.rev));
         if out.is_empty() {
             return Ok(out);
         }
         self.store()
             .read(|tx| {
-                let mut waiting = Vec::new();
+                let mut waiting: Vec<Outgoing> = Vec::new();
                 for o in out {
-                    let named = named(tx, &o.parcel.project, &o.parcel.task).map_err(db)?;
-                    if named.is_some_and(|n| n.from.is_none() && n.tip == o.parcel.tip) {
+                    let p = &o.parcel;
+                    if waiting.iter().any(|w| w.parcel.task == p.task) {
+                        continue;
+                    }
+                    let named = named(tx, &p.project, &p.task).map_err(db)?;
+                    if named.is_some_and(|n| {
+                        n.from.is_none() && (n.task, n.tip) == (p.task.clone(), p.tip.clone())
+                    }) {
                         waiting.push(o);
                     }
                 }

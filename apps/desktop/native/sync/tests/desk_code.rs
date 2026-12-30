@@ -611,6 +611,11 @@ fn over_the_limit_it_says_how_to_do_it_by_hand() {
         1,
         "only the note to clean the ref"
     );
+    // 原样又交了一次：旧的那条说明清掉时，手工要用的 ref 还在。
+    let r = hand(&t.pc, &s, &t.key, MAC);
+    assert_eq!(r["warning"], json!(warning));
+    tidy(&t.pc, 0);
+    assert_eq!(kept(&t.pc, "out").len(), 1);
     t.sync();
     assert_eq!(pending(&t.p), 0);
     let sm = begin(&t.mac, &t.mac.dir);
@@ -637,6 +642,131 @@ fn over_the_limit_it_says_how_to_do_it_by_hand() {
         "large\nfirst",
         "{out}"
     );
+}
+
+fn take(w: &World, key: &str) -> Option<String> {
+    w.service.code_to_take(&agent(), "PA", key).unwrap()
+}
+
+fn workplace(w: &World) -> PathBuf {
+    let dir = w.dir.join("开 工");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// 两个任务一起交，带的是同一份代码：第一个开工时取过，第二个就不再给命令，不会把工作树从做好的切回当初的半成品。
+/// 那边又改了再交，才是另一份。
+#[test]
+fn the_same_code_with_two_tasks_is_taken_once() {
+    let t = two("两个任务");
+    let dir = repo(&t.pc);
+    let second = t.pc.seed_task("PA", "没开工的");
+    let s = begin(&t.pc, &dir);
+    patch(&t.pc, &s, &t.key, Operation::Start);
+    std::fs::write(dir.join("a.txt"), "写了一半\n").unwrap();
+    hand(&t.pc, &s, &t.key, MAC);
+    hand(&t.pc, &s, &second, MAC);
+    // 没再改代码，又交了一次：只算一份。
+    hand(&t.pc, &s, &second, MAC);
+    let unsent = "SELECT count(*) FROM sync_outbox WHERE state = 'PENDING'";
+    assert_eq!(pending(&t.p) - scalar(&t.pc, unsent), 2);
+    t.sync();
+    assert_eq!(pending(&t.p), 0);
+
+    // 其中一个又拿回 PC 做：是在那台开的工，Mac 还没取过。
+    hand(&t.pc, &s, &t.key, "here");
+    patch(&t.pc, &s, &t.key, Operation::Start);
+    t.sync();
+    assert!(take(&t.mac, &second).unwrap().starts_with("git init "));
+    hand(&t.pc, &s, &t.key, MAC);
+    t.sync();
+
+    let place = workplace(&t.mac);
+    let sm = begin(&t.mac, &place);
+    let (_, shell) = shells().pop().unwrap();
+    let out = run(&shell, &place, &take(&t.mac, &t.key).unwrap());
+    let there = place.join("我的 项目");
+    assert_eq!(files(&there), files(&dir), "{out}");
+    patch(&t.mac, &sm, &t.key, Operation::Start);
+    std::fs::write(there.join("a.txt"), "做完了\n").unwrap();
+    commit(&there, "第一个做完了");
+    patch(&t.mac, &sm, &t.key, Operation::Complete);
+    let b = brief(&t.mac, &sm);
+    assert_eq!(b["assigned"][0]["key"], json!(second), "{b}");
+    assert!(b["assigned"][0].get("code").is_none(), "{b}");
+    assert_eq!(take(&t.mac, &second), None);
+    patch(&t.mac, &sm, &second, Operation::Start);
+    let b = brief(&t.mac, &sm);
+    assert_eq!(b["currentTask"]["key"], json!(second), "{b}");
+    assert!(b["currentTask"].get("code").is_none(), "{b}");
+
+    std::fs::write(dir.join("b.txt"), "PC 上又改了\n").unwrap();
+    hand(&t.pc, &s, &second, MAC);
+    t.sync();
+    let command = take(&t.mac, &second).unwrap();
+    assert!(command.contains(&format!("handoff/{second}-")), "{command}");
+}
+
+/// 交的是父任务：代码由第一个开工的子任务取，开工的回执与 `currentTask` 里有；取过以后，新的会话、满 14 天清掉以后都不再提。
+/// 说明清掉、会话又不在仓库目录里时，交回去会说没找到仓库，不装作没有代码。
+#[test]
+fn a_subtask_takes_the_code_that_came_with_its_parent() {
+    let t = two("父任务");
+    let dir = repo(&t.pc);
+    let child = |title: &str| t.pc.seed_under("PA", Some(&t.key), title);
+    let (one, other) = (child("子一"), child("子二"));
+    std::fs::write(dir.join("a.txt"), "写了一半\n").unwrap();
+    let s = begin(&t.pc, &dir);
+    let r = hand(&t.pc, &s, &t.key, MAC);
+    assert_eq!(r["count"], 3, "{r}");
+    t.sync();
+
+    let place = workplace(&t.mac);
+    let sm = begin(&t.mac, &place);
+    let b = brief(&t.mac, &sm);
+    assert_eq!(b["assigned"][0]["key"], json!(t.key), "{b}");
+    let command = code(&t.mac, &sm);
+    assert_eq!(take(&t.mac, &one).as_deref(), Some(&*command));
+    patch(&t.mac, &sm, &one, Operation::Start);
+    let b = brief(&t.mac, &sm);
+    assert_eq!(b["currentTask"]["key"], json!(one), "{b}");
+    assert_eq!(b["currentTask"]["code"], json!(command), "{b}");
+    let (_, shell) = shells().pop().unwrap();
+    run(&shell, &place, &command);
+    let there = place.join("我的 项目");
+    assert_eq!(files(&there), files(&dir));
+    let progress = atm_service::memory::ProgressRequest::task(&one, "取好了");
+    t.mac
+        .service
+        .add_progress(&agent(), &target(&sm), progress)
+        .unwrap();
+    patch(&t.mac, &sm, &one, Operation::Complete);
+
+    let sm = begin(&t.mac, &place);
+    for days in [0, 15] {
+        tidy(&t.mac, days);
+        let b = brief(&t.mac, &sm);
+        assert!(b.get("assigned").is_none(), "{days}: {b}");
+        assert_eq!(take(&t.mac, &other), None, "{days}");
+    }
+    assert_eq!(kept(&t.mac, "in"), [""; 0]);
+
+    let r = hand(&t.mac, &sm, &other, PC);
+    let warning = r["warning"].as_str().unwrap();
+    assert!(r.get("code").is_none(), "{r}");
+    assert!(
+        warning.starts_with("代码没能随任务带过去（没找到这个项目的仓库）：在仓库目录里 atm_begin"),
+        "{warning}"
+    );
+    assert_eq!(
+        last_note(&t.mac),
+        "剩联调\n代码：没能带过去（没找到这个项目的仓库）"
+    );
+    // 照着做：在仓库里开过工，再交一次。
+    bind(&t.mac, &there);
+    let r = hand(&t.mac, &sm, &other, PC);
+    assert!(r["code"].is_string() && r.get("warning").is_none(), "{r}");
+    assert_eq!(last_note(&t.mac).matches("代码：").count(), 1);
 }
 
 /// 做好快照、还没送出去时 ATM 关了：重新打开后仍算待上传，接着送。拔掉网线期间那台先从别处看到任务，说的是「还没到」。

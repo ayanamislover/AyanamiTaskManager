@@ -305,8 +305,19 @@ fn snap(
         (0, _) => return Ok(None),
         (_, head) => {
             let tree = git.line(&["write-tree"])?;
-            let said = format!("ATM 交接快照：{} 没提交的改动", e.key);
-            let mut args = vec!["commit-tree", "-m", &said];
+            // 同样的内容得到同一个提交：时间取 HEAD 的，说明里不提是哪个任务。几个任务一起交时，那台认得出是同一份。
+            let at = match head {
+                Some(head) => git.line(&["rev-list", "--max-count=1", "--timestamp", head])?,
+                None => String::new(),
+            };
+            let at = format!(
+                "@{} +0000",
+                at.split(' ')
+                    .next()
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or("0")
+            );
+            let mut args = vec!["commit-tree", "-m", "ATM 交接快照：没提交的改动"];
             if let Some(head) = head {
                 args.extend(["-p", head]);
             }
@@ -315,8 +326,10 @@ fn snap(
                 .clone()
                 .env("GIT_AUTHOR_NAME", "ATM")
                 .env("GIT_AUTHOR_EMAIL", "atm@localhost")
+                .env("GIT_AUTHOR_DATE", &at)
                 .env("GIT_COMMITTER_NAME", "ATM")
-                .env("GIT_COMMITTER_EMAIL", "atm@localhost");
+                .env("GIT_COMMITTER_EMAIL", "atm@localhost")
+                .env("GIT_COMMITTER_DATE", &at);
             (git.line(&args)?, head.map(str::to_owned))
         }
     };

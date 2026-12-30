@@ -13,7 +13,7 @@ use super::delta;
 use super::lists::READY_SQL;
 use super::views::{self, TaskView};
 use super::{Ctx, db, too_large};
-use crate::sites::{ELSEWHERE_SQL, HERE_SQL, Sites};
+use crate::sites::{ELSEWHERE_SQL, HERE_SQL, Sites, begun_sql};
 use crate::work::shelf::{BACK_SQL, SHELVED_SQL};
 use crate::write::{Service, Written};
 use atm_domain::capability::Capability;
@@ -428,7 +428,7 @@ fn stale(cx: &Ctx<'_>, who: Option<&Who>) -> Result<Vec<Stale>, DomainError> {
 }
 
 /// 另一台电脑交过来、这台还没开工的任务，最近的在前：`{key, from, note, code}`。交接说明取自交过来的那条事件，
-/// `code` 是取代码的命令（[`crate::carry`]）；开工之后（`last_started_at` 更晚）不再出现，说明在进度里。
+/// `code` 是取代码的命令（[`crate::carry`]）。它自己、或跟着它走的哪个子任务在这台开了工，就不再出现，说明在进度里。
 fn handed_over(cx: &Ctx<'_>) -> Result<Vec<Value>, DomainError> {
     let Some(sites) = Sites::load(cx.tx).map_err(db)? else {
         return Ok(Vec::new());
@@ -448,26 +448,33 @@ fn handed_over(cx: &Ctx<'_>) -> Result<Vec<Value>, DomainError> {
         return Ok(Vec::new());
     }
     // 事件没有按任务的索引：从事件一侧走一遍，不逐个任务去找。取的是每个任务最后一次（MAX 所在的那一行）。
-    let last: Vec<(i64, String, bool, String)> = cx
+    let last: Vec<(i64, String, String)> = cx
         .tx
         .prepare_cached(&format!(
-            "SELECT w.local_no, e.payload_json, e.created_at >= COALESCE(w.last_started_at, ''), w.id, MAX(e.seq) AS seq
-             FROM events e CROSS JOIN work_items w ON w.project_id = e.project_id AND w.id = e.aggregate_id
-             WHERE e.project_id = ?1 AND e.type = 'work.assigned' AND {mine}
-             GROUP BY w.id ORDER BY seq DESC"
+            "WITH RECURSIVE last AS (
+               SELECT w.local_no, e.payload_json, w.id, MAX(e.seq) AS seq
+               FROM events e CROSS JOIN work_items w ON w.project_id = e.project_id AND w.id = e.aggregate_id
+               WHERE e.project_id = ?1 AND e.type = 'work.assigned' AND {mine}
+               GROUP BY w.id
+             ), {}
+             SELECT local_no, payload_json, id FROM last
+             WHERE NOT EXISTS (SELECT 1 FROM begun WHERE begun.id = last.id AND begun.seq > last.seq)
+             ORDER BY seq DESC",
+            begun_sql("last")
         ))
         .map_err(db)?
         .query_map([&cx.p.id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db)?;
     let mut out: Vec<Value> = Vec::new();
-    for (no, payload, _, id) in last.into_iter().filter(|(_, _, waiting, _)| *waiting) {
+    for (no, payload, id) in last {
         let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-        // 载荷里的 `site` 是同步时补的来源；没有它就是在这台上指定的。
-        let Some(from) = payload["site"].as_u64().and_then(|s| u16::try_from(s).ok()) else {
+        // 载荷里的 `site` 是同步时补的来源；没有它、或就是这台，是在这台上指定的。
+        let from = payload["site"].as_u64().and_then(|s| u16::try_from(s).ok());
+        let Some(from) = from.filter(|s| *s != sites.me) else {
             continue;
         };
         let mut v = json!({ "key": views::task_key(cx, no), "from": sites.name(from) });
@@ -748,9 +755,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
                 .optional()
                 .map_err(db)?;
             // 开了工、还没写过进度：代码可能还没取，上下文压缩之后也找得到。
-            if let Some(last) = &recent
-                && let Some(code) = crate::carry::after_start(tx, pid, &t.id, last).map_err(db)?
-            {
+            if let Some(code) = crate::carry::after_start(tx, pid, &t.id).map_err(db)? {
                 task["code"] = json!(code);
             }
             let artifacts: Vec<Value> = tx

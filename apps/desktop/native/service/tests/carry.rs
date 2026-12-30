@@ -160,7 +160,7 @@ fn a_repository_without_commits() {
     assert!(facts.code.unwrap().tip.is_some());
     assert_eq!(d.sent().parcel.base, None);
     let (there, log) = d.take();
-    assert_eq!(log, "ATM 交接快照：ATM-T-0001 没提交的改动");
+    assert_eq!(log, "ATM 交接快照：没提交的改动");
     assert_eq!(
         (read(&there, "a.txt"), read(&there, "b.txt")),
         ("一\n".into(), "二\n".into())
