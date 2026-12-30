@@ -56,6 +56,7 @@ fn end(outcome: Outcome, release: bool) -> EndRequest {
         release_claims: release,
         retirement_reason: None,
         git: None,
+        code: None,
     }
 }
 

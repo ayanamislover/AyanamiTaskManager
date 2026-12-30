@@ -137,7 +137,7 @@ export const deskSync: Messages<typeof zh> = {
     reason: {
       SAME_ID_LOCAL: "This computer already has this project",
       SAME_CODE_OTHER_ID:
-        "Each computer has its own project with this code. Permanently delete the one here and the other one joins by itself",
+        "Each computer has its own project with this code. If you don't need the one here, permanently delete it and the other one joins by itself",
       KB_NOT_EMPTY: "This computer's knowledge base isn't empty",
     },
   },

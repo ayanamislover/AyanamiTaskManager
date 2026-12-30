@@ -983,7 +983,7 @@ impl Service {
             .reason("PURGE_SYNC_ENABLED"),
             PurgeError::DeskSynced => DomainError::new(
                 ErrorCode::PROJECT_LIFECYCLE_CONFLICT,
-                "这个项目还在多台电脑同步中，不能永久删除。要删除，先退出多台电脑同步，删完可以再连上",
+                "这个项目还在多台电脑同步中，不能永久删除。要删除，先在两台电脑上都退出多台电脑同步，删完再重新连接",
             )
             .reason("PURGE_DESK_SYNCED"),
             PurgeError::CleanupPending(message) => DomainError::new(

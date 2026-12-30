@@ -195,6 +195,7 @@ fn signals_follow_the_2_0_operations() {
                 release_claims: true,
                 retirement_reason: None,
                 git: None,
+                code: None,
             },
         )
         .unwrap();

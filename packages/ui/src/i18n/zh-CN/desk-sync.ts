@@ -136,7 +136,7 @@ export const deskSync = {
     title: "这些没有同步，两台各是各的：",
     reason: {
       SAME_ID_LOCAL: "本机已有同一个项目",
-      SAME_CODE_OTHER_ID: "两台各有一个同代码的项目；把这台的永久删除，就会自动接上另一台的",
+      SAME_CODE_OTHER_ID: "两台各有一个同代码的项目；这台的不要了就永久删除，会自动接上另一台的",
       KB_NOT_EMPTY: "本机知识库已有内容",
     } as Record<string, string>,
   },

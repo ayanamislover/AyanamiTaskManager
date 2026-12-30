@@ -200,6 +200,7 @@ impl Session<'_> {
                 release_claims: true,
                 retirement_reason: None,
                 git: None,
+                code: None,
             },
         );
     }

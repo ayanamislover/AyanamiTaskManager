@@ -1763,6 +1763,8 @@ pub struct EndRequest {
     pub retirement_reason: Option<String>,
     /// 非 REPLAY 时在同一事务里先写 git 上下文（02 §2.6 第 2 步）。
     pub git: Option<GitContext>,
+    /// 收工时这个项目的代码在什么状态（不一定是会话的目录）；没开同步、手上没有做到一半的任务时不看。
+    pub code: Option<crate::work::GitFacts>,
 }
 
 fn end_fp(r: &EndRequest, family: Family) -> Option<JsValue> {
@@ -2151,16 +2153,10 @@ fn end_action(tx: &Transaction<'_>, ctx: &WriteCtx, r: &EndRequest) -> Result<Va
         let next_action = next.first().map_or(DEFAULT_NEXT, String::as_str);
         let mut note = closing_note(js_trim(&r.summary), next_action);
         // 代码只随 `assign` 走：直接收工、换到另一台接着做时，那台要看得出还有一半在这台上。
-        code_left = r.git.as_ref().filter(|g| g.dirty == Some(true)).map(|g| {
-            let branch = g.branch.as_deref().unwrap_or("（没有分支）");
-            format!(
-                "分支 {} 有没提交的改动",
-                crate::work::reply::clip(branch, 80)
-            )
-        });
+        code_left = r.code.as_ref().and_then(crate::work::GitFacts::only_here);
         if let (Some(code), Some(sites)) = (&code_left, crate::sites::Sites::load(tx).map_err(db)?)
         {
-            note += &format!("\n代码：{code}，只在 {} 上", sites.name(sites.me));
+            note += &format!("\n{code}，只在 {} 上", sites.name(sites.me));
         }
         tell_the_other_computer(tx, ctx, &session, &note, &next)?;
         let seq: i64 = tx
@@ -2574,29 +2570,6 @@ impl Service {
         self.store()
             .write(move |tx| store_git(tx, &p, &s, &git))
             .map_err(write_error)
-    }
-
-    /// 收工前要不要看一眼仓库：开着同步、手上还有开过工的任务时，是会话的目录。
-    pub fn cwd_to_leave(
-        &self,
-        principal: &Principal,
-        project: &str,
-        session: &str,
-    ) -> Result<Option<String>, DomainError> {
-        capability::require(principal, Capability::SessionRead)?;
-        self.store()
-            .read(|tx| {
-                tx.query_row(
-                    "SELECT s.cwd FROM agent_sessions s JOIN sync_space sp ON sp.state = 'ACTIVE'
-                      WHERE s.project_id = ?1 AND s.id = ?2 AND s.cwd IS NOT NULL AND EXISTS (
-                        SELECT 1 FROM work_items w WHERE w.project_id = ?1 AND w.claimed_by_session_id = s.id
-                           AND w.status NOT IN ('CLAIMED', 'DONE', 'CANCELLED'))",
-                    [project, session],
-                    |r| r.get(0),
-                )
-                .optional()
-            })
-            .map_err(read_error)
     }
 
     /// 写入之后刷新写入者自己的 git 上下文：2.x 在进度、verify、complete、end 之后都刷新（02 S-022、

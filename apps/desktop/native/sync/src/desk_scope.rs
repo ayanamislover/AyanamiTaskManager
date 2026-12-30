@@ -98,6 +98,11 @@ pub(crate) fn detach_existing(tx: &Transaction<'_>, keys: &DeskKeys) -> rusqlite
 
 /// 记下跳过（之后各轮不再碰）。
 pub(crate) fn detach(tx: &Transaction<'_>, project: &str, p_hash: &str) -> rusqlite::Result<()> {
+    // 还没同步就交了出去的（那台关着的时候建的）：交不到了，还给这台。
+    tx.execute(
+        "UPDATE work_items SET assigned_site = NULL WHERE project_id = ?1 AND assigned_site IS NOT NULL",
+        [project],
+    )?;
     tx.execute(
         "INSERT INTO sync_projects (project_id, p_hash, state) VALUES (?1, ?2, 'DETACHED')
          ON CONFLICT (project_id) DO NOTHING",

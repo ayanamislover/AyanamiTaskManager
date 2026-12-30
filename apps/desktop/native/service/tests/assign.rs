@@ -7,7 +7,7 @@ use atm_domain::error::ErrorCode;
 use atm_domain::work::Operation;
 use atm_service::memory::ProgressRequest;
 use atm_service::read::{BriefRequest, ReconcileRequest, TaskListRequest};
-use atm_service::session::{BeginRequest, EndRequest, GitContext, Outcome, ProjectSelector};
+use atm_service::session::{BeginRequest, EndRequest, Outcome, ProjectSelector};
 use atm_service::sites;
 use atm_service::ui::WorkItemFilter;
 use atm_service::work::{
@@ -697,6 +697,7 @@ fn end_saying(w: &World, session: &str, summary: &str, next: &[&str]) -> Written
                 release_claims: true,
                 retirement_reason: None,
                 git: None,
+                code: None,
             },
         )
         .unwrap()
@@ -1036,30 +1037,48 @@ fn what_was_said_at_the_end_reaches_the_other_computer() {
 fn the_other_computer_hears_that_the_code_stayed_behind() {
     let p2 = pair("as-code-left");
     let (sa, k) = p2.started_on_a("写到一半");
-    let git = GitContext {
-        available: true,
-        branch: Some("feat/x".into()),
-        dirty: Some(true),
-        ..GitContext::default()
-    };
     let ending = EndRequest {
         outcome: Outcome::Paused,
         summary: "接口写到一半".into(),
         next: vec!["写 delete".into()],
         release_claims: true,
         retirement_reason: None,
-        git: Some(git),
+        git: None,
+        code: git(1, true),
     };
     p2.a.svc
         .end_session(&agent(), &p2.a.target(Some(&sa)), ending)
         .unwrap();
     p2.sync();
     let sb = begin(&p2.b, "claude");
-    let said =
-        "接口写到一半\n下一步：写 delete\n代码：分支 feat/x 有没提交的改动，只在 mac-mini 上";
+    let said = "接口写到一半\n下一步：写 delete\n代码：分支 feat/x @ 01234567，1 处改动没提交，有提交没推送，只在 mac-mini 上";
     assert_eq!(brief(&p2.b, &sb)["recentProgress"], said);
     patch(&p2.b, &sb, p(&k, Operation::Start));
     assert_eq!(brief(&p2.b, &sb)["recentProgress"], said);
+
+    // 收工以后照回执说的补交，没另写说明：那一行换成新的，不会既说只在这台、又说带过去了。
+    let other = p2.a.task("补交的");
+    let sa = begin(&p2.a, "claude");
+    patch(&p2.a, &sa, p(&other, Operation::Start));
+    let ending = EndRequest {
+        outcome: Outcome::Paused,
+        summary: "接口写到一半".into(),
+        next: vec!["写 delete".into()],
+        release_claims: true,
+        retirement_reason: None,
+        git: None,
+        code: git(1, true),
+    };
+    p2.a.svc
+        .end_session(&agent(), &p2.a.target(Some(&sa)), ending)
+        .unwrap();
+    let sa = begin(&p2.a, "claude");
+    let mut handing = to(&other, OFFICE);
+    handing.git = git(1, true);
+    assign(&p2.a, &sa, handing);
+    let note = told(&p2.a, &other)[0].clone();
+    assert_eq!(note.matches("代码：").count(), 1, "{note}");
+    assert!(!note.contains("只在"), "{note}");
 }
 
 /// 同一台上还是原来的交接：收工的话不再当成进度重复一遍，它前面那条进度照样看得到。

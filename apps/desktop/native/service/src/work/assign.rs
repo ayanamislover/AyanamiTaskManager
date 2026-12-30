@@ -95,6 +95,11 @@ impl GitFacts {
         format!("代码：{}", said.join("；"))
     }
 
+    /// 有没提交、没推送的，而且没有随任务带走：说明里的那一行。
+    pub(crate) fn only_here(&self) -> Option<String> {
+        (!self.missing().is_empty()).then(|| self.line())
+    }
+
     /// 回执里的提醒：另一台拿不到的部分。
     fn warning(&self) -> Option<String> {
         let code = self.code.clone().unwrap_or_default();

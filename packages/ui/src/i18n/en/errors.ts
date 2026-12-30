@@ -58,7 +58,7 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   NOT_TEXT: "This item isn't text, so it can't be copied.",
   VAULT_INVARIANT: "The secret vault failed an internal check, so the change was undone.",
   PURGE_DESK_SYNCED:
-    "This project is still syncing between computers and can't be deleted permanently. To delete it, leave computer sync first. You can connect again afterwards.",
+    "This project is still syncing between computers and can't be deleted permanently. To delete it, leave computer sync on both computers first, then connect them again.",
   SYNC_OFF: "Computer sync is off, so there's no other computer to hand this to.",
   PROJECT_LOCAL_ONLY:
     "This project stays on this computer and isn't synced, so the other one can't see it.",

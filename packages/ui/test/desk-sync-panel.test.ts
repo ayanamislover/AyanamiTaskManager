@@ -373,7 +373,7 @@ describe("多台电脑面板", () => {
     const code = [{ code: "RELAY", reason: "SAME_CODE_OTHER_ID" }];
     const markup = render(hosting({ skipped: code }));
     expect(markup).toContain("<strong>RELAY</strong>");
-    expect(markup).toContain("把这台的永久删除，就会自动接上另一台的");
+    expect(markup).toContain("这台的不要了就永久删除，会自动接上另一台的");
     for (const none of [hosting(), hosting({ skipped: [] })])
       expect(render(none)).not.toContain("两台各是各的");
     // 加入的回执只在当时说一次：之后处理掉了，照新的状态。

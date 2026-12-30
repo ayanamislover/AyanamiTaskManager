@@ -794,7 +794,11 @@ fn snapshot(
             let repeated = recent.first() == Some(&told);
             let recent = recent.into_iter().nth(usize::from(repeated));
             // 开了工、还没写过进度：代码可能还没取，上下文压缩之后也找得到。
-            if let Some(code) = crate::carry::after_start(tx, pid, &t.id, session).map_err(db)? {
+            // 还没开工的，`assigned` 里已经给了。
+            if t.claimed_by.is_some()
+                && let Some(code) =
+                    crate::carry::after_start(tx, pid, &t.id, session).map_err(db)?
+            {
                 task["code"] = json!(code);
             }
             let artifacts: Vec<Value> = tx

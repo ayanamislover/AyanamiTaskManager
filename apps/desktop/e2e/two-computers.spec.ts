@@ -425,7 +425,7 @@ test("Mac：显示地址和码等另一台连过来，连上后能再看码，�
   await expect(facts).toContainText("局域网 · 本机是主机");
   const apart = desk.locator(".atm-desk-skipped");
   await expect(apart).toContainText(code, { timeout: 20_000 });
-  await expect(apart).toContainText("把这台的永久删除，就会自动接上另一台的");
+  await expect(apart).toContainText("这台的不要了就永久删除，会自动接上另一台的");
   await expect(shownCode).toHaveCount(0);
   await desk.getByRole("button", { name: "查看地址和码" }).click();
   await expect(shownCode).toBeVisible();

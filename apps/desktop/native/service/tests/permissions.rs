@@ -435,6 +435,7 @@ fn p004_users_are_denied_agent_only_capabilities() {
                 release_claims: false,
                 retirement_reason: None,
                 git: None,
+                code: None,
             },
         )
         .unwrap_err();

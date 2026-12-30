@@ -210,6 +210,7 @@ fn the_receipts_say_how_to_take_the_code() {
     let sent = carry.outgoing().unwrap();
     assert_eq!(sent.len(), 1);
     assert!(carry.receive(&carry.blob(&sent[0]).unwrap()).unwrap());
+    std::fs::rename(&dir, w.dir.join("那台的")).unwrap();
     exec(
         &w,
         "UPDATE sync_space SET site = 2;
@@ -235,19 +236,23 @@ fn the_receipts_say_how_to_take_the_code() {
     assert!(r.get("code").is_none(), "{r}");
 }
 
-/// 直接收工、没有交：还有没提交的改动时，回执和写给那台看的进度都说代码留在这台。干净的、没开同步的不提。
+/// 直接收工、没有交：还有没提交、没推送的代码时，回执和写给那台看的进度都说代码留在这台。干净的、没开同步的不提。
 #[test]
 fn ending_with_unfinished_code_says_where_it_stays() {
-    for (name, synced, dirty) in [
-        ("end-dirty", true, true),
-        ("end-clean", true, false),
-        ("end-alone", false, true),
+    for (name, synced, edited, pushed, left) in [
+        ("end-dirty", true, true, true, "，1 处改动没提交"),
+        ("end-committed", true, false, false, "，有提交没推送"),
+        ("end-clean", true, false, true, ""),
+        ("end-alone", false, true, false, ""),
     ] {
         let w = world(name);
         if synced {
             join(&w, 1);
         }
         let dir = repo(&w, "repo");
+        if pushed {
+            git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        }
         let begun = ok(&call(
             &w,
             "core",
@@ -260,7 +265,7 @@ fn ending_with_unfinished_code_says_where_it_stays() {
             s,
             json!({"task_key": w.task, "operation": "start"}),
         ));
-        if dirty {
+        if edited {
             std::fs::write(dir.join("a.txt"), "一半\n").unwrap();
         }
         let r = ok(&call(
@@ -270,20 +275,22 @@ fn ending_with_unfinished_code_says_where_it_stays() {
             json!({"session": s, "summary": "接口写到一半", "next": ["写 delete"]}),
         ));
         assert_eq!(r["outcome"], "paused", "{r}");
-        let left = r["code_left"].as_str().unwrap_or_default();
-        assert_eq!(
-            left.contains("分支 main 有没提交的改动"),
-            synced && dirty,
-            "{name}: {r}"
-        );
+        let said = r["code_left"].as_str().unwrap_or_default();
+        assert_eq!(said.is_empty(), left.is_empty(), "{name}: {r}");
+        assert!(said.contains(left), "{name}: {r}");
         if synced {
             let told = last_progress(&w);
             let words = "接口写到一半\n下一步：写 delete";
-            let want = match dirty {
-                true => format!("{words}\n代码：分支 main 有没提交的改动，只在 mac-mini 上"),
-                false => words.to_owned(),
-            };
-            assert_eq!(told, want, "{name}");
+            let line = told.strip_prefix(words).unwrap();
+            if left.is_empty() {
+                assert_eq!(line, "", "{name}");
+            } else {
+                assert!(line.starts_with("\n代码：分支 main @ "), "{told}");
+                assert!(
+                    line.ends_with(&format!("{left}，只在 mac-mini 上")),
+                    "{told}"
+                );
+            }
         }
     }
 }

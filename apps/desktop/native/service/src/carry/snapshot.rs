@@ -68,6 +68,14 @@ pub(super) fn pack(carry: &Carry, e: &Errand) -> Option<GitFacts> {
     })
 }
 
+/// 只看状态，不做快照。第一个在仓库里的算；看不成就当没有。
+pub(super) fn facts(places: &[PathBuf]) -> Option<GitFacts> {
+    let git = Git::new(Path::new(""), super::LOOK);
+    places
+        .iter()
+        .find_map(|p| Some(look(&git.at(p), None).ok()?.facts))
+}
+
 /// 看到的仓库。
 struct Seen {
     facts: GitFacts,

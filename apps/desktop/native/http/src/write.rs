@@ -963,9 +963,9 @@ impl Surface {
                 _ => Outcome::Completed,
             },
         };
-        let cwd = match (&place.target.session, outcome) {
+        let code = match (&place.target.session, outcome) {
             (Some(s), Outcome::Paused | Outcome::Retired) => {
-                self.svc.cwd_to_leave(p, &place.target.project_id, s)?
+                self.svc.code_facts(p, &place.target.project_id, s)?
             }
             _ => None,
         };
@@ -975,7 +975,8 @@ impl Surface {
             next: a.strs("next"),
             release_claims: a.flag("release_claims", true),
             retirement_reason: a.str("retirement_reason"),
-            git: cwd.as_deref().map(workspace::git_context),
+            git: None,
+            code,
         };
         let written = self.svc.end_session(p, &place.target, req)?;
         let mut ack = self.ack(&place, "session.end", &written)?;
@@ -992,7 +993,7 @@ impl Surface {
             if !unowned.is_empty() {
                 m.insert("unowned_items".into(), Value::Array(unowned));
             }
-            if let (Some(_), Some(left)) = (&cwd, written.result["codeLeft"].as_str()) {
+            if let Some(left) = written.result["codeLeft"].as_str() {
                 m.insert(
                     "code_left".into(),
                     json!(format!(
