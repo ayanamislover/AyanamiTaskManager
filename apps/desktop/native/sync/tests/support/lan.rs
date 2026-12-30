@@ -1,5 +1,5 @@
 //! 局域网直连用例的夹具：主机（「Mac」）与连过去的一台（「PC」），同一个进程里两个隔离的服务，中间是真的 HTTP
-//! （WinHTTP → 主机的监听器；macOS 上没有 WinHTTP，换成够用的一份 [`Plain`]，当主机的一侧照样走一遍）。默认只听
+//! （WinHTTP → 主机的监听器；macOS 上没有 WinHTTP，换成够用的一份 `plain_http.rs`，当主机的一侧照样走一遍）。默认只听
 //! 回环：听全部网卡会让 Windows 防火墙对每个新编出来的测试程序弹一次窗。
 
 use std::net::IpAddr;
@@ -46,59 +46,12 @@ fn http() -> Arc<dyn Transport> {
 }
 
 #[cfg(not(windows))]
+#[path = "plain_http.rs"]
+mod plain_http;
+
+#[cfg(not(windows))]
 fn http() -> Arc<dyn Transport> {
-    Arc::new(Plain)
-}
-
-/// 明文 HTTP/1.1，一个请求一条连接，应答读到对方关上为止。
-#[cfg(not(windows))]
-struct Plain;
-
-#[cfg(not(windows))]
-impl Plain {
-    fn exchange(r: &HttpRequest) -> std::io::Result<HttpResponse> {
-        use std::io::{Error, ErrorKind, Read, Write};
-        let bad = || Error::from(ErrorKind::InvalidData);
-        let url = url::Url::parse(&r.url).map_err(|_| bad())?;
-        let mut s = std::net::TcpStream::connect(&*url.socket_addrs(|| Some(80))?)?;
-        s.set_read_timeout(Some(r.timeout))?;
-        let body = r.body.as_deref().unwrap_or_default();
-        let mut head = format!(
-            "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
-            r.method,
-            &url[url::Position::BeforePath..],
-            &url[url::Position::BeforeHost..url::Position::AfterPort],
-            body.len()
-        );
-        for (name, value) in &r.headers {
-            head += &format!("{name}: {value}\r\n");
-        }
-        s.write_all((head + "\r\n").as_bytes())?;
-        s.write_all(body)?;
-        let mut reply = Vec::new();
-        s.read_to_end(&mut reply)?;
-        let end = reply.windows(4).position(|w| w == b"\r\n\r\n");
-        let body = reply.split_off(end.ok_or_else(bad)? + 4);
-        let status = String::from_utf8_lossy(&reply)
-            .split(' ')
-            .nth(1)
-            .and_then(|s| s.parse().ok());
-        Ok(HttpResponse {
-            status: status.ok_or_else(bad)?,
-            headers: Vec::new(),
-            body,
-        })
-    }
-}
-
-#[cfg(not(windows))]
-impl Transport for Plain {
-    fn send(&self, r: &HttpRequest, cancel: &[&Cancel]) -> Result<HttpResponse, NetFailure> {
-        let r = r.clone();
-        atm_sync::transport::run_cancellable(cancel, Some(r.timeout), move || {
-            Plain::exchange(&r).map_err(|_| NetFailure::Failed { code: None })
-        })
-    }
+    Arc::new(plain_http::Plain)
 }
 
 /// 轮询间隔给长了：只在用例自己点「立即同步」时才有一轮，结果确定。

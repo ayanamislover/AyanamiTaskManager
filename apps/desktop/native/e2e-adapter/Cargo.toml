@@ -29,6 +29,11 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
 
+# macOS 上的「连过去的那台」：用例自己的传输层（../sync/tests/support/plain_http.rs）。
+[target.'cfg(not(windows))'.dependencies]
+atm-sync = { path = "../sync" }
+url = "2"
+
 [[test]]
 name = "two_computers"
 required-features = ["e2e"]

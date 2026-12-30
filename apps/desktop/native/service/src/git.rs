@@ -132,7 +132,12 @@ impl Git {
             return Ok(Output { bytes, cut });
         }
         let said = String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned();
-        if said.to_lowercase().contains("not a git repository") {
+        // 后一句是 git 2.56 起对「`.git` 文件指的地方没有了」的说法，以前也说前一句。
+        let none = [
+            "not a git repository",
+            "gitfile does not point to a valid repository",
+        ];
+        if none.iter().any(|s| said.to_lowercase().contains(s)) {
             return Err(GitError::NotGit);
         }
         let line = said.lines().find(|l| !l.starts_with("warning:"));

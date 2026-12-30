@@ -147,11 +147,13 @@ dependencies = [
  "atm-install-state",
  "atm-runtime",
  "atm-store",
+ "atm-sync",
  "atm-ui-bridge",
  "atm-vault",
  "axum",
  "serde_json",
  "tokio",
+ "url",
 ]
 
 [[package]]

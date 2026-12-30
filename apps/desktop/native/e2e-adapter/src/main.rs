@@ -92,6 +92,10 @@ struct Adapter {
     bearer: Arc<str>,
 }
 
+#[cfg(not(windows))]
+#[path = "../../sync/tests/support/plain_http.rs"]
+mod plain_http;
+
 /// 手机同步与派单的日志进 stderr（用例的数据，没有密钥：连接器自己抹掉 token 与空间密钥）。
 struct StderrLog;
 
@@ -117,7 +121,10 @@ fn main() {
         usage(&why);
     }
     let observe: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(|e| eprintln!("atm-core-e2e: {e:?}"));
+    #[cfg(windows)]
     let transport = atm_runtime::sync::transport::native("AyanamiTaskManager/3.0.0-e2e");
+    #[cfg(not(windows))]
+    let transport: Arc<dyn atm_sync::transport::Transport> = Arc::new(plain_http::Plain);
     let device_name = Some(c.name.clone());
     let options = Options {
         n: c.n.clone(),
