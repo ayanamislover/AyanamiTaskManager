@@ -803,3 +803,164 @@ fn views_say_which_computer() {
     p2.sync();
     assert_eq!(list(&p2.b), "here");
 }
+
+// ---------- 同步来的项目认目录 ----------
+
+/// 在 `dir`（仓库 `repo`）里开工；`code` 是显式的 `project`。
+fn begin_in(dir: &str, repo: Option<&str>, code: Option<&str>) -> BeginRequest {
+    BeginRequest {
+        selector: ProjectSelector {
+            code: code.map(str::to_owned),
+            path_key: Some(atm_store::paths::path_key(dir)),
+            canonical_path: Some(dir.into()),
+            git_common_dir: repo.map(str::to_owned),
+            ..ProjectSelector::default()
+        },
+        cwd: Some(dir.into()),
+        allow_project_create: true,
+        ..BeginRequest::new("claude")
+    }
+}
+
+/// B 上：ATM 与 EMP 都是 A 同步来的，还没有目录。
+fn second_computer(name: &str) -> World {
+    let w = world(name);
+    join(&w, 2);
+    w.exec("UPDATE projects SET name = 'AyanamiTaskManager' WHERE id = 'PA'");
+    w
+}
+
+fn code_of(w: &World, req: BeginRequest) -> String {
+    let r = w.svc.begin(&agent(), req).unwrap();
+    r.result["project"]["code"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_synced_project_claims_its_directory_instead_of_a_duplicate() {
+    let w = second_computer("as-bind");
+    let (dir, repo) = (
+        "/Users/me/ayanami-task-manager",
+        "/Users/me/ayanami-task-manager/.git",
+    );
+    // 名字对得上（只比字母数字）：不建重复项目，给出带 project 的下一步。
+    let e = w.refused(ErrorCode::PROJECT_REQUIRED, || {
+        w.svc.begin(&agent(), begin_in(dir, Some(repo), None))
+    });
+    assert_eq!(e.reason, Some("SYNCED_PROJECT_UNBOUND"));
+    assert_eq!(e.details["next"]["project"], "ATM", "{e:?}");
+    assert_eq!(e.details["next"]["cwd"], dir);
+
+    let r = w
+        .svc
+        .begin(&agent(), begin_in(dir, Some(repo), Some("ATM")))
+        .unwrap();
+    assert_eq!(r.result["sourcePath"], dir);
+    assert_eq!(r.result["marker"]["directory"], dir);
+    assert_eq!(r.result["marker"]["content"]["project_code"], "ATM");
+    assert_eq!(
+        w.scalar(
+            "SELECT canonical_path || '|' || git_common_dir || '|' || is_primary FROM project_paths"
+        ),
+        format!("{dir}|{repo}|1")
+    );
+    // 以后不带 project 也认得，同一个仓库的别的工作区也是；目录只登记一次。
+    assert_eq!(code_of(&w, begin_in(dir, Some(repo), None)), "ATM");
+    assert_eq!(
+        code_of(&w, begin_in("/Users/me/wt/xd", Some(repo), None)),
+        "ATM"
+    );
+    let again = w
+        .svc
+        .begin(
+            &agent(),
+            begin_in("/Users/me/other", Some("/Users/me/other/.git"), Some("ATM")),
+        )
+        .unwrap();
+    assert!(
+        again.result.get("marker").is_none_or(Value::is_null),
+        "{:?}",
+        again.result
+    );
+    assert_eq!(w.count("SELECT count(*) FROM project_paths"), 1);
+    assert_eq!(w.count("SELECT count(*) FROM projects"), 2);
+}
+
+/// 工作区的目录名对不上时看仓库的名字；一个都对不上就全列出来，由 Agent 挑。
+#[test]
+fn the_candidate_comes_from_the_repository_or_is_listed() {
+    let w = second_computer("as-bind-pick");
+    let e = w.refused(ErrorCode::PROJECT_REQUIRED, || {
+        w.svc.begin(
+            &agent(),
+            begin_in("/tmp/wt/fix-1", Some("/src/AyanamiTaskManager/.git"), None),
+        )
+    });
+    assert_eq!(e.details["next"]["project"], "ATM", "{e:?}");
+
+    let elsewhere = || begin_in("/src/website", Some("/src/website/.git"), None);
+    let e = w.refused(ErrorCode::PROJECT_REQUIRED, || {
+        w.svc.begin(&agent(), elsewhere())
+    });
+    assert!(e.details.get("next").is_none(), "{e:?}");
+    assert_eq!(e.details["synced_projects"], json!(["ATM", "EMP"]));
+    assert!(
+        e.message.contains("ATM「AyanamiTaskManager」"),
+        "{}",
+        e.message
+    );
+
+    // 两个同名的：也由 Agent 挑，不替它选。
+    w.exec("UPDATE projects SET name = 'AyanamiTaskManager' WHERE id = 'PE'");
+    let e = w.refused(ErrorCode::PROJECT_REQUIRED, || {
+        w.svc
+            .begin(&agent(), begin_in("/src/AyanamiTaskManager", None, None))
+    });
+    assert!(e.details.get("next").is_none(), "{e:?}");
+
+    // 真是新项目：说明了就照建。
+    let new = BeginRequest {
+        mode: Some("project".into()),
+        ..elsewhere()
+    };
+    let code = code_of(&w, new);
+    assert!(code != "ATM" && code != "EMP", "{code}");
+    assert_eq!(w.count("SELECT count(*) FROM projects"), 3);
+}
+
+/// 在主目录之类的地方随手带个 project，不把它占成项目目录。
+#[test]
+fn a_directory_that_is_no_repository_is_not_taken() {
+    let w = second_computer("as-bind-home");
+    assert_eq!(code_of(&w, begin_in("/Users/me", None, Some("ATM"))), "ATM");
+    assert_eq!(w.count("SELECT count(*) FROM project_paths"), 0);
+    // 同名的目录不是仓库也行。
+    assert_eq!(
+        code_of(
+            &w,
+            begin_in("/Users/me/AyanamiTaskManager", None, Some("ATM"))
+        ),
+        "ATM"
+    );
+    assert_eq!(w.count("SELECT count(*) FROM project_paths"), 1);
+}
+
+/// 第一台电脑、没开同步的，行为不变：没有目录的本机项目不拦新建，也不登记目录。
+#[test]
+fn the_first_computer_creates_as_before() {
+    let a = world("as-bind-first");
+    join(&a, 1);
+    let off = world("as-bind-off");
+    off.exec("UPDATE projects SET home_site = 1");
+    for w in [&a, &off] {
+        assert_eq!(
+            code_of(
+                w,
+                begin_in("/src/repo", Some("/src/repo/.git"), Some("ATM"))
+            ),
+            "ATM"
+        );
+        assert_eq!(w.count("SELECT count(*) FROM project_paths"), 0);
+        code_of(w, begin_in("/src/atm", Some("/src/atm/.git"), None));
+        assert_eq!(w.count("SELECT count(*) FROM projects"), 3);
+    }
+}

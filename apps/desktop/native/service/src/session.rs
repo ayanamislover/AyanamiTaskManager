@@ -1334,6 +1334,17 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
         .detail("current_generation", generation));
     }
 
+    // 同步来的项目第一次在这台电脑上开工：登记目录，以后不带 project 也认得（ADR-021）。
+    let bound = match (&created, here(b)) {
+        (None, Some(path)) => crate::project::bind_synced(
+            tx,
+            (&project.id, &project.code, &project.name),
+            &path,
+            &at_iso,
+        )?,
+        _ => None,
+    };
+
     let mut c = Ctx {
         tx,
         project: &project.id,
@@ -1398,6 +1409,10 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
         result["sourcePath"] = view["sourcePath"].clone();
         result["marker"] = view["marker"].clone();
     }
+    if let Some(marker) = bound {
+        result["sourcePath"] = marker["directory"].clone();
+        result["marker"] = marker;
+    }
     if !candidates.is_empty() {
         // R11 P1-3：拿不准接哪个时不阻塞开工，列出来由 Agent 指名（带 predecessor_session_id 再 begin 一次）。
         // ATM-T-1210：只给 id 时 Agent 认不出哪个是压缩前的自己，附上最后活动时间和它持有过的任务。
@@ -1446,6 +1461,82 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
 fn db_json(e: serde_json::Error) -> DomainError {
     internal(e)
 }
+
+/// 这次开工的目录；目录不存在时是 `None`（`path_key` 只在 realpath 成功时有）。
+fn here(b: &Begin) -> Option<crate::project::PathInfo> {
+    let s = &b.req.selector;
+    s.path_key.as_ref()?;
+    Some(crate::project::PathInfo {
+        canonical_path: s.canonical_path.clone()?,
+        git_common_dir: s.git_common_dir.clone(),
+    })
+}
+
+/// 有同步来、这台还没有目录的项目时，先认领，不另建（ADR-021）：建出来的重复项目下一轮就同步回另一台了。
+/// 真要新建就写 `mode:"project"` 加 `allow_project_create:true`。
+fn claim_synced_first(tx: &Transaction<'_>, b: &Begin) -> Result<(), DomainError> {
+    let synced = crate::project::synced_without_path(tx)?;
+    if synced.is_empty() {
+        return Ok(());
+    }
+    const NEW: &str = "确实是另一个新项目时，加 mode:\"project\" 与 allow_project_create:true";
+    let same: Vec<&(String, String)> = here(b).map_or_else(Vec::new, |path| {
+        synced
+            .iter()
+            .filter(|(code, name)| crate::project::named_like(code, name, &path))
+            .collect()
+    });
+    let list = |items: &[&(String, String)]| {
+        items
+            .iter()
+            .take(SYNCED_SHOWN)
+            .map(|(code, name)| format!("{code}「{name}」"))
+            .collect::<Vec<_>>()
+            .join("、")
+    };
+    let (message, next) = match same.as_slice() {
+        [(code, name)] => (
+            format!(
+                "这个目录看起来是从另一台电脑同步来的项目 {code}「{name}」：带 project:\"{code}\" 再来一次，就把目录登记给它。{NEW}"
+            ),
+            Some(code),
+        ),
+        [] => (
+            format!(
+                "有从另一台电脑同步来、这台还没有目录的项目：{}{}。这里是其中一个就带 project 再来一次。{NEW}",
+                list(&synced.iter().collect::<Vec<_>>()),
+                if synced.len() > SYNCED_SHOWN {
+                    " 等"
+                } else {
+                    ""
+                },
+            ),
+            None,
+        ),
+        many => (
+            format!(
+                "有几个同步来的项目与这个目录同名：{}。挑一个带 project 再来一次。{NEW}",
+                list(many)
+            ),
+            None,
+        ),
+    };
+    let codes: Vec<&str> = synced.iter().map(|(code, _)| code.as_str()).collect();
+    let e = DomainError::new(ErrorCode::PROJECT_REQUIRED, message)
+        .reason("SYNCED_PROJECT_UNBOUND")
+        .detail("reason", "SYNCED_PROJECT_UNBOUND")
+        .detail("synced_projects", codes);
+    Err(match next {
+        Some(code) => e.detail(
+            "next",
+            json!({ "operation": "begin", "agent_id": b.agent, "cwd": b.req.cwd, "project": code }),
+        ),
+        None => e,
+    })
+}
+
+/// 报错里最多点几个同步来的项目。
+const SYNCED_SHOWN: usize = 10;
 
 enum Unmatched {
     /// ③ 的 quick task，或调用索引的重放。
@@ -1549,6 +1640,9 @@ fn unmatched(
             receipt_id,
             rebound_to: None,
         }));
+    }
+    if !(b.req.allow_project_create && mode == "project") {
+        claim_synced_first(tx, b)?;
     }
     if !b.req.allow_project_create {
         check_target(b, &Branch::None)?;
