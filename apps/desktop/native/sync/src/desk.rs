@@ -11,8 +11,11 @@
 //!              错误不挡别的，留在收件表里下一轮再试
 //!   密钥库     同一个通道上的密钥库条目（`crate::desk_vault`，ATM-D-797）：补齐、上传、拉取、回收。密钥库没接上
 //!              或不可用时一个请求都不发；它自己的服务层错误不挡项目的同步（下一轮再试）
-//! start/stop   后台线程按间隔调 `sync_now`；stop 打断等待，等在途的这一轮做完
+//! start/stop   后台线程按间隔调 `sync_now`；stop 打断等待，等在途的这一轮做完；nudge 让下一轮马上开始
 //! ```
+//!
+//! 局域网直连（ADR-021）用同一套：客户端在内存里留着键表，每轮开头一个请求取新增的键（[`RelayClient::refresh`]），
+//! 列表都就地回答，没有变化的一轮就是这一个请求。
 //!
 //! 对中继的写只经 `crate::outbound`（出站暂停的唯一出口，`tests/guards.rs` 守着），这里只读。
 //!
@@ -34,10 +37,11 @@ use atm_sync_protocol::desk::DeskKeys;
 use atm_sync_protocol::desk::envelope::{self, Kind};
 use atm_sync_protocol::desk::ids::StreamId;
 use atm_sync_protocol::desk::keys::{
-    DeskKeyKind, Scope, batch_key, classify, log_prefix, record_block_key,
+    DeskKeyKind, Scope, batch_key, classify, log_prefix, record_block_key, roster_key, space_prefix,
 };
 use atm_sync_protocol::desk::limits::{OBJECT_MAX_PLAINTEXT, POLL};
 use atm_sync_protocol::desk::record::{Body, Log, LogKind, OpKind, Row, TxRecord, pack};
+use atm_sync_protocol::desk::roster::Roster;
 use atm_sync_protocol::{SyncError, SyncErrorCode};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
@@ -125,10 +129,27 @@ struct Inner {
     last: Mutex<Option<Result<Round, Failure>>>,
     /// 最近一轮结束的时间（ISO，设置页「最近同步」）。
     last_at: Mutex<Option<String>>,
+    /// 最近一次成功的那轮结束的时间（ISO）。
+    last_ok_at: Mutex<Option<String>>,
+    /// 读过的项目清单，按 `(键, 修订号)`。
+    manifests: crate::desk_scope::Manifests,
+    names: Mutex<Names>,
+    /// 轮询的等待；取消它就是「现在就来一轮」（[`DeskConnector::nudge`]）。
+    waiting: Mutex<Cancel>,
     /// 最近一次读到的云端用量（设置页接近上限时提示）。
     usage: Mutex<Option<Usage>>,
     /// 最近一次去读用量的时刻，成败都记（[`USAGE_EVERY`] 读一次；评审 sync-tail R2-2）。
     usage_tried: Mutex<Option<std::time::Instant>>,
+}
+
+/// 名册里的电脑名读到哪了。
+#[derive(Default)]
+struct Names {
+    /// 读到的名册修订号（局域网：键表里的变了才重读）。
+    revision: Option<f64>,
+    /// 上次读的时刻（中继：隔 [`USAGE_EVERY`]，或见到不认识的机器号时重读）。
+    at: Option<std::time::Instant>,
+    sites: BTreeSet<u16>,
 }
 
 /// 云端用量隔多久读一次（`GET /v1/apps/{app}` 的答复带着前 500 个文档，不必每轮都读）。
@@ -158,6 +179,49 @@ pub fn explain(f: Failure) -> Failure {
     }
 }
 
+/// 主机上的同步数据丢了时给人看的话。
+pub const RELAY_LOST: &str =
+    "主机上的同步数据不见了：两台电脑都先退出同步，再重新连接（两边的任务都还在）";
+
+const ADDRESS_WRONG: (&str, &str) = (
+    "DESK_ADDRESS_NOT_FOUND",
+    "这个地址上的不是 ATM 主机：核对主机上显示的地址和端口",
+);
+
+/// 局域网直连的错：每一种都说清是哪里不对、下一步做什么。
+pub fn explain_lan(f: Failure) -> Failure {
+    let Failure::Relay(e) = &f else {
+        return f;
+    };
+    let (code, message) = match e.code {
+        RelayErrorCode::Network if e.is_unknown_name() => (
+            "DESK_ADDRESS_NOT_FOUND",
+            "找不到这个地址：核对主机上显示的地址，或改用它的 IP 地址",
+        ),
+        RelayErrorCode::Network => (
+            "DESK_HOST_OFFLINE",
+            "连不上主机：确认地址没错、主机开着 ATM、两台在同一个网络里",
+        ),
+        RelayErrorCode::Unauthorized => (
+            "DESK_CODE_REJECTED",
+            "主机不认这个码：照主机上现在显示的码再输一遍",
+        ),
+        RelayErrorCode::SchemaMismatch => (
+            "DESK_VERSION_MISMATCH",
+            "两台电脑的 ATM 版本不一样：先把两台升到同一版",
+        ),
+        RelayErrorCode::InsufficientStorage => (
+            "DESK_QUOTA_FULL",
+            "主机的磁盘满了：在主机上腾出空间后会自动接着同步",
+        ),
+        // 主机的错误码都在白名单里：认不出的 4xx 是别的程序（路由器的管理页之类）答的。
+        RelayErrorCode::AppMismatch | RelayErrorCode::NotFound => ADDRESS_WRONG,
+        RelayErrorCode::RelayError if (400..500).contains(&e.status) => ADDRESS_WRONG,
+        _ => return f,
+    };
+    Failure::command(code, message)
+}
+
 impl DeskConnector {
     pub fn new(o: DeskOptions) -> DeskConnector {
         DeskConnector {
@@ -175,6 +239,10 @@ impl DeskConnector {
                 round: Mutex::new(HashMap::new()),
                 last: Mutex::new(None),
                 last_at: Mutex::new(None),
+                last_ok_at: Mutex::new(None),
+                manifests: Mutex::default(),
+                names: Mutex::default(),
+                waiting: Mutex::default(),
                 usage: Mutex::new(None),
                 usage_tried: Mutex::new(None),
             }),
@@ -195,6 +263,15 @@ impl DeskConnector {
     /// 最近一轮结束的时间（ISO）；还没跑过是 `None`。
     pub fn last_at(&self) -> Option<String> {
         lock(&self.inner.last_at).clone()
+    }
+
+    /// 最近一次成功的那轮结束的时间（ISO）；还没成功过是 `None`。
+    pub fn last_ok_at(&self) -> Option<String> {
+        lock(&self.inner.last_ok_at).clone()
+    }
+
+    pub fn client(&self) -> &RelayClient {
+        &self.inner.client
     }
 
     /// 密钥库这一步最近一次没做成的本机原因；最近一轮做成了是 `None`。
@@ -226,20 +303,27 @@ impl DeskConnector {
         let cancel = Cancel::new();
         let (inner, stop) = (self.inner.clone(), cancel.clone());
         let handle = std::thread::spawn(move || {
-            if !immediately && !stop.sleep(inner.poll) {
-                return;
-            }
+            let mut run = immediately;
             loop {
+                // 先换上新的等待、再跑这一轮：这一轮当中来的叫醒（不论几次）换来紧接着的一轮，不会丢。
+                let wait = Cancel::new();
+                *lock(&inner.waiting) = wait.clone();
                 if stop.is_cancelled() {
                     break;
                 }
-                let _ = inner.run();
-                if !stop.sleep(inner.poll) {
-                    break;
+                if std::mem::replace(&mut run, true) {
+                    let _ = inner.run();
                 }
+                wait.sleep(inner.poll);
             }
         });
         *poller = Some((cancel, handle));
+    }
+
+    /// 不等下一个间隔，现在就来一轮（只叫醒，不等它做完）。正在跑的那轮做完再来；连着叫几次只多跑一轮。没起轮询时
+    /// 什么都不做。
+    pub fn nudge(&self) {
+        lock(&self.inner.waiting).cancel();
     }
 
     /// 停下轮询：打断等待；正在跑的一轮做完才返回。
@@ -247,6 +331,7 @@ impl DeskConnector {
         let taken = lock(&self.poller).take();
         if let Some((cancel, handle)) = taken {
             cancel.cancel();
+            self.nudge();
             let _ = handle.join();
         }
     }
@@ -261,17 +346,73 @@ impl Drop for DeskConnector {
 impl Inner {
     fn run(&self) -> Result<Round, Failure> {
         let mut seen = lock(&self.round);
-        let result = self.round(&mut seen).map_err(explain);
+        let result = self.round(&mut seen).map_err(|f| {
+            if self.client.is_lan() {
+                explain_lan(f)
+            } else {
+                explain(f)
+            }
+        });
         *lock(&self.last) = Some(result.clone());
-        *lock(&self.last_at) = Some(crate::time::iso(crate::time::now_ms()));
+        let now = crate::time::iso(crate::time::now_ms());
+        if result.is_ok() {
+            *lock(&self.last_ok_at) = Some(now.clone());
+        }
+        *lock(&self.last_at) = Some(now);
         result
+    }
+
+    /// 名册里的电脑名变了就写进本机（`atm_service::sites`）：任务归属按名字显示、按名字指定。
+    fn read_names(&self) -> Result<(), Failure> {
+        let key = roster_key(&self.space_id)?;
+        let mut known = lock(&self.names);
+        if self.client.is_lan() {
+            // 名册是第一个写进去的：键表里没有它，就是主机上的同步数据丢了。
+            let here = self
+                .client
+                .revision_here(&key)
+                .ok_or_else(|| Failure::command("DESK_RELAY_LOST", RELAY_LOST))?;
+            if known.revision == Some(here) {
+                return Ok(());
+            }
+        } else if known.at.is_some_and(|at| at.elapsed() < USAGE_EVERY) {
+            return Ok(());
+        }
+        known.at = Some(std::time::Instant::now());
+        let Some((plain, revision)) = read_doc(&self.client, &self.keys, &self.space_id, &key)?
+        else {
+            return Ok(());
+        };
+        let roster = Roster::parse(
+            &serde_json::from_slice(&plain)
+                .map_err(|_| SyncError::with(SyncErrorCode::SchemaInvalid, "名册"))?,
+        )?;
+        let names: BTreeMap<u16, String> = roster
+            .sites
+            .iter()
+            .map(|s| (s.site, s.name.clone()))
+            .collect();
+        known.sites = names.keys().copied().collect();
+        self.service
+            .store()
+            .write(move |tx| atm_service::sites::store_names(tx, &names))
+            .map_err(local)?;
+        known.revision = Some(revision);
+        Ok(())
     }
 
     fn round(&self, seen: &mut HashMap<String, u64>) -> Result<Round, Failure> {
         let mut r = Round::default();
+        self.client.refresh(&space_prefix(&self.space_id)?)?;
+        self.read_names()?;
         // 先补齐在同步的项目与云端清单（评审 min-r1 R1-3、R1-4）。
-        let settled =
-            crate::desk_scope::reconcile(&self.service, &self.client, &self.keys, &self.space_id)?;
+        let settled = crate::desk_scope::reconcile(
+            &self.service,
+            &self.client,
+            &self.keys,
+            &self.space_id,
+            &self.manifests,
+        )?;
         (r.subscribed, r.skipped) = (settled.subscribed.len(), settled.skipped.len());
         (r.uploaded, r.paused) = self.upload()?;
         r.paused |= settled.paused;
@@ -284,7 +425,7 @@ impl Inner {
         self.notify(&settled.subscribed, &touched)?;
         r.vault = self.vault()?;
         r.paused |= r.vault.paused;
-        if !r.paused {
+        if !r.paused && !self.client.is_lan() {
             self.refresh_usage();
         }
         r.staged = self
@@ -578,6 +719,12 @@ impl Inner {
             }
         }
         let mut received = 0;
+        {
+            let mut known = lock(&self.names);
+            if streams.keys().any(|s| !known.sites.contains(&s.site)) {
+                known.at = None;
+            }
+        }
         for (s, mut batches) in streams {
             batches.sort();
             let floor = self.received_q(project, s)?;

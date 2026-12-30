@@ -63,6 +63,15 @@ pub trait Transport: Send + Sync {
     fn send(&self, request: &HttpRequest, cancel: &[&Cancel]) -> Result<HttpResponse, NetFailure>;
 }
 
+/// 不联网的 [`Transport`]：只当局域网主机的那台用（它自己的连接器走进程内的中继）。
+pub struct NoNetwork;
+
+impl Transport for NoNetwork {
+    fn send(&self, _: &HttpRequest, _: &[&Cancel]) -> Result<HttpResponse, NetFailure> {
+        Err(NetFailure::Failed { code: None })
+    }
+}
+
 #[derive(Default)]
 struct CancelState {
     cancelled: Mutex<bool>,

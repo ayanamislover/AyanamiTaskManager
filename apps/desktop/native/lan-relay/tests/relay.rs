@@ -372,7 +372,9 @@ fn http(port: u16, request: &str) -> (u16, String) {
 #[test]
 fn the_listener_follows_the_same_rules_and_gives_the_port_back() {
     let r = Arc::new(relay("server"));
-    let listener = bind(0).unwrap();
+    // 只听回环：开发机上每编出一个新的测试程序去听全部网卡，Windows 防火墙都会弹一次窗。
+    let here = Some(IpAddr::from([127, 0, 0, 1]));
+    let listener = bind(here, 0).unwrap();
     let port = listener.local_addr().unwrap().port();
     let mut server = Server::start(r.clone(), listener).unwrap();
     let auth = format!("Authorization: Bearer {TOKEN}\r\nX-ATM-Schema: 11\r\nX-ATM-Site: 4\r\n");
@@ -406,12 +408,12 @@ fn the_listener_follows_the_same_rules_and_gives_the_port_back() {
     );
     assert_eq!(http(port, &big).0, 413);
 
-    assert!(bind(port).is_err(), "the port is taken while it runs");
+    assert!(bind(here, port).is_err(), "the port is taken while it runs");
     server.stop();
-    drop(bind(port).expect("free again right away"));
+    drop(bind(here, port).expect("free again right away"));
     assert!(
         (LAN_PORT..LAN_PORT + 20).contains(
-            &atm_lan_relay::bind_free()
+            &atm_lan_relay::bind_free(here)
                 .unwrap()
                 .local_addr()
                 .unwrap()

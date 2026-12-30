@@ -6,10 +6,13 @@
 //! 白名单（而且要与 HTTP 状态配对），文字只用这里写死的中文；中继返回的码与文字原文不进任何会被打印、
 //! 序列化或返回的字段。网络层报错的文字同理不取（证书错误会列出对方证书的名字）。
 
+use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use atm_lan_relay::{SCHEMA_HEADER, SCHEMA_MISMATCH, SITE_HEADER};
+use atm_sync_protocol::desk::lan::normalize_desk_url;
 use atm_sync_protocol::encoding::js_trim;
 use atm_sync_protocol::keys::{is_app_id, is_doc_key};
 use atm_sync_protocol::pairing::normalize_relay_url;
@@ -34,6 +37,8 @@ pub enum RelayErrorCode {
     TooManyWaiters,
     Internal,
     InsufficientStorage,
+    /// 局域网里的主机与本机的数据库结构版本不同（ADR-021）。
+    SchemaMismatch,
     Network,
     KeyInvalid,
     AppIdInvalid,
@@ -117,6 +122,12 @@ const REMOTE: &[(RelayErrorCode, &str, u16, &str)] = &[
         "INSUFFICIENT_STORAGE",
         507,
         "中继的存储空间已满",
+    ),
+    (
+        RelayErrorCode::SchemaMismatch,
+        SCHEMA_MISMATCH.1,
+        SCHEMA_MISMATCH.0,
+        "两台电脑的 ATM 版本不一样",
     ),
 ];
 
@@ -227,6 +238,11 @@ impl RelayError {
 
     pub fn is_aborted(&self) -> bool {
         self.code == RelayErrorCode::Aborted
+    }
+
+    /// 地址里的名字解析不到（系统错误码在 [`network_error`] 里只留名字）。
+    pub fn is_unknown_name(&self) -> bool {
+        self.code == RelayErrorCode::Network && self.message.contains("NAME_NOT_RESOLVED")
     }
 
     /// token 无效、被撤销或无权访问该应用：重试没有意义。
@@ -610,6 +626,31 @@ pub struct RelayClient {
     transport: Arc<dyn Transport>,
     timeout: Duration,
     lifetime: Option<Cancel>,
+    lan: Option<Arc<Lan>>,
+}
+
+/// 连局域网里的主机时多出来的（ADR-021）：每个请求带上结构版本与本机机器号；键表留在内存里，每轮一个请求取新增的
+/// （[`RelayClient::refresh`]），列表就地回答。
+struct Lan {
+    schema: String,
+    site: Option<String>,
+    index: Mutex<Index>,
+}
+
+#[derive(Default)]
+struct Index {
+    /// 已经取到主机的第几次写入。
+    latest: i64,
+    keys: BTreeMap<String, f64>,
+    /// 主机自己的机器号、它用到过的号都小于几（`atm_lan_relay::Relay::introduce`）。
+    host: Option<u16>,
+    used: u32,
+}
+
+impl Lan {
+    fn index(&self) -> MutexGuard<'_, Index> {
+        self.index.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 impl fmt::Debug for RelayClient {
@@ -640,6 +681,29 @@ impl RelayClient {
     /// 地址不合法时返回协议层的 `RELAY_URL_INVALID`，应用 ID 不合法时返回 `APP_ID_INVALID`。
     pub fn new(options: RelayClientOptions) -> Result<RelayClient, ClientError> {
         let base_url = normalize_relay_url(&options.base_url).map_err(ClientError::Url)?;
+        Self::build(options, base_url, None)
+    }
+
+    /// 连局域网里的主机（ADR-021）：地址按桌面的规则，`schema` 是本机的数据库结构版本，`site` 是本机机器号。
+    pub fn lan(
+        options: RelayClientOptions,
+        schema: i64,
+        site: Option<u16>,
+    ) -> Result<RelayClient, ClientError> {
+        let base_url = normalize_desk_url(&options.base_url).map_err(ClientError::Url)?;
+        let lan = Lan {
+            schema: schema.to_string(),
+            site: site.map(|s| s.to_string()),
+            index: Mutex::default(),
+        };
+        Self::build(options, base_url, Some(Arc::new(lan)))
+    }
+
+    fn build(
+        options: RelayClientOptions,
+        base_url: String,
+        lan: Option<Arc<Lan>>,
+    ) -> Result<RelayClient, ClientError> {
         if !is_app_id(&options.app_id) {
             return Err(ClientError::Relay(RelayError::local(
                 RelayErrorCode::AppIdInvalid,
@@ -652,7 +716,75 @@ impl RelayClient {
             transport: options.transport,
             timeout: options.timeout.unwrap_or(DEFAULT_TIMEOUT),
             lifetime: options.lifetime,
+            lan,
         })
+    }
+
+    pub fn is_lan(&self) -> bool {
+        self.lan.is_some()
+    }
+
+    /// 局域网主机自己的机器号（还没有是 `None`）与「它用到过的号都小于几」。
+    pub fn host(&self) -> (Option<u16>, u32) {
+        self.lan.as_ref().map_or((None, 0), |l| {
+            let index = l.index();
+            (index.host, index.used)
+        })
+    }
+
+    /// 键表里这个键的修订号（局域网）；没有这个键是 `None`。
+    pub fn revision_here(&self, key: &str) -> Option<f64> {
+        self.lan.as_ref()?.index().keys.get(key).copied()
+    }
+
+    /// 取主机上新增、删掉的键，并进内存里的键表。`prefix` 是整个空间。没有变化时就是一个请求。连的不是局域网的主机
+    /// 时什么都不做。
+    pub fn refresh(&self, prefix: &str) -> Result<(), RelayError> {
+        let Some(lan) = &self.lan else {
+            return Ok(());
+        };
+        let not_a_host = || RelayError::local(RelayErrorCode::AppMismatch);
+        let mut index = lan.index();
+        loop {
+            let url = self.url(
+                "/documents",
+                &[
+                    ("prefix", Some(prefix.to_owned())),
+                    ("since", Some(index.latest.to_string())),
+                ],
+            );
+            let body = self
+                .request("GET", url, None, None, None)?
+                .body
+                .ok_or_else(not_a_host)?;
+            let (Some(changed), Some(latest)) = (
+                body.get("changed").and_then(Value::as_array),
+                body.get("latest").and_then(Value::as_i64),
+            ) else {
+                return Err(not_a_host());
+            };
+            for c in changed {
+                let (Some(key), Some(revision)) = (
+                    c.get(0).and_then(Value::as_str),
+                    c.get(1).and_then(Value::as_f64),
+                ) else {
+                    return Err(not_a_host());
+                };
+                index.keys.insert(key.to_owned(), revision);
+            }
+            for key in items(body.get("deleted")).iter().filter_map(Value::as_str) {
+                index.keys.remove(key);
+            }
+            let number = |name: &str| body.get(name).and_then(Value::as_u64);
+            index.host = number("host").and_then(|h| u16::try_from(h).ok());
+            index.used = number("used").map_or(0, |u| u32::try_from(u).unwrap_or(0));
+            // 不往前走就停：对方说还有、却什么都没给时不会一直问下去。
+            let more = body.get("more") == Some(&Value::Bool(true)) && latest > index.latest;
+            index.latest = latest;
+            if !more {
+                return Ok(());
+            }
+        }
     }
 
     pub fn base_url(&self) -> &str {
@@ -697,6 +829,12 @@ impl RelayClient {
             ("Authorization", format!("Bearer {}", self.token)),
             ("Accept", "application/json".to_owned()),
         ];
+        if let Some(lan) = &self.lan {
+            headers.push((SCHEMA_HEADER, lan.schema.clone()));
+            if let Some(site) = &lan.site {
+                headers.push((SITE_HEADER, site.clone()));
+            }
+        }
         let body = body.map(|b| {
             headers.push(("Content-Type", "application/json".to_owned()));
             serde_json::to_vec(&b).unwrap_or_default()
@@ -812,6 +950,26 @@ impl RelayClient {
         self.list_documents_with(prefix, |_, _| false)
     }
 
+    /// 内存里的键表在 `prefix` 下的那一段（局域网）。只有键与修订号，连接器也只用这两项。
+    fn listed_here(&self, prefix: &str) -> Option<Vec<DocumentMeta>> {
+        let index = self.lan.as_ref()?.index();
+        Some(
+            index
+                .keys
+                .range(prefix.to_owned()..)
+                .take_while(|(k, _)| k.starts_with(prefix))
+                .map(|(k, r)| DocumentMeta {
+                    key: k.clone(),
+                    revision: *r,
+                    schema_version: 1.0,
+                    updated_at: String::new(),
+                    updated_by_device: None,
+                    size_bytes: 0.0,
+                })
+                .collect(),
+        )
+    }
+
     /// [`Self::list_documents`]，某一页失败时先问 `retry(错误, 这一页已重试的次数)`：返回 `true` 就重读同一页
     /// （调用方在里面等限流），`false` 就把错误交出去。已经读到的页不重读。
     pub fn list_documents_with(
@@ -819,6 +977,9 @@ impl RelayClient {
         prefix: &str,
         mut retry: impl FnMut(&RelayError, u32) -> bool,
     ) -> Result<Vec<DocumentMeta>, RelayError> {
+        if let Some(here) = self.listed_here(prefix) {
+            return Ok(here);
+        }
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_LIST_PAGES {

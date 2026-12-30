@@ -14,7 +14,7 @@
 //!   配置存在库里（`atm_service::sync_state`），见 [`config`]。
 //! - [`desk`]：机器空间（同一个人的几台电脑接力）的连接器——上传发件表、拉取别机事务交给应用器、轮询与立即同步
 //!   （ADR-019 WI-07 的最小实现，ATM-D-796）；[`desk_admin`]：开启、加入、退出与宿主接线（WI-09 最小）；
-//!   [`desk_vault`]：密钥库经同一个通道上云（ATM-D-797 的最小实现，只经手 VK 密文）。
+//!   [`desk_lan`]：局域网直连，一台自己当中继（ADR-021）；[`desk_vault`]：密钥库经同一个通道上云（ATM-D-797 的最小实现，只经手 VK 密文）。
 //!
 //! 2.x 的独立 daemon 用过明文 `sync/secrets.json`（开发 / e2e）；3.0 只有桌面宿主一种形态，Windows 上
 //! 总有 DPAPI，所以不再有明文存储。DPAPI 不可用时拒绝保存，绝不退回明文。
@@ -24,6 +24,7 @@ pub mod config;
 pub mod connector;
 pub mod desk;
 pub mod desk_admin;
+pub mod desk_lan;
 pub mod desk_scope;
 pub mod desk_vault;
 pub mod dispatch;

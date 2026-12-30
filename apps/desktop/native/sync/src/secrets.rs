@@ -45,6 +45,8 @@ pub enum SecretName {
     DeskSpaceSecret,
     /// 加入机器空间时还没完成的登记身份（空间、设备号、化身、加入时间；不是秘密）：名册写成了、应答丢了时重试沿用。
     DeskPendingJoin,
+    /// 局域网直连（ADR-021）：20 位码与主机地址；主机自己没有地址（`crate::desk_lan`）。
+    DeskLan,
 }
 
 impl SecretName {
@@ -56,6 +58,7 @@ impl SecretName {
             Self::DeskRelayToken => "desk-relay-token",
             Self::DeskSpaceSecret => "desk-space-secret",
             Self::DeskPendingJoin => "desk-pending-join",
+            Self::DeskLan => "desk-lan",
         }
     }
 }

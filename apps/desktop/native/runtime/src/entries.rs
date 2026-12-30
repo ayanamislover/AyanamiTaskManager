@@ -444,6 +444,7 @@ fn start_desk(
             app_version: version.to_string(),
             device_name: m.device_name.clone(),
             poll: None,
+            listen: None,
         },
     ));
     // 同步改了哪个项目，手机快照就重建哪个（远端事务不一定带事件，手机同步的观察线程看不到，评审 min-r1 R1-13）。

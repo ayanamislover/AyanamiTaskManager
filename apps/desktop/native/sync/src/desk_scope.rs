@@ -8,13 +8,14 @@
 //!
 //! ```text
 //! 出站整体暂停（ATM-D-794）→ 一个请求都不发，什么都不改，恢复后由下一轮补齐
-//! 列云端的项目清单（一次 list，读未见过的清单）
+//! 列云端的项目清单（一次 list，只读没见过或变了的清单）
 //! 一个写事务：
 //!   云端有、本机没有记账的项目  本机没有同 ID 的项目 → 按同 ID、同代码建出并订阅
-//!                               本机有同 ID 的项目 → 跳过（SAME_ID_LOCAL），两边数据都不动
+//!                               本机有同 ID 的项目 → 以前同步过（退出后再来）的接着同步，两边各发各的、取较新；
+//!                                                    没同步过的跳过（SAME_ID_LOCAL），两边数据都不动
 //!                               本机有同代码、不同 ID 的项目 → 跳过（SAME_CODE_OTHER_ID，合并改号推迟）
 //!   云端有、本机已记 DETACHED 的同 ID 项目 → 不动；加入时那一轮报 SAME_ID_LOCAL
-//!   本机 ACTIVE、没有记账的项目（只可能是开启那台的，或加入之后新建的）
+//!   本机 ACTIVE、没有记账的项目（只可能是开启那台的、加入之后新建的，或退出之前同步过的）
 //!                               云端有同代码、不同 ID 的清单 → 跳过（SAME_CODE_OTHER_ID）
 //!                               否则订阅、把现有条目作为初始事务写进发件表
 //!   跳过的项目在 sync_projects 里记 DETACHED，之后各轮不再碰它，本机内容原样保留，永远不会被自动发布
@@ -25,7 +26,8 @@
 //! 开启中途失败（清单没写成、中继断了）由下一轮自愈；开启之后新建的项目在下一轮自动发布，另一台在它的下一轮
 //! 拿到。知识库不在这里：开启、加入时就定了（加入时本机知识库非空就不订阅）。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Mutex;
 
 use atm_service::write::Service;
 use atm_store::sync::lifecycle;
@@ -48,6 +50,9 @@ pub const SAME_ID_LOCAL: &str = "SAME_ID_LOCAL";
 pub const SAME_CODE_OTHER_ID: &str = "SAME_CODE_OTHER_ID";
 /// 加入时本机知识库已有条目：知识库不订阅。
 pub const KB_NOT_EMPTY: &str = "KB_NOT_EMPTY";
+
+/// 读过的清单：键 → `(修订号, 明文)`。清单几乎不变，没变就不再读（局域网里空闲的一轮因此只有一个请求）。
+pub type Manifests = Mutex<HashMap<String, (f64, Vec<u8>)>>;
 
 /// 一次补齐的结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -72,8 +77,12 @@ fn invalid(what: &str) -> Failure {
 /// 加入时：本机已有的项目（不论生命周期、有没有内容）一律记为只留在本机。与加入空间在同一个事务里，
 /// 之后的任何一轮都看不到「本机 ACTIVE、没有记账」的旧项目，也就不会发布它（评审 min-r2 重新评估）。
 pub(crate) fn detach_existing(tx: &Transaction<'_>, keys: &DeskKeys) -> rusqlite::Result<usize> {
+    // 以前同步过的（有原机器号）除外：它们跟着这个人的几台电脑走，由补齐重新接上（ADR-021）。
     let ids: Vec<String> = tx
-        .prepare("SELECT id FROM projects WHERE id NOT IN (SELECT project_id FROM sync_projects)")?
+        .prepare(
+            "SELECT id FROM projects WHERE home_site IS NULL
+                AND id NOT IN (SELECT project_id FROM sync_projects)",
+        )?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for id in &ids {
@@ -98,8 +107,9 @@ pub fn reconcile(
     client: &RelayClient,
     keys: &DeskKeys,
     space_id: &str,
+    read: &Manifests,
 ) -> Result<Reconciled, Failure> {
-    reconcile_with(service, client, keys, space_id, false)
+    reconcile_with(service, client, keys, space_id, read, false)
 }
 
 /// 加入时的那一轮补齐：另外把云端有、本机加入前就有的同 ID 项目报成 `SAME_ID_LOCAL`。
@@ -109,7 +119,7 @@ pub fn reconcile_joined(
     keys: &DeskKeys,
     space_id: &str,
 ) -> Result<Reconciled, Failure> {
-    reconcile_with(service, client, keys, space_id, true)
+    reconcile_with(service, client, keys, space_id, &Manifests::default(), true)
 }
 
 fn reconcile_with(
@@ -117,6 +127,7 @@ fn reconcile_with(
     client: &RelayClient,
     keys: &DeskKeys,
     space_id: &str,
+    read: &Manifests,
     joining: bool,
 ) -> Result<Reconciled, Failure> {
     if outbound::desk_paused(service)? {
@@ -125,7 +136,7 @@ fn reconcile_with(
             ..Reconciled::default()
         });
     }
-    let cloud = manifests(client, keys, space_id)?;
+    let cloud = manifests(client, keys, space_id, read)?;
     let hashes: BTreeMap<String, String> = service
         .store()
         .read(|tx| {
@@ -213,11 +224,14 @@ fn settle(
     };
     // 云端来的。
     for (m, p) in cloud.iter().filter(|(m, _)| !m.deleted) {
-        let by_id: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1)",
-            [&m.id],
-            |r| r.get(0),
-        )?;
+        let here: Option<Option<i64>> = tx
+            .query_row(
+                "SELECT home_site FROM projects WHERE id = ?1",
+                [&m.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let by_id = here.is_some();
         if let Some(state) = known(tx, &m.id)? {
             if joining && by_id && state == "DETACHED" {
                 out.skipped.push((m.code.clone(), SAME_ID_LOCAL));
@@ -231,6 +245,13 @@ fn settle(
             |r| r.get(0),
         )?;
         if purged {
+            continue;
+        }
+        // 退出过、以前同步过的项目：接着同步，本机这份也整个再发一遍，两边照常取较新的（ADR-021）。
+        if here.flatten().is_some() {
+            lifecycle::subscribe(tx, &m.id, p, Some(m.home))?;
+            lifecycle::publish_existing(tx, &m.id)?;
+            out.subscribed.push(m.code.clone());
             continue;
         }
         let why = if by_id {
@@ -284,7 +305,9 @@ fn manifests(
     client: &RelayClient,
     keys: &DeskKeys,
     space_id: &str,
+    read: &Manifests,
 ) -> Result<Vec<(ProjectManifest, String)>, Failure> {
+    let mut read = read.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = Vec::new();
     for meta in client.list_documents(&format!("{}p/", space_prefix(space_id)?))? {
         let Some(c) = classify(space_id, &meta.key) else {
@@ -296,10 +319,17 @@ fn manifests(
         if c.shard.is_some() {
             continue;
         }
-        let Some((plain, _)) = read_doc(client, keys, space_id, &c.logical_key)? else {
-            continue;
-        };
-        let value: Value = serde_json::from_slice(&plain).map_err(|_| invalid("项目清单"))?;
+        if read
+            .get(&c.logical_key)
+            .is_none_or(|r| r.0 != meta.revision)
+        {
+            let Some((plain, revision)) = read_doc(client, keys, space_id, &c.logical_key)? else {
+                continue;
+            };
+            read.insert(c.logical_key.clone(), (revision, plain));
+        }
+        let value: Value =
+            serde_json::from_slice(&read[&c.logical_key].1).map_err(|_| invalid("项目清单"))?;
         let m = ProjectManifest::parse(&value)?;
         if keys.project_hash(&m.id) == p {
             out.push((m, p));

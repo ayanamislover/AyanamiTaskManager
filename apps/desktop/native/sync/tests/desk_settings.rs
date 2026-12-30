@@ -29,6 +29,7 @@ fn manual(w: &World, relay: &MemoryRelay, name: &str) -> DeskAdmin {
         app_version: "3.0.0-test".into(),
         device_name: Some(name.into()),
         poll: Some(Duration::from_secs(600)),
+        listen: None,
     })
 }
 
@@ -324,6 +325,7 @@ fn over(w: &World, transport: &Faulty, name: &str) -> DeskAdmin {
         app_version: "3.0.0-test".into(),
         device_name: Some(name.into()),
         poll: Some(Duration::from_secs(600)),
+        listen: None,
     })
 }
 

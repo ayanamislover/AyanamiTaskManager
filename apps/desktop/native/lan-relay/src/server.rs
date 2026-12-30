@@ -1,7 +1,7 @@
 //! 中继的监听器：自己的端口、自己的 Router，只有中继这一个处理函数。
 
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -20,8 +20,11 @@ use crate::{Head, MAX_BODY, Relay};
 /// 停下时等在途请求做完的上限。
 const DRAIN: Duration = Duration::from_secs(2);
 
-/// 听全部网卡的 `port`：一个套接字同时收 IPv4 与 IPv6；没有 IPv6 的机器只听 IPv4。
-pub fn bind(port: u16) -> io::Result<TcpListener> {
+/// 听 `on` 的 `port`。`on` 省略时是全部网卡：一个套接字同时收 IPv4 与 IPv6；没有 IPv6 的机器只听 IPv4。
+pub fn bind(on: Option<IpAddr>, port: u16) -> io::Result<TcpListener> {
+    if let Some(ip) = on {
+        return listen(SocketAddr::from((ip, port)));
+    }
     listen(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port))).or_else(|e| {
         if e.kind() == io::ErrorKind::AddrInUse || e.kind() == io::ErrorKind::PermissionDenied {
             return Err(e);
@@ -45,10 +48,10 @@ fn listen(addr: SocketAddr) -> io::Result<TcpListener> {
 }
 
 /// 第一次开启时：默认端口被占用就往后找一个。
-pub fn bind_free() -> io::Result<TcpListener> {
+pub fn bind_free(on: Option<IpAddr>) -> io::Result<TcpListener> {
     let mut last = io::Error::from(io::ErrorKind::AddrInUse);
     for port in LAN_PORT..LAN_PORT + 20 {
-        match bind(port) {
+        match bind(on, port) {
             Ok(l) => return Ok(l),
             Err(e) => last = e,
         }
