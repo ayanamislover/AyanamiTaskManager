@@ -18,6 +18,7 @@ export const samples: SamplesOf<typeof zh> = {
   },
   computer: {
     badge: [["Mac mini"]],
+    noCode: [["R:/app"]],
     handTo: [["Mac mini"]],
     handed: [
       ["Mac mini", 0, "sending"],

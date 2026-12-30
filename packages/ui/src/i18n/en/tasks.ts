@@ -127,6 +127,7 @@ export const tasks: Messages<typeof zh> = {
         subtasks > 0 ? ` with ${plural(subtasks, { one: "# subtask", other: "# subtasks" })}` : ""
       }. ${reached[delivery]}`,
     codeAlong: "Code that isn't pushed goes along with it.",
+    noCode: (dir) => `No code to take along: everything in ${dir} is committed and pushed.`,
     codeLeft: "Some of the code didn't go along:",
     pushAgain: "Commit and push, then take the task back and hand it over again.",
   },

@@ -172,6 +172,16 @@ fn a_repository_without_commits() {
     empty.write(".DS_Store", "Finder");
     let facts = empty.pack();
     assert_eq!((facts.uncommitted, facts.code), (0, None));
+    // 已经暂存进去的也不带。
+    empty.write("a.txt", "一\n");
+    git(&empty.dir, &["add", "a.txt"]);
+    git(&empty.dir, &["commit", "-q", "-m", "first"]);
+    empty.write("a.txt", "二\n");
+    git(&empty.dir, &["add", "-A"]);
+    let code = empty.pack().code.unwrap();
+    assert_eq!(code.left_out, [""; 0]);
+    let tree = ["ls-tree", "--name-only", code.tip.as_deref().unwrap()];
+    assert_eq!(git(&empty.dir, &tree), "a.txt");
 }
 
 /// 合并到一半有冲突：文件现在的内容（带冲突标记）过去，说清合并的状态没有；这台的合并原样能接着做。

@@ -120,14 +120,20 @@ impl GitFacts {
         })
     }
 
+    /// 看的那个目录里都已提交并推送，没有要带的。
+    fn clean_dir(&self) -> Option<&str> {
+        let clean = self.missing().is_empty() && self.code.is_none() && self.unpushed.is_some();
+        self.dir.as_deref().filter(|_| clean)
+    }
+
     /// 回执里说代码带上了，看的是哪个目录：中途换过工作区的，看它就知道带的是不是手上这一份。上传完之前关机，那台就拿不到。
     fn carried(&self) -> Option<String> {
+        if let Some(dir) = self.clean_dir() {
+            return Some(format!("没有要带的：{dir} 里都已提交并推送"));
+        }
         let dir = self.dir.as_deref()?;
         let missing = self.missing();
-        let Some(code) = self.code.as_ref().filter(|c| c.tip.is_some()) else {
-            let clean = missing.is_empty() && self.code.is_none() && self.unpushed.is_some();
-            return clean.then(|| format!("没有要带的：{dir} 里都已提交并推送"));
-        };
+        let code = self.code.as_ref().filter(|c| c.tip.is_some())?;
         let what = match &missing[..] {
             [] => "代码".to_owned(),
             missing => missing.join("、"),
@@ -465,6 +471,10 @@ fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
     });
     if let Some(code) = git.and_then(GitFacts::carried) {
         assigned["code"] = json!(code);
+    }
+    // 界面不念上面那句，只要知道是哪一种。
+    if let Some(dir) = git.and_then(GitFacts::clean_dir) {
+        assigned["clean_dir"] = json!(dir);
     }
     if let Some(warning) = git.and_then(GitFacts::warning) {
         assigned["warning"] = json!(warning);

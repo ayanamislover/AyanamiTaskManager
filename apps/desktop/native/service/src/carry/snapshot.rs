@@ -84,6 +84,7 @@ pub(super) fn pack(carry: &Carry, e: &Errand) -> Option<GitFacts> {
                 let line = "那台当初随这个任务带来的代码（在这里没取过）";
                 seen.aside.push(line.to_owned());
             }
+            seen.aside.extend(left_elsewhere(&git, &e.others));
             if something || seen.owed || !seen.aside.is_empty() {
                 seen.facts.code = Some(carried(carry, e, &git, &seen, remote));
             }
@@ -273,6 +274,24 @@ fn other_branches(git: &Git, key: &str, came: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+/// 干过这个任务的其他工作区里，还有没提交的改动的。
+fn left_elsewhere(git: &Git, others: &[PathBuf]) -> Vec<String> {
+    let top = |git: &Git| git.line(&["rev-parse", "--show-toplevel"]).ok();
+    let mut seen: Vec<String> = top(git).into_iter().collect();
+    let mut out = Vec::new();
+    for dir in others {
+        let git = git.at(dir);
+        let Some(at) = top(&git).filter(|at| !seen.contains(at)) else {
+            continue;
+        };
+        if look(&git, None).is_ok_and(|s| s.facts.uncommitted > 0) {
+            out.push(format!("{at} 里没提交的改动"));
+        }
+        seen.push(at);
+    }
+    out
+}
+
 /// 不带这个文件的话，列表里怎么写。`new`：HEAD 里没有它。
 fn refuse(top: &Path, path: &str, new: bool) -> Option<String> {
     if secret(path.rsplit('/').next().unwrap_or(path)) {
@@ -369,12 +388,13 @@ fn snap(
         let [mode, _, object, _, state] = meta[..] else {
             continue;
         };
+        let path = lossy(raw);
         let line = match state {
             "D" => None,
-            _ => refuse(&top, &lossy(raw), state == "A"),
+            _ => refuse(&top, &path, state == "A"),
         };
-        if let Some(line) = line {
-            left_out.push(line);
+        if line.is_some() || litter(&path) {
+            left_out.extend(line);
             back.extend(format!("{mode} {object}\t").as_bytes());
             back.extend(raw);
             back.push(0);

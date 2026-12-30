@@ -96,7 +96,8 @@ fn run(shell: &[PathBuf], dir: &Path, command: &str) -> String {
         .current_dir(dir)
         .output()
         .unwrap();
-    said(&out)
+    let ok = if out.status.success() { "成" } else { "败" };
+    format!("{}[{ok}]", said(&out))
 }
 
 /// 不可压缩的内容，每次一样。
@@ -591,10 +592,11 @@ fn only_what_the_remote_lacks_is_sent() {
     patch(&t.pc, &s, &t.key, Operation::Start);
     // 都推送了：什么都不送，也不说没带。
     let r = hand(&t.pc, &s, &t.key, MAC);
-    let none = format!("没有要带的：{} 里都已提交并推送", dir.display());
+    let clean = dir.display().to_string();
+    let none = format!("没有要带的：{clean} 里都已提交并推送");
     assert_eq!(
         r,
-        json!({"to": MAC, "here": false, "count": 1, "code": none})
+        json!({"to": MAC, "here": false, "count": 1, "code": none, "clean_dir": clean})
     );
     assert!(last_note(&t.pc).ends_with("，都已提交并推送"));
     assert_eq!(kept(&t.pc, "out"), [""; 0]);
@@ -640,7 +642,6 @@ fn only_what_the_remote_lacks_is_sent() {
     let git_c = format!("git -C {}", slashed(&clone));
     let want = format!("{git_c} remote add origin \"{url}\"; {git_c} fetch --all --no-auto-gc; ");
     assert!(command.starts_with(&want), "{command}");
-    assert!(!command.contains("update-ref HEAD"), "{command}");
     let (_, shell) = &shells()[0];
     let out = run(shell, &clone, &command);
     assert_eq!(
@@ -1294,7 +1295,6 @@ fn code_taken_in_a_linked_worktree_counts() {
         hand(&t.pc, &s, &t.key, MAC);
         t.sync();
         let command = take(&t.mac, &t.key, Some(&sm)).unwrap();
-        assert_eq!(command.contains("update-ref HEAD"), !commits, "{command}");
         let there = command.replace(&slashed(&clone), &slashed(&linked));
         let (_, shell) = &shells()[0];
         let out = run(shell, &linked, &there);
@@ -1317,14 +1317,12 @@ fn code_taken_in_a_linked_worktree_counts() {
             let done = t.mac.service.add_progress(&agent(), &target(&a), progress);
             done.unwrap();
             patch(&t.mac, &a, &t.key, Operation::Release);
-            let r = hand(
-                &t.mac,
-                &begin_in_repo(&t.mac, &clone, Some(&common)),
-                &t.key,
-                PC,
-            );
-            let said = r["code"].as_str().unwrap();
-            assert!(said.contains(&*linked.display().to_string()), "{r}");
+            let other = begin_in_repo(&t.mac, &clone, Some(&common));
+            for _ in 0..2 {
+                let r = hand(&t.mac, &other, &t.key, PC);
+                let said = r["code"].as_str().unwrap();
+                assert!(said.contains(&*linked.display().to_string()), "{r}");
+            }
             t.sync();
             commit(&linked, "接着做");
         }
@@ -1359,10 +1357,100 @@ fn code_taken_in_a_linked_worktree_counts() {
     let other = t.pc.dir.join("other");
     std::fs::write(other.join("b.txt"), "另一个\n").unwrap();
     let common = dir.join(".git");
-    assert_eq!(begin_as(&t.pc, &other, Some(&common), Some(&s)), s);
-    let r = hand(&t.pc, &s, &t.key, MAC);
-    let said = r["code"].as_str().unwrap();
-    assert!(said.contains(&*other.display().to_string()), "{r}");
+    let handed = |cwd: &Path, common: &Path, s: &str| {
+        assert_eq!(begin_as(&t.pc, cwd, Some(common), Some(s)), s);
+        hand(&t.pc, s, &t.key, MAC)["code"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // 换到的是别的项目的仓库：不拿它的，仍然是登记过的那个。
+    let theirs = repo_only(&t.pc);
+    std::fs::write(theirs.join("a.txt"), "别的项目，没提交\n").unwrap();
+    let said = handed(&theirs, &theirs.join(".git"), &s);
+    assert!(said.contains(&*dir.display().to_string()), "{said}");
+    // 原来不在仓库里，换到了另一个工作区。
+    let outside = begin(&t.pc, &workplace(&t.pc));
+    let said = handed(&other, &common, &outside);
+    assert!(said.contains(&*other.display().to_string()), "{said}");
+}
+
+/// 活是谁在干，就看谁的目录：来交的会话自己（或它接续着的）在干，看它的；只是来说一声的，看干活的那个。连交两次也一样。
+#[test]
+fn the_code_comes_from_where_the_work_is_done() {
+    let t = two("在哪干的");
+    let dir = repo(&t.pc);
+    let common = dir.join(".git");
+    let tree = |name: &str| {
+        git(&dir, &["worktree", "add", "-q", &format!("../{name}")]);
+        let at = t.pc.dir.join(name);
+        std::fs::write(at.join("half.txt"), name).unwrap();
+        (begin_in_repo(&t.pc, &at, Some(&common)), at)
+    };
+    let twice = |session: &str, key: &str, at: &Path| {
+        let mut last = Value::Null;
+        for _ in 0..2 {
+            last = hand(&t.pc, session, key, MAC);
+            let said = last["code"].as_str().unwrap();
+            assert!(said.contains(&*at.display().to_string()), "{last}");
+        }
+        last
+    };
+    let main = begin(&t.pc, &dir);
+
+    // 昨天的会话没有收工，窗口直接关了：领取还在它名下，过了期。今天在主检出新开的会话来交。
+    let (sa, a) = tree("昨天的");
+    patch(&t.pc, &sa, &t.key, Operation::Start);
+    let close = |session: String| {
+        t.pc.service
+            .store()
+            .write(move |tx| {
+                tx.execute(
+                    "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'CLIENT_EXITED' WHERE id = ?1",
+                    [&session],
+                )?;
+                tx.execute(
+                    "UPDATE work_items SET claim_lease_until = '2026-01-01T00:00:00.000Z' WHERE claimed_by_session_id = ?1",
+                    [&session],
+                )
+            })
+            .unwrap();
+    };
+    close(sa.clone());
+    let r = twice(&main, &t.key, &a);
+    assert!(r.get("warning").is_none(), "{r}");
+
+    // 接续着它的会话换到了另一个工作区：看新的那个，旧的那里还有没提交的改动，说一声。
+    git(&dir, &["worktree", "add", "-q", "../今天的"]);
+    let b = t.pc.dir.join("今天的");
+    std::fs::write(b.join("half.txt"), "今天的").unwrap();
+    let next = BeginRequest {
+        selector: ProjectSelector {
+            code: Some("PA".into()),
+            ..ProjectSelector::default()
+        },
+        cwd: Some(b.display().to_string()),
+        git: Some(atm_service::session::GitContext {
+            available: true,
+            common_dir: Some(common.display().to_string()),
+            ..Default::default()
+        }),
+        predecessor_session_id: Some(sa),
+        ..BeginRequest::new("claude")
+    };
+    let next = t.pc.service.begin(&agent(), next).unwrap();
+    let next = next.result["session"]["id"].as_str().unwrap().to_owned();
+    let r = twice(&next, &t.key, &b);
+    let warning = r["warning"].as_str().unwrap();
+    assert!(warning.contains("昨天的 里没提交的改动"), "{r}");
+
+    // 交的是父任务，活在子任务那里。
+    let parent = t.pc.seed_task("PA", "整个功能");
+    let child = t.pc.seed_under("PA", Some(&parent), "其中一块");
+    let (sc, c) = tree("子任务的");
+    patch(&t.pc, &sc, &child, Operation::Start);
+    close(sc);
+    twice(&main, &parent, &c);
 }
 
 /// 先后交的两个任务，各是各的一份：交回时另一个分支上的提交带不走，没取过的也不冒充，取另一份时原来分支上的提交留在那里，
@@ -1459,8 +1547,10 @@ fn an_ignored_file_is_never_overwritten() {
     let out = run(shell, &clone, &command);
     assert_eq!(std::fs::read_to_string(&mine).unwrap(), "Mac 自己的\n");
     assert!(out.contains("config.local.json"), "{out}");
+    assert!(out.ends_with("[败]"), "{out}");
     std::fs::rename(&mine, clone.join("mine.bak")).unwrap();
-    run(shell, &clone, &command);
+    let out = run(shell, &clone, &command);
+    assert!(out.ends_with("[成]"), "{out}");
     assert_eq!(std::fs::read_to_string(&mine).unwrap(), "PC 的\n");
 }
 

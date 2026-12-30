@@ -7,6 +7,7 @@ import type { AyanamiClient, DeskStatus } from "@ayanami-task/client";
 import { describe, expect, it, vi } from "vitest";
 import {
   handoverDelivery,
+  HandoverCode,
   HandoverWarning,
   TaskComputerBadge,
   TaskHandover,
@@ -161,6 +162,23 @@ describe("有代码没带过去", () => {
       .filter((source) => source.includes("再发一次这个 assign"));
     expect(written.length).toBeGreaterThan(0);
     for (const source of written) expect(source).toContain(AGENT_STEP.slice(1));
+  });
+});
+
+describe("代码带上了没有", () => {
+  const said = (assigned: { code?: string; clean_dir?: string }, lang: "zh-CN" | "en" = "zh-CN") =>
+    render(createElement(HandoverCode, { assigned }), lang);
+
+  it("带上了只说一句；没有要带的写明看的是哪个目录；没看过代码就不提", () => {
+    expect(said({ code: "3 处改动没提交随任务带过去" })).toBe(
+      "<p>没推送的代码会随任务一起带过去。</p>",
+    );
+    const clean = { code: "没有要带的：R:/app 里都已提交并推送", clean_dir: "R:/app" };
+    expect(said(clean)).toBe("<p>没有要带的代码：R:/app 里都已提交并推送。</p>");
+    expect(said(clean, "en")).toBe(
+      "<p>No code to take along: everything in R:/app is committed and pushed.</p>",
+    );
+    expect(said({})).toBe("");
   });
 });
 

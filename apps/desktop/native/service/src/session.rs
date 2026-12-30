@@ -1128,6 +1128,18 @@ fn reattach(c: &mut Ctx<'_>, b: &Begin, s: &SessionRow) -> Result<(), DomainErro
         params![c.project, s.id, c.at, b.client_identity, b.req.cwd],
     )
     .map_err(db)?;
+    if b.req.cwd.is_some() && b.req.cwd != s.cwd {
+        // 在哪个仓库也跟着换；新目录不在仓库里就是没有，不能留着原来的。
+        c.tx.execute(
+            "UPDATE agent_sessions SET git_branch = NULL, git_head = NULL, git_repo_root = NULL, worktree_root = NULL,
+               git_common_dir = NULL, git_is_linked_worktree = NULL, git_detached = NULL, git_dirty = NULL
+             WHERE project_id = ?1 AND id = ?2",
+            [c.project, &s.id],
+        )
+        .map_err(db)?;
+        let git = b.req.git.clone().unwrap_or_default();
+        apply_git(c.tx, c.project, &s.id, &git, &c.at)?;
+    }
     let payload = json!({
         "agentId": s.agent,
         "displayName": b.display,

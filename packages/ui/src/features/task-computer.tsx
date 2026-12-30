@@ -12,14 +12,22 @@ import { DESK_STATUS_QUERY_KEY, deskDelivery, deskPeerAway } from "./desk-sync-s
 /** 任务归哪台电脑、能交给哪几台（ADR-021 §3）。第一台电脑的 `site` 是 0。 */
 export type TaskComputer = { site: number; name: string; here: boolean };
 
-/** 交接的回执。`code`：没推送的代码随任务带过去了；`warning`：有一部分没带过去。 */
+/** 交接的回执。`code`：看过代码；`clean_dir`：那个目录里没有要带的；`warning`：有一部分没带过去。 */
 type Assigned = {
   to: string | null;
   here: boolean;
   count: number;
   code?: string;
+  clean_dir?: string;
   warning?: string;
 };
+
+/** 代码带上了没有。没有要带的，写明看的是哪个目录：Agent 中途换了工作区时看得出来。 */
+export function HandoverCode({ assigned }: { assigned: Pick<Assigned, "code" | "clean_dir"> }) {
+  const t = useT().tasks.computer;
+  if (assigned.clean_dir) return <p>{t.noCode(assigned.clean_dir)}</p>;
+  return assigned.code ? <p>{t.codeAlong}</p> : null;
+}
 
 /** 有代码没带过去：是哪些照服务端说的，下一步换成界面上能做的。 */
 export function HandoverWarning({ warning }: { warning: string }) {
@@ -193,7 +201,7 @@ export function TaskHandover({
           role="status"
         >
           <p>{t.handed(handed.to ?? "", handed.count - 1, handed.delivery)}</p>
-          {handed.code ? <p>{t.codeAlong}</p> : null}
+          <HandoverCode assigned={handed} />
           {handed.warning ? <HandoverWarning warning={handed.warning} /> : null}
         </div>
       ) : null}

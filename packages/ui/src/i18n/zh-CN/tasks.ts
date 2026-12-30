@@ -216,6 +216,7 @@ const computer = {
   handed: (name: string, subtasks: number, delivery: HandoverDelivery) =>
     `已交给 ${name}${subtasks > 0 ? `，连同 ${subtasks} 个子任务` : ""}，${reached[delivery]}`,
   codeAlong: "没推送的代码会随任务一起带过去。",
+  noCode: (dir: string) => `没有要带的代码：${dir} 里都已提交并推送。`,
   /** 英文界面用：后面是服务端的原话。中文直接显示原话。 */
   codeLeft: "有代码没带过去。",
   pushAgain: "提交并推送后，拿回本机再交一次。",
