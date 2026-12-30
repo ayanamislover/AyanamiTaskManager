@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -12,7 +11,8 @@ import {
 
 const read = (path: string) => readFileSync(join(process.cwd(), path), "utf8");
 
-// 打包与安装本身在 Mac 上真的跑（scripts/mac-smoke.ts）；这里只守不用 Mac 也看得出来的部分。
+// 打包与安装本身在 Mac 上真的跑（scripts/mac-smoke.ts）；这里只守不用 Mac 也看得出来的部分。安装脚本只看文字：
+// Windows 上叫 bash，起来的可能是用户的 WSL。
 describe("Mac 包", () => {
   it("给 Agent 看的说明书、协议与 Skills 里没有 Windows 才有的位置", () => {
     const documents = readdirSync("integrations", { recursive: true, encoding: "utf8" })
@@ -53,7 +53,7 @@ describe("Mac 包", () => {
     expect(read("scripts/install-mac.sh")).toContain(`LABEL="${BUNDLE_ID}"`);
   });
 
-  it("发布的安装脚本带着版本号，语法对，不联网、不写盘就拒绝别的系统", () => {
+  it("发布的安装脚本带着版本号，下载完整才执行", () => {
     const source = read("scripts/install-mac.sh");
     expect(stampInstaller(source, "1.2.3")).toContain('\nVERSION="1.2.3"\n');
     expect(() => stampInstaller(stampInstaller(source, "1.2.3"), "1.2.4")).toThrow(
@@ -61,12 +61,6 @@ describe("Mac 包", () => {
     );
     // 管道里断在半路的脚本什么都不会做：最后一行才开始执行。
     expect(source.trimEnd().split("\n").at(-1)).toBe('main "$@" </dev/null');
-    if (process.platform === "darwin") return;
-    const run = spawnSync("bash", ["-s"], { input: source, encoding: "utf8", windowsHide: true });
-    // 没有 bash 的机器上（Windows 不带）没有可看的。
-    if (run.error) return;
-    expect(run.status).toBe(1);
-    expect(run.stderr).toContain("只用于 Mac");
   });
 
   it("几种许可任选、其中有 MIT 而包里没带文本时，补标准 MIT 文本", () => {
