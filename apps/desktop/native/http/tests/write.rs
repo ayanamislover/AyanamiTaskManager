@@ -709,7 +709,7 @@ fn p001_session_user_is_not_a_principal() {
     assert!(!listed.to_string().contains("冒充"), "{listed}");
 }
 
-/// C-L03：begin 建项目之后写 marker 与 git exclude，回执报告 marker_written。
+/// C-L03：begin 建项目之后写 marker，回执报告 marker_written；git 看不见它，之后才建的仓库也一样。
 #[test]
 fn begin_writes_the_marker_after_commit() {
     let w = world("write-marker");
@@ -730,6 +730,15 @@ fn begin_writes_the_marker_after_commit() {
     )
     .unwrap();
     assert_eq!(marker["project_code"], r["project"]);
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        let out = git.args(args).current_dir(&cwd).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    assert_eq!(git(&["status", "--porcelain", "--untracked-files=all"]), "");
+    std::fs::remove_dir_all(cwd.join(".git")).unwrap();
     // 再从同一目录 begin：按 marker / 路径认出同一个项目。
     let again = ok(&call(
         &w,

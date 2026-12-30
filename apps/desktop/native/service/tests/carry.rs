@@ -478,6 +478,15 @@ fn a_repository_that_cannot_be_read_is_not_the_same_as_none() {
     let (why, how) = pack().unwrap().code.unwrap().failed.unwrap();
     assert_eq!(why, "没找到这个项目的仓库");
     assert!(how.contains("atm_begin"), "{how}");
+    // 眼前这个是别的仓库，也不拿它顶替。
+    std::fs::remove_file(elsewhere.dir.join(".git")).unwrap();
+    git(&elsewhere.dir, &["init", "-q", "-b", "other"]);
+    std::fs::write(elsewhere.dir.join("other.txt"), "别的\n").unwrap();
+    elsewhere
+        .w
+        .exec("UPDATE agent_sessions SET git_common_dir = 'other/.git'");
+    let (why, _) = pack().unwrap().code.unwrap().failed.unwrap();
+    assert_eq!(why, "没找到这个项目的仓库");
 }
 
 /// 做不成（这里是数据目录写不进）：交接照样成，提醒里有原因与今天的办法。

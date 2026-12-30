@@ -602,7 +602,7 @@ fn only_what_the_remote_lacks_is_sent() {
     bind(&t.mac, &clone);
     let command = code(&t.mac, &sm);
     assert!(
-        command.starts_with("git fetch --all; git fetch "),
+        command.starts_with("git fetch --all --no-auto-gc; git fetch "),
         "{command}"
     );
     assert!(!command.contains("update-ref"), "{command}");
@@ -1089,6 +1089,63 @@ fn a_session_in_another_repository_hands_over_the_right_code() {
             .contains("没找到这个项目的仓库"),
         "{r}"
     );
+}
+
+/// 新仓库还一次都没有提交过，来回一趟：到了那台仍然是没有提交、文件都已暂存，不会变成一个提交；取过认得出，再跑一遍也不变。
+/// 交回来时这里还是当初那些文件，照说明挪开再取。
+#[test]
+fn a_repository_without_a_commit_stays_without_one() {
+    let t = two("还没提交过");
+    let dir = t.pc.dir.join("我的 项目");
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q"]);
+    std::fs::write(dir.join("a.txt"), "一半\n").unwrap();
+    std::fs::write(dir.join(".env"), "SECRET=1\n").unwrap();
+    let s = begin(&t.pc, &dir);
+    hand(&t.pc, &s, &t.key, MAC);
+    t.sync();
+
+    let unborn = |dir: &Path, staged: &str| {
+        let args = ["rev-parse", "-q", "--verify", "HEAD"];
+        let head = plain(Command::new("git").args(args).current_dir(dir)).output();
+        assert!(!head.unwrap().status.success(), "there is a commit");
+        assert_eq!(git(dir, &["status", "--porcelain"]), staged);
+    };
+    let sm = begin(&t.mac, &workplace(&t.mac));
+    let there = settle(&t.mac, &code(&t.mac, &sm));
+    let command = code(&t.mac, &sm);
+    let (_, shell) = shells().pop().unwrap();
+    for _ in 0..2 {
+        let out = run(&shell, &t.mac.dir, &command);
+        assert_eq!(files(&there).keys().collect::<Vec<_>>(), ["a.txt"], "{out}");
+        unborn(&there, "A  a.txt");
+        assert_eq!(take(&t.mac, &t.key, Some(&sm)), None);
+    }
+
+    std::fs::write(there.join("a.txt"), "Mac 接着写\n").unwrap();
+    let r = hand(&t.mac, &sm, &t.key, PC);
+    assert!(r["code"].is_string() && r.get("warning").is_none(), "{r}");
+    t.sync();
+    let command = code(&t.pc, &s);
+    let mine = files(&dir);
+    let refused = run(&shell, &dir, &command);
+    assert_eq!(files(&dir), mine, "{refused}");
+    let (_, hint) = command.split_once(" # ").unwrap();
+    assert!(
+        hint.contains("挪到仓库外面") && hint.contains("留在原地：.env"),
+        "{hint}"
+    );
+    std::fs::rename(dir.join("a.txt"), t.pc.dir.join("a.txt")).unwrap();
+    let out = run(&shell, &dir, &command);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "Mac 接着写\n",
+        "{out}"
+    );
+    unborn(&dir, "A  a.txt\n?? .env");
+    // 自己提交了以后也还认得。
+    git(&dir, &["commit", "-q", "-m", "第一个提交"]);
+    assert_eq!(take(&t.pc, &t.key, Some(&s)), None);
 }
 
 /// 在同一个仓库的另一个工作区里取的也算取过，回到主工作区不再提：有没提交的改动的、只有没推送的提交的都是。

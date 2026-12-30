@@ -300,7 +300,6 @@ fn marker_view(id: &str, code: &str, name: &str, directory: &str) -> Value {
         "directory": directory,
         "file": ".ayanami-task/project.json",
         "content": { "schema_version": 1, "project_id": id, "project_code": code, "name": name },
-        "gitExclude": ".ayanami-task/",
     })
 }
 

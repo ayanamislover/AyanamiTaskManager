@@ -256,7 +256,7 @@ fn the_receipts_say_how_to_take_the_code() {
         .unwrap_or_else(|| panic!("{r}"));
     assert!(
         command.starts_with("git -C \"")
-            && command.contains("/assign-take/api\" fetch \"")
+            && command.contains("/assign-take/api\" fetch --no-auto-gc \"")
             && command.contains("/sync/handoff/in/"),
         "{command}"
     );

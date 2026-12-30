@@ -110,7 +110,10 @@ impl Computer {
     }
 
     fn task(&self, key: &str) -> Option<Value> {
-        let path = format!("/api/v1/projects/RELAY/ui/work-items/{key}");
+        let (project, _) = key.split_once("-T-")?;
+        // 第二台建的任务，键里带着机器号：`FRESH-S1-T-0001`。
+        let project = project.split_once("-S").map_or(project, |(p, _)| p);
+        let path = format!("/api/v1/projects/{project}/ui/work-items/{key}");
         request(self.port, "GET", &path, None)
             .filter(|(status, _)| *status == 200)
             .map(|(_, body)| body)
@@ -319,4 +322,62 @@ fn a_task_started_on_the_pc_is_finished_on_the_mac_while_the_pc_is_off() {
     let mut claude = pc.agent("claude-code");
     let begun = ok(&mut claude, "atm_begin", json!({ "cwd": on_pc }));
     assert!(!begun["next"].to_string().contains(&task), "{begun}");
+
+    // 反过来，从一个空目录开始：Mac 上建项目，之后才 `git init`，还没有提交过就交给 PC。
+    let fresh = d.join("mac-src").join("fresh");
+    std::fs::create_dir_all(&fresh).unwrap();
+    let mut codex = mac.agent("codex-mcp-client");
+    let begun = ok(
+        &mut codex,
+        "atm_begin",
+        json!({ "cwd": fresh, "allow_project_create": true }),
+    );
+    let (project, session) = (&begun["project"], &begun["session"]);
+    let created = ok(
+        &mut codex,
+        "atm_task_create",
+        json!({ "session": session, "items": [{ "title": "从零开始", "status": "IN_PROGRESS" }] }),
+    );
+    let task = created["refs"]["1"].as_str().unwrap().to_owned();
+    git(&fresh, &["init", "-q", "-b", "main"]);
+    std::fs::write(fresh.join("new.txt"), "half\n").unwrap();
+    git(&fresh, &["add", "-A"]);
+    ok(
+        &mut codex,
+        "atm_progress_add",
+        json!({ "session": session, "task_key": task, "summary": "写了一半" }),
+    );
+    let handed = ok(
+        &mut codex,
+        "atm_task_patch",
+        json!({ "session": session, "task_key": task, "operation": "assign", "assign_to": "PC" }),
+    );
+    assert!(handed["assigned"]["code"].is_string(), "{handed}");
+    wait("the PC has been given the new task", || {
+        pc.task(&task)
+            .is_some_and(|t| t["assignedTo"]["here"] == json!(true))
+    });
+    let above = d.join("pc-src");
+    let args = json!({ "cwd": above, "project": project });
+    let begun = ok(&mut claude, "atm_begin", args);
+    let hint = begun["assigned"][0]["code"].as_str().unwrap();
+    assert!(hint.contains("allow_project_create:true"), "{begun}");
+    let here = above.join("fresh");
+    std::fs::create_dir_all(&here).unwrap();
+    git(&here, &["init", "-q", "-b", "main"]);
+    let args = json!({
+        "cwd": here, "project": project, "session": begun["session"], "allow_project_create": true
+    });
+    let begun = ok(&mut claude, "atm_begin", args);
+    let command = begun["assigned"][0]["code"].as_str().unwrap();
+    terminal(&here, command);
+    let got = std::fs::read_to_string(here.join("new.txt")).unwrap();
+    assert_eq!(got.replace("\r\n", "\n"), "half\n");
+    // 仍然一次都没提交过；两台各有自己的项目标记，都不在代码里。
+    for place in [&fresh, &here] {
+        let status = git(place, &["status", "--porcelain", "--branch"]);
+        assert!(status.starts_with("## No commits yet on "), "{status}");
+        assert!(status.ends_with("\nA  new.txt\n"), "{status}");
+        assert!(place.join(".ayanami-task/project.json").exists());
+    }
 }

@@ -151,7 +151,8 @@ fn carried(carry: &Carry, e: &Errand, git: &Git, seen: &Seen, remote: Option<Rem
             };
         }
         Ok(Some((top, tip, base))) => {
-            match wrap(carry, e, git, &top, (tip, base), remote, &left_out) {
+            let below = (base, seen.facts.head.is_none());
+            match wrap(carry, e, git, &top, (tip, below), remote, &left_out) {
                 Ok(parcel) => {
                     return Carried {
                         tip: Some(parcel.tip),
@@ -405,7 +406,7 @@ fn wrap(
     e: &Errand,
     git: &Git,
     top: &Path,
-    (tip, base): (String, Option<String>),
+    (tip, (base, unborn)): (String, (Option<String>, bool)),
     remote: Option<Remote>,
     left_out: &[String],
 ) -> Result<Parcel, String> {
@@ -433,6 +434,7 @@ fn wrap(
         rev: format!("{ms:012x}-{}", &digest[..12]),
         tip,
         base,
+        unborn,
         repo: top
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),

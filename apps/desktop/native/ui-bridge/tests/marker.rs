@@ -1,4 +1,4 @@
-//! C-L03（04）：界面建项目也在提交之后写 marker 与 git exclude（与 Agent 入口同一个函数）。
+//! C-L03（04）：界面建项目也在提交之后写 marker（与 Agent 入口同一个函数）。
 //! 写不成不影响项目建成；回执保持 2.0 的形状（没有 `marker_written`）。
 
 mod support;

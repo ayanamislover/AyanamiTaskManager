@@ -273,7 +273,7 @@ fn print(w: &World, project_dir: &Path) -> Print {
 #[test]
 fn every_user_only_route_is_refused_without_side_effects() {
     let w = world("rest-deny");
-    // 一个有目录的项目（NS-7：marker、git exclude 都不能被动）。
+    // 一个有目录的项目（NS-7：marker 不能被动）。
     let project_dir = w.dir.join("repo");
     std::fs::create_dir_all(&project_dir).unwrap();
     let (status, text) = http(

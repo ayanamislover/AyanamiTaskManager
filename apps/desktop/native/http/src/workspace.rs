@@ -4,7 +4,7 @@
 //! - cwd → realpath（去掉 Windows 的 verbatim 前缀，与 2.x `realpathSync.native` 同形）→ `path_key`；
 //! - `.ayanami-task/project.json` marker 里的 project_id；
 //! - `git rev-parse --git-common-dir`（同一仓库的其他 worktree 归同一个项目）与 begin 的 git 上下文；
-//! - 建项目之后在用户目录写 marker 与 git `info/exclude`（不能放进写事务，失败如实报告）。
+//! - 建项目、登记目录之后在用户目录写 marker（不能放进写事务，失败如实报告）。
 //!
 //! 怎么起 git 见 [`atm_service::git`]。
 
@@ -184,7 +184,7 @@ pub fn git_context(cwd: &str) -> GitContext {
     }
 }
 
-/// 建项目之后写 marker 与 git exclude（C-L03）。`marker` 是回执里的 `marker` 对象；返回是否写成。
+/// 建项目、登记目录之后写 marker（C-L03）。`marker` 是回执里的 `marker` 对象；返回是否写成。
 pub fn write_marker(marker: &Value) -> bool {
     let (Some(dir), Some(file)) = (marker["directory"].as_str(), marker["file"].as_str()) else {
         return false;
@@ -201,25 +201,8 @@ pub fn write_marker(marker: &Value) -> bool {
     if std::fs::create_dir_all(parent).is_err() || std::fs::write(&path, text).is_err() {
         return false;
     }
-    // git exclude 只是锦上添花：不在仓库里、或写不进去，都不影响 marker 已经写成。
-    if let Some(pattern) = marker["gitExclude"].as_str()
-        && let Ok(out) = git(dir, &["rev-parse", "--git-path", "info/exclude"])
-        && let Some(exclude) = absolute(dir, &out)
-    {
-        let exclude = PathBuf::from(exclude);
-        let existing = std::fs::read_to_string(&exclude).unwrap_or_default();
-        if !existing.lines().any(|l| l.trim_end() == pattern) {
-            let sep = if existing.is_empty() || existing.ends_with('\n') {
-                ""
-            } else {
-                "\n"
-            };
-            if let Some(p) = exclude.parent() {
-                let _ = std::fs::create_dir_all(p);
-            }
-            let _ = std::fs::write(&exclude, format!("{existing}{sep}{pattern}\n"));
-        }
-    }
+    // 标记只管这台电脑，不进仓库。目录自己忽略自己：登记时还不是仓库、之后才 `git init` 的也一样。
+    let _ = std::fs::write(parent.join(".gitignore"), "*\n");
     true
 }
 
