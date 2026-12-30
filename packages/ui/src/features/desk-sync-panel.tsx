@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { AyanamiClient, DeskSkipped } from "@ayanami-task/client";
+import type { AyanamiClient, DeskSkipped, DeskStatus } from "@ayanami-task/client";
 import { useDialogs } from "../components/atm-dialogs.js";
 import { LoadingRows, MutationErrorAlert, SectionLoadError } from "../components/async-state.js";
 import type { DesktopBridge, Notify } from "../contracts.js";
-import { useI18n } from "../i18n/index.js";
+import { errorInfo, useI18n } from "../i18n/index.js";
 import { isMac } from "../hooks/platform.js";
 import { DeskEnabledView, DeskNotice, PairingCode, type ShownCode } from "./desk-sync-enabled.js";
 import { DeskConnectForm, DeskHostCode, DeskHostStart, DeskRelaySetup } from "./desk-sync-setup.js";
@@ -26,7 +26,8 @@ function useActions() {
       setPending(null);
     }
   };
-  return { pending, failure, run };
+  const forget = useCallback(() => setFailure(null), []);
+  return { pending, failure, run, forget };
 }
 
 /**
@@ -53,7 +54,7 @@ export function DeskSyncPanel({
   const dialogs = useDialogs();
   const i18n = useI18n();
   const t = i18n.t.deskSync;
-  const { pending, failure, run } = useActions();
+  const { pending, failure, run, forget } = useActions();
   const [shown, setShown] = useState<ShownCode | null>(null);
   /** 主机的 20 位码，同样只在这里。 */
   const [hostCode, setHostCode] = useState<string | null>(null);
@@ -74,6 +75,12 @@ export function DeskSyncPanel({
     if (waiting) void host();
     else setHostCode(null);
   }, [waiting]);
+
+  // 同步恢复正常了：之前那句报错已经过时。
+  const synced = data?.last?.ok === true;
+  useEffect(() => {
+    if (synced) forget();
+  }, [synced, forget]);
 
   const connect = (address: string, code: string) =>
     run("connect", async () => {
@@ -114,9 +121,16 @@ export function DeskSyncPanel({
     run("pairing", async () => show((await client.createDeskPairing()).pairingCode));
   const syncNow = () =>
     run("sync", async () => {
-      await client.syncDeskNow();
+      const failed = await client.syncDeskNow().then(
+        () => null,
+        (error: unknown) => ({ error }),
+      );
       await refresh();
-      notify(t.notify.synced);
+      if (!failed) return notify(t.notify.synced);
+      // 这一轮没成的原因状态里已经说了（对方不在时是灯和那句话），不再报一遍。
+      const last = queryClient.getQueryData<DeskStatus>(DESK_STATUS_QUERY_KEY)?.last;
+      if (last?.ok === false && last.code === errorInfo(failed.error).code) return;
+      throw failed.error;
     });
   const resume = () =>
     run("resume", async () => {

@@ -283,6 +283,8 @@ test("Windows：按地址和码连到 Mac，把任务交过去再拿回来；Mac
   const result = drawer.locator(".atm-drawer-action-result");
   await expect(result).toContainText("已交给 Mac mini，已经传到", { timeout: 20_000 });
   await expect(result).toContainText(/没提交|没推送/u);
+  // `assign` 是给 Agent 的说法，界面上没有。
+  await expect(result).not.toContainText("assign");
   await expect(drawer.locator(".atm-task-computer")).toHaveText("Mac mini");
   await expect(handTo).toHaveCount(0);
   await shoot(page, "07-handed-over-with-warning-zh-light.png");
@@ -298,8 +300,32 @@ test("Windows：按地址和码连到 Mac，把任务交过去再拿回来；Mac
   await expect(row.locator(".atm-task-computer")).toHaveText("Mac mini");
   await shootAll(browser, `#project:${code}`, "09-task-list", (p) => p);
 
-  // Mac 关了：灯是中性的「对方不在线」，没有红色报错；交任务照样能交，等它回来再传。
+  // Mac 关了：都传完了，可以关这台；这时新建的项目还没传到，就不能再这么说。点「立即同步」也不报错。
   await mac.stop();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(lamp(page)).toHaveText("对方不在线", { timeout: 20_000 });
+  const delivered = desk.getByText("Mac mini 已收到全部修改，可以关掉这台电脑");
+  await expect(delivered).toBeVisible();
+  await send(api, `${apiUrl}/projects`, {
+    name: `Mac 关着时新建 ${worker}`,
+    code: `OFF${worker}`,
+    sourcePath: null,
+  });
+  await expect(desk.getByText("还有 1 处修改没传到 Mac mini，它连上后会自动传")).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(delivered).toHaveCount(0);
+  const syncNow = desk.getByRole("button", { name: "立即同步" });
+  const refused = page.waitForResponse((response) => response.url().endsWith("/desk/sync"));
+  await syncNow.click();
+  expect((await refused).status()).toBe(409);
+  await expect(syncNow).toBeEnabled({ timeout: 20_000 });
+  await expect(desk.getByRole("alert")).toHaveCount(0);
+  await expect(lamp(page)).toHaveText("对方不在线");
+
+  // 交任务照样能交，等它回来再传。
+  await page.goto(`/#project:${code}`);
+  await page.reload();
   await row.click();
   await drawer.getByRole("button", { name: "拿回本机" }).click();
   await expect(page.getByText("已拿回本机").first()).toBeVisible();
@@ -326,9 +352,9 @@ test("Windows：按地址和码连到 Mac，把任务交过去再拿回来；Mac
   await expect(desk.getByRole("alert")).toContainText("连不上主机", { timeout: 20_000 });
   await expect(facts).toContainText(`局域网 · ${plain(address)}`);
   await mac.start();
-  await expect(desk.getByText("Mac mini 已收到全部修改，可以关掉这台电脑")).toBeVisible({
-    timeout: 60_000,
-  });
+  await expect(delivered).toBeVisible({ timeout: 60_000 });
+  // 恢复正常了，刚才那句报错跟着收起。
+  await expect(desk.getByRole("alert")).toHaveCount(0);
   await changeAddress.click();
   await addressDialog.getByRole("textbox").fill(`localhost:${hosting.port}`);
   await addressDialog.getByRole("button", { name: "保存" }).click();
