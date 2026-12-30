@@ -1322,9 +1322,9 @@ fn import_tx(
     let dir = c.artifacts_root.join(&id);
     let dir_text = path_str(&c.recorded_root.join(&id))?.to_string();
     tx.execute(
-        "UPDATE main.artifacts SET local_path = ?2 || char(92) || replace(substr(local_path, 11), '/', char(92))
+        "UPDATE main.artifacts SET local_path = ?2 || ?3 || replace(substr(local_path, 11), '/', ?3)
          WHERE project_id = ?1 AND local_path LIKE 'artifacts/%'",
-        params![id, dir_text],
+        params![id, dir_text, std::path::MAIN_SEPARATOR_STR],
     )?;
     // 原项目里还在线的 session：副本里一律关闭，不留客户端身份（见模块说明）。
     let sessions_closed = tx.execute(

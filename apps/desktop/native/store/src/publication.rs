@@ -503,6 +503,7 @@ pub fn admit(
     layout: &Layout,
     legacy: impl FnOnce() -> Quiesce,
 ) -> std::result::Result<Admission, AdmitError> {
+    atm_install_state::startup::create_root(&layout.root).map_err(AdmitError::Io)?;
     std::fs::create_dir_all(layout.runtime()).map_err(AdmitError::Io)?;
     let f = std::fs::OpenOptions::new()
         .read(true)
