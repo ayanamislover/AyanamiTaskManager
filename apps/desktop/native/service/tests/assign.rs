@@ -666,14 +666,18 @@ fn another_agent_takes_over_ahead_of_its_own_old_tasks() {
 }
 
 fn end(w: &World, session: &str) -> Written {
+    end_saying(w, session, "先到这", &[])
+}
+
+fn end_saying(w: &World, session: &str, summary: &str, next: &[&str]) -> Written {
     w.svc
         .end_session(
             &agent(),
             &w.target(Some(session)),
             EndRequest {
                 outcome: Outcome::Paused,
-                summary: "先到这".into(),
-                next: Vec::new(),
+                summary: summary.into(),
+                next: next.iter().map(|n| (*n).to_owned()).collect(),
                 release_claims: true,
                 retirement_reason: None,
                 git: None,
@@ -973,6 +977,90 @@ fn a_plain_end_hands_the_task_over_too() {
     assert!(on_b["next"].to_string().contains(&k), "{on_b}");
     patch(&p2.b, &sb, p(&k, Operation::Start));
     assert_eq!(p2.b.col(&k, "claimed_by_session_id"), sb.as_str());
+}
+
+/// 收工时说的「做到哪、下一步」跟着任务走：交接只认同一个目录，另一台的目录不可能一样。
+/// 来回几趟，每台看到的都是最近那次收工的话，不是自己上一次的。
+#[test]
+fn what_was_said_at_the_end_reaches_the_other_computer() {
+    const PC: &str = "R:\\atm";
+    const MAC: &str = "/Users/me/atm";
+    let p2 = pair("as-end-words");
+    let sa = begin_at(&p2.a, PC);
+    let k = p2.a.task("两头做");
+    patch(&p2.a, &sa, p(&k, Operation::Start));
+    say(&p2.a, &sa, &k, "表结构定了");
+    end_saying(&p2.a, &sa, "接口写完了", &["跑完 e2e 再发版", "写更新说明"]);
+    p2.sync();
+
+    let sb = begin_at(&p2.b, MAC);
+    let on_b = brief(&p2.b, &sb);
+    let words = "接口写完了\n下一步：跑完 e2e 再发版";
+    assert_eq!(on_b["next"][0], k.as_str(), "{on_b}");
+    assert_eq!(on_b["recentProgress"], words, "{on_b}");
+    // 开工之后（压缩过上下文也一样）还在。
+    patch(&p2.b, &sb, p(&k, Operation::Start));
+    assert_eq!(brief(&p2.b, &sb)["recentProgress"], words);
+    say(&p2.b, &sb, &k, "e2e 过了");
+    end_saying(&p2.b, &sb, "e2e 全绿", &["发版"]);
+    p2.sync();
+
+    // 回到第一台：自己上次写的下一步已经在那边做完了，不能再当成现在的下一步。
+    let s3 = begin_at(&p2.a, PC);
+    let on_a = brief(&p2.a, &s3);
+    assert_eq!(on_a["handoff"], Value::Null, "{on_a}");
+    assert_eq!(on_a["next"][0], k.as_str(), "{on_a}");
+    assert_eq!(on_a["recentProgress"], "e2e 全绿\n下一步：发版", "{on_a}");
+}
+
+/// 同一台上还是原来的交接：收工的话不再当成进度重复一遍，它前面那条进度照样看得到。
+#[test]
+fn the_same_computer_gets_its_handoff_as_before() {
+    let p2 = pair("as-end-same");
+    let sa = begin_at(&p2.a, "R:\\atm");
+    let k = p2.a.task("同一台接着做");
+    patch(&p2.a, &sa, p(&k, Operation::Start));
+    say(&p2.a, &sa, &k, "表结构定了");
+    end_saying(&p2.a, &sa, "接口写完了", &["跑完 e2e 再发版"]);
+    let s2 = begin_at(&p2.a, "R:\\atm");
+    let on_a = brief(&p2.a, &s2);
+    assert_eq!(on_a["handoff"]["summary"], "接口写完了", "{on_a}");
+    assert_eq!(on_a["next"][0], "跑完 e2e 再发版");
+    assert_eq!(on_a["recentProgress"], "表结构定了");
+}
+
+/// 收工的话只写给开过工、没被用户搁着的；没开同步就不写。太长时留住下一步。
+#[test]
+fn the_closing_words_only_go_where_they_help() {
+    let p2 = pair("as-end-where");
+    let sa = begin_at(&p2.a, "R:\\atm");
+    let (claimed, shelved, long) = (
+        p2.a.task("只领了"),
+        p2.a.task("用户搁着"),
+        p2.a.task("说得很长"),
+    );
+    patch(&p2.a, &sa, p(&claimed, Operation::Claim));
+    patch(&p2.a, &sa, p(&shelved, Operation::Start));
+    patch(&p2.a, &sa, p(&long, Operation::Start));
+    p2.a.exec(&format!(
+        "INSERT INTO work_item_shelf (project_id, work_item_id, state, source, at)
+         SELECT 'PA', id, 'SHELVED', 'USER', '{T0}' FROM work_items WHERE title = '用户搁着'"
+    ));
+    end_saying(&p2.a, &sa, &"总结".repeat(250), &["最后一步"]);
+    assert_eq!(told(&p2.a, &claimed), [""; 0]);
+    assert_eq!(told(&p2.a, &shelved), [""; 0]);
+    assert_eq!(p2.a.count("SELECT count(*) FROM work_item_shelf"), 1);
+    let words = told(&p2.a, &long).remove(0);
+    assert!(words.starts_with("总结总结"), "{words}");
+    assert!(words.ends_with("下一步：最后一步"), "{words}");
+    assert!(words.chars().count() <= 500, "{}", words.chars().count());
+
+    let off = world("as-end-off");
+    let s = begin_at(&off, "R:\\atm");
+    let k = off.task("单机");
+    patch(&off, &s, p(&k, Operation::Start));
+    end_saying(&off, &s, "先到这", &["接着写"]);
+    assert_eq!(told(&off, &k), [""; 0]);
 }
 
 /// 对方的会话没关闭时在这台上是占位的 ONLINE，不算在线；对账也不把交走的列成要接的。

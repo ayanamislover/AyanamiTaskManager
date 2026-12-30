@@ -630,6 +630,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
                 .map_err(db)?;
             let handoff = match (&row, &w.agent) {
                 (Some(t), Some(agent)) => {
+                    // 之后别的电脑又在上面写过进度的不给：那边已经往前走了，照旧的下一步做就是倒回去（ADR-021）。
                     let sql = format!(
                         "SELECT h.summary, h.next_action, h.checkpoint_sequence FROM handoffs h
                          JOIN agent_sessions s ON s.project_id = h.project_id AND s.id = h.from_session_id
@@ -637,6 +638,10 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
                            AND (h.to_session_id = ? OR (h.to_session_id IS NULL AND h.acknowledged_at IS NULL
                                 AND h.from_session_id IN ({src}) AND h.to_agent_id = ?))
                            AND s.agent_id = ? AND s.role = ?
+                           AND NOT EXISTS (SELECT 1 FROM progress_updates u
+                                 JOIN agent_sessions o ON o.project_id = u.project_id AND o.id = u.session_id
+                                 WHERE u.project_id = h.project_id AND u.work_item_id = h.work_item_id
+                                   AND u.created_at > h.created_at AND o.origin_site IS NOT NULL)
                          ORDER BY CASE WHEN h.to_session_id IS NOT NULL THEN 0 ELSE 1 END,
                                   h.checkpoint_sequence DESC, h.created_at DESC LIMIT 1",
                         src = if sources.is_empty() {
@@ -720,11 +725,16 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
             {
                 task["review"] = review;
             }
+            // 收工的话已经在 `handoff` 里时，给它前面那条。
+            let told = handoff.as_ref().map(|h| {
+                let text = |k: &str| h[k].as_str().unwrap_or_default().to_owned();
+                crate::session::closing_note(&text("summary"), &text("nextAction"))
+            });
             let recent: Option<String> = tx
                 .query_row(
-                    "SELECT summary FROM progress_updates WHERE project_id = ?1 AND work_item_id = ?2
+                    "SELECT summary FROM progress_updates WHERE project_id = ?1 AND work_item_id = ?2 AND summary IS NOT ?3
                      ORDER BY created_at DESC, id DESC LIMIT 1",
-                    params![pid, t.id],
+                    params![pid, t.id, told],
                     |r| r.get(0),
                 )
                 .optional()
@@ -854,7 +864,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     m.insert("records".into(), Value::Array(records));
     m.insert("currentTask".into(), current_task);
     m.insert("handoff".into(), handoff.unwrap_or(Value::Null));
-    // 进展最多 500 字，交接说明再加一行代码状态；更长的只会是用户的回复，已经另列在 `replies` 里。
+    // 进展最多 500 字，交接说明再加一行代码状态；更长的只会是用户的回复，这台上的另列在 `replies` 里。
     let recent = recent.map(|r| {
         if r.chars().count() > crate::work::assign::HANDOFF_CHARS {
             crate::work::reply::clip(&r, 100)

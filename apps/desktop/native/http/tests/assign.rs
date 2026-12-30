@@ -308,6 +308,57 @@ fn a_live_claim_on_the_other_computer_says_how_long_to_wait() {
     ok(&patch(&w, &mine, r["assigned"]["next"].clone()));
 }
 
+/// 正常收工：另一台开工的回执里就有「做到哪、下一步」，项目里别的东西再多也不用另查。
+#[test]
+fn the_closing_words_are_in_the_other_computers_begin_receipt() {
+    let w = world("assign-end");
+    join(&w, 1);
+    ok(&patch(
+        &w,
+        &w.session,
+        json!({"task_key": w.task, "operation": "start"}),
+    ));
+    let more: Vec<Value> = (0..12)
+        .map(|i| json!({"title": format!("还没做的第 {i} 个任务，标题有正常那么长")}))
+        .collect();
+    ok(&call(
+        &w,
+        "core",
+        "atm_task_create",
+        json!({"session": w.session, "items": more}),
+    ));
+    ok(&call(
+        &w,
+        "core",
+        "atm_end",
+        json!({
+            "session": w.session, "outcome": "paused",
+            "summary": "接口写完了，单测全绿；e2e 只跑了一半，剩设置页那几条。",
+            "next": ["先把设置页的 e2e 跑完，再改更新说明"],
+        }),
+    ));
+    // 当作是从 2 号机同步来的。
+    exec(
+        &w,
+        &format!(
+            "UPDATE agent_sessions SET origin_site = 2, cwd = '/Users/me/atm' WHERE id = '{}'",
+            w.session
+        ),
+    );
+    let r = ok(&call(
+        &w,
+        "core",
+        "atm_begin",
+        json!({"agent_id": "claude-code", "project": w.project, "cwd": w.dir.display().to_string()}),
+    ));
+    assert_eq!(r["next"][0], json!(w.task), "{r}");
+    assert_eq!(
+        r["recentProgress"],
+        "接口写完了，单测全绿；e2e 只跑了一半，剩设置页那几条。\n下一步：先把设置页的 e2e 跑完，再改更新说明",
+        "{r}"
+    );
+}
+
 /// 交过来的任务在 begin 回执里就看得全：说明写满了也不挤掉 `next`，不用再调一次 brief。
 #[test]
 fn a_full_note_fits_the_begin_receipt() {
