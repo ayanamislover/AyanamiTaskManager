@@ -386,6 +386,31 @@ fn unusable_backups_are_listed_with_the_reason_and_refused_without_changes() {
     );
 }
 
+/// Finder 打开附件目录会写进 `.DS_Store`：不进备份，也不让备份好的那份对不上清单。
+#[test]
+#[cfg(not(windows))]
+fn finder_files_among_the_attachments_do_not_spoil_a_backup() {
+    let w = world("finder");
+    let litter = |artifacts: &Path| {
+        for dir in [artifacts.to_path_buf(), artifacts.join("PA")] {
+            std::fs::write(dir.join(".DS_Store"), "finder").unwrap();
+        }
+    };
+    litter(&w.layout.data().join("artifacts"));
+    let store = Store::open(&w.layout.database(), Config::default()).unwrap();
+    let info = create_backup(&store, &w.layout.root.join("backups"), "MANUAL", T1).unwrap();
+    let kept = info.dir.join("artifacts");
+    let copied = tree(&kept);
+    assert_eq!(copied.len(), 2, "{copied:?}");
+    litter(&kept);
+    atm_store::backup::verify_backup(&store, &info.id).unwrap();
+    drop(store);
+    let listed = recover::candidates(&w.layout).unwrap();
+    assert!(listed.iter().all(|c| c.problem.is_none()), "{listed:?}");
+    recover::recover(&w.layout, &info.id, options()).unwrap();
+    assert_eq!(tree(&w.layout.data().join("artifacts")), copied);
+}
+
 #[test]
 fn an_interrupted_recovery_resumes_with_the_same_backup() {
     for step in [Step::Staged, Step::Quarantined] {
