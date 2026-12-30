@@ -148,7 +148,7 @@ describe("有代码没带过去", () => {
   });
 
   it("服务端没叫 Agent 再交一次时，原话照旧", () => {
-    const left = "没带过去：.env（像密钥）。那台要用就另外拷";
+    const left = "没带过去：.env（像密钥）。那台要用就另外带过去";
     expect(warning(left)).toBe(`<p>${left}</p>`);
     expect(warning(left, "en")).not.toContain("Commit and push");
   });

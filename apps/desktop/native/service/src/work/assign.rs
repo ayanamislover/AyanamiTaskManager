@@ -42,6 +42,8 @@ pub struct GitFacts {
     pub unpushed: Option<bool>,
     /// 那台拿不到的部分带过去了没有；没有这样的部分是 `None`。
     pub code: Option<Carried>,
+    /// 看的是哪个目录。
+    pub dir: Option<String>,
 }
 
 impl GitFacts {
@@ -112,21 +114,26 @@ impl GitFacts {
         }
         (!code.left_out.is_empty()).then(|| {
             format!(
-                "没带过去：{}。那台要用就另外拷",
+                "没带过去：{}。那台要用就另外带过去",
                 super::reply::clip(&code.left_out.join("、"), 1000)
             )
         })
     }
 
-    /// 回执里说代码带上了。上传完之前关机，那台就拿不到。
+    /// 回执里说代码带上了，看的是哪个目录：中途换过工作区的，看它就知道带的是不是手上这一份。上传完之前关机，那台就拿不到。
     fn carried(&self) -> Option<String> {
-        let code = self.code.as_ref().filter(|c| c.tip.is_some())?;
-        let what = match &self.missing()[..] {
+        let dir = self.dir.as_deref()?;
+        let missing = self.missing();
+        let Some(code) = self.code.as_ref().filter(|c| c.tip.is_some()) else {
+            let clean = missing.is_empty() && self.code.is_none() && self.unpushed.is_some();
+            return clean.then(|| format!("没有要带的：{dir} 里都已提交并推送"));
+        };
+        let what = match &missing[..] {
             [] => "代码".to_owned(),
             missing => missing.join("、"),
         };
         Some(format!(
-            "{what}随任务带过去（{} KB）：那台收到之前别关机",
+            "{what}随任务带过去（{} KB，来自 {dir}）：那台收到之前别关机",
             code.size.div_ceil(1024)
         ))
     }

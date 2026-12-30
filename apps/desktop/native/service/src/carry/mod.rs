@@ -129,9 +129,6 @@ pub struct Outgoing {
     pub dir: String,
     /// 送到了，或者太大没送（留着只为清掉 ref）。
     pub sent: bool,
-    /// 没带上的文件：交回来时收拾工作树，不能把它们一起收走。
-    #[serde(default)]
-    pub left: Vec<String>,
 }
 
 /// `<数据目录>/sync/handoff` 里的文件。每份两个：`<名字>.json` 是说明，后写，它在就是齐了；`<名字>.bundle` 是代码包。
@@ -331,23 +328,14 @@ impl Carry {
     }
 
     /// 收到的这一份怎么取。取之前工作树要干净：还有没提交的改动时直接切换，撞上的会被 git 拒绝，没撞上的（那台已经改了名、
-    /// 删掉的）就悄悄留下来，混进取来的代码里。
-    fn command(&self, p: &Parcel, repo: &Repo) -> String {
+    /// 删掉的）就悄悄留下来，混进取来的代码里。只看工作树现在的样子，不看是不是从这里交出去的：那条记录会过期。
+    fn command(&self, p: &Parcel, repo: &Path) -> String {
         let take = command(p, &self.in_stem(p).with_extension("bundle"), repo);
-        // 这台交出去过的没提交的改动，还在工作树里。
-        let mine = self.outgoing().unwrap_or_default().into_iter();
-        let mine = mine.filter(|o| o.parcel.project == p.project && o.parcel.base.is_some());
-        // 同一个项目可能从几个工作区交出去过：先看从这一个交的。
-        let top = Git::new(repo.dir(), LOOK).line(&["rev-parse", "--show-toplevel"]);
-        let top = top.ok().map(PathBuf::from);
-        let from = |o: &Outgoing| {
-            let here = top.as_deref() == Some(Path::new(&o.dir));
-            (here, o.parcel.rev.clone())
-        };
-        let left = mine.max_by_key(from).map(|o| o.left);
-        match dirty(repo, left.as_deref()) {
-            true => format!("{}。再取：{take}", put_away(repo, left.as_deref())),
-            false => take,
+        let first = [put_away(p, repo), stays_behind(p, repo)];
+        let first: Vec<String> = first.into_iter().flatten().collect();
+        match first.is_empty() {
+            true => take,
+            false => format!("{}。再取：{take}", first.join("。")),
         }
     }
 }
@@ -369,52 +357,28 @@ fn quote(s: &str) -> String {
     format!("{q}{s}{q}")
 }
 
-/// 这台上放这个项目代码的仓库：会话就开在里面，或者是登记过的（会话开在别处）。
-enum Repo {
-    Here(PathBuf),
-    At(PathBuf),
-}
-
-impl Repo {
-    fn dir(&self) -> &Path {
-        let (Repo::Here(dir) | Repo::At(dir)) = self;
-        dir
-    }
-}
-
 /// 命令里的路径。git 在 Windows 上也认正斜杠，而反斜杠在 bash 里会被吃掉。
 fn path(dir: &Path) -> String {
     quote(&dir.display().to_string().replace('\\', "/"))
 }
 
-/// 命令里的 git，写明在哪个仓库。
-fn git_in(repo: &Repo) -> String {
-    match repo {
-        Repo::Here(_) => "git".to_owned(),
-        Repo::At(dir) => format!("git -C {}", path(dir)),
-    }
+/// 命令里的 git，总写明在哪个仓库：Agent 的终端不一定就在会话的目录里。
+fn git_in(repo: &Path) -> String {
+    format!("git -C {}", path(repo))
 }
 
-/// 快照在这个仓库里取过了。只看仓库里的样子，不看任务开没开工、写没写进度：开工的先后、一次开几个，都说明不了代码取没取。
+/// 取过的都记在这个 ref 的 reflog 里，新的在前；取代码的那条命令自己记（[`command`]）。整个仓库一份：在哪个工作区里取的都算，那个
+/// 工作区、那个分支后来删了也还在。
+const TAKEN: &str = "refs/atm/taken";
+
+/// 快照在这个仓库里取过了。只看仓库里记着的，不看任务开没开工、写没写进度：开工的先后、一次开几个，都说明不了代码取没取。
 ///
-/// 切换过去的那一刻，HEAD 到过快照，记在 reflog 里；被拒了就没有，得再跑一遍。之后分支删了、合并了、改名了都不影响。各个工作区的
-/// reflog 是分开的，在别的工作区里取的看分支：它离开了快照，或者正在哪个工作区里开着。
-fn taken(repo: &Repo, tip: &str) -> bool {
-    let git = Git::new(repo.dir(), LOOK);
-    let short: String = tip.chars().take(7).collect();
-    let branch = format!("refs/heads/handoff/*-{short}");
-    let any = |args: &[&str], is: &dyn Fn(&str) -> bool| {
-        git.line(args).is_ok_and(|out| out.lines().any(is))
-    };
-    any(&["reflog", "show", "--format=%H", "HEAD"], &|at| at == tip)
-        || any(
-            &[
-                "for-each-ref",
-                "--format=%(objectname)%(worktreepath)",
-                &branch,
-            ],
-            &|at| at != tip,
-        )
+/// 没照着整条命令做、自己切换过去的，看 HEAD 到没到过；被拒了就没有，得再跑一遍。本来就有的提交也算。
+fn taken(git: &Git, tip: &str) -> bool {
+    [TAKEN, "HEAD"].iter().any(|at| {
+        git.line(&["reflog", "show", "--format=%H", at])
+            .is_ok_and(|out| out.lines().any(|at| at == tip))
+    })
 }
 
 /// 这台上找不到这个项目的仓库：不替 Agent 猜该建在哪、已有的同名目录是不是它，请它准备好，再在里面 `atm_begin`。那一次把目录
@@ -438,70 +402,62 @@ fn no_repo(p: &Parcel, code: &str, session: Option<&str>) -> String {
     )
 }
 
-/// 工作树里有没提交的改动。这台交出去过的（`left` 是当初没带走、留在原地的），没跟踪的文件也算；没交出去过的只看跟踪着的，
-/// 别的是这台自己的。查不出来时，交出去过的当作有：收一次空的不碍事，漏掉的会悄悄留下。
-fn dirty(repo: &Repo, left: Option<&[String]>) -> bool {
-    let untracked = match left {
-        Some(_) => "--untracked-files=all",
-        None => "--untracked-files=no",
+/// 工作树里有没提交的改动时，取之前怎么收起来。没跟踪的也算；交出去时不会带的（`.env` 之类）留在原地：收了程序就跑不起来。名字在哪种
+/// shell 里拼不进命令、或太多时，只说要留下哪些。
+///
+/// 这些改动那台是不是已经有，这里说不准（交出去之后又改的、另一个任务的就没有），所以收好以后请它自己对一下。
+fn put_away(p: &Parcel, repo: &Path) -> Option<String> {
+    let git = git_in(repo);
+    let Ok(left) = snapshot::loose(&Git::new(repo, LOOK)) else {
+        return Some(format!(
+            "先看一眼 {git} status：有没提交的改动就 stash 起来"
+        ));
     };
-    // 子模块里的收不走，不算。
-    let args = [
-        "status",
-        "--porcelain",
-        "-z",
-        "--no-renames",
-        "--ignore-submodules=all",
-        untracked,
-    ];
-    let left = left.unwrap_or_default();
-    // `XY 路径`
-    let kept = |line: &str| {
-        line.get(3..)
-            .is_none_or(|path| left.iter().any(|l| l == path))
-    };
-    match Git::new(repo.dir(), LOOK).run(&args, b"", 1 << 20) {
-        Ok(out) => !out.text().split('\0').all(kept),
-        Err(_) => untracked == "--untracked-files=all",
-    }
+    Some(stash(&git, &p.key, &left?))
 }
 
-/// 取之前怎么把没提交的改动收起来。没带走的文件（`.env` 之类）不收：收了程序就跑不起来。名字在哪种 shell 里拼不进命令、或太多
-/// 时，只说要留下哪些。
-fn put_away(repo: &Repo, left: Option<&[String]>) -> String {
-    let git = git_in(repo);
-    let Some(left) = left else {
-        return format!("那个仓库里还有没提交的改动，先提交，或 {git} stash");
-    };
+fn stash(git: &str, key: &str, left: &[String]) -> String {
+    let name = format!("atm {}", safe(key));
     // 外面是双引号：单引号在里面是普通字符，弯的双引号 PowerShell 也认。
     let plain = |p: &String| !p.contains(|c: char| c.is_control() || "\"“”„`$\\".contains(c));
-    let how = if left.len() > 20 || !left.iter().all(plain) {
-        format!(
-            "stash 起来（当初没带走的留在原地：{}）",
+    let mut how = format!("{git} stash push -u -m \"{name}\"");
+    if left.len() > 20 || !left.iter().all(plain) {
+        how = format!(
+            "stash 起来，取名 {name}（留在原地别收：{}）",
             crate::work::reply::clip(&left.join("、"), 1000)
-        )
-    } else {
-        let mut stash = format!("{git} stash push -u");
-        if !left.is_empty() {
-            stash += " -- \":/\"";
-        }
+        );
+    } else if !left.is_empty() {
+        how += " -- \":/\"";
         for path in left {
-            stash += &format!(" \":(top,exclude,literal){path}\"");
+            how += &format!(" \":(top,exclude,literal){path}\"");
         }
-        stash
-    };
+    }
     format!(
-        "当初从这里交出去的改动还在，那台的代码里已经有，先收起来：{how}；别提交它们，交出去之后又在这里改的，取完从这个 stash 里按文件拿回来"
+        "工作树里有没提交的改动，先收起来：{how}；别提交它们，取来的代码里多半已经有了。取完对一下名叫 {name} 的 stash，只有这里才有的再拿回来"
     )
+}
+
+/// 现在的分支上有、取来的那一份里没有的提交：切过去以后它们留在原来的分支上，要说一声。
+fn stays_behind(p: &Parcel, repo: &Path) -> Option<String> {
+    let git = Git::new(repo, LOOK);
+    let theirs = p.base.as_deref().unwrap_or(&p.tip);
+    // 这里没有那个提交就比不出来。
+    let more = git.line(&["rev-list", "--max-count=1", "HEAD", "--not", theirs]);
+    more.ok().filter(|out| !out.is_empty())?;
+    let branch = git.line(&["symbolic-ref", "-q", "--short", "HEAD"]).ok()?;
+    Some(format!(
+        "{branch} 上有取来的那一份里没有的提交：切过去以后它们还在 {branch} 上，要一起用就再合并"
+    ))
 }
 
 /// 一条命令把代码取成与那台一样的状态：一个新分支，没提交的改动仍然没提交（都已暂存）。
 ///
 /// 几步之间用 `;`：Windows 自带的 PowerShell 5.1 不认 `&&`。所以每一步都写成「前一步没成就什么也做不了」：不用 `cd`，仓库
-/// 都写明，免得它没成时后面的落在别的仓库里；分支由取的那一步建；最后一步只在 HEAD 就是快照时才退回去。切换没成时分支还停
+/// 都写明，免得它没成时后面的落在别的仓库里；分支由取的那一步建；切换之后记下 HEAD 到了哪（[`TAKEN`]），没切换成记的就不是
+/// 快照；最后一步只在 HEAD 就是快照时才退回去。切换没成时分支还停
 /// 在快照上，内容都在，以后只切换过去、或整条再跑都行。取的时候不让 git 顺手在后台整理仓库：它删掉空的对象目录，紧接着的
 /// 命令正要往里写就会失败（macOS 上 170 次里有一次）。被忽略的文件（多半是这台自己的配置）git 默认直接盖掉，这里不许。
-fn command(p: &Parcel, bundle: &Path, repo: &Repo) -> String {
+fn command(p: &Parcel, bundle: &Path, repo: &Path) -> String {
     let short = |sha: &str, n: usize| sha.chars().take(n).collect::<String>();
     let branch = format!("handoff/{}-{}", safe(&p.key), short(&p.tip, 7));
     let git = git_in(repo);
@@ -516,6 +472,7 @@ fn command(p: &Parcel, bundle: &Path, repo: &Repo) -> String {
         reference(&p.key)
     ));
     steps.push(format!("{git} switch --no-overwrite-ignore {branch}"));
+    steps.push(format!("{git} update-ref --create-reflog {TAKEN} HEAD"));
     if let Some(base) = &p.base {
         steps.push(format!(
             "{git} update-ref HEAD {} {}",
@@ -525,6 +482,14 @@ fn command(p: &Parcel, bundle: &Path, repo: &Repo) -> String {
     }
     steps.join("; ")
 }
+
+/// `WITH RECURSIVE` 里的一项：任务自己和它上面的各层。`?1` 是项目，`?2` 是任务。
+const LINE_SQL: &str = "line(id) AS (
+               VALUES (?2)
+               UNION
+               SELECT w.parent_id FROM line JOIN work_items w ON w.project_id = ?1 AND w.id = line.id
+                WHERE w.parent_id IS NOT NULL
+             )";
 
 /// 任务最近一次指定电脑时点名的快照；跟着父任务走的，看父任务那一次。
 struct Named {
@@ -537,19 +502,14 @@ struct Named {
 
 fn named(c: &Connection, project: &str, task: &str) -> rusqlite::Result<Option<Named>> {
     let row = c
-        .prepare_cached(
-            "WITH RECURSIVE line(id) AS (
-               VALUES (?2)
-               UNION
-               SELECT w.parent_id FROM line JOIN work_items w ON w.project_id = ?1 AND w.id = line.id
-                WHERE w.parent_id IS NOT NULL
-             )
+        .prepare_cached(&format!(
+            "WITH RECURSIVE {LINE_SQL}
              SELECT e.aggregate_id, json_extract(e.payload_json, '$.snapshot'),
                     NULLIF(json_extract(e.payload_json, '$.site'), (SELECT site FROM sync_space))
              FROM events e
              WHERE e.project_id = ?1 AND e.type = 'work.assigned' AND e.aggregate_id IN (SELECT id FROM line)
              ORDER BY e.seq DESC LIMIT 1",
-        )?
+        ))?
         .query_row([project, task], |r| {
             let tip: Option<String> = r.get(1)?;
             Ok(tip.map(|tip| {
@@ -583,7 +543,10 @@ pub(crate) fn to_take(
         return Ok(None);
     };
     let repo = places(c, project, session, None, None)?.repo();
-    if repo.as_ref().is_some_and(|repo| taken(repo, &n.tip)) {
+    if repo
+        .as_deref()
+        .is_some_and(|repo| taken(&Git::new(repo, LOOK), &n.tip))
+    {
         return Ok(None);
     }
     let carry = Carry::at(Path::new(c.path().unwrap_or_default()));
@@ -617,29 +580,20 @@ struct Errand {
     /// 这台有过它的代码：登记过仓库，或者收到过另一台带来的。同步来、还没登记过仓库、会话又开在哪个仓库里的也算：
     /// 说不准那是不是它的仓库，要说一声。
     had_code: bool,
-    /// 另一台带来过的快照，这个项目的都在。
-    came: Vec<String>,
-    /// 其中这个任务最近一次带来的，里面有没提交的改动：那台的工作树里还留着它们。
-    owed: Option<String>,
+    /// 这个任务（或它的父任务）从那台带来的快照。
+    came: Option<String>,
 }
 
 /// 这个项目的代码可能在哪些目录里，第一个在仓库里的算。交出去、取回来、收工时看状态，都问这里。
 struct Places {
     dirs: Vec<PathBuf>,
-    /// 头一个是调用方自己的会话。
-    own: bool,
     /// 有会话开在别的仓库里。
     elsewhere: bool,
 }
 
 impl Places {
-    fn repo(self) -> Option<Repo> {
-        let mut dirs = self.dirs.into_iter().enumerate();
-        let (i, dir) = dirs.find(|(_, dir)| in_repo(dir))?;
-        Some(match i == 0 && self.own {
-            true => Repo::Here(dir),
-            false => Repo::At(dir),
-        })
+    fn repo(self) -> Option<PathBuf> {
+        self.dirs.into_iter().find(|dir| in_repo(dir))
     }
 }
 
@@ -658,22 +612,22 @@ fn places(
     task: Option<&str>,
 ) -> rusqlite::Result<Places> {
     let known = crate::project::known(c, project)?;
-    // 目录、当时在哪个仓库、是不是调用方自己的、那个仓库是不是别的项目的。
-    let sessions: Vec<(String, Option<String>, bool, bool)> = c
+    // 目录、当时在哪个仓库、那个仓库是不是别的项目的。
+    let sessions: Vec<(String, Option<String>, bool)> = c
         .prepare_cached(
             "WITH who(rank, id) AS (
                VALUES (0, ?2), (1, ?3), (2, (SELECT session_id FROM progress_updates
                                               WHERE project_id = ?1 AND work_item_id = ?4 AND session_id IS NOT NULL
                                               ORDER BY created_at DESC, id DESC LIMIT 1))
              )
-             SELECT s.cwd, s.git_common_dir, who.rank = 0,
+             SELECT s.cwd, s.git_common_dir,
                     EXISTS (SELECT 1 FROM project_paths WHERE project_id <> ?1 AND git_common_dir = s.git_common_dir)
              FROM who JOIN agent_sessions s ON s.project_id = ?1 AND s.id = who.id
               WHERE s.origin_site IS NULL AND s.cwd IS NOT NULL
              ORDER BY who.rank",
         )?
         .query_map(params![project, session, holder, task], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let settled = is_synced(c, project)?
@@ -690,12 +644,10 @@ fn places(
     };
     let mut out = Places {
         dirs: Vec::new(),
-        own: false,
         elsewhere: false,
     };
-    for (cwd, repo, own, theirs) in &sessions {
+    for (cwd, repo, theirs) in &sessions {
         if ours(cwd, repo, *theirs) {
-            out.own |= *own;
             out.dirs.push(PathBuf::from(cwd));
         } else {
             // 开工以后才 `git init` 的，会话上还没有记。
@@ -753,36 +705,32 @@ fn errand(
         return Ok(None);
     };
     let places = places(c, project, session, holder.as_deref(), Some(&task)).map_err(db)?;
-    let came: Vec<String> = c
-        .prepare_cached(&format!(
-            "SELECT DISTINCT json_extract(e.payload_json, '$.snapshot') FROM events e
-              WHERE e.project_id = ?1 AND e.type = 'work.assigned'
-                AND json_extract(e.payload_json, '$.snapshot') IS NOT NULL AND NOT {OURS_SQL}"
-        ))
-        .and_then(|mut q| q.query_map([project], |r| r.get(0))?.collect())
-        .map_err(db)?;
-    let bound: bool = c
+    let had_code = c
         .query_row(
-            "SELECT EXISTS (SELECT 1 FROM project_paths WHERE project_id = ?1 AND git_common_dir IS NOT NULL)",
-            [project],
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM project_paths WHERE project_id = ?1 AND git_common_dir IS NOT NULL)
+                     OR EXISTS (SELECT 1 FROM events e WHERE e.project_id = ?1 AND e.type = 'work.assigned'
+                                   AND json_extract(e.payload_json, '$.snapshot') IS NOT NULL AND NOT {OURS_SQL})
+                     OR ?2"
+            ),
+            params![project, places.elsewhere && is_synced(c, project).map_err(db)?],
             |r| r.get(0),
         )
         .map_err(db)?;
-    let had_code =
-        bound || !came.is_empty() || places.elsewhere && is_synced(c, project).map_err(db)?;
-    let last = named(c, project, &task).map_err(db)?;
+    let line: Vec<String> = c
+        .prepare_cached(&format!("WITH RECURSIVE {LINE_SQL} SELECT id FROM line"))
+        .and_then(|mut q| q.query_map([project, &task], |r| r.get(0))?.collect())
+        .map_err(db)?;
     let received = Carry::at(Path::new(c.path().unwrap_or_default())).received();
-    let owed = last.filter(|n| n.from.is_some()).and_then(|n| {
-        let mut received = received.unwrap_or_default().into_iter();
-        received
-            .find(|p| p.project == project && p.task == n.task && p.tip == n.tip)
-            .filter(|p| p.base.is_some())
-            .map(|p| p.tip)
-    });
+    let came = received
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.project == project && line.contains(&p.task))
+        .max_by(|a, b| a.rev.cmp(&b.rev))
+        .map(|p| p.tip);
     Ok(Some(Errand {
         had_code,
         came,
-        owed,
         places: places.dirs,
         project: project.to_owned(),
         task,
@@ -991,14 +939,15 @@ mod tests {
 
     /// 有一个名字拼不进命令、或太多了：不给一条会漏掉几个的命令，说清哪些要留下。
     #[test]
-    fn every_file_that_stayed_behind_is_accounted_for() {
+    fn every_file_that_stays_is_accounted_for() {
         let say = |left: &[&str]| {
             let left: Vec<String> = left.iter().map(|s| (*s).to_owned()).collect();
-            put_away(&Repo::At("/Users/me/a b".into()), Some(&left))
+            stash("git -C \"/Users/me/a b\"", "ATM-T-1", &left)
         };
-        assert!(say(&[]).contains("先收起来：git -C \"/Users/me/a b\" stash push -u；"));
+        let bare = "先收起来：git -C \"/Users/me/a b\" stash push -u -m \"atm ATM-T-1\"；";
+        assert!(say(&[]).contains(bare));
         let said = say(&[".env", "Bob's [x] 证书.pem"]);
-        let want = "stash push -u -- \":/\" \":(top,exclude,literal).env\" \":(top,exclude,literal)Bob's [x] 证书.pem\"；";
+        let want = "-m \"atm ATM-T-1\" -- \":/\" \":(top,exclude,literal).env\" \":(top,exclude,literal)Bob's [x] 证书.pem\"；";
         assert!(said.contains(want), "{said}");
         for odd in ["a“; calc; ”", "$HOME/.env"] {
             let said = say(&[".env", odd]);
@@ -1006,39 +955,30 @@ mod tests {
             assert!(said.contains(".env") && said.contains(odd), "{said}");
         }
         assert!(!say(&[".env"; 21]).contains("stash push"));
-        // 没从这里交出去过：不替用户决定。
-        assert!(put_away(&Repo::Here("/a".into()), None).ends_with("先提交，或 git stash"));
     }
 
-    /// 查不出工作树的样子：交出去过改动的，照样先请它收起来。
+    /// 查不出工作树的样子：不当作干净的。
     #[test]
     fn a_work_tree_that_cannot_be_read_is_not_called_clean() {
-        let nowhere = Repo::Here("/nowhere/at all".into());
-        assert!(dirty(&nowhere, Some(&[])));
-        assert!(!dirty(&nowhere, None));
+        let said = put_away(&parcel(), Path::new("/nowhere/at all")).unwrap();
+        let want = "先看一眼 git -C \"/nowhere/at all\" status";
+        assert!(said.starts_with(want), "{said}");
     }
 
     #[test]
     fn the_command_fits_what_this_computer_has() {
         let p = parcel();
-        let take = |git: &str| {
-            format!(
-                "{git} fetch --no-auto-gc \"/Users/a b/中文/ATM-T-1.bundle\" refs/atm/handoff/ATM-T-1:refs/heads/handoff/ATM-T-1-aaaaaaa; \
-                 {git} switch --no-overwrite-ignore handoff/ATM-T-1-aaaaaaa; \
-                 {git} update-ref HEAD bbbbbbbbbbbb aaaaaaaaaaaa"
-            )
-        };
         let file = Path::new("/Users/a b/中文/ATM-T-1.bundle");
+        // 每一步都写明是哪个仓库。
+        let git = "git -C \"C:/src/a b\"";
         assert_eq!(
-            command(&p, file, &Repo::Here("/src/a".into())),
-            format!("git fetch --all --no-auto-gc; {}", take("git"))
-        );
-        // 会话开在别处：每一步都写明是哪个仓库。
-        assert_eq!(
-            command(&p, file, &Repo::At(r"C:\src\a b".into())),
+            command(&p, file, Path::new(r"C:\src\a b")),
             format!(
-                "git -C \"C:/src/a b\" fetch --all --no-auto-gc; {}",
-                take("git -C \"C:/src/a b\"")
+                "{git} fetch --all --no-auto-gc; \
+                 {git} fetch --no-auto-gc \"/Users/a b/中文/ATM-T-1.bundle\" refs/atm/handoff/ATM-T-1:refs/heads/handoff/ATM-T-1-aaaaaaa; \
+                 {git} switch --no-overwrite-ignore handoff/ATM-T-1-aaaaaaa; \
+                 {git} update-ref --create-reflog refs/atm/taken HEAD; \
+                 {git} update-ref HEAD bbbbbbbbbbbb aaaaaaaaaaaa"
             )
         );
         let alone = Parcel {
@@ -1048,11 +988,15 @@ mod tests {
             repo: "../a$tm".into(),
             ..p.clone()
         };
+        let git = "git -C \"/src/a\"";
         assert_eq!(
-            command(&alone, file, &Repo::Here("/src/a".into())),
-            "git fetch --no-auto-gc \"/Users/a b/中文/ATM-T-1.bundle\" \
-             refs/atm/handoff/ATM-T-1:refs/heads/handoff/ATM-T-1-aaaaaaa; \
-             git switch --no-overwrite-ignore handoff/ATM-T-1-aaaaaaa"
+            command(&alone, file, Path::new("/src/a")),
+            format!(
+                "{git} fetch --no-auto-gc \"/Users/a b/中文/ATM-T-1.bundle\" \
+                 refs/atm/handoff/ATM-T-1:refs/heads/handoff/ATM-T-1-aaaaaaa; \
+                 {git} switch --no-overwrite-ignore handoff/ATM-T-1-aaaaaaa; \
+                 {git} update-ref --create-reflog refs/atm/taken HEAD"
+            )
         );
 
         // 这台还没有仓库：说清放好以后在里面开工。

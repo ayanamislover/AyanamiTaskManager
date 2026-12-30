@@ -8,8 +8,8 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::{
-    Carried, Carry, Errand, MAX_BUNDLE, Outgoing, Parcel, Remote, bundle_head, private_dir,
-    reference, sha256_hex,
+    Carried, Carry, Errand, MAX_BUNDLE, Outgoing, Parcel, Remote, TAKEN, bundle_head, private_dir,
+    reference, sha256_hex, taken,
 };
 use crate::git::{Git, GitError, STATUS, changed, parse_status};
 use crate::work::GitFacts;
@@ -34,7 +34,7 @@ pub(super) fn pack(carry: &Carry, e: &Errand) -> Option<GitFacts> {
         match remote(&git) {
             Err(GitError::NotGit) => None,
             Err(GitError::Failed(line)) if line.is_empty() => None,
-            remote => Some((git, remote)),
+            remote => Some((git, remote, place)),
         }
     });
     let lost = |why: String, how: String| GitFacts {
@@ -44,7 +44,7 @@ pub(super) fn pack(carry: &Carry, e: &Errand) -> Option<GitFacts> {
         }),
         ..GitFacts::default()
     };
-    let Some((git, remote)) = found else {
+    let Some((git, remote, place)) = found else {
         let how =
             "在仓库目录里 atm_begin(cwd, project, allow_project_create:true) 后再发一次这个 assign"
                 .to_owned();
@@ -59,7 +59,7 @@ pub(super) fn pack(carry: &Carry, e: &Errand) -> Option<GitFacts> {
             return Some(lost(why(e), how));
         }
     };
-    Some(match look(&git, remote.as_ref()) {
+    let mut facts = match look(&git, remote.as_ref()) {
         // 没有提交可以垫在下面，到那台就分不出哪些是没提交的，交回来也没法收拾。
         Ok(seen) if seen.facts.head.is_none() && seen.facts.uncommitted > 0 => GitFacts {
             code: Some(Carried {
@@ -72,19 +72,27 @@ pub(super) fn pack(carry: &Carry, e: &Errand) -> Option<GitFacts> {
             ..seen.facts
         },
         Ok(mut seen) => {
-            // HEAD 到过哪些提交，新的在前：那台带来的，在这里取过才算接在它后面。
-            let been = git.line(&["reflog", "show", "--format=%H", "HEAD"]);
-            let been = been.unwrap_or_default();
-            let mut taken = been.lines().filter(|at| e.came.iter().any(|c| c == at));
-            seen.owed = taken.clone().any(|at| Some(at) == e.owed.as_deref());
-            seen.after = taken.next().map(str::to_owned);
-            if seen.facts.uncommitted > 0 || seen.away || seen.owed {
+            let something = seen.facts.uncommitted > 0 || seen.away;
+            seen.after = git
+                .line(&["reflog", "show", "--format=%H", TAKEN])
+                .ok()
+                .and_then(|out| out.lines().next().map(str::to_owned));
+            let came = e.came.as_deref().map(|tip| (tip, taken(&git, tip)));
+            seen.owed = matches!(came, Some((_, true)));
+            seen.aside = other_branches(&git, &e.key, e.came.as_deref());
+            if something && matches!(came, Some((_, false))) {
+                let line = "那台当初随这个任务带来的代码（在这里没取过）";
+                seen.aside.push(line.to_owned());
+            }
+            if something || seen.owed || !seen.aside.is_empty() {
                 seen.facts.code = Some(carried(carry, e, &git, &seen, remote));
             }
             seen.facts
         }
         Err(e) => lost(why(e), by_hand(remote.is_some(), None)),
-    })
+    };
+    facts.dir = Some(place.display().to_string());
+    Some(facts)
 }
 
 /// 只看状态，不做快照。第一个在仓库里的算；看不成就当没有。
@@ -102,10 +110,12 @@ struct Seen {
     status: String,
     /// 有那台取不到的提交。
     away: bool,
-    /// 这里最近取过的、那台带来的快照。
+    /// 这个仓库最近取过的快照。
     after: Option<String>,
-    /// 那台交这个任务时带来的没提交的改动，这里取过了，还没有回音。
+    /// 任务是带着代码来的，在这里取过了。
     owed: bool,
+    /// 与这个任务有关、但不在眼前这份代码里的。
+    aside: Vec<String>,
 }
 
 fn look(git: &Git, remote: Option<&Remote>) -> Result<Seen, GitError> {
@@ -129,6 +139,7 @@ fn look(git: &Git, remote: Option<&Remote>) -> Result<Seen, GitError> {
         uncommitted: changed(&status).count(),
         unpushed,
         code: None,
+        dir: None,
     };
     Ok(Seen {
         facts,
@@ -136,6 +147,7 @@ fn look(git: &Git, remote: Option<&Remote>) -> Result<Seen, GitError> {
         away,
         after: None,
         owed: false,
+        aside: Vec::new(),
     })
 }
 
@@ -164,7 +176,7 @@ fn by_hand(has_remote: bool, made: Option<&str>) -> String {
 }
 
 fn carried(carry: &Carry, e: &Errand, git: &Git, seen: &Seen, remote: Option<Remote>) -> Carried {
-    let mut left_out = Vec::new();
+    let mut left_out = seen.aside.clone();
     let has_remote = remote.is_some();
     let failed = match snap(carry, e, git, seen, &mut left_out) {
         Ok(None) => {
@@ -173,19 +185,17 @@ fn carried(carry: &Carry, e: &Errand, git: &Git, seen: &Seen, remote: Option<Rem
                 ..Carried::default()
             };
         }
-        Ok(Some((top, tip, base))) => {
-            match wrap(carry, e, git, &top, (tip, base), remote, &left_out) {
-                Ok(parcel) => {
-                    return Carried {
-                        tip: Some(parcel.tip),
-                        size: parcel.size,
-                        left_out,
-                        failed: None,
-                    };
-                }
-                Err(why) => (why, by_hand(has_remote, Some(&reference(&e.key)))),
+        Ok(Some((top, tip, base))) => match wrap(carry, e, git, &top, (tip, base), remote) {
+            Ok(parcel) => {
+                return Carried {
+                    tip: Some(parcel.tip),
+                    size: parcel.size,
+                    left_out,
+                    failed: None,
+                };
             }
-        }
+            Err(why) => (why, by_hand(has_remote, Some(&reference(&e.key)))),
+        },
         Err(e) => (why(e), by_hand(has_remote, None)),
     };
     Carried {
@@ -211,6 +221,56 @@ fn secret(name: &str) -> bool {
         ".netrc" | "_netrc" | ".npmrc" | ".pypirc" | ".git-credentials" | "token"
     ) || (ext != "pub" && ssh.iter().any(|k| name.starts_with(k)))
         || (named && atm_metrics::code_kind(&name).is_none())
+}
+
+/// Finder 随手写的，不是谁的改动。
+fn litter(path: &str) -> bool {
+    path.rsplit('/').next() == Some(".DS_Store")
+}
+
+/// 工作树里有没有没提交的改动；有的话，收的时候哪些要留在原地：交出去时不会带的那些。
+pub(super) fn loose(git: &Git) -> Result<Option<Vec<String>>, GitError> {
+    let top = PathBuf::from(git.line(&["rev-parse", "--show-toplevel"])?);
+    // 子模块里的收不走，不算。
+    let args = [
+        "status",
+        "--porcelain",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=all",
+        "--untracked-files=all",
+    ];
+    let (mut any, mut stays) = (false, Vec::new());
+    for line in lossy(&list(git, &args)?).split('\0') {
+        // `XY 路径`
+        let Some((state, path)) = line.split_at_checked(3) else {
+            continue;
+        };
+        let new = state.starts_with(['?', 'A']);
+        match path.ends_with('/') || refuse(&top, path, new).is_some() {
+            _ if litter(path) => {}
+            true => stays.push(path.to_owned()),
+            false => any = true,
+        }
+    }
+    Ok(any.then_some(stays))
+}
+
+/// 这个任务的提交还在它自己的 `handoff/…` 分支上，现在检出的不含它们。`came`：取来以后没动过的不算。
+fn other_branches(git: &Git, key: &str, came: Option<&str>) -> Vec<String> {
+    let mine = format!("refs/heads/handoff/{}-*", super::safe(key));
+    let args = [
+        "for-each-ref",
+        "--no-merged=HEAD",
+        "--format=%(objectname) %(refname:short)",
+        &mine,
+    ];
+    let found = git.line(&args).unwrap_or_default();
+    let found = found.lines().filter_map(|l| l.split_once(' '));
+    found
+        .filter(|(at, _)| Some(*at) != came)
+        .map(|(_, branch)| format!("分支 {branch} 上的提交（现在检出的不是它）"))
+        .collect()
 }
 
 /// 不带这个文件的话，列表里怎么写。`new`：HEAD 里没有它。
@@ -273,6 +333,7 @@ fn snap(
     for raw in others.split(|b| *b == 0).filter(|p| !p.is_empty()) {
         let path = lossy(raw);
         match path.ends_with('/') {
+            _ if litter(&path) => {}
             true => left_out.push(format!("{path}（另一个仓库）")),
             false => match refuse(&top, &path, true) {
                 Some(line) => left_out.push(line),
@@ -333,8 +394,8 @@ fn snap(
     );
 
     let (tip, base) = match kept {
-        // 没有要带的改动：有那台取不到的提交就只带它们。可那台的工作树里要是还留着它交过来的改动，这里撤掉了、提交了、
-        // 推送了，都得做一份，那台才知道该收起来。
+        // 带着代码来的，交回去就一定有一份：这里撤掉了、提交了、推送了，那台的工作树里还留着它当初交过来的，得有一份回音，它才知道
+        // 该收起来。别的任务没有没提交的改动时，那台取不到的提交自己就是一份；没有这样的提交就不用带。
         0 if !seen.owed && !seen.away => return Ok(None),
         0 if !seen.owed => (head.to_owned(), None),
         _ => {
@@ -424,7 +485,6 @@ fn wrap(
     top: &Path,
     (tip, base): (String, Option<String>),
     remote: Option<Remote>,
-    left_out: &[String],
 ) -> Result<Parcel, String> {
     let tip_ref = reference(&e.key);
     let pushed = remote.as_ref().map(|r| format!("--remotes={}", r.name));
@@ -465,11 +525,6 @@ fn wrap(
             to: e.to,
             dir: top.display().to_string(),
             sent: made.is_err(),
-            // `路径（原因）`。
-            left: left_out
-                .iter()
-                .filter_map(|l| Some(l.rsplit_once('（')?.0.to_owned()))
-                .collect(),
         },
         bundle,
     );

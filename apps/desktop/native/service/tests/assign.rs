@@ -248,6 +248,7 @@ fn git(uncommitted: usize, unpushed: bool) -> Option<GitFacts> {
         uncommitted,
         unpushed: Some(unpushed),
         code: None,
+        dir: Some("R:/仓库".into()),
     })
 }
 

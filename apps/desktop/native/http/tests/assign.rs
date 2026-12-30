@@ -171,7 +171,11 @@ fn the_code_is_looked_at_when_the_task_is_handed_over() {
         json!({"task_key": w.task, "operation": "assign", "assign_to": "办公室"}),
     ));
     assert!(r["assigned"].get("warning").is_none(), "{r}");
-    assert!(r["assigned"].get("code").is_none(), "{r}");
+    let said = r["assigned"]["code"].as_str().unwrap();
+    assert!(
+        said.starts_with("没有要带的：") && said.ends_with("repo 里都已提交并推送"),
+        "{r}"
+    );
     let note = last_progress(&w);
     assert!(
         note.starts_with("剩测试\n代码：分支 feat/x @ ") && note.ends_with("，都已提交并推送"),

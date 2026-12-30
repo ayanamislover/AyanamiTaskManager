@@ -1121,17 +1121,18 @@ fn reattach(c: &mut Ctx<'_>, b: &Begin, s: &SessionRow) -> Result<(), DomainErro
         return Err(internal("不能接回另一台电脑上的 session"));
     }
     c.tx.execute(
+        // 指明了会话、目录却变了的，是中途换了工作区：之后交出去、收工时看的是新的那个。
         "UPDATE agent_sessions SET heartbeat_at = ?3, updated_at = ?3, connection_state = 'ONLINE',
-           client_identity = COALESCE(?4, client_identity)
+           client_identity = COALESCE(?4, client_identity), cwd = COALESCE(?5, cwd)
          WHERE project_id = ?1 AND id = ?2 AND origin_site IS NULL",
-        params![c.project, s.id, c.at, b.client_identity],
+        params![c.project, s.id, c.at, b.client_identity, b.req.cwd],
     )
     .map_err(db)?;
     let payload = json!({
         "agentId": s.agent,
         "displayName": b.display,
         "role": s.role,
-        "cwd": s.cwd,
+        "cwd": b.req.cwd.as_ref().or(s.cwd.as_ref()),
         "threadId": s.thread,
     });
     c.emit("agent.resumed", &s.agent, &s.id, &payload)
