@@ -45,7 +45,9 @@ pub(super) fn pack(carry: &Carry, e: &Errand) -> Option<GitFacts> {
         ..GitFacts::default()
     };
     let Some((git, remote)) = found else {
-        let how = "在仓库目录里 atm_begin 后再发一次这个 assign".to_owned();
+        let how =
+            "在仓库目录里 atm_begin(cwd, project, allow_project_create:true) 后再发一次这个 assign"
+                .to_owned();
         return e
             .had_code
             .then(|| lost("没找到这个项目的仓库".to_owned(), how));

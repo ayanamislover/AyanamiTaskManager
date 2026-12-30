@@ -1336,13 +1336,16 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
         .detail("current_generation", generation));
     }
 
-    // 同步来的项目第一次在这台电脑上开工：登记目录，以后不带 project 也认得（ADR-021）。
+    // 登记目录，以后不带 project 也认得（ADR-021）。
     let bound = match (&created, here(b)) {
-        (None, Some(path)) => crate::project::bind_synced(
+        (None, Some(path)) => crate::project::bind_directory(
             tx,
             (&project.id, &project.code, &project.name),
             &path,
-            b.req.allow_project_create,
+            &crate::project::Claim {
+                first_use: b.req.allow_project_create,
+                moved_here: b.req.session.is_some(),
+            },
             &at_iso,
         )?,
         _ => None,

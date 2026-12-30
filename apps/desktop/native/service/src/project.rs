@@ -8,6 +8,8 @@
 //!   批准与恢复在同一事务；用户直接从垃圾箱恢复时结掉挂着的请求。
 //! - **垃圾箱项目不可写**（L-008）：写入流水线对项目范围的写入调用 [`require_writable`]；生命周期操作自己判定。
 
+use std::path::Path;
+
 use crate::fp::{self, JsValue};
 use crate::receipts::{self, CallKey, Candidate, NewReceipt, Rebuilt, ReceiptScope, Verdict};
 use crate::write::{Family, FpInput, Rebind, Service, WriteCtx, WriteRequest, Written, internal};
@@ -373,46 +375,96 @@ pub(crate) fn named_like(code: &str, name: &str, path: &PathInfo) -> bool {
         .any(|d| !d.is_empty() && (d == code || d == name))
 }
 
-/// 同步来的项目第一次带着 `project` 在这台电脑上开工：把目录登记给它，返回待写的 marker。
-/// 目录与项目同名才认；名字对不上的，要是仓库、又说明了是首次使用（`first_use`）。在别的仓库里看一眼它的任务，
-/// 不该把那个仓库占成它的目录：真正的仓库再来时，就只剩另建一个重复项目了。
+/// 项目在这台登记过的目录。
+pub(crate) struct Known {
+    pub dir: String,
+    /// 登记那时的仓库；那时还不是仓库的是 `None`。
+    pub git_common_dir: Option<String>,
+}
+
+impl Known {
+    /// 那里现在有没有仓库，看盘。记着的只是登记那时的样子：之后会在里面 `git init`、整个搬走、把工作区移除。
+    pub fn has_repo(&self) -> bool {
+        let dir = Path::new(&self.dir);
+        let common = self.git_common_dir.as_deref().map(Path::new);
+        dir.exists() && (common.is_some_and(Path::exists) || dir.join(".git").exists())
+    }
+
+    /// `cwd` 就是这个目录，或在它下面。
+    pub fn holds(&self, cwd: &str) -> bool {
+        Path::new(&path_key(cwd)).starts_with(path_key(&self.dir))
+    }
+}
+
+/// 主目录在前。
+pub(crate) fn known(c: &rusqlite::Connection, project: &str) -> rusqlite::Result<Vec<Known>> {
+    c.prepare_cached(
+        "SELECT canonical_path, git_common_dir FROM project_paths WHERE project_id = ?1
+         ORDER BY is_primary DESC, last_seen_at DESC",
+    )?
+    .query_map([project], |r| {
+        Ok(Known {
+            dir: r.get(0)?,
+            git_common_dir: r.get(1)?,
+        })
+    })?
+    .collect()
+}
+
+/// 这次开工凭什么把目录登记给项目。
+pub(crate) struct Claim {
+    /// 说明了是首次使用（`allow_project_create`）。
+    pub first_use: bool,
+    /// 带着原来的会话换到这个目录：照取代码的说明准备好了仓库（见 `carry`）。
+    pub moved_here: bool,
+}
+
+/// 开着同步时，把开工的目录登记给项目，返回待写的 marker。
 ///
-/// 登记过目录、而哪个仓库都已经不在盘上的（登记的是还没放代码的空目录，或者仓库搬了家），说明了是首次使用也照样登记。
-pub(crate) fn bind_synced(
+/// - 还没登记过的：同步来的项目，目录与它同名，或者是仓库、又说明了是首次使用。在别的仓库里看一眼它的任务，不该把那个仓库占成
+///   它的目录：真正的仓库再来时，就只剩另建一个重复项目了。这台自己建的，要带着原来的会话来才登记。
+/// - 登记过的：就是这个目录、后来才有的仓库，更新。登记的那些现在都没有仓库了（空目录、搬了家、工作区移除了），说明了是首次使用
+///   就登记这个。
+pub(crate) fn bind_directory(
     tx: &Transaction<'_>,
     (id, code, name): (&str, &str, &str),
     path: &PathInfo,
-    first_use: bool,
+    claim: &Claim,
     at: &str,
 ) -> Result<Option<Value>, DomainError> {
-    let named = named_like(code, name, path);
-    let repo = first_use && path.git_common_dir.is_some();
-    if !(named || repo) {
+    let key = path_key(&path.canonical_path);
+    let known = known(tx, id).map_err(db)?;
+    let is_here = |k: &Known| path_key(&k.dir) == key;
+    let repo = path.git_common_dir.is_some();
+    if known
+        .iter()
+        .any(|k| is_here(k) && k.git_common_dir == path.git_common_dir)
+    {
         return Ok(None);
     }
-    let known: Vec<Option<String>> = tx
-        .prepare_cached("SELECT git_common_dir FROM project_paths WHERE project_id = ?1")
-        .map_err(db)?
-        .query_map([id], |r| r.get(0))
-        .map_err(db)?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(db)?;
-    let free: bool = tx
+    let (active, synced, taken): (bool, bool, bool) = tx
         .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sync_space sp JOIN projects p ON p.id = ?1
-                             WHERE sp.state = 'ACTIVE' AND (?4 OR p.home_site <> sp.site))
-                AND NOT EXISTS (SELECT 1 FROM project_paths
-                      WHERE path_key = ?2 AND project_id <> ?1 OR (?3 IS NOT NULL AND git_common_dir = ?3))",
-            params![id, path_key(&path.canonical_path), path.git_common_dir, !known.is_empty()],
-            |r| r.get(0),
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM sync_space WHERE state = 'ACTIVE'),
+                        EXISTS (SELECT 1 FROM projects p WHERE p.id = ?1 AND {SYNCED_SQL}),
+                        EXISTS (SELECT 1 FROM project_paths WHERE project_id <> ?1
+                                   AND (path_key = ?2 OR (?3 IS NOT NULL AND git_common_dir = ?3)))"
+            ),
+            params![id, key, path.git_common_dir],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map_err(db)?;
-    // 看盘放在最后：平时到不了这里，登记的目录在没接上的盘上时要等一阵。
-    let gone = || {
-        let mut repos = known.iter().flatten();
-        repo && !repos.any(|dir| std::path::Path::new(dir).exists())
+    if !active || taken {
+        return Ok(None);
+    }
+    let bind = if known.is_empty() {
+        synced && named_like(code, name, path)
+            || repo && claim.first_use && (synced || claim.moved_here)
+    } else {
+        // 看盘放在最后：登记的目录在没接上的盘上时要等一阵。
+        repo && (known.iter().any(is_here) || claim.first_use && !known.iter().any(Known::has_repo))
     };
-    if !(free && (known.is_empty() || gone())) {
+    if !bind {
         return Ok(None);
     }
     insert_path(tx, id, path, at)?;

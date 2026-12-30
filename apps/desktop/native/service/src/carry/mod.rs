@@ -24,6 +24,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::git::Git;
+use crate::project::Known;
 use crate::project::{db, dom_read_error};
 use crate::sites::{HERE_SQL, OURS_SQL, Sites};
 use crate::work::GitFacts;
@@ -427,7 +428,7 @@ fn no_repo(p: &Parcel, code: &str, session: Option<&str>) -> String {
     };
     let session = session.map_or_else(String::new, |s| format!(", session:\"{s}\""));
     format!(
-        "代码已经到这台了，可这台上找不到这个项目的仓库：有就用现成的，没有就 {make}；再 atm_begin(cwd:\"<仓库目录>\", project:\"{code}\"{session}, allow_project_create:true)，回执里就有取代码的命令"
+        "代码已经到这台了，可这台上找不到这个项目的仓库：有就用现成的，没有就 {make}；再 atm_begin(cwd:\"<仓库目录>\", project:\"{code}\"{session}, allow_project_create:true)，开工时写过 agent_id、role 的照写，回执里就有取代码的命令"
     )
 }
 
@@ -579,14 +580,6 @@ struct Errand {
     had_code: bool,
 }
 
-/// 项目是同步来的。`?1` 是项目。
-fn synced_sql() -> String {
-    format!(
-        "EXISTS (SELECT 1 FROM projects p WHERE p.id = ?1 AND {})",
-        crate::project::SYNCED_SQL
-    )
-}
-
 /// 这个项目的代码可能在哪些目录里，第一个在仓库里的算。交出去、取回来、收工时看状态，都问这里。
 struct Places {
     dirs: Vec<PathBuf>,
@@ -611,8 +604,7 @@ impl Places {
     }
 }
 
-/// 依次是：调用方自己的会话、领着任务的会话、最后写过进度的会话（只认这台电脑的），再是项目登记过的仓库。会话开在别的仓库里、
-/// 只是带着 `project` 来看的，不算：那是别的项目的代码。
+/// 依次是：调用方自己的会话、领着任务的会话、最后写过进度的会话（只认这台电脑的），再是项目登记过的目录里现在有仓库的。
 fn places(
     c: &Connection,
     project: &str,
@@ -620,37 +612,58 @@ fn places(
     holder: Option<&str>,
     task: Option<&str>,
 ) -> rusqlite::Result<Places> {
-    // 会话开工时在哪个仓库，与登记过的比。项目还没有登记过仓库的（界面里建的、建好以后才 `git init`），不是别的项目的就算；
-    // 同步来的除外：说不准。
-    let seen: Vec<(PathBuf, i64, bool)> = c
-        .prepare_cached(&format!(
+    let known = crate::project::known(c, project)?;
+    // 目录、当时在哪个仓库、是不是调用方自己的、那个仓库是不是别的项目的。
+    let sessions: Vec<(String, Option<String>, bool, bool)> = c
+        .prepare_cached(
             "WITH who(rank, id) AS (
                VALUES (0, ?2), (1, ?3), (2, (SELECT session_id FROM progress_updates
                                               WHERE project_id = ?1 AND work_item_id = ?4 AND session_id IS NOT NULL
                                               ORDER BY created_at DESC, id DESC LIMIT 1))
-             ), known AS (SELECT project_id = ?1 AS mine, git_common_dir AS dir FROM project_paths WHERE git_common_dir IS NOT NULL)
-             SELECT s.cwd, who.rank,
-                    s.git_common_dir IS NULL
-                      OR EXISTS (SELECT 1 FROM known WHERE mine AND dir = s.git_common_dir)
-                      OR NOT EXISTS (SELECT 1 FROM known WHERE mine OR dir = s.git_common_dir) AND NOT {}
+             )
+             SELECT s.cwd, s.git_common_dir, who.rank = 0,
+                    EXISTS (SELECT 1 FROM project_paths WHERE project_id <> ?1 AND git_common_dir = s.git_common_dir)
              FROM who JOIN agent_sessions s ON s.project_id = ?1 AND s.id = who.id
               WHERE s.origin_site IS NULL AND s.cwd IS NOT NULL
-             UNION ALL
-             SELECT canonical_path, 4 - is_primary, 1 FROM project_paths
-              WHERE project_id = ?1 AND git_common_dir IS NOT NULL
-             ORDER BY 2",
-            synced_sql()
-        ))?
+             ORDER BY who.rank",
+        )?
         .query_map(params![project, session, holder, task], |r| {
-            Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?, r.get(2)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let ours: Vec<_> = seen.iter().filter(|(.., ours)| *ours).collect();
-    Ok(Places {
-        dirs: ours.iter().map(|(dir, ..)| dir.clone()).collect(),
-        own: ours.first().is_some_and(|(_, rank, _)| *rank == 0),
-        elsewhere: seen.iter().any(|(.., ours)| !ours),
-    })
+    let settled = is_synced(c, project)? || known.iter().any(Known::has_repo);
+    // 会话开在别的仓库里、只是带着 `project` 来看的，不算。算的是：就在登记过的仓库或目录里；这台自己建的项目，还没有哪个
+    // 目录登记着仓库，眼前这个又不是别的项目的。
+    let ours = |cwd: &str, repo: &Option<String>, theirs: bool| {
+        repo.is_none()
+            || known.iter().any(|k| k.git_common_dir == *repo)
+            || !theirs && (!settled || known.iter().any(|k| k.holds(cwd)))
+    };
+    let mut out = Places {
+        dirs: Vec::new(),
+        own: false,
+        elsewhere: false,
+    };
+    for (cwd, repo, own, theirs) in &sessions {
+        if ours(cwd, repo, *theirs) {
+            out.own |= *own;
+            out.dirs.push(PathBuf::from(cwd));
+        } else {
+            out.elsewhere = true;
+        }
+    }
+    let registered = known.iter().filter(|k| k.has_repo());
+    out.dirs.extend(registered.map(|k| PathBuf::from(&k.dir)));
+    Ok(out)
+}
+
+/// 项目是从另一台同步来的。
+fn is_synced(c: &Connection, project: &str) -> rusqlite::Result<bool> {
+    c.prepare_cached(&format!(
+        "SELECT EXISTS (SELECT 1 FROM projects p WHERE p.id = ?1 AND {})",
+        crate::project::SYNCED_SQL
+    ))?
+    .query_row([project], |r| r.get(0))
 }
 
 /// 交给别的电脑时才有。
@@ -690,16 +703,15 @@ fn errand(
         return Ok(None);
     };
     let places = places(c, project, session, holder.as_deref(), Some(&task)).map_err(db)?;
-    let synced = synced_sql();
     let had_code = c
         .query_row(
             &format!(
                 "SELECT EXISTS (SELECT 1 FROM project_paths WHERE project_id = ?1 AND git_common_dir IS NOT NULL)
                      OR EXISTS (SELECT 1 FROM events e WHERE e.project_id = ?1 AND e.type = 'work.assigned'
                                    AND json_extract(e.payload_json, '$.snapshot') IS NOT NULL AND NOT {OURS_SQL})
-                     OR ?2 AND {synced}"
+                     OR ?2"
             ),
-            params![project, places.elsewhere],
+            params![project, places.elsewhere && is_synced(c, project).map_err(db)?],
             |r| r.get(0),
         )
         .map_err(db)?;

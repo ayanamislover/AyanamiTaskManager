@@ -279,6 +279,68 @@ fn the_receipts_say_how_to_take_the_code() {
     assert_eq!(r["project"], json!(w.project), "{r}");
 }
 
+/// 交来的任务还没有代码：在同名的空目录里开工，之后才 `git init`、写代码、记进度，仓库就在那里或在它下一层。交回去时代码
+/// 跟着走，直接收工也说得出来。
+#[test]
+fn a_repository_made_after_beginning_is_handed_back() {
+    for (name, below) in [("init-later", None), ("init-later-below", Some("api"))] {
+        let w = world(name);
+        join(&w, 2);
+        exec(&w, "UPDATE projects SET home_site = 1");
+        let top = w.dir.join(&w.project);
+        let dir = below.map_or(top.clone(), |b| top.join(b));
+        std::fs::create_dir_all(&dir).unwrap();
+        let begin = |dir: &Path| {
+            let args = json!({"agent_id": "claude-code", "cwd": dir.display().to_string(), "project": w.project});
+            let r = ok(&call(&w, "core", "atm_begin", args));
+            r["session"].as_str().unwrap().to_owned()
+        };
+        begin(&top);
+        // 用例的目录在 ATM 自己的仓库里，真实的空目录不在任何仓库里。
+        exec(
+            &w,
+            "UPDATE project_paths SET git_common_dir = NULL;
+             UPDATE agent_sessions SET git_common_dir = NULL",
+        );
+        let s = begin(&dir);
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "一半\n").unwrap();
+        let progress = json!({"session": s, "task_key": w.task, "summary": "写了一半"});
+        ok(&call(&w, "core", "atm_progress_add", progress));
+        let seen: Option<String> = w
+            .svc
+            .store()
+            .read({
+                let s = s.clone();
+                move |tx| {
+                    let sql = "SELECT git_common_dir FROM agent_sessions WHERE id = ?1";
+                    tx.query_row(sql, [s], |r| r.get(0))
+                }
+            })
+            .unwrap();
+        let real = |p: PathBuf| std::fs::canonicalize(p).unwrap();
+        let made = real(dir.join(".git"));
+        assert_eq!(
+            seen.map(|g| real(g.into())),
+            Some(made),
+            "the session noticed it"
+        );
+        let assign = |to: &str| {
+            let args = json!({"task_key": w.task, "operation": "assign", "assign_to": to});
+            ok(&patch(&w, &s, args))
+        };
+        let r = assign("mac-mini");
+        assert!(r["assigned"]["code"].is_string(), "{name}: {r}");
+        assert!(r["assigned"].get("warning").is_none(), "{name}: {r}");
+        assign("here");
+        let start = json!({"task_key": w.task, "operation": "start"});
+        ok(&patch(&w, &s, start));
+        let end = json!({"session": s, "summary": "先到这"});
+        let r = ok(&call(&w, "core", "atm_end", end));
+        assert!(r["code_left"].is_string(), "{name}: {r}");
+    }
+}
+
 /// 直接收工、没有交：还有没提交、没推送的代码时，回执和写给那台看的进度都说代码留在这台。干净的、没开同步的不提。
 #[test]
 fn ending_with_unfinished_code_says_where_it_stays() {

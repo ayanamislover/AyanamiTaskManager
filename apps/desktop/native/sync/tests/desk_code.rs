@@ -968,9 +968,9 @@ fn from_the_folder_above_it_is_always_the_registered_repository() {
     let refused = run(shell, &place, &command);
     assert_eq!(files(&ours), mine, "{refused}");
     let stash = command.split_once("先 ").unwrap().1;
-    run(shell, &place, stash.split_once("，再跑一遍").unwrap().0);
+    let put_away = run(shell, &place, stash.split_once("，再跑一遍").unwrap().0);
     let out = run(shell, &place, &command);
-    assert_eq!(files(&ours), files(&dir), "{out}");
+    assert_eq!(files(&ours), files(&dir), "{put_away}{out}");
     assert_eq!(state(&theirs), before, "{out}");
 }
 

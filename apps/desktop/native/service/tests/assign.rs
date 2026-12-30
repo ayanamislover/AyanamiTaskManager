@@ -1534,15 +1534,16 @@ fn a_repository_that_moved_is_registered_again() {
                (SELECT * FROM project_paths WHERE project_id = 'PA' ORDER BY rowid)",
         )
     };
-    // 先登记的是空目录，后来在里面 git init：同一条，记上仓库。
+    // 先登记的是空目录，后来在里面 git init：别处来登记换不掉它；再在那里开工，同一条记上仓库。
     let (atm, repo) = place("AyanamiTaskManager");
+    let (work, moved) = place("work");
     code_of(&w, begin_in(&atm, None, Some("ATM")));
+    code_of(&w, begin_in(&work, Some(&moved), Some("ATM")));
     assert_eq!(known(), format!("{atm}1"));
     code_of(&w, begin_in(&atm, Some(&repo), Some("ATM")));
     assert_eq!(known(), format!("{atm}1"));
     assert_eq!(w.scalar("SELECT git_common_dir FROM project_paths"), repo);
 
-    let (work, moved) = place("work");
     code_of(&w, begin_in(&work, Some(&moved), Some("ATM")));
     assert_eq!(known(), format!("{atm}1"), "the registered one is there");
     std::fs::remove_dir_all(&atm).unwrap();
@@ -1555,6 +1556,40 @@ fn a_repository_that_moved_is_registered_again() {
     code_of(&w, begin_in(&work, Some(&moved), Some("ATM")));
     assert_eq!(known(), format!("{atm}0,{work}1"));
     assert_eq!(code_of(&w, begin_in(&work, Some(&moved), None)), "ATM");
+}
+
+/// 这台自己建的、没填目录的项目，任务从那台交回来：照取代码的说明，带着原来的会话换到仓库里，就登记下来。
+/// 登记的工作区移除了、主检出还在：同一个仓库换个目录登记。
+#[test]
+fn the_directory_is_registered_when_the_session_moves_there() {
+    let w = second_computer("as-bind-own");
+    w.exec("UPDATE projects SET home_site = 1");
+    let place = |name: &str| {
+        let dir = w.dir.join(name);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        dir.display().to_string()
+    };
+    let (main, linked) = (place("main"), place("linked"));
+    let common = w.dir.join("main/.git").display().to_string();
+    let above = begin_in(&w.dir.display().to_string(), None, Some("ATM"));
+    let r = w.svc.begin(&agent(), above).unwrap().result;
+    let session = r["session"]["id"].as_str().unwrap().to_owned();
+    let moved = |dir: &str| BeginRequest {
+        session: Some(session.clone()),
+        ..begin_in(dir, Some(&common), Some("ATM"))
+    };
+    code_of(&w, begin_in(&linked, Some(&common), Some("ATM")));
+    assert_eq!(w.count("SELECT count(*) FROM project_paths"), 0);
+    let r = w.svc.begin(&agent(), moved(&linked)).unwrap().result;
+    assert_eq!(r["session"]["id"], json!(session));
+    assert_eq!(r["marker"]["directory"], json!(linked));
+    // 同一个仓库的别处不另登记，直到登记的那个没了。
+    let known = "SELECT group_concat(canonical_path, ',') FROM (SELECT * FROM project_paths ORDER BY rowid)";
+    w.svc.begin(&agent(), moved(&main)).unwrap();
+    assert_eq!(w.scalar(known), linked);
+    std::fs::remove_dir_all(&linked).unwrap();
+    w.svc.begin(&agent(), moved(&main)).unwrap();
+    assert_eq!(w.scalar(known), format!("{linked},{main}"));
 }
 
 /// 在主目录之类的地方随手带个 project，不把它占成项目目录。

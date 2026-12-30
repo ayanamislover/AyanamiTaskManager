@@ -240,6 +240,14 @@ fn serve(conn: TcpStream, upstream: u16, script: &Mutex<Script>) {
 
 // ---- 数据根与 daemon.json ---------------------------------------------------------------------------
 
+/// 与真的服务一样整份换上去：桥可能正等着读它，不能让它读到写了一半的。
+fn put_descriptor(root: &Path, descriptor: &Value) {
+    let runtime = root.join("runtime");
+    let new = runtime.join("daemon.json.new");
+    std::fs::write(&new, descriptor.to_string()).unwrap();
+    std::fs::rename(new, runtime.join("daemon.json")).unwrap();
+}
+
 struct Rig {
     w: World,
     proxy: Proxy,
@@ -267,11 +275,7 @@ impl Rig {
             "layout": "single",
             "generation": 1,
         });
-        std::fs::write(
-            self.root.join("runtime").join("daemon.json"),
-            descriptor.to_string(),
-        )
-        .unwrap();
+        put_descriptor(&self.root, &descriptor);
     }
 
     fn command(&self, exe: &Path) -> Command {
@@ -827,11 +831,7 @@ fn publish_after_wake(r: &Rig, record: &Path) -> std::thread::JoinHandle<()> {
             "endpoint": format!("http://127.0.0.1:{port}"), "token": TOKEN, "pid": std::process::id(),
             "instanceId": "fedcba9876543210fedcba9876543210", "version": "3.0.0-test",
         });
-        std::fs::write(
-            root.join("runtime").join("daemon.json"),
-            descriptor.to_string(),
-        )
-        .unwrap();
+        put_descriptor(&root, &descriptor);
     })
 }
 
