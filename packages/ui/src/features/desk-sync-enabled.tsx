@@ -91,6 +91,7 @@ function Fact({
 
 export function DeskEnabledView({
   status,
+  stale,
   pending,
   skipped,
   code,
@@ -102,6 +103,8 @@ export function DeskEnabledView({
   onLeave,
 }: {
   status: DeskStatus;
+  /** 最近一次没读到，`status` 是之前的。 */
+  stale: boolean;
   pending: string | null;
   skipped: DeskSkipped[] | null;
   /** 屏幕上的码：中继的配对码，或主机的地址与码。 */
@@ -149,7 +152,7 @@ export function DeskEnabledView({
           </div>
         ) : null}
         {skipped ? <SkippedNote skipped={skipped} i18n={i18n} /> : null}
-        <DeliveryNote status={status} />
+        {stale ? null : <DeliveryNote status={status} />}
         <dl className="atm-sync-facts">
           <Fact
             label={t.facts.machine}

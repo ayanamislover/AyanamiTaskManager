@@ -207,7 +207,7 @@ fn the_receipts_say_how_to_take_the_code() {
     ));
     // 从这里起当作自己是 2 号机：记录与代码都已经到了。
     let carry = w.svc.carry();
-    let sent = carry.outgoing();
+    let sent = carry.outgoing().unwrap();
     assert_eq!(sent.len(), 1);
     assert!(carry.receive(&carry.blob(&sent[0]).unwrap()).unwrap());
     exec(
@@ -222,7 +222,7 @@ fn the_receipts_say_how_to_take_the_code() {
         .unwrap_or_else(|| panic!("{r}"));
     // 这台还没有登记过仓库：先建出来。
     assert!(
-        command.starts_with("git init \"repo\"; cd \"repo\"; git fetch \"")
+        command.starts_with("git init \"repo\"; git -C \"repo\" fetch \"")
             && command.contains("/sync/handoff/in/"),
         "{command}"
     );

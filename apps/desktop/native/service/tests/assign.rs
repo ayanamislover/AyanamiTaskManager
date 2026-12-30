@@ -1045,6 +1045,35 @@ fn the_same_computer_gets_its_handoff_as_before() {
     assert_eq!(on_a["recentProgress"], "表结构定了");
 }
 
+/// 最近一条进度就是最近一条：没开同步时收工的话不另记，与它说得一样的那条也是真的进度。开着同步、只问进度那一节时，
+/// 收工的话不在别处，也不能跳过去。
+#[test]
+fn the_latest_progress_is_not_skipped_for_an_older_one() {
+    let w = world("as-end-alone");
+    let s = begin_at(&w, "R:\\atm");
+    let k = w.task("一台上做");
+    patch(&w, &s, p(&k, Operation::Start));
+    say(&w, &s, &k, "测试失败");
+    say(&w, &s, &k, "测试已通过");
+    end_saying(&w, &s, "测试已通过", &[]);
+    let s = begin_at(&w, "R:\\atm");
+    assert_eq!(brief(&w, &s)["recentProgress"], "测试已通过");
+
+    let p2 = pair("as-end-only-progress");
+    let s = begin_at(&p2.a, "R:\\atm");
+    let k = p2.a.task("两台做");
+    patch(&p2.a, &s, p(&k, Operation::Start));
+    say(&p2.a, &s, &k, "测试失败");
+    end_saying(&p2.a, &s, "测试已通过", &[]);
+    let r = atm_service::read::BriefRequest {
+        session: Some(begin_at(&p2.a, "R:\\atm")),
+        include: vec!["progress".into()],
+        ..Default::default()
+    };
+    let b = p2.a.svc.brief(&agent(), "ATM", &r).unwrap();
+    assert_eq!(b["recentProgress"], "测试已通过", "{b}");
+}
+
 /// 收工的话只写给开过工、没被用户搁着的；没开同步就不写。太长时留住下一步。
 #[test]
 fn the_closing_words_only_go_where_they_help() {

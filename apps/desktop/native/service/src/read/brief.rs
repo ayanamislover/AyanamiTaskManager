@@ -429,7 +429,7 @@ fn stale(cx: &Ctx<'_>, who: Option<&Who>) -> Result<Vec<Stale>, DomainError> {
 
 /// 另一台电脑交过来、这台还没开工的任务，最近的在前：`{key, from, note, code}`。交接说明取自交过来的那条事件，
 /// `code` 是取代码的命令（[`crate::carry`]）。它自己、或跟着它走的哪个子任务在这台开了工，就不再出现，说明在进度里。
-fn handed_over(cx: &Ctx<'_>) -> Result<Vec<Value>, DomainError> {
+fn handed_over(cx: &Ctx<'_>, session: Option<&str>) -> Result<Vec<Value>, DomainError> {
     let Some(sites) = Sites::load(cx.tx).map_err(db)? else {
         return Ok(Vec::new());
     };
@@ -488,7 +488,8 @@ fn handed_over(cx: &Ctx<'_>) -> Result<Vec<Value>, DomainError> {
         }
         // 只给第一条；别的在开工的回执里。
         if out.is_empty()
-            && let Some(code) = crate::carry::before_start(cx.tx, &cx.p.id, &id).map_err(db)?
+            && let Some(code) =
+                crate::carry::before_start(cx.tx, &cx.p.id, &id, session).map_err(db)?
         {
             v["code"] = json!(code);
         }
@@ -500,8 +501,12 @@ fn handed_over(cx: &Ctx<'_>) -> Result<Vec<Value>, DomainError> {
     Ok(out)
 }
 
-/// 快照载荷（camelCase，2.x `BriefSnapshot`）与记录 key 列表。
-fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, DomainError> {
+/// 快照载荷（camelCase，2.x `BriefSnapshot`）与记录 key 列表。`handoff_shown`：这次的回答里有 `handoff` 一节。
+fn snapshot(
+    cx: &Ctx<'_>,
+    session: Option<&str>,
+    handoff_shown: bool,
+) -> Result<Map<String, Value>, DomainError> {
     let tx = cx.tx;
     let pid = &cx.p.id;
     let objective: Option<(String, String)> = tx
@@ -740,22 +745,28 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
             {
                 task["review"] = review;
             }
-            // 收工的话已经在 `handoff` 里时，给它前面那条。
-            let told = handoff.as_ref().map(|h| {
-                let text = |k: &str| h[k].as_str().unwrap_or_default().to_owned();
-                crate::session::closing_note(&text("summary"), &text("nextAction"))
-            });
-            let recent: Option<String> = tx
-                .query_row(
-                    "SELECT summary FROM progress_updates WHERE project_id = ?1 AND work_item_id = ?2 AND summary IS NOT ?3
-                     ORDER BY created_at DESC, id DESC LIMIT 1",
-                    params![pid, t.id, told],
-                    |r| r.get(0),
+            // 开着同步时，收工的话也记成一条进度（给另一台看）；它已经在 `handoff` 里时，给它前面那条。
+            let told = match &handoff {
+                Some(h) if handoff_shown && crate::sites::me(tx).map_err(db)?.is_some() => {
+                    let text = |k: &str| h[k].as_str().unwrap_or_default().to_owned();
+                    crate::session::closing_note(&text("summary"), &text("nextAction"))
+                }
+                _ => String::new(),
+            };
+            let recent: Vec<String> = tx
+                .prepare_cached(
+                    "SELECT summary FROM progress_updates WHERE project_id = ?1 AND work_item_id = ?2
+                     ORDER BY created_at DESC, id DESC LIMIT 2",
                 )
-                .optional()
+                .map_err(db)?
+                .query_map([pid, &t.id], |r| r.get(0))
+                .map_err(db)?
+                .collect::<rusqlite::Result<_>>()
                 .map_err(db)?;
+            let repeated = recent.first() == Some(&told);
+            let recent = recent.into_iter().nth(usize::from(repeated));
             // 开了工、还没写过进度：代码可能还没取，上下文压缩之后也找得到。
-            if let Some(code) = crate::carry::after_start(tx, pid, &t.id).map_err(db)? {
+            if let Some(code) = crate::carry::after_start(tx, pid, &t.id, session).map_err(db)? {
                 task["code"] = json!(code);
             }
             let artifacts: Vec<Value> = tx
@@ -776,7 +787,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     };
 
     let stale = stale(cx, who.as_ref())?;
-    let handed = handed_over(cx)?;
+    let handed = handed_over(cx, session)?;
     // 同一段说明不写两遍：当前任务就是交过来的那个时，只在 `assigned` 里。
     let recent = recent.filter(|r| {
         !handed
@@ -1481,7 +1492,7 @@ impl Service {
     ) -> Result<Value, DomainError> {
         self.read_project(principal, Capability::ProjectRead, project, |cx| {
             let session = session.map(str::trim).filter(|s| !s.is_empty());
-            let mut m = snapshot(cx, session)?;
+            let mut m = snapshot(cx, session, true)?;
             for k in [
                 "ready",
                 "open",
@@ -1539,7 +1550,7 @@ impl Service {
                 None => None,
             };
             let wanted = |s: &str| include.is_empty() || include.contains(&s);
-            let mut payload = snapshot(cx, session)?;
+            let mut payload = snapshot(cx, session, wanted("handoff"))?;
             if let (Some(k), true) = (r.task_key.as_deref(), wanted("task")) {
                 let t = views::task_by_key(cx, k)?;
                 let view = views::task_view(cx, &t, TaskView::Context)?;
@@ -1657,7 +1668,7 @@ impl Service {
         }
         let max_chars = max_chars.clamp(400, 5000);
         self.read_project(principal, Capability::ProjectRead, &code, |cx| {
-            let payload = match jsify(Value::Object(snapshot(cx, session.as_deref())?)) {
+            let payload = match jsify(Value::Object(snapshot(cx, session.as_deref(), true)?)) {
                 Value::Object(m) => m,
                 _ => Map::new(),
             };

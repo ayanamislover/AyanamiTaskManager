@@ -162,10 +162,12 @@ fn carried(carry: &Carry, e: &Errand, git: &Git, seen: &Seen, remote: Option<Rem
 /// 看名字像密钥的。
 fn secret(name: &str) -> bool {
     let name = name.to_lowercase();
-    let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
     let env = name.starts_with(".env") && !matches!(ext, "example" | "sample" | "template");
     let ssh = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
-    let named = name.starts_with("credentials") || matches!(stem, "secrets" | "token" | "tokens");
+    // `secrets.local.json` 也算：看第一段。
+    let first = name.split('.').next().unwrap_or_default();
+    let named = name.starts_with("credentials") || matches!(first, "secrets" | "token" | "tokens");
     env || matches!(
         ext,
         "pem" | "key" | "p8" | "p12" | "pfx" | "jks" | "keystore" | "token"
@@ -461,6 +463,8 @@ mod tests {
             "credentials",
             "credentials.json",
             "secrets.yaml",
+            "secrets.local.json",
+            "token.dev.json",
             "token",
             "token.txt",
             "local.token",
@@ -474,6 +478,7 @@ mod tests {
             "id_rsa.pub",
             "credentials.rs",
             "token.ts",
+            "token.test.ts",
             "tokens.css",
             "tokenizer.json",
             "keyboard.md",

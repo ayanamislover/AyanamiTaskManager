@@ -233,7 +233,8 @@ pub fn subscribe(
     Ok(())
 }
 
-/// 把项目（`""` 是知识库）现有的全部条目标脏（事件 `$ev` 除外：历史事件留在本机）。范围没打开的单元不标。
+/// 把项目（`""` 是知识库）现有的全部条目标脏。历史事件留在本机，只有一种例外：没结束的任务最近一次交给了谁
+/// （`work.assigned`）。项目开始同步之前就能交任务，那台靠这条事件认出交接说明与带过去的代码。范围没打开的单元不标。
 /// 本事务提交前的 flush（`run_write` 的 settle）把它们作为初始事务写进发件表。返回标脏的行数。
 ///
 /// 以前同步过的（退出之后再来）同样整个再发一遍：没改过的按原来的版本，删掉的关系边连同墓碑。
@@ -249,14 +250,25 @@ pub fn publish_existing(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
           WHERE project_id = ?1 AND substr(unit_key, 1, 4) = 'rel|'",
         [project_id],
     )?;
-    for u in UNITS.iter().filter(|u| u.merge != Merge::Event) {
+    for u in UNITS {
         let r = |e: &str| e.replace("{r}", "r");
+        // 事件带着自己的 ID，那台已经有的会跳过；别的电脑写的（载荷里有 `site`）由它自己发。
+        let only = match u.merge {
+            Merge::Event => {
+                "AND r.type = 'work.assigned' AND json_extract(r.payload_json, '$.site') IS NULL
+                 AND r.seq = (SELECT MAX(e.seq) FROM events e WHERE e.project_id = r.project_id
+                                AND e.type = 'work.assigned' AND e.aggregate_id = r.aggregate_id)
+                 AND EXISTS (SELECT 1 FROM work_items w WHERE w.project_id = r.project_id AND w.id = r.aggregate_id
+                               AND w.status NOT IN ('DONE', 'CANCELLED'))"
+            }
+            _ => "",
+        };
         n += tx.execute(
             &format!(
                 "INSERT INTO sync_dirty (project_id, unit_type, unit_id)
                  SELECT {p}, '{code}', {id} FROM {table} AS r
                   WHERE {p} = ?1
-                    AND EXISTS (SELECT 1 FROM sync_scope s WHERE s.project_id = {p} AND s.scope = {scope})",
+                    AND EXISTS (SELECT 1 FROM sync_scope s WHERE s.project_id = {p} AND s.scope = {scope}) {only}",
                 p = r(u.project),
                 code = u.code,
                 id = r(u.identity),

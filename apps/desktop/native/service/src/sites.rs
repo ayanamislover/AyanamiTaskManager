@@ -189,6 +189,15 @@ pub(crate) fn sync_off() -> DomainError {
     .detail("reason", "SYNC_OFF")
 }
 
+/// 项目只留在这台：两台连上时它已经在这里，或与那台的项目撞了代码。交给别的电脑，那台也看不到。
+pub(crate) fn local_only(c: &Connection, project: &str) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sync_projects WHERE project_id = ?1 AND state = 'DETACHED')",
+        [project],
+        |r| r.get(0),
+    )
+}
+
 /// 这个任务归哪台：`(机器号, 是不是本机)`；没指定、没开同步是 `None`。
 pub(crate) fn assigned(
     c: &Connection,

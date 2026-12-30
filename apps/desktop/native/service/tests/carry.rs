@@ -112,7 +112,7 @@ impl Desk {
     }
 
     fn sent(&self) -> Outgoing {
-        let mut all = self.w.svc.carry().outgoing();
+        let mut all = self.w.svc.carry().outgoing().unwrap();
         all.sort_by(|a, b| a.parcel.rev.cmp(&b.parcel.rev));
         all.pop().unwrap()
     }
@@ -410,7 +410,7 @@ fn only_a_sound_bundle_is_kept() {
     ] {
         assert!(!carry.receive(bad).unwrap());
     }
-    assert_eq!(carry.received(), std::slice::from_ref(&o.parcel));
+    assert_eq!(carry.received().unwrap(), std::slice::from_ref(&o.parcel));
     std::fs::write(d.bundle_path(), b"changed").unwrap();
     assert_eq!(carry.blob(&o), None);
 }

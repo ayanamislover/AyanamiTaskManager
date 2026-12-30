@@ -16,12 +16,13 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { withLanguage } from "./language-env.js";
@@ -346,6 +347,16 @@ async function everyday(app: string): Promise<void> {
   await until("另一台仍然连得上", 20, () => reachable(address));
 }
 
+/** 安装失败时说的话。 */
+function refused(env: Env): string {
+  try {
+    install(env);
+    return "";
+  } catch (error) {
+    return String(error);
+  }
+}
+
 /** 新程序换不上（比如系统不让「终端」改别的程序）：说清楚，原来的接着跑。 */
 async function blockedUpgrade(app: string): Promise<void> {
   const bin = join(output, "bin");
@@ -358,18 +369,25 @@ async function blockedUpgrade(app: string): Promise<void> {
     const mv = `#!/bin/sh\ncase "$1" in ${blocked}) exit 1 ;; esac\nexec /bin/mv "$@"\n`;
     writeFileSync(join(bin, "mv"), mv, { mode: 0o755 });
     const before = serving();
-    let said = "";
-    try {
-      install(env);
-    } catch (error) {
-      said = String(error);
-    }
+    const said = refused(env);
     check(`${what}时说清楚`, said.includes("已重新打开原来的版本"), said);
     await until("原来的又跑起来了", 60, () => {
       const now = serving();
       return now === before ? null : now;
     });
   }
+  // 连原来的也放不回去：它是唯一一份，不能跟着临时目录一起清掉。
+  writeFileSync(
+    join(bin, "mv"),
+    '#!/bin/sh\ncase "$1" in */.atm-install.*) exit 1 ;; esac\nexec /bin/mv "$@"\n',
+  );
+  const said = refused(env);
+  const kept = /它在 (\S+\/old\.app)/u.exec(said)?.[1];
+  check("放不回去时原来的程序还在", kept && existsSync(kept), said);
+  renameSync(kept!, app);
+  rmSync(dirname(kept!), { recursive: true });
+  sh("open", [app]);
+  await until("移回去就能打开", 60, serving);
 }
 
 async function upgradeAndUninstall(app: string): Promise<void> {

@@ -333,7 +333,8 @@ pub(crate) fn synced_without_path(
     .map_err(db)
 }
 
-const SYNCED_WITHOUT_PATH_SQL: &str =
+/// `p` 是 `projects` 的一行。
+pub(crate) const SYNCED_WITHOUT_PATH_SQL: &str =
     "EXISTS (SELECT 1 FROM sync_space sp WHERE sp.state = 'ACTIVE' AND p.home_site <> sp.site)
      AND NOT EXISTS (SELECT 1 FROM project_paths pp WHERE pp.project_id = p.id)";
 

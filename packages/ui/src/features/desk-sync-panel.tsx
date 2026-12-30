@@ -165,7 +165,9 @@ export function DeskSyncPanel({
     }
   };
 
-  const lamp = data ? deskLamp(data, i18n) : null;
+  // 没读到新的：手上这份是旧的，不能照它说「正常」「可以关掉这台电脑」。
+  const stale = status.isError;
+  const lamp = data && !stale ? deskLamp(data, i18n) : null;
   const errorAlert = <MutationErrorAlert error={failure?.error} />;
   const inRelay = failure?.name === "enable" || failure?.name === "join";
   const hostDetails = data ? (
@@ -224,6 +226,7 @@ export function DeskSyncPanel({
               <>
                 <DeskEnabledView
                   status={data}
+                  stale={stale}
                   pending={pending}
                   skipped={skipped}
                   code={

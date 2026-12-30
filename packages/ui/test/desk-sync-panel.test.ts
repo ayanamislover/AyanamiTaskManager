@@ -118,9 +118,15 @@ const hosting = (overrides: Partial<DeskStatus> = {}) =>
     ...overrides,
   });
 
-function render(status: DeskStatus, lang: "zh-CN" | "en" = "zh-CN"): string {
+/** `failed`：手上有一份状态，之后再读没读到。 */
+function render(status: DeskStatus, lang: "zh-CN" | "en" = "zh-CN", failed = false): string {
   const queryClient = new QueryClient();
   queryClient.setQueryData(["desk-status"], status);
+  if (failed)
+    queryClient
+      .getQueryCache()
+      .find({ queryKey: ["desk-status"] })
+      ?.setState({ status: "error", error: new Error("忙") });
   const language: LanguageState = { preference: lang, resolved: lang, source: "preference" };
   const element: ReactElement = createElement(DeskSyncPanel, { client, notify: vi.fn() });
   return renderToStaticMarkup(
@@ -219,6 +225,12 @@ describe("多台电脑面板", () => {
     const sending = render(connected({ pendingUpload: 3, vault: { items: 1, pending: 1 } }));
     expect(sending).toContain("还有 4 处修改正在传给 Mac mini");
     expect(sending).not.toContain("可以关掉");
+  });
+
+  it("最近一次没读到状态：不照旧的那份说能关机、说正常", () => {
+    const markup = render(connected(), "zh-CN", true);
+    expect(markup).toContain(">Mac mini</dd>");
+    expect(markup).not.toMatch(/已收到全部修改|data-state="ok"/u);
   });
 
   it("对方关机是常态：中性的灯和一句话，不报错；没传完就说还差几处", () => {

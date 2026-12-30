@@ -726,7 +726,12 @@ impl Surface {
                 let code = match (&ops[..], first.str("task_key")) {
                     ([op], Some(key)) if op == "start" => self
                         .svc
-                        .code_to_take(p, &place.target.project_id, &key)
+                        .code_to_take(
+                            p,
+                            &place.target.project_id,
+                            &key,
+                            place.target.session.as_deref(),
+                        )
                         .unwrap_or_default(),
                     _ => None,
                 };

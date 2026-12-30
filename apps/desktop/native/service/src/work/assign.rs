@@ -354,6 +354,16 @@ fn open_children(w: &Work<'_>, id: &str) -> Result<Vec<String>, DomainError> {
 fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
     let sites = Sites::load(w.tx).map_err(db)?.ok_or_else(sites::sync_off)?;
     let to = sites.resolve(&req.to)?;
+    let away = to.is_some_and(|s| s != sites.me);
+    if away && sites::local_only(w.tx, &w.project).map_err(db)? {
+        return Err(DomainError::new(
+            ErrorCode::INVALID_ARGUMENT,
+            "这个项目只留在这台电脑上、没有参加同步，另一台看不到它，交不过去",
+        )
+        .detail("field", "assign_to")
+        .reason("PROJECT_LOCAL_ONLY")
+        .detail("reason", "PROJECT_LOCAL_ONLY"));
+    }
     let task = w.load_by_key(&req.task_key)?;
     let key = w.task_key(&task);
     if task.status().is_terminal() {
@@ -371,7 +381,6 @@ fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
         task.status(),
         Status::Backlog | Status::Ready | Status::Claimed
     );
-    let away = to.is_some_and(|s| s != sites.me);
     let own = req.note.as_deref().map(js_trim).filter(|n| !n.is_empty());
     // 没开工的只在有代码要说时才写：那台可能连仓库都还没有。
     let git = req

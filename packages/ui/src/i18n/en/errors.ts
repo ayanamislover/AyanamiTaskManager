@@ -60,6 +60,8 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   PURGE_DESK_SYNCED:
     "This project is still syncing between computers and can't be deleted permanently. To delete it, leave computer sync first. You can connect again afterwards.",
   SYNC_OFF: "Computer sync is off, so there's no other computer to hand this to.",
+  PROJECT_LOCAL_ONLY:
+    "This project stays on this computer and isn't synced, so the other one can't see it.",
   ASSIGNED: "This task belongs to another computer. Bring it to this one first.",
   REMOTE_CLAIM: "A session on another computer still holds this task.",
   SYNCED_PROJECT_UNBOUND:

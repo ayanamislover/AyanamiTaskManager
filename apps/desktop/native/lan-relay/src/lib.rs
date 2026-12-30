@@ -417,7 +417,7 @@ impl Relay {
             .ok_or_else(|| invalid("缺少 expected_revision"))?;
         if !self.removable.iter().any(|p| key.starts_with(p)) {
             return Err(forbidden(
-                "只许追加：除了密钥库的旧版本和随任务带过去的代码，写过的文档不能删",
+                "只许追加：除了密钥库的条目和随任务带过去的代码，写过的文档不能删",
             ));
         }
         let mut store = lock(&self.store);

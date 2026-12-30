@@ -549,8 +549,10 @@ impl Service {
                     "executionSession": execution,
                 }),
             );
-            // 「交给 …」能选的电脑，同步开着才有（ADR-021）。
-            if let Some(sites) = Sites::load(cx.tx).map_err(db)? {
+            // 「交给 …」能选的电脑：同步开着、项目也在同步才有（ADR-021）。
+            if let Some(sites) = Sites::load(cx.tx).map_err(db)?
+                && !crate::sites::local_only(cx.tx, &cx.p.id).map_err(db)?
+            {
                 v["computers"] = json!(sites.views());
             }
             Ok(v)

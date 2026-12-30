@@ -9,6 +9,12 @@ describe("ATM 客户端刷新策略", () => {
     expect(client.getDefaultOptions().queries?.refetchInterval).toBe(30_000);
   });
 
+  it("服务在本机：电脑断了网，读写都不等", () => {
+    const defaults = createAyanamiQueryClient().getDefaultOptions();
+    expect(defaults.queries?.networkMode).toBe("always");
+    expect(defaults.mutations?.networkMode).toBe("always");
+  });
+
   it("失败再问一次；404 是宿主没有这一项，不再问", () => {
     const retry = createAyanamiQueryClient().getDefaultOptions().queries?.retry as (
       failures: number,

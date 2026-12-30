@@ -89,8 +89,10 @@ fn step(c: &Ctx<'_>, inbox: &mut Inbox, r: &mut CodeRound) -> Result<(), Failure
     let listed = list(c)?;
     r.received = receive(c, &carry, &listed, inbox)?;
 
+    // 有一份读不出来就停在这里：少了它，下面会把那台还没取走的当成没用的删掉。
     let mine: Vec<(Mail, Outgoing)> = carry
         .outgoing()
+        .map_err(unreadable)?
         .into_iter()
         .map(|o| (mail(c, &o), o))
         .collect();
@@ -114,6 +116,10 @@ fn step(c: &Ctx<'_>, inbox: &mut Inbox, r: &mut CodeRound) -> Result<(), Failure
         r.sent += 1;
     }
     Ok(())
+}
+
+fn unreadable(e: std::io::Error) -> Failure {
+    Failure::Other(format!("读不出随任务带的代码的说明：{e}"))
 }
 
 fn mail(c: &Ctx<'_>, o: &Outgoing) -> Mail {
@@ -195,6 +201,7 @@ fn receive(
     newest.retain(|m| !inbox.refused.contains(m));
     let have: HashSet<(String, String)> = carry
         .received()
+        .map_err(unreadable)?
         .into_iter()
         .map(|p| (c.keys.item_hash(&p.project, &p.task), p.rev))
         .collect();

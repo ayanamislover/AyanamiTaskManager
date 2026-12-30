@@ -123,6 +123,7 @@ fn repo(w: &World) -> PathBuf {
     std::fs::write(dir.join("gone.txt"), "一\n").unwrap();
     std::fs::write(dir.join(".gitignore"), "build/\n").unwrap();
     commit(&dir, "first");
+    bind(w, &dir);
     dir
 }
 
@@ -163,7 +164,14 @@ fn state(dir: &Path) -> (Vec<u8>, Vec<String>) {
     (index, asked.map(|a| git(dir, a)).to_vec())
 }
 
+/// 与 Agent 接口做的一样：带着开工时在哪个仓库。
 fn begin(w: &World, cwd: &Path) -> String {
+    let common = cwd.join(".git");
+    let git = common.is_dir().then(|| atm_service::session::GitContext {
+        available: true,
+        common_dir: Some(common.display().to_string()),
+        ..Default::default()
+    });
     let r = w
         .service
         .begin(
@@ -174,6 +182,7 @@ fn begin(w: &World, cwd: &Path) -> String {
                     ..ProjectSelector::default()
                 },
                 cwd: Some(cwd.display().to_string()),
+                git,
                 ..BeginRequest::new("claude")
             },
         )
@@ -436,7 +445,7 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
     let sm = begin(&t.mac, &place(shells.last().unwrap().0));
     let command = code(&t.mac, &sm);
     assert!(
-        command.starts_with("git init \"我的 项目\"; cd "),
+        command.starts_with("git init \"我的 项目\"; git -C \"我的 项目\" fetch "),
         "{command}"
     );
     let mut want = files(&dir);
@@ -444,9 +453,6 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
         want.remove(left).unwrap();
     }
     let mut there = PathBuf::new();
-    // 去掉建仓库与进目录那两步。
-    let again = command.split_once("; cd ").unwrap().1;
-    let again = again.split_once("; ").unwrap().1;
     for (name, shell) in &shells {
         let out = run(shell, &place(name), &command);
         there = place(name).join("我的 项目");
@@ -466,10 +472,10 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
             "{name}"
         );
         // 又跑一遍什么都不变；在新分支上提交之后再跑，也不会把提交退掉。
-        run(shell, &there, again);
+        run(shell, &place(name), &command);
         assert_eq!(files(&there), want, "{name}");
         commit(&there, "Mac 上的提交");
-        run(shell, &there, again);
+        run(shell, &place(name), &command);
         assert_eq!(
             git(&there, &["log", "--format=%s"]),
             "Mac 上的提交\nfirst",
@@ -478,7 +484,7 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
     }
 
     // 开工的回执也带；开了工、还没写过进度，压缩之后在 currentTask 里还找得到；写过进度就不再提。
-    let take = || t.mac.service.code_to_take(&agent(), "PA", &t.key).unwrap();
+    let take = || self::take(&t.mac, &t.key);
     assert_eq!(take().as_deref(), Some(command.as_str()));
     patch(&t.mac, &sm, &t.key, Operation::Start);
     assert_eq!(take(), None);
@@ -498,7 +504,6 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
     assert!(r["code"].is_string() && r.get("warning").is_none(), "{r}");
     t.sync();
     assert_eq!(pending(&t.m), 0);
-    bind(&t.pc, &dir);
     let command = code(&t.pc, &s);
     assert!(command.starts_with("git fetch "), "{command}");
     let (_, shell) = &shells[0];
@@ -507,7 +512,9 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
     assert_eq!(state(&dir).0, before.0);
     git(&dir, &["stash", "-q", "-u"]);
     // 只照 git 说的收起来、再切一次：内容一样不少，只是多了快照那个提交。整条再跑一遍，才是没提交的样子。
-    let (_, branch) = command.split_once("; git switch ").unwrap();
+    let (_, branch) = command
+        .split_once("; git switch --no-overwrite-ignore ")
+        .unwrap();
     let branch = branch.split(';').next().unwrap();
     git(&dir, &["switch", "-q", branch]);
     assert_eq!(files(&dir), files(&there));
@@ -561,7 +568,7 @@ fn only_what_the_remote_lacks_is_sent() {
     // 这台还没登记过仓库：从远端克隆。
     let command = code(&t.mac, &sm);
     assert!(
-        command.starts_with("git clone \"https://example.invalid/far.git\" \"我的 项目\"; cd "),
+        command.starts_with("git clone \"https://example.invalid/far.git\" \"我的 项目\"; git -C "),
         "{command}"
     );
     let (_, shell) = shells().pop().unwrap();
@@ -645,7 +652,7 @@ fn over_the_limit_it_says_how_to_do_it_by_hand() {
 }
 
 fn take(w: &World, key: &str) -> Option<String> {
-    w.service.code_to_take(&agent(), "PA", key).unwrap()
+    w.service.code_to_take(&agent(), "PA", key, None).unwrap()
 }
 
 fn workplace(w: &World) -> PathBuf {
@@ -815,11 +822,242 @@ fn an_unsent_snapshot_survives_a_restart() {
     let sm = begin(&mac, &mac.dir);
     let told = code(&mac, &sm);
     assert!(told.starts_with("代码还没到这台"), "{told}");
-    let started = mac.service.code_to_take(&agent(), "PA", &key).unwrap();
-    assert_eq!(started, Some(told));
+    let started = take(&mac, &key);
+    assert_eq!(started, Some(told.clone()));
+    // 没等代码就开了工，还记了一句：到了以后照样给。
+    patch(&mac, &sm, &key, Operation::Start);
+    let progress = atm_service::memory::ProgressRequest::task(&key, "先看需求，等代码");
+    mac.service
+        .add_progress(&agent(), &target(&sm), progress)
+        .unwrap();
+    assert_eq!(brief(&mac, &sm)["currentTask"]["code"], json!(told));
+    std::thread::sleep(std::time::Duration::from_millis(20));
     hide("/h/0-7/", "/h/0-1/");
     m.sync_now(&user()).unwrap();
-    assert!(code(&mac, &sm).starts_with("git init "));
+    let b = brief(&mac, &sm);
+    let command = b["currentTask"]["code"].as_str().unwrap_or_default();
+    assert!(command.starts_with("git init "), "{b}");
+}
+
+/// 会话开在别的仓库里、带着 `project` 来交：带的是这个项目的代码，不是眼前那个仓库的。那台的会话也开在别处时，命令写明
+/// 取到哪个仓库里，眼前那个不动。
+#[test]
+fn a_session_in_another_repository_hands_over_the_right_code() {
+    let t = two("别的仓库");
+    let dir = repo(&t.pc);
+    std::fs::write(dir.join("a.txt"), "写了一半\n").unwrap();
+    let other = |w: &World| {
+        let dir = w.dir.join("别的项目");
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("other.txt"), "别的\n").unwrap();
+        commit(&dir, "other");
+        std::fs::write(dir.join("other.txt"), "别的，没提交\n").unwrap();
+        dir
+    };
+    let s = begin(&t.pc, &other(&t.pc));
+    let r = hand(&t.pc, &s, &t.key, MAC);
+    assert!(r["code"].is_string(), "{r}");
+    t.sync();
+
+    git(
+        &t.mac.dir,
+        &["clone", "-q", &dir.display().to_string(), "clone"],
+    );
+    let clone = t.mac.dir.join("clone");
+    bind(&t.mac, &clone);
+    let elsewhere = other(&t.mac);
+    let before = state(&elsewhere);
+    let sm = begin(&t.mac, &elsewhere);
+    let command = code(&t.mac, &sm);
+    let (_, shell) = &shells()[0];
+    let out = run(shell, &elsewhere, &command);
+    assert_eq!(state(&elsewhere), before, "{out}");
+    assert_eq!(files(&clone), files(&dir), "{out}");
+
+    // 项目还没有登记过目录：说不准眼前这个是不是它的仓库，不带，说一声。
+    let second = t.mac.seed_task("PA", "Mac 上的");
+    t.mac
+        .service
+        .store()
+        .write(|tx| tx.execute("DELETE FROM project_paths", []))
+        .unwrap();
+    let r = hand(&t.mac, &sm, &second, PC);
+    assert!(r.get("code").is_none(), "{r}");
+    assert!(
+        r["warning"]
+            .as_str()
+            .unwrap()
+            .contains("没找到这个项目的仓库"),
+        "{r}"
+    );
+}
+
+/// 这台自己忽略的文件（多半是本机的配置）：git 切换时默认直接盖掉，连个影子都不留。要停下来说清楚，挪开再跑一遍就行。
+#[test]
+fn an_ignored_file_is_never_overwritten() {
+    let t = two("忽略的");
+    let dir = repo(&t.pc);
+    std::fs::write(dir.join("config.local.json"), "PC 的\n").unwrap();
+    let s = begin(&t.pc, &dir);
+    hand(&t.pc, &s, &t.key, MAC);
+    t.sync();
+    git(
+        &t.mac.dir,
+        &["clone", "-q", &dir.display().to_string(), "clone"],
+    );
+    let clone = t.mac.dir.join("clone");
+    bind(&t.mac, &clone);
+    std::fs::write(clone.join(".git/info/exclude"), "config.local.json\n").unwrap();
+    let mine = clone.join("config.local.json");
+    std::fs::write(&mine, "Mac 自己的\n").unwrap();
+    let sm = begin(&t.mac, &clone);
+    let command = code(&t.mac, &sm);
+    let (_, shell) = &shells()[0];
+    let out = run(shell, &clone, &command);
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "Mac 自己的\n");
+    assert!(out.contains("config.local.json"), "{out}");
+    std::fs::rename(&mine, clone.join("mine.bak")).unwrap();
+    run(shell, &clone, &command);
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "PC 的\n");
+}
+
+/// 说明有一份暂时读不出来：停在这里，不把中继上那台还没取的当成没用的删掉。任务还没到的那台，先到的代码也留着。
+#[test]
+fn what_cannot_be_read_is_not_thrown_away() {
+    let t = two("读不出");
+    let dir = repo(&t.pc);
+    std::fs::write(dir.join("a.txt"), "二\n").unwrap();
+    let s = begin(&t.pc, &dir);
+    hand(&t.pc, &s, &t.key, MAC);
+    t.p.sync_now(&user()).unwrap();
+    assert_eq!(mail(&t.mac), 1);
+    let out = t.pc.dir.join("sync/handoff/out");
+    let note = kept(&t.pc, "out").remove(0);
+    std::fs::rename(out.join(&note), out.join("away")).unwrap();
+    std::fs::create_dir(out.join(&note)).unwrap();
+    assert!(t.p.sync_now(&user()).is_err());
+    assert_eq!(mail(&t.mac), 1);
+    std::fs::remove_dir(out.join(&note)).unwrap();
+    std::fs::rename(out.join("away"), out.join(&note)).unwrap();
+    t.p.sync_now(&user()).unwrap();
+    t.m.sync_now(&user()).unwrap();
+    assert_eq!(kept(&t.mac, "in").len(), 2);
+
+    let fresh = world("代码 读不出 任务没到", &[]);
+    let received = fresh.dir.join("sync/handoff/in");
+    std::fs::create_dir_all(&received).unwrap();
+    for name in kept(&t.mac, "in") {
+        let from = t.mac.dir.join("sync/handoff/in").join(&name);
+        std::fs::copy(from, received.join(&name)).unwrap();
+    }
+    tidy(&fresh, 1);
+    assert_eq!(kept(&fresh, "in").len(), 2);
+    tidy(&fresh, 15);
+    assert_eq!(kept(&fresh, "in"), [""; 0]);
+}
+
+/// Mac 不在时新建项目、做到一半就交给它：项目开始同步时，交接说明和代码跟着一起到。只留在 Mac 上的项目交不出去。
+#[test]
+fn a_project_handed_over_before_it_was_synced_arrives_whole() {
+    let t = two("还没同步");
+    t.wire.unplugged.store(true, Ordering::SeqCst);
+    let mut r = atm_service::project::CreateProjectRequest::new("新项目");
+    r.code = Some("NEW".into());
+    t.pc.service.create_project(&user(), r).unwrap();
+    let id = t.pc.service.ui_project(&user(), "NEW").unwrap()["id"].clone();
+    let id = id.as_str().unwrap();
+    let to = |code: &str, session: &str| Target::new(code, Some(session), format!("new-{session}"));
+    let place = t.pc.dir.join("新项目");
+    std::fs::create_dir_all(&place).unwrap();
+    git(&place, &["init", "-q"]);
+    std::fs::write(place.join("a.txt"), "一半\n").unwrap();
+    let begin = |w: &World, code: &str, cwd: &Path| {
+        let mut r = BeginRequest::new("claude");
+        r.selector.code = Some(code.into());
+        r.cwd = Some(cwd.display().to_string());
+        let r = w.service.begin(&agent(), r).unwrap();
+        r.result["session"]["id"].as_str().unwrap().to_owned()
+    };
+    let s = begin(&t.pc, "NEW", &place);
+    let item = atm_service::work::CreateItem {
+        title: "做到一半".into(),
+        ..Default::default()
+    };
+    let made = t.pc.service.create_work_items(
+        &agent(),
+        &Target::new(id, Some(&s), "seed-new"),
+        vec![item],
+    );
+    let key = made.unwrap().result["items"][0]["key"].clone();
+    let key = key.as_str().unwrap().to_owned();
+    let hand = |w: &World, code: &str, session: &str, key: &str, to_name: &str| {
+        let t = to(code, session);
+        let git = w.service.pack_code(&agent(), &t, key, to_name).unwrap();
+        let req = AssignRequest {
+            task_key: key.into(),
+            to: to_name.into(),
+            note: Some("还差联调".into()),
+            git,
+        };
+        w.service.assign_work_item(&agent(), &t, req)
+    };
+    hand(&t.pc, id, &s, &key, MAC).unwrap();
+    t.wire.unplugged.store(false, Ordering::SeqCst);
+    t.sync();
+    assert_eq!(pending(&t.p), 0);
+
+    let sm = begin(&t.mac, "NEW", &workplace(&t.mac));
+    let r = BriefRequest {
+        session: Some(sm.clone()),
+        max_chars: 5000,
+        ..BriefRequest::default()
+    };
+    let b = t.mac.service.brief(&agent(), "NEW", &r).unwrap();
+    let assigned = &b["assigned"][0];
+    assert_eq!(
+        (&assigned["key"], &assigned["from"]),
+        (&json!(key), &json!(PC)),
+        "{b}"
+    );
+    assert!(
+        assigned["note"].as_str().unwrap().starts_with("还差联调"),
+        "{b}"
+    );
+    assert!(
+        assigned["code"].as_str().unwrap().starts_with("git init "),
+        "{b}"
+    );
+}
+
+/// 连上之前就在主机上的项目只留在主机：交给那台，那台永远看不到，不能说交好了。
+#[test]
+fn a_task_in_a_project_that_stays_here_cannot_be_handed_over() {
+    let mac = world("代码 只留在这 mac", &[("OLD", "OLD", true)]);
+    let pc = world("代码 只留在这 pc", &[("PA", "PA", true)]);
+    let key = mac.seed_task("OLD", "只在 Mac 上");
+    let (m, p) = (desk(&mac, MAC, &Wire::new()), desk(&pc, PC, &Wire::new()));
+    pair(&mac, &m, &p);
+    m.sync_now(&user()).unwrap();
+    let mut r = BeginRequest::new("claude");
+    r.selector.code = Some("OLD".into());
+    let r = mac.service.begin(&agent(), r).unwrap();
+    let s = r.result["session"]["id"].as_str().unwrap().to_owned();
+    let assign = |to: &str| {
+        let req = AssignRequest {
+            task_key: key.clone(),
+            to: to.into(),
+            note: None,
+            git: None,
+        };
+        let t = Target::new("OLD", Some(&s), format!("old-{to}"));
+        mac.service.assign_work_item(&agent(), &t, req)
+    };
+    let e = assign(PC).unwrap_err();
+    assert_eq!(e.details["reason"], "PROJECT_LOCAL_ONLY", "{e:?}");
+    assert!(assign("here").is_ok());
+    let shown = mac.service.ui_work_item(&user(), "OLD", &key).unwrap();
+    assert!(shown.get("computers").is_none(), "{shown}");
 }
 
 /// 改了再交：那台只留最新的一份，中继上不积旧的。任务做完，两边的文件、仓库里的 ref 都清掉；没做完也只留 14 天。

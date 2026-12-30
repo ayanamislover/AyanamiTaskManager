@@ -142,7 +142,9 @@ impl Store {
 
     /// 写一个文档（新建、覆盖名册，或重建删掉过的）。核对由调用方在同一把锁里做完。
     pub fn write(&mut self, key: &str, data: String) -> rusqlite::Result<Doc> {
-        self.0
+        // 自己开事务、自己提交：`RETURNING` 的那一行在提交之前就给出来了，磁盘写满时提交失败也看不见。
+        let tx = self.0.transaction()?;
+        let written = tx
             .prepare_cached(&format!(
                 "INSERT INTO docs (key, revision, data, size, at)
                  VALUES (?1, (SELECT coalesce(max(revision), 0) + 1 FROM docs), ?2, ?3, {NOW})
@@ -150,7 +152,9 @@ impl Store {
                      size = excluded.size, at = excluded.at
                  RETURNING {COLUMNS}"
             ))?
-            .query_row(params![key, data, data.len() as i64], doc)
+            .query_row(params![key, data, data.len() as i64], doc)?;
+        tx.commit()?;
+        Ok(written)
     }
 
     pub fn remove(&mut self, key: &str) -> rusqlite::Result<()> {
@@ -169,12 +173,36 @@ impl Store {
 mod tests {
     use super::*;
 
+    fn store(name: &str) -> Store {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/lan-relay-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        Store::open(&dir.join(name), "space").unwrap()
+    }
+
+    /// 提交不成就是没写成：不能先说收下了。
+    #[test]
+    fn a_failed_commit_is_a_failed_write() {
+        let mut s = store("commit.sqlite");
+        let key = format!("k{}", std::process::id());
+        // 提交时才查的外键：语句本身成功，提交失败。
+        s.0.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TEMP TABLE parent (id INTEGER PRIMARY KEY);
+             CREATE TEMP TABLE child (id INTEGER REFERENCES parent DEFERRABLE INITIALLY DEFERRED);
+             CREATE TEMP TRIGGER broken AFTER INSERT ON main.docs BEGIN INSERT INTO child VALUES (1); END;",
+        )
+        .unwrap();
+        assert!(s.write(&key, "1".into()).is_err());
+        assert!(s.get(&key).unwrap().is_none());
+        s.0.execute_batch("DROP TRIGGER broken").unwrap();
+        assert!(s.write(&key, "1".into()).is_ok());
+        assert!(s.get(&key).unwrap().is_some());
+    }
+
     /// 「待上传为 0 就可以关机」靠这几项：少一项，主机断电时最后几次写入就可能没了，而对方不会再传。
     #[test]
     fn every_commit_reaches_the_disk() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/lan-relay-tests");
-        std::fs::create_dir_all(&dir).unwrap();
-        let s = Store::open(&dir.join("durable.sqlite"), "space").unwrap();
+        let s = store("durable.sqlite");
         for (pragma, on) in [
             ("synchronous", 2),
             ("fullfsync", 1),
