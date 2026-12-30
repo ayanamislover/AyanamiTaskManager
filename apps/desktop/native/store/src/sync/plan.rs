@@ -450,7 +450,10 @@ impl<'c> Planner<'c> {
             };
         }
         let rev = Rev {
-            hlc: self.hlc,
+            hlc: match &b0 {
+                Some(b0) if again => self.edited(project, unit, id, parse_rev(&b0.rev)?.hlc)?,
+                _ => self.hlc,
+            },
             site: self.site,
             digest: dg,
         };
@@ -490,6 +493,35 @@ impl<'c> Planner<'c> {
             known: false,
             mirror,
         }))
+    }
+
+    /// 整个重发时，退出期间改过的条目的版本时间：行上最后修改的时间，两边都改过时才分得出谁更新；一定晚于原来的
+    /// 版本、不晚于现在。行上没有修改时间的（关系边、项目名、知识）用现在。
+    fn edited(&self, project: &str, unit: &Unit, id: &Value, old: Hlc) -> rusqlite::Result<Hlc> {
+        const STAMPED: [&str; 6] = [
+            "objectives",
+            "milestones",
+            "work_items",
+            "checklist_items",
+            "blockers",
+            "records",
+        ];
+        let Some(id) = id.as_str().filter(|_| STAMPED.contains(&unit.table)) else {
+            return Ok(self.hlc);
+        };
+        let ms: Option<i64> = self.conn.query_row(
+            &format!(
+                "SELECT CAST(round((julianday(updated_at) - 2440587.5) * 86400000.0) AS INTEGER)
+                   FROM {} WHERE project_id = ?1 AND id = ?2",
+                unit.table
+            ),
+            [project, id],
+            |r| r.get(0),
+        )?;
+        let at = ms
+            .and_then(|ms| u64::try_from(ms).ok()?.checked_mul(1 << 16))
+            .unwrap_or(self.hlc.0);
+        Ok(Hlc(at.max(old.0 + 1).min(self.hlc.0)))
     }
 
     /// M 单元（§6.1.2「M」）：op 是本行最终的非空复制列；`sync_acts` = 事务开始前的值与它逐列取最大。

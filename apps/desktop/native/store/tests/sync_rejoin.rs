@@ -73,7 +73,7 @@ fn publishing_again_keeps_the_version_of_everything_that_did_not_change() {
     tx(&mut c, lifecycle::leave);
     write(
         &mut c,
-        "UPDATE work_items SET title = 't2' WHERE id = 'W1';
+        "UPDATE work_items SET title = 't2', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = 'W1';
          DELETE FROM work_item_relations WHERE project_id = 'P1';",
     );
     let sent = count(&c, "SELECT count(*) FROM sync_outbox");
@@ -125,6 +125,41 @@ fn publishing_again_keeps_the_version_of_everything_that_did_not_change() {
             .1
             .is_some()
     );
+}
+
+/// 退出期间改的，版本的时间是修改的时间，不是重新连上的时间：两边都改过同一处时，后改的胜出，与谁先连上无关。
+/// 行上的时间不可信（比原来的版本还早、或在将来）时也不会比原来的旧、比现在新。
+#[test]
+fn an_edit_made_while_away_carries_the_time_it_was_made() {
+    let mut c = world("rejoin-edited");
+    enter(&mut c, "0123456789abcdef01234567", 0);
+    let first = ops(&c);
+    tx(&mut c, lifecycle::leave);
+    write(
+        &mut c,
+        "UPDATE work_items SET title = 'x', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
+         UPDATE work_items SET updated_at = '2020-01-01T00:00:00.000Z' WHERE id = 'W2';
+         UPDATE work_items SET updated_at = '2999-01-01T00:00:00.000Z' WHERE id = 'W3';",
+    );
+    let edited = count(
+        &c,
+        "SELECT CAST(round((julianday(updated_at) - 2440587.5) * 86400000.0) AS INTEGER)
+           FROM work_items WHERE project_id = 'P1' AND id = 'W1'",
+    );
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    enter(&mut c, NEW_SPACE, 0);
+    let now: String = c
+        .query_row("SELECT hlc FROM sync_space", [], |r| r.get(0))
+        .unwrap();
+    let again = ops(&c);
+    let rev = |ops: &[Op], id: &str| match &op(ops, "wic", &json!(id)).unwrap().kind {
+        OpKind::L { r, .. } => *r,
+        other => panic!("{other:?}"),
+    };
+    let (w1, w2, w3) = (rev(&again, "W1"), rev(&again, "W2"), rev(&again, "W3"));
+    assert_eq!(i64::try_from(w1.hlc.physical_ms()).unwrap(), edited);
+    assert!(w2 > rev(&first, "W2") && w2.hlc < w1.hlc, "{w2}");
+    assert_eq!(w3.hlc.to_string(), now);
 }
 
 /// 上一个空间留下的编号（包括别的电脑的）取号时一律越过，哪怕本机这次换了机器号、或成了项目的原机器。

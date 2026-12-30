@@ -563,7 +563,7 @@ fn leaving_and_pairing_again_merges_both_sides_without_number_collisions() {
     );
     let shared = pc.seed_task("PA", "共同的");
     let (code, _, _) = pair(&mac, &m, &p);
-    mac.seed_task("PA", "Mac 第一轮");
+    let second = mac.seed_task("PA", "Mac 第一轮");
     m.sync_now(&user()).unwrap();
     p.sync_now(&user()).unwrap();
 
@@ -588,11 +588,13 @@ fn leaving_and_pairing_again_merges_both_sides_without_number_collisions() {
     };
     leave(&p, &pc);
     leave(&m, &mac);
-    // 退出期间：两边都新建，各自先后改同一个任务（Mac 后改）。
+    // 退出期间：两边都新建；同一个任务两边都改过，一个是 Mac 后改，一个是 PC 后改（主机总是后加入，不能总是它赢）。
     pc.seed_task("PA", "PC 断开时");
     mac.seed_task("PA", "Mac 断开时");
     retitle(&pc, "PA", &shared, "PC 先改");
     retitle(&mac, "PA", &shared, "Mac 后改");
+    retitle(&mac, "PA", &second, "Mac 先改");
+    retitle(&pc, "PA", &second, "PC 后改");
 
     // 一、同样的分工。旧码作废。
     let (again, address) = open(&mac, &m);
@@ -605,7 +607,7 @@ fn leaving_and_pairing_again_merges_both_sides_without_number_collisions() {
     assert_eq!(joined["site"], 0, "{joined}");
     wait_joined(&m);
     both(&p, &m);
-    let four = ["Mac 后改", "Mac 断开时", "Mac 第一轮", "PC 断开时"];
+    let four = ["Mac 后改", "Mac 断开时", "PC 后改", "PC 断开时"];
     assert_eq!(titles(&pc, "PA"), four);
     assert_eq!(tasks(&mac, "PA"), tasks(&pc, "PA"));
     assert_eq!(
