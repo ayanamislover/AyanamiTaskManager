@@ -243,14 +243,17 @@ describe("GitHub Actions runtime policy", () => {
     const ci = readFileSync(resolve(workflowDirectory, "ci.yml"), "utf8");
     const { jobs } = load(ci) as { jobs: Record<string, { "runs-on"?: unknown }> };
     expect(jobs.macos?.["runs-on"]).toBe("macos-latest");
-    const steps = jobSteps(ci).find(({ job }) => job === "macos")?.steps ?? [];
+    expect(jobs["mac-app"]?.["runs-on"]).toBe("macos-latest");
+    const steps = jobSteps(ci)
+      .filter(({ job }) => job.startsWith("mac"))
+      .flatMap((job) => job.steps);
     const tests = (directory: string) =>
       steps
         .filter((step) => step["working-directory"] === directory)
         .map((step) => String(step.run))
         .filter((run) => run.startsWith("cargo test --locked"));
     expect(tests("apps/desktop/native/mcp-shim")).toEqual(["cargo test --locked"]);
-    const [command = ""] = tests("apps/desktop/native");
+    const command = tests("apps/desktop/native").join(" ");
     const tested = [...command.matchAll(/ -p atm-(\S+)/gu)].map(([, crate]) => crate);
     const manifest = readFileSync(resolve(root, "apps/desktop/native/Cargo.toml"), "utf8");
     const members = JSON.parse(/^members = (.*)$/mu.exec(manifest)?.[1] ?? "[]") as string[];
@@ -268,7 +271,7 @@ describe("GitHub Actions runtime policy", () => {
     };
     for (const broken of [
       without("    if: ${{ always() }}\n"),
-      without("needs: [js, rust, macos]", "needs: [js, rust]"),
+      without("needs: [js, rust, macos, mac-app]", "needs: [js, rust, macos]"),
       without(" || needs.rust.result != 'success'"),
       without("needs.js.result != 'success' ||", "needs.js.result != 'success' &&"),
       `${ci}  extra:\n    steps: []\n`,
