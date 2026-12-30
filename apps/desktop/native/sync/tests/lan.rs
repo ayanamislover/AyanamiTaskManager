@@ -708,6 +708,54 @@ fn switching_between_the_relay_and_the_lan_keeps_everything() {
     assert_eq!(titles(&mac, "PA").len(), 4);
 }
 
+/// 只有连过去的那台退出：主机照旧开着，用同一个码能再连回来，退出期间两边的修改都在。
+#[test]
+fn the_connecting_computer_can_leave_and_come_back_with_the_same_code() {
+    let (mac, pc) = (
+        world("lan-back-mac", &[]),
+        world("lan-back-pc", &[("PA", "PA", true)]),
+    );
+    let (m, p) = (
+        desk(&mac, "Mac", &Wire::new()),
+        desk(&pc, "台式机", &Wire::new()),
+    );
+    let key = pc.seed_task("PA", "一");
+    let (code, address, _) = pair(&mac, &m, &p);
+    p.leave(&user()).unwrap();
+    retitle(&pc, "PA", &key, "PC 退出时改的");
+    mac.seed_task("PA", "Mac 这时加的");
+    m.sync_now(&user()).unwrap();
+    let back = p.connect(&user(), &address, &code, None).unwrap();
+    assert_eq!(back["site"], 0, "{back}");
+    for d in [&m, &p] {
+        let r = d.sync_now(&user()).unwrap();
+        assert_eq!((r.staged, r.failed), (0, 0), "{r:?}");
+    }
+    assert_eq!(titles(&pc, "PA"), ["Mac 这时加的", "PC 退出时改的"]);
+    assert_eq!(tasks(&mac, "PA"), tasks(&pc, "PA"));
+}
+
+/// 主机的中继数据打不开（这里换成一个目录）：状态说清楚，不当作没开。
+#[test]
+fn a_relay_that_cannot_be_opened_shows_in_the_status() {
+    let w = world("lan-broken", &[]);
+    let d = desk(&w, "Mac", &Wire::new());
+    open(&w, &d);
+    drop(d);
+    let file = w.dir.join("sync").join("lan-relay.sqlite");
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(w.dir.join("sync").join(format!("lan-relay.sqlite{suffix}")));
+    }
+    std::fs::create_dir(&file).unwrap();
+    let d = desk(&w, "Mac", &Wire::new());
+    assert_eq!(code_of(d.start()), "DESK_RELAY_UNAVAILABLE");
+    let s = d.status(&user()).unwrap();
+    assert_eq!(s["problem"]["code"], "DESK_RELAY_UNAVAILABLE", "{s}");
+    std::fs::remove_dir(&file).unwrap();
+    d.host(&user(), None).unwrap();
+    assert_eq!(d.status(&user()).unwrap()["problem"], Value::Null);
+}
+
 /// 两台以前各自是别的空间里的 0 号：主机拿回 0 号，连过来的那台另取一个；两边的编号不相撞。
 #[test]
 fn two_computers_that_both_were_number_zero_do_not_share_it() {

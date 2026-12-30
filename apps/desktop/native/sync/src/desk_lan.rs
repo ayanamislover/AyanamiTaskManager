@@ -422,7 +422,13 @@ impl Desk {
             (h.server.is_some(), h.relay.clone())
         };
         match self.active_site() {
-            Ok(Some(_)) => return listening,
+            // 已经加入了：之前没加入成的原因过时了（端口的问题在，说明还没开成）。
+            Ok(Some(_)) if listening => {
+                if let Some(h) = lock(&self.hosting).as_mut() {
+                    h.problem = None;
+                }
+                return true;
+            }
             Ok(None) if relay.has_roster() => {}
             _ => return false,
         }
@@ -432,14 +438,13 @@ impl Desk {
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
             Err(TryLockError::WouldBlock) => return false,
         };
-        let joined = self.join_own(&relay);
-        if let Some(h) = lock(&self.hosting).as_mut() {
-            match &joined {
-                Ok(()) => h.problem = h.problem.take().filter(|_| !listening),
-                Err(e) => h.problem = Some(crate::desk::explain(e.clone())),
-            }
+        if let Err(e) = self.join_own(&relay)
+            && let Some(h) = lock(&self.hosting).as_mut()
+        {
+            h.problem = Some(crate::desk::explain(e));
         }
-        joined.is_ok() && listening
+        // 加没加入成，下一次看本机的记录。
+        false
     }
 
     /// 名册已经由另一台建好：本机按下一台加入自己托管的空间。
@@ -461,10 +466,10 @@ impl Desk {
             name.is_none(),
             None,
         )?;
-        self.enter(&creds, &keys, &me, site, false)?;
+        let entered = self.enter(&creds, &keys, &me, site, false);
         let (site, used) = self.past()?;
         relay.introduce(site, used);
-        Ok(())
+        entered.map(|_| ())
     }
 
     /// 主机自己的连接器用的客户端。中继没开起来是 `None`。
@@ -527,13 +532,18 @@ impl Desk {
             _ => None,
         };
         let port = hosting.then(|| self.host_port());
-        let problem = lock(&self.hosting)
-            .as_ref()
-            .and_then(|h| h.problem.as_ref())
-            .map(|e| {
-                let (_, code, message) = crate::desk_admin::public_error(e);
-                json!({ "code": code, "message": message })
-            });
+        let closed = fail(
+            "DESK_RELAY_UNAVAILABLE",
+            "主机的同步数据没有打开：重启这台电脑上的 ATM",
+        );
+        let problem = match lock(&self.hosting).as_ref() {
+            Some(h) => h.problem.clone(),
+            None => hosting.then_some(closed),
+        }
+        .map(|e| {
+            let (_, code, message) = crate::desk_admin::public_error(&e);
+            json!({ "code": code, "message": message })
+        });
         (
             json!({
                 "link": kind,
@@ -631,8 +641,12 @@ impl Desk {
 
     pub(crate) fn lan_client(&self, c: &Creds, site: Option<u16>) -> Result<RelayClient, Failure> {
         let transport = if c.lan == Some(true) {
-            self.own_transport()
-                .ok_or_else(|| fail("DESK_RELAY_UNAVAILABLE", "这台主机的中继没有开起来"))?
+            self.own_transport().ok_or_else(|| {
+                fail(
+                    "DESK_RELAY_UNAVAILABLE",
+                    "主机的同步数据没有打开：重启这台电脑上的 ATM",
+                )
+            })?
         } else {
             to_lan(self.o.transport.clone())
         };
