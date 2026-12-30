@@ -1389,9 +1389,11 @@ fn code_of(w: &World, req: BeginRequest) -> String {
 #[test]
 fn a_synced_project_claims_its_directory_instead_of_a_duplicate() {
     let w = second_computer("as-bind");
+    let place = w.dir.join("ayanami-task-manager");
+    std::fs::create_dir_all(place.join(".git")).unwrap();
     let (dir, repo) = (
-        "/Users/me/ayanami-task-manager",
-        "/Users/me/ayanami-task-manager/.git",
+        &*place.display().to_string(),
+        &*place.join(".git").display().to_string(),
     );
     // 名字对得上（只比字母数字）：不建重复项目，给出带 project 的下一步。
     let e = w.refused(ErrorCode::PROJECT_REQUIRED, || {
@@ -1514,6 +1516,45 @@ fn looking_from_another_repository_does_not_take_it() {
         w.scalar("SELECT canonical_path FROM project_paths"),
         "/src/atm-fork"
     );
+}
+
+/// 登记的仓库还在，就不换；搬走了，或者登记时还只是个空目录，说明了是首次使用就登记现在这个。别的项目的仓库不动。
+#[test]
+fn a_repository_that_moved_is_registered_again() {
+    let w = second_computer("as-bind-moved");
+    let place = |name: &str| {
+        let dir = w.dir.join(name);
+        let common = dir.join(".git");
+        std::fs::create_dir_all(&common).unwrap();
+        (dir.display().to_string(), common.display().to_string())
+    };
+    let known = || {
+        w.scalar(
+            "SELECT group_concat(canonical_path || is_primary, ',') FROM
+               (SELECT * FROM project_paths WHERE project_id = 'PA' ORDER BY rowid)",
+        )
+    };
+    // 先登记的是空目录，后来在里面 git init：同一条，记上仓库。
+    let (atm, repo) = place("AyanamiTaskManager");
+    code_of(&w, begin_in(&atm, None, Some("ATM")));
+    assert_eq!(known(), format!("{atm}1"));
+    code_of(&w, begin_in(&atm, Some(&repo), Some("ATM")));
+    assert_eq!(known(), format!("{atm}1"));
+    assert_eq!(w.scalar("SELECT git_common_dir FROM project_paths"), repo);
+
+    let (work, moved) = place("work");
+    code_of(&w, begin_in(&work, Some(&moved), Some("ATM")));
+    assert_eq!(known(), format!("{atm}1"), "the registered one is there");
+    std::fs::remove_dir_all(&atm).unwrap();
+    code_of(&w, just_looking(&work, Some(&moved), "ATM"));
+    assert_eq!(known(), format!("{atm}1"), "only looking");
+    let (other, theirs) = place("other");
+    code_of(&w, begin_in(&other, Some(&theirs), Some("EMP")));
+    code_of(&w, begin_in(&other, Some(&theirs), Some("ATM")));
+    assert_eq!(known(), format!("{atm}1"), "that one belongs to EMP");
+    code_of(&w, begin_in(&work, Some(&moved), Some("ATM")));
+    assert_eq!(known(), format!("{atm}0,{work}1"));
+    assert_eq!(code_of(&w, begin_in(&work, Some(&moved), None)), "ATM");
 }
 
 /// 在主目录之类的地方随手带个 project，不把它占成项目目录。

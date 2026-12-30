@@ -222,9 +222,14 @@ fn the_receipts_say_how_to_take_the_code() {
     let command = r["assigned"][0]["code"]
         .as_str()
         .unwrap_or_else(|| panic!("{r}"));
-    // 这台还没有它的仓库：照说的放好，在里面开工，才给命令。项目已经登记过一个不是仓库的目录，也一样。
+    // 这台还没有它的仓库：说怎么准备。没照做就先开了工，回执里还是这句；项目登记过一个还不是仓库的目录，也一样。
+    let s = r["session"].as_str().unwrap();
+    let args = format!(
+        "project:\"{}\", session:\"{s}\", allow_project_create:true",
+        w.project
+    );
     assert!(
-        command.contains("git init \"repo\"") && command.contains("allow_project_create:true"),
+        command.contains("git init") && command.contains(&args),
         "{command}"
     );
     exec(
@@ -232,21 +237,29 @@ fn the_receipts_say_how_to_take_the_code() {
         "INSERT INTO project_paths (id, project_id, path_key, canonical_path, is_primary, last_seen_at)
          VALUES ('PP', (SELECT id FROM projects), 'empty', 'empty', 1, '2026-10-01T00:00:00.000Z')",
     );
+    let r = ok(&patch(&w, s, start.clone()));
+    assert_eq!(r["code"], json!(command), "{r}");
+    // 照着做：仍是原来的会话，任务还在它名下，命令有了。
     let api = w.dir.join("api");
     std::fs::create_dir_all(&api).unwrap();
     git(&api, &["init", "-q"]);
-    let r = begin(&api);
-    let command = r["assigned"][0]["code"]
+    let there = json!({"agent_id": "claude-code", "cwd": api.display().to_string()});
+    let mut again = there.clone();
+    again["project"] = json!(w.project);
+    again["session"] = json!(s);
+    again["allow_project_create"] = json!(true);
+    let r = ok(&call(&w, "core", "atm_begin", again));
+    assert_eq!(r["session"], json!(s), "{r}");
+    assert_eq!(r["currentTask"]["key"], json!(w.task), "{r}");
+    let command = r["currentTask"]["code"]
         .as_str()
         .unwrap_or_else(|| panic!("{r}"));
     assert!(
-        command.starts_with("git fetch \"") && command.contains("/sync/handoff/in/"),
+        command.starts_with("git -C \"")
+            && command.contains("/assign-take/api\" fetch \"")
+            && command.contains("/sync/handoff/in/"),
         "{command}"
     );
-    assert_eq!(r["assigned"][0]["key"], json!(w.task), "{r}");
-    let s = r["session"].as_str().unwrap();
-    let r = ok(&patch(&w, s, start.clone()));
-    assert_eq!(r["code"], json!(command), "{r}");
     // 还没取，再开一次工、一次开几个，都还给。
     let r = ok(&patch(&w, s, start));
     assert_eq!(r["code"], json!(command), "{r}");
@@ -256,6 +269,14 @@ fn the_receipts_say_how_to_take_the_code() {
         .map(|k| json!({"task_key": k, "operation": "start", "note": "先看一遍"}));
     let r = ok(&patch(&w, s, json!({ "items": both })));
     assert_eq!(r["code"], json!(command), "{r}");
+    ok(&patch(
+        &w,
+        s,
+        json!({"task_key": w.task, "operation": "complete", "evidence": ["做完了"]}),
+    ));
+    // 目录登记下来了：以后在那里照常开工，不带 project 也是它。
+    let r = ok(&call(&w, "core", "atm_begin", there));
+    assert_eq!(r["project"], json!(w.project), "{r}");
 }
 
 /// 直接收工、没有交：还有没提交、没推送的代码时，回执和写给那台看的进度都说代码留在这台。干净的、没开同步的不提。

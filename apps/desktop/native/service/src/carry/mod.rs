@@ -410,22 +410,24 @@ fn taken(repo: &Repo, tip: &str) -> bool {
         )
 }
 
-/// 这台还没有这个项目的仓库：不替 Agent 猜该建在哪、已有的同名目录是不是它，请它放好了在里面开工。开过工就登记下来，以后都认得。
-fn no_repo(p: &Parcel, code: &str) -> String {
+/// 这台上找不到这个项目的仓库：不替 Agent 猜该建在哪、已有的同名目录是不是它，请它准备好，再在里面 `atm_begin`。那一次把目录
+/// 登记下来，以后都认得。带上原来的会话：已经开了工的，任务还在它名下。
+fn no_repo(p: &Parcel, code: &str, session: Option<&str>) -> String {
     // 地址是那台来的：引号圈不住的、会被当成选项的，不写进命令。
     let plain = |url: &&str| {
         !url.starts_with('-') && !url.contains(|c: char| c.is_control() || QUOTES.contains(c))
     };
     let url = p.remote.as_ref().map(|r| r.url.as_str()).filter(plain);
     let make = match url {
-        Some(url) => format!("git clone {}（已经有克隆就用它）", quote(url)),
+        Some(url) => format!("git clone {}", quote(url)),
         None => format!(
-            "git init {}（已经在给它准备的空目录里就直接 git init）",
+            "新建一个空目录（那台上叫 {}），在里面 git init",
             quote(&folder(&p.repo))
         ),
     };
+    let session = session.map_or_else(String::new, |s| format!(", session:\"{s}\""));
     format!(
-        "代码已经到这台了，可这台还没有这个项目的仓库：先 {make}，再在那个目录里 atm_begin(cwd, project:\"{code}\", allow_project_create:true)，回执里就有取代码的命令"
+        "代码已经到这台了，可这台上找不到这个项目的仓库：有就用现成的，没有就 {make}；再 atm_begin(cwd:\"<仓库目录>\", project:\"{code}\"{session}, allow_project_create:true)，回执里就有取代码的命令"
     )
 }
 
@@ -546,8 +548,10 @@ pub(crate) fn to_take(
     }
     let carry = Carry::at(Path::new(c.path().unwrap_or_default()));
     let mut received = carry.received().unwrap_or_default().into_iter();
-    let Some(p) = received.find(|p| p.project == project && p.task == n.task && p.tip == n.tip)
-    else {
+    let Some(p) = received.find(|p| {
+        (p.project == project && p.task == n.task && p.tip == n.tip)
+            && carry.in_stem(p).with_extension("bundle").exists()
+    }) else {
         return Ok(Some(
             "代码还没到这台：过一会儿再调一次 atm_brief；一直没有就是那台关着、没传完，或者放过 14 天已经清掉了，要那台重新交一次"
                 .to_owned(),
@@ -558,7 +562,7 @@ pub(crate) fn to_take(
             c.query_row("SELECT code FROM projects WHERE id = ?1", [project], |r| {
                 r.get(0)
             })?;
-        return Ok(Some(no_repo(&p, &code)));
+        return Ok(Some(no_repo(&p, &code, session)));
     };
     Ok(Some(carry.command(&p, &repo)))
 }
@@ -570,16 +574,16 @@ struct Errand {
     task: String,
     key: String,
     to: u16,
-    /// 这台有过它的代码：登记过仓库，或者收到过另一台带来的。同步来、还没登记过目录、会话又开在哪个仓库里的也算：
+    /// 这台有过它的代码：登记过仓库，或者收到过另一台带来的。同步来、还没登记过仓库、会话又开在哪个仓库里的也算：
     /// 说不准那是不是它的仓库，要说一声。
     had_code: bool,
 }
 
-/// 项目是同步来的、还没认过目录。`?1` 是项目。
-fn unbound_sql() -> String {
+/// 项目是同步来的。`?1` 是项目。
+fn synced_sql() -> String {
     format!(
         "EXISTS (SELECT 1 FROM projects p WHERE p.id = ?1 AND {})",
-        crate::project::SYNCED_WITHOUT_PATH_SQL
+        crate::project::SYNCED_SQL
     )
 }
 
@@ -617,7 +621,7 @@ fn places(
     task: Option<&str>,
 ) -> rusqlite::Result<Places> {
     // 会话开工时在哪个仓库，与登记过的比。项目还没有登记过仓库的（界面里建的、建好以后才 `git init`），不是别的项目的就算；
-    // 同步来、还没认过目录的除外：说不准。
+    // 同步来的除外：说不准。
     let seen: Vec<(PathBuf, i64, bool)> = c
         .prepare_cached(&format!(
             "WITH who(rank, id) AS (
@@ -635,7 +639,7 @@ fn places(
              SELECT canonical_path, 4 - is_primary, 1 FROM project_paths
               WHERE project_id = ?1 AND git_common_dir IS NOT NULL
              ORDER BY 2",
-            unbound_sql()
+            synced_sql()
         ))?
         .query_map(params![project, session, holder, task], |r| {
             Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?, r.get(2)?))
@@ -686,14 +690,14 @@ fn errand(
         return Ok(None);
     };
     let places = places(c, project, session, holder.as_deref(), Some(&task)).map_err(db)?;
-    let unbound = unbound_sql();
+    let synced = synced_sql();
     let had_code = c
         .query_row(
             &format!(
                 "SELECT EXISTS (SELECT 1 FROM project_paths WHERE project_id = ?1 AND git_common_dir IS NOT NULL)
                      OR EXISTS (SELECT 1 FROM events e WHERE e.project_id = ?1 AND e.type = 'work.assigned'
                                    AND json_extract(e.payload_json, '$.snapshot') IS NOT NULL AND NOT {OURS_SQL})
-                     OR ?2 AND {unbound}"
+                     OR ?2 AND {synced}"
             ),
             params![project, places.elsewhere],
             |r| r.get(0),
@@ -964,20 +968,25 @@ mod tests {
         );
 
         // 这台还没有仓库：说清放好以后在里面开工。
-        let said = no_repo(&p, "ATM");
+        let said = no_repo(&p, "ATM", Some("S1"));
         assert!(
             said.contains("git clone \"https://example.com/a.git\"")
+                && said.contains("project:\"ATM\", session:\"S1\", allow_project_create:true"),
+            "{said}"
+        );
+        let said = no_repo(&alone, "ATM", None);
+        assert!(
+            said.contains("（那台上叫 \"a-tm\"），在里面 git init")
                 && said.contains("project:\"ATM\", allow_project_create:true"),
             "{said}"
         );
-        assert!(no_repo(&alone, "ATM").contains("git init \"a-tm\""));
         // 那台来的地址不能变成别的命令、别的选项。
         for url in ["-u calc", "https://a/'; calc; '", "https://a/”; calc; “"] {
             let mut odd = p.clone();
             odd.remote.as_mut().unwrap().url = url.into();
-            let said = no_repo(&odd, "ATM");
+            let said = no_repo(&odd, "ATM", None);
             assert!(
-                said.contains("git init ") && !said.contains("calc"),
+                said.contains("git init") && !said.contains("calc"),
                 "{said}"
             );
         }

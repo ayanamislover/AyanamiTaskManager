@@ -595,7 +595,7 @@ fn only_what_the_remote_lacks_is_sent() {
     let said = code(&t.mac, &sm);
     assert!(
         said.starts_with(NO_REPO)
-            && said.contains("git clone \"https://example.invalid/far.git\"（已经有克隆就用它）"),
+            && said.contains("没有就 git clone \"https://example.invalid/far.git\"；"),
         "{said}"
     );
     // 登记过的：在那个仓库里取。
@@ -688,18 +688,38 @@ fn workplace(w: &World) -> PathBuf {
     dir
 }
 
-/// 这台还没有仓库时给的说明。照着做：建好，在里面开工，登记下来。
-const NO_REPO: &str = "代码已经到这台了，可这台还没有这个项目的仓库";
+/// 这台还没有仓库时给的说明。
+const NO_REPO: &str = "代码已经到这台了，可这台上找不到这个项目的仓库";
 
+/// 照说明做：准备好仓库，用说明里的参数开工。会话还是原来那个。
 fn settle(w: &World, said: &str) -> PathBuf {
     assert!(
-        said.starts_with(NO_REPO) && said.contains("git init \"我的 项目\""),
+        said.starts_with(NO_REPO) && said.contains("（那台上叫 \"我的 项目\"），在里面 git init"),
         "{said}"
     );
     let dir = workplace(w).join("我的 项目");
     std::fs::create_dir_all(&dir).unwrap();
     git(&dir, &["init", "-q"]);
-    bind(w, &dir);
+    let (_, session) = said.split_once("project:\"PA\", session:\"").unwrap();
+    let (session, rest) = session.split_once('"').unwrap();
+    assert!(rest.starts_with(", allow_project_create:true)"), "{said}");
+    let path = dir.display().to_string();
+    let common = dir.join(".git").display().to_string();
+    let request = BeginRequest {
+        selector: ProjectSelector {
+            code: Some("PA".into()),
+            path_key: Some(atm_store::paths::path_key(&path)),
+            canonical_path: Some(path.clone()),
+            git_common_dir: Some(common),
+            ..ProjectSelector::default()
+        },
+        cwd: Some(path),
+        session: Some(session.to_owned()),
+        allow_project_create: true,
+        ..BeginRequest::new("claude")
+    };
+    let r = w.service.begin(&agent(), request).unwrap();
+    assert_eq!(r.result["session"]["id"], json!(session), "{:?}", r.result);
     dir
 }
 
@@ -802,13 +822,18 @@ fn a_subtask_takes_the_code_that_came_with_its_parent() {
 
     hand(&t.pc, &s, &t.key, MAC);
     t.sync();
-    tidy(&t.mac, 15);
     let empty = t.mac.dir.join("另一处");
     std::fs::create_dir_all(&empty).unwrap();
     git(&empty, &["init", "-q"]);
     bind(&t.mac, &empty);
-    let late = take(&t.mac, &other, Some(&sm)).unwrap();
-    assert!(late.contains("要那台重新交一次"), "{late}");
+    let late = || take(&t.mac, &other, Some(&sm)).unwrap();
+    assert!(late().starts_with("git -C "), "{}", late());
+    // 只剩说明、代码包没了的，也不给一条取不到东西的命令。
+    std::fs::remove_file(t.mac.dir.join("sync/handoff/in/PA-T-0001.bundle")).unwrap();
+    assert!(late().contains("要那台重新交一次"), "{}", late());
+    tidy(&t.mac, 15);
+    assert_eq!(kept(&t.mac, "in"), [""; 0]);
+    assert!(late().contains("要那台重新交一次"), "{}", late());
 }
 
 /// 父任务交过来时代码还在路上，两个子任务一起开了工、写了进度：代码到了以后照样给，直到真的取了，之后两个都不再提。
@@ -977,7 +1002,8 @@ fn an_unsent_snapshot_survives_a_restart() {
     // 送完的包不留在这台，只留一行说明。
     assert_eq!(kept(&pc, "out").len(), 1);
 
-    // 只收项目、不收代码的那一刻：把信箱藏起来。
+    // 只收项目、不收代码的那一刻：把信箱藏起来。PC 先停下，不然它的后台那一轮会把认不出的这一份当没用的删掉。
+    drop(p);
     let relay = mac.dir.join("sync/lan-relay.sqlite");
     let hide = |from: &str, to: &str| {
         rusqlite::Connection::open(&relay)
@@ -1004,7 +1030,6 @@ fn an_unsent_snapshot_survives_a_restart() {
         .add_progress(&agent(), &target(&sm), progress)
         .unwrap();
     assert_eq!(brief(&mac, &sm)["currentTask"]["code"], json!(told));
-    std::thread::sleep(std::time::Duration::from_millis(20));
     hide("/h/0-7/", "/h/0-1/");
     m.sync_now(&user()).unwrap();
     let b = brief(&mac, &sm);
