@@ -145,13 +145,14 @@ fn only_the_other_computer_on_the_same_network_gets_in() {
     assert_eq!(ask(LAN, &good[..1]), (412, "SCHEMA_MISMATCH".into()));
 }
 
-/// 只许追加：覆盖只许名册，删除只许密钥库的旧版本。拿到令牌的人也改不掉、删不掉写过的批。
+/// 只许追加：覆盖只许名册，删除只许密钥库的旧版本与随任务带过去的代码。拿到令牌的人也改不掉、删不掉写过的批。
 #[test]
 fn written_documents_can_only_be_added_to() {
     let r = relay("append-only");
     let batch = key("p/00112233445566778899/b/0001.9f3c2a7b10e4d5c6/1");
     let vault = key("v/00112233445566778899/0000000000000001-0001");
-    for k in [&batch, &vault, &key("roster")] {
+    let code_part = key("h/1-0/00112233445566778899/019b6f0a1c2d-0123456789ab/0");
+    for k in [&batch, &vault, &code_part, &key("roster")] {
         assert_eq!(put(&r, k, 0, json!({"k": k})).0, 201, "{k}");
     }
     let revision = |k: &str| {
@@ -160,7 +161,7 @@ fn written_documents_can_only_be_added_to() {
             .unwrap()
     };
     // 覆盖：修订号对也不行；名册可以，修订号不对时是冲突，带着现在的版本。
-    for k in [&batch, &vault] {
+    for k in [&batch, &vault, &code_part] {
         let refused = put(&r, k, revision(k), json!({"forged": true}));
         assert_eq!(code(&refused), (403, "FORBIDDEN"), "{k}");
     }
@@ -186,14 +187,13 @@ fn written_documents_can_only_be_added_to() {
     for k in [&batch, &key("roster")] {
         assert_eq!(code(&delete(k, revision(k))), (403, "FORBIDDEN"), "{k}");
     }
-    let rev = revision(&vault);
-    assert_eq!(code(&delete(&vault, rev + 1)), (409, "REVISION_CONFLICT"));
-    assert_eq!(delete(&vault, rev), (204, Value::Null));
-    assert_eq!(code(&delete(&vault, rev)), (404, "NOT_FOUND"));
-    assert_eq!(
-        code(&send(&r, "GET", &doc(&vault), "", "")),
-        (404, "NOT_FOUND")
-    );
+    for k in [&vault, &code_part] {
+        let rev = revision(k);
+        assert_eq!(code(&delete(k, rev + 1)), (409, "REVISION_CONFLICT"));
+        assert_eq!(delete(k, rev), (204, Value::Null));
+        assert_eq!(code(&delete(k, rev)), (404, "NOT_FOUND"));
+        assert_eq!(code(&send(&r, "GET", &doc(k), "", "")), (404, "NOT_FOUND"));
+    }
     assert_eq!(send(&r, "GET", &doc(&batch), "", "").1["data"]["k"], batch);
 }
 

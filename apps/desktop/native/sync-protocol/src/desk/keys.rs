@@ -237,6 +237,40 @@ pub fn vault_item_key(space_id: &str, v_hash: &str, vrev: &str) -> Result<String
     checked(format!("{}/v/{v_hash}/{vrev}", space_root(space_id)?))
 }
 
+/// 列出随任务带过去的代码用的前缀 `<D>/h/`（ADR-021 第 4 节）。
+pub fn code_prefix(space_id: &str) -> Result<String> {
+    Ok(format!("{}/h/", space_root(space_id)?))
+}
+
+/// 一份代码快照的版本：12 位小写 hex 的 Unix 毫秒 + `-` + 内容摘要的前 12 位 hex。按字典序比就是先后。
+pub fn is_code_rev(s: &str) -> bool {
+    s.split_once('-')
+        .is_some_and(|(at, digest)| is_hex_of(at, 12) && is_hex_of(digest, 12))
+}
+
+/// 一份代码快照的第 `i` 段 `<D>/h/<从>-<到>/<E>/<rev>/<i>`（不可变对象；`E` 是任务的哈希）。第 0 段最后写。
+pub fn code_part_key(
+    space_id: &str,
+    (from, to): (u16, u16),
+    e_hash: &str,
+    rev: &str,
+    i: u32,
+) -> Result<String> {
+    for site in [from, to] {
+        check_site(u64::from(site)).map_err(|_| invalid("site"))?;
+    }
+    if !is_hex_of(e_hash, 20) {
+        return Err(invalid("E"));
+    }
+    if !is_code_rev(rev) {
+        return Err(invalid("rev"));
+    }
+    checked(format!(
+        "{}/h/{from}-{to}/{e_hash}/{rev}/{i}",
+        space_root(space_id)?
+    ))
+}
+
 /// 键的种类（[`classify`] 的结果）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeskKeyKind {
@@ -255,6 +289,14 @@ pub enum DeskKeyKind {
     PublisherBlock(Scope, String),
     /// 密钥库条目的一个版本：`(V, vrev)`。
     VaultItem(String, String),
+    /// 一份代码快照的一段。
+    CodePart {
+        from: u16,
+        to: u16,
+        task: String,
+        rev: String,
+        i: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -316,8 +358,24 @@ fn kind_of(rest: &str) -> Option<DeskKeyKind> {
         ["v", v, vrev] if is_hex_of(v, 20) && is_vault_vrev(vrev) => {
             DeskKeyKind::VaultItem((*v).to_owned(), (*vrev).to_owned())
         }
+        ["h", sites, e, rev, i] if is_hex_of(e, 20) && is_code_rev(rev) => {
+            let (from, to) = sites.split_once('-')?;
+            DeskKeyKind::CodePart {
+                from: decimal_site(from)?,
+                to: decimal_site(to)?,
+                task: (*e).to_owned(),
+                rev: (*rev).to_owned(),
+                i: decimal(i)?,
+            }
+        }
         _ => return None,
     })
+}
+
+/// 不带前导零的十进制。
+fn decimal(n: &str) -> Option<u32> {
+    let canonical = n.bytes().all(|b| b.is_ascii_digit()) && (n == "0" || !n.starts_with('0'));
+    canonical.then(|| n.parse().ok()).flatten()
 }
 
 fn decimal_site(n: &str) -> Option<u16> {
@@ -347,17 +405,11 @@ fn scoped_kind(scope: Scope, tail: &[&str]) -> Option<DeskKeyKind> {
         ["x", a] if is_object_address(a) => DeskKeyKind::PublisherBlock(scope, (*a).to_owned()),
         ["o", s, qk] => {
             let (q, k) = qk.split_once('-')?;
-            let canonical = !k.is_empty()
-                && k.bytes().all(|b| b.is_ascii_digit())
-                && (k == "0" || !k.starts_with('0'));
-            if !canonical {
-                return None;
-            }
             DeskKeyKind::RecordBlock(
                 scope,
                 StreamId::parse(s).ok()?,
                 parse_q_key(q).ok()?,
-                k.parse().ok()?,
+                decimal(k)?,
             )
         }
         _ => return None,
