@@ -36,13 +36,18 @@ fn a_first_install_is_fresh_beside_setups_junction() {
     let (n, l, install) = (d.join("N"), d.join("L"), d.join("install"));
     std::fs::create_dir_all(&l).unwrap();
     std::fs::create_dir_all(&install).unwrap();
-    let made = std::process::Command::new("cmd")
-        .args(["/c", "mklink", "/J"])
-        .arg(l.join("current"))
-        .arg(&install)
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "{made:?}");
+    #[cfg(not(windows))]
+    std::os::unix::fs::symlink(&install, l.join("current")).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(l.join("current"))
+            .arg(&install)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
     let events = Events::default();
     let _s = atm_runtime::start(&options(&n, &l, &events)).unwrap();
     let m = match cv::read_manifest(&Layout::new(&n)) {

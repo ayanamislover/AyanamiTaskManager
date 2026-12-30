@@ -121,7 +121,7 @@ pub fn keepalive(n: &Path, install_root: Option<&Path>) -> Value {
     use atm_install_state::keepalive as k;
     let registration = install_root.and_then(k::read_registration);
     let breaker = k::read_breaker(n);
-    let now = atm_install_state::handoff::now_ms();
+    let now = atm_install_state::startup::now_ms();
     let recent = breaker
         .exits
         .iter()
@@ -222,6 +222,7 @@ fn read_database(conn: &Connection) -> rusqlite::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use atm_install_state::keepalive as k;
     use std::fs;
 
@@ -241,6 +242,7 @@ mod tests {
         d
     }
 
+    #[cfg(windows)]
     fn registered(root: &Path, registered: bool, reason: Option<&str>) {
         k::write_registration(
             root,
@@ -253,7 +255,17 @@ mod tests {
         .unwrap();
     }
 
+    /// macOS 上没有保活任务可查，不说「重装就有」之类的话。
     #[test]
+    #[cfg(not(windows))]
+    fn macos_leaves_the_restart_to_the_login_item() {
+        let v = keepalive(&dir("macos"), None);
+        assert_eq!(v["auto_recovery"], false, "{v}");
+        assert!(v["reason"].as_str().unwrap().contains("登录项"), "{v}");
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn auto_recovery_is_claimed_only_for_a_registered_install() {
         let base = dir("claimed");
         let (n, root) = (base.join("n"), base.join("root"));
@@ -283,12 +295,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn a_tripped_breaker_and_a_user_quit_suspend_it() {
         let base = dir("suspended");
         let (n, root) = (base.join("n"), base.join("root"));
         fs::create_dir_all(&root).unwrap();
         registered(&root, true, None);
-        let now = atm_install_state::handoff::now_ms();
+        let now = atm_install_state::startup::now_ms();
         // As the launcher leaves the file: an exit from an hour ago stays in it until the
         // next one is recorded. It is no longer recent.
         let exit = |run: &str, at_ms| k::AbnormalExit {

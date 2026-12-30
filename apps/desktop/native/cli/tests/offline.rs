@@ -397,7 +397,11 @@ fn doctor_offline_never_sweeps_the_data_root_it_is_reading() {
     let control = atm_with(
         &root,
         &["--json", "doctor", "--offline"],
-        &[("TEMP", &control_temp), ("TMP", &control_temp)],
+        &[
+            ("TEMP", &control_temp),
+            ("TMP", &control_temp),
+            ("TMPDIR", &control_temp),
+        ],
     );
     assert_eq!(control.code, 0, "{}{}", control.stdout, control.stderr);
     assert_eq!(tree(&root), before);
@@ -406,7 +410,7 @@ fn doctor_offline_never_sweeps_the_data_root_it_is_reading() {
     let run = atm_with(
         &root,
         &["--json", "doctor", "--offline"],
-        &[("TEMP", &temp), ("TMP", &temp)],
+        &[("TEMP", &temp), ("TMP", &temp), ("TMPDIR", &temp)],
     );
     assert_eq!(
         tree(&root),

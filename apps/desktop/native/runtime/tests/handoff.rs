@@ -2,6 +2,8 @@
 //! （`atm_install_state::handoff::await_healthy`，含 SERVICE_HEALTHY 的交叉核对）等它，覆盖 START、死亡，以及只有 2.x 数据时
 //! 不开任何入口。接管、卡住与预算的规则在 `install-state/src/startup.rs` 的用例。
 
+#![cfg(windows)]
+
 mod support;
 
 use std::path::{Path, PathBuf};

@@ -16,7 +16,7 @@ pub fn protected_roots() -> Vec<(String, PathBuf)> {
             .map(PathBuf::from)
     };
     let mut roots = Vec::new();
-    if let Some(local) = env("LOCALAPPDATA") {
+    if let Ok(local) = atm_install_state::app_data() {
         roots.push(("the 2.x data root".into(), local.join("AyanamiTaskManager")));
         roots.push((
             "the 3.x data root".into(),
@@ -61,7 +61,7 @@ pub fn resolve(p: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// 两个已解开的路径是否一个包含另一个（含相同）。Windows 的路径不分大小写。
+/// 两个已解开的路径是否一个包含另一个（含相同）。Windows 与 macOS 默认的卷都不分大小写。
 pub fn overlaps(a: &Path, b: &Path) -> bool {
     let parts = |p: &Path| -> Vec<String> {
         p.components()
@@ -205,11 +205,11 @@ mod tests {
     #[test]
     fn overlap_is_containment_either_way_ignoring_case() {
         let p = |s: &str| PathBuf::from(s);
-        assert!(overlaps(&p(r"C:\A\B"), &p(r"c:\a\b")));
-        assert!(overlaps(&p(r"C:\A\B\C"), &p(r"C:\A\B")));
-        assert!(overlaps(&p(r"C:\A"), &p(r"C:\A\B")));
-        assert!(!overlaps(&p(r"C:\A\B"), &p(r"C:\A\BC")));
-        assert!(!overlaps(&p(r"C:\A\B"), &p(r"C:\A\C")));
+        assert!(overlaps(&p("C:/A/B"), &p("c:/a/b")));
+        assert!(overlaps(&p("C:/A/B/C"), &p("C:/A/B")));
+        assert!(overlaps(&p("C:/A"), &p("C:/A/B")));
+        assert!(!overlaps(&p("C:/A/B"), &p("C:/A/BC")));
+        assert!(!overlaps(&p("C:/A/B"), &p("C:/A/C")));
     }
 
     /// 检查时正好被改名走的条目跳过，别的读不出来的错误拒绝：setup 与本进程同时在安装根里写。
@@ -270,10 +270,13 @@ mod tests {
         let real = std::fs::canonicalize(&base).unwrap();
         let r = resolve(&base.join("atm-guard-missing").join("x")).unwrap();
         assert_eq!(r, real.join("atm-guard-missing").join("x"));
-        let verbatim = PathBuf::from(format!(
-            r"\\?\{}",
-            real.display().to_string().trim_start_matches(r"\\?\")
-        ));
-        assert_eq!(resolve(&verbatim).unwrap(), real);
+        #[cfg(windows)]
+        {
+            let verbatim = PathBuf::from(format!(
+                r"\\?\{}",
+                real.display().to_string().trim_start_matches(r"\\?\")
+            ));
+            assert_eq!(resolve(&verbatim).unwrap(), real);
+        }
     }
 }
