@@ -29,10 +29,37 @@ pub struct Resource<'a> {
     pub internal_name: &'a str,
 }
 
+fn package_json() -> PathBuf {
+    Path::new(&env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../../../package.json")
+}
+
+fn product_version(package_json: &Path) -> String {
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &fs::read(package_json)
+            .unwrap_or_else(|error| panic!("read {}: {error}", package_json.display())),
+    )
+    .expect("package.json is JSON");
+    manifest["version"]
+        .as_str()
+        .expect("package.json has a string version")
+        .to_owned()
+}
+
+/// For an executable without a version resource (macOS): `env!("ATM_PRODUCT_VERSION")`.
+pub fn product_version_env() {
+    let package_json = package_json();
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed={}", package_json.display());
+    println!(
+        "cargo:rustc-env=ATM_PRODUCT_VERSION={}",
+        product_version(&package_json)
+    );
+}
+
 /// Call from a crate's build.rs under apps/desktop/native/<crate>.
 pub fn embed(resource: Resource<'_>) {
-    let package_json = Path::new(&env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
-        .join("../../../../package.json");
+    let package_json = package_json();
     let icon = Path::new(&env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
         .join("../../../../logo.ico");
     println!("cargo:rerun-if-changed=build.rs");
@@ -57,15 +84,7 @@ pub fn embed(resource: Resource<'_>) {
         return;
     };
 
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &fs::read(&package_json)
-            .unwrap_or_else(|error| panic!("read {}: {error}", package_json.display())),
-    )
-    .expect("package.json is JSON");
-    let version = manifest["version"]
-        .as_str()
-        .expect("package.json has a string version")
-        .to_owned();
+    let version = product_version(&package_json);
     let numbers: Vec<u16> = version
         .split(['.', '-', '+'])
         .take(3)

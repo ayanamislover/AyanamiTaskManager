@@ -186,6 +186,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "atm-host-mac"
+version = "0.0.0"
+dependencies = [
+ "atm-agents",
+ "atm-build-support",
+ "atm-domain",
+ "atm-install-state",
+ "atm-jobs",
+ "atm-locale",
+ "atm-runtime",
+ "atm-service",
+ "atm-store",
+ "atm-sync",
+ "atm-ui-bridge",
+ "atm-vault",
+ "libc",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "png",
+ "serde_json",
+ "sha2",
+ "tao",
+ "tray-icon",
+ "wry",
+ "zeroize",
+]
+
+[[package]]
 name = "atm-http"
 version = "0.0.0"
 dependencies = [

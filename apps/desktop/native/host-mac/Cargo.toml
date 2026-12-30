@@ -1,0 +1,51 @@
+[package]
+name = "atm-host-mac"
+version = "0.0.0"
+description = "AyanamiTaskManager macOS app (WKWebView window, menu bar item, the in-process ATM 3 service)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# 打包时改名放进 `AyanamiTaskManager.app/Contents/MacOS/AyanamiTaskManager`（scripts/package-mac.ts）：
+# 与 Windows 宿主同名的话，整个工作区一起构建时会互相盖掉。
+[[bin]]
+name = "atm-host-mac"
+path = "src/main.rs"
+
+[lints.rust]
+# 与 Windows 宿主共用的源文件里有它的烟测构建（feature = "smoke"），Mac 没有这种构建。
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("smoke"))'] }
+
+# 别的系统上编译成空程序，不带任何依赖。
+[target.'cfg(target_os = "macos")'.dependencies]
+atm-agents = { path = "../agents" }
+atm-domain = { path = "../domain" }
+atm-install-state = { path = "../install-state" }
+atm-jobs = { path = "../jobs" }
+atm-locale = { path = "../locale" }
+atm-runtime = { path = "../runtime" }
+atm-service = { path = "../service" }
+atm-store = { path = "../store" }
+atm-sync = { path = "../sync" }
+atm-ui-bridge = { path = "../ui-bridge" }
+atm-vault = { path = "../vault" }
+libc = "0.2"
+# 与 tao 同一份：只用来关 App Nap、写剪贴板（mac.rs）。
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
+png = "0.18"
+serde_json.workspace = true
+sha2 = "0.10"
+tao = "0.35"
+tray-icon = "0.24"
+wry = "0.55"
+zeroize = "1"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# 共用的界面桥用例要清零观察点（atm_vault::plain::observe）。
+atm-vault = { path = "../vault", features = ["observe"] }
+
+[build-dependencies]
+atm-build-support = { path = "../build-support" }
