@@ -6,7 +6,7 @@
  *
  * 数据都在 output/mac-smoke 下（截图、程序的日志也在那里）。程序会真的装进「应用程序」、装上登录项，最后卸载；
  * 已经装过 ATM 的 Mac 上不跑。CI 上最后再用默认的数据位置装一遍，看给 Agent 的文档落在哪。
- * 关窗用真的 Cmd+W：自己电脑上跑时，系统会问要不要让「终端」控制电脑。
+ * 关窗用真的 Cmd+W，按钮也是真的按：自己电脑上跑时，系统会问要不要让「终端」控制电脑。
  */
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import {
@@ -112,19 +112,47 @@ function windows(): Array<{ width: number; height: number }> {
 const screenshot = (name: string) => sh("screencapture", ["-x", join(output, `${name}.png`)]);
 const tell = (script: string) => sh("osascript", ["-e", script]);
 
+/** 按窗口里的一个按钮；还没画出来、按不了就等它。 */
+async function press(name: string): Promise<void> {
+  const script = `
+    tell application "System Events" to tell process "AyanamiTaskManager"
+      set everything to entire contents of window 1
+      repeat with each in everything
+        set found to contents of each
+        try
+          if role of found is "AXButton" and name of found is "${name}" and enabled of found then
+            click found
+            return "pressed"
+          end if
+        end try
+      end repeat
+    end tell`;
+  await until(`按下「${name}」`, 30, () => tell(script) === "pressed");
+}
+
 /** 装好的包里的 MCP 桥，说 stdio 上的 JSON-RPC。 */
 class Bridge {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly waiting = new Map<number, (message: { result?: unknown }) => void>();
   private next = 1;
 
-  constructor(app: string) {
+  constructor(app: string, profile: "core" | "memory") {
     const exe = join(app, "Contents", "MacOS", "atm-mcp");
-    this.child = spawn(exe, ["--profile", "core"], { env: sandbox });
+    this.child = spawn(exe, ["--profile", profile], { env: sandbox });
     createInterface({ input: this.child.stdout }).on("line", (line) => {
       const message = JSON.parse(line) as { id?: number; result?: unknown };
       if (message.id !== undefined) this.waiting.get(message.id)?.(message);
     });
+  }
+
+  static async open(app: string, profile: "core" | "memory"): Promise<Bridge> {
+    const bridge = new Bridge(app, profile);
+    await bridge.call("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "mac-smoke", version: "1" },
+    });
+    return bridge;
   }
 
   async call(method: string, params: unknown): Promise<unknown> {
@@ -139,8 +167,13 @@ class Bridge {
     return message.result;
   }
 
-  tool(name: string, args: Record<string, unknown>): Promise<unknown> {
-    return this.call("tools/call", { name, arguments: args });
+  async tool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const result = (await this.call("tools/call", { name, arguments: args })) as {
+      isError?: boolean;
+      structuredContent: Record<string, unknown>;
+    };
+    if (result.isError) throw new Error(`${name}：${JSON.stringify(result.structuredContent)}`);
+    return result.structuredContent;
   }
 
   close(): void {
@@ -159,6 +192,24 @@ async function visible(name: string, shown: boolean): Promise<void> {
   await until(`${name}：窗口${shown ? "在屏幕上" : "不在屏幕上"}`, 20, () =>
     shown ? windows().length === 1 : windows().length === 0,
   );
+}
+
+/** 界面里的下载：文件落进「下载」。 */
+async function exportsKnowledge(app: string, session: unknown): Promise<void> {
+  const memory = await Bridge.open(app, "memory");
+  await memory.tool("atm_knowledge_save", {
+    session,
+    slug: "mac-smoke",
+    title: "导出",
+    summary: "从知识库页面导出",
+    body_markdown: "正文\n",
+  });
+  memory.close();
+  const file = join(homedir(), "Downloads", "mac-smoke.md");
+  rmSync(file, { force: true });
+  for (const button of ["工作区", "知识库", "导出 Markdown"]) await press(button);
+  await until("导出的文件在「下载」里", 20, () => read(file).endsWith("正文\n"));
+  rmSync(file);
 }
 
 async function everyday(app: string): Promise<void> {
@@ -184,24 +235,16 @@ async function everyday(app: string): Promise<void> {
   const project = join(output, "project");
   mkdirSync(project, { recursive: true });
   sh("git", ["init", "-q", project]);
-  const agent = new Bridge(app);
-  await agent.call("initialize", {
-    protocolVersion: "2025-06-18",
-    capabilities: {},
-    clientInfo: { name: "mac-smoke", version: "1" },
-  });
-  const begin = JSON.stringify(
-    await agent.tool("atm_begin", { cwd: project, allow_project_create: true }),
-  );
-  check(
-    "Agent 经包里的 atm-mcp 开了工",
-    begin.includes("brief") && !begin.includes('"isError":true'),
-  );
+  const agent = await Bridge.open(app, "core");
+  const begun = await agent.tool("atm_begin", { cwd: project, allow_project_create: true });
+  const { session } = begun;
+  check("Agent 经包里的 atm-mcp 开了工", session, begun);
+  await exportsKnowledge(app, session);
 
   tell('tell application "System Events" to keystroke "w" using command down');
   await visible("Cmd+W 之后", false);
   check("关掉窗口，服务照常", serving() === pid && alive(pid));
-  await agent.tool("atm_brief", {});
+  await agent.tool("atm_brief", { session });
 
   sh(exe, ["--background", "--agent-wake"]);
   await delay(1500);
@@ -220,7 +263,7 @@ async function everyday(app: string): Promise<void> {
   await delay(12_000);
   check("正常退出后系统不会再拉起来", serving() === null);
 
-  await agent.tool("atm_brief", {});
+  await agent.tool("atm_brief", { session });
   const woken = serving()!;
   check("Agent 把它叫醒了", woken !== pid && alive(woken));
   check("叫醒时不开窗口", windows().length === 0);
