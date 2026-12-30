@@ -111,9 +111,8 @@ fn round_trip(agent: &str, request: &HttpRequest) -> Result<HttpResponse, NetFai
         "http" => false,
         _ => return Err(failed()),
     };
+    // IPv6 地址要留着方括号：去掉了 WinHTTP 报 INVALID_URL。
     let host = url.host_str().ok_or_else(failed)?;
-    // `[::1]` 在 URL 里带方括号，WinHttpConnect 要的是不带的。
-    let host = host.trim_start_matches('[').trim_end_matches(']');
     let port = url.port_or_known_default().ok_or_else(failed)?;
     let object = &url[url::Position::BeforePath..url::Position::AfterQuery];
     let mut head = String::new();
@@ -347,6 +346,24 @@ mod tests {
             failure_of(5),
             NetFailure::Failed {
                 code: Some("WIN32_5".into())
+            }
+        );
+    }
+
+    /// 只看地址认不认得出（用例机器可能没有 IPv6，连不连得上不管）。
+    #[test]
+    fn an_ipv6_address_is_understood() {
+        let request = HttpRequest {
+            method: "GET",
+            url: "http://[::1]:9/".into(),
+            headers: Vec::new(),
+            body: None,
+            timeout: Duration::from_secs(1),
+        };
+        assert_ne!(
+            round_trip("t", &request).unwrap_err(),
+            NetFailure::Failed {
+                code: Some("ERROR_WINHTTP_INVALID_URL".into())
             }
         );
     }
