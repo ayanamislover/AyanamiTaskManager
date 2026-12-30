@@ -226,9 +226,10 @@ async function usesKnowledge(app: string, session: unknown): Promise<void> {
   for (const button of ["归档条目", "恢复条目"]) await press(button);
 }
 
+/** 地址里不写端口就是默认的那个。 */
 const reachable = (address: string) =>
   new Promise<boolean>((done) => {
-    const [host, port] = address.split(":") as [string, string];
+    const [host = "", port = "8790"] = address.split(":");
     const socket = connect({ host, port: Number(port), timeout: 3000 });
     const end = (ok: boolean) => {
       socket.destroy();
@@ -245,7 +246,7 @@ async function hostsTheOther(): Promise<string> {
   const address = await until(
     "地址复制好了",
     10,
-    () => /^\S+\.local:\d+$/u.exec(sh("pbpaste", []))?.[0],
+    () => /^\S+\.local(:\d+)?$/u.exec(sh("pbpaste", []))?.[0],
   );
   await until("照窗口上的地址连得上", 20, () => reachable(address));
   screenshot("2-hosting");
