@@ -701,8 +701,8 @@ fn session_places(
     Ok(out)
 }
 
-/// 干过活的会话：开过工的，和单独记过进度、受阻的（收工留的话也是）。接续来的会话直接写、不用再开工，领取放掉以后也只有这里还看得出
-/// 是谁。随别的操作带的一句话不算，那是记账：交接说明，替人放下、搁着、改成在等的，子任务做完自动关上又打开的。先是在任务自己上
+/// 干过活的会话：开过工的、把做完的重新打开的（之后直接接着做，不再开工），和单独记过进度、收工留过话的（写的时候就标了 `worked`）。接续来的会话直接写、不用再开工，领取放掉以后也
+/// 只有这里还看得出是谁。随别的操作带的一句说明是记账，不算：交接、替人放下、改检查项、子任务做完自动关上又打开。先是在任务自己上
 /// 干过的（最近的在前），再是在跟着一起走的子任务上的，最后是已经做完的那些。
 /// `events` 没有按任务的索引：只扫一遍，再对照这一家子（`CROSS JOIN` 定下先后）。
 fn workers(
@@ -715,10 +715,8 @@ fn workers(
         "WITH family AS MATERIALIZED (SELECT value ->> 0 AS id, value ->> 1 AS goes FROM json_each(?3))
          SELECT e.session_id FROM events e CROSS JOIN family f ON f.id = e.aggregate_id
           WHERE e.project_id = ?1 AND e.session_id IS NOT NULL
-            AND (e.type = 'work.started' OR e.type IN ('work.progressed', 'work.blocked')
-                 AND NOT EXISTS (SELECT 1 FROM events a
-                                  WHERE a.project_id = ?1 AND a.op_id = e.op_id AND a.aggregate_id = e.aggregate_id
-                                    AND a.type NOT IN ('work.started', 'work.progressed', 'work.blocked')))
+            AND (e.type = 'work.started' OR e.type = 'work.reopened' AND e.payload_json ->> 'autoReopened' IS NULL
+                 OR e.type IN ('work.progressed', 'work.blocked') AND e.payload_json ->> 'worked')
           GROUP BY e.session_id
           ORDER BY MAX(CASE WHEN f.id = ?2 THEN e.seq END) DESC, MAX(CASE WHEN f.goes THEN e.seq END) DESC, MAX(e.seq) DESC",
     )?

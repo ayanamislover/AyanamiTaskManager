@@ -74,6 +74,7 @@ pub(super) fn run(w: &mut Work<'_>, req: &ReplyRequest) -> Result<Value, DomainE
             next: json!([]),
             blocker: None,
             evidence: json!([]),
+            worked: false,
         },
     )?;
     if asked {

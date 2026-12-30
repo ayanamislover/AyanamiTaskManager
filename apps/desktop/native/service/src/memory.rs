@@ -382,6 +382,7 @@ fn task_progress(w: &mut Work<'_>, r: &ProgressRequest) -> Result<Value, DomainE
             next: json!(trimmed_list(&r.next)),
             blocker,
             evidence: evidence::to_json(&ev),
+            worked: true,
         },
     )?;
     // 00 02 C-23：不带 percent 时保留原来的 reported_progress。

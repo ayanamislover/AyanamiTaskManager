@@ -13,11 +13,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use atm_domain::error::ErrorCode;
+use atm_domain::gate::ChecklistStatus;
 use atm_domain::principal::{JobId, Principal};
 use atm_domain::time::Timestamp;
 use atm_domain::work::Operation;
 use atm_service::read::BriefRequest;
-use atm_service::session::{BeginRequest, ProjectSelector};
+use atm_service::session::{BeginRequest, EndRequest, Outcome, ProjectSelector};
 use atm_service::work::{AssignRequest, PatchItem, Target};
 use atm_sync::desk_admin::DeskAdmin;
 use serde_json::{Value, json};
@@ -1385,6 +1386,7 @@ fn tree(w: &World, dir: &Path, name: &str) -> (String, PathBuf) {
 }
 
 /// 连交两次，看的都是 `at`。
+#[track_caller]
 fn twice(w: &World, session: &str, key: &str, at: &Path) -> Value {
     let mut last = Value::Null;
     for _ in 0..2 {
@@ -1472,6 +1474,49 @@ fn the_code_comes_from_where_the_work_is_done() {
     patch(&t.pc, &second, &task, Operation::Release);
     twice(&main, &task, &d);
     twice(&first, &task, &d);
+
+    // 接续来的会话没单独写过进度，收工时留了话，也算。
+    let task = t.pc.seed_task("PA", "收工才说的");
+    let (first, _) = tree("收工的前一个");
+    patch(&t.pc, &first, &task, Operation::Start);
+    close(&first);
+    let (second, d) = follow(&first, "收工的后一个");
+    let mut wait = PatchItem::new(&task, Operation::WaitUser);
+    wait.waiting_for = Some("用户看一眼".into());
+    t.pc.service
+        .patch_work_items(&agent(), &target(&second), vec![wait])
+        .unwrap();
+    let ending = EndRequest {
+        outcome: Outcome::Paused,
+        summary: "写到一半".into(),
+        next: Vec::new(),
+        release_claims: true,
+        retirement_reason: None,
+        git: None,
+        code: None,
+    };
+    t.pc.service
+        .end_session(&agent(), &target(&second), ending)
+        .unwrap();
+    twice(&main, &task, &d);
+
+    // 做完的任务被重新打开，在另一个工作区接着修：之后不用再开工，也看新的那个；没推送的旧提交说一声。
+    let task = t.pc.seed_task("PA", "做完又打开的");
+    let (first, old) = tree("第一遍");
+    patch(&t.pc, &first, &task, Operation::Complete);
+    commit(&old, "第一遍做完");
+    let (again, d) = tree("第二遍");
+    let mut reopen = PatchItem::new(&task, Operation::Reopen);
+    let no = task.rsplit('-').next().unwrap();
+    let sql = format!("SELECT version FROM work_items WHERE local_no = {no}");
+    reopen.expected_version = Some(scalar(&t.pc, &sql));
+    t.pc.service
+        .patch_work_items(&agent(), &target(&again), vec![reopen])
+        .unwrap();
+    let r = twice(&again, &task, &d);
+    let warning = r["warning"].as_str().unwrap();
+    assert!(warning.contains("第一遍 里没推送的提交"), "{r}");
+    twice(&main, &task, &d);
 
     // 交的是父任务：自己没人干过的，看子任务那里。
     let parent = t.pc.seed_task("PA", "整个功能");
@@ -1568,6 +1613,25 @@ fn the_subtasks_that_go_along_decide() {
     commit(&at, "做完了一块");
     twice(&parent, &at);
     assert_eq!([went(&done), went(&rest)], [false, true]);
+
+    // 后来试过又取消了的一块不算，也不提：还是看做完的那块。
+    let parent = t.pc.seed_task("PA", "取消过一块的");
+    let [done, dropped, _rest] =
+        ["做完没推送的", "试过又取消的", "还没人动的"].map(|n| under(&parent, n));
+    let (s, at) = tree("真做完的");
+    patch(&t.pc, &s, &done, Operation::Complete);
+    let (trial, _) = tree("试过的");
+    patch(&t.pc, &trial, &dropped, Operation::Start);
+    let mut cancel = PatchItem::new(&dropped, Operation::Cancel);
+    cancel.cancel_reason = Some("不要了".into());
+    let no = dropped.rsplit('-').next().unwrap();
+    let sql = format!("SELECT version FROM work_items WHERE local_no = {no}");
+    cancel.expected_version = Some(scalar(&t.pc, &sql));
+    t.pc.service
+        .patch_work_items(&agent(), &target(&trial), vec![cancel])
+        .unwrap();
+    let r = twice(&parent, &at);
+    assert!(r.get("warning").is_none(), "{r}");
 
     // 中间那层别人正做着，留下；它下面放下了的跟着走，看那里。
     let parent = t.pc.seed_task("PA", "三层的");
@@ -1669,6 +1733,8 @@ fn keeping_the_books_is_not_work() {
     let first = under(&parent, "第一块");
     let (a, _) = tree(&t.pc, &dir, "第一块");
     patch(&t.pc, &a, &first, Operation::Complete);
+    // 自动关上以后又补一句说明，收下，也不算。
+    tidy(&parent, Operation::Complete);
     let more = atm_service::work::CreateItem {
         parent_key: Some(parent.clone()),
         title: "后加的一块".into(),
@@ -1684,6 +1750,64 @@ fn keeping_the_books_is_not_work() {
     let (b, at) = tree(&t.pc, &dir, "第二块");
     patch(&t.pc, &b, &second, Operation::Start);
     patch(&t.pc, &b, &second, Operation::Release);
+    twice(&t.pc, &main, &parent, &at);
+
+    // 主检出里的会话只改了父任务的检查项、带一句说明，单个改和一起改都一样；活在子任务那里。
+    let checks = atm_service::work::CreateItem {
+        title: "带检查项的".into(),
+        checklist: ["环境", "文案"]
+            .map(|title| atm_service::work::NewChecklist {
+                title: title.into(),
+                evidence_required: false,
+                weight: None,
+            })
+            .into(),
+        ..Default::default()
+    };
+    let made =
+        t.pc.service
+            .create_work_items(&agent(), &target(&main), vec![checks]);
+    let made = made.unwrap().result;
+    let parent = made["items"][0]["key"].as_str().unwrap().to_owned();
+    let ids: Vec<String> = made["checklist"][&*parent]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect();
+    let child = under(&parent, "做到一半的");
+    let (s, at) = tree(&t.pc, &dir, "检查项下面的");
+    patch(&t.pc, &s, &child, Operation::Start);
+    patch(&t.pc, &s, &child, Operation::Release);
+    let note = Some("环境确认过了".to_owned());
+    let one = atm_service::work::ChecklistSingle {
+        task_key: Some(parent.clone()),
+        checklist_id: ids[0].clone(),
+        expected_checklist_version: Some(0),
+        legacy_version_name: false,
+        status: ChecklistStatus::Done,
+        evidence: None,
+        note: note.clone(),
+    };
+    t.pc.service
+        .update_checklist(&agent(), &target(&main), one)
+        .unwrap();
+    twice(&t.pc, &main, &parent, &at);
+    let no = parent.rsplit('-').next().unwrap();
+    let sql = format!("SELECT version FROM work_items WHERE local_no = {no}");
+    let all = atm_service::work::ChecklistBatch {
+        task_key: parent.clone(),
+        expected_version: Some(scalar(&t.pc, &sql)),
+        items: vec![atm_service::work::ChecklistChange {
+            checklist_id: ids[1].clone(),
+            status: ChecklistStatus::Done,
+            evidence: None,
+        }],
+        note,
+    };
+    t.pc.service
+        .update_checklist_batch(&agent(), &target(&main), all)
+        .unwrap();
     twice(&t.pc, &main, &parent, &at);
 }
 

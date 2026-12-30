@@ -1874,6 +1874,7 @@ fn tell_the_other_computer(
                 next: json!(next),
                 blocker: None,
                 evidence: json!([]),
+                worked: true,
             },
         )?;
     }

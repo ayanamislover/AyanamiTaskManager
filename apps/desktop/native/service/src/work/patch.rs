@@ -776,6 +776,7 @@ pub(crate) fn op_note(
             next: Value::Array(Vec::new()),
             blocker: None,
             evidence: Value::Array(Vec::new()),
+            worked: false,
         },
     )?;
     Ok(())
@@ -814,6 +815,7 @@ fn complete_note(
             next: Value::Array(Vec::new()),
             blocker: None,
             evidence: crate::evidence::to_json(&evidence),
+            worked: false,
         },
     )?;
     Ok(())
