@@ -72,7 +72,13 @@ pub(super) fn pack(carry: &Carry, e: &Errand) -> Option<GitFacts> {
             ..seen.facts
         },
         Ok(mut seen) => {
-            if seen.facts.uncommitted > 0 || seen.away {
+            // HEAD 到过哪些提交，新的在前：那台带来的，在这里取过才算接在它后面。
+            let been = git.line(&["reflog", "show", "--format=%H", "HEAD"]);
+            let been = been.unwrap_or_default();
+            let mut taken = been.lines().filter(|at| e.came.iter().any(|c| c == at));
+            seen.owed = taken.clone().any(|at| Some(at) == e.owed.as_deref());
+            seen.after = taken.next().map(str::to_owned);
+            if seen.facts.uncommitted > 0 || seen.away || seen.owed {
                 seen.facts.code = Some(carried(carry, e, &git, &seen, remote));
             }
             seen.facts
@@ -96,6 +102,10 @@ struct Seen {
     status: String,
     /// 有那台取不到的提交。
     away: bool,
+    /// 这里最近取过的、那台带来的快照。
+    after: Option<String>,
+    /// 那台交这个任务时带来的没提交的改动，这里取过了，还没有回音。
+    owed: bool,
 }
 
 fn look(git: &Git, remote: Option<&Remote>) -> Result<Seen, GitError> {
@@ -124,6 +134,8 @@ fn look(git: &Git, remote: Option<&Remote>) -> Result<Seen, GitError> {
         facts,
         status,
         away,
+        after: None,
+        owed: false,
     })
 }
 
@@ -321,25 +333,13 @@ fn snap(
     );
 
     let (tip, base) = match kept {
-        // 没有要带的改动：有那台取不到的提交就只带它们。
-        0 if seen.away => (head.to_owned(), None),
-        0 => return Ok(None),
+        // 没有要带的改动：有那台取不到的提交就只带它们。可那台的工作树里要是还留着它交过来的改动，这里撤掉了、提交了、
+        // 推送了，都得做一份，那台才知道该收起来。
+        0 if !seen.owed && !seen.away => return Ok(None),
+        0 if !seen.owed => (head.to_owned(), None),
         _ => {
-            let tree = git.line(&["write-tree"])?;
-            // 同样的内容得到同一个提交：时间取 HEAD 的，说明里不提是哪个任务。几个任务一起交时，那台认得出是同一份。
-            let at = git.line(&["rev-list", "--max-count=1", "--timestamp", head])?;
-            let at = format!("@{} +0000", at.split(' ').next().unwrap_or("0"));
-            let message = "ATM 交接快照：没提交的改动";
-            let args = ["commit-tree", "-m", message, "-p", head, &tree];
-            let git = git
-                .clone()
-                .env("GIT_AUTHOR_NAME", "ATM")
-                .env("GIT_AUTHOR_EMAIL", "atm@localhost")
-                .env("GIT_AUTHOR_DATE", &at)
-                .env("GIT_COMMITTER_NAME", "ATM")
-                .env("GIT_COMMITTER_EMAIL", "atm@localhost")
-                .env("GIT_COMMITTER_DATE", &at);
-            (git.line(&args)?, Some(head.to_owned()))
+            let tip = wrapped(&git, head, seen.after.as_deref())?;
+            (tip, Some(head.to_owned()))
         }
     };
     let update = ["-c", "core.logAllRefUpdates=false", "update-ref"];
@@ -362,6 +362,28 @@ fn snap(
         left_out.push("没做完的合并或变基（只带了文件现在的内容）".to_owned());
     }
     Ok(Some((top, tip, base)))
+}
+
+/// 把临时索引写成一个提交，接在 HEAD 后面。
+///
+/// 同样的内容得到同一个提交：时间取 HEAD 的，说明里不提是哪个任务，几个任务一起交时，那台认得出是同一份。`after` 是这里最近取过
+/// 的那一份，写进说明里：来回几趟，改了又改回去，也不会与以前的哪一份相同，被当成取过了。
+fn wrapped(git: &Git, head: &str, after: Option<&str>) -> Result<String, GitError> {
+    let tree = git.line(&["write-tree"])?;
+    let at = git.line(&["rev-list", "--max-count=1", "--timestamp", head])?;
+    let at = format!("@{} +0000", at.split(' ').next().unwrap_or("0"));
+    let mut message = "ATM 交接快照：没提交的改动".to_owned();
+    if let Some(after) = after {
+        message += &format!("\n\n接在 {after} 之后");
+    }
+    git.clone()
+        .env("GIT_AUTHOR_NAME", "ATM")
+        .env("GIT_AUTHOR_EMAIL", "atm@localhost")
+        .env("GIT_AUTHOR_DATE", &at)
+        .env("GIT_COMMITTER_NAME", "ATM")
+        .env("GIT_COMMITTER_EMAIL", "atm@localhost")
+        .env("GIT_COMMITTER_DATE", &at)
+        .line(&["commit-tree", "-m", &message, "-p", head, &tree])
 }
 
 /// 那台去取的远端：名字与地址；地址里的用户名与口令去掉。没有远端、或它在这台自己的盘上那台够不到，是 `None`。

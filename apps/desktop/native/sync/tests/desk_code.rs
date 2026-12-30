@@ -177,7 +177,11 @@ fn state(dir: &Path) -> (Vec<u8>, Vec<String>) {
 /// 与 Agent 接口做的一样：带着开工时在哪个仓库。
 fn begin(w: &World, cwd: &Path) -> String {
     let common = cwd.join(".git");
-    let git = common.is_dir().then(|| atm_service::session::GitContext {
+    begin_in_repo(w, cwd, common.is_dir().then_some(&*common))
+}
+
+fn begin_in_repo(w: &World, cwd: &Path, common: Option<&Path>) -> String {
+    let git = common.map(|common| atm_service::session::GitContext {
         available: true,
         common_dir: Some(common.display().to_string()),
         ..Default::default()
@@ -988,6 +992,116 @@ fn from_the_folder_above_it_is_always_the_registered_repository() {
     assert_eq!(state(&theirs), before, "{out}");
 }
 
+/// 一趟里做了什么。单数是 PC 做的，双数是 Mac 做的。
+type Step = (&'static str, fn(&Path));
+
+fn put(dir: &Path, name: &str, text: &str) {
+    std::fs::write(dir.join(name), text).unwrap();
+}
+
+fn undo(dir: &Path) {
+    git(dir, &["reset", "-q", "--hard"]);
+}
+
+fn push(dir: &Path) {
+    git(dir, &["push", "-q", "origin", "HEAD:main"]);
+}
+
+/// 一个任务来回很多趟，收的一方每次都还留着自己上次交出去的改动。不管对方改了、改回去了、删了、改名了、提交了、推送了，
+/// 还是什么都没做，取完两台都一样，而且不会叫它再取一遍。
+fn there_and_back(name: &str, pushed: bool, steps: &[Step]) {
+    let t = two(name);
+    let dir = repo(&t.pc);
+    let place = t.mac.dir.join("我们的");
+    if pushed {
+        let far = format!("{name}.git");
+        let url = format!("https://example.invalid/{far}");
+        let _ = std::fs::remove_dir_all(hosted().join(&far));
+        git(&hosted(), &["init", "-q", "--bare", &far]);
+        git(&dir, &["remote", "add", "origin", &url]);
+        git(&dir, &["push", "-q", "origin", "main"]);
+        git(&t.mac.dir, &["clone", "-q", &url, "我们的"]);
+    } else {
+        std::fs::create_dir_all(&place).unwrap();
+        git(&place, &["init", "-q"]);
+    }
+    bind(&t.mac, &place);
+    let (s, sm) = (begin(&t.pc, &dir), begin(&t.mac, &place));
+    patch(&t.pc, &s, &t.key, Operation::Start);
+    let all = shells();
+    let (_, shell) = all.last().unwrap();
+    let seen = |dir: &Path| (git(dir, &["rev-parse", "HEAD"]), files(dir));
+    let pc = (&t.pc, &s, &dir, PC);
+    let mac = (&t.mac, &sm, &place, MAC);
+    for (i, (what, act)) in steps.iter().enumerate() {
+        let what = format!("第 {} 趟，{what}", i + 1);
+        let (from, to) = if i % 2 == 0 { (pc, mac) } else { (mac, pc) };
+        act(from.2);
+        let r = hand(from.0, from.1, &t.key, to.3);
+        assert!(r["code"].is_string(), "{what}: {r}");
+        t.sync();
+        let said = code(to.0, to.1);
+        let mut out = String::new();
+        let take = match said.contains("先收起来：") {
+            true => {
+                let (stash, take) = put_away_first(&said);
+                out += &run(shell, to.2, stash);
+                take
+            }
+            false => &said,
+        };
+        assert!(take.starts_with("git "), "{what}: {said}");
+        out += &run(shell, to.2, take);
+        assert_eq!(seen(to.2), seen(from.2), "{what}: {said}\n{out}");
+        let b = brief(to.0, to.1);
+        assert!(b["assigned"][0].get("code").is_none(), "{what}: {b}");
+    }
+}
+
+#[test]
+fn whatever_the_other_one_did_both_end_up_the_same() {
+    let steps: [Step; 10] = [
+        ("新建一个文件", |d| put(d, "new.txt", "一\n")),
+        ("把它删了，别的没动", |d| {
+            git(d, &["rm", "-q", "-f", "new.txt"]);
+        }),
+        ("改一处", |d| put(d, "a.txt", "PC\n")),
+        ("改成别的", |d| put(d, "a.txt", "Mac\n")),
+        ("又改回去", |d| put(d, "a.txt", "PC\n")),
+        ("撤掉全部改动", undo),
+        ("新建并且暂存，删一个", |d| {
+            put(d, "staged.txt", "一\n");
+            std::fs::remove_file(d.join("gone.txt")).unwrap();
+            git(d, &["add", "-A"]);
+        }),
+        ("改名，删掉的拿回来", |d| {
+            std::fs::rename(d.join("staged.txt"), d.join("renamed.txt")).unwrap();
+            git(d, &["checkout", "-q", "HEAD", "gone.txt"]);
+        }),
+        ("新建一个文件", |d| put(d, "more.txt", "一\n")),
+        ("什么都没做", |_| {}),
+    ];
+    there_and_back("来回多趟", false, &steps);
+}
+
+/// 有远端：都推送了、没有什么要带的时候也一样。
+#[test]
+fn whatever_the_other_one_pushed_both_end_up_the_same() {
+    let steps: [Step; 4] = [
+        ("新建一个文件", |d| put(d, "new.txt", "一\n")),
+        ("把它删了，别的没动", |d| {
+            git(d, &["rm", "-q", "-f", "new.txt"]);
+        }),
+        ("新建一个文件", |d| put(d, "old.txt", "一\n")),
+        ("改名，提交并推送", |d| {
+            std::fs::rename(d.join("old.txt"), d.join("renamed.txt")).unwrap();
+            commit(d, "Mac 做完了");
+            push(d);
+        }),
+    ];
+    there_and_back("来回推送", true, &steps);
+}
+
 /// 做好快照、还没送出去时 ATM 关了：重新打开后仍算待上传，接着送。拔掉网线期间那台先从别处看到任务，说的是「还没到」。
 #[test]
 fn an_unsent_snapshot_survives_a_restart() {
@@ -1156,6 +1270,48 @@ fn code_taken_in_a_linked_worktree_counts() {
             commit(&linked, "接着做");
         }
     }
+
+    // Mac 还没取就交回来的话，PC 接着用自己的，没有什么要取。
+    std::fs::write(dir.join(".env"), "KEY=pc\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "PC\n").unwrap();
+    hand(&t.pc, &s, &t.key, MAC);
+    t.sync();
+    hand(&t.mac, &sm, &t.key, PC);
+    t.sync();
+    assert_eq!(take(&t.pc, &t.key, Some(&s)), None);
+
+    // PC 再交一次，又从自己的另一个工作区交了别的任务，那里没有 `.env`：回到这里收拾时，留下的仍然是这里的那些。
+    hand(&t.pc, &s, &t.key, MAC);
+    git(&dir, &["worktree", "add", "-q", "../other"]);
+    let other = t.pc.dir.join("other");
+    std::fs::write(other.join("b.txt"), "另一个\n").unwrap();
+    let second = t.pc.seed_task("PA", "另一个工作区里的");
+    let so = begin_in_repo(&t.pc, &other, Some(&dir.join(".git")));
+    assert!(hand(&t.pc, &so, &second, MAC)["code"].is_string());
+    t.sync();
+    let (_, shell) = &shells()[0];
+    run(shell, &clone, &take(&t.mac, &t.key, Some(&sm)).unwrap());
+    let r = hand(&t.mac, &sm, &t.key, PC);
+    assert!(r["code"].is_string(), "{r}");
+    t.sync();
+    let said = take(&t.pc, &t.key, Some(&s)).unwrap();
+    assert!(said.contains("\":(top,exclude,literal).env\""), "{said}");
+}
+
+/// 同步来的项目，开工以后才 `git init`，也没写过进度：说不准是不是它的仓库，不带，但要说一声。
+#[test]
+fn a_repository_made_after_the_session_began_is_mentioned() {
+    let t = two("后来才建");
+    t.sync();
+    let place = t.mac.dir.join("新写的");
+    std::fs::create_dir_all(&place).unwrap();
+    let s = begin(&t.mac, &place);
+    git(&place, &["init", "-q"]);
+    std::fs::write(place.join("a.txt"), "一\n").unwrap();
+    commit(&place, "first");
+    let r = hand(&t.mac, &s, &t.key, PC);
+    let said = r["warning"].as_str().unwrap_or_default();
+    assert!(said.contains("没找到这个项目的仓库"), "{r}");
 }
 
 /// 这台自己忽略的文件（多半是本机的配置）：git 切换时默认直接盖掉，连个影子都不留。要停下来说清楚，挪开再跑一遍就行。

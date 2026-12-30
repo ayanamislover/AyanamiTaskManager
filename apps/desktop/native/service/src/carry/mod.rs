@@ -337,9 +337,14 @@ impl Carry {
         // 这台交出去过的没提交的改动，还在工作树里。
         let mine = self.outgoing().unwrap_or_default().into_iter();
         let mine = mine.filter(|o| o.parcel.project == p.project && o.parcel.base.is_some());
-        let left = mine
-            .max_by(|a, b| a.parcel.rev.cmp(&b.parcel.rev))
-            .map(|o| o.left);
+        // 同一个项目可能从几个工作区交出去过：先看从这一个交的。
+        let top = Git::new(repo.dir(), LOOK).line(&["rev-parse", "--show-toplevel"]);
+        let top = top.ok().map(PathBuf::from);
+        let from = |o: &Outgoing| {
+            let here = top.as_deref() == Some(Path::new(&o.dir));
+            (here, o.parcel.rev.clone())
+        };
+        let left = mine.max_by_key(from).map(|o| o.left);
         match dirty(repo, left.as_deref()) {
             true => format!("{}。再取：{take}", put_away(repo, left.as_deref())),
             false => take,
@@ -434,7 +439,7 @@ fn no_repo(p: &Parcel, code: &str, session: Option<&str>) -> String {
 }
 
 /// 工作树里有没提交的改动。这台交出去过的（`left` 是当初没带走、留在原地的），没跟踪的文件也算；没交出去过的只看跟踪着的，
-/// 别的是这台自己的。看不出来当作没有：撞上的 git 还会拦。
+/// 别的是这台自己的。查不出来时，交出去过的当作有：收一次空的不碍事，漏掉的会悄悄留下。
 fn dirty(repo: &Repo, left: Option<&[String]>) -> bool {
     let untracked = match left {
         Some(_) => "--untracked-files=all",
@@ -455,9 +460,10 @@ fn dirty(repo: &Repo, left: Option<&[String]>) -> bool {
         line.get(3..)
             .is_none_or(|path| left.iter().any(|l| l == path))
     };
-    Git::new(repo.dir(), LOOK)
-        .run(&args, b"", 1 << 20)
-        .is_ok_and(|out| !out.text().split('\0').all(kept))
+    match Git::new(repo.dir(), LOOK).run(&args, b"", 1 << 20) {
+        Ok(out) => !out.text().split('\0').all(kept),
+        Err(_) => untracked == "--untracked-files=all",
+    }
 }
 
 /// 取之前怎么把没提交的改动收起来。没带走的文件（`.env` 之类）不收：收了程序就跑不起来。名字在哪种 shell 里拼不进命令、或太多
@@ -611,6 +617,10 @@ struct Errand {
     /// 这台有过它的代码：登记过仓库，或者收到过另一台带来的。同步来、还没登记过仓库、会话又开在哪个仓库里的也算：
     /// 说不准那是不是它的仓库，要说一声。
     had_code: bool,
+    /// 另一台带来过的快照，这个项目的都在。
+    came: Vec<String>,
+    /// 其中这个任务最近一次带来的，里面有没提交的改动：那台的工作树里还留着它们。
+    owed: Option<String>,
 }
 
 /// 这个项目的代码可能在哪些目录里，第一个在仓库里的算。交出去、取回来、收工时看状态，都问这里。
@@ -624,17 +634,19 @@ struct Places {
 
 impl Places {
     fn repo(self) -> Option<Repo> {
-        let is = |dir: &Path| {
-            Git::new(dir, LOOK)
-                .line(&["rev-parse", "--git-dir"])
-                .is_ok()
-        };
-        let (i, dir) = self.dirs.into_iter().enumerate().find(|(_, dir)| is(dir))?;
+        let mut dirs = self.dirs.into_iter().enumerate();
+        let (i, dir) = dirs.find(|(_, dir)| in_repo(dir))?;
         Some(match i == 0 && self.own {
             true => Repo::Here(dir),
             false => Repo::At(dir),
         })
     }
+}
+
+fn in_repo(dir: &Path) -> bool {
+    Git::new(dir, LOOK)
+        .line(&["rev-parse", "--git-dir"])
+        .is_ok()
 }
 
 /// 依次是：调用方自己的会话、领着任务的会话、最后写过进度的会话（只认这台电脑的），再是项目登记过的目录里现在有仓库的。
@@ -686,7 +698,8 @@ fn places(
             out.own |= *own;
             out.dirs.push(PathBuf::from(cwd));
         } else {
-            out.elsewhere |= repo.is_some();
+            // 开工以后才 `git init` 的，会话上还没有记。
+            out.elsewhere |= repo.is_some() || in_repo(Path::new(cwd));
         }
     }
     let registered = known.iter().filter(|k| k.has_repo());
@@ -740,20 +753,36 @@ fn errand(
         return Ok(None);
     };
     let places = places(c, project, session, holder.as_deref(), Some(&task)).map_err(db)?;
-    let had_code = c
+    let came: Vec<String> = c
+        .prepare_cached(&format!(
+            "SELECT DISTINCT json_extract(e.payload_json, '$.snapshot') FROM events e
+              WHERE e.project_id = ?1 AND e.type = 'work.assigned'
+                AND json_extract(e.payload_json, '$.snapshot') IS NOT NULL AND NOT {OURS_SQL}"
+        ))
+        .and_then(|mut q| q.query_map([project], |r| r.get(0))?.collect())
+        .map_err(db)?;
+    let bound: bool = c
         .query_row(
-            &format!(
-                "SELECT EXISTS (SELECT 1 FROM project_paths WHERE project_id = ?1 AND git_common_dir IS NOT NULL)
-                     OR EXISTS (SELECT 1 FROM events e WHERE e.project_id = ?1 AND e.type = 'work.assigned'
-                                   AND json_extract(e.payload_json, '$.snapshot') IS NOT NULL AND NOT {OURS_SQL})
-                     OR ?2"
-            ),
-            params![project, places.elsewhere && is_synced(c, project).map_err(db)?],
+            "SELECT EXISTS (SELECT 1 FROM project_paths WHERE project_id = ?1 AND git_common_dir IS NOT NULL)",
+            [project],
             |r| r.get(0),
         )
         .map_err(db)?;
+    let had_code =
+        bound || !came.is_empty() || places.elsewhere && is_synced(c, project).map_err(db)?;
+    let last = named(c, project, &task).map_err(db)?;
+    let received = Carry::at(Path::new(c.path().unwrap_or_default())).received();
+    let owed = last.filter(|n| n.from.is_some()).and_then(|n| {
+        let mut received = received.unwrap_or_default().into_iter();
+        received
+            .find(|p| p.project == project && p.task == n.task && p.tip == n.tip)
+            .filter(|p| p.base.is_some())
+            .map(|p| p.tip)
+    });
     Ok(Some(Errand {
         had_code,
+        came,
+        owed,
         places: places.dirs,
         project: project.to_owned(),
         task,
@@ -979,6 +1008,14 @@ mod tests {
         assert!(!say(&[".env"; 21]).contains("stash push"));
         // 没从这里交出去过：不替用户决定。
         assert!(put_away(&Repo::Here("/a".into()), None).ends_with("先提交，或 git stash"));
+    }
+
+    /// 查不出工作树的样子：交出去过改动的，照样先请它收起来。
+    #[test]
+    fn a_work_tree_that_cannot_be_read_is_not_called_clean() {
+        let nowhere = Repo::Here("/nowhere/at all".into());
+        assert!(dirty(&nowhere, Some(&[])));
+        assert!(!dirty(&nowhere, None));
     }
 
     #[test]
