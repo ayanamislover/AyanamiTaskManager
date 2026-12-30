@@ -527,6 +527,13 @@ fn agents_do_not_start_what_belongs_to_the_other_computer() {
     let v = p2.a.version(&k);
     p2.a.patch_as(&user(), None, vec![p(&k, Operation::Start).version(v)])
         .unwrap();
+    // 已经做完的，说它做完了，不叫人去拿。
+    let v = p2.a.version(&k);
+    p2.a.patch_as(&user(), None, vec![p(&k, Operation::Complete).version(v)])
+        .unwrap();
+    p2.a.refused(ErrorCode::INVALID_TRANSITION, || {
+        p2.a.patch_as(&agent(), Some(&sa), vec![p(&k, Operation::Start)])
+    });
 }
 
 /// 断电：那台没来得及交。领取没过期时说清到几点，过期之后一次调用就拿过来。
@@ -560,7 +567,54 @@ fn power_loss_is_taken_over_once_the_lease_ran_out() {
     let e = p2.a.refused(ErrorCode::TASK_ALREADY_CLAIMED, || {
         p2.a.patch_as(&agent(), Some(&sa), vec![p(&k, Operation::Start)])
     });
-    assert_eq!(e.reason, Some("ASSIGNED"));
+    assert_eq!(e.reason, Some("REMOTE_CLAIM"));
+    assert!(e.message.contains(OFFICE), "{}", e.message);
+}
+
+/// 断电接手时 Agent 多半直接开工、不知道有 assign：第一个报错就说清是哪台、到几点、怎么拿，不让它先补版本。
+#[test]
+fn a_direct_start_says_which_computer_and_how_to_take_it() {
+    let p2 = pair("as-direct");
+    let (_, k) = p2.started_on_a("接着做");
+    let sb = begin_at(&p2.b, "/Users/me/atm");
+    let take = json!({ "operation": "assign", "task_key": k, "assign_to": "here" });
+    let v = p2.b.version(&k);
+    let refused = |item: PatchItem| {
+        let e = p2.b.refused(ErrorCode::TASK_ALREADY_CLAIMED, || {
+            p2.b.patch_as(&agent(), Some(&sb), vec![item])
+        });
+        assert_eq!(e.reason, Some("REMOTE_CLAIM"), "{e:?}");
+        assert!(e.message.contains("mac-mini"), "{}", e.message);
+        assert_eq!(e.details["next"], take);
+        e
+    };
+    for op in [Operation::Start, Operation::Claim, Operation::Complete] {
+        for item in [p(&k, op), p(&k, op).version(v)] {
+            let e = refused(item);
+            assert!(e.message.contains("过期"), "{}", e.message);
+            assert!(e.details["retry_after_ms"].as_i64().unwrap() > 9 * 60_000);
+        }
+    }
+    let progress = p2.b.refused(ErrorCode::TASK_ALREADY_CLAIMED, || {
+        p2.b.svc.add_progress(
+            &agent(),
+            &p2.b.target(Some(&sb)),
+            ProgressRequest::task(&k, "做了一点"),
+        )
+    });
+    assert_eq!(progress.reason, Some("REMOTE_CLAIM"));
+
+    // 过期之后：下一步直接就是拿过来，不用再等。
+    lease_ran_out(&p2.b, &k);
+    for op in [Operation::Start, Operation::Complete] {
+        let e = refused(p(&k, op));
+        assert!(e.details.get("retry_after_ms").is_none(), "{e:?}");
+    }
+    // 说明了要接管的照旧。
+    let mut item = p(&k, Operation::Start).version(v);
+    item.takeover_stale = true;
+    patch(&p2.b, &sb, item);
+    assert_eq!(p2.b.col(&k, "claimed_by_session_id"), sb.as_str());
 }
 
 /// 用户不受租约限制：知道那台已经关了，就能马上拿过来。

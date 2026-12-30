@@ -252,7 +252,7 @@ fn every_refusal_says_the_next_step() {
     assert_eq!(r["entities"][0]["claimed_by_session_id"], json!(w.session));
 }
 
-/// 另一台还领着：说等多久，照 `fix` 等到那时再发同一个调用。
+/// 另一台还领着：直接开工也好、去拿也好，都说等多久，照 `fix` 等到那时就拿过来。
 #[test]
 fn a_live_claim_on_the_other_computer_says_how_long_to_wait() {
     let w = world("assign-wait");
@@ -278,21 +278,34 @@ fn a_live_claim_on_the_other_computer_says_how_long_to_wait() {
             w.session
         ),
     );
-    let take = json!({"task_key": w.task, "operation": "assign", "assign_to": "here"});
-    let e = err(&patch(&w, &mine, take.clone()));
-    assert_eq!(e["code"], "TASK_ALREADY_CLAIMED");
-    assert!(e["message"].as_str().unwrap().contains("办公室"), "{e}");
-    assert_eq!(e["fix"]["kind"], "wait", "{e}");
-    let ms = e["fix"]["retry_after_ms"].as_i64().unwrap();
-    assert!(ms > 9 * 60_000 && ms <= 10 * 60_000, "{ms}");
-    assert_eq!(e["fix"]["call"]["arguments"]["assign_to"], "here");
+    let start = json!({"task_key": w.task, "operation": "start"});
+    let take = json!({"task_key": w.task, "operation": "assign", "assign_to": "here", "note": "那台断电了"});
+    let progress = json!({"session": mine, "task_key": w.task, "summary": "做了一点"});
+    for r in [
+        patch(&w, &mine, start.clone()),
+        call(&w, "core", "atm_progress_add", progress),
+        patch(&w, &mine, take),
+    ] {
+        let e = err(&r);
+        assert_eq!(e["code"], "TASK_ALREADY_CLAIMED", "{e}");
+        assert!(e["message"].as_str().unwrap().contains("办公室"), "{e}");
+        assert_eq!(e["fix"]["kind"], "wait", "{e}");
+        let ms = e["fix"]["retry_after_ms"].as_i64().unwrap();
+        assert!(ms > 9 * 60_000 && ms <= 10 * 60_000, "{ms}");
+        let call = &e["fix"]["call"];
+        assert_eq!(call["name"], "atm_task_patch", "{e}");
+        assert_eq!(call["arguments"]["assign_to"], "here", "{e}");
+    }
 
     exec(
         &w,
         "UPDATE work_items SET claim_lease_until = '2000-01-01T00:00:00.000Z'",
     );
+    // 过期以后还是直接开工：照 `fix` 拿过来，再照回执开工。
+    let e = err(&patch(&w, &mine, start));
+    assert_eq!(e["fix"]["kind"], "call", "{e}");
     let r = ok(&follow(&w, &e));
-    assert_eq!(r["assigned"]["next"]["operation"], "start", "{r}");
+    ok(&patch(&w, &mine, r["assigned"]["next"].clone()));
 }
 
 /// 交过来的任务在 begin 回执里就看得全：说明写满了也不挤掉 `next`，不用再调一次 brief。

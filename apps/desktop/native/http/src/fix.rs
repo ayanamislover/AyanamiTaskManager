@@ -1216,12 +1216,12 @@ fn g_project_not_found(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Opt
     Some(add_param(ctx, "project", &e.message))
 }
 
-/// 另一台电脑还领着的：等领取过期再发同一个调用。其余按服务给的下一步。
+/// 另一台电脑还领着的：等领取过期再拿过来。其余按服务给的下一步。
 fn g_claimed(e: &DomainError, ctx: &Ctx<'_>, s: Option<&Value>) -> Option<Fix> {
-    if e.reason == Some("REMOTE_CLAIM") {
+    if let Some(ms) = e.details.get("retry_after_ms").and_then(Value::as_u64) {
         return Some(Fix::Wait {
-            retry_after_ms: e.details.get("retry_after_ms")?.as_u64()?,
-            call: Some(original(ctx, |_| {})),
+            retry_after_ms: ms,
+            call: next_call(e, ctx),
         });
     }
     g_next(e, ctx, s)

@@ -186,58 +186,90 @@ fn check_holder(
     if !matches!(w.requester(&task.claim()), Requester::Agent { .. }) || !busy(w, task, holder)? {
         return Ok(());
     }
-    let claim = task.claim();
-    match holder {
-        // 只改归属、不动那台的领取：放行。
-        Some(site) if site != sites.me && !moves_away(holder, to) => Ok(()),
-        Some(site) if site != sites.me => {
-            let until = claim.lease_until.map(|t| t.to_string());
-            let clock: Option<String> =
-                w.tx.query_row("SELECT strftime('%H:%M', ?1, 'localtime')", [&until], |r| {
-                    r.get(0)
-                })
-                .map_err(db)?;
-            let name = sites.name(site);
-            let wait = claim
-                .lease_until
-                .map_or(0, |t| (t.millis() - w.now.millis()).max(0));
-            Err(DomainError::new(
-                ErrorCode::TASK_ALREADY_CLAIMED,
-                format!(
-                    "{key} 还由 {name} 上的会话领着{}。{name} 开着就在那台交过来；已经关了就等领取过期再发一次",
-                    clock.map_or_else(String::new, |c| format!("，到 {c} 过期")),
-                ),
-            )
-            .detail("task_key", key)
-            .detail("claimed_by_session_id", task.claimed_by.clone())
-            .detail("claim_lease_until", until)
-            .detail("site", site)
-            .detail("siteName", name)
-            .detail("retry_after_ms", wait)
-            .reason("REMOTE_CLAIM")
-            .detail("reason", "REMOTE_CLAIM"))
-        }
-        _ => Err(claim_not_owned(
-            key,
-            ClaimNotOwned {
-                holder_session: task.claimed_by.clone().unwrap_or_default(),
-                holder_agent: task.assignee.clone(),
-                lease_until: claim.lease_until,
-            },
-        )),
+    // 只改归属、不动那台的领取：放行。
+    if holder != Some(sites.me) && !moves_away(holder, to) {
+        return Ok(());
     }
+    let held = ClaimNotOwned {
+        holder_session: task.claimed_by.clone().unwrap_or_default(),
+        holder_agent: task.assignee.clone(),
+        lease_until: task.claim().lease_until,
+    };
+    Err(claim_not_owned(w, task, key, held))
 }
 
-/// 归别的电脑的任务，Agent 不能在这台开工（自动补的 start 也算）。自己领着的除外。
-pub(super) fn check_here(w: &Work<'_>, task: &Task, key: &str) -> Result<(), DomainError> {
-    if !matches!(
-        w.requester(&task.claim()),
-        Requester::Agent {
-            holder_in_lineage: false,
-            ..
-        }
-    ) {
+/// 下一步：拿到这台来。
+fn take_it(key: &str) -> Value {
+    json!({ "operation": "assign", "task_key": key, "assign_to": "here" })
+}
+
+/// 领着它的会话在别的电脑上时的报错：说清是哪台、到几点。不在、或没开同步是 `None`。
+pub(super) fn held_remotely(
+    w: &Work<'_>,
+    task: &Task,
+    key: &str,
+) -> Result<Option<DomainError>, DomainError> {
+    let Some(sites) = Sites::load(w.tx).map_err(db)? else {
+        return Ok(None);
+    };
+    let Some(site) = holder_site(w, task, sites.me)?.filter(|s| *s != sites.me) else {
+        return Ok(None);
+    };
+    let claim = task.claim();
+    let until = claim.lease_until.map(|t| t.to_string());
+    let name = sites.name(site);
+    let live = !claim.is_stale(w.now);
+    let message = if live {
+        let clock: Option<String> =
+            w.tx.query_row("SELECT strftime('%H:%M', ?1, 'localtime')", [&until], |r| {
+                r.get(0)
+            })
+            .map_err(db)?;
+        format!(
+            "{key} 还由 {name} 上的会话领着{}。{name} 开着就在那台交过来；已经关了就等领取过期，再 assign_to:\"here\" 拿过来",
+            clock.map_or_else(String::new, |c| format!("，到 {c} 过期")),
+        )
+    } else {
+        format!("{key} 还挂着 {name} 上的会话的领取，已经过期：先 assign_to:\"here\" 拿过来再开工")
+    };
+    let mut e = DomainError::new(ErrorCode::TASK_ALREADY_CLAIMED, message)
+        .detail("task_key", key)
+        .detail("claimed_by_session_id", task.claimed_by.clone())
+        .detail("claim_lease_until", until)
+        .detail("site", site)
+        .detail("siteName", name)
+        .reason("REMOTE_CLAIM")
+        .detail("reason", "REMOTE_CLAIM");
+    if live {
+        let wait = claim.lease_until.map_or(0, |t| t.millis() - w.now.millis());
+        e = e.detail("retry_after_ms", wait);
+    }
+    Ok(Some(super::core::with_next(e, take_it(key))))
+}
+
+/// 归别的电脑的、那边的会话还领着的，Agent 不能在这台开工（自动补的 start 也算）。自己领着的除外；
+/// 领取过期、又说明了要接管（`takeover`）的照旧放行。
+pub(super) fn check_here(
+    w: &Work<'_>,
+    task: &Task,
+    key: &str,
+    takeover: bool,
+) -> Result<(), DomainError> {
+    if task.status().is_terminal()
+        || !matches!(
+            w.requester(&task.claim()),
+            Requester::Agent {
+                holder_in_lineage: false,
+                ..
+            }
+        )
+    {
         return Ok(());
+    }
+    if !(takeover && task.claim().is_stale(w.now))
+        && let Some(e) = held_remotely(w, task, key)?
+    {
+        return Err(e);
     }
     let Some(name) = sites::elsewhere(w.tx, &w.project, &task.id).map_err(db)? else {
         return Ok(());
@@ -251,7 +283,7 @@ pub(super) fn check_here(w: &Work<'_>, task: &Task, key: &str) -> Result<(), Dom
         .detail("siteName", name)
         .reason("ASSIGNED")
         .detail("reason", "ASSIGNED"),
-        json!({ "operation": "assign", "task_key": key, "assign_to": "here" }),
+        take_it(key),
     ))
 }
 

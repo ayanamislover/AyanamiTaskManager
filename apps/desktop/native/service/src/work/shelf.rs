@@ -104,7 +104,7 @@ pub(super) fn run(w: &mut Work<'_>, req: &ShelveRequest) -> Result<Value, Domain
     }
     let claim = task.claim();
     ownership::may_modify(claim, w.requester(&claim), w.now)
-        .map_err(|e| claim_not_owned(&key, e))?;
+        .map_err(|e| claim_not_owned(w, &task, &key, e))?;
     op_note(w, &task, &key, req.note.as_deref())?;
     // 自己领着的先放手，不然收工时会被当成没交代的任务拦下。
     if req.shelve && lineage_holds(w, &task) {
