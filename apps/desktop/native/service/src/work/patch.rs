@@ -11,6 +11,7 @@
 //!
 //! 批内任一条失败，整个事务回滚（W-041）。
 
+use super::assign;
 use super::checklist::CompleteChecklist;
 use super::closeout;
 use super::core::{SessionEffect, Task, Work, db, invalid_argument, validation, with_next};
@@ -892,6 +893,10 @@ fn check_version(
         None => {
             let kind = PatchKind::Basic(op);
             if version_need(kind, holds_claim(w, task, kind)) == VersionNeed::Required {
+                // 归另一台电脑、那边正领着的：先说这个，不让它带上版本再撞一次。
+                if unclaimed_needs_no_version(kind) {
+                    assign::check_here(w, task, key)?;
+                }
                 return Err(version_required(key, op.as_str(), task.version));
             }
             Ok(None)
@@ -972,13 +977,14 @@ fn safe_merge(
 
 // ---------- claim / start ----------
 
-/// W-024 + W-025：依赖就绪，再看领取是否可用。
+/// W-024 + W-025：归这台电脑做、依赖就绪，再看领取是否可用。
 fn start_preconditions(
     w: &Work<'_>,
     task: &Task,
     key: &str,
     takeover: bool,
 ) -> Result<Acquire, DomainError> {
+    assign::check_here(w, task, key)?;
     check_dependencies(w, task, key)?;
     let claim = task.claim();
     ownership::acquire(claim, w.requester(&claim), takeover, w.now)
@@ -1028,14 +1034,17 @@ fn check_dependencies(w: &Work<'_>, task: &Task, key: &str) -> Result<(), Domain
 
 /// 任务进度的自动补 start（U-1，`StateWrite::Progress`）：尽力而为。前置没完成、
 /// 领不到或状态机不放行时不补、不报错，进度照记。返回是否补了。
+/// 归别的电脑的除外：照样报错，不然就是在两台上各做一遍。
 pub(crate) fn auto_start_for_progress(
     w: &mut Work<'_>,
     task: &mut Task,
     key: &str,
 ) -> Result<bool, DomainError> {
-    if auto_start(StateWrite::Progress, task.status()) != AutoStart::Apply
-        || start_preconditions(w, task, key, false).is_err()
-    {
+    if auto_start(StateWrite::Progress, task.status()) != AutoStart::Apply {
+        return Ok(false);
+    }
+    assign::check_here(w, task, key)?;
+    if start_preconditions(w, task, key, false).is_err() {
         return Ok(false);
     }
     let Ok(target) = resolve(Operation::Start, task.state, false) else {

@@ -6,7 +6,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use atm_domain::error::{DomainError, ErrorCode};
+use atm_domain::text::js_trim;
 use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
 
 use crate::write::Service;
 
@@ -49,6 +52,136 @@ pub fn store_names(c: &Connection, sites: &BTreeMap<u16, String>) -> rusqlite::R
         params![SITES_KEY, serde_json::to_string(sites).unwrap_or_default()],
     )?;
     Ok(true)
+}
+
+/// 任务 `w` 归别的电脑。没开同步或已经退出时恒为假。
+pub(crate) const ELSEWHERE_SQL: &str =
+    "EXISTS (SELECT 1 FROM sync_space sp WHERE sp.state = 'ACTIVE' AND w.assigned_site <> sp.site)";
+/// 任务 `w` 归这台电脑。
+pub(crate) const HERE_SQL: &str =
+    "EXISTS (SELECT 1 FROM sync_space sp WHERE sp.state = 'ACTIVE' AND w.assigned_site = sp.site)";
+
+/// 同步开着时的几台电脑。
+pub(crate) struct Sites {
+    pub me: u16,
+    names: BTreeMap<u16, String>,
+}
+
+impl Sites {
+    /// 没开同步或已经退出是 `None`。
+    pub fn load(c: &Connection) -> rusqlite::Result<Option<Sites>> {
+        Ok(match me(c)? {
+            Some(me) => Some(Sites {
+                me,
+                names: names(c)?,
+            }),
+            None => None,
+        })
+    }
+
+    /// 名册还没读到时退回机器号。
+    pub fn name(&self, site: u16) -> String {
+        self.names
+            .get(&site)
+            .cloned()
+            .unwrap_or_else(|| format!("S{site}"))
+    }
+
+    /// 界面用的一台：`{site, name, here}`。
+    pub fn view(&self, site: u16) -> Value {
+        json!({ "site": site, "name": self.name(site), "here": site == self.me })
+    }
+
+    /// 名册里的全部电脑（含本机）。
+    pub fn views(&self) -> Vec<Value> {
+        self.names.keys().map(|s| self.view(*s)).collect()
+    }
+
+    /// `assign_to`：电脑名（不分大小写）、`S1`、`here`；空串是不指定。
+    pub fn resolve(&self, to: &str) -> Result<Option<u16>, DomainError> {
+        let to = js_trim(to);
+        if to.is_empty() {
+            return Ok(None);
+        }
+        if to.eq_ignore_ascii_case("here") {
+            return Ok(Some(self.me));
+        }
+        let lower = to.to_lowercase();
+        let named: Vec<u16> = self
+            .names
+            .iter()
+            .filter(|(_, n)| n.to_lowercase() == lower)
+            .map(|(s, _)| *s)
+            .collect();
+        if let [one] = named.as_slice() {
+            return Ok(Some(*one));
+        }
+        let numbered = lower
+            .strip_prefix('s')
+            .and_then(|n| n.parse::<u16>().ok())
+            .filter(|s| *s == self.me || self.names.contains_key(s));
+        if named.is_empty() && numbered.is_some() {
+            return Ok(numbered);
+        }
+        let allowed: Vec<String> = self
+            .names
+            .iter()
+            .map(|(s, n)| format!("{n}（S{s}）"))
+            .chain(["here".to_owned()])
+            .collect();
+        let message = if named.len() > 1 {
+            format!(
+                "有不止一台电脑叫 {to}：assign_to 写机器号，可以写 {}",
+                allowed.join("、")
+            )
+        } else {
+            format!(
+                "没有叫 {to} 的电脑：assign_to 可以写 {}，或空串（不指定）",
+                allowed.join("、")
+            )
+        };
+        Err(DomainError::new(ErrorCode::INVALID_ARGUMENT, message)
+            .detail("field", "assign_to")
+            .detail("got", to)
+            .detail("allowed", allowed))
+    }
+}
+
+/// 没开同步就没有别的电脑可以交。
+pub(crate) fn sync_off() -> DomainError {
+    DomainError::new(
+        ErrorCode::INVALID_ARGUMENT,
+        "多台电脑同步没有开启，没有别的电脑可以交：请用户在 ATM 窗口的「设置 → 多台电脑」里开启",
+    )
+    .detail("field", "assign_to")
+    .reason("SYNC_OFF")
+    .detail("reason", "SYNC_OFF")
+}
+
+/// 这个任务归哪台：`(机器号, 是不是本机)`；没指定、没开同步是 `None`。
+pub(crate) fn assigned(
+    c: &Connection,
+    project: &str,
+    task: &str,
+) -> rusqlite::Result<Option<(u16, bool)>> {
+    c.prepare_cached(
+        "SELECT w.assigned_site, w.assigned_site = sp.site FROM work_items w JOIN sync_space sp ON sp.state = 'ACTIVE'
+         WHERE w.project_id = ?1 AND w.id = ?2 AND w.assigned_site IS NOT NULL",
+    )?
+    .query_row([project, task], |r| Ok((r.get(0)?, r.get(1)?)))
+    .optional()
+}
+
+/// 任务归别的电脑时，那台的名字。
+pub(crate) fn elsewhere(
+    c: &Connection,
+    project: &str,
+    task: &str,
+) -> rusqlite::Result<Option<String>> {
+    let Some((site, false)) = assigned(c, project, task)? else {
+        return Ok(None);
+    };
+    Ok(Sites::load(c)?.map(|s| s.name(site)))
 }
 
 /// 有写入要马上让另一台电脑看到（交出任务、收工）：连接器登记，写入方提交之后调 [`Service::sync_soon`]。

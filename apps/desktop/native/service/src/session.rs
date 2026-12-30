@@ -2309,6 +2309,8 @@ impl Service {
                 .collect();
             self.metrics_signal(&target.project_id, released, false);
         }
+        // 收工之后多半就关机，另一台要能马上接着做。
+        self.sync_soon();
         Ok(written)
     }
 

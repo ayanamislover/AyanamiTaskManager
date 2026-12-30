@@ -96,6 +96,10 @@ function englishSentence(
           return s.work.reopened(label);
         case "work.replied":
           return s.work.replied(label, summary());
+        case "work.assigned": {
+          const name = field("toName");
+          return name === null ? s.work.unassigned(label) : s.work.assigned(label, data(name));
+        }
         case "work.shelved": {
           const count = finite(facts.count);
           return facts.auto === true && count !== null

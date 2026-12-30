@@ -95,6 +95,8 @@ pub struct TargetTask {
     pub description: String,
     pub claimed_by_session_id: Option<String>,
     pub claim_lease_until: Option<String>,
+    /// 归别的电脑做时，那台的名字（ADR-021）。
+    pub elsewhere: Option<String>,
 }
 
 /// 派单准入要看的项目（2.x `DispatchProject`）：只认 ACTIVE 的；路径主路径在前。
@@ -396,10 +398,17 @@ impl Service {
                                     description: r.get(4)?,
                                     claimed_by_session_id: r.get(5)?,
                                     claim_lease_until: r.get(6)?,
+                                    elsewhere: None,
                                 })
                             },
                         )
                         .optional()
+                        .map_err(db)?
+                        .map(|mut t| {
+                            t.elsewhere = crate::sites::elsewhere(tx, &project_id, &t.id)?;
+                            Ok::<_, rusqlite::Error>(t)
+                        })
+                        .transpose()
                         .map_err(db)?,
                 };
                 Ok(Some(Target {

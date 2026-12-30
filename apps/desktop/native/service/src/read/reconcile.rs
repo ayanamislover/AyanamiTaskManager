@@ -18,6 +18,7 @@
 use super::codec::js_len;
 use super::views::PRIORITY_RANK_SQL;
 use super::{Ctx, db, field};
+use crate::sites::ELSEWHERE_SQL;
 use crate::write::Service;
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
@@ -65,6 +66,8 @@ struct Task {
     reported_progress: Option<f64>,
     last_progress: Option<String>,
     shelved: bool,
+    /// 归别的电脑做（ADR-021）。
+    elsewhere: bool,
 }
 
 struct Session {
@@ -228,7 +231,8 @@ fn load(c: &Ctx<'_>) -> Result<Loaded, DomainError> {
                     (SELECT u.summary FROM progress_updates u WHERE u.project_id = w.project_id AND u.work_item_id = w.id
                       ORDER BY u.created_at DESC, u.id DESC LIMIT 1),
                     EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id
-                              AND sh.work_item_id = w.id AND sh.state = 'SHELVED')
+                              AND sh.work_item_id = w.id AND sh.state = 'SHELVED'),
+                    {ELSEWHERE_SQL}
                FROM work_items w WHERE w.project_id = ?1
               ORDER BY {rank}, w.sort_key, w.created_at, w.local_no"
         ))
@@ -252,6 +256,7 @@ fn load(c: &Ctx<'_>) -> Result<Loaded, DomainError> {
                 reported_progress: r.get(12)?,
                 last_progress: r.get(13)?,
                 shelved: r.get(14)?,
+                elsewhere: r.get(15)?,
             })
         })
         .map_err(db)?
@@ -369,6 +374,17 @@ fn classify(
             "shelved",
             Some(&t.updated_at),
             "已搁置；要接着做时直接 start。",
+            Vec::new(),
+            present_session(session),
+        );
+    }
+    // 交给别的电脑了，由那台接。
+    if t.elsewhere && !terminal {
+        return item(
+            "ACTIVE",
+            "assigned_to_another_computer",
+            Some(&t.updated_at),
+            "已交给另一台电脑；要在这台做时先 assign_to:\"here\"。",
             Vec::new(),
             present_session(session),
         );

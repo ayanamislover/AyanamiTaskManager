@@ -7,6 +7,7 @@ use super::cursor_page;
 use crate::read::cursor::{self, int_of, str_of};
 use crate::read::views::{self, TaskView};
 use crate::read::{Ctx, db};
+use crate::sites::Sites;
 use crate::work::shelf::SHELVED_SQL;
 use crate::write::Service;
 use atm_domain::capability::Capability;
@@ -102,7 +103,7 @@ fn hydrated_sql(where_sql: &str, tail: &str, order: &str) -> String {
 }
 
 /// 一行 hydrated 结果 → 2.0 `WorkItemView`。
-fn work_item(keys: &ProjectKeys, r: &Row<'_>) -> rusqlite::Result<Value> {
+fn work_item(keys: &ProjectKeys, sites: Option<&Sites>, r: &Row<'_>) -> rusqlite::Result<Value> {
     let key = |no: Option<i64>| no.map(|n| keys.task(n));
     let local_no: i64 = r.get("local_no")?;
     let status: String = r.get("status")?;
@@ -177,6 +178,10 @@ fn work_item(keys: &ProjectKeys, r: &Row<'_>) -> rusqlite::Result<Value> {
             view["shelvedUntil"] = json!(until);
         }
     }
+    // 归哪台电脑做：同步开着、指定过才有（ADR-021）。
+    if let (Some(sites), Some(site)) = (sites, r.get::<_, Option<u16>>("assigned_site")?) {
+        view["assignedTo"] = sites.view(site);
+    }
     crate::keyring::put_site(&mut view, keys, local_no);
     Ok(view)
 }
@@ -190,8 +195,9 @@ pub(crate) fn hydrated(
     id: &str,
 ) -> Result<Value, DomainError> {
     let sql = hydrated_sql("work_items.id = ?2", "", "");
+    let sites = Sites::load(tx).map_err(db)?;
     tx.query_row(&sql, rusqlite::params![project_id, id], |r| {
-        work_item(keys, r)
+        work_item(keys, sites.as_ref(), r)
     })
     .map_err(db)
 }
@@ -255,10 +261,13 @@ fn page(
             _ => rusqlite::types::Value::Null,
         });
     }
+    let sites = Sites::load(cx.tx).map_err(db)?;
     cx.tx
         .prepare(&sql)
         .map_err(db)?
-        .query_map(params_from_iter(all), |r| work_item(&cx.p.keys, r))
+        .query_map(params_from_iter(all), |r| {
+            work_item(&cx.p.keys, sites.as_ref(), r)
+        })
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db)
@@ -540,6 +549,10 @@ impl Service {
                     "executionSession": execution,
                 }),
             );
+            // 「交给 …」能选的电脑，同步开着才有（ADR-021）。
+            if let Some(sites) = Sites::load(cx.tx).map_err(db)? {
+                v["computers"] = json!(sites.views());
+            }
             Ok(v)
         })
     }

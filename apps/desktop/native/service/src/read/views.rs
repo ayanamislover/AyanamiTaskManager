@@ -5,6 +5,7 @@
 
 use super::{Ctx, db};
 use crate::review_rounds;
+use crate::sites;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::keys::{KeyClass, RecordLetter};
 use atm_domain::project_keys::ProjectKeys;
@@ -387,6 +388,14 @@ pub(crate) fn task_view(cx: &Ctx<'_>, t: &TaskRow, view: TaskView) -> Result<Val
             v["shelvedUntil"] = json!(until);
         }
     }
+    // 归哪台电脑做（ADR-021）：与 `assign_to` 同一写法，本机是 `here`。
+    if let Some((_, here)) = sites::assigned(cx.tx, &cx.p.id, &t.id).map_err(db)? {
+        v["assignedTo"] = if here {
+            json!("here")
+        } else {
+            json!(sites::elsewhere(cx.tx, &cx.p.id, &t.id).map_err(db)?)
+        };
+    }
     if view == TaskView::Core {
         return Ok(v);
     }
@@ -633,8 +642,10 @@ pub(crate) fn record(cx: &Ctx<'_>, id: &str) -> Result<Value, DomainError> {
 
 // ---------- session ----------
 
+/// 别的电脑的会话没关闭时在这台上只有占位的 ONLINE，不知道它在不在：标成 `REMOTE`，不算在线（ADR-021）。
 pub(crate) const SESSION_COLS: &str = "s.id, s.agent_id, a.display_name, a.client_kind, a.capabilities_json,
-    s.parent_session_id, s.predecessor_session_id, s.thread_id, s.role, s.cwd, s.work_state, s.connection_state,
+    s.parent_session_id, s.predecessor_session_id, s.thread_id, s.role, s.cwd, s.work_state,
+    CASE WHEN s.origin_site IS NOT NULL AND s.connection_state = 'ONLINE' THEN 'REMOTE' ELSE s.connection_state END,
     t.local_no, s.heartbeat_at, s.version, s.started_at, s.updated_at, s.closed_at, s.retirement_reason,
     s.close_reason, s.git_available, s.git_repo_root, s.worktree_root, s.git_common_dir, s.git_is_linked_worktree,
     s.git_branch, s.git_head, s.git_detached, s.git_dirty, s.git_error";

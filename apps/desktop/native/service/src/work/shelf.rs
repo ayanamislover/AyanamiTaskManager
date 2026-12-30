@@ -58,7 +58,7 @@ const IDLE_SQL: &str = "
              OR EXISTS (SELECT 1 FROM progress_updates u WHERE u.project_id = w.project_id AND u.work_item_id = w.id
                           AND u.created_at >= ?1)
              OR EXISTS (SELECT 1 FROM agent_sessions s WHERE s.project_id = w.project_id
-                          AND s.id = w.claimed_by_session_id AND s.connection_state = 'ONLINE')
+                          AND s.id = w.claimed_by_session_id AND s.connection_state = 'ONLINE' AND s.origin_site IS NULL)
              OR EXISTS (SELECT 1 FROM work_item_shelf k WHERE k.project_id = w.project_id AND k.work_item_id = w.id
                           AND k.state = 'KEPT' AND k.at >= ?1))
       UNION
@@ -179,7 +179,8 @@ fn line(w: &Work<'_>, id: &str, shelve: bool) -> Result<Vec<String>, DomainError
              SELECT w.id FROM line JOIN work_items w ON w.project_id = ?1 AND w.id = line.id
              WHERE w.id = ?2 OR (w.status NOT IN ('DONE', 'CANCELLED') AND CASE WHEN ?3
                THEN NOT EXISTS (SELECT 1 FROM agent_sessions s WHERE s.project_id = w.project_id
-                                  AND s.id = w.claimed_by_session_id AND s.connection_state = 'ONLINE')
+                                  AND s.id = w.claimed_by_session_id AND s.connection_state = 'ONLINE'
+                                  AND s.origin_site IS NULL)
                ELSE {SHELVED_SQL} END)
              ORDER BY w.local_no"
         ))

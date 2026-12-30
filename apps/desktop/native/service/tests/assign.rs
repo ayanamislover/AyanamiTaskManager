@@ -1,0 +1,805 @@
+//! 两台电脑之间交任务（ADR-021 第 3 节）。两个世界各是一台：A 是 1 号 `mac-mini`，B 是 2 号「办公室」，
+//! 发件表互相交给对方的应用器（与 sync_derive 同一套办法）。
+
+mod support;
+
+use atm_domain::error::ErrorCode;
+use atm_domain::work::Operation;
+use atm_service::memory::ProgressRequest;
+use atm_service::read::{BriefRequest, ReconcileRequest, TaskListRequest};
+use atm_service::session::{BeginRequest, EndRequest, Outcome, ProjectSelector};
+use atm_service::sites;
+use atm_service::work::{
+    AssignRequest, CreateItem, GitFacts, PatchItem, ReplyRequest, ShelveRequest,
+};
+use atm_service::write::Written;
+use atm_store::sync::apply::{self, Ctx, Incoming};
+use atm_store::sync::outbox;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use support::*;
+
+const OFFICE: &str = "办公室";
+
+struct Pair {
+    a: World,
+    b: World,
+    /// 两边的发件表各交到哪了。
+    seen: [std::cell::Cell<i64>; 2],
+}
+
+fn join(w: &World, site: u16) {
+    w.exec(&format!(
+        "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+           VALUES (1, 'SP', 'pc-00000000000{site}', {site}, '{:016x}', 1, '0000000000000000', 'ACTIVE', '{T0}');
+         UPDATE projects SET home_site = 1;
+         INSERT INTO sync_scope VALUES ('PA', 'base'), ('PA', 'records'), ('PA', 'sessions');",
+        0x5a5a_0000_0000_0000u64 + u64::from(site)
+    ));
+    let names = BTreeMap::from([(1, "mac-mini".to_owned()), (2, OFFICE.to_owned())]);
+    w.svc
+        .store()
+        .write(move |tx| sites::store_names(tx, &names).map(|_| ()))
+        .unwrap();
+}
+
+fn pair(name: &str) -> Pair {
+    let a = world(&format!("{name}-a"));
+    let b = world(&format!("{name}-b"));
+    join(&a, 1);
+    join(&b, 2);
+    Pair {
+        a,
+        b,
+        seen: Default::default(),
+    }
+}
+
+impl Pair {
+    fn sync(&self) {
+        for (from, to, seen) in [
+            (&self.a, &self.b, &self.seen[0]),
+            (&self.b, &self.a, &self.seen[1]),
+        ] {
+            let after = seen.get();
+            let rows: Vec<(i64, String, String, String)> = from
+                .svc
+                .store()
+                .read(|tx| {
+                    tx.prepare(
+                        "SELECT seq, project_id, stream, tx_json FROM sync_outbox WHERE seq > ?1 ORDER BY seq",
+                    )?
+                    .query_map([after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                    .collect::<rusqlite::Result<_>>()
+                })
+                .unwrap();
+            let mut c = atm_store::open(&to.dir.join("atm.sqlite")).unwrap();
+            let ctx = Ctx::now();
+            let tx = c.transaction().unwrap();
+            for (seq, p, s, j) in rows {
+                let (rec, blocks) = outbox::wire(&j).unwrap();
+                let inc = Incoming {
+                    rec,
+                    blocks: blocks.into_iter().map(Some).collect(),
+                };
+                apply::receive(&tx, &p, &s, &inc, &ctx).unwrap();
+                seen.set(seq);
+            }
+            tx.commit().unwrap();
+            apply::apply_ready(&mut c, &ctx).unwrap();
+        }
+    }
+
+    /// A 上 claude 做到一半的任务，已经同步到 B：`(会话, key)`。
+    fn started_on_a(&self, title: &str) -> (String, String) {
+        let s = begin(&self.a, "claude");
+        let k = self.a.task(title);
+        patch(&self.a, &s, p(&k, Operation::Start));
+        self.sync();
+        (s, k)
+    }
+}
+
+fn begin(w: &World, agent_id: &str) -> String {
+    let r = w.svc.begin(&agent(), begin_req(agent_id)).unwrap();
+    r.result["session"]["id"].as_str().unwrap().to_owned()
+}
+
+fn begin_req(agent_id: &str) -> BeginRequest {
+    BeginRequest {
+        selector: ProjectSelector {
+            code: Some("ATM".into()),
+            ..ProjectSelector::default()
+        },
+        ..BeginRequest::new(agent_id)
+    }
+}
+
+fn patch(w: &World, session: &str, item: PatchItem) -> Written {
+    w.patch_as(&agent(), Some(session), vec![item]).unwrap()
+}
+
+fn to(key: &str, name: &str) -> AssignRequest {
+    AssignRequest {
+        task_key: key.into(),
+        to: name.into(),
+        note: None,
+        git: None,
+    }
+}
+
+fn assign(w: &World, session: &str, req: AssignRequest) -> Written {
+    w.svc
+        .assign_work_item(&agent(), &w.target(Some(session)), req)
+        .unwrap()
+}
+
+fn assign_refused(
+    w: &World,
+    session: &str,
+    code: ErrorCode,
+    req: AssignRequest,
+) -> atm_domain::error::DomainError {
+    w.refused(code, || {
+        w.svc
+            .assign_work_item(&agent(), &w.target(Some(session)), req)
+    })
+}
+
+fn brief(w: &World, session: &str) -> Value {
+    w.svc
+        .brief(
+            &agent(),
+            "ATM",
+            &BriefRequest {
+                session: Some(session.into()),
+                max_chars: 5000,
+                ..BriefRequest::default()
+            },
+        )
+        .unwrap()
+}
+
+fn ready_list(w: &World) -> Vec<String> {
+    let r = w
+        .svc
+        .task_list(
+            &agent(),
+            "ATM",
+            &TaskListRequest {
+                ready_only: true,
+                ..TaskListRequest::default()
+            },
+        )
+        .unwrap();
+    keys(&r["items"], "key")
+}
+
+fn keys(v: &Value, field: &str) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .map(|i| i[field].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// 任务在 brief 里被当成要做的事列出来的地方。
+fn listed(b: &Value, key: &str) -> Vec<&'static str> {
+    let has = |v: &Value| v.to_string().contains(key);
+    [
+        ("next", &b["next"]),
+        ("stale", &b["stale"]),
+        ("currentTask", &b["currentTask"]),
+        ("replies", &b["replies"]),
+        ("own", &b["own"]),
+    ]
+    .into_iter()
+    .filter(|(_, v)| has(v))
+    .map(|(n, _)| n)
+    .collect()
+}
+
+/// A 上的领取在 B 看来过期了（断电之后又过了十分钟）。
+fn lease_ran_out(w: &World, key: &str) {
+    w.exec(&format!(
+        "UPDATE work_items SET claim_lease_until = '{PAST}' WHERE project_id = 'PA' AND local_no = {}",
+        key.rsplit('-').next().unwrap()
+    ));
+}
+
+fn git(uncommitted: usize, unpushed: bool) -> Option<GitFacts> {
+    Some(GitFacts {
+        branch: Some("feat/x".into()),
+        head: Some("0123456789abcdef".into()),
+        uncommitted,
+        unpushed: Some(unpushed),
+    })
+}
+
+#[test]
+fn a_half_done_task_moves_with_its_note_and_starts_on_the_other_computer() {
+    let p2 = pair("as-handoff");
+    let (sa, k) = p2.started_on_a("写同步");
+    let before = p2.a.version(&k);
+    let r = assign(
+        &p2.a,
+        &sa,
+        AssignRequest {
+            note: Some("接口写完了，剩测试".into()),
+            git: git(3, true),
+            // 电脑名不分大小写。
+            ..to(&k, OFFICE)
+        },
+    );
+    let note = "接口写完了，剩测试\n代码：分支 feat/x @ 01234567，3 处改动没提交，有提交没推送";
+    assert_eq!(r.result["assigned"]["to"], OFFICE);
+    assert_eq!(r.result["assigned"]["here"], false);
+    let warning = r.result["assigned"]["warning"].as_str().unwrap();
+    assert!(warning.contains("3 处改动没提交"), "{warning}");
+
+    // 状态留着，领取放掉，说明是一条进度；会话腾出手来。
+    assert_eq!(status(&p2.a, &k), "IN_PROGRESS");
+    assert_eq!(p2.a.col(&k, "claimed_by_session_id"), Value::Null);
+    assert_eq!(p2.a.col(&k, "assigned_site"), 2);
+    assert_eq!(p2.a.version(&k), before + 1);
+    assert_eq!(
+        p2.a.scalar(
+            "SELECT summary FROM progress_updates ORDER BY created_at DESC, id DESC LIMIT 1"
+        ),
+        note
+    );
+    assert_eq!(p2.a.session(&sa, "current_work_item_id"), Value::Null);
+
+    // 原来那台不再当它是要做的事。
+    let on_a = brief(&p2.a, &sa);
+    assert_eq!(listed(&on_a, &k), [""; 0], "{on_a}");
+    assert!(on_a.get("assigned").is_none());
+
+    // 另一台：最前面就是它，说明不用另查；开工直接成功。
+    p2.sync();
+    let sb = begin(&p2.b, "claude");
+    let on_b = brief(&p2.b, &sb);
+    assert_eq!(on_b["next"][0], k.as_str(), "{on_b}");
+    assert_eq!(on_b["nextTitles"][&k], "写同步");
+    assert_eq!(
+        on_b["assigned"],
+        json!([{ "key": k, "from": "mac-mini", "note": note }])
+    );
+    // 同一段说明不写两遍。
+    assert_eq!(on_b.to_string().matches("接口写完了").count(), 1, "{on_b}");
+    patch(&p2.b, &sb, p(&k, Operation::Start));
+    let after = brief(&p2.b, &sb);
+    assert_eq!(after["currentTask"]["key"], k.as_str());
+    assert_eq!(after["recentProgress"], note, "{after}");
+    assert!(after.get("assigned").is_none(), "{after}");
+}
+
+#[test]
+fn an_unstarted_task_only_gets_the_owner() {
+    let p2 = pair("as-ready");
+    let sa = begin(&p2.a, "claude");
+    let (k, other) = (p2.a.task("还没开工"), p2.a.task("别的"));
+    p2.sync();
+    let sb = begin(&p2.b, "claude");
+    let ready = brief(&p2.a, &sa)["ready"].as_i64().unwrap();
+    // 说明可以带；机器号也认，不分大小写。
+    assign(
+        &p2.a,
+        &sa,
+        AssignRequest {
+            note: Some("在那台上装了工具链".into()),
+            ..to(&k, "s2")
+        },
+    );
+    assert_eq!(status(&p2.a, &k), "READY");
+    assert_eq!(p2.a.col(&k, "assigned_site"), 2);
+
+    let on_a = brief(&p2.a, &sa);
+    assert_eq!(listed(&on_a, &k), [""; 0], "{on_a}");
+    assert_eq!(on_a["ready"], ready - 1);
+    assert_eq!(ready_list(&p2.a), [other.clone()]);
+
+    p2.sync();
+    // 后建的、优先级一样的排在前面；归这台的仍然最先。
+    let newer = {
+        let r =
+            p2.b.create_as(&agent(), Some(&sb), vec![item("更新的")])
+                .unwrap();
+        r.result["items"][0]["key"].as_str().unwrap().to_owned()
+    };
+    let on_b = brief(&p2.b, &sb);
+    assert_eq!(on_b["next"][0], k.as_str(), "{on_b}");
+    assert!(on_b["next"].to_string().contains(&newer));
+    assert_eq!(on_b["assigned"][0]["note"], "在那台上装了工具链");
+    assert_eq!(on_b["ready"], 3);
+}
+
+/// CLAIMED 不是开工了：放掉就回到 READY，不留领取人。
+#[test]
+fn a_claimed_task_goes_back_to_ready() {
+    let p2 = pair("as-claimed");
+    let sa = begin(&p2.a, "claude");
+    let k = p2.a.task("只领了");
+    patch(&p2.a, &sa, p(&k, Operation::Claim));
+    assign(&p2.a, &sa, to(&k, OFFICE));
+    assert_eq!(status(&p2.a, &k), "READY");
+    assert_eq!(p2.a.col(&k, "assignee_agent_id"), Value::Null);
+    assert_eq!(p2.a.count("SELECT count(*) FROM progress_updates"), 0);
+}
+
+/// 归另一台的，这台的 Agent 不能开工，也不能靠自动补的 start 混过去；用户不受限制。
+#[test]
+fn agents_do_not_start_what_belongs_to_the_other_computer() {
+    let p2 = pair("as-guard");
+    let sa = begin(&p2.a, "claude");
+    let k = p2.a.task("归办公室");
+    assign(&p2.a, &sa, to(&k, OFFICE));
+    for op in [
+        Operation::Start,
+        Operation::Claim,
+        Operation::Complete,
+        Operation::Verify,
+    ] {
+        let e = p2.a.refused(ErrorCode::TASK_ALREADY_CLAIMED, || {
+            p2.a.patch_as(&agent(), Some(&sa), vec![p(&k, op)])
+        });
+        assert_eq!(e.reason, Some("ASSIGNED"), "{op:?} {e:?}");
+        assert!(e.message.contains(OFFICE), "{}", e.message);
+        assert_eq!(
+            e.details["next"],
+            json!({ "operation": "assign", "task_key": k, "assign_to": "here" })
+        );
+    }
+    let blocked = p2.a.refused(ErrorCode::TASK_ALREADY_CLAIMED, || {
+        p2.a.patch_as(&agent(), Some(&sa), vec![block(&k, "缺东西")])
+    });
+    assert_eq!(blocked.reason, Some("ASSIGNED"));
+    // 进度平时尽力补 start，补不上就只记进度；归另一台时要说出来。
+    let progress = p2.a.refused(ErrorCode::TASK_ALREADY_CLAIMED, || {
+        p2.a.svc.add_progress(
+            &agent(),
+            &p2.a.target(Some(&sa)),
+            ProgressRequest::task(&k, "做了一点"),
+        )
+    });
+    assert_eq!(progress.reason, Some("ASSIGNED"));
+
+    let v = p2.a.version(&k);
+    p2.a.patch_as(&user(), None, vec![p(&k, Operation::Start).version(v)])
+        .unwrap();
+}
+
+/// 断电：那台没来得及交。领取没过期时说清到几点，过期之后一次调用就拿过来。
+#[test]
+fn power_loss_is_taken_over_once_the_lease_ran_out() {
+    let p2 = pair("as-power");
+    let (_, k) = p2.started_on_a("那台停电了");
+    let sb = begin(&p2.b, "claude");
+    let e = assign_refused(&p2.b, &sb, ErrorCode::TASK_ALREADY_CLAIMED, to(&k, "here"));
+    assert_eq!(e.reason, Some("REMOTE_CLAIM"));
+    assert!(e.message.contains("mac-mini"), "{}", e.message);
+    let wait = e.details["retry_after_ms"].as_i64().unwrap();
+    assert!(wait > 9 * 60_000 && wait <= 10 * 60_000, "{wait}");
+
+    lease_ran_out(&p2.b, &k);
+    let r = assign(&p2.b, &sb, to(&k, "here"));
+    assert_eq!(r.result["assigned"]["here"], true);
+    assert_eq!(status(&p2.b, &k), "IN_PROGRESS");
+    assert_eq!(p2.b.col(&k, "claimed_by_session_id"), Value::Null);
+    let b = brief(&p2.b, &sb);
+    assert_eq!(b["next"][0], k.as_str(), "{b}");
+    // 在这台上拿的，不是交过来的。
+    assert!(b.get("assigned").is_none(), "{b}");
+    patch(&p2.b, &sb, p(&k, Operation::Start));
+
+    // 那台开机：同步之后领取已经不是它的，它也不再把这个任务当成自己的事。
+    p2.sync();
+    let sa = begin(&p2.a, "claude");
+    let on_a = brief(&p2.a, &sa);
+    assert_eq!(listed(&on_a, &k), [""; 0], "{on_a}");
+    let e = p2.a.refused(ErrorCode::TASK_ALREADY_CLAIMED, || {
+        p2.a.patch_as(&agent(), Some(&sa), vec![p(&k, Operation::Start)])
+    });
+    assert_eq!(e.reason, Some("ASSIGNED"));
+}
+
+/// 用户不受租约限制：知道那台已经关了，就能马上拿过来。
+#[test]
+fn the_user_can_take_a_live_remote_claim() {
+    let p2 = pair("as-user");
+    let (_, k) = p2.started_on_a("用户说了算");
+    p2.b.svc
+        .assign_work_item(&user(), &p2.b.target(None), to(&k, "here"))
+        .unwrap();
+    assert_eq!(p2.b.col(&k, "claimed_by_session_id"), Value::Null);
+    assert_eq!(p2.b.col(&k, "assigned_site"), 2);
+}
+
+/// 换一个 Agent 接：它看到的与原来那个一样；它自己名下一堆旧账也不把交来的挤掉。
+#[test]
+fn another_agent_takes_over_ahead_of_its_own_old_tasks() {
+    let p2 = pair("as-other-agent");
+    let (sa, k) = p2.started_on_a("换人做");
+    // claude 在 B 上留下的旧账：做到一半、没人领着，都比交来的新。
+    let old: Vec<String> = (0..4)
+        .map(|i| {
+            let sb = begin(&p2.b, "claude");
+            let r =
+                p2.b.create_as(&agent(), Some(&sb), vec![item(&format!("旧账 {i}"))])
+                    .unwrap();
+            let key = r.result["items"][0]["key"].as_str().unwrap().to_owned();
+            patch(&p2.b, &sb, p(&key, Operation::Start));
+            end(&p2.b, &sb);
+            key
+        })
+        .collect();
+    assign(&p2.a, &sa, to(&k, OFFICE));
+    p2.sync();
+    p2.b.exec(
+        "UPDATE work_items SET updated_at = '2999-01-01T00:00:00.000Z' WHERE title LIKE '旧账%'",
+    );
+    for who in ["claude", "codex"] {
+        let sb = begin(&p2.b, who);
+        let b = brief(&p2.b, &sb);
+        assert_eq!(b["next"][0], k.as_str(), "{who} {b}");
+        assert_eq!(b["stale"][0]["key"], k.as_str(), "{who} {b}");
+        assert_eq!(b["assigned"][0]["key"], k.as_str(), "{who} {b}");
+    }
+    let sx = begin(&p2.b, "codex");
+    patch(&p2.b, &sx, p(&k, Operation::Start));
+    assert_eq!(p2.b.col(&k, "assignee_agent_id"), "codex");
+    assert_eq!(old.len(), 4);
+}
+
+fn end(w: &World, session: &str) -> Written {
+    w.svc
+        .end_session(
+            &agent(),
+            &w.target(Some(session)),
+            EndRequest {
+                outcome: Outcome::Paused,
+                summary: "先到这".into(),
+                next: Vec::new(),
+                release_claims: true,
+                retirement_reason: None,
+                git: None,
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn waiting_and_blocked_tasks_keep_their_reasons() {
+    let p2 = pair("as-waiting");
+    let sa = begin(&p2.a, "claude");
+    let (w, b) = (p2.a.task("等用户"), p2.a.task("受阻"));
+    patch(&p2.a, &sa, wait(&w, Operation::WaitUser, "等你点头"));
+    patch(&p2.a, &sa, block(&b, "缺权限"));
+    for k in [&w, &b] {
+        assign(&p2.a, &sa, to(k, OFFICE));
+    }
+    p2.sync();
+    assert_eq!(status(&p2.b, &w), "WAITING_USER");
+    assert_eq!(p2.b.col(&w, "waiting_for"), "等你点头");
+    assert_eq!(status(&p2.b, &b), "BLOCKED");
+    assert_eq!(p2.b.col(&b, "blocked_reason"), "缺权限");
+    assert_eq!(
+        p2.b.count("SELECT count(*) FROM blockers WHERE status = 'ACTIVE'"),
+        1
+    );
+    // 等着的不能直接开工：看得到，但不进 next。
+    let sb = begin(&p2.b, "claude");
+    let on_b = brief(&p2.b, &sb);
+    assert_eq!(on_b["next"], json!([]), "{on_b}");
+    assert_eq!(on_b["assigned"].as_array().unwrap().len(), 2);
+
+    // 用户在 B 上回了话：B 上接，A 上不提。
+    p2.b.svc
+        .reply_work_item(
+            &user(),
+            &p2.b.target(None),
+            ReplyRequest {
+                task_key: w.clone(),
+                text: "可以".into(),
+                question: None,
+            },
+        )
+        .unwrap();
+    p2.sync();
+    let on_b = brief(&p2.b, &sb);
+    assert!(listed(&on_b, &w).contains(&"replies"), "{on_b}");
+    let on_a = brief(&p2.a, &sa);
+    assert_eq!(listed(&on_a, &w), [""; 0], "{on_a}");
+}
+
+/// 对方会话的 ONLINE 只是占位：用户回了话，等着的任务要还给大家，不能以为那边还有人在做。
+#[test]
+fn a_reply_frees_a_task_held_from_the_other_computer() {
+    let p2 = pair("as-reply");
+    let (sa, k) = p2.started_on_a("等回复");
+    patch(&p2.a, &sa, wait(&k, Operation::WaitUser, "选哪个"));
+    p2.sync();
+    assert_eq!(p2.b.session(&sa, "connection_state"), "ONLINE");
+    assert_eq!(p2.b.session(&sa, "origin_site"), 1);
+    // 等着的任务不占租约；那边领着它的会话在这台上看不出在不在。
+    p2.b.svc
+        .reply_work_item(
+            &user(),
+            &p2.b.target(None),
+            ReplyRequest {
+                task_key: k.clone(),
+                text: "选第二个".into(),
+                question: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(status(&p2.b, &k), "READY");
+    assert_eq!(p2.b.col(&k, "claimed_by_session_id"), Value::Null);
+}
+
+/// 没结束的子任务一起走；结束了的不动，别的会话正做着的留下。
+#[test]
+fn open_subtasks_go_along() {
+    let p2 = pair("as-children");
+    let sa = begin(&p2.a, "claude");
+    let sx = begin(&p2.a, "codex");
+    let parent = p2.a.task("父任务");
+    let under = |title: &str, parent: &str| {
+        let r =
+            p2.a.create_as(
+                &agent(),
+                Some(&sa),
+                vec![CreateItem {
+                    parent_key: Some(parent.into()),
+                    ..item(title)
+                }],
+            )
+            .unwrap();
+        r.result["items"][0]["key"].as_str().unwrap().to_owned()
+    };
+    let (done, open, busy) = (
+        under("做完的", &parent),
+        under("没做的", &parent),
+        under("别人正做的", &parent),
+    );
+    let deep = under("孙任务", &open);
+    patch(&p2.a, &sa, p(&done, Operation::Complete));
+    patch(&p2.a, &sx, p(&busy, Operation::Start));
+    let r = assign(&p2.a, &sa, to(&parent, OFFICE));
+    assert_eq!(r.result["assigned"]["count"], 3);
+    let site = |k: &str| p2.a.col(k, "assigned_site");
+    assert_eq!(
+        [site(&parent), site(&open), site(&deep)],
+        [json!(2), json!(2), json!(2)]
+    );
+    assert_eq!([site(&done), site(&busy)], [Value::Null, Value::Null]);
+    assert_eq!(p2.a.col(&busy, "claimed_by_session_id"), sx.as_str());
+}
+
+#[test]
+fn assigning_back_returns_it() {
+    let p2 = pair("as-back");
+    let (sa, k) = p2.started_on_a("来回");
+    assign(&p2.a, &sa, to(&k, OFFICE));
+    p2.sync();
+    let sb = begin(&p2.b, "claude");
+    patch(&p2.b, &sb, p(&k, Operation::Start));
+    assign(
+        &p2.b,
+        &sb,
+        AssignRequest {
+            note: Some("Windows 上的部分做完了".into()),
+            ..to(&k, "MAC-MINI")
+        },
+    );
+    p2.sync();
+    let on_a = brief(&p2.a, &sa);
+    assert_eq!(on_a["next"][0], k.as_str(), "{on_a}");
+    assert_eq!(on_a["assigned"][0]["from"], OFFICE);
+    assert_eq!(on_a["assigned"][0]["note"], "Windows 上的部分做完了");
+    assert_eq!(listed(&brief(&p2.b, &sb), &k), [""; 0]);
+    patch(&p2.a, &sa, p(&k, Operation::Start));
+
+    // 不指定：谁都能接，正做着的不放手。
+    let r = assign(&p2.a, &sa, to(&k, ""));
+    assert_eq!(r.result["assigned"]["to"], Value::Null);
+    assert_eq!(p2.a.col(&k, "assigned_site"), Value::Null);
+    assert_eq!(p2.a.col(&k, "claimed_by_session_id"), sa.as_str());
+}
+
+/// 交了又反悔：另一台还没碰过，这台自己拿回来就行。
+#[test]
+fn here_takes_back_what_nobody_started() {
+    let p2 = pair("as-regret");
+    let (sa, k) = p2.started_on_a("反悔");
+    assign(&p2.a, &sa, to(&k, OFFICE));
+    assign(&p2.a, &sa, to(&k, "here"));
+    patch(&p2.a, &sa, p(&k, Operation::Start));
+    assert_eq!(p2.a.col(&k, "claimed_by_session_id"), sa.as_str());
+}
+
+#[test]
+fn the_wrong_name_the_wrong_task_and_someone_elses_task_are_refused() {
+    let p2 = pair("as-refuse");
+    let sa = begin(&p2.a, "claude");
+    let sx = begin(&p2.a, "codex");
+    let k = p2.a.task("别人的");
+    patch(&p2.a, &sx, p(&k, Operation::Start));
+
+    let e = assign_refused(&p2.a, &sa, ErrorCode::INVALID_ARGUMENT, to(&k, "笔记本"));
+    assert!(
+        e.message.contains("mac-mini（S1）") && e.message.contains("办公室（S2）"),
+        "{}",
+        e.message
+    );
+    // 名册里没有的机器号也不收。
+    assign_refused(&p2.a, &sa, ErrorCode::INVALID_ARGUMENT, to(&k, "S9"));
+    // 这台上别的会话正做着的不能替它交；用户可以。
+    assign_refused(&p2.a, &sa, ErrorCode::CLAIM_NOT_OWNED, to(&k, OFFICE));
+    p2.a.svc
+        .assign_work_item(&user(), &p2.a.target(None), to(&k, OFFICE))
+        .unwrap();
+    assert_eq!(p2.a.col(&k, "claimed_by_session_id"), Value::Null);
+
+    let done = p2.a.task("做完了");
+    p2.a.s1(p(&done, Operation::Complete)).unwrap();
+    assign_refused(&p2.a, &sa, ErrorCode::INVALID_TRANSITION, to(&done, OFFICE));
+
+    // 重名时按机器号。
+    p2.a.svc
+        .store()
+        .write(|tx| {
+            sites::store_names(
+                tx,
+                &BTreeMap::from([(1, "PC".to_owned()), (2, "pc".to_owned())]),
+            )
+            .map(|_| ())
+        })
+        .unwrap();
+    let e = assign_refused(&p2.a, &sa, ErrorCode::INVALID_ARGUMENT, to(&k, "PC"));
+    assert!(e.message.contains("S2"), "{}", e.message);
+}
+
+#[test]
+fn assigning_wakes_a_shelved_task() {
+    let p2 = pair("as-shelved");
+    let (sa, k) = p2.started_on_a("放着的");
+    p2.a.svc
+        .shelve_work_item(
+            &agent(),
+            &p2.a.target(Some(&sa)),
+            ShelveRequest {
+                task_key: k.clone(),
+                shelve: true,
+                until: None,
+                note: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(p2.a.count("SELECT count(*) FROM work_item_shelf"), 1);
+    assign(&p2.a, &sa, to(&k, OFFICE));
+    assert_eq!(p2.a.count("SELECT count(*) FROM work_item_shelf"), 0);
+}
+
+/// 没开同步：不能交；退出同步以后，留在行里的归属不起作用。
+#[test]
+fn without_sync_the_owner_means_nothing() {
+    let w = world("as-off");
+    let s = begin(&w, "claude");
+    let k = w.task("单机");
+    for name in ["here", "", "办公室"] {
+        let e = assign_refused(&w, &s, ErrorCode::INVALID_ARGUMENT, to(&k, name));
+        assert_eq!(e.reason, Some("SYNC_OFF"));
+        assert!(e.message.contains("设置 → 多台电脑"), "{}", e.message);
+    }
+
+    let p2 = pair("as-left");
+    let sa = begin(&p2.a, "claude");
+    let k = p2.a.task("交了以后退出");
+    assign(&p2.a, &sa, to(&k, OFFICE));
+    p2.a.exec("UPDATE sync_space SET state = 'PAUSED'");
+    let on_a = brief(&p2.a, &sa);
+    assert_eq!(on_a["next"][0], k.as_str(), "{on_a}");
+    assert_eq!(ready_list(&p2.a), [k.clone()]);
+    let view = p2.a.svc.ui_work_item(&user(), "ATM", &k).unwrap();
+    assert!(view.get("assignedTo").is_none(), "{view}");
+    assert!(view.get("computers").is_none(), "{view}");
+    patch(&p2.a, &sa, p(&k, Operation::Start));
+}
+
+/// 正常收工再到另一台接着做：不用交，也不多一次调用；收工、交任务都马上叫同步。
+#[test]
+fn a_plain_end_hands_the_task_over_too() {
+    let p2 = pair("as-end");
+    let (sa, k) = p2.started_on_a("下班了");
+    let woken = Arc::new(AtomicUsize::new(0));
+    p2.a.svc.on_sync_soon(Some(Arc::new({
+        let woken = woken.clone();
+        move || {
+            woken.fetch_add(1, Ordering::SeqCst);
+        }
+    })));
+    end(&p2.a, &sa);
+    assert_eq!(woken.load(Ordering::SeqCst), 1);
+    let s2 = begin(&p2.a, "claude");
+    let other = p2.a.task("再交一个");
+    assign(&p2.a, &s2, to(&other, OFFICE));
+    assert_eq!(woken.load(Ordering::SeqCst), 2);
+    p2.sync();
+    let sb = begin(&p2.b, "claude");
+    let on_b = brief(&p2.b, &sb);
+    assert!(on_b["next"].to_string().contains(&k), "{on_b}");
+    patch(&p2.b, &sb, p(&k, Operation::Start));
+    assert_eq!(p2.b.col(&k, "claimed_by_session_id"), sb.as_str());
+}
+
+/// 对方的会话没关闭时在这台上是占位的 ONLINE，不算在线；对账也不把交走的列成要接的。
+#[test]
+fn remote_sessions_do_not_count_as_online() {
+    let p2 = pair("as-online");
+    let (sa, k) = p2.started_on_a("看板");
+    let overview = p2.b.svc.ui_overview(&user()).unwrap();
+    let atm = overview["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["code"] == "ATM")
+        .unwrap()
+        .clone();
+    let local = p2.b.count(
+        "SELECT count(*) FROM agent_sessions WHERE project_id = 'PA' AND connection_state = 'ONLINE' AND origin_site IS NULL",
+    );
+    assert_eq!(atm["active_agent_count"], local, "{atm}");
+
+    assign(&p2.a, &sa, to(&k, OFFICE));
+    let list = |include_active: bool| {
+        p2.a.svc
+            .reconcile(
+                &agent(),
+                "ATM",
+                &ReconcileRequest {
+                    include_active,
+                    ..ReconcileRequest::default()
+                },
+            )
+            .unwrap()["items"]
+            .to_string()
+    };
+    assert!(!list(false).contains(&k), "{}", list(false));
+    assert!(list(true).contains("已交给另一台电脑"), "{}", list(true));
+}
+
+/// 界面与 Agent 看到的归属。
+#[test]
+fn views_say_which_computer() {
+    let p2 = pair("as-views");
+    let sa = begin(&p2.a, "claude");
+    let k = p2.a.task("看归属");
+    let view = p2.a.svc.ui_work_item(&user(), "ATM", &k).unwrap();
+    assert!(view.get("assignedTo").is_none(), "{view}");
+    assert_eq!(
+        view["computers"],
+        json!([
+            { "site": 1, "name": "mac-mini", "here": true },
+            { "site": 2, "name": OFFICE, "here": false },
+        ])
+    );
+    let r = assign(&p2.a, &sa, to(&k, OFFICE));
+    let there = json!({ "site": 2, "name": OFFICE, "here": false });
+    assert_eq!(r.result["items"][0]["assignedTo"], there);
+    assert_eq!(
+        p2.a.svc.ui_work_item(&user(), "ATM", &k).unwrap()["assignedTo"],
+        there
+    );
+    let list = |w: &World| {
+        w.svc
+            .task_list(&agent(), "ATM", &TaskListRequest::default())
+            .unwrap()["items"][0]["assigned_to"]
+            .clone()
+    };
+    assert_eq!(list(&p2.a), OFFICE);
+    p2.sync();
+    assert_eq!(list(&p2.b), "here");
+}

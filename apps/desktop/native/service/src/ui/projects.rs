@@ -2,6 +2,7 @@
 
 use crate::project::dom_read_error;
 use crate::read::{db, present, views};
+use crate::sites::ELSEWHERE_SQL;
 use crate::write::Service;
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::DomainError;
@@ -498,7 +499,7 @@ fn summary(
         .map_err(db)?;
     let agents: i64 = tx
         .query_row(
-            "SELECT COUNT(*) FROM agent_sessions WHERE project_id = ?1 AND connection_state = 'ONLINE'",
+            "SELECT COUNT(*) FROM agent_sessions WHERE project_id = ?1 AND connection_state = 'ONLINE' AND origin_site IS NULL",
             [id],
             |r| r.get(0),
         )
@@ -507,12 +508,14 @@ fn summary(
     // （有子任务的在对账里归 CLOSABLE_PARENT 或不需关注）。过期领取另有 stale_claim_count。
     let unowned: i64 = tx
         .query_row(
-            "SELECT COUNT(*) FROM work_items w WHERE w.project_id = ?1
+            &format!(
+                "SELECT COUNT(*) FROM work_items w WHERE w.project_id = ?1
                AND w.status IN ('CLAIMED','IN_PROGRESS','VERIFYING','BLOCKED','WAITING_AGENT','WAITING_USER')
-               AND w.claimed_by_session_id IS NULL
+               AND w.claimed_by_session_id IS NULL AND NOT {ELSEWHERE_SQL}
                AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id
                                  AND sh.work_item_id = w.id AND sh.state = 'SHELVED')
-               AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id)",
+               AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id)"
+            ),
             [id],
             |r| r.get(0),
         )
