@@ -8,7 +8,12 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub const SHIM: &str = "atm-mcp.exe";
+/// 随产品装的 MCP 桥。
+pub const SHIM: &str = if cfg!(windows) {
+    "atm-mcp.exe"
+} else {
+    "atm-mcp"
+};
 pub const CLAUDE_DESKTOP_CONFIG: &str = "claude_desktop_config.json";
 
 /// 跑 `claude` 命令行（Claude Code 的 user scope 只能由它代写）。失败时返回 stderr 或原因。
@@ -43,6 +48,16 @@ impl Cli for ProcessCli {
         } else {
             let mut c = std::process::Command::new(cli);
             c.args(args);
+            // npm 装的 claude 是 `#!/usr/bin/env node` 脚本，node 就在它旁边；登录时启动的程序 PATH 里没有那个目录。
+            #[cfg(unix)]
+            if let Some(dir) = cli.parent() {
+                let inherited = std::env::var_os("PATH").unwrap_or_default();
+                let path =
+                    std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&inherited));
+                if let Ok(path) = std::env::join_paths(path) {
+                    c.env("PATH", path);
+                }
+            }
             c
         };
         command
@@ -117,7 +132,7 @@ pub struct AgentEnv {
 
 /// 3.0 的启动方式：`<L>\current\resources\atm-mcp.exe`（安装事务维护的目录链接，路径不随版本变，客户端拿着
 /// 多久以前的配置都能起来）；链接还没建（开发构建）时用正在运行的这份安装里的 shim。
-/// 不再回落到宿主的 `--mcp-stdio`（3.0 没有 Node 桥）。
+/// 不再回落到宿主的 `--mcp-stdio`（3.0 没有 Node 桥）。macOS 没有这个链接：升级就地换掉 `.app`，里面的路径本来就不变。
 pub fn launch_for(legacy_root: &Path, installed_shim: &Path) -> Launch {
     let linked = legacy_root.join("current").join("resources").join(SHIM);
     let command = if linked.exists() {
@@ -129,19 +144,34 @@ pub fn launch_for(legacy_root: &Path, installed_shim: &Path) -> Launch {
 }
 
 impl AgentEnv {
-    /// 按本进程的环境：`USERPROFILE`、`APPDATA`、`LOCALAPPDATA`、`PATH`。
+    /// 按本进程的环境：`USERPROFILE`、`APPDATA`、`LOCALAPPDATA`、`PATH`；macOS 上是家目录与它下面的
+    /// `Library/Application Support`。
     pub fn from_process(legacy_root: &Path, installed_shim: &Path) -> AgentEnv {
-        let var = |k: &str| {
-            std::env::var_os(k)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
+        #[cfg(windows)]
+        let (home, appdata, localappdata) = {
+            let var = |k: &str| {
+                std::env::var_os(k)
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            };
+            let home = var("USERPROFILE")
+                .or_else(|| var("HOME"))
+                .unwrap_or_else(|| PathBuf::from("."));
+            (
+                home.clone(),
+                var("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming")),
+                var("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local")),
+            )
         };
-        let home = var("USERPROFILE")
-            .or_else(|| var("HOME"))
-            .unwrap_or_else(|| PathBuf::from("."));
+        #[cfg(not(windows))]
+        let (home, appdata, localappdata) = {
+            let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
+            let support = home.join("Library").join("Application Support");
+            (home, support.clone(), support)
+        };
         AgentEnv {
-            appdata: var("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming")),
-            localappdata: var("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local")),
+            appdata,
+            localappdata,
             path: std::env::var_os("PATH"),
             launch: launch_for(legacy_root, installed_shim),
             legacy_root: legacy_root.to_path_buf(),
@@ -213,14 +243,20 @@ impl AgentEnv {
         if live.is_empty() { vec![classic] } else { live }
     }
 
-    /// `claude` 命令行：`~/.local/bin/claude(.exe)`、`%APPDATA%\npm\claude(.cmd)`，再按 PATH 找；找不到是 `None`，
-    /// 不会回落到直接改写 `~/.claude.json`。
+    /// `claude` 命令行：`~/.local/bin/claude(.exe)`、`%APPDATA%\npm\claude(.cmd)`，macOS 上还有 Homebrew 的两个目录
+    /// （登录时启动的程序 PATH 里没有它们），再按 PATH 找；找不到是 `None`，不会回落到直接改写 `~/.claude.json`。
     pub fn find_claude_cli(&self) -> Option<PathBuf> {
         let fixed = [
             self.home.join(".local").join("bin").join("claude.exe"),
             self.home.join(".local").join("bin").join("claude"),
+            #[cfg(windows)]
             self.appdata.join("npm").join("claude.cmd"),
+            #[cfg(windows)]
             self.appdata.join("npm").join("claude"),
+            #[cfg(not(windows))]
+            PathBuf::from("/opt/homebrew/bin/claude"),
+            #[cfg(not(windows))]
+            PathBuf::from("/usr/local/bin/claude"),
         ];
         if let Some(found) = fixed.into_iter().find(|p| p.is_file()) {
             return Some(found);
@@ -275,5 +311,39 @@ mod tests {
         assert_eq!(quote("plain"), "\"plain\"");
         assert_eq!(quote(r#"{"a":"C:\x\"}"#), r#""{\"a\":\"C:\x\\\"}""#);
         assert_eq!(quote(r"C:\dir\"), r#""C:\dir\\""#);
+    }
+
+    /// Mac 上各客户端真实的配置位置；桥就是 `.app` 里的那一个。
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_mac_keeps_client_configs_under_the_home_folder() {
+        let shim = Path::new("/Applications/AyanamiTaskManager.app/Contents/MacOS/atm-mcp");
+        let env = AgentEnv::from_process(Path::new("/nowhere"), shim);
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(
+            env.claude_desktop_configs(),
+            [home.join("Library/Application Support/Claude/claude_desktop_config.json")]
+        );
+        assert_eq!(env.claude_code_config(), home.join(".claude.json"));
+        assert_eq!(env.codex_config(), home.join(".codex/config.toml"));
+        assert_eq!(env.launch.command, shim.to_string_lossy());
+    }
+
+    /// npm 装的 `claude` 要靠同目录的 `node`：PATH 里没有那个目录也起得来。
+    #[test]
+    #[cfg(unix)]
+    fn a_script_cli_finds_the_interpreter_beside_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/agents-tests/cli-path");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, body) in [
+            ("atm-fake-node", "#!/bin/sh\nexit 0\n"),
+            ("claude", "#!/usr/bin/env atm-fake-node\n"),
+        ] {
+            let file = dir.join(name);
+            std::fs::write(&file, body).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        ProcessCli.run(&dir.join("claude"), &[]).unwrap();
     }
 }

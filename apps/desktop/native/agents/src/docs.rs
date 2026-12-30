@@ -1,6 +1,6 @@
 //! Agent 文档的安装（2.0 `agent-documentation.ts` 与 `agent-documentation-manifest.ts`）：把安装包里的
 //! `ATM_AGENT_GUIDE.md`、`docs\`、`integrations\skills\` 换进 `L`（`%LOCALAPPDATA%\AyanamiTaskManager`）的
-//! `ATM_AGENT_GUIDE.md`、`docs\`、`skills\`。
+//! `ATM_AGENT_GUIDE.md`、`docs\`、`skills\`（macOS：`~/Library/Application Support/AyanamiTaskManager`）。
 //!
 //! 一次三件一起换：先全部复制到 `<名>.staging-<16hex>` 并按清单核对，旧的改名为 `<名>.backup-<16hex>`，暂存改名就位，
 //! 再核对一次；任一步失败按逆序放回。成功后备份先改名为 `.backup-committed-` 再删，删不掉的下次启动再收。上次中断
@@ -50,6 +50,9 @@ fn collect(root: &Path, dir: &Path, prefix: &str, out: &mut Manifest) -> Result<
             ));
         }
         let name = e.file_name().to_string_lossy().into_owned();
+        if crate::files::finder_file(&name) {
+            continue;
+        }
         let rel = format!("{prefix}/{name}");
         if meta.is_dir() {
             collect(root, &path, &rel, out)?;
