@@ -181,7 +181,7 @@ fn the_lan_routes_host_connect_and_stop() {
             "connect",
             json!({"address": "192.168.1.20", "code": good}),
             409,
-            "DESK_HOST_OFFLINE",
+            "DESK_RELAY_UNSUPPORTED",
         ),
         ("address", json!({}), 400, "INVALID_ARGUMENT"),
         (
