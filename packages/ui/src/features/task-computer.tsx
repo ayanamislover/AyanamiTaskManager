@@ -6,7 +6,7 @@ import { useDialogs } from "../components/atm-dialogs.js";
 import { MutationErrorAlert } from "../components/async-state.js";
 import type { Notify } from "../contracts.js";
 import { useI18n, useT } from "../i18n/index.js";
-import type { HandoverDelivery } from "../i18n/zh-CN/tasks.js";
+import { AGENT_STEP, type HandoverDelivery } from "../i18n/zh-CN/tasks.js";
 import { DESK_STATUS_QUERY_KEY, deskDelivery, deskPeerAway } from "./desk-sync-support.js";
 
 /** 任务归哪台电脑、能交给哪几台（ADR-021 §3）。第一台电脑的 `site` 是 0。 */
@@ -20,6 +20,25 @@ type Assigned = {
   code?: string;
   warning?: string;
 };
+
+/** 有代码没带过去：是哪些照服务端说的，下一步换成界面上能做的。 */
+export function HandoverWarning({ warning }: { warning: string }) {
+  const { lang, t: catalog } = useI18n();
+  const t = catalog.tasks.computer;
+  const facts = warning.replace(AGENT_STEP, "");
+  return (
+    <>
+      {lang === "zh-CN" ? (
+        <p>{facts}</p>
+      ) : (
+        <p>
+          {t.codeLeft} <code data-diagnostic="">{facts}</code>
+        </p>
+      )}
+      {facts === warning ? null : <p>{t.pushAgain}</p>}
+    </>
+  );
+}
 
 /**
  * 交出去之后到了没有。这台是主机时，对方在线就几秒来取一次，取走了没有这边不知道；经自建中继的也不知道。
@@ -83,8 +102,7 @@ export function TaskHandover({
 }) {
   const queryClient = useQueryClient();
   const dialogs = useDialogs();
-  const i18n = useI18n();
-  const t = i18n.t.tasks.computer;
+  const t = useT().tasks.computer;
   /** 刚交出去的结果；同步完一轮之前是「正在传」。 */
   const [handed, setHanded] = useState<(Assigned & { delivery: HandoverDelivery }) | null>(null);
 
@@ -176,15 +194,7 @@ export function TaskHandover({
         >
           <p>{t.handed(handed.to ?? "", handed.count - 1, handed.delivery)}</p>
           {handed.code ? <p>{t.codeAlong}</p> : null}
-          {handed.warning ? (
-            i18n.lang === "zh-CN" ? (
-              <p>{handed.warning}</p>
-            ) : (
-              <p>
-                {t.codeLeft} <code data-diagnostic="">{handed.warning}</code>
-              </p>
-            )
-          ) : null}
+          {handed.warning ? <HandoverWarning warning={handed.warning} /> : null}
         </div>
       ) : null}
     </>

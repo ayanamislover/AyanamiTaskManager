@@ -128,6 +128,7 @@ export const tasks: Messages<typeof zh> = {
       }. ${reached[delivery]}`,
     codeAlong: "Code that isn't pushed goes along with it.",
     codeLeft: "Some of the code didn't go along:",
+    pushAgain: "Commit and push, then take the task back and hand it over again.",
   },
   controls: {
     viewsAria: "Project task views",

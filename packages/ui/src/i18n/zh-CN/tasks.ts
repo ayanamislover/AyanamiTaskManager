@@ -202,6 +202,9 @@ const reached: Record<HandoverDelivery, string> = {
   waiting: "它连上后会自动收到",
 };
 
+/** 服务端的提醒末尾说给 Agent 的下一步；界面上没有 `assign`，换成 `pushAgain`。 */
+export const AGENT_STEP = "：提交并推送后再发一次这个 assign，交接说明会跟着更新";
+
 /** 交给哪台电脑做（ADR-021 §3）。 */
 const computer = {
   badge: (name: string) => `由 ${name} 来做`,
@@ -215,6 +218,7 @@ const computer = {
   codeAlong: "没推送的代码会随任务一起带过去。",
   /** 英文界面用：后面是服务端的原话。中文直接显示原话。 */
   codeLeft: "有代码没带过去。",
+  pushAgain: "提交并推送后，拿回本机再交一次。",
 };
 
 export const tasks = {

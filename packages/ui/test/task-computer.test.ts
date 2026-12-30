@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -5,6 +7,7 @@ import type { AyanamiClient, DeskStatus } from "@ayanami-task/client";
 import { describe, expect, it, vi } from "vitest";
 import {
   handoverDelivery,
+  HandoverWarning,
   TaskComputerBadge,
   TaskHandover,
   TaskHolder,
@@ -12,6 +15,7 @@ import {
 } from "../src/features/task-computer.js";
 import { TaskDrawer } from "../src/features/task-drawer.js";
 import { i18nFor, LanguageProvider, type LanguageState } from "../src/i18n/index.js";
+import { AGENT_STEP } from "../src/i18n/zh-CN/tasks.js";
 import { CJK } from "./i18n-guard.js";
 
 // 第一台电脑的机器号是 0：处处都不能把它当成「没有」。
@@ -125,6 +129,38 @@ describe("任务归哪台电脑", () => {
     expect(markup).toContain("Hand to Mac mini");
     expect(markup).toContain("Take back");
     expect(markup.match(new RegExp(CJK.source, "gu")) ?? []).toEqual([]);
+  });
+});
+
+describe("有代码没带过去", () => {
+  const warning = (text: string, lang: "zh-CN" | "en" = "zh-CN") =>
+    render(createElement(HandoverWarning, { warning: text }), lang);
+
+  it("下一步写成界面上能做的，不把说给 Agent 的 assign 给用户看", () => {
+    const facts = "1 处改动没提交、有提交没推送，另一台拿不到";
+    expect(warning(facts + AGENT_STEP)).toBe(
+      `<p>${facts}</p><p>提交并推送后，拿回本机再交一次。</p>`,
+    );
+    const english = warning(facts + AGENT_STEP, "en");
+    expect(english).toContain(`<code data-diagnostic="">${facts}</code>`);
+    expect(english).toContain("Commit and push, then take the task back and hand it over again.");
+    expect(english).not.toContain("assign");
+  });
+
+  it("服务端没叫 Agent 再交一次时，原话照旧", () => {
+    const left = "没带过去：.env（像密钥）。那台要用就另外拷";
+    expect(warning(left)).toBe(`<p>${left}</p>`);
+    expect(warning(left, "en")).not.toContain("Commit and push");
+  });
+
+  it("换掉的正是服务端现在写的那句", () => {
+    const root = join(process.cwd(), "apps", "desktop", "native", "service", "src");
+    const written = readdirSync(root, { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".rs"))
+      .map((file) => readFileSync(join(root, file), "utf8"))
+      .filter((source) => source.includes("再发一次这个 assign"));
+    expect(written.length).toBeGreaterThan(0);
+    for (const source of written) expect(source).toContain(AGENT_STEP.slice(1));
   });
 });
 
