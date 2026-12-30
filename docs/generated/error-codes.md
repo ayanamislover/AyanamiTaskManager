@@ -78,7 +78,8 @@
         "review_request",
         "review_submit",
         "shelve",
-        "unshelve"
+        "unshelve",
+        "assign"
       ]
     }
   ]

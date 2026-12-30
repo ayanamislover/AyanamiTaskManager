@@ -299,7 +299,7 @@ fn an_unstarted_task_only_gets_the_owner() {
     let on_a = brief(&p2.a, &sa);
     assert_eq!(listed(&on_a, &k), [""; 0], "{on_a}");
     assert_eq!(on_a["ready"], ready - 1);
-    assert_eq!(ready_list(&p2.a), [other.clone()]);
+    assert_eq!(ready_list(&p2.a), [other.as_str()]);
 
     p2.sync();
     // 后建的、优先级一样的排在前面；归这台的仍然最先。
@@ -507,11 +507,25 @@ fn waiting_and_blocked_tasks_keep_their_reasons() {
             },
         )
         .unwrap();
+    // 在 A 上对交走的那个说了句话：也不归 A 的 Agent 接。
+    p2.a.svc
+        .reply_work_item(
+            &user(),
+            &p2.a.target(None),
+            ReplyRequest {
+                task_key: b.clone(),
+                text: "权限开好了".into(),
+                question: None,
+            },
+        )
+        .unwrap();
     p2.sync();
     let on_b = brief(&p2.b, &sb);
     assert!(listed(&on_b, &w).contains(&"replies"), "{on_b}");
     let on_a = brief(&p2.a, &sa);
-    assert_eq!(listed(&on_a, &w), [""; 0], "{on_a}");
+    for k in [&w, &b] {
+        assert_eq!(listed(&on_a, k), [""; 0], "{on_a}");
+    }
 }
 
 /// 对方会话的 ONLINE 只是占位：用户回了话，等着的任务要还给大家，不能以为那边还有人在做。
@@ -662,10 +676,21 @@ fn the_wrong_name_the_wrong_task_and_someone_elses_task_are_refused() {
     assert!(e.message.contains("S1"), "{}", e.message);
 }
 
+/// 搁置的一交就回来。只是放掉领取本来不算「动了」（迁移 0009）：那台丢下很久、已经自动搁置的，拿过来也要回来。
 #[test]
 fn assigning_wakes_a_shelved_task() {
     let p2 = pair("as-shelved");
     let (sa, k) = p2.started_on_a("放着的");
+    lease_ran_out(&p2.b, &k);
+    p2.b.exec(&format!(
+        "INSERT INTO work_item_shelf (project_id, work_item_id, state, source, at)
+         SELECT 'PA', id, 'SHELVED', 'AUTO', '{T0}' FROM work_items"
+    ));
+    let sb = begin(&p2.b, "codex");
+    assign(&p2.b, &sb, to(&k, "here"));
+    assert_eq!(p2.b.count("SELECT count(*) FROM work_item_shelf"), 0);
+    assert_eq!(brief(&p2.b, &sb)["next"][0], k.as_str());
+
     p2.a.svc
         .shelve_work_item(
             &agent(),
@@ -678,7 +703,6 @@ fn assigning_wakes_a_shelved_task() {
             },
         )
         .unwrap();
-    assert_eq!(p2.a.count("SELECT count(*) FROM work_item_shelf"), 1);
     assign(&p2.a, &sa, to(&k, OFFICE));
     assert_eq!(p2.a.count("SELECT count(*) FROM work_item_shelf"), 0);
 }
@@ -699,10 +723,14 @@ fn without_sync_the_owner_means_nothing() {
     let sa = begin(&p2.a, "claude");
     let k = p2.a.task("交了以后退出");
     assign(&p2.a, &sa, to(&k, OFFICE));
+    let half = p2.a.task("做到一半交了");
+    patch(&p2.a, &sa, p(&half, Operation::Start));
+    assign(&p2.a, &sa, to(&half, OFFICE));
     p2.a.exec("UPDATE sync_space SET state = 'PAUSED'");
     let on_a = brief(&p2.a, &sa);
-    assert_eq!(on_a["next"][0], k.as_str(), "{on_a}");
-    assert_eq!(ready_list(&p2.a), [k.clone()]);
+    assert_eq!(on_a["next"], json!([half, k]), "{on_a}");
+    assert_eq!(on_a["currentTask"]["key"], half.as_str(), "{on_a}");
+    assert_eq!(ready_list(&p2.a), [k.as_str()]);
     let view = p2.a.svc.ui_work_item(&user(), "ATM", &k).unwrap();
     assert!(view.get("assignedTo").is_none(), "{view}");
     assert!(view.get("computers").is_none(), "{view}");

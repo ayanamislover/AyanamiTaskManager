@@ -1,0 +1,385 @@
+//! 交给另一台电脑（ADR-021 第 3 节）经真实监听器：交出那一刻现查代码状态、回执里的提醒、每个报错照 `fix` 走一步
+//! 就能继续，以及同步来的项目在新电脑上认目录。规则本身在 `atm-service` 的 `tests/assign.rs`。
+
+mod support;
+
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use support::*;
+
+fn ok(r: &Value) -> Value {
+    assert_ne!(r["isError"], json!(true), "{r}");
+    r["structuredContent"].clone()
+}
+
+fn err(r: &Value) -> Value {
+    assert_eq!(r["isError"], json!(true), "{r}");
+    r["structuredContent"].clone()
+}
+
+fn exec(w: &World, sql: &str) {
+    let sql = sql.to_owned();
+    w.svc
+        .store()
+        .write(move |tx| tx.execute_batch(&sql))
+        .unwrap();
+}
+
+/// 这台是 `site` 号；1 号叫 mac-mini，2 号叫「办公室」。
+fn join(w: &World, site: u16) {
+    exec(
+        w,
+        &format!(
+            "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+               VALUES (1, 'SP', 'pc-00000000000{site}', {site}, '5a5a00000000000{site}', 1, '0000000000000000', 'ACTIVE',
+                       '2026-10-07T00:00:00.000Z')"
+        ),
+    );
+    w.svc
+        .store()
+        .write(|tx| {
+            let names = [(1, "mac-mini".to_owned()), (2, "办公室".to_owned())];
+            atm_service::sites::store_names(tx, &names.into()).map(|_| ())
+        })
+        .unwrap();
+}
+
+fn git(cwd: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=atm",
+            "-c",
+            "user.email=atm@example.invalid",
+        ])
+        .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+fn repo(w: &World, name: &str) -> PathBuf {
+    let dir = w.dir.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("a.txt"), "一\n").unwrap();
+    git(&dir, &["add", "a.txt"]);
+    git(&dir, &["commit", "-q", "-m", "first"]);
+    dir
+}
+
+fn patch(w: &World, session: &str, args: Value) -> Value {
+    let mut a = json!({"session": session});
+    a.as_object_mut()
+        .unwrap()
+        .extend(args.as_object().unwrap().clone());
+    call(w, "core", "atm_task_patch", a)
+}
+
+/// 照 `fix.call` 原样执行。
+fn follow(w: &World, e: &Value) -> Value {
+    let c = &e["fix"]["call"];
+    call(
+        w,
+        "core",
+        c["name"].as_str().unwrap(),
+        c["arguments"].clone(),
+    )
+}
+
+/// 任务最近一条进度。
+fn last_progress(w: &World) -> String {
+    w.svc
+        .store()
+        .read(|tx| {
+            tx.query_row(
+                "SELECT summary FROM progress_updates ORDER BY created_at DESC, id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap()
+}
+
+/// 代码状态是交出那一刻的，不是开工时记下的；没提交、没推送的在回执里提醒，推送以后再交就没有了。
+#[test]
+fn the_code_is_looked_at_when_the_task_is_handed_over() {
+    let w = world("assign-git");
+    join(&w, 1);
+    let dir = repo(&w, "repo");
+    let s = ok(&call(
+        &w,
+        "core",
+        "atm_begin",
+        json!({"agent_id": "claude-code", "cwd": dir.display().to_string(), "project": w.project}),
+    ))["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok(&patch(
+        &w,
+        &s,
+        json!({"task_key": w.task, "operation": "start"}),
+    ));
+    // 开工之后换了分支、改了两处。
+    git(&dir, &["checkout", "-q", "-b", "feat/x"]);
+    std::fs::write(dir.join("a.txt"), "二\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "新的\n").unwrap();
+    let r = ok(&patch(
+        &w,
+        &s,
+        json!({"task_key": w.task, "operation": "assign", "assign_to": "办公室", "note": "剩测试"}),
+    ));
+    assert_eq!(r["assigned"]["to"], "办公室", "{r}");
+    assert!(r["assigned"].get("next").is_none(), "{r}");
+    let warning = r["assigned"]["warning"].as_str().unwrap();
+    assert!(
+        warning.contains("2 处改动没提交") && warning.contains("有提交没推送"),
+        "{warning}"
+    );
+    assert_eq!(r["entities"][0]["key"], json!(w.task), "{r}");
+    let note = last_progress(&w);
+    assert!(
+        note.starts_with("剩测试\n代码：分支 feat/x @ ") && note.contains("2 处改动没提交"),
+        "{note}"
+    );
+
+    // 提交、推送之后照提醒再交一次：说明跟着更新，不再提醒。
+    let remote = w.dir.join("remote.git");
+    std::fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-q", "-m", "second"]);
+    git(
+        &dir,
+        &["remote", "add", "origin", &remote.display().to_string()],
+    );
+    git(&dir, &["push", "-q", "origin", "feat/x"]);
+    let r = ok(&patch(
+        &w,
+        &s,
+        json!({"task_key": w.task, "operation": "assign", "assign_to": "办公室"}),
+    ));
+    assert!(r["assigned"].get("warning").is_none(), "{r}");
+    let note = last_progress(&w);
+    assert!(note.ends_with("，都已提交并推送"), "{note}");
+}
+
+/// 没有目录、或目录不在仓库里：照样交，不提代码。
+#[test]
+fn no_repository_does_not_stand_in_the_way() {
+    let w = world("assign-no-git");
+    join(&w, 1);
+    ok(&patch(
+        &w,
+        &w.session,
+        json!({"task_key": w.task, "operation": "start"}),
+    ));
+    let r = ok(&patch(
+        &w,
+        &w.session,
+        json!({"task_key": w.task, "operation": "assign", "assign_to": "s2", "note": "剩测试"}),
+    ));
+    assert!(r["assigned"].get("warning").is_none(), "{r}");
+    assert_eq!(last_progress(&w), "剩测试");
+}
+
+/// 每个报错都照 `fix` 走一步就能继续，或说清该找谁。
+#[test]
+fn every_refusal_says_the_next_step() {
+    let w = world("assign-fix");
+    let assign = |to: Value| {
+        patch(
+            &w,
+            &w.session,
+            json!({"task_key": w.task, "operation": "assign", "assign_to": to}),
+        )
+    };
+    // 没开同步：只有用户能开。
+    let e = err(&assign(json!("办公室")));
+    assert_eq!(e["fix"]["kind"], "ask_user", "{e}");
+    assert!(
+        e["fix"]["message"].as_str().unwrap().contains("多台电脑"),
+        "{e}"
+    );
+
+    join(&w, 1);
+    let e = err(&assign(json!("笔记本")));
+    assert_eq!(e["code"], "INVALID_ARGUMENT");
+    assert_eq!(
+        e["problems"][0]["allowed"],
+        json!(["mac-mini", "办公室", "here"]),
+        "{e}"
+    );
+    assert_eq!(e["fix"]["param"], "assign_to", "{e}");
+    // 没写给谁；别的操作带了它；和别的一起放进 items。
+    let e = err(&patch(
+        &w,
+        &w.session,
+        json!({"task_key": w.task, "operation": "assign"}),
+    ));
+    assert_eq!(e["problems"][0]["path"], "assign_to", "{e}");
+    let e = err(&patch(
+        &w,
+        &w.session,
+        json!({"task_key": w.task, "operation": "start", "assign_to": "here"}),
+    ));
+    assert_eq!(e["problems"][0]["path"], "assign_to", "{e}");
+
+    // 交出去的，这台开工被拦：照 fix 拿回来，回执里就是开工的下一步。
+    ok(&assign(json!("办公室")));
+    let e = err(&patch(
+        &w,
+        &w.session,
+        json!({"task_key": w.task, "operation": "start"}),
+    ));
+    assert_eq!(e["code"], "TASK_ALREADY_CLAIMED");
+    assert!(e["message"].as_str().unwrap().contains("办公室"), "{e}");
+    let back = ok(&follow(&w, &e));
+    assert_eq!(back["assigned"]["to"], "mac-mini", "{back}");
+    let next = &back["assigned"]["next"];
+    assert_eq!(next["operation"], "start");
+    ok(&patch(&w, &w.session, next.clone()));
+    // 空串是不指定，正做着的不受影响。
+    let r = ok(&assign(json!("")));
+    assert_eq!(r["assigned"], json!({"to": null}), "{r}");
+    assert_eq!(r["entities"][0]["claimed_by_session_id"], json!(w.session));
+}
+
+/// 另一台还领着：说等多久，照 `fix` 等到那时再发同一个调用。
+#[test]
+fn a_live_claim_on_the_other_computer_says_how_long_to_wait() {
+    let w = world("assign-wait");
+    join(&w, 1);
+    ok(&patch(
+        &w,
+        &w.session,
+        json!({"task_key": w.task, "operation": "start"}),
+    ));
+    let mine = ok(&call(
+        &w,
+        "core",
+        "atm_begin",
+        json!({"agent_id": "codex", "project": w.project, "cwd": w.dir.display().to_string()}),
+    ))["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    exec(
+        &w,
+        &format!(
+            "UPDATE agent_sessions SET origin_site = 2 WHERE id = '{}'",
+            w.session
+        ),
+    );
+    let take = json!({"task_key": w.task, "operation": "assign", "assign_to": "here"});
+    let e = err(&patch(&w, &mine, take.clone()));
+    assert_eq!(e["code"], "TASK_ALREADY_CLAIMED");
+    assert!(e["message"].as_str().unwrap().contains("办公室"), "{e}");
+    assert_eq!(e["fix"]["kind"], "wait", "{e}");
+    let ms = e["fix"]["retry_after_ms"].as_i64().unwrap();
+    assert!(ms > 9 * 60_000 && ms <= 10 * 60_000, "{ms}");
+    assert_eq!(e["fix"]["call"]["arguments"]["assign_to"], "here");
+
+    exec(
+        &w,
+        "UPDATE work_items SET claim_lease_until = '2000-01-01T00:00:00.000Z'",
+    );
+    let r = ok(&follow(&w, &e));
+    assert_eq!(r["assigned"]["next"]["operation"], "start", "{r}");
+}
+
+/// 交过来的任务在 begin 回执里就看得全：说明写满了也不挤掉 `next`，不用再调一次 brief。
+#[test]
+fn a_full_note_fits_the_begin_receipt() {
+    let w = world("assign-begin");
+    join(&w, 1);
+    // 旧任务一堆，都比交来的新。
+    let more: Vec<Value> = (0..12)
+        .map(|i| json!({"title": format!("还没做的第 {i} 个任务，标题有正常那么长")}))
+        .collect();
+    let note = "做到哪、下一步是什么。".repeat(45);
+    assert!(note.chars().count() > 490);
+    ok(&patch(
+        &w,
+        &w.session,
+        json!({"task_key": w.task, "operation": "assign", "assign_to": "here", "note": note}),
+    ));
+    ok(&call(
+        &w,
+        "core",
+        "atm_task_create",
+        json!({"session": w.session, "items": more}),
+    ));
+    // 当作是从 2 号机同步来的。
+    exec(
+        &w,
+        "UPDATE events SET payload_json = json_set(payload_json, '$.site', 2) WHERE type = 'work.assigned'",
+    );
+    let r = ok(&call(
+        &w,
+        "core",
+        "atm_begin",
+        json!({"agent_id": "codex", "project": w.project, "cwd": w.dir.display().to_string()}),
+    ));
+    assert_eq!(r["next"][0], json!(w.task), "{r}");
+    assert_eq!(
+        r["assigned"],
+        json!([{"key": w.task, "from": "办公室", "note": note}]),
+        "{r}"
+    );
+}
+
+/// 同步来的项目：在仓库里开工先被要求认领，照 `fix` 再来一次就写好标记，以后（含别的工作区）不用再说。
+#[test]
+fn a_synced_project_is_bound_on_the_second_begin() {
+    let w = world("assign-bind");
+    join(&w, 2);
+    exec(
+        &w,
+        "UPDATE projects SET home_site = 1, name = 'AyanamiTaskManager'; DELETE FROM project_paths;",
+    );
+    let dir = repo(&w, "ayanami-task-manager");
+    let other = repo(&w, "website");
+    let begin = |cwd: &Path| {
+        call(
+            &w,
+            "core",
+            "atm_begin",
+            json!({"agent_id": "claude-code", "cwd": cwd.display().to_string(), "allow_project_create": true}),
+        )
+    };
+    // 名字对不上：让它从名单里挑，不替它新建。
+    let e = err(&begin(&other));
+    assert_eq!(e["code"], "PROJECT_REQUIRED");
+    assert_eq!(e["fix"]["kind"], "add_param", "{e}");
+    assert_eq!(e["fix"]["param"], "project", "{e}");
+    assert!(e["message"].as_str().unwrap().contains(&w.project), "{e}");
+
+    let e = err(&begin(&dir));
+    assert_eq!(e["code"], "PROJECT_REQUIRED");
+    assert_eq!(e["fix"]["kind"], "call", "{e}");
+    assert_eq!(e["fix"]["call"]["arguments"]["project"], json!(w.project));
+    let r = ok(&follow(&w, &e));
+    assert_eq!(r["project"], json!(w.project), "{r}");
+    let marker = dir.join(".ayanami-task").join("project.json");
+    let marker: Value = serde_json::from_slice(&std::fs::read(marker).unwrap()).unwrap();
+    assert_eq!(marker["project_id"], json!(w.project_id));
+
+    assert_eq!(ok(&begin(&dir))["project"], json!(w.project));
+    let tree = w.dir.join("tree");
+    git(
+        &dir,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wt",
+            &tree.display().to_string(),
+        ],
+    );
+    assert_eq!(ok(&begin(&tree))["project"], json!(w.project));
+}

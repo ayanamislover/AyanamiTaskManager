@@ -10,6 +10,7 @@
 //! 钩子会被 `git status` 执行，Agent 给的 cwd 不可信（2.x 没有这道防护）。
 
 use atm_service::session::{GitContext, ProjectSelector};
+use atm_service::work::GitFacts;
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -258,6 +259,46 @@ pub fn git_context(cwd: &str) -> GitContext {
     }
 }
 
+/// 交给另一台电脑那一刻的代码状态（ADR-021）：分支、提交、几处没提交、有没有没推送的。两个 git 进程，各有时限；
+/// 不在仓库里、或没查出来是 `None`。
+pub fn git_facts(cwd: &str) -> Option<GitFacts> {
+    let dir = PathBuf::from(canonical(cwd)?);
+    let status = git(
+        &dir,
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--no-ahead-behind",
+            "--untracked-files=normal",
+        ],
+    )
+    .ok()?;
+    let (head, branch, _) = parse_status(&status);
+    // 哪个远端分支上都没有的提交，一个就够说明问题；从来没推过的分支、没有远端的仓库也认得出。
+    let unpushed = head.as_ref().and_then(|_| {
+        git(
+            &dir,
+            &["rev-list", "--max-count=1", "HEAD", "--not", "--remotes"],
+        )
+        .ok()
+        .map(|out| !out.trim().is_empty())
+    });
+    Some(GitFacts {
+        branch,
+        head,
+        uncommitted: changed(&status).count(),
+        unpushed,
+    })
+}
+
+/// 状态输出里每处改动一行。
+fn changed(status: &str) -> impl Iterator<Item = &str> {
+    status
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
 /// `git status --porcelain=v2 --branch` 的 `(提交, 分支, 有没有改动)`。还没有提交时提交是 `None`，
 /// 游离时分支是 `None`。
 fn parse_status(out: &str) -> (Option<String>, Option<String>, bool) {
@@ -271,8 +312,7 @@ fn parse_status(out: &str) -> (Option<String>, Option<String>, bool) {
     (
         header("# branch.oid ", "(initial)"),
         header("# branch.head ", "(detached)"),
-        out.lines()
-            .any(|line| !line.is_empty() && !line.starts_with('#')),
+        changed(out).next().is_some(),
     )
 }
 

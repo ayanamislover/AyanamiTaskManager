@@ -12,15 +12,15 @@
 
 | Profile | 发布 | 只收不发布 | 字节 | 预算 | 余量 | tools SHA-256 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `core` | 9 | 2 | 16,176 | 16,180 | 4 | `b26780da3c4d86aa0d1cd4c667a83997bd8a88bd6b0e76f8745d620ed976a16e` |
+| `core` | 9 | 2 | 16,360 | 16,380 | 20 | `c45e1f91fd183e7f5a7e1eafb2b3dc447a63eab8d2620d6ca57564d69deaf6a0` |
 | `memory` | 4 | 2 | 4,709 | 9,728 | 5,019 | `80d598d19a36ae8343638f594331740de76f2bd4ee58e3569d7dc62ac647e702` |
-| `actions` | 1 | 10 | 4,354 | 9,728 | 5,374 | `2073e12c0fc7e4f2c65e53691cce4132d4d69ff5dcee3788ea50d53cbf034f74` |
+| `actions` | 1 | 10 | 4,518 | 9,728 | 5,210 | `210e0a428e50b9fd5c0a489c03bca427a49f753661f40c7a59302d36a14557a1` |
 
 ## instructions
 
 ### `core`
 
-> MCP surface v6 · core。ATM 是本机任务账本。流程：atm_begin(cwd) 同一个项目整段对话只调一次，直接用返回的 brief（next 与 nextTitles 是可以开工的任务及标题，own 是你已领取的任务，直接写、不用再 start；stale 是没人在做的进行中任务，开新任务前先给它们去向）→ atm_task_patch(task_key, operation:"start")，没有对得上的任务就先 atm_task_create（status:"IN_PROGRESS" 建好即开工）→ 干活 → atm_task_patch(task_key, operation:"complete", note, evidence:["提交 a..b，测试全绿"]) → 整段对话收工才 atm_end(summary)，答完一轮不要 end。收工前别把在等的任务留在进行中：要用户动手或确认的用 wait_user（只写在 atm_end 里，用户收不到提醒），等发版、等日子、等样本的用 shelve（until 写日期，到那天自己回来）。在仓库里首次使用时 begin 加 allow_project_create:true。写操作可以省略 op_id。begin 回执里有 session_required:true 时，之后每次调用都带上返回的 session（把它写进压缩摘要）；没有这个字段时 project 与 session 都可以省略。子代理和复核会话用 role 开自己的会话并显式传 session。只有 edit、cancel、reopen 和别人的任务需要 expected_version。出错时照 error.fix 执行。上下文压缩后调 atm_brief()（session_required 时带上 session），不要重新 begin；其中 recentProgress 是当前任务最近一条进度（没带出来就 atm_task_get 加 last_progress:3），所以做到哪、下一步是什么要写进进度。
+> MCP surface v6 · core。ATM 是本机任务账本。流程：atm_begin(cwd) 同一个项目整段对话只调一次，直接用返回的 brief（next 与 nextTitles 是可以开工的任务及标题，own 是你已领取的任务，直接写、不用再 start；stale 是没人在做的进行中任务，开新任务前先给它们去向；assigned 是另一台电脑交来的，先做它）→ atm_task_patch(task_key, operation:"start")，没有对得上的任务就先 atm_task_create（status:"IN_PROGRESS" 建好即开工）→ 干活 → atm_task_patch(task_key, operation:"complete", note, evidence:["提交 a..b，测试全绿"]) → 整段对话收工才 atm_end(summary)，答完一轮不要 end。收工前别把在等的任务留在进行中：要用户动手或确认的用 wait_user（只写在 atm_end 里，用户收不到提醒），等发版、等日子、等样本的用 shelve（until 写日期，到那天自己回来），用户要换到另一台电脑接着做的用 assign（assign_to 写电脑名，note 写做到哪）。在仓库里首次使用时 begin 加 allow_project_create:true。写操作可以省略 op_id。begin 回执里有 session_required:true 时，之后每次调用都带上返回的 session（把它写进压缩摘要）；没有这个字段时 project 与 session 都可以省略。子代理和复核会话用 role 开自己的会话并显式传 session。只有 edit、cancel、reopen 和别人的任务需要 expected_version。出错时照 error.fix 执行。上下文压缩后调 atm_brief()（session_required 时带上 session），不要重新 begin；其中 recentProgress 是当前任务最近一条进度（没带出来就 atm_task_get 加 last_progress:3），所以做到哪、下一步是什么要写进进度。
 
 ### `memory`
 
@@ -35,11 +35,11 @@
 | Profile | 工具 | 只读 | destructive | schema hash |
 | --- | --- | --- | --- | --- |
 | `core` | `atm_begin` | false | false | `48b8ae933a32625b` |
-| `core` | `atm_brief` | true | false | `3f0b860dd122b350` |
+| `core` | `atm_brief` | true | false | `726f5854575cdc4e` |
 | `core` | `atm_task_list` | true | false | `9d674ccc0dd39a56` |
 | `core` | `atm_task_get` | true | false | `d93c8c56186a8ba5` |
 | `core` | `atm_task_create` | false | false | `8a080feb0126c0e8` |
-| `core` | `atm_task_patch` | false | true | `917f6e7e9033c9a6` |
+| `core` | `atm_task_patch` | false | true | `4391ae958b991096` |
 | `core` | `atm_progress_add` | false | false | `ac2befed3341bdd8` |
 | `core` | `atm_record` | false | false | `1ad851873902768d` |
 | `core` | `atm_end` | false | false | `cc6d57ee8dda65bc` |
@@ -47,7 +47,7 @@
 | `memory` | `atm_knowledge_search` | true | false | `7d2fd772085e1cb8` |
 | `memory` | `atm_knowledge_get` | true | false | `993fc40d68457c40` |
 | `memory` | `atm_knowledge_save` | false | false | `130abddab77956e3` |
-| `actions` | `atm_task_patch` | false | true | `917f6e7e9033c9a6` |
+| `actions` | `atm_task_patch` | false | true | `4391ae958b991096` |
 
 只收不发布：
 
@@ -67,7 +67,7 @@
 
 ### `atm_brief`
 
-取回 working set（begin 回执有 session_required 时带 session）。只在上下文压缩或长时间离开后调用。带 since_seq 附增量。 参数：project≤20；session≤128；task_key≤40；include 最多 14 项；include[]=objective|counts|own|next|records|current|handoff|progress|artifacts|task|delta|stale|knowledge|replies；cursor≤4000；max_chars=300–5000，默认 1200。
+取回 working set（begin 回执有 session_required 时带 session）。只在上下文压缩或长时间离开后调用。带 since_seq 附增量。 参数：project≤20；session≤128；task_key≤40；include 最多 15 项；include[]=objective|counts|own|next|records|current|handoff|progress|artifacts|task|delta|stale|knowledge|replies|assigned；cursor≤4000；max_chars=300–5000，默认 1200。
 
 ### `atm_task_list`
 
@@ -83,7 +83,7 @@
 
 ### `atm_task_patch`
 
-改任务状态。单条直接写 {task_key, operation, …}，多条放 items。complete、verify、block、wait_user、wait_agent 会自动先 start；本会话持有的任务不需要 expected_version，edit、cancel、reopen 和别人的任务需要。每种操作都可带 note（记一条进度）；complete 另可带 evidence、checklist（item 写检查项 id、序号或标题）。block 填 blocked_reason，wait_* 填 waiting_for。先放着的用 shelve（连同子任务，再写就恢复；until 写日期，到日自动恢复）。例：{task_key:"ATM-T-1", operation:"complete", evidence:["cargo test 全绿"]} 参数：task_key≤40；operation=start|complete|verify|verify_and_complete|block|wait_user|wait_agent|ready|release|claim|cancel|reopen|edit|checklist|review_request|review_submit|shelve|unshelve；takeover_stale 默认 false；note≤500；evidence 最多 100 项；evidence[] 是文本≤2000或对象；evidence[] 每项必填 kind、value；evidence[].kind=git_sha|atm_record|atm_task|test_result|url|file；evidence[].value≤2000；evidence[].note≤500；checklist 最多 100 项；checklist[] 每项必填 status；checklist[].item≤400；checklist[].status=TODO|DOING|DONE|SKIPPED；checklist[].evidence 最多 100 项；checklist[].evidence 每项同顶层 evidence；blocked_reason≤2000；waiting_for≤1000；until≤10；cancel_reason≤2000；duplicate_of≤100；superseded_by≤100；title≤400；description≤50000；acceptance 最多 100 项；acceptance[]≤1000；target_date≤10；parent_key≤100；assignee_agent_id≤128；depends_on 最多 50 项；depends_on[]≤100；discovered_from≤100；expected_fields 可含 title、description、acceptance、target_date、parent_key（同顶层）；request_key≤128；verdict=APPROVED|CHANGES_REQUESTED|APPROVED_WITH_FOLLOWUPS；scenario≤200；risk=LOW|NORMAL|HIGH；followups 最多 20 项；followups[]≤400；parent_checklist_id≤128；items 最多 50 项；items 每项字段与顶层相同，task_key、operation 必填；project≤20；session≤128；op_id≤128。
+改任务状态。单条直接写 {task_key, operation, …}，多条放 items。complete、verify、block、wait_user、wait_agent 会自动先 start；本会话持有的任务不需要 expected_version，edit、cancel、reopen 和别人的任务需要。每种操作都可带 note（记一条进度）；complete 另可带 evidence、checklist（item 写检查项 id、序号或标题）。block 填 blocked_reason，wait_* 填 waiting_for。先放着的用 shelve（连同子任务，再写就恢复；until 写日期，到日自动恢复）。交给另一台电脑用 assign（assign_to 写电脑名；here 拿到本机，空串不指定）。例：{task_key:"ATM-T-1", operation:"complete", evidence:["cargo test 全绿"]} 参数：task_key≤40；operation=start|complete|verify|verify_and_complete|block|wait_user|wait_agent|ready|release|claim|cancel|reopen|edit|checklist|review_request|review_submit|shelve|unshelve|assign；takeover_stale 默认 false；note≤500；evidence 最多 100 项；evidence[] 是文本≤2000或对象；evidence[] 每项必填 kind、value；evidence[].kind=git_sha|atm_record|atm_task|test_result|url|file；evidence[].value≤2000；evidence[].note≤500；checklist 最多 100 项；checklist[] 每项必填 status；checklist[].item≤400；checklist[].status=TODO|DOING|DONE|SKIPPED；checklist[].evidence 最多 100 项；checklist[].evidence 每项同顶层 evidence；blocked_reason≤2000；waiting_for≤1000；until≤10；assign_to≤200；cancel_reason≤2000；duplicate_of≤100；superseded_by≤100；title≤400；description≤50000；acceptance 最多 100 项；acceptance[]≤1000；target_date≤10；parent_key≤100；assignee_agent_id≤128；depends_on 最多 50 项；depends_on[]≤100；discovered_from≤100；expected_fields 可含 title、description、acceptance、target_date、parent_key（同顶层）；request_key≤128；verdict=APPROVED|CHANGES_REQUESTED|APPROVED_WITH_FOLLOWUPS；scenario≤200；risk=LOW|NORMAL|HIGH；followups 最多 20 项；followups[]≤400；parent_checklist_id≤128；items 最多 50 项；items 每项字段与顶层相同，task_key、operation 必填；project≤20；session≤128；op_id≤128。
 
 ### `atm_progress_add`
 

@@ -676,7 +676,7 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
         }),
         56 => ui
             .tool(p, "atm_task_patch", i, i.param("code"))
-            .map(|r| Reply::ok(present(&r, &["items", "sequence"]))),
+            .map(|r| Reply::ok(present(&r, &["items", "sequence", "assigned"]))),
         59 => {
             let target = ui.target(p, i.param("code"), i)?;
             let status = match i.str("status").as_deref() {
