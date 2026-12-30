@@ -724,6 +724,13 @@ impl RelayClient {
         self.lan.is_some()
     }
 
+    /// 掐断这个客户端在途与以后的请求（构造时给了 `lifetime` 的）。
+    pub fn abort(&self) {
+        if let Some(c) = &self.lifetime {
+            c.cancel();
+        }
+    }
+
     /// 局域网主机自己的机器号（还没有是 `None`）与「它用到过的号都小于几」。
     pub fn host(&self) -> (Option<u16>, u32) {
         self.lan.as_ref().map_or((None, 0), |l| {
@@ -744,13 +751,14 @@ impl RelayClient {
             return Ok(());
         };
         let not_a_host = || RelayError::local(RelayErrorCode::AppMismatch);
-        let mut index = lan.index();
         loop {
+            // 请求在路上时不占着键表：状态页也要看它。
+            let since = lan.index().latest;
             let url = self.url(
                 "/documents",
                 &[
                     ("prefix", Some(prefix.to_owned())),
-                    ("since", Some(index.latest.to_string())),
+                    ("since", Some(since.to_string())),
                 ],
             );
             let body = self
@@ -763,6 +771,7 @@ impl RelayClient {
             ) else {
                 return Err(not_a_host());
             };
+            let mut index = lan.index();
             for c in changed {
                 let (Some(key), Some(revision)) = (
                     c.get(0).and_then(Value::as_str),
@@ -779,7 +788,7 @@ impl RelayClient {
             index.host = number("host").and_then(|h| u16::try_from(h).ok());
             index.used = number("used").map_or(0, |u| u32::try_from(u).unwrap_or(0));
             // 不往前走就停：对方说还有、却什么都没给时不会一直问下去。
-            let more = body.get("more") == Some(&Value::Bool(true)) && latest > index.latest;
+            let more = body.get("more") == Some(&Value::Bool(true)) && latest > since;
             index.latest = latest;
             if !more {
                 return Ok(());

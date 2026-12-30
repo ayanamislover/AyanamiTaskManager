@@ -33,7 +33,7 @@ use crate::desk_admin::{Creds, Desk, fail, local, lock, round_value};
 use crate::errors::Failure;
 use crate::relay::RelayClient;
 use crate::secrets::SecretName;
-use crate::transport::{Cancel, HttpRequest, HttpResponse, NetFailure, Transport};
+use crate::transport::{Cancel, HttpRequest, HttpResponse, NetFailure, Transport, run_cancellable};
 
 /// 主机在 `<数据目录>/sync` 下的中继库。
 pub const RELAY_FILE: &str = "lan-relay.sqlite";
@@ -165,14 +165,16 @@ impl Transport for ToLan {
             Some(url::Host::Domain(name)) if url.scheme() == "http" => name.to_owned(),
             _ => return self.inner.send(request, cancel),
         };
-        let mut found = lock(&self.found);
-        let ip = match *found {
+        let known = *lock(&self.found);
+        let ip = match known {
             Some(ip) => ip,
-            None => *found.insert(Self::resolve(&name).ok_or_else(|| NetFailure::Failed {
-                code: Some("NAME_NOT_RESOLVED".to_owned()),
-            })?),
+            None => run_cancellable(cancel, Some(request.timeout), move || {
+                Self::resolve(&name).ok_or_else(|| NetFailure::Failed {
+                    code: Some("NAME_NOT_RESOLVED".to_owned()),
+                })
+            })?,
         };
-        drop(found);
+        *lock(&self.found) = Some(ip);
         let _ = url.set_ip_host(ip);
         let request = HttpRequest {
             url: url.into(),
@@ -635,6 +637,7 @@ impl Desk {
             c,
             transport,
             Some(LAN_TIMEOUT),
+            Some(Cancel::new()),
         )
     }
 }

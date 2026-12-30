@@ -82,7 +82,7 @@ fn publishing_again_keeps_the_version_of_everything_that_did_not_change() {
         .unwrap();
 
     assert_eq!(
-        tx(&mut c, |tx| lifecycle::past(tx)),
+        tx(&mut c, lifecycle::past),
         Some(("pc-000000000000".into(), 0))
     );
     assert!(enter(&mut c, NEW_SPACE, 0), "the knowledge base was synced");
@@ -139,7 +139,7 @@ fn numbers_left_from_the_previous_space_are_never_taken_again() {
            VALUES ('P1', 'W9', 2000007, 'OBJ', 'TASK', 'theirs', 'BACKLOG', 'NORMAL', '2026-12-10', '2026-12-10')",
     );
     tx(&mut c, lifecycle::leave);
-    assert_eq!(tx(&mut c, |tx| lifecycle::sites_used(tx)), 2);
+    assert_eq!(tx(&mut c, lifecycle::sites_used), 2);
     // 这次拿到了 1 号。
     let next = |c: &mut Connection, name: &str| {
         tx(c, |tx| {
@@ -169,8 +169,8 @@ fn numbers_left_from_the_previous_space_are_never_taken_again() {
 #[test]
 fn a_computer_that_never_synced_starts_from_zero() {
     let mut c = world("rejoin-never");
-    assert_eq!(tx(&mut c, |tx| lifecycle::past(tx)), None);
-    assert_eq!(tx(&mut c, |tx| lifecycle::sites_used(tx)), 0);
+    assert_eq!(tx(&mut c, lifecycle::past), None);
+    assert_eq!(tx(&mut c, lifecycle::sites_used), 0);
     let before = count(&c, "SELECT count(*) FROM counters");
     assert!(!tx(&mut c, |tx| lifecycle::join_space(
         tx,

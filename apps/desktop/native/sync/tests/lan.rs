@@ -350,6 +350,40 @@ fn the_host_goes_away_and_comes_back() {
     assert_eq!(titles(&mac, "PA"), ["主机不在时建的"]);
 }
 
+/// 主机没有应答（睡着了、断电了）：退出 ATM 不用等请求超时，状态页也不卡住。
+#[test]
+fn quitting_does_not_wait_for_a_host_that_never_answers() {
+    let (mac, pc) = (
+        world("lan-silent-mac", &[]),
+        world("lan-silent-pc", &[("PA", "PA", true)]),
+    );
+    let wire = Wire::new();
+    let m = desk(&mac, "Mac", &Wire::new());
+    let p = desk_with(&pc, "台式机", Arc::new(wire.clone()), QUICK, None);
+    pair(&mac, &m, &p);
+    drop(m);
+    // 连得上、一个字都不回。
+    let silent = std::net::TcpListener::bind((ip_of(&mac), 8790)).unwrap();
+    let (asked, waiting) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let held: Vec<_> = silent.incoming().take(1).collect();
+        let _ = asked.send(());
+        std::thread::sleep(Duration::from_secs(20));
+        drop(held);
+    });
+    waiting
+        .recv_timeout(Duration::from_secs(15))
+        .expect("a round is waiting for the reply");
+    let started = std::time::Instant::now();
+    p.status(&user()).unwrap();
+    p.stop();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 /// 重启时端口被别的程序占着：主机自己照常用，状态里说清楚；端口一空出来就接着开，不用重启。
 #[test]
 fn a_taken_port_is_reported_and_retried() {

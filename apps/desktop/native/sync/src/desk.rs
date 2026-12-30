@@ -326,11 +326,13 @@ impl DeskConnector {
         lock(&self.inner.waiting).cancel();
     }
 
-    /// 停下轮询：打断等待；正在跑的一轮做完才返回。
+    /// 停下轮询：打断等待；正在跑的一轮做完才返回。局域网里的主机不在时一个请求要等满十秒，所以连着主机的直接掐断——
+    /// 写的都是不可变对象，下次接着传。
     pub fn stop(&self) {
         let taken = lock(&self.poller).take();
         if let Some((cancel, handle)) = taken {
             cancel.cancel();
+            self.inner.client.abort();
             self.nudge();
             let _ = handle.join();
         }

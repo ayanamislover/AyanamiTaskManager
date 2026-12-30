@@ -58,7 +58,7 @@ use crate::secrets::{
 };
 use crate::snapshot::reader;
 use crate::time::{iso, now_ms};
-use crate::transport::Transport;
+use crate::transport::{Cancel, Transport};
 
 pub struct DeskAdminOptions {
     pub service: Arc<Service>,
@@ -117,6 +117,7 @@ pub(crate) fn client(
     c: &Creds,
     transport: Arc<dyn Transport>,
     timeout: Option<Duration>,
+    lifetime: Option<Cancel>,
 ) -> Result<RelayClient, Failure> {
     make(RelayClientOptions {
         base_url: c.relay_url.clone(),
@@ -124,7 +125,7 @@ pub(crate) fn client(
         token: c.token.clone(),
         transport,
         timeout,
-        lifetime: None,
+        lifetime,
     })
     .map_err(|e| match e {
         ClientError::Url(e) => Failure::Protocol(e),
@@ -180,7 +181,7 @@ impl Desk {
     pub(crate) fn client_of(&self, c: &Creds, site: Option<u16>) -> Result<RelayClient, Failure> {
         match c.lan {
             Some(_) => self.lan_client(c, site),
-            None => client(RelayClient::new, c, self.o.transport.clone(), None),
+            None => client(RelayClient::new, c, self.o.transport.clone(), None, None),
         }
     }
 
