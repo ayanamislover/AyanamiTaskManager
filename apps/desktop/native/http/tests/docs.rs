@@ -574,6 +574,18 @@ const ACK_EXTRA: &[(&str, &str)] = &[
         "子任务全部结束、父任务等你核对：`[{task_key, title, acceptance, acceptance_total, next}]`。满足就照 `next` 发 `complete`（带 `evidence`）。带 `handoff_next` 的，是上次收工留下的下一步，做完再关；没有 `next` 说明用户刚在它上面回了话，先照 `replies` 做（评审提交的回执不带，留给接着做的会话）。",
     ),
     (
+        "assigned",
+        "`assign`：`{to, with_subtasks, code, warning, next}`。`to` 是电脑名（不指定时为 null）；`with_subtasks` 是一起走的子任务个数；`code` 说没提交、没推送的代码随任务带过去了，以及什么时候才能关机；`warning` 说哪些文件没带、或为什么没带成与怎么办；拿到这台来的带 `next`，是填好的 `start`。",
+    ),
+    (
+        "code",
+        "`start`：任务带着另一台没提交、没推送的代码，这台还没取过。值是取代码的命令；要先收拾工作树、准备仓库，或代码还没到这台时，值里说怎么做，照着做。",
+    ),
+    (
+        "code_left",
+        "`atm_end`：开着多台电脑同步、手上还有做到一半的任务、有没提交或没推送的代码。代码只留在这台，用户要换电脑接着做时照它说的办。",
+    ),
+    (
         "refs",
         "`atm_task_create`：本批序号（`\"1\"` 起）与 `client_ref` 到任务 key 的对照。",
     ),
@@ -596,7 +608,7 @@ const ACK_EXTRA: &[(&str, &str)] = &[
 ];
 
 /// 不靠一次简单调用就能触发的字段（有各自的专门用例），不要求在样本里出现。
-const ACK_UNSAMPLED: &[&str] = &["merges", "replies"];
+const ACK_UNSAMPLED: &[&str] = &["merges", "replies", "code", "code_left"];
 
 const ENTITY_FIELDS: &[&str] = &[
     "entity_type",
@@ -716,7 +728,24 @@ fn mutation_ack(w: &World) -> String {
         closeout["parents_ready"][0]["next"],
         json!({"task_key": tree["refs"]["3"], "operation": "complete"})
     );
+    // 交给哪台电脑（assigned）：同步开着才有。
+    w.svc
+        .store()
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+                 VALUES (1, 'SP', 'pc-000000000001', 1, '5a5a000000000001', 1, '0000000000000000', 'ACTIVE', '2026-10-07T00:00:00.000Z')",
+            )
+        })
+        .unwrap();
+    let assigned = ok(&call(
+        w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": many["refs"]["1"], "operation": "assign", "assign_to": "here"}),
+    ));
     let samples = [
+        &assigned,
         &created,
         &example,
         &adjusted,

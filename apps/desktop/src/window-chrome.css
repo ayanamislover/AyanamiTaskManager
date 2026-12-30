@@ -129,9 +129,13 @@ html[data-atm-desktop="true"] .atm-topbar {
 
 html[data-atm-desktop="true"] .atm-topbar {
   grid-template-columns: minmax(0, 1fr) minmax(180px, 520px) minmax(max-content, 1fr);
-  padding-right: 166px;
   -webkit-app-region: no-drag;
   user-select: none;
+}
+
+/* 给右上角自绘的窗口按钮让位；用系统标题栏的宿主（Mac）没有它们。 */
+html[data-atm-chrome="true"] .atm-topbar {
+  padding-right: 166px;
 }
 
 html[data-atm-desktop="true"] .atm-titlebar-edge {

@@ -166,6 +166,9 @@ pub fn task_blocker(task: &TargetTask, now: i64) -> Option<String> {
             task.status
         ));
     }
+    if let Some(name) = &task.elsewhere {
+        return Some(format!("任务已交给 {name}：先把它拿到这台电脑"));
+    }
     if let Some(session) = task
         .claimed_by_session_id
         .as_deref()
@@ -1577,6 +1580,7 @@ mod tests {
             description: String::new(),
             claimed_by_session_id: claimed.map(str::to_owned),
             claim_lease_until: lease.map(str::to_owned),
+            elsewhere: None,
         }
     }
 
@@ -1610,6 +1614,12 @@ mod tests {
             .is_some()
         );
         assert!(task_blocker(&task("READY", Some("S1"), Some("garbage")), now).is_some());
+        // 交给另一台电脑的（ADR-021）：说出是哪台。
+        let given = TargetTask {
+            elsewhere: Some("mac-mini".into()),
+            ..task("READY", None, None)
+        };
+        assert!(task_blocker(&given, now).unwrap().contains("mac-mini"));
         // 租约过期的领取不算。
         assert_eq!(
             task_blocker(

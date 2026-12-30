@@ -13,7 +13,7 @@
 
 - **可以省略**：写操作可以省略 `op_id`，`atm_begin` 的 `agent_id` 省略时按客户端推出。begin 回执里有 `session_required: true` 时，ATM 在这条连接上无法可靠确定当前是哪个对话（例如 Codex、Claude 桌面版，几个对话共用一条连接），之后每次调用都要带上返回的 `session`，并把它写进压缩摘要；没有这个字段时 `project` 与 `session` 都可以省略。本会话持有的任务不需要 `expected_version`，没人领取的任务直接 `complete`、`verify`、`block`、`wait_*` 也不需要，只有 `edit`、`cancel`、`reopen` 和别人的任务需要。
 - **出错时**：照错误里的 `fix` 执行（见附录「错误信封」）。`fix.call` 是参数已经补齐的完整调用，可以原样执行。
-- **读 brief**：`next` 与 `nextTitles` 是可以开工的任务及标题（搁置到日子刚回来的最先，其余近 30 天动过的在前，再按优先级），`ready`、`open` 是 READY 与未完成的任务数，`own` 是你已经领取的任务（直接写，不用再 `start`）。`stale` 是停在进行中却没人在做的任务（会话断了，或 `atm_end` 释放了领取），`mine: true` 的是你这个 agent_id 留下的，其中能直接 `start` 的（没有领取、依赖都已完成）排在 `next` 里新任务前面；`takeover: true` 的还挂着别人已过期的领取，接手或退回都要带条目里的 `version` 作 `expected_version` 并加 `takeover_stale: true`。开新任务前先给它们去向（接手、完成、退回或取消）。
+- **读 brief**：`next` 与 `nextTitles` 是可以开工的任务及标题（搁置到日子刚回来的最先，其余近 30 天动过的在前，再按优先级），`ready`、`open` 是 READY 与未完成的任务数，`own` 是你已经领取的任务（直接写，不用再 `start`）。`stale` 是停在进行中却没人在做的任务（会话断了，或 `atm_end` 释放了领取），`mine: true` 的是你这个 agent_id 留下的，其中能直接 `start` 的（没有领取、依赖都已完成）排在 `next` 里新任务前面；`takeover: true` 的还挂着别人已过期的领取，接手或退回都要带条目里的 `version` 作 `expected_version` 并加 `takeover_stale: true`。开新任务前先给它们去向（接手、完成、退回或取消）；带 `on` 的在那台电脑上，也许还在做，用户没说要在这台接着做就别动。
 - **上下文压缩后**：调 `atm_brief()`（`session_required` 时带上 `session`），不要重新 begin。`recentProgress` 是当前任务最近一条进度（用户的回复也算一条；预算不够没带出来时，用 `atm_task_get(task_key, last_progress: 3)`）：做到哪、哪个提交已推、后台在跑什么、下一步是什么，写在进度的 `summary` 里就接得上，不用另记一份文件。找不回 session 时，`SESSION_REQUIRED` 报错里的 `connection_sessions` 列出这条连接上在线的会话（调用里写了 `project` 就只列那个项目的），凭项目、目录和持有的任务认出自己；认不出就 `atm_begin(cwd, resume: false)` 开新会话，不要借用别人的。这类连接上 `resume: true` 不会隐式接回还在线的会话，要接回就显式带上 `session`。
 - **子代理、复核**：`atm_begin(role: "SUBAGENT" | "REVIEWER")` 开自己的会话，之后显式传 `session`；它们不会顶替主会话。
 
@@ -92,6 +92,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
   - `CREATED`：全新的会话。拿不准该接哪个时也是 `CREATED`，同时在 `resume_candidates` 里列出还领着任务或留了交接的旧会话（带任务与最后活动时间）；要接哪个，就带它的 `predecessor_session_id` 再 begin 一次，不要猜。
   - `QUICK`：`mode: "quick"` 且没认出项目时开的临时任务。
 - `mode` 默认 `auto`：认不出项目时报 `PROJECT_REQUIRED`，`fix` 是带 `allow_project_create: true` 的同一次 begin；不会悄悄建临时任务。cwd 绑定的项目在垃圾箱里时报 `PROJECT_DB_UNAVAILABLE`，只有用户能在「项目 → 垃圾箱」恢复。
+- 有从另一台电脑同步来、这台还没有目录的项目时，`PROJECT_REQUIRED` 先让你认领：带 `project` 再 begin 一次，就把这个目录登记给它，以后不用再带。目录、仓库与项目不同名时，要连 `allow_project_create: true` 一起带才登记；只带 `project` 是在别处看一眼，不占目录。确实是另一个新项目，用 `mode: "project"` 加 `allow_project_create: true`。
 - **超时按客户端进程判断**：客户端进程退出，会话立即关闭；进程还在时 120 分钟没有任何调用才关闭；识别不出客户端进程时 5 分钟。安静写代码不会丢会话。
 - **领取租约** 10 分钟。本会话的写入，以及本会话的 `atm_brief`、`atm_task_list`、`atm_task_get` 都会续租。
 - **`atm_end`** 只能结束自己会话链上的会话；结束别人的会话要用户在界面里强制关闭（Agent 得到 `403 USER_AUTHORIZATION_REQUIRED`）。`release_claims` 默认 `true`；`paused`、`retired` 会给未完成的领取写交接（只取 `next` 的第一条，手上没有未完成的任务就不写）；释放后仍停在进行中的任务列在回执的 `unowned_items` 里，下一个会话在 brief 的 `stale` 里看得到。`outcome: "completed"` 时本会话链还领着 IN*PROGRESS / VERIFYING 的任务会被拒绝（`UNFINISHED_CLAIMS`，零写入）：做完的先 `complete`，没做完就照 `fix` 改成 `paused`；BLOCKED、WAITING*\* 已写明去向，不拦。会话已经超时关闭时，`atm_end` 只认它已有的接续会话，没有就报 `SESSION_CLOSED`。
@@ -129,6 +130,15 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 - 等别的 Agent 用 `wait_agent`，等用户动手或确认用 `wait_user`（都带 `waiting_for`；`wait_user` 会通知用户，用户能直接在 ATM 里回复，只写在 `atm_end` 里用户收不到）。从 BLOCKED 转过来时会解除原阻塞。
 - 等发版、等日子、等样本够了，用 `shelve`：不再占进行中与 `next`，状态不变，再写就恢复。`until` 写日期（`YYYY-MM-DD`，要晚于今天，按本机时区），到那天自己回来，排在 `next` 最前面，并通知用户；在等什么写在 `note` 里。
 - `start` 会解除阻塞，所以 BLOCKED 的任务不会被自动补 start；这时 `complete` 被拒，`fix` 就是那条 `start`。WAITING\_\* 上可以直接 `complete`。
+
+## 交给另一台电脑
+
+用户开了「设置 → 多台电脑」同步时才有。
+
+- **交出去**：`atm_task_patch(operation: "assign", assign_to: "<电脑名>", note: "做到哪、下一步")`。电脑名不分大小写，写错时报错会列出有哪些；只留在这台、没有同步的项目交不出去；`here` 是拿到这台，空串是不指定。做到一半的会放掉领取、保留状态，`note` 连同当下的分支、提交和没提交、没推送的情况记成一条进度；没结束的子任务一起走。不带 `note` 时沿用任务最近一条进度，连同用户刚回的话。没提交的改动、没推送的提交随任务带过去，不用先提交：回执的 `assigned.code` 说带上了没有、看的是哪个目录，那台收到之前别关机（Windows 上看「多台电脑」，写着已收到全部修改就是到了）。`assigned.warning` 说哪些没带：像密钥的文件（`.env`、`*.pem`、`*.key` 等）、超过 10 MB 的新文件、子模块里的改动；整个没带成时（例如超过 24 MB、没找到仓库）它写着怎么办，照做后再发一次，说明不用重写。目录不是你干活的那个（开工以后换到了别的工作区）时，先在干活的目录里 `atm_begin(cwd, project, session:"<原来的会话>")`，再交一次。
+- **接过来**：另一台 `atm_begin` 的 brief 里，`next` 最前面就是它，`assigned` 带交接说明，直接 `start`；`status` 是在等或受阻的先别开工，开了工用户就看不到那个问题了。带 `code` 时，它是把那台的代码取过来的命令，原样执行：取成一个新分支 `handoff/<任务键>-…`，那边没提交的改动仍然没提交（都已暂存）。这台上直接 `start` 的，`code` 在开工的回执里；开了工还没取的，brief 的 `currentTask.code` 也有。「再取：」前面有话的，先照做：工作树里没提交的改动，是另一个任务的就先提交在它自己的分支上，其余的收进 stash，取完只拿回交出去以后又在这台改的。命令列出 `only on <分支>` 的，是还留在原来分支上的提交，要一起用就合并。命令停在切换分支那一步、说哪个被忽略的文件会被盖掉时，把那个文件挪开再跑一遍。取过就不再有 `code`：几个任务、或父任务带着子任务一起过来时是同一份代码，接着现在的做；它说在另一个工作区里取过了，就到那里做。先后交来的两个任务各有各的一份，取下一份之前先提交手上的。`code` 说代码还没到，就等那台传完再看一次 brief；说这台上找不到这个项目的仓库，就照它说的克隆或 `git init`，再用它给的参数 `atm_begin`（还是原来的会话），回执里就有命令。原来那台不再列出它（那台做过又放下的除外，见下条），`start` 会报 `TASK_ALREADY_CLAIMED`，`fix` 是先 `assign_to: "here"`。
+- **接着做另一台没做完的**：那台断了电、合上了盖子，或做了一半收了工，任务出现在 `stale` 里，`on` 是那台的名字。用户没说要在这台接着做就别动它。接手用 `assign_to: "here"`，再 `start`。那边的领取最多 10 分钟后过期，没过期时报错写明是哪台、到几点，`fix` 是等多久再拿。直接 `start` 也会得到同样的报错。
+- 正常收工（`atm_end(outcome: "paused")`）不用交，但代码不会跟着走：回执里有 `code_left` 时，用户要换电脑接着做就得先交。领取已经放掉，`summary` 和 `next` 的第一条记成任务的一条进度，另一台从 `next`、`stale` 接着做，`recentProgress` 就是这段话。
 
 ## 复核
 
@@ -322,6 +332,7 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 | `review_submit` | **`request_key`**、**`verdict`**、**`candidate_hashes`**、**`evidence`**、`followups` | 是 |
 | `shelve` | `until` | 是 |
 | `unshelve` | — | 是 |
+| `assign` | **`assign_to`** | 是 |
 
 只能单条的操作不放进多条的 `items`，也不收 `takeover_stale`。旧名 `checklist_single`、`checklist_batch` 照收，等同于 `checklist`（按条数分派）。
 
@@ -354,6 +365,9 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
 | `replies` | 按需 | 用户在 ATM 窗口里回复了这个任务，你还没看过：`[{task_key, question, reply, at}]`，`reply` 是原话。只给一次；没动任务之前在 brief 的 `replies` 里也看得到（截短的）。 |
 | `parents_closed` | 按需 | 这次写入让父任务的子任务全部结束，父任务没有验收条件，已一并自动完成：`[{task_key, title}]`，逐级向上。之后再给它建子任务会自动重新打开。 |
 | `parents_ready` | 按需 | 子任务全部结束、父任务等你核对：`[{task_key, title, acceptance, acceptance_total, next}]`。满足就照 `next` 发 `complete`（带 `evidence`）。带 `handoff_next` 的，是上次收工留下的下一步，做完再关；没有 `next` 说明用户刚在它上面回了话，先照 `replies` 做（评审提交的回执不带，留给接着做的会话）。 |
+| `assigned` | 按需 | `assign`：`{to, with_subtasks, code, warning, next}`。`to` 是电脑名（不指定时为 null）；`with_subtasks` 是一起走的子任务个数；`code` 说没提交、没推送的代码随任务带过去了，以及什么时候才能关机；`warning` 说哪些文件没带、或为什么没带成与怎么办；拿到这台来的带 `next`，是填好的 `start`。 |
+| `code` | 按需 | `start`：任务带着另一台没提交、没推送的代码，这台还没取过。值是取代码的命令；要先收拾工作树、准备仓库，或代码还没到这台时，值里说怎么做，照着做。 |
+| `code_left` | 按需 | `atm_end`：开着多台电脑同步、手上还有做到一半的任务、有没提交或没推送的代码。代码只留在这台，用户要换电脑接着做时照它说的办。 |
 | `refs` | 按需 | `atm_task_create`：本批序号（`"1"` 起）与 `client_ref` 到任务 key 的对照。 |
 | `checklist` | 按需 | `atm_task_create`：每个新任务的检查项 id，按任务 key 分组。 |
 | `adjusted` | 按需 | 服务端调整了参数时出现，例如 summary 太长被截断、全文移到 detail：`[{field, action, moved_to, kept_chars}]`，`kept_chars` 是 summary 保留的字数（含末尾省略号）。 |
@@ -498,7 +512,8 @@ MCP 之外，Agent 令牌还能用这些 REST 入口：项目列表与详情、�
         "review_request",
         "review_submit",
         "shelve",
-        "unshelve"
+        "unshelve",
+        "assign"
       ]
     }
   ]

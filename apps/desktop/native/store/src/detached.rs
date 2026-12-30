@@ -250,7 +250,7 @@ fn freeze<E>(db: &Path, patience: Duration) -> Result<Frozen, Error<E>> {
 
 /// 一次尝试：`Ok(Err(为什么没拿到))` 是该等一会儿再试。
 fn try_freeze(db: &Path) -> Result<Result<Frozen, &'static str>, String> {
-    let file = File::open(db).map_err(|e| format!("{}: {e}", db.display()))?;
+    let file = os::open_to_lock(db).map_err(|e| format!("{}: {e}", db.display()))?;
     if !os::try_lock(&file, PENDING_BYTE, 1, true) {
         return Ok(Err("a connection is starting or committing"));
     }
@@ -271,7 +271,7 @@ fn try_freeze(db: &Path) -> Result<Result<Frozen, &'static str>, String> {
     frozen.shared = true;
     if others && wal_mode(db, &frozen.db) {
         // 刚拿到 SHARED 的连接还没来得及建 `-shm`：等它建好。
-        let Ok(shm) = File::open(sidecar(db, "-shm")) else {
+        let Ok(shm) = os::open_to_lock(&sidecar(db, "-shm")) else {
             return Ok(Err("a connection is opening the write-ahead log"));
         };
         if !os::try_lock(&shm, SHM_WRITE_AND_CHECKPOINT, 2, true) {
@@ -428,10 +428,9 @@ impl Drop for Scratch {
 /// 随建随删，见 `publication.rs` 的 `publication_digest`），它还在时目录删不掉。那个文件不是我们的，不删它，等它自己消失；
 /// 等不到就留着目录，下次清扫。
 fn delete_dir_patiently(dir: &os::Handle) {
-    const ERROR_DIR_NOT_EMPTY: i32 = 145;
     for _ in 0..40 {
         match os::delete(dir) {
-            Err(e) if e.raw_os_error() == Some(ERROR_DIR_NOT_EMPTY) => {
+            Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {
                 std::thread::sleep(Duration::from_millis(25));
             }
             _ => return,
@@ -573,6 +572,7 @@ fn remove_copy(dir: &os::Handle, source: &Source, patient: bool) {
 /// 打开那个进程的结果 → 它确知已经不在了吗。`open_error`：打不开时系统给的错误码；`exit`：打开了、查到的退出码
 /// （查不到是 `None`）。只有「没有这个进程」（`ERROR_INVALID_PARAMETER`）和「查到了、不是 `STILL_ACTIVE`」算不在；
 /// 没有权限之类打不开、查不到退出码，都当它还在（peer r3 P2-01）。退出码恰好是 259 的进程也当它还在，宁可留着。
+#[cfg(windows)]
 fn gone_by(open_error: Option<u32>, exit: Option<u32>) -> bool {
     const STILL_ACTIVE: u32 = 259;
     match open_error {
@@ -651,6 +651,10 @@ mod os {
         o.Anonymous.Anonymous.Offset = offset as u32;
         o.Anonymous.Anonymous.OffsetHigh = (offset >> 32) as u32;
         o
+    }
+
+    pub fn open_to_lock(path: &Path) -> std::io::Result<File> {
+        File::open(path)
     }
 
     /// 锁住 `[offset, offset + len)`（`exclusive` 时独占，否则共享），拿不到立即返回 false。
@@ -973,29 +977,55 @@ mod os {
     pub const ERROR_NO_SUCH_PROCESS: u32 = windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
 }
 
-/// 只在 Windows 上发行；别的平台上（只为能编译、跑与锁无关的用例）不加锁。
+/// macOS：锁是 SQLite 在 `os_unix.c` 里用的同一种（`fcntl` 的字节段锁），字节的位置与 Windows 相同；目录与文件按路径做。
+///
+/// 这种锁归进程所有：同一个进程里的连接互相不冲突，而且进程关掉这个文件的任何一个描述符，它在上面的锁就全放掉。所以只在
+/// 本进程没有打开着这个库时读（服务在打开库之前判定；`atm doctor` 是另一个进程）。
 #[cfg(not(windows))]
 mod os {
     use std::fs::File;
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::FileExt;
 
-    pub fn try_lock(_file: &File, _offset: u64, _len: u32, _exclusive: bool) -> bool {
-        true
+    /// 独占锁要可写的描述符；内容不写。
+    pub fn open_to_lock(path: &Path) -> std::io::Result<File> {
+        File::options().read(true).write(true).open(path)
     }
 
-    pub fn unlock(_file: &File, _offset: u64, _len: u32) {}
+    fn set(file: &File, kind: i32, offset: u64, len: u32) -> bool {
+        // SAFETY: 全零是合法的初值；描述符在 `file` 活着时有效。
+        unsafe {
+            let mut lock: libc::flock = std::mem::zeroed();
+            lock.l_type = kind as _;
+            lock.l_whence = libc::SEEK_SET as _;
+            lock.l_start = offset as _;
+            lock.l_len = len.into();
+            libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) == 0
+        }
+    }
+
+    pub fn try_lock(file: &File, offset: u64, len: u32, exclusive: bool) -> bool {
+        let kind = if exclusive {
+            libc::F_WRLCK
+        } else {
+            libc::F_RDLCK
+        };
+        set(file, kind.into(), offset, len)
+    }
+
+    pub fn unlock(file: &File, offset: u64, len: u32) {
+        set(file, libc::F_UNLCK.into(), offset, len);
+    }
 
     pub fn read_at(file: &File, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
         file.read_at(buf, offset)
     }
 
-    pub fn gone(_pid: u32) -> bool {
-        false
+    /// 只有「没有这个进程」算不在；没有权限说明它在。
+    pub fn gone(pid: u32) -> bool {
+        !atm_install_state::procs::pid_alive(pid)
     }
 
-    pub const ERROR_NO_SUCH_PROCESS: u32 = 87;
-
-    // 按路径做的近似实现：只为能编译、跑与句柄无关的用例。
     use std::io;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
@@ -1064,10 +1094,13 @@ mod os {
     }
 }
 
+/// 只标了 `cfg(windows)` 的几条：写者在同一个进程里（macOS 的字节锁按进程算，跨进程的在 `tests/detached_posix.rs`），
+/// 或者验的是「握着的目录改不了名」。
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    #[cfg(windows)]
     use std::sync::mpsc;
 
     pub(super) type RemoveHook = Box<dyn FnOnce(&Path)>;
@@ -1107,6 +1140,7 @@ mod tests {
     /// 源的每个已提交状态都满足 左 = 右 或 左 = 右 + 1；不冻结的话副本是旧库文件配新 `-wal`，读出 (6, 0)。
     /// 冻结时这些写都要等复制完，副本是复制开始时那一次提交的状态 (1, 0)。
     #[test]
+    #[cfg(windows)]
     fn writes_between_copying_the_database_and_its_wal_wait_for_the_copy() {
         let d = dir("copy-interleave");
         fs::create_dir_all(d.join("src")).unwrap();
@@ -1174,13 +1208,16 @@ mod tests {
 
     /// peer r3 P2-01：只有确知进程不在了才清它的副本；查不了的当它还在。
     #[test]
-    fn a_process_is_gone_only_when_windows_says_so() {
-        const ACCESS_DENIED: u32 = 5;
-        assert!(gone_by(Some(os::ERROR_NO_SUCH_PROCESS), None));
-        assert!(!gone_by(Some(ACCESS_DENIED), None));
-        assert!(gone_by(None, Some(0)));
-        assert!(!gone_by(None, Some(259)));
-        assert!(!gone_by(None, None));
+    fn a_process_is_gone_only_when_the_system_says_so() {
+        #[cfg(windows)]
+        {
+            const ACCESS_DENIED: u32 = 5;
+            assert!(gone_by(Some(os::ERROR_NO_SUCH_PROCESS), None));
+            assert!(!gone_by(Some(ACCESS_DENIED), None));
+            assert!(gone_by(None, Some(0)));
+            assert!(!gone_by(None, Some(259)));
+            assert!(!gone_by(None, None));
+        }
         assert!(!os::gone(std::process::id()));
         assert_eq!(copy_pid("read-12-3"), Some(12));
         for name in [
@@ -1198,6 +1235,7 @@ mod tests {
     /// peer r3 P1-01：复制完库文件、还没复制 `-wal` 时，最后一个开着的连接关掉。它关闭时从 SHARED 直接要 EXCLUSIVE
     /// 去 checkpoint 并删 `-wal`，不经过 PENDING。冻结握着 SHARED 区，它拿不到，`-wal` 留着：副本里有那次已提交的写。
     #[test]
+    #[cfg(windows)]
     fn the_last_wal_connection_closing_during_the_copy_does_not_take_the_wal_away() {
         let d = dir("last-close");
         fs::create_dir_all(d.join("src")).unwrap();
@@ -1271,6 +1309,7 @@ mod tests {
 
     /// 读完要删这次新建的暂存目录时，别人还握着它（另一个读正在用）：打不开、不删，留给它；读照样成功。
     #[test]
+    #[cfg(windows)]
     fn a_scratch_directory_another_read_still_holds_is_left_to_it() {
         let d = dir("held-scratch");
         let (db, live) = wal_source(&d, "src", 7);
@@ -1360,15 +1399,20 @@ mod tests {
         AFTER_CHECKS.with(|h| {
             *h.borrow_mut() = Some(Box::new(move || {
                 assert!(!link.exists());
-                let r = std::process::Command::new("cmd")
-                    .arg("/c")
-                    .arg("mklink")
-                    .arg("/J")
-                    .arg(&link)
-                    .arg(&actual)
-                    .output()
-                    .unwrap();
-                assert!(r.status.success(), "{r:?}");
+                #[cfg(windows)]
+                {
+                    let r = std::process::Command::new("cmd")
+                        .arg("/c")
+                        .arg("mklink")
+                        .arg("/J")
+                        .arg(&link)
+                        .arg(&actual)
+                        .output()
+                        .unwrap();
+                    assert!(r.status.success(), "{r:?}");
+                }
+                #[cfg(not(windows))]
+                std::os::unix::fs::symlink(&actual, &link).unwrap();
             }))
         });
         let v = read(&db, &scratch, |c| {
@@ -1470,6 +1514,7 @@ mod tests {
     /// peer r6 P1-01：删副本时（读完、SQLite 已经关掉，副本目录里没有别的打开的文件），副本目录与它的上级都不能被改名：
     /// 握着它、不共享删除。它的真实路径不变，按它打开、删掉的就是副本里的文件。
     #[test]
+    #[cfg(windows)]
     fn a_copy_cannot_be_moved_while_it_is_removed() {
         let d = dir("held-while-removed");
         fs::create_dir_all(d.join("src")).unwrap();

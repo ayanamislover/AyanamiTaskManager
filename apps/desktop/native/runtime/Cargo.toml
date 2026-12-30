@@ -29,6 +29,8 @@ atm-service = { path = "../service" }
 atm-store = { path = "../store" }
 # W7b：手机同步的密钥（DPAPI、secrets.dpapi.json）。
 atm-sync = { path = "../sync" }
+# 系统随机数（`rng`）。用例还借 sync 的内存中继与手机一侧（`sync/tests/support`，W7e）。
+atm-sync-protocol = { path = "../sync-protocol" }
 # 加密密钥库（ADR-020）：keyring 的用途常量与 DPAPI 端口。
 atm-vault = { path = "../vault" }
 serde_json = { workspace = true }
@@ -46,8 +48,6 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 # ADR-018：首次升级提示的资格与真实启动流程一起验收（tests/language_notice.rs）。
 atm-locale = { path = "../locale" }
-# W7e：用例借 sync 的内存中继与手机一侧（`sync/tests/support`）。
-atm-sync-protocol = { path = "../sync-protocol" }
 url = "2"
 rusqlite = "0.39"
 sha2 = "0.10"

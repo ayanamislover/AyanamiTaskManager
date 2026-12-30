@@ -24,6 +24,10 @@ socket2 = "0.6"
 # serde_json 开着 arbitrary_precision、嵌套上限也不同，不能拿它读这个文件。
 atm-damaged-state = { path = "../damaged-state" }
 
+# macOS：按 pid 查进程（`process::macos`，与 install-state 同一个文件）。
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [build-dependencies]
 serde_json = "1"
 

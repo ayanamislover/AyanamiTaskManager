@@ -26,9 +26,9 @@ use atm_service::memory::{
 use atm_service::read::BeginBrief;
 use atm_service::session::{BeginRequest, EndRequest, Outcome, Resume};
 use atm_service::work::{
-    ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle, CompleteChecklist, CreateItem,
-    EditFields, ExpectedFields, NewChecklist, PatchItem, ReplyRequest, ReviewRequest, ReviewSubmit,
-    ShelveRequest, Target, Verdict, VerifyAndComplete,
+    AssignRequest, ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle,
+    CompleteChecklist, CreateItem, EditFields, ExpectedFields, NewChecklist, PatchItem,
+    ReplyRequest, ReviewRequest, ReviewSubmit, ShelveRequest, Target, Verdict, VerifyAndComplete,
 };
 use atm_service::write::Written;
 use serde_json::{Map, Value, json};
@@ -321,6 +321,31 @@ impl Surface {
                     })
                     .collect();
                 m.insert("replies".into(), Value::Array(replies));
+            }
+            // ADR-021：交给了哪台电脑、带走几个子任务、另一台拿不到的代码；拿到这台来的，下一步就是开工。
+            if operation == "work.assign" {
+                let x = &r["assigned"];
+                let mut v = json!({"to": x["to"]});
+                if let Some(n) = x["count"].as_u64().filter(|n| *n > 1) {
+                    v["with_subtasks"] = json!(n - 1);
+                }
+                for said in ["code", "warning"] {
+                    if let Some(text) = x.get(said) {
+                        v[said] = text.clone();
+                    }
+                }
+                // 没人领着、也不在等什么：下一步就是开工。
+                let task = &r["items"][0];
+                if x["here"] == true
+                    && task["claimedBySessionId"].is_null()
+                    && matches!(
+                        task["status"].as_str(),
+                        Some("BACKLOG" | "READY" | "IN_PROGRESS" | "VERIFYING")
+                    )
+                {
+                    v["next"] = json!({"task_key": task["key"], "operation": "start"});
+                }
+                m.insert("assigned".into(), v);
             }
             // ATM-T-1335：最后一个子任务结束时父任务的去向。
             if let Some(Value::Array(closed)) = r.get("parentsClosed") {
@@ -670,6 +695,18 @@ impl Surface {
                 let written = self.svc.reply_work_item(p, &place.target, req)?;
                 self.ack(&place, "work.reply", &written)
             }
+            "assign" => {
+                let to = first.str("assign_to").unwrap_or_default();
+                let task_key = first.str("task_key").unwrap_or_default();
+                let req = AssignRequest {
+                    git: self.svc.pack_code(p, &place.target, &task_key, &to)?,
+                    task_key,
+                    to,
+                    note: first.str("note"),
+                };
+                let written = self.svc.assign_work_item(p, &place.target, req)?;
+                self.ack(&place, "work.assign", &written)
+            }
             op @ ("shelve" | "unshelve") => {
                 let req = ShelveRequest {
                     task_key: first.str("task_key").unwrap_or_default(),
@@ -685,8 +722,24 @@ impl Surface {
                     .iter()
                     .map(|m| patch_item(&Args(m)))
                     .collect::<Vec<_>>();
+                // 另一台带过来的代码怎么取。一次开几个的，多半是同一份：给第一个还没取的。读不出来不挡住开工。
+                let session = place.target.session.as_deref();
+                let project = &place.target.project_id;
+                let code = (ops.iter().all(|op| op == "start"))
+                    .then_some(items)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| Args(m).str("task_key"))
+                    .find_map(|key| {
+                        let code = self.svc.code_to_take(p, project, &key, session);
+                        code.unwrap_or_default()
+                    });
                 let written = self.svc.patch_work_items(p, &place.target, list)?;
-                self.ack(&place, "work.patch.batch", &written)
+                let mut ack = self.ack(&place, "work.patch.batch", &written)?;
+                if let (Some(code), Value::Object(m)) = (code, &mut ack) {
+                    m.insert("code".into(), json!(code));
+                }
+                Ok(ack)
             }
         }
     }
@@ -909,6 +962,12 @@ impl Surface {
                 _ => Outcome::Completed,
             },
         };
+        let code = match (&place.target.session, outcome) {
+            (Some(s), Outcome::Paused | Outcome::Retired) => {
+                self.svc.code_facts(p, &place.target.project_id, s)?
+            }
+            _ => None,
+        };
         let req = EndRequest {
             outcome,
             summary: a.str("summary").unwrap_or_default(),
@@ -916,6 +975,7 @@ impl Surface {
             release_claims: a.flag("release_claims", true),
             retirement_reason: a.str("retirement_reason"),
             git: None,
+            code,
         };
         let written = self.svc.end_session(p, &place.target, req)?;
         let mut ack = self.ack(&place, "session.end", &written)?;
@@ -931,6 +991,14 @@ impl Surface {
             m.insert("outcome".into(), json!(outcome.as_str()));
             if !unowned.is_empty() {
                 m.insert("unowned_items".into(), Value::Array(unowned));
+            }
+            if let Some(left) = written.result["codeLeft"].as_str() {
+                m.insert(
+                    "code_left".into(),
+                    json!(format!(
+                        "{left}，只在这台电脑上：换到另一台接着做的话，重新 atm_begin，再把任务 assign 给那台，代码才会过去"
+                    )),
+                );
             }
         }
         Ok(ack)
@@ -1102,6 +1170,7 @@ pub const COMPOSITE: &[&str] = &[
     "checklist_batch",
     "shelve",
     "unshelve",
+    "assign",
     "reply",
 ];
 
@@ -1123,6 +1192,7 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
         "complete" => (&["evidence", "checklist"], &[]),
         "reply" => (&["reply", "waiting_for"], &["reply"]),
         "shelve" => (&["until"], &[]),
+        "assign" => (&["assign_to"], &["assign_to"]),
         "cancel" => (&["cancel_reason", "duplicate_of", "superseded_by"], &[]),
         "edit" => (
             &[

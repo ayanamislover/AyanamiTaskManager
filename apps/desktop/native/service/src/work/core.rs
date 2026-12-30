@@ -224,6 +224,9 @@ pub(crate) struct NewProgress<'a> {
     /// 非空的 blocker 文本（00 02 C-13：纯空白视为没有）。
     pub blocker: Option<&'a str>,
     pub evidence: Value,
+    /// 干活的会话单独写的进度、收工留的话；随别的操作带的一句说明是记账，不是。交给另一台电脑时按它找代码在谁的目录里
+    /// （`carry::workers`）。
+    pub worked: bool,
 }
 
 /// W-038 的会话效果。
@@ -599,7 +602,7 @@ impl<'a> Work<'a> {
                 ],
             )
             .map_err(db)?;
-        let payload = json!({
+        let mut payload = json!({
             "key": key,
             "title": task.title,
             "from": task.computed_progress,
@@ -607,6 +610,9 @@ impl<'a> Work<'a> {
             "summary": p.summary,
             "evidence": p.evidence,
         });
+        if p.worked {
+            payload["worked"] = json!(true);
+        }
         let kind = if p.blocker.is_some() {
             "work.blocked"
         } else {

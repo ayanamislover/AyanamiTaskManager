@@ -86,6 +86,9 @@ export class AyanamiClient {
   readonly syncDeskNow = this.#desk.syncDeskNow;
   readonly createDeskPairing = this.#desk.createDeskPairing;
   readonly resumeDesk = this.#desk.resumeDesk;
+  readonly hostDesk = this.#desk.hostDesk;
+  readonly connectDesk = this.#desk.connectDesk;
+  readonly setDeskAddress = this.#desk.setDeskAddress;
 
   request<T>(method: string, path: string, body?: unknown): Promise<T> {
     return requestJson<T>({

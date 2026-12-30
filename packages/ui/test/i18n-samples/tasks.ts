@@ -16,6 +16,17 @@ export const samples: SamplesOf<typeof zh> = {
       dependencies: [[[]], [["react"]], [["react", "vitest"]]],
     },
   },
+  computer: {
+    badge: [["Mac mini"]],
+    noCode: [["R:/app"]],
+    handTo: [["Mac mini"]],
+    handed: [
+      ["Mac mini", 0, "sending"],
+      ["Mac mini", 1, "reached"],
+      ["Mac mini", 3, "waiting"],
+      ["Mac mini", 0, "soon"],
+    ],
+  },
   controls: {
     sortAria: [["Status"]],
     sortCurrent: [[true], [false]],

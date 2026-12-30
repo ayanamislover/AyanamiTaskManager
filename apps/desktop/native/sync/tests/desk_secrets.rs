@@ -5,7 +5,7 @@
 //! - 云端只看到密文：中继上的文档里没有任务正文、token 与空间密钥；
 //! - 系统加密不可用时开启、加入都在第一个请求之前拒绝，绝不退回明文；
 //! - 退出删掉本机的机器空间密钥，手机同步的密钥条目原样保留；
-//! - 入口都先查能力（守卫：`desk_admin.rs` 每个带主体的入口第一句就是 `capability::require`）。
+//! - 入口都先查能力（守卫：`desk_admin.rs`、`desk_lan.rs` 每个带主体的入口第一句就是 `capability::require`）。
 
 mod support;
 
@@ -48,6 +48,7 @@ fn admin_with(
         app_version: "3.0.0-test".into(),
         device_name: Some(name.into()),
         poll: Some(Duration::from_secs(600)),
+        listen: None,
     })
 }
 
@@ -212,6 +213,7 @@ fn desk_secrets_stay_in_the_dpapi_file_and_the_relay_only_sees_ciphertext() {
         SecretName::DeskRelayToken,
         SecretName::DeskSpaceSecret,
         SecretName::DeskPendingJoin,
+        SecretName::DeskLan,
     ] {
         assert_eq!(kept.read(name), None, "{}", name.as_str());
     }
@@ -303,22 +305,19 @@ fn error_text_never_carries_the_code_or_the_keys() {
     check("改坏的码", db.join(&user(), &broken, None).unwrap_err());
 }
 
-/// 守卫：`desk_admin.rs` 里每个接收主体的公开入口，第一句都是 `capability::require`（USER_ONLY 在任何副作用之前）。
+/// 守卫：`desk_admin.rs`、`desk_lan.rs` 里每个接收主体的公开入口，第一句都是 `capability::require`（USER_ONLY 在任何
+/// 副作用之前）。
 #[test]
 fn every_desk_entry_checks_the_capability_first() {
-    let source = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join("desk_admin.rs"),
-    )
-    .unwrap();
-    let offenders = entries_without_a_first_check(&source);
-    assert!(offenders.is_empty(), "{offenders:?}");
-    assert!(
-        entry_names(&source).len() >= 8,
-        "{:?}",
-        entry_names(&source)
-    );
+    for (file, at_least) in [("desk_admin.rs", 8), ("desk_lan.rs", 3)] {
+        let source =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(file))
+                .unwrap();
+        let offenders = entries_without_a_first_check(&source);
+        assert!(offenders.is_empty(), "{file}: {offenders:?}");
+        let names = entry_names(&source);
+        assert!(names.len() >= at_least, "{file}: {names:?}");
+    }
 }
 
 #[test]
@@ -385,6 +384,7 @@ fn entries(source: &str) -> Vec<(String, String)> {
 /// 密钥文件读不出来（这里被别的进程独占打开）：开启、加入在第一个请求之前拒绝，退出在提交之前拒绝
 /// （`SECRET_STORE_UNREADABLE`），什么都没改；文件恢复后照常（评审 sync-tail R2-1）。
 #[test]
+#[cfg(windows)]
 fn an_unreadable_secret_file_stops_enable_join_and_leave_before_anything_changes() {
     use std::os::windows::fs::OpenOptionsExt;
     let relay = MemoryRelay::new(false);

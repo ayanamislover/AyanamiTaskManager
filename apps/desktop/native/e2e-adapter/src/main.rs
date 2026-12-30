@@ -1,7 +1,7 @@
 //! e2e 适配器（W5d，09 §2）：Playwright 用例里，浏览器中的界面经它进 ui-bridge。只在 `e2e` feature 下构建，不进安装包。
 //!
 //! ```text
-//! atm-core-e2e --n <新根> --legacy <旧根> --port <端口> --origin <界面的 origin> --user-token <令牌>
+//! atm-core-e2e --n <新根> --legacy <旧根> --port <端口> --origin <界面的 origin> --user-token <令牌> [--name <本机名>]
 //! ```
 //!
 //! - 服务与正式宿主同一个运行时库（[`atm_runtime::start`]）：Agent HTTP、daemon.json、调度器都是真的。
@@ -39,11 +39,14 @@ struct Config {
     port: u16,
     origin: String,
     user_token: String,
+    /// 本机在名册里的名字：两台一起跑的用例各起各的。
+    name: String,
 }
 
 fn config() -> Config {
     let mut args = std::env::args().skip(1);
     let (mut n, mut legacy, mut port, mut origin, mut token) = (None, None, None, None, None);
+    let mut name = "ATM e2e".to_owned();
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
@@ -63,6 +66,7 @@ fn config() -> Config {
             }
             "--origin" => origin = Some(value()),
             "--user-token" => token = Some(value()),
+            "--name" => name = value(),
             other => usage(&format!("unknown argument {other}")),
         }
     }
@@ -76,6 +80,7 @@ fn config() -> Config {
         port: port.unwrap_or_else(|| usage("--port is required")),
         origin: origin.unwrap_or_else(|| usage("--origin is required")),
         user_token,
+        name,
     }
 }
 
@@ -86,6 +91,10 @@ struct Adapter {
     origin: Arc<str>,
     bearer: Arc<str>,
 }
+
+#[cfg(not(windows))]
+#[path = "../../sync/tests/support/plain_http.rs"]
+mod plain_http;
 
 /// 手机同步与派单的日志进 stderr（用例的数据，没有密钥：连接器自己抹掉 token 与空间密钥）。
 struct StderrLog;
@@ -112,6 +121,11 @@ fn main() {
         usage(&why);
     }
     let observe: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(|e| eprintln!("atm-core-e2e: {e:?}"));
+    #[cfg(windows)]
+    let transport = atm_runtime::sync::transport::native("AyanamiTaskManager/3.0.0-e2e");
+    #[cfg(not(windows))]
+    let transport: Arc<dyn atm_sync::transport::Transport> = Arc::new(plain_http::Plain);
+    let device_name = Some(c.name.clone());
     let options = Options {
         n: c.n.clone(),
         legacy: c.legacy.clone(),
@@ -132,17 +146,22 @@ fn main() {
                     .filter(|p| !p.is_empty())
                     .map(std::path::PathBuf::from)
             }),
-            transport: Arc::new(atm_runtime::sync::winhttp::WinHttp::new(
-                "AyanamiTaskManager/3.0.0-e2e",
-            )),
+            transport: transport.clone(),
             log: Arc::new(StderrLog),
             base_env: std::env::vars_os().collect(),
             comspec: std::env::var_os("ComSpec").map(std::path::PathBuf::from),
-            device_name: Some("ATM e2e".into()),
+            device_name: device_name.clone(),
             feature_wait: atm_runtime::dispatch::mobile::FEATURE_WAIT,
             track_every: atm_runtime::dispatch::dispatcher::TRACK_INTERVAL,
             // 评审派单的设置界面要能显示；评审方一律「找不到」，e2e 里不会拉起任何程序。
             resolve_reviewer: Some(Arc::new(|_| None)),
+        }),
+        // 当局域网主机时只听回环：e2e 不对外开端口，也不让防火墙弹窗。
+        desk: Some(atm_runtime::entries::Desk {
+            transport,
+            log: Arc::new(StderrLog),
+            device_name,
+            listen: Some(std::net::Ipv4Addr::LOCALHOST.into()),
         }),
         may_open: None,
     };

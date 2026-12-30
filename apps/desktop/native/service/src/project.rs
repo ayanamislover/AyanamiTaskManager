@@ -8,6 +8,8 @@
 //!   批准与恢复在同一事务；用户直接从垃圾箱恢复时结掉挂着的请求。
 //! - **垃圾箱项目不可写**（L-008）：写入流水线对项目范围的写入调用 [`require_writable`]；生命周期操作自己判定。
 
+use std::path::Path;
+
 use crate::fp::{self, JsValue};
 use crate::receipts::{self, CallKey, Candidate, NewReceipt, Rebuilt, ReceiptScope, Verdict};
 use crate::write::{Family, FpInput, Rebind, Service, WriteCtx, WriteRequest, Written, internal};
@@ -292,18 +294,189 @@ pub(crate) struct Created {
     pub generation: i64,
 }
 
+/// 待写进项目目录的 marker（C-L03：提交之后由调用方写）。
+fn marker_view(id: &str, code: &str, name: &str, directory: &str) -> Value {
+    json!({
+        "directory": directory,
+        "file": ".ayanami-task/project.json",
+        "content": { "schema_version": 1, "project_id": id, "project_code": code, "name": name },
+    })
+}
+
+/// 登记项目的目录，作为主目录。已经登记过这个目录的（那时还不是仓库）更新它。
+fn insert_path(
+    tx: &Transaction<'_>,
+    project: &str,
+    p: &PathInfo,
+    at: &str,
+) -> Result<(), DomainError> {
+    let id = store_events::ulid(tx).map_err(db)?;
+    tx.execute(
+        "UPDATE project_paths SET is_primary = 0 WHERE project_id = ?1",
+        [project],
+    )
+    .map_err(db)?;
+    tx.execute(
+        "INSERT INTO project_paths (id, project_id, path_key, canonical_path, git_common_dir, is_primary, last_seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)
+         ON CONFLICT (project_id, path_key) DO UPDATE SET canonical_path = excluded.canonical_path,
+           git_common_dir = excluded.git_common_dir, is_primary = 1, last_seen_at = excluded.last_seen_at",
+        params![id, project, path_key(&p.canonical_path), p.canonical_path, p.git_common_dir, at],
+    )
+    .map(|_| ())
+    .map_err(db)
+}
+
+/// 从另一台电脑同步来、这台还没有目录的项目 `(代码, 名字)`（ADR-021）。没开同步时是空的。
+pub(crate) fn synced_without_path(
+    tx: &Transaction<'_>,
+) -> Result<Vec<(String, String)>, DomainError> {
+    tx.prepare_cached(&format!(
+        "SELECT p.code, p.name FROM projects p WHERE p.lifecycle = 'ACTIVE' AND {SYNCED_SQL}
+            AND NOT EXISTS (SELECT 1 FROM project_paths pp WHERE pp.project_id = p.id) ORDER BY p.code"
+    ))
+    .map_err(db)?
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+    .map_err(db)?
+    .collect::<rusqlite::Result<_>>()
+    .map_err(db)
+}
+
+/// 从另一台电脑同步来的。`p` 是 `projects` 的一行。
+pub(crate) const SYNCED_SQL: &str =
+    "EXISTS (SELECT 1 FROM sync_space sp WHERE sp.state = 'ACTIVE' AND p.home_site <> sp.site)";
+
+/// 项目与目录是不是同一个名字：只比字母和数字，不分大小写（`ayanami-task-manager` 就是 `AyanamiTaskManager`）。
+/// 工作区、子目录里开工时看仓库的名字。
+pub(crate) fn named_like(code: &str, name: &str, path: &PathInfo) -> bool {
+    let plain = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let last = |p: &str| {
+        plain(
+            p.trim_end_matches(['\\', '/'])
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or_default(),
+        )
+    };
+    let repo = path.git_common_dir.as_deref().map(|d| {
+        let d = d.trim_end_matches(['\\', '/']);
+        last(d.strip_suffix(".git").unwrap_or(d))
+    });
+    let (code, name) = (plain(code), plain(name));
+    [Some(last(&path.canonical_path)), repo]
+        .into_iter()
+        .flatten()
+        .any(|d| !d.is_empty() && (d == code || d == name))
+}
+
+/// 项目在这台登记过的目录。
+pub(crate) struct Known {
+    pub dir: String,
+    /// 登记那时的仓库；那时还不是仓库的是 `None`。
+    pub git_common_dir: Option<String>,
+}
+
+impl Known {
+    /// 那里现在有没有仓库，看盘。记着的只是登记那时的样子：之后会在里面 `git init`、整个搬走、把工作区移除。
+    pub fn has_repo(&self) -> bool {
+        let dir = Path::new(&self.dir);
+        let common = self.git_common_dir.as_deref().map(Path::new);
+        dir.exists() && (common.is_some_and(Path::exists) || dir.join(".git").exists())
+    }
+
+    /// `cwd` 就是这个目录，或在它下面。
+    pub fn holds(&self, cwd: &str) -> bool {
+        Path::new(&path_key(cwd)).starts_with(path_key(&self.dir))
+    }
+}
+
+/// 主目录在前。
+pub(crate) fn known(c: &rusqlite::Connection, project: &str) -> rusqlite::Result<Vec<Known>> {
+    c.prepare_cached(
+        "SELECT canonical_path, git_common_dir FROM project_paths WHERE project_id = ?1
+         ORDER BY is_primary DESC, last_seen_at DESC",
+    )?
+    .query_map([project], |r| {
+        Ok(Known {
+            dir: r.get(0)?,
+            git_common_dir: r.get(1)?,
+        })
+    })?
+    .collect()
+}
+
+/// 这次开工凭什么把目录登记给项目。
+pub(crate) struct Claim {
+    /// 说明了是首次使用（`allow_project_create`）。
+    pub first_use: bool,
+    /// 带着原来的会话换到这个目录：照取代码的说明准备好了仓库（见 `carry`）。
+    pub moved_here: bool,
+}
+
+/// 开着同步时，把开工的目录登记给项目，返回待写的 marker。
+///
+/// - 还没登记过的：同步来的项目，目录与它同名，或者是仓库、又说明了是首次使用。在别的仓库里看一眼它的任务，不该把那个仓库占成
+///   它的目录：真正的仓库再来时，就只剩另建一个重复项目了。这台自己建的，要带着原来的会话来才登记。
+/// - 登记过的：就是这个目录、后来才有的仓库，更新。登记的那些现在都没有仓库了（空目录、搬了家、工作区移除了），说明了是首次使用
+///   就登记这个。
+pub(crate) fn bind_directory(
+    tx: &Transaction<'_>,
+    (id, code, name): (&str, &str, &str),
+    path: &PathInfo,
+    claim: &Claim,
+    at: &str,
+) -> Result<Option<Value>, DomainError> {
+    let key = path_key(&path.canonical_path);
+    let known = known(tx, id).map_err(db)?;
+    let is_here = |k: &Known| path_key(&k.dir) == key;
+    let repo = path.git_common_dir.is_some();
+    if known
+        .iter()
+        .any(|k| is_here(k) && k.git_common_dir == path.git_common_dir)
+    {
+        return Ok(None);
+    }
+    let (active, synced, taken): (bool, bool, bool) = tx
+        .query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM sync_space WHERE state = 'ACTIVE'),
+                        EXISTS (SELECT 1 FROM projects p WHERE p.id = ?1 AND {SYNCED_SQL}),
+                        EXISTS (SELECT 1 FROM project_paths WHERE project_id <> ?1
+                                   AND (path_key = ?2 OR (?3 IS NOT NULL AND git_common_dir = ?3)))"
+            ),
+            params![id, key, path.git_common_dir],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(db)?;
+    if !active || taken {
+        return Ok(None);
+    }
+    let bind = if known.is_empty() {
+        synced && named_like(code, name, path)
+            || repo && claim.first_use && (synced || claim.moved_here)
+    } else {
+        // 看盘放在最后：登记的目录在没接上的盘上时要等一阵。
+        repo && (known.iter().any(is_here) || claim.first_use && !known.iter().any(Known::has_repo))
+    };
+    if !bind {
+        return Ok(None);
+    }
+    insert_path(tx, id, path, at)?;
+    Ok(Some(marker_view(id, code, name, &path.canonical_path)))
+}
+
 impl Created {
-    /// 回执里的项目与待写的 marker（C-L03：提交之后由调用方写）。
+    /// 回执里的项目与待写的 marker。
     pub fn view(&self, path: Option<&PathInfo>) -> Value {
         json!({
             "project": { "id": self.id, "code": self.code, "name": self.name, "lifecycle": "ACTIVE", "version": 0 },
             "sourcePath": path.map(|p| p.canonical_path.clone()),
-            "marker": path.map(|p| json!({
-                "directory": p.canonical_path,
-                "file": ".ayanami-task/project.json",
-                "content": { "schema_version": 1, "project_id": self.id, "project_code": self.code, "name": self.name },
-                "gitExclude": ".ayanami-task/",
-            })),
+            "marker": path.map(|p| marker_view(&self.id, &self.code, &self.name, &p.canonical_path)),
         })
     }
 }
@@ -436,13 +609,7 @@ pub(crate) fn create_tx(
         .map_err(db)?;
     }
     if let Some(p) = &s.path {
-        let path_id = store_events::ulid(tx).map_err(db)?;
-        tx.execute(
-            "INSERT INTO project_paths (id, project_id, path_key, canonical_path, git_common_dir, is_primary, last_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)",
-            params![path_id, id, path_key(&p.canonical_path), p.canonical_path, p.git_common_dir, at],
-        )
-        .map_err(db)?;
+        insert_path(tx, &id, p, at)?;
     }
     store_events::append_global(
         tx,
@@ -889,7 +1056,7 @@ impl Service {
             .reason("PURGE_SYNC_ENABLED"),
             PurgeError::DeskSynced => DomainError::new(
                 ErrorCode::PROJECT_LIFECYCLE_CONFLICT,
-                "这个项目还在多台电脑同步中，不能永久删除。要删除，先退出多台电脑同步（注意：当前版本退出之后暂时不能重新加入）",
+                "这个项目还在多台电脑同步中，不能永久删除。要删除，先在两台电脑上都退出多台电脑同步，删完再重新连接",
             )
             .reason("PURGE_DESK_SYNCED"),
             PurgeError::CleanupPending(message) => DomainError::new(
@@ -1157,12 +1324,7 @@ impl Service {
                     "project": project_view(&p),
                     "path": canonical,
                     "primary": primary,
-                    "marker": {
-                        "directory": canonical,
-                        "file": ".ayanami-task/project.json",
-                        "content": { "schema_version": 1, "project_id": p.id, "project_code": p.code, "name": p.name },
-                        "gitExclude": ".ayanami-task/",
-                    },
+                    "marker": marker_view(&p.id, &p.code, &p.name, &canonical),
                 }))
             },
         )

@@ -147,11 +147,13 @@ dependencies = [
  "atm-install-state",
  "atm-runtime",
  "atm-store",
+ "atm-sync",
  "atm-ui-bridge",
  "atm-vault",
  "axum",
  "serde_json",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -186,6 +188,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "atm-host-mac"
+version = "0.0.0"
+dependencies = [
+ "atm-agents",
+ "atm-build-support",
+ "atm-domain",
+ "atm-install-state",
+ "atm-jobs",
+ "atm-locale",
+ "atm-runtime",
+ "atm-service",
+ "atm-store",
+ "atm-sync",
+ "atm-ui-bridge",
+ "atm-vault",
+ "block2",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-user-notifications",
+ "png",
+ "serde_json",
+ "sha2",
+ "tao",
+ "tray-icon",
+ "wry",
+ "zeroize",
+]
+
+[[package]]
 name = "atm-http"
 version = "0.0.0"
 dependencies = [
@@ -207,6 +240,7 @@ name = "atm-install-state"
 version = "0.0.0"
 dependencies = [
  "atm-locale",
+ "libc",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
@@ -227,6 +261,19 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "atm-lan-relay"
+version = "0.0.0"
+dependencies = [
+ "atm-sync-protocol",
+ "axum",
+ "libc",
+ "rusqlite",
+ "serde_json",
+ "socket2",
+ "tokio",
 ]
 
 [[package]]
@@ -319,6 +366,7 @@ dependencies = [
  "atm-install-state",
  "atm-sync-model",
  "atm-sync-protocol",
+ "libc",
  "rusqlite",
  "serde_json",
  "sha2",
@@ -330,11 +378,14 @@ dependencies = [
 name = "atm-sync"
 version = "0.0.0"
 dependencies = [
+ "aes-gcm",
  "atm-domain",
+ "atm-lan-relay",
  "atm-service",
  "atm-store",
  "atm-sync-protocol",
  "atm-vault",
+ "libc",
  "rusqlite",
  "serde_json",
  "url",
@@ -2218,6 +2269,8 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
 dependencies = [
+ "bitflags 2.13.2",
+ "block2",
  "objc2",
  "objc2-foundation",
 ]

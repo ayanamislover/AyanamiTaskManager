@@ -4,7 +4,7 @@
 //! 这里只决定「发什么」，弹 toast、画菜单由宿主做（[`Observation`] 交给宿主给的回调）。
 //!
 //! 规则（去重与范围同 2.0，发哪些在 3.9 改过）：
-//! - 方式（`notification.mode`）：OFF 什么都不发；ALL 发全部六种；CRITICAL 只发要用户动手的：等用户回复的
+//! - 方式（`notification.mode`）：OFF 什么都不发；ALL 发全部七种；CRITICAL 只发要用户动手的：等用户回复的
 //!   `work.waiting`、`work.blocked`、搁置到日子的 `work.due`、`agent.recovered_stale`、`backup.failed`。
 //! - `agent.recovered_stale` 只在那个会话名下还有做到一半的任务时才发，说的是哪个任务。会话闲置两小时就会被
 //!   回收，绝大多数手里什么都没有，逐个弹「异常退出」只会让人不再看通知。
@@ -31,7 +31,8 @@ pub const DEDUP_RETENTION: Duration = Duration::from_secs(60 * 60);
 /// 一轮最多读几页（每页 [`OBSERVE_MAX`] 条）；读不完的下一轮立刻接着读。
 const PAGES_PER_STEP: usize = 20;
 
-const SUPPORTED: [&str; 6] = [
+const SUPPORTED: [&str; 7] = [
+    "work.assigned",
     "work.due",
     "work.waiting",
     "work.blocked",
@@ -57,13 +58,14 @@ pub fn should_notify(mode: &str, kind: &str, asks_user: bool) -> bool {
 /// 标题按宿主进程的当前语言（ADR-018）：切换语言之后的下一条通知就是新语言。
 fn project_title(kind: &str, asks_user: bool) -> Option<&'static str> {
     use crate::i18n::{
-        NOTICE_ASKS_USER, NOTICE_BLOCKED, NOTICE_COMPLETED, NOTICE_DUE, NOTICE_LEFT_UNFINISHED,
-        NOTICE_WAITING,
+        NOTICE_ASKS_USER, NOTICE_ASSIGNED, NOTICE_BLOCKED, NOTICE_COMPLETED, NOTICE_DUE,
+        NOTICE_LEFT_UNFINISHED, NOTICE_WAITING,
     };
     Some(
         match kind {
             "work.waiting" if asks_user => NOTICE_ASKS_USER,
             "work.waiting" => NOTICE_WAITING,
+            "work.assigned" => NOTICE_ASSIGNED,
             "work.blocked" => NOTICE_BLOCKED,
             "work.due" => NOTICE_DUE,
             "work.completed" => NOTICE_COMPLETED,
@@ -205,8 +207,10 @@ impl Observer {
                 if !should_notify(mode, &event.kind, event.asks_user) {
                     return None;
                 }
-                if matches!(event.kind.as_str(), "agent.recovered_stale" | "work.due")
-                    && event.task.is_none()
+                if matches!(
+                    event.kind.as_str(),
+                    "agent.recovered_stale" | "work.due" | "work.assigned"
+                ) && event.task.is_none()
                 {
                     return None;
                 }

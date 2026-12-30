@@ -17,7 +17,6 @@ pub mod handoff;
 #[cfg(windows)]
 pub mod ipc;
 pub mod keepalive;
-#[cfg(windows)]
 pub mod procs;
 pub mod repair;
 #[cfg(windows)]
@@ -270,8 +269,18 @@ pub fn data_dir() -> Result<PathBuf, String> {
             return std::path::absolute(PathBuf::from(value)).map_err(|error| error.to_string());
         }
     }
-    let local = std::env::var_os("LOCALAPPDATA").ok_or("ATM_DATA_DIRECTORY_UNAVAILABLE")?;
-    Ok(PathBuf::from(local).join("AyanamiTaskManager"))
+    Ok(app_data()?.join("AyanamiTaskManager"))
+}
+
+/// 各程序放数据的目录：`%LOCALAPPDATA%`；macOS 是 `~/Library/Application Support`。
+pub fn app_data() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let found = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let found = std::env::home_dir()
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join("Library").join("Application Support"));
+    found.ok_or_else(|| "ATM_DATA_DIRECTORY_UNAVAILABLE".into())
 }
 
 /// 会拼进路径的名字（txn、generation、封存目录名）：1–128 个 ASCII 字母、数字或 `-`，也不是 Windows 的保留设备名。

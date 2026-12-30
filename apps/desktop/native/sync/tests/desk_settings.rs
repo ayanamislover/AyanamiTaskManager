@@ -14,6 +14,7 @@ use atm_domain::work::Operation;
 use atm_service::work::{PatchItem, Target};
 use atm_sync::desk_admin::{DeskAdmin, DeskAdminOptions, public_error};
 use atm_sync::errors::Failure;
+use atm_sync::relay::{RelayError, RelayErrorCode};
 use atm_sync::secrets::{Dpapi, DpapiSecretStore, SecretName};
 use atm_sync::transport::{Cancel, HttpRequest, HttpResponse, NetFailure, Transport};
 use serde_json::Value;
@@ -29,6 +30,7 @@ fn manual(w: &World, relay: &MemoryRelay, name: &str) -> DeskAdmin {
         app_version: "3.0.0-test".into(),
         device_name: Some(name.into()),
         poll: Some(Duration::from_secs(600)),
+        listen: None,
     })
 }
 
@@ -112,9 +114,9 @@ fn public_errors_keep_the_codes_the_settings_page_reads() {
     assert!(!message.contains("扫码"), "{message}");
     let (status, code, _) = public_error(&da.leave(&user()).unwrap_err());
     assert_eq!((status, code.as_str()), (409, "DESK_NOT_ENABLED"));
-    let full = Failure::Relay(atm_sync::relay::RelayError {
+    let full = Failure::Relay(RelayError {
         status: 507,
-        code: atm_sync::relay::RelayErrorCode::InsufficientStorage,
+        code: RelayErrorCode::InsufficientStorage,
         message: format!("full {TOKEN}"),
         retry_after: None,
         current: None,
@@ -122,6 +124,11 @@ fn public_errors_keep_the_codes_the_settings_page_reads() {
     let (status, code, message) = public_error(&full);
     assert_eq!((status, code.as_str()), (507, "DESK_QUOTA_FULL"));
     assert!(!message.contains(TOKEN), "{message}");
+    // 单独的码：英文界面按码取文案，混进 DESK_RELAY_FAILED 就成了「稍后再试」。
+    let cannot = RelayError::local(RelayErrorCode::Unsupported);
+    let (status, code, message) = public_error(&Failure::Relay(cannot.clone()));
+    assert_eq!((status, code.as_str()), (409, "DESK_RELAY_UNSUPPORTED"));
+    assert_eq!(message, cannot.message);
 }
 
 fn conflicts_holding(w: &World, needle: &str) -> Vec<String> {
@@ -324,6 +331,7 @@ fn over(w: &World, transport: &Faulty, name: &str) -> DeskAdmin {
         app_version: "3.0.0-test".into(),
         device_name: Some(name.into()),
         poll: Some(Duration::from_secs(600)),
+        listen: None,
     })
 }
 

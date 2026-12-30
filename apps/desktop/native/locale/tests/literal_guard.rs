@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 /// 扫描面：`(crate 目录, 只扫这些文件；空 = 整个 src)`。
 const SCANNED: &[(&str, &[&str])] = &[
     ("host", &[]),
+    ("host-mac", &[]),
     ("launcher", &[]),
     ("setup", &[]),
     ("cli", &[]),
@@ -359,6 +360,9 @@ fn the_surface_check_catches_a_moved_scan_root() {
 /// 各 crate 的 `i18n.rs` 里每个带参数的 `pub fn` 都在它自己的测试 `samples()` 里出现（ADR-018 第 5 节）：
 /// 两种语言下都渲染过一遍，英文不混中文、中文不为空由那个测试断言。
 fn functions_missing_from_samples(source: &str) -> Vec<String> {
+    if !source.contains("pub fn ") {
+        return Vec::new();
+    }
     let Some(at) = source.find("fn samples(") else {
         return vec!["<no samples()>".into()];
     };

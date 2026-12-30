@@ -1301,6 +1301,10 @@ fn walk(root: &Path, dir: &Path, f: &mut dyn FnMut(&Path, &str) -> Result<()>) -
     let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
+        // Finder 打开过的目录里会多出它：不是附件，不能让完好的备份对不上清单。
+        if cfg!(not(windows)) && e.file_name() == ".DS_Store" {
+            continue;
+        }
         let path = e.path();
         let meta = fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() || is_reparse_point(&meta) {

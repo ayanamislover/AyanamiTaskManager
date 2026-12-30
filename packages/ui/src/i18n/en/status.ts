@@ -25,6 +25,7 @@ export const status: Messages<typeof zh> = {
     OFF_TRACK: "Off track",
     UNKNOWN: "Unknown",
     ONLINE: "Online",
+    REMOTE: "On another computer",
     CLOSED: "Closed",
     PRIMARY: "Primary agent",
     SUBAGENT: "Subagent",

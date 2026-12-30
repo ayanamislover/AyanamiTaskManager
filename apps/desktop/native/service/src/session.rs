@@ -10,6 +10,8 @@ use crate::fp::{self, JsValue};
 use crate::ops::Target as Branch;
 use crate::receipts::{self, CallKey, Candidate, NewReceipt, Rebuilt, ReceiptScope, Verdict};
 use crate::work::Target;
+use crate::work::core::{NewProgress, Work};
+use crate::work::shelf::SHELVED_SQL;
 use crate::write::{
     Author, Family, FpInput, Rebind, Service, SessionRef, WriteCtx, WriteRequest, Written, internal,
 };
@@ -29,7 +31,7 @@ pub const BEGIN_OPERATION: &str = "session.recover-or-begin";
 pub const END_OPERATION: &str = "session.end";
 pub const FORCE_CLOSE_OPERATION: &str = "session.force-close";
 
-fn now() -> Timestamp {
+pub(crate) fn now() -> Timestamp {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
@@ -1119,17 +1121,30 @@ fn reattach(c: &mut Ctx<'_>, b: &Begin, s: &SessionRow) -> Result<(), DomainErro
         return Err(internal("不能接回另一台电脑上的 session"));
     }
     c.tx.execute(
+        // 指明了会话、目录却变了的，是中途换了工作区：之后交出去、收工时看的是新的那个。
         "UPDATE agent_sessions SET heartbeat_at = ?3, updated_at = ?3, connection_state = 'ONLINE',
-           client_identity = COALESCE(?4, client_identity)
+           client_identity = COALESCE(?4, client_identity), cwd = COALESCE(?5, cwd)
          WHERE project_id = ?1 AND id = ?2 AND origin_site IS NULL",
-        params![c.project, s.id, c.at, b.client_identity],
+        params![c.project, s.id, c.at, b.client_identity, b.req.cwd],
     )
     .map_err(db)?;
+    if b.req.cwd.is_some() && b.req.cwd != s.cwd {
+        // 在哪个仓库也跟着换；新目录不在仓库里就是没有，不能留着原来的。
+        c.tx.execute(
+            "UPDATE agent_sessions SET git_branch = NULL, git_head = NULL, git_repo_root = NULL, worktree_root = NULL,
+               git_common_dir = NULL, git_is_linked_worktree = NULL, git_detached = NULL, git_dirty = NULL
+             WHERE project_id = ?1 AND id = ?2",
+            [c.project, &s.id],
+        )
+        .map_err(db)?;
+        let git = b.req.git.clone().unwrap_or_default();
+        apply_git(c.tx, c.project, &s.id, &git, &c.at)?;
+    }
     let payload = json!({
         "agentId": s.agent,
         "displayName": b.display,
         "role": s.role,
-        "cwd": s.cwd,
+        "cwd": b.req.cwd.as_ref().or(s.cwd.as_ref()),
         "threadId": s.thread,
     });
     c.emit("agent.resumed", &s.agent, &s.id, &payload)
@@ -1334,6 +1349,21 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
         .detail("current_generation", generation));
     }
 
+    // 登记目录，以后不带 project 也认得（ADR-021）。
+    let bound = match (&created, here(b)) {
+        (None, Some(path)) => crate::project::bind_directory(
+            tx,
+            (&project.id, &project.code, &project.name),
+            &path,
+            &crate::project::Claim {
+                first_use: b.req.allow_project_create,
+                moved_here: b.req.session.is_some(),
+            },
+            &at_iso,
+        )?,
+        _ => None,
+    };
+
     let mut c = Ctx {
         tx,
         project: &project.id,
@@ -1398,6 +1428,10 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
         result["sourcePath"] = view["sourcePath"].clone();
         result["marker"] = view["marker"].clone();
     }
+    if let Some(marker) = bound {
+        result["sourcePath"] = marker["directory"].clone();
+        result["marker"] = marker;
+    }
     if !candidates.is_empty() {
         // R11 P1-3：拿不准接哪个时不阻塞开工，列出来由 Agent 指名（带 predecessor_session_id 再 begin 一次）。
         // ATM-T-1210：只给 id 时 Agent 认不出哪个是压缩前的自己，附上最后活动时间和它持有过的任务。
@@ -1446,6 +1480,82 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
 fn db_json(e: serde_json::Error) -> DomainError {
     internal(e)
 }
+
+/// 这次开工的目录；目录不存在时是 `None`（`path_key` 只在 realpath 成功时有）。
+fn here(b: &Begin) -> Option<crate::project::PathInfo> {
+    let s = &b.req.selector;
+    s.path_key.as_ref()?;
+    Some(crate::project::PathInfo {
+        canonical_path: s.canonical_path.clone()?,
+        git_common_dir: s.git_common_dir.clone(),
+    })
+}
+
+/// 有同步来、这台还没有目录的项目时，先认领，不另建（ADR-021）：建出来的重复项目下一轮就同步回另一台了。
+/// 真要新建就写 `mode:"project"` 加 `allow_project_create:true`。
+fn claim_synced_first(tx: &Transaction<'_>, b: &Begin) -> Result<(), DomainError> {
+    let synced = crate::project::synced_without_path(tx)?;
+    if synced.is_empty() {
+        return Ok(());
+    }
+    const NEW: &str = "确实是另一个新项目时，加 mode:\"project\" 与 allow_project_create:true";
+    let same: Vec<&(String, String)> = here(b).map_or_else(Vec::new, |path| {
+        synced
+            .iter()
+            .filter(|(code, name)| crate::project::named_like(code, name, &path))
+            .collect()
+    });
+    let list = |items: &[&(String, String)]| {
+        items
+            .iter()
+            .take(SYNCED_SHOWN)
+            .map(|(code, name)| format!("{code}「{name}」"))
+            .collect::<Vec<_>>()
+            .join("、")
+    };
+    let (message, next) = match same.as_slice() {
+        [(code, name)] => (
+            format!(
+                "这个目录看起来是从另一台电脑同步来的项目 {code}「{name}」：带 project:\"{code}\" 再来一次，就把目录登记给它。{NEW}"
+            ),
+            Some(code),
+        ),
+        [] => (
+            format!(
+                "有从另一台电脑同步来、这台还没有目录的项目：{}{}。这里是其中一个，就带 project 与 allow_project_create:true 再来一次，把目录登记给它。{NEW}",
+                list(&synced.iter().collect::<Vec<_>>()),
+                if synced.len() > SYNCED_SHOWN {
+                    " 等"
+                } else {
+                    ""
+                },
+            ),
+            None,
+        ),
+        many => (
+            format!(
+                "有几个同步来的项目与这个目录同名：{}。挑一个带 project 再来一次。{NEW}",
+                list(many)
+            ),
+            None,
+        ),
+    };
+    let codes: Vec<&str> = synced.iter().map(|(code, _)| code.as_str()).collect();
+    let e = DomainError::new(ErrorCode::PROJECT_REQUIRED, message)
+        .reason("SYNCED_PROJECT_UNBOUND")
+        .detail("reason", "SYNCED_PROJECT_UNBOUND")
+        .detail("synced_projects", codes);
+    Err(match next {
+        Some(code) => e.detail(
+            "next",
+            json!({ "operation": "begin", "agent_id": b.agent, "cwd": b.req.cwd, "project": code }),
+        ),
+        None => e,
+    })
+}
+
+/// 报错里最多点几个同步来的项目。
+const SYNCED_SHOWN: usize = 10;
 
 enum Unmatched {
     /// ③ 的 quick task，或调用索引的重放。
@@ -1549,6 +1659,9 @@ fn unmatched(
             receipt_id,
             rebound_to: None,
         }));
+    }
+    if !(b.req.allow_project_create && mode == "project") {
+        claim_synced_first(tx, b)?;
     }
     if !b.req.allow_project_create {
         check_target(b, &Branch::None)?;
@@ -1666,6 +1779,8 @@ pub struct EndRequest {
     pub retirement_reason: Option<String>,
     /// 非 REPLAY 时在同一事务里先写 git 上下文（02 §2.6 第 2 步）。
     pub git: Option<GitContext>,
+    /// 收工时这个项目的代码在什么状态（不一定是会话的目录）；没开同步、手上没有做到一半的任务时不看。
+    pub code: Option<crate::work::GitFacts>,
 }
 
 fn end_fp(r: &EndRequest, family: Family) -> Option<JsValue> {
@@ -1710,6 +1825,61 @@ fn validate_end(r: &EndRequest) -> Result<(), DomainError> {
 
 /// 收工时没写下一步，交接里填的那句：等于没说。
 pub(crate) const DEFAULT_NEXT: &str = "继续当前任务";
+
+/// 收工的话写成任务的一条进度（ADR-021）：交接只认同一台的同一个目录，另一台看的是进度。
+/// 合起来不超过一条进度的长度；放不下时先截总结，下一步更要紧。
+pub(crate) fn closing_note(summary: &str, next: &str) -> String {
+    use crate::work::assign::{NOTE_CHARS, shorten};
+    if next.is_empty() || next == DEFAULT_NEXT {
+        return summary.to_owned();
+    }
+    let next = shorten(next, NOTE_CHARS / 2);
+    let summary = shorten(summary, NOTE_CHARS - 5 - next.chars().count());
+    format!("{summary}\n下一步：{next}")
+}
+
+/// 开着同步时，给还领着、开过工的任务各记一条收工的话。用户搁着的不动：记了就把它叫回来了。
+fn tell_the_other_computer(
+    tx: &Transaction<'_>,
+    ctx: &WriteCtx,
+    session: &str,
+    note: &str,
+    next: &[String],
+) -> Result<(), DomainError> {
+    if crate::sites::me(tx).map_err(db)?.is_none() {
+        return Ok(());
+    }
+    let mut w = Work::open(tx, ctx)?;
+    let open: Vec<String> = tx
+        .prepare(&format!(
+            "SELECT id FROM work_items w WHERE project_id = ?1 AND claimed_by_session_id = ?2
+               AND status NOT IN ('CLAIMED', 'DONE', 'CANCELLED') AND NOT {SHELVED_SQL} ORDER BY local_no"
+        ))
+        .map_err(db)?
+        .query_map([w.project.as_str(), session], |r| r.get(0))
+        .map_err(db)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db)?;
+    for id in open {
+        let task = w.load(&id)?;
+        let key = w.task_key(&task);
+        w.add_progress(
+            &task,
+            &key,
+            &NewProgress {
+                summary: note,
+                percent: None,
+                bucket: None,
+                completed: json!([]),
+                next: json!(next),
+                blocker: None,
+                evidence: json!([]),
+                worked: true,
+            },
+        )?;
+    }
+    Ok(())
+}
 
 /// 释放 session 持有的领取（end、强制关闭共用；02 §2.6、§2.8；00 02 C-06：CLAIMED 回 READY 时连 assignee 一起清）。
 /// 返回释放的任务 `(key, version)`。
@@ -1992,9 +2162,20 @@ fn end_action(tx: &Transaction<'_>, ctx: &WriteCtx, r: &EndRequest) -> Result<Va
         apply_git(tx, project, &session, g, &at)?;
     }
     let pause = matches!(r.outcome, Outcome::Paused | Outcome::Retired);
+    let next: Vec<String> = r.next.iter().map(|n| js_trim(n).to_owned()).collect();
     // S-013：paused / retired 给未完成的领取写交接，与 release_claims 互相独立。
     let mut handoffs = 0;
+    let mut code_left = None;
     if pause {
+        let next_action = next.first().map_or(DEFAULT_NEXT, String::as_str);
+        let mut note = closing_note(js_trim(&r.summary), next_action);
+        // 代码只随 `assign` 走：直接收工、换到另一台接着做时，那台要看得出还有一半在这台上。
+        code_left = r.code.as_ref().and_then(crate::work::GitFacts::only_here);
+        if let (Some(code), Some(sites)) = (&code_left, crate::sites::Sites::load(tx).map_err(db)?)
+        {
+            note += &format!("\n{code}，只在 {} 上", sites.name(sites.me));
+        }
+        tell_the_other_computer(tx, ctx, &session, &note, &next)?;
         let seq: i64 = tx
             .query_row(
                 "SELECT project_seq FROM projects WHERE id = ?1",
@@ -2012,10 +2193,6 @@ fn end_action(tx: &Transaction<'_>, ctx: &WriteCtx, r: &EndRequest) -> Result<Va
             .map_err(db)?
             .collect::<rusqlite::Result<_>>()
             .map_err(db)?;
-        let next_action = r
-            .next
-            .first()
-            .map_or(DEFAULT_NEXT.to_owned(), |n| js_trim(n).to_owned());
         for item in open {
             let id = store_events::ulid(tx).map_err(db)?;
             tx.execute(
@@ -2046,7 +2223,6 @@ fn end_action(tx: &Transaction<'_>, ctx: &WriteCtx, r: &EndRequest) -> Result<Va
         ("EXPLICIT_END", None)
     };
     close(tx, project, &session, reason, retirement.as_deref(), &at)?;
-    let next: Vec<String> = r.next.iter().map(|n| js_trim(n).to_owned()).collect();
     let seq = system_event(
         tx,
         project,
@@ -2061,6 +2237,7 @@ fn end_action(tx: &Transaction<'_>, ctx: &WriteCtx, r: &EndRequest) -> Result<Va
         "session": session,
         "handoffs": handoffs,
         "releasedItems": released,
+        "codeLeft": code_left,
         "sequence": seq,
     }))
 }
@@ -2309,6 +2486,8 @@ impl Service {
                 .collect();
             self.metrics_signal(&target.project_id, released, false);
         }
+        // 收工之后多半就关机，另一台要能马上接着做。
+        self.sync_soon();
         Ok(written)
     }
 

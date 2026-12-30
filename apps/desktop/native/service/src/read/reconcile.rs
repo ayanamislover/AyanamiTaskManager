@@ -18,6 +18,7 @@
 use super::codec::js_len;
 use super::views::PRIORITY_RANK_SQL;
 use super::{Ctx, db, field};
+use crate::sites::ELSEWHERE_SQL;
 use crate::write::Service;
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
@@ -65,6 +66,8 @@ struct Task {
     reported_progress: Option<f64>,
     last_progress: Option<String>,
     shelved: bool,
+    /// 归别的电脑做（ADR-021）。
+    elsewhere: bool,
 }
 
 struct Session {
@@ -228,7 +231,8 @@ fn load(c: &Ctx<'_>) -> Result<Loaded, DomainError> {
                     (SELECT u.summary FROM progress_updates u WHERE u.project_id = w.project_id AND u.work_item_id = w.id
                       ORDER BY u.created_at DESC, u.id DESC LIMIT 1),
                     EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id
-                              AND sh.work_item_id = w.id AND sh.state = 'SHELVED')
+                              AND sh.work_item_id = w.id AND sh.state = 'SHELVED'),
+                    {ELSEWHERE_SQL}
                FROM work_items w WHERE w.project_id = ?1
               ORDER BY {rank}, w.sort_key, w.created_at, w.local_no"
         ))
@@ -252,6 +256,7 @@ fn load(c: &Ctx<'_>) -> Result<Loaded, DomainError> {
                 reported_progress: r.get(12)?,
                 last_progress: r.get(13)?,
                 shelved: r.get(14)?,
+                elsewhere: r.get(15)?,
             })
         })
         .map_err(db)?
@@ -259,7 +264,9 @@ fn load(c: &Ctx<'_>) -> Result<Loaded, DomainError> {
         .map_err(db)?;
     let mut stmt =
         c.tx.prepare(
-            "SELECT s.id, s.agent_id, COALESCE(a.display_name, s.agent_id), s.connection_state,
+            "SELECT s.id, s.agent_id, COALESCE(a.display_name, s.agent_id),
+                    CASE WHEN s.origin_site IS NOT NULL AND s.connection_state = 'ONLINE' THEN 'REMOTE'
+                         ELSE s.connection_state END,
                     s.heartbeat_at, s.closed_at
                FROM agent_sessions s
                LEFT JOIN agents a ON a.project_id = s.project_id AND a.id = s.agent_id
@@ -373,6 +380,17 @@ fn classify(
             present_session(session),
         );
     }
+    // 交给别的电脑了，由那台接。
+    if t.elsewhere && !terminal {
+        return item(
+            "ACTIVE",
+            "assigned_to_another_computer",
+            Some(&t.updated_at),
+            "已交给另一台电脑；要在这台做时先 assign_to:\"here\"。",
+            Vec::new(),
+            present_session(session),
+        );
+    }
     if lease_expired && session.is_some_and(|s| s.connection_state == "ONLINE") {
         return item(
             "LEASE_EXPIRED_ONLINE",
@@ -383,11 +401,14 @@ fn classify(
             present_session(session),
         );
     }
-    if lease_expired && session.is_none_or(|s| s.connection_state == "CLOSED") {
-        let reason = if session.is_some() {
-            "session_closed_and_lease_expired"
-        } else {
-            "claim_session_missing_and_lease_expired"
+    // 别的电脑的会话（REMOTE）看不出在不在，过期了就算停下了。
+    if lease_expired
+        && session.is_none_or(|s| matches!(s.connection_state.as_str(), "CLOSED" | "REMOTE"))
+    {
+        let reason = match session.map(|s| s.connection_state.as_str()) {
+            None => "claim_session_missing_and_lease_expired",
+            Some("REMOTE") => "session_on_another_computer_and_lease_expired",
+            Some(_) => "session_closed_and_lease_expired",
         };
         return item(
             "STALLED",
@@ -451,8 +472,9 @@ fn verified_paths(root: &Path, acceptance: &[String]) -> Option<Vec<String>> {
         return None;
     }
     for p in &explicit {
-        // canonicalize 给的根是 verbatim 路径（`\\?\` 前缀），其中 `/` 不算分隔符：先统一成本机分隔符。
-        let lexical = normalize(&root.join(p.replace('/', std::path::MAIN_SEPARATOR_STR)));
+        // 先统一成本机分隔符：Windows 上 canonicalize 给的根是 verbatim 路径（`\\?\` 前缀），其中 `/` 不算分隔符；
+        // macOS 上 `\` 不算，而任务可能是在 Windows 那台写的。
+        let lexical = normalize(&root.join(p.replace(['/', '\\'], std::path::MAIN_SEPARATOR_STR)));
         if !lexical.starts_with(root) {
             return None;
         }

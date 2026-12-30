@@ -8,6 +8,10 @@ import { describe, expect, it, vi } from "vitest";
 import { DispatchPanel } from "../src/features/dispatch-panel.js";
 import { zhCN } from "../src/i18n/catalog.js";
 import { MobileSyncPanel } from "../src/features/mobile-sync-panel.js";
+import {
+  REVIEW_DISPATCH_QUERY_KEY,
+  ReviewDispatchPanel,
+} from "../src/features/review-dispatch-panel.js";
 import { TaskDispatchBadge, TaskDispatchButton } from "../src/features/task-dispatch.js";
 
 const featureRoot = join(process.cwd(), "packages", "ui", "src", "features");
@@ -63,6 +67,32 @@ function render(element: ReactElement, data: Array<[readonly unknown[], unknown]
 
 const syncPanel = (status: SyncStatus) =>
   render(createElement(MobileSyncPanel, { client, notify: vi.fn() }), [[["sync-status"], status]]);
+
+describe("宿主不带的功能（Mac）", () => {
+  const settle = async (Panel: typeof MobileSyncPanel | typeof DispatchPanel, reason: string) => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false } },
+    });
+    const missing = Object.assign(new Error("没有"), { status: 404, reason });
+    for (const queryKey of [["sync-status"], ["dispatch-status"], REVIEW_DISPATCH_QUERY_KEY]) {
+      await queryClient.prefetchQuery({ queryKey, queryFn: () => Promise.reject(missing) });
+    }
+    return renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(Panel, { client, notify: vi.fn() }),
+      ),
+    );
+  };
+
+  it("手机同步、自动开工、自动评审三块整块不画；起不来的仍然画出来说一声", async () => {
+    for (const Panel of [MobileSyncPanel, DispatchPanel, ReviewDispatchPanel]) {
+      expect(await settle(Panel as typeof MobileSyncPanel, "NOT_ENABLED")).toBe("");
+      expect(await settle(Panel as typeof MobileSyncPanel, "START_FAILED")).toContain("<section");
+    }
+  });
+});
 
 describe("手机同步面板", () => {
   it("未配置：说明自带服务器、四个字段、token 是密码框、测试连接与保存并启用", () => {

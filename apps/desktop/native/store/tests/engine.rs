@@ -970,8 +970,9 @@ fn shutdown_during_a_restart_waits_it_out_and_truncate_reports_the_reader() {
         done_rx.recv_timeout(MS(300)).is_err(),
         "shutdown returned while the RESTART was still waiting for the reader"
     );
+    // 关闭之前还可能再等一两轮 RESTART，每轮最多 5 s：平时共 10 s，CI 上忙的时候到过 15 s。
     done_rx
-        .recv_timeout(Duration::from_secs(15))
+        .recv_timeout(Duration::from_secs(60))
         .expect("shutdown must not hang behind a reader");
     for t in tickets {
         match t.wait_timeout(Duration::from_secs(10)) {

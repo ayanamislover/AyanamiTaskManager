@@ -596,6 +596,10 @@ fn g_wait(_: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
 /// 参数错误（服务层报的，例如某个 operation 不收的字段）：问题全是该去掉的参数时，给去掉它们的同一调用；
 /// 否则指向缺的、写错的那个参数。
 fn g_invalid_argument(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Option<Fix> {
+    // 同步只有用户能开：换哪个 assign_to 都一样。
+    if e.reason == Some("SYNC_OFF") {
+        return Some(ask_user(e));
+    }
     let problems: Vec<(&str, &str)> = e
         .details
         .get("problems")
@@ -1212,8 +1216,23 @@ fn g_project_not_found(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Opt
     Some(add_param(ctx, "project", &e.message))
 }
 
+/// 另一台电脑还领着的：等领取过期再拿过来。其余按服务给的下一步。
+fn g_claimed(e: &DomainError, ctx: &Ctx<'_>, s: Option<&Value>) -> Option<Fix> {
+    if let Some(ms) = e.details.get("retry_after_ms").and_then(Value::as_u64) {
+        return Some(Fix::Wait {
+            retry_after_ms: ms,
+            call: next_call(e, ctx),
+        });
+    }
+    g_next(e, ctx, s)
+}
+
 fn g_project_required(e: &DomainError, ctx: &Ctx<'_>, s: Option<&Value>) -> Option<Fix> {
     g_next(e, ctx, s).or_else(|| {
+        // 同步来的项目里挑一个（ADR-021）。
+        if e.reason == Some("SYNCED_PROJECT_UNBOUND") {
+            return Some(add_param(ctx, "project", &e.message));
+        }
         let first = e.details.get("candidates")?.as_array()?.first()?.as_str()?;
         Some(Fix::Call {
             call: original(ctx, |m| {
@@ -1445,7 +1464,7 @@ pub static GENERATORS: &[(ErrorCode, Gen)] = {
         (C::IMMUTABLE_RECORD, g_record_not_found),
         // 领取
         (C::CLAIM_NOT_OWNED, g_next),
-        (C::TASK_ALREADY_CLAIMED, g_next),
+        (C::TASK_ALREADY_CLAIMED, g_claimed),
         (C::CLAIM_OWNER_REQUIRED, g_claim_owner),
         // 找不到
         (C::WORK_ITEM_NOT_FOUND, g_work_item_not_found),

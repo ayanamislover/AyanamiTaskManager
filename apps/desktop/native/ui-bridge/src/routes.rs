@@ -139,6 +139,10 @@ pub const UI_ROUTES: &[UiRoute] = &[
     r(138, "PUT", "/api/v1/vault/access/:code"),
     r(142, "PUT", "/api/v1/vault/groups"),
     r(144, "PATCH", "/api/v1/projects/:code"),
+    // 局域网直连（ADR-021）。
+    r(145, "POST", "/api/v1/desk/host"),
+    r(146, "POST", "/api/v1/desk/connect"),
+    r(147, "POST", "/api/v1/desk/address"),
 ];
 
 /// 路径参数：`(名字, 已解码的值)`。

@@ -19,6 +19,7 @@ use crate::launch::LaunchCommand;
 
 /// taskkill 找不到进程时的退出码。
 pub const TASKKILL_NOT_FOUND_EXIT_CODE: i32 = 128;
+#[cfg(windows)]
 const TASKKILL_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// 结束进程树的结果：系统接受了强制结束；进程本来就不在；没结束掉（`reason` 给人看）。
@@ -150,6 +151,7 @@ pub fn system32(name: &str) -> PathBuf {
     root.join("System32").join(name)
 }
 
+#[cfg(windows)]
 fn clip(text: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     crate::outcome::truncate(&flat, 200)
@@ -584,6 +586,8 @@ mod imp {
 mod imp {
     use super::*;
 
+    const UNSUPPORTED: &str = "ATM 在 macOS 上还不能自己拉起会话：请在终端里打开 Claude Code 或 Codex，让它接着做这个任务";
+
     impl Probe for Native {
         fn is_alive(&self, _pid: u32) -> bool {
             false
@@ -592,7 +596,7 @@ mod imp {
             None
         }
         fn kill_tree(&self, _pid: u32) -> KillResult {
-            KillResult::Failed("只支持 Windows".into())
+            KillResult::Failed(UNSUPPORTED.into())
         }
         fn hold(&self, _pid: u32) -> Hold<'_> {
             Hold::Gone
@@ -601,7 +605,7 @@ mod imp {
 
     impl Spawner for Native {
         fn spawn(&self, _request: &SpawnRequest<'_>) -> std::io::Result<Box<dyn Child>> {
-            Err(std::io::Error::other("只支持 Windows"))
+            Err(std::io::Error::other(UNSUPPORTED))
         }
     }
 }
@@ -687,6 +691,23 @@ mod tests {
         assert!(!missing.contains(char::REPLACEMENT_CHARACTER), "{missing}");
         assert_eq!(imp::oem(b"ERROR: 128"), "ERROR: 128");
         assert_eq!(imp::oem(b""), "");
+    }
+
+    /// 起不了会话要说清楚：派单与评审把这句话原样给用户。
+    #[cfg(not(windows))]
+    #[test]
+    fn starting_a_session_says_plainly_that_it_is_not_supported() {
+        let command = crate::launch::launch_command(Path::new("/usr/bin/true"), &[], None).unwrap();
+        let refused = Native.spawn(&SpawnRequest {
+            command: &command,
+            cwd: Path::new("/"),
+            env: &[],
+            stdout_log: Path::new("/dev/null"),
+            stderr_log: Path::new("/dev/null"),
+            stdin: b"",
+        });
+        let why = refused.err().unwrap().to_string();
+        assert!(why.contains("macOS") && why.contains("终端"), "{why}");
     }
 
     #[cfg(windows)]

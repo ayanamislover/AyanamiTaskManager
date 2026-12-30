@@ -1,6 +1,7 @@
 //! `keyring.dpapi` 的读写（规格 §3.2）：自检、原子替换、受保护 ACL、解不开即不可用。
 //! 这里的 DPAPI 是假的（异或一个用例常量）：真实 DPAPI 的往返在 `atm-runtime` 的接线用例里，带测试专用的用途。
 
+#[cfg(windows)]
 use atm_vault::acl;
 use atm_vault::keyfile::{KeyringError, KeyringFile, Sealer, self_test};
 use atm_vault::keyring::Keyring;
@@ -198,6 +199,19 @@ fn the_directory_and_the_file_carry_the_protected_acl() {
         ace_set(&acl::canonical_sddl(&acl::file_sddl(&sid)).unwrap()),
         "{plain}"
     );
+}
+
+/// 同上，权限位：只有本人能进目录、能读文件。
+#[cfg(not(windows))]
+#[test]
+fn the_directory_and_the_file_are_for_the_user_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir("mode");
+    let file = KeyringFile::new(&d.join("vault"), Box::new(Fake::default()));
+    file.save(&Keyring::empty()).unwrap();
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&d.join("vault")), 0o700);
+    assert_eq!(mode(&file.path()), 0o600);
 }
 
 /// 评审 r3 P2-02：keyring 文件有界读取。文件超过 `KEYRING_FILE_MAX`、解出的明文超过 `KEYRING_PLAIN_MAX` 都当作

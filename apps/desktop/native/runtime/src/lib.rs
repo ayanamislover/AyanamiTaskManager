@@ -11,6 +11,7 @@
 pub mod entries;
 pub mod guard;
 pub mod rng;
+#[cfg(windows)]
 pub mod vault_keys;
 
 use std::path::PathBuf;
@@ -85,6 +86,8 @@ pub struct Options {
     pub metrics_capture: bool,
     /// 手机同步与 Claude 派单（W7e）：入口发布之后在后台起。`None` 不起（独立运行时）。
     pub mobile: Option<entries::Mobile>,
+    /// 多台电脑同步（ADR-019、ADR-021）；与 `mobile` 互不依赖。`None` 不起（独立运行时）。
+    pub desk: Option<entries::Desk>,
     /// 开放入口之前问一次（写 lease 之前）：返回 false 就不开、启动以失败结束。宿主用它让「退出」与「开始开放入口」
     /// 互斥（peer W6 r9 P2-01）。`None` 一律开。
     pub may_open: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
@@ -251,6 +254,7 @@ impl Drop for Serving {
 /// 正式宿主的旧版静止判定（07 §2 第 2 条）：`L\runtime\daemon.lock` 的持有者还活着（pid 与创建时间都对得上，
 /// 与 setup 的 `service_lease` 同一口径）就不静止。旧版的宿主与 3.0 宿主共用同一把单实例互斥，
 /// 两者不会同时是主实例；这里拦的是没有宿主、单独跑着的 2.x 服务（以及 1.x 主进程，它也持有这份 lease）。
+#[cfg(windows)]
 pub fn legacy_quiesce(legacy: &std::path::Path) -> Quiesce {
     match atm_install_state::service::lease_holder(&legacy.join("runtime")) {
         Some(pid) => Quiesce::Wait(format!("the 2.x service (pid {pid}) still holds its lease")),
@@ -258,8 +262,14 @@ pub fn legacy_quiesce(legacy: &std::path::Path) -> Quiesce {
     }
 }
 
+/// 1.x、2.x 只有 Windows 版：没有要等的。
+#[cfg(not(windows))]
+pub fn legacy_quiesce(_legacy: &std::path::Path) -> Quiesce {
+    Quiesce::Quiet
+}
+
 fn now_iso() -> String {
-    atm_install_state::startup::iso_utc(atm_install_state::handoff::now_ms())
+    atm_install_state::startup::iso_utc(atm_install_state::startup::now_ms())
 }
 
 /// 启动到「入口开着」为止。判定最多绕 8 圈（隔离 → 重建 → 再判定），绕不完就是有缺陷，报失败。
@@ -370,6 +380,7 @@ fn serve(
         maintenance: o.maintenance,
         metrics_capture: o.metrics_capture,
         mobile: o.mobile.as_ref(),
+        desk: o.desk.as_ref(),
         may_open: o.may_open.as_deref(),
     })
     .map_err(BootError::Failed)?;

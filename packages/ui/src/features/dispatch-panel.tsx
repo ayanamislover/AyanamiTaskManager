@@ -27,6 +27,7 @@ import {
   dispatchStateLabel,
   dispatchStateTone,
   effortOptions,
+  featureAbsent,
   featureUnavailable,
   isActiveRun,
   modelInput,
@@ -55,6 +56,7 @@ export function DispatchPanel({
   });
   const i18n = useI18n();
   const t = i18n.t.dispatch;
+  if (featureAbsent(status.error)) return null;
   return (
     <section className="atm-panel atm-settings-dispatch" aria-labelledby="dispatch-panel-title">
       <div className="atm-panel-head">

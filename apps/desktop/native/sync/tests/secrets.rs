@@ -214,6 +214,7 @@ fn ts_vectors_replay_byte_for_byte() {
 }
 
 /// 2.x 宿主 `--dpapi` 的调用，照字面量独立写一份。`entropy` 为 `None` 时不绑定用途。
+#[cfg(windows)]
 mod legacy {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
@@ -280,6 +281,7 @@ fn write_2x(path: &Path, entries: &[(&str, String)]) {
 }
 
 #[test]
+#[cfg(windows)]
 fn secrets_the_2x_host_sealed_open_and_ours_open_there() {
     let directory = scratch("legacy-dpapi").join("sync");
     let path = directory.join(FILE_NAME);
@@ -318,6 +320,7 @@ fn secrets_the_2x_host_sealed_open_and_ours_open_there() {
 }
 
 #[test]
+#[cfg(windows)]
 fn blobs_sealed_for_another_purpose_read_as_absent() {
     let directory = scratch("other-purpose").join("sync");
     let path = directory.join(FILE_NAME);
@@ -380,7 +383,11 @@ fn a_failed_self_test_refuses_writes_and_reads_nothing() {
         let store = open(&directory);
         assert!(!store.available(), "{what}");
         assert_eq!(store.unavailable_reason(), Some(UNAVAILABLE_REASON));
-        assert!(UNAVAILABLE_REASON.contains("DPAPI"));
+        assert!(UNAVAILABLE_REASON.contains(if cfg!(windows) {
+            "DPAPI"
+        } else {
+            "sync/secrets.key"
+        }));
         let err = store
             .write(SecretName::RelayToken, "atr_plain")
             .unwrap_err();
@@ -439,6 +446,7 @@ fn a_failed_seal_writes_nothing() {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_failed_rename_leaves_no_temporary_file() {
     use std::os::windows::fs::OpenOptionsExt;
     let directory = scratch("rename-fails").join("sync");
@@ -461,6 +469,33 @@ fn a_failed_rename_leaves_no_temporary_file() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(names, [FILE_NAME]);
+}
+
+/// macOS：密钥文件与目录只有本人能读；主钥换了，旧值读作没有。
+#[test]
+#[cfg(not(windows))]
+fn secrets_on_macos_are_for_the_user_only_and_need_their_key() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = scratch("key-file").join("sync");
+    let store = DpapiSecretStore::open(&directory, Some(Dpapi));
+    assert!(store.available());
+    store.write(SecretName::RelayToken, "atr_token").unwrap();
+    assert_eq!(
+        DpapiSecretStore::open(&directory, Some(Dpapi))
+            .read(SecretName::RelayToken)
+            .as_deref(),
+        Some("atr_token")
+    );
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&directory), 0o700);
+    assert_eq!(mode(&directory.join(FILE_NAME)), 0o600);
+    assert!(
+        !std::fs::read_to_string(directory.join(FILE_NAME))
+            .unwrap()
+            .contains("atr_")
+    );
+    std::fs::remove_file(directory.join(atm_sync::dpapi::KEY_FILE)).unwrap();
+    assert_eq!(store.read(SecretName::RelayToken), None);
 }
 
 #[test]
@@ -586,6 +621,7 @@ fn an_unreadable_file_is_never_overwritten() {
         assert_eq!(left, [FILE_NAME], "{what}: no temporary file");
     }
     // 读不了（被独占打开）同样拒绝。
+    #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
         let directory = scratch("strict-locked").join("sync");

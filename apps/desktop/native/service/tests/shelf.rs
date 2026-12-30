@@ -344,6 +344,7 @@ fn bookkeeping_does_not_bring_a_task_back() {
                 release_claims: true,
                 retirement_reason: None,
                 git: None,
+                code: None,
             },
         )
         .unwrap();

@@ -315,6 +315,30 @@ fn network_failures_carry_no_peer_text() {
     }
 }
 
+/// 这个系统上没有连别处中继的实现（macOS）：说的是换哪条路走，不像网络故障。
+#[test]
+fn a_system_that_cannot_reach_a_relay_says_what_to_do_instead() {
+    let says = |e: RelayError| {
+        assert_eq!((e.status, e.code), (0, RelayErrorCode::Unsupported));
+        assert!(e.message.contains("让另一台电脑连到这台"), "{e}");
+        assert!(!e.message.contains("连不上"), "{e}");
+    };
+    says(failure(|_| Err(NetFailure::Unsupported)));
+    #[cfg(not(windows))]
+    says(failure(|_| {
+        atm_sync::transport::native("test").send(
+            &HttpRequest {
+                method: "GET",
+                url: "https://relay.example.com".into(),
+                headers: Vec::new(),
+                body: None,
+                timeout: Duration::from_secs(1),
+            },
+            &[],
+        )
+    }));
+}
+
 #[test]
 fn invalid_keys_are_not_spelled_into_the_error() {
     let client = hostile(|_| body(200, json!({})));
@@ -373,13 +397,13 @@ fn the_client_refuses_bad_urls_and_app_ids_and_hides_the_token_in_debug() {
 
 // ─── 生命周期 ───
 
-/// 一直不回的中继：只在令牌取消时失败，并记下收到请求的次数。
-struct Silent(Arc<Mutex<usize>>);
+/// 一直不回的中继：令牌取消时失败，或等满这么久；并记下收到请求的次数。
+struct Silent(Arc<Mutex<usize>>, Duration);
 
 impl Transport for Silent {
     fn send(&self, _: &HttpRequest, cancel: &[&Cancel]) -> Result<HttpResponse, NetFailure> {
         *self.0.lock().unwrap() += 1;
-        atm_sync::transport::run_cancellable(cancel, Some(Duration::from_millis(200)), || {
+        atm_sync::transport::run_cancellable(cancel, Some(self.1), || {
             std::thread::sleep(Duration::from_secs(5));
             Ok(HttpResponse::default())
         })
@@ -394,7 +418,7 @@ fn the_lifetime_cancels_requests_in_flight_and_after() {
         base_url: "https://relay.example.com".into(),
         app_id: "atm".into(),
         token: "lifetime-test-token".into(),
-        transport: Arc::new(Silent(seen.clone())),
+        transport: Arc::new(Silent(seen.clone(), Duration::from_secs(60))),
         timeout: None,
         lifetime: Some(lifetime.clone()),
     })
@@ -404,7 +428,11 @@ fn the_lifetime_cancels_requests_in_flight_and_after() {
     let probing = std::thread::spawn(move || a.probe());
     let getting =
         std::thread::spawn(move || b.get_document("atm1/0123456789abcdef01234567/head", None));
-    std::thread::sleep(Duration::from_millis(50));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while *seen.lock().unwrap() < 2 {
+        assert!(Instant::now() < deadline, "both requests are sent");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     lifetime.cancel();
     assert!(probing.join().unwrap().unwrap_err().is_aborted());
     assert!(getting.join().unwrap().unwrap_err().is_aborted());
@@ -418,7 +446,7 @@ fn the_lifetime_cancels_requests_in_flight_and_after() {
         base_url: "https://relay.example.com".into(),
         app_id: "atm".into(),
         token: "lifetime-test-token".into(),
-        transport: Arc::new(Silent(seen)),
+        transport: Arc::new(Silent(seen, Duration::from_millis(200))),
         timeout: Some(Duration::from_millis(50)),
         lifetime: None,
     })

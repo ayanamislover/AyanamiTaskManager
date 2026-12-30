@@ -8,6 +8,20 @@
 
 use atm_locale::{Lang, Text, current};
 
+/// 两个系统叫法不同的地方：Windows 的写法与 macOS 的写法。
+#[cfg(windows)]
+macro_rules! os {
+    ($windows:literal, $macos:literal) => {
+        $windows
+    };
+}
+#[cfg(not(windows))]
+macro_rules! os {
+    ($windows:literal, $macos:literal) => {
+        $macos
+    };
+}
+
 /// 用法里的一段：纯 ASCII 的（`atm status`）两种语言相同，其余中英成对。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Words {
@@ -25,7 +39,8 @@ impl Words {
 }
 
 pub const HELP: Text = Text::new(
-    "\
+    concat!(
+        "\
 AyanamiTaskManager 命令行
 
 用法：atm [--json] [--compact] <命令> [参数]
@@ -33,7 +48,9 @@ AyanamiTaskManager 命令行
   status                                   服务状态
   doctor [--offline]                       健康检查；--offline 不连服务、只读文件
   recover --offline [--from <备份 id>] [--list]
-                                           服务不在时从整库备份恢复（先在托盘退出 ATM）
+                                           服务不在时从整库备份恢复（先",
+        os!("在托盘", "从菜单栏"),
+        "退出 ATM）
   project list | open <代码>
   project create <路径> --name <名称> [--code <短代码>] [--mode solo|auto|multi]
   quick add <标题> [--note <备注>]
@@ -45,6 +62,7 @@ AyanamiTaskManager 命令行
   task show <任务键> [--view core|context|full]
   task create <项目> --file <计划.json>
   task patch <任务键> --version <版本> --operation <操作> [--reason <原因>] [--title <标题>]
+  task assign <任务键> --to <电脑名|here> [--note <做到哪了>] [--session <会话>]
   progress <任务键> --summary <摘要> [--percent <0-100>] [--blocker <阻塞说明>] [--session <会话>]
   record <项目> --kind <类型> --summary <摘要> [--title <标题>] [--detail <详情>]
   events <项目> [--since <序列号>] [--limit <数量>]
@@ -69,9 +87,15 @@ AyanamiTaskManager 命令行
 退出码：0 成功；1 服务回了错误；2 用法错误；3 只能由用户操作；4 服务不可用；
 5 recover 时 ATM 或安装程序在跑。secret run 起了命令时是命令的退出码，没起成是 127。
 发现服务：ATM_ENDPOINT + ATM_TOKEN（只允许 http://127.0.0.1），否则读 ATM3_DATA_DIR 或
-%LOCALAPPDATA%\\AyanamiTaskManager3 下的 runtime\\daemon.json。
 ",
-    "\
+        os!(
+            "%LOCALAPPDATA%\\AyanamiTaskManager3 下的 runtime\\daemon.json。",
+            "~/Library/Application Support/AyanamiTaskManager3 下的 runtime/daemon.json。"
+        ),
+        "\n"
+    ),
+    concat!(
+        "\
 AyanamiTaskManager command line
 
 Usage: atm [--json] [--compact] <command> [arguments]
@@ -80,7 +104,9 @@ Usage: atm [--json] [--compact] <command> [arguments]
   doctor [--offline]                       Health check; --offline reads files only, no service
   recover --offline [--from <backup-id>] [--list]
                                            Restore a full backup while the service is down
-                                           (quit ATM from the tray first)
+                                           (quit ATM from the ",
+        os!("tray", "menu bar"),
+        " first)
   project list | open <code>
   project create <path> --name <name> [--code <short-code>] [--mode solo|auto|multi]
   quick add <title> [--note <note>]
@@ -92,6 +118,7 @@ Usage: atm [--json] [--compact] <command> [arguments]
   task show <task-key> [--view core|context|full]
   task create <project> --file <plan.json>
   task patch <task-key> --version <version> --operation <operation> [--reason <reason>] [--title <title>]
+  task assign <task-key> --to <computer|here> [--note <where-it-stands>] [--session <session>]
   progress <task-key> --summary <summary> [--percent <0-100>] [--blocker <blocker>] [--session <session>]
   record <project> --kind <kind> --summary <summary> [--title <title>] [--detail <detail>]
   events <project> [--since <sequence>] [--limit <count>]
@@ -120,8 +147,13 @@ Exit codes: 0 success; 1 the service returned an error; 2 usage error; 3 user on
 4 service unavailable; 5 ATM or the installer is running (recover). secret run returns
 the command's own exit code, or 127 if it couldn't start.
 Finding the service: ATM_ENDPOINT + ATM_TOKEN (http://127.0.0.1 only), otherwise
-runtime\\daemon.json under ATM3_DATA_DIR or %LOCALAPPDATA%\\AyanamiTaskManager3.
 ",
+        os!(
+            "runtime\\daemon.json under ATM3_DATA_DIR or %LOCALAPPDATA%\\AyanamiTaskManager3.",
+            "runtime/daemon.json under ATM3_DATA_DIR or ~/Library/Application Support/AyanamiTaskManager3."
+        ),
+        "\n"
+    ),
 );
 
 // ---------- 本地拒绝（只能由用户操作） ----------
@@ -436,6 +468,10 @@ pub mod usage {
         "atm task patch <任务键> --version <版本> --operation <操作> [--reason <原因>] [--title <标题>]",
         "atm task patch <task-key> --version <version> --operation <operation> [--reason <reason>] [--title <title>]",
     ));
+    pub const TASK_ASSIGN: Words = Pair(Text::new(
+        "atm task assign <任务键> --to <电脑名|here> [--note <做到哪了>] [--session <会话>]",
+        "atm task assign <task-key> --to <computer|here> [--note <where-it-stands>] [--session <session>]",
+    ));
     pub const PROGRESS: Words = Pair(Text::new(
         "atm progress <任务键> --summary <摘要> [--percent <0-100>] [--blocker <阻塞说明>] [--session <会话>]",
         "atm progress <task-key> --summary <summary> [--percent <0-100>] [--blocker <blocker>] [--session <session>]",
@@ -469,8 +505,8 @@ pub mod usage {
         "atm quick add <title> | list | promote <id> --project <code> --version <version>",
     ));
     pub const GROUP_TASK: Words = Pair(Text::new(
-        "atm task list <项目> | show <任务键> | create <项目> --file <计划.json> | patch <任务键> …",
-        "atm task list <project> | show <task-key> | create <project> --file <plan.json> | patch <task-key> ...",
+        "atm task list <项目> | show <任务键> | create <项目> --file <计划.json> | patch <任务键> … | assign <任务键> --to <电脑名>",
+        "atm task list <project> | show <task-key> | create <project> --file <plan.json> | patch <task-key> ... | assign <task-key> --to <computer>",
     ));
     pub const GROUP_BACKUP: Words = Same("atm backup list");
 }
@@ -584,12 +620,24 @@ pub const OVERRIDE_INVALID: Text = Text::new(
     "ATM_ENDPOINT must be http://127.0.0.1:<port>, and ATM_TOKEN must be non-empty without control characters",
 );
 pub const NO_DATA_ROOT: Text = Text::new(
-    "找不到 ATM 数据目录：没有 LOCALAPPDATA；请设置 ATM3_DATA_DIR",
-    "Can't find the ATM data folder: LOCALAPPDATA isn't set. Set ATM3_DATA_DIR",
+    os!(
+        "找不到 ATM 数据目录：没有 LOCALAPPDATA；请设置 ATM3_DATA_DIR",
+        "找不到 ATM 数据目录：没有 HOME；请设置 ATM3_DATA_DIR"
+    ),
+    os!(
+        "Can't find the ATM data folder: LOCALAPPDATA isn't set. Set ATM3_DATA_DIR",
+        "Can't find the ATM data folder: HOME isn't set. Set ATM3_DATA_DIR"
+    ),
 );
 pub const DESCRIPTOR_INVALID: Text = Text::new(
-    "服务描述 runtime\\daemon.json 无效：请在托盘退出 ATM 后重新打开",
-    "The service descriptor runtime\\daemon.json is invalid. Quit ATM from the tray and open it again",
+    os!(
+        "服务描述 runtime\\daemon.json 无效：请在托盘退出 ATM 后重新打开",
+        "服务描述 runtime/daemon.json 无效：请从菜单栏退出 ATM 后重新打开"
+    ),
+    os!(
+        "The service descriptor runtime\\daemon.json is invalid. Quit ATM from the tray and open it again",
+        "The service descriptor runtime/daemon.json is invalid. Quit ATM from the menu bar and open it again"
+    ),
 );
 
 /// `version` 是最后一个带 2.x 转换的版本。
@@ -607,10 +655,12 @@ pub fn legacy_data(version: &str, reason: &str) -> String {
 pub fn database_damaged(reason: &str) -> String {
     match current() {
         Lang::ZhCn => format!(
-            "ATM 的数据库读不出（{reason}）：请从托盘完全退出 ATM，运行 atm recover --offline 从备份恢复后再试"
+            "ATM 的数据库读不出（{reason}）：请从{}退出 ATM，运行 atm recover --offline 从备份恢复后再试",
+            os!("托盘完全", "菜单栏")
         ),
         Lang::En => format!(
-            "ATM's database can't be read ({reason}). Quit ATM from the tray, run atm recover --offline to restore a backup, then try again"
+            "ATM's database can't be read ({reason}). Quit ATM from the {}, run atm recover --offline to restore a backup, then try again",
+            os!("tray", "menu bar")
         ),
     }
 }
@@ -654,12 +704,24 @@ pub fn doctor_damaged(reason: &str) -> String {
 }
 
 pub const DOCTOR_DESCRIPTOR_INVALID: Text = Text::new(
-    "服务描述 runtime\\daemon.json 无效",
-    "The service descriptor runtime\\daemon.json is invalid",
+    os!(
+        "服务描述 runtime\\daemon.json 无效",
+        "服务描述 runtime/daemon.json 无效"
+    ),
+    os!(
+        "The service descriptor runtime\\daemon.json is invalid",
+        "The service descriptor runtime/daemon.json is invalid"
+    ),
 );
 pub const KEEPALIVE_NOT_INSTALLED: Text = Text::new(
-    "不是安装版（便携版或开发构建）：没有保活任务",
-    "Not an installed copy (portable or a development build): no keepalive task",
+    os!(
+        "不是安装版（便携版或开发构建）：没有保活任务",
+        "macOS 上由系统的登录项打开 ATM，这里不检查"
+    ),
+    os!(
+        "Not an installed copy (portable or a development build): no keepalive task",
+        "On macOS the system's login item opens ATM; it isn't checked here"
+    ),
 );
 pub const KEEPALIVE_NOT_RECORDED: Text = Text::new(
     "setup 没有登记保活任务",
@@ -672,8 +734,11 @@ pub const KEEPALIVE_TRIPPED: Text = Text::new(
     "Stopped: 3 unexpected exits within 30 minutes. Waiting for you to start it yourself",
 );
 pub const KEEPALIVE_USER_QUIT: Text = Text::new(
-    "这次登录里用户从托盘退出过",
-    "You quit from the tray during this sign-in",
+    os!("这次登录里用户从托盘退出过", "这次登录里用户退出过"),
+    os!(
+        "You quit from the tray during this sign-in",
+        "You quit ATM during this sign-in"
+    ),
 );
 
 pub fn doctor_quick_check_failed(result: &str) -> String {
@@ -711,8 +776,14 @@ pub fn recover_no_data_root(error: &str) -> String {
 }
 
 pub const RECOVER_ATM_RUNNING: Text = Text::new(
-    "ATM 正在运行：请先在托盘退出 ATM，再运行 recover",
-    "ATM is running. Quit ATM from the tray first, then run recover",
+    os!(
+        "ATM 正在运行：请先在托盘退出 ATM，再运行 recover",
+        "ATM 正在运行：请先从菜单栏退出 ATM，再运行 recover"
+    ),
+    os!(
+        "ATM is running. Quit ATM from the tray first, then run recover",
+        "ATM is running. Quit ATM from the menu bar first, then run recover"
+    ),
 );
 pub const RECOVER_SERVICE_HOLDS: Text = Text::new(
     "ATM 的服务仍持有数据目录（可能挂住了）：请先在托盘退出 ATM 或结束它，再运行 recover",
@@ -771,12 +842,13 @@ pub fn recover_backup_unusable(id: &str, why: &str) -> String {
 }
 
 pub fn recover_confirm_plan(id: &str, kind: &str, created: &str, root: &str) -> String {
+    let sep = std::path::MAIN_SEPARATOR;
     match current() {
         Lang::ZhCn => format!(
-            "将把 ATM 数据恢复到整库备份 {id}（{kind}，{created}）。\n当前数据会整代移入 {root}\\quarantine\\，不会删除；备份点之后的写入不会保留，Agent 需要按 ATM_AGENT_GUIDE 重做。"
+            "将把 ATM 数据恢复到整库备份 {id}（{kind}，{created}）。\n当前数据会整代移入 {root}{sep}quarantine{sep}，不会删除；备份点之后的写入不会保留，Agent 需要按 ATM_AGENT_GUIDE 重做。"
         ),
         Lang::En => format!(
-            "ATM's data will be restored to full backup {id} ({kind}, {created}).\nThe current data moves to {root}\\quarantine\\ as a whole and isn't deleted. Writes after the backup point aren't kept; agents need to redo them as ATM_AGENT_GUIDE describes."
+            "ATM's data will be restored to full backup {id} ({kind}, {created}).\nThe current data moves to {root}{sep}quarantine{sep} as a whole and isn't deleted. Writes after the backup point aren't kept; agents need to redo them as ATM_AGENT_GUIDE describes."
         ),
     }
 }
@@ -813,6 +885,8 @@ pub const DESKTOP_APP_ZH: &str = "ATM 桌面端";
 pub const SESSION_CREATE_PLAN: &str = "CLI 创建计划";
 /// `task patch` 开的 session 标题前缀（后接任务键）。
 pub const SESSION_PATCH_PREFIX: &str = "CLI 更新";
+/// `task assign` 开的 session 标题前缀（后接任务键）。
+pub const SESSION_ASSIGN_PREFIX: &str = "CLI 交接";
 /// session 结束摘要：服务回了没有 message 的错误、没收到完整响应、标题为空。
 pub const SESSION_FAILED: &str = "CLI 操作失败";
 pub const SESSION_INCOMPLETE: &str = "CLI 操作没有收到完整的响应";

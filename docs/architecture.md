@@ -35,6 +35,7 @@ Renderer ── ui-bridge (User)      atm-mcp.exe / atm.exe ── Agent HTTP (1
 - `cli`（`atm.exe`）、`mcp-shim`（`atm-mcp.exe`）：薄适配器，只经 Agent HTTP 调服务。
 - `agents`、`sync`、`dispatch`、`metrics`：Agent 配置、手机同步、Claude 派单、工程统计。
 - `host`、`launcher`、`setup`、`install-state`：宿主、根启动器、安装器与安装状态。
+- `host-mac`：Mac 上的宿主（菜单栏程序，WKWebView 窗口；[ADR-021](./adr/ADR-021-cross-device-lan-mac.md) 第 5 节），与 `host` 共用界面桥、渲染文件服务与文案的源文件；在别的系统上编译成空程序。打包与安装见[在 Mac 上安装](./mac-install.md)。
 
 TS 包里 `packages/ui`（连同它依赖的 `client`、`protocol`）是 Renderer。2.x 的 TS 实现（Node daemon、MCP、CLI 与 SQLite 仓储）已经删掉，源码最后在 tag `v3.8.1`；原生代码注释里标着 2.x 的文件路径都去那里看。
 

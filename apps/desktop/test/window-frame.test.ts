@@ -171,10 +171,10 @@ describe("顶沿整条都能拖窗口", () => {
     );
     expect(check(chromeCss, shellCss, missing)).toContain("顶栏里没有顶沿那一条");
     const edgesFirst = renderer
-      .replace("    {desktop ? <DesktopWindowEdges desktop={desktop} /> : null}\n", "")
+      .replace("    {chrome ? <DesktopWindowEdges desktop={chrome} /> : null}\n", "")
       .replace(
-        "    {desktop ? <DesktopWindowChrome desktop={desktop} /> : null}\n",
-        "    {desktop ? <DesktopWindowChrome desktop={desktop} /> : null}\n    {desktop ? <DesktopWindowEdges desktop={desktop} /> : null}\n",
+        "    {chrome ? <DesktopWindowChrome desktop={chrome} /> : null}\n",
+        "    {chrome ? <DesktopWindowChrome desktop={chrome} /> : null}\n    {chrome ? <DesktopWindowEdges desktop={chrome} /> : null}\n",
       );
     expect(edgesFirst).not.toBe(renderer);
     expect(check(chromeCss, shellCss, appShell, edgesFirst)).toContain("缩放把手没排在界面后面");

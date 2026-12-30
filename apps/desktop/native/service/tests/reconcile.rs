@@ -213,14 +213,19 @@ fn missing_and_escaping_paths_never_suggest_completion() {
     let outside = w.dir.join("outside");
     write(&root.join("artifacts/ok.txt"), "ok");
     write(&outside.join("outside.txt"), "outside");
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(root.join("escaped"))
-        .arg(&outside)
-        .stdout(std::process::Stdio::null())
-        .status()
-        .unwrap();
-    assert!(status.success());
+    #[cfg(not(windows))]
+    std::os::unix::fs::symlink(&outside, root.join("escaped")).unwrap();
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(root.join("escaped"))
+            .arg(&outside)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
     let keys: Vec<String> = (1..=5).map(|i| w.task(&format!("路径 {i}"))).collect();
     acceptance(&w, &keys[0], &["产物 `artifacts/ok.txt` 存在"]);
     acceptance(

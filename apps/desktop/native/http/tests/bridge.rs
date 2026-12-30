@@ -1,51 +1,25 @@
-//! W4g：真实的 atm-mcp.exe 经一个可注入故障的代理连真实的 atm-http（10 R11 A1、A3、A4；09 L3）。
+//! W4g：真实的 atm-mcp 经一个可注入故障的代理连真实的 atm-http（10 R11 A1、A3、A4；09 L3）。
 //!
 //! 代理记下每个请求（路径、body、X-ATM-Client），并按排好的规则对下一个匹配的请求动手：丢掉响应、
 //! 伪造 STORE_BUSY、或者在把响应交回桥之前执行一段代码（例如按范围恢复）。桥从测试自己的数据根
 //! （`ATM3_DATA_DIR`）里的 daemon.json 找到代理。
 
+#[path = "support/bridge_process.rs"]
+mod bridge_process;
 mod support;
 
 use atm_domain::principal::{Principal, UiSurface};
 use atm_service::backups::RestoreScope;
+use bridge_process::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use support::*;
-
-// ---- 构建桥 -------------------------------------------------------------------------------------
-
-fn shim_crate() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("mcp-shim")
-}
-
-/// 从工作树构建桥与唤醒替身（mcp-shim 是独立 crate、独立 lock）。构建失败是硬失败，不跳过。
-fn shim() -> &'static (PathBuf, PathBuf) {
-    static BUILT: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let dir = shim_crate();
-        let status = Command::new("cargo")
-            .args(["build", "--locked", "--bins", "--examples"])
-            .current_dir(&dir)
-            .env_remove("CARGO_TARGET_DIR")
-            .status()
-            .expect("cargo");
-        assert!(status.success(), "building atm-mcp failed");
-        let debug = dir.join("target").join("debug");
-        let exe = debug.join("atm-mcp.exe");
-        let wake = debug.join("examples").join("wake-recorder.exe");
-        assert!(exe.is_file() && wake.is_file());
-        (exe, wake)
-    })
-}
 
 // ---- 故障注入代理 --------------------------------------------------------------------------------
 
@@ -264,82 +238,15 @@ fn serve(conn: TcpStream, upstream: u16, script: &Mutex<Script>) {
     }
 }
 
-// ---- 桥进程 ---------------------------------------------------------------------------------------
-
-struct Bridge {
-    child: Child,
-    stdin: ChildStdin,
-    lines: Receiver<String>,
-    next_id: i64,
-}
-
-impl Drop for Bridge {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Bridge {
-    fn spawn(cmd: Command) -> Bridge {
-        let mut cmd = cmd;
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = cmd.spawn().expect("spawn atm-mcp");
-        let stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (tx, lines) = channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        Bridge {
-            child,
-            stdin,
-            lines,
-            next_id: 0,
-        }
-    }
-
-    fn request(&mut self, method: &str, params: Value, wait: Duration) -> Value {
-        self.next_id += 1;
-        let line =
-            json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params});
-        writeln!(self.stdin, "{line}").unwrap();
-        self.stdin.flush().unwrap();
-        let reply = self.lines.recv_timeout(wait).expect("bridge reply");
-        serde_json::from_str(&reply).unwrap()
-    }
-
-    fn initialize(&mut self, client: &str) -> Value {
-        self.request(
-            "initialize",
-            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": client, "version": "1"}}),
-            Duration::from_secs(60),
-        )
-    }
-
-    /// 一次工具调用的结果（成功或工具级错误都有 result）。协议层的错误没有 result，这里直接失败，
-    /// 免得调用方把 null 当成功（R1-P2-01）；要测协议错误的用例用 `request`。
-    fn call(&mut self, tool: &str, args: Value) -> Value {
-        let reply = self.request(
-            "tools/call",
-            json!({"name": tool, "arguments": args}),
-            Duration::from_secs(60),
-        );
-        assert!(
-            reply["result"].is_object(),
-            "{tool}：没有工具结果（协议层错误）：{reply}"
-        );
-        reply["result"].clone()
-    }
-}
-
 // ---- 数据根与 daemon.json ---------------------------------------------------------------------------
+
+/// 与真的服务一样整份换上去：桥可能正等着读它，不能让它读到写了一半的。
+fn put_descriptor(root: &Path, descriptor: &Value) {
+    let runtime = root.join("runtime");
+    let new = runtime.join("daemon.json.new");
+    std::fs::write(&new, descriptor.to_string()).unwrap();
+    std::fs::rename(new, runtime.join("daemon.json")).unwrap();
+}
 
 struct Rig {
     w: World,
@@ -368,11 +275,7 @@ impl Rig {
             "layout": "single",
             "generation": 1,
         });
-        std::fs::write(
-            self.root.join("runtime").join("daemon.json"),
-            descriptor.to_string(),
-        )
-        .unwrap();
+        put_descriptor(&self.root, &descriptor);
     }
 
     fn command(&self, exe: &Path) -> Command {
@@ -896,14 +799,20 @@ fn no_service_means_service_unavailable_and_nothing_sent() {
     assert!(r.proxy.seen().is_empty());
 }
 
-/// 一个装在假安装布局里的桥：`AyanamiTaskManager.exe` 是唤醒替身，每次被拉起往 wake.jsonl 追加一行。
+/// 一个装在假安装布局里的桥（macOS 上是一个 `.app`）：桌面是唤醒替身，每次被拉起往 wake.jsonl 追加一行。
 fn installed_bridge(r: &Rig) -> (Bridge, PathBuf) {
     let (exe, wake) = shim();
-    let install = r.w.dir.join("install");
-    std::fs::create_dir_all(install.join("resources")).unwrap();
-    let copied = install.join("resources").join("atm-mcp.exe");
+    let (bridges, desktops) = if cfg!(windows) {
+        (r.w.dir.join("install/resources"), r.w.dir.join("install"))
+    } else {
+        let contents = r.w.dir.join("ATM.app/Contents");
+        (contents.join("Resources"), contents.join("MacOS"))
+    };
+    std::fs::create_dir_all(&bridges).unwrap();
+    std::fs::create_dir_all(&desktops).unwrap();
+    let copied = bridges.join(program("atm-mcp"));
     std::fs::copy(exe, &copied).unwrap();
-    std::fs::copy(wake, install.join("AyanamiTaskManager.exe")).unwrap();
+    std::fs::copy(wake, desktops.join(program("AyanamiTaskManager"))).unwrap();
     let record = r.w.dir.join("wake.jsonl");
     let mut c = r.command(&copied);
     c.env("ATM_WAKE_RECORD", &record);
@@ -922,11 +831,7 @@ fn publish_after_wake(r: &Rig, record: &Path) -> std::thread::JoinHandle<()> {
             "endpoint": format!("http://127.0.0.1:{port}"), "token": TOKEN, "pid": std::process::id(),
             "instanceId": "fedcba9876543210fedcba9876543210", "version": "3.0.0-test",
         });
-        std::fs::write(
-            root.join("runtime").join("daemon.json"),
-            descriptor.to_string(),
-        )
-        .unwrap();
+        put_descriptor(&root, &descriptor);
     })
 }
 
@@ -1070,16 +975,21 @@ fn a_missing_profile_is_refused() {
     assert!(r.proxy.seen().is_empty());
 }
 
-/// 经 `cmd /c` 拉起时，连接组身份仍是真正的客户端（cmd 是包装，被跳过）。
+/// 经 `cmd /c`（macOS 上是 `sh -c`）拉起时，连接组身份仍是真正的客户端（cmd、sh 是包装，被跳过）。
 #[test]
 fn shell_wrappers_are_skipped_in_the_client_identity() {
     let r = rig("bridge-wrapper");
+    #[cfg(windows)]
     let mut c = Command::new("cmd");
-    c.args(["/c"])
-        .arg(&shim().0)
-        .args(["--profile", "core"])
-        .env("ATM3_DATA_DIR", &r.root)
-        .env_remove("ATM_DATA_DIR");
+    #[cfg(windows)]
+    c.args(["/c"]).arg(&shim().0).args(["--profile", "core"]);
+    #[cfg(not(windows))]
+    let mut c = Command::new("/bin/sh");
+    // 后面还有一条命令：shell 不会把自己换成桥。
+    #[cfg(not(windows))]
+    c.args(["-c", "\"$0\" --profile core; exit $?"])
+        .arg(&shim().0);
+    c.env("ATM3_DATA_DIR", &r.root).env_remove("ATM_DATA_DIR");
     let mut b = Bridge::spawn(c);
     b.initialize("codex-mcp-client");
     let client = r.proxy.seen()[0].client.clone().unwrap();
@@ -1091,19 +1001,6 @@ fn shell_wrappers_are_skipped_in_the_client_identity() {
 }
 
 // ---- U-2 金标脚本（11 §5）-----------------------------------------------------------------------
-
-/// Agent 替身（`mcp-shim/examples/agent-standin.rs`）：它拉起桥，桥认它做客户端。杀掉一个、再起一个，
-/// 就是「Agent 崩溃后重启」——新替身是另一个进程，旧会话的客户端已经退出。
-fn standin() -> PathBuf {
-    shim();
-    let exe = shim_crate()
-        .join("target")
-        .join("debug")
-        .join("examples")
-        .join("agent-standin.exe");
-    assert!(exe.is_file());
-    exe
-}
 
 /// 一个经替身连上的 Agent：只记它自己发出的 tools/call 次数，每次都必须成功。
 struct Agent {

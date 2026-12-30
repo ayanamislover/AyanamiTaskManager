@@ -128,12 +128,12 @@ fn output_schemas_fit_their_own_budget() {
     }
 }
 
-/// U-7：合并后 core 不超过 2.0 core + actions；memory、actions 不超过 2.0 的单 profile 预算。
+/// U-7：合并后 core 不超过 2.0 core + actions，外加 `assign` 的 200（ADR-019 N2）；memory、actions 不超过 2.0 的单 profile 预算。
 #[test]
 fn every_profile_fits_its_byte_budget() {
     for p in &PROFILES {
-        // 数字写死：常量被改大时这条要变红（2.0 core 8,016 + actions 8,164；单 profile 10,240 − 512）。
-        let want = if p.name == "core" { 16_180 } else { 9_728 };
+        // 数字写死：常量被改大时这条要变红（2.0 core 8,016 + actions 8,164 + assign 200；单 profile 10,240 − 512）。
+        let want = if p.name == "core" { 16_380 } else { 9_728 };
         assert_eq!(p.budget, want, "{}", p.name);
         assert!(
             p.bytes() <= p.budget,

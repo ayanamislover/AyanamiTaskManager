@@ -1,0 +1,22 @@
+[package]
+name = "atm-lan-relay"
+version = "0.0.0"
+description = "ATM 3 LAN relay: the small append-only document store one computer hosts so the user's other computer can sync with it directly (ADR-021)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+# 键的格式、空间的键前缀、哪些地址算局域网。
+atm-sync-protocol = { path = "../sync-protocol" }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+rusqlite = { version = "0.39", features = ["bundled"] }
+serde_json = { workspace = true }
+# 一个套接字同时听 IPv4 与 IPv6（`<电脑名>.local` 可能先解析出 IPv6）；tokio 已经带着它。
+socket2 = "0.6"
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

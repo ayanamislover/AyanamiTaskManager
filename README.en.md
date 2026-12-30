@@ -39,11 +39,11 @@ Getting an agent to write code is easy. Getting the **next** session to know whe
 ATM keeps plans, tasks, progress, blockers, long-lived records, evidence and handoffs in one local database. An agent starts work by reading a brief and carries on from where the last session stopped. ATM does not store conversations, only the facts that move the project. The desktop app, MCP, the CLI and the local HTTP API all read and write the same database: what you see in the window is what the agent reads.
 
 > [!NOTE]
-> The desktop app comes in English and Simplified Chinese. It follows your Windows display language; switch it any time under **Settings → Maintenance and Windows → Interface language**. What agents read (tool descriptions, briefs, error messages) stays in Chinese, and agents work with it in any language. The documents under `docs/` are in Chinese.
+> The desktop app comes in English and Simplified Chinese. It follows your Windows display language; switch it any time under **Settings → Maintenance and startup → Interface language**. What agents read (tool descriptions, briefs, error messages) stays in Chinese, and agents work with it in any language. The documents under `docs/` are in Chinese.
 
 ## Get started
 
-1. From the [latest release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest), download `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` into the same folder and run `atm-setup.exe`. The installer reads the manifest and package from its own folder; with `atm-setup.exe` alone it stops with "No installer manifest was found". Windows 10/11 x64; the UI renders in the WebView2 runtime that ships with Windows. Prefer no installer? Use `AyanamiTaskManager-*-win-x64-portable.zip`.
+1. From the [latest release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest), download `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` into the same folder and run `atm-setup.exe`. The installer reads the manifest and package from its own folder; with `atm-setup.exe` alone it stops with "No installer manifest was found". Windows 10/11 x64; the UI renders in the WebView2 runtime that ships with Windows. Prefer no installer? Use `AyanamiTaskManager-*-win-x64-portable.zip`. Apple-silicon Macs: [installing on a Mac](./docs/mac-install.md) (in Chinese).
 2. Open ATM, go to **Settings → Agent integration** and click **Install** for each client you use: Codex, Claude Desktop, Claude Code, Kimi Code. ATM merges only its own entries and backs up the original config first. Restart the client afterwards.
 3. Tell your agent once:
 

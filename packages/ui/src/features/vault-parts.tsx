@@ -1,10 +1,27 @@
 import { useEffect, useRef } from "react";
-import type { VaultItemView } from "@ayanami-task/client";
+import { useQuery } from "@tanstack/react-query";
+import type { AyanamiClient, VaultItemView } from "@ayanami-task/client";
 import { InfoIcon as Info } from "@phosphor-icons/react/dist/icons/Info";
+import { isMac } from "../hooks/platform.js";
 
 export const VAULT_QUERY_KEY = ["vault"] as const;
+export const VAULT_STATUS_KEY = [...VAULT_QUERY_KEY, "status"] as const;
 export const VAULT_ITEMS_KEY = [...VAULT_QUERY_KEY, "items"] as const;
 export const VAULT_ACCESS_KEY = [...VAULT_QUERY_KEY, "access"] as const;
+
+/** 宿主没接密钥库（Mac）。钥匙坏了之类的不可用是别的原因。 */
+export const VAULT_NOT_CONFIGURED = "VAULT_NOT_CONFIGURED";
+
+/** 宿主有没有密钥库：没有就哪里都不提。不会变，读一次就够；还没读到时按平台猜，免得界面跳一下。 */
+export function useHasVault(client: AyanamiClient): boolean {
+  const status = useQuery({
+    queryKey: VAULT_STATUS_KEY,
+    queryFn: () => client.getVaultStatus(),
+    staleTime: Infinity,
+    refetchInterval: false,
+  });
+  return status.data ? status.data.reason !== VAULT_NOT_CONFIGURED : !isMac();
+}
 
 /** 开着同步时，另一台电脑传来的密钥要能自己出现：与「多台电脑」的状态同一个节奏。 */
 export const VAULT_REFRESH_MS = 5_000;

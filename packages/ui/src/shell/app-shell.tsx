@@ -7,6 +7,7 @@ import { Presence } from "../components/presence.js";
 import type { Route, Theme } from "../contracts.js";
 import type { ProjectOrder } from "../hooks/use-project-reorder.js";
 import { useT } from "../i18n/index.js";
+import { isMac } from "../hooks/platform.js";
 import { Sidebar } from "./sidebar.js";
 
 export function AppShell({
@@ -15,6 +16,7 @@ export function AppShell({
   projects,
   brandLogoSrc,
   projectOrder,
+  vault = true,
   title,
   theme,
   statusSlot,
@@ -32,6 +34,7 @@ export function AppShell({
   projects: ComponentProps<typeof Sidebar>["projects"];
   brandLogoSrc?: string;
   projectOrder?: ProjectOrder;
+  vault?: boolean;
   title: string;
   theme: Theme;
   statusSlot: ReactNode;
@@ -46,6 +49,7 @@ export function AppShell({
   onCreate: () => void;
 }) {
   const t = useT();
+  const shortcuts = isMac() ? t.shell.shortcutsMac : t.shell.shortcuts;
   const themeLabel = theme === "light" ? t.shell.theme.toDark : t.shell.theme.toLight;
   return (
     <div className="atm-shell">
@@ -53,6 +57,7 @@ export function AppShell({
         route={route}
         setRoute={onRoute}
         projects={projects}
+        vault={vault}
         footerStatus={statusSlot}
         {...(brandLogoSrc ? { brandLogoSrc } : {})}
         {...(projectOrder ? { projectOrder } : {})}
@@ -64,7 +69,7 @@ export function AppShell({
           <button className="atm-search-button" onClick={onSearch}>
             <MagnifyingGlass size={17} />
             {t.shell.search}
-            <kbd>{t.shell.shortcuts.search}</kbd>
+            <kbd>{shortcuts.search}</kbd>
           </button>
           <div className="atm-top-actions" data-testid="window-drag-actions">
             <button
@@ -78,7 +83,7 @@ export function AppShell({
             <button className="atm-button" onClick={onCreate}>
               <Plus size={16} />
               {route.startsWith("project:") ? t.shell.create.task : t.common.quickTask}
-              <kbd>{t.shell.shortcuts.create}</kbd>
+              <kbd>{shortcuts.create}</kbd>
             </button>
           </div>
         </header>

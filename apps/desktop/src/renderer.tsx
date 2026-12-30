@@ -68,52 +68,67 @@ type McpBridgeObservation = {
   }>;
 };
 
-type DesktopBridge = LanguageBridge & {
-  notifyRendererReady(): void;
-  runtimeRequest(input: {
-    path: string;
-    method?: string;
-    headers?: Record<string, string>;
-    body?: string;
-  }): Promise<{
-    status: number;
-    statusText: string;
-    headers: Record<string, string>;
-    body: string;
-  }>;
-  setAutoLaunch(enabled: boolean): Promise<boolean>;
-  getAutoLaunch(): Promise<boolean>;
-  getUpdateStatus(): Promise<UpdateStatus | null>;
-  checkForUpdates(): Promise<UpdateStatus | null>;
-  applyUpdate(): Promise<UpdateStatus | null>;
-  getMcpConfigs(): Promise<{
-    streamableHttp: string;
-    stdio: string;
-    generic: string;
-    agentRule: string;
-  }>;
-  getMcpBridges(): Promise<McpBridgeObservation>;
-  getMemoryProfile(): Promise<boolean>;
-  setMemoryProfile(enabled: boolean): Promise<McpProfileSwitchResult>;
-  installMcp(client: McpClient): Promise<{ path: string; backupPath: string | null }>;
-  getAgentIntegrations(): Promise<AgentIntegrationReport[]>;
-  manageAgentIntegration(
-    client: McpClient,
-    action: AgentIntegrationAction,
-  ): Promise<{ report: AgentIntegrationReport; preview: AgentRulePreview | null }>;
-  copyText(text: string): Promise<boolean>;
+type DesktopBridge = LanguageBridge &
+  Partial<WindowMethods> & {
+    notifyRendererReady(): void;
+    runtimeRequest(input: {
+      path: string;
+      method?: string;
+      headers?: Record<string, string>;
+      body?: string;
+    }): Promise<{
+      status: number;
+      statusText: string;
+      headers: Record<string, string>;
+      body: string;
+    }>;
+    setAutoLaunch(enabled: boolean): Promise<boolean>;
+    getAutoLaunch(): Promise<boolean>;
+    /** 带问号的宿主可以不给（Mac 没有自动更新，也不数 MCP 桥），界面就不画那一块。 */
+    getUpdateStatus?(): Promise<UpdateStatus | null>;
+    checkForUpdates?(): Promise<UpdateStatus | null>;
+    applyUpdate?(): Promise<UpdateStatus | null>;
+    getMcpConfigs(): Promise<{
+      streamableHttp: string;
+      stdio: string;
+      generic: string;
+      agentRule: string;
+    }>;
+    getMcpBridges?(): Promise<McpBridgeObservation>;
+    getMemoryProfile(): Promise<boolean>;
+    setMemoryProfile(enabled: boolean): Promise<McpProfileSwitchResult>;
+    installMcp(client: McpClient): Promise<{ path: string; backupPath: string | null }>;
+    getAgentIntegrations(): Promise<AgentIntegrationReport[]>;
+    manageAgentIntegration(
+      client: McpClient,
+      action: AgentIntegrationAction,
+    ): Promise<{ report: AgentIntegrationReport; preview: AgentRulePreview | null }>;
+    copyText(text: string): Promise<boolean>;
+    onNavigate(listener: (route: string) => void): () => void;
+    getDataSource(): Promise<DataSourceState>;
+    onDataSourceChange(listener: (state: DataSourceState) => void): () => void;
+  };
+
+/** 自绘窗口按钮与缩放把手要的方法。用系统标题栏的宿主（Mac）一个都不给。 */
+type WindowMethods = {
   minimizeWindow(): Promise<void>;
   toggleMaximizeWindow(): Promise<boolean>;
   isWindowMaximized(): Promise<boolean>;
   closeWindow(): Promise<void>;
+  onWindowMaximizedChange(listener: (maximized: boolean) => void): () => void;
   /** 可选：老宿主与 e2e 的桩没有它，没有就当系统外框（不渲染缩放把手）。 */
   getWindowFrame?(): Promise<WindowFrame>;
   startWindowResize?(edge: WindowEdge): Promise<boolean>;
-  onWindowMaximizedChange(listener: (maximized: boolean) => void): () => void;
-  onNavigate(listener: (route: string) => void): () => void;
-  getDataSource(): Promise<DataSourceState>;
-  onDataSourceChange(listener: (state: DataSourceState) => void): () => void;
 };
+
+const drawsWindow = (desktop: DesktopBridge): desktop is DesktopBridge & WindowMethods =>
+  Boolean(
+    desktop.minimizeWindow &&
+      desktop.toggleMaximizeWindow &&
+      desktop.isWindowMaximized &&
+      desktop.closeWindow &&
+      desktop.onWindowMaximizedChange,
+  );
 
 /** 窗口外框归谁画：系统（缩放边在外框里），或界面（Windows 10：贴边的把手发起缩放，见 frame.rs）。 */
 type WindowFrame = "native" | "client";
@@ -171,7 +186,7 @@ declare global {
   }
 }
 
-function useWindowMaximized(desktop: DesktopBridge) {
+function useWindowMaximized(desktop: WindowMethods) {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
@@ -194,7 +209,7 @@ function useWindowMaximized(desktop: DesktopBridge) {
  * 按下，交给宿主走系统的缩放循环。最大化时不渲染。必须排在整个界面后面：WebView2 按文档顺序判
  * 拖动区，排在前面会被外壳的拖动区盖掉（window-chrome.css）。
  */
-function DesktopWindowEdges({ desktop }: { desktop: DesktopBridge }) {
+function DesktopWindowEdges({ desktop }: { desktop: WindowMethods }) {
   const [maximized] = useWindowMaximized(desktop);
   const [frame, setFrame] = useState<WindowFrame>("native");
 
@@ -231,7 +246,7 @@ function DesktopWindowEdges({ desktop }: { desktop: DesktopBridge }) {
   );
 }
 
-function DesktopWindowChrome({ desktop }: { desktop: DesktopBridge }) {
+function DesktopWindowChrome({ desktop }: { desktop: WindowMethods }) {
   const [maximized, setMaximized] = useWindowMaximized(desktop);
   const t = useT().common.window;
 
@@ -276,7 +291,9 @@ function missingDesktopBridge(): never {
 }
 
 const desktop = window.ayanamiDesktop;
+const chrome = desktop && drawsWindow(desktop) ? desktop : undefined;
 if (desktop) document.documentElement.dataset.atmDesktop = "true";
+if (chrome) document.documentElement.dataset.atmChrome = "true";
 const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
 if (favicon) favicon.href = brandLogoUrl;
 const client = desktop
@@ -314,13 +331,13 @@ if (!root) throw new Error("ROOT_ELEMENT_MISSING");
 createRoot(root).render(
   <StrictMode>
     <LanguageProvider {...(desktop === undefined ? {} : { bridge: desktop })}>
-      {desktop ? <DesktopWindowChrome desktop={desktop} /> : null}
+      {chrome ? <DesktopWindowChrome desktop={chrome} /> : null}
       <AyanamiTaskManager
         client={client}
         brandLogoSrc={brandLogoUrl}
         {...(desktop === undefined ? {} : { desktop })}
       />
-      {desktop ? <DesktopWindowEdges desktop={desktop} /> : null}
+      {chrome ? <DesktopWindowEdges desktop={chrome} /> : null}
       {desktop ? <RendererReadySignal desktop={desktop} /> : null}
     </LanguageProvider>
   </StrictMode>,

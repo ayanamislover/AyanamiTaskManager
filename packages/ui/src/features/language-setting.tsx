@@ -4,7 +4,7 @@ import type { Notify } from "../contracts.js";
 import { LANGUAGE_NAMES, useI18n, type LanguagePreference } from "../i18n/index.js";
 
 /**
- * 设置页「维护与 Windows」里的语言选择（ADR-018 第 2 节）：跟随系统 / 简体中文 / English。
+ * 设置页「维护与启动」里的语言选择（ADR-018 第 2 节）：跟随系统 / 简体中文 / English。
  * 语言名用本名不翻译；选中即保存、即刻生效。`ATM_LANG` 钉住时照样保存，旁边的 info 图标说明为什么没变。
  */
 export function LanguageSetting({ notify }: { notify: Notify }) {

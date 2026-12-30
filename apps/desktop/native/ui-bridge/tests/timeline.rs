@@ -116,6 +116,18 @@ fn cases() -> Vec<(&'static str, &'static str, &'static str, Value)> {
             json!({ "key": "K-T-0001", "title": "拆分列表" }),
         ),
         (
+            "work.assigned",
+            "W1",
+            "claude",
+            json!({ "key": "K-T-0001", "title": "拆分列表", "toSite": 2, "toName": "办公室", "count": 1, "note": "剩测试" }),
+        ),
+        (
+            "work.assigned",
+            "W1",
+            "USER",
+            json!({ "key": "K-T-0001", "title": "拆分列表", "toSite": null, "toName": null, "count": 1, "note": null }),
+        ),
+        (
             "work.relations_changed",
             "W1",
             "claude",

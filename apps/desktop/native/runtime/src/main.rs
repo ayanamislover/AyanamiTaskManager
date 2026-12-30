@@ -88,6 +88,7 @@ fn main() {
         maintenance: false,
         metrics_capture: false,
         mobile: drill_mobile.then(drill_mobile_config),
+        desk: None,
         may_open: None,
     };
     let serving = match atm_runtime::start(&options) {
@@ -139,9 +140,7 @@ fn drill_mobile_config() -> atm_runtime::entries::Mobile {
                 .filter(|p| !p.is_empty())
                 .map(PathBuf::from)
         }),
-        transport: Arc::new(atm_runtime::sync::winhttp::WinHttp::new(
-            "AyanamiTaskManager/3.0.0-dev",
-        )),
+        transport: atm_runtime::sync::transport::native("AyanamiTaskManager/3.0.0-dev"),
         log: Arc::new(StderrLog),
         base_env: std::env::vars_os().collect(),
         comspec: std::env::var_os("ComSpec").map(PathBuf::from),

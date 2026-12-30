@@ -626,7 +626,7 @@ fn a_backup_verifies_while_the_alias_still_points_elsewhere() {
 /// `\\?\` 写法里的 `..`、`/` 是名字（Windows 不解释它们）。
 #[test]
 fn locations_follow_windows_path_equality() {
-    use crate::engine::Location;
+    use crate::location::Location;
     let inside = |p: &str, base: &str| {
         Location::of(Path::new(p))
             .below(&Location::of(Path::new(base)))
@@ -816,7 +816,7 @@ fn locations_follow_windows_path_equality() {
 /// 根）。对照：格式对得上的两种是那个 UNC 位置。
 #[test]
 fn unrecognised_redirector_targets_are_refused() {
-    use crate::engine::Location;
+    use crate::location::Location;
     let dev = |d: &[u16]| -> Option<Vec<u16>> {
         let target = match String::from_utf16_lossy(d).to_ascii_uppercase().as_str() {
             "Y:" => r"\Device\LanmanRedirector\;Y:0000000000012345\server\share",
@@ -1093,33 +1093,33 @@ fn a_globalroot_spelling_is_refused_before_anything_is_written() {
     }
 }
 
-/// 换掉本线程的盘符查询（`engine::DOS_DEVICES`、`engine::VOLUME_NAMES`）与读到的本机卷（`engine::LOCAL_VOLUMES`），
+/// 换掉本线程的盘符查询（`location::DOS_DEVICES`、`location::VOLUME_NAMES`）与读到的本机卷（`location::LOCAL_VOLUMES`），
 /// 离开作用域时还原。造真的 subst、映射盘符要改本机的盘符映射。
 #[derive(Default)]
 struct Injected;
 
 impl Injected {
     fn devices(self, f: impl Fn(&[u16]) -> Option<Vec<u16>> + 'static) -> Injected {
-        crate::engine::DOS_DEVICES.with(|o| *o.borrow_mut() = Some(Box::new(f)));
+        crate::location::DOS_DEVICES.with(|o| *o.borrow_mut() = Some(Box::new(f)));
         self
     }
 
     fn volume_names(self, f: impl Fn(&[u16]) -> Option<Vec<u16>> + 'static) -> Injected {
-        crate::engine::VOLUME_NAMES.with(|o| *o.borrow_mut() = Some(Box::new(f)));
+        crate::location::VOLUME_NAMES.with(|o| *o.borrow_mut() = Some(Box::new(f)));
         self
     }
 
     fn local_volumes(self, v: Result<Vec<u32>, String>) -> Injected {
-        crate::engine::LOCAL_VOLUMES.with(|o| *o.borrow_mut() = Some(v));
+        crate::location::LOCAL_VOLUMES.with(|o| *o.borrow_mut() = Some(v));
         self
     }
 }
 
 impl Drop for Injected {
     fn drop(&mut self) {
-        crate::engine::DOS_DEVICES.with(|o| *o.borrow_mut() = None);
-        crate::engine::VOLUME_NAMES.with(|o| *o.borrow_mut() = None);
-        crate::engine::LOCAL_VOLUMES.with(|o| *o.borrow_mut() = None);
+        crate::location::DOS_DEVICES.with(|o| *o.borrow_mut() = None);
+        crate::location::VOLUME_NAMES.with(|o| *o.borrow_mut() = None);
+        crate::location::LOCAL_VOLUMES.with(|o| *o.borrow_mut() = None);
     }
 }
 
@@ -1159,8 +1159,8 @@ fn drive_letter_aliases_keep_the_location_or_are_refused() {
         let s = plain.to_string_lossy().into_owned();
         let own = s[..2].to_ascii_uppercase();
         let tail = s[3..].to_owned();
-        let real_dev = crate::engine::query_dos_device(&wide(&own)).unwrap();
-        let real_volume = crate::engine::query_volume_name(&wide(&own)).unwrap();
+        let real_dev = crate::location::query_dos_device(&wide(&own)).unwrap();
+        let real_volume = crate::location::query_volume_name(&wide(&own)).unwrap();
         // 注入的盘符不能与 L 相同。
         let mut letters = "GKVUTSHJD".chars().filter(|c| !own.starts_with(*c));
         let mut next = || format!("{}:", letters.next().unwrap());
@@ -1191,10 +1191,10 @@ fn drive_letter_aliases_keep_the_location_or_are_refused() {
         let volumes = vec![(k.clone(), real_volume), (d.clone(), Vec::new())];
         let _injected = Injected
             .devices(move |x| {
-                lookup(&devices, x).unwrap_or_else(|| crate::engine::query_dos_device(x))
+                lookup(&devices, x).unwrap_or_else(|| crate::location::query_dos_device(x))
             })
             .volume_names(move |x| {
-                lookup(&volumes, x).unwrap_or_else(|| crate::engine::query_volume_name(x))
+                lookup(&volumes, x).unwrap_or_else(|| crate::location::query_volume_name(x))
             });
         let root = PathBuf::from(match mode {
             "volume-root-subst" => format!(r"{g}\{tail}"),
@@ -1293,7 +1293,7 @@ fn a_network_path_back_to_this_machine_is_refused() {
             ));
             let devices = vec![(own.clone(), share)];
             let mut injected = Injected.devices(move |x| {
-                lookup(&devices, x).unwrap_or_else(|| crate::engine::query_dos_device(x))
+                lookup(&devices, x).unwrap_or_else(|| crate::location::query_dos_device(x))
             });
             if unreadable {
                 injected = injected.local_volumes(Err("injected: FindNextVolumeW failed".into()));
@@ -1368,33 +1368,33 @@ fn the_volumes_of_this_machine_are_listed() {
     fs::create_dir_all(&b).unwrap();
     let serial = crate::pin::open(&b).unwrap().id().0;
     assert!(
-        crate::engine::local_volume_serials()
+        crate::location::local_volume_serials()
             .unwrap()
             .contains(&serial)
     );
-    assert!(crate::engine::refuse_loopback(&b, serial).is_ok());
+    assert!(crate::location::refuse_loopback(&b, serial).is_ok());
     let remote = Path::new(r"\\server\share\N");
     {
         let _i = Injected.local_volumes(Ok(vec![1, 2]));
-        assert!(crate::engine::refuse_loopback(remote, 3).is_ok());
-        let why = crate::engine::refuse_loopback(remote, 2)
+        assert!(crate::location::refuse_loopback(remote, 3).is_ok());
+        let why = crate::location::refuse_loopback(remote, 2)
             .unwrap_err()
             .to_string();
         assert!(why.contains("same serial number"), "{why}");
         assert!(why.contains("remote share"), "{why}");
     }
     let _i = Injected.local_volumes(Err("injected".into()));
-    let why = crate::engine::refuse_loopback(remote, 3)
+    let why = crate::location::refuse_loopback(remote, 3)
         .unwrap_err()
         .to_string();
     assert!(why.contains("could not all be read"), "{why}");
 }
 
 mod volume_list {
-    //! 本机卷的枚举（`engine::volume_serials_with`）：每一种失败都读不全，只有列完了才算读全。卷名按顺序是
+    //! 本机卷的枚举（`location::volume_serials_with`）：每一种失败都读不全，只有列完了才算读全。卷名按顺序是
     //! v1、v2、v3：v1 有序列号 11，v2 没插盘（不算），v3 有序列号 33。
 
-    use crate::engine::{VolumeApi, volume_serials_with};
+    use crate::location::{VolumeApi, volume_serials_with};
     use std::cell::Cell;
 
     thread_local! {

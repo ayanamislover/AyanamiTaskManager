@@ -14,6 +14,10 @@ pub const NOTICE_COMPLETED: Text = Text::new("任务已完成", "A task is done"
 pub const NOTICE_LEFT_UNFINISHED: Text =
     Text::new("任务做到一半没人了", "An agent left a task unfinished");
 pub const NOTICE_DUE: Text = Text::new("搁置的任务到日子了", "A shelved task is due");
+pub const NOTICE_ASSIGNED: Text = Text::new(
+    "另一台电脑交来一个任务",
+    "Another computer handed over a task",
+);
 /// 任务与原因之间。
 pub const NOTICE_COLON: Text = Text::new("：", ": ");
 pub const NOTICE_BACKUP_FAILED: Text = Text::new("备份失败", "Backup failed");

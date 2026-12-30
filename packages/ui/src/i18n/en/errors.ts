@@ -58,7 +58,14 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   NOT_TEXT: "This item isn't text, so it can't be copied.",
   VAULT_INVARIANT: "The secret vault failed an internal check, so the change was undone.",
   PURGE_DESK_SYNCED:
-    "This project is still syncing between computers and can't be deleted permanently. To delete it, leave computer sync first (this version can't rejoin after leaving).",
+    "This project is still syncing between computers and can't be deleted permanently. To delete it, leave computer sync on both computers first, then connect them again.",
+  SYNC_OFF: "Computer sync is off, so there's no other computer to hand this to.",
+  PROJECT_LOCAL_ONLY:
+    "This project stays on this computer and isn't synced, so the other one can't see it.",
+  ASSIGNED: "This task belongs to another computer. Bring it to this one first.",
+  REMOTE_CLAIM: "A session on another computer still holds this task.",
+  SYNCED_PROJECT_UNBOUND:
+    "This folder may belong to a project synced from another computer. Open it with that project's code.",
   RENUMBERED:
     "This number was moved to another item when computers merged. Pick one of the listed items and use its number.",
   SUFFIX:
@@ -92,12 +99,11 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   PERCENT_RANGE: "Progress must be between 0 and 100.",
   PAIRING_NEEDS_RELAY: "Save the relay address and token before generating a pairing code.",
   SECRET_STORE_UNAVAILABLE:
-    "Windows Data Protection (DPAPI) isn't available. To keep the relay token and pairing key off the disk in plain text, phone sync can't save keys for now.",
-  DPAPI_FAILED:
-    "Windows Data Protection (DPAPI) couldn't encrypt the sync key, so it wasn't saved.",
+    "This computer can't encrypt sync keys right now. ATM never writes them to disk in plain text, so they can't be saved. Restart the computer and try again.",
+  DPAPI_FAILED: "The sync key couldn't be encrypted, so it wasn't saved.",
   SECRET_STORE_WRITE_FAILED: "The sync key couldn't be saved.",
   SECRET_STORE_UNREADABLE:
-    "The sync key file couldn't be read, so it was left untouched to keep the keys already in it (including the other sync's). Check sync\\secrets.dpapi.json in the data folder.",
+    "The sync key file couldn't be read, so it was left untouched to keep the keys already in it (including the other sync's). Check secrets.dpapi.json in the data folder's sync folder.",
   RELAY_URL_INSECURE:
     "The relay address must use https. Only local debugging addresses (127.0.0.1 / localhost) may use http.",
   APP_ID_FORMAT: "The app ID can only use lowercase letters, digits, - and _ (2–32 characters).",
@@ -434,13 +440,14 @@ const code: ErrorTexts = {
   DESK_UNAVAILABLE: say("Computer sync isn't available in this ATM host."),
   DESK_RELAY_MISSING: say("Save a relay address and token under Phone sync first."),
   DESK_NOT_ENABLED: say("Computer sync isn't on for this computer."),
-  DESK_ALREADY_JOINED: say("This computer is already syncing."),
-  DESK_REJOIN_UNSUPPORTED: say("This computer left sync before and can't rejoin yet."),
+  DESK_ALREADY_JOINED: say(
+    "This computer is already syncing. To connect it another way, leave sync first.",
+  ),
   DESK_CREDENTIALS_MISSING: say(
     "This computer is in a sync space, but its sync key is missing, so it can't sync.",
   ),
   DESK_QUOTA_FULL: say(
-    "Cloud storage is full. Clear old data on the relay or add space, then sync again.",
+    "Sync storage is full. Free up space on the host's disk or on the relay, then sync again.",
   ),
   DESK_SPACE_TAKEN: say("That sync space already exists on the relay. Try again."),
   DESK_SPACE_NOT_FOUND: say(
@@ -456,11 +463,49 @@ const code: ErrorTexts = {
   DESK_ROSTER_INVALID: say("The computer list on the relay couldn't be read."),
   DESK_MANIFEST_INVALID: say("The project list on the relay couldn't be read."),
   DESK_STREAM_TAKEN: say(
-    "The sync records on the relay don't match this computer (was the data folder copied?). Uploads from it are paused.",
+    "Sync records sent earlier don't match this computer (was a backup restored, or the data folder copied?). Leave sync, then connect again.",
   ),
   DESK_RANDOM_UNAVAILABLE: say("The system random number source isn't available."),
+  DESK_RELAY_UNSUPPORTED: say(
+    "This Mac can't connect to a relay yet. Under Multiple computers, let your other computer connect to this one.",
+  ),
   DESK_RELAY_FAILED: say("The relay couldn't be reached or refused the request. Try again later."),
   DESK_FAILED: say("Sync didn't finish. Try again later."),
+  DESK_HOSTING: say(
+    "This computer is waiting for the other one to connect. Stop that first to connect elsewhere.",
+  ),
+  DESK_PORT_BUSY: say(
+    "Another program is using the port for your other computer. Close it and ATM recovers by itself.",
+  ),
+  DESK_CODE_INVALID: say("That code isn't right. Enter the 20 characters shown on the host again."),
+  DESK_CODE_REJECTED: say(
+    "The host doesn't accept this code. Enter the code it's showing right now.",
+  ),
+  DESK_CODE_CHANGED: say(
+    "The host was set up again and has a new code. Leave sync on this computer, then connect with the new code.",
+  ),
+  DESK_ADDRESS_INVALID: say(
+    "That address isn't right. Enter the one shown on the host, such as 192.168.1.20 or mac-mini.local.",
+  ),
+  DESK_ADDRESS_NOT_FOUND: say(
+    "No ATM host at this address. Check the address shown on the host, or use its IP address.",
+  ),
+  DESK_HOST_OFFLINE: say(
+    "Can't reach the host. Check the address, that ATM is running there, and that both computers are on the same network.",
+  ),
+  DESK_VERSION_MISMATCH: say(
+    "The two computers run different ATM versions. Update both to the same version first.",
+  ),
+  DESK_NOT_CONNECTED: say(
+    "This computer isn't connected to a host on your network, so there's no address to change.",
+  ),
+  DESK_LAN_LINK: say(
+    "A direct connection doesn't use pairing codes. Use the address and code shown on the host.",
+  ),
+  DESK_RELAY_LOST: say(
+    "The host's sync data is gone. Leave sync on both computers, then connect them again. Tasks on both are still there.",
+  ),
+  DESK_RELAY_UNAVAILABLE: say("The host's sync data couldn't be opened. Restart ATM on the host."),
   // 电脑同步把密钥存储的子码直接当顶层码回（`desk_admin` 的 `fail(e.reason(), …)`），与手机同步的子码同一句
   // （评审 sync-tail R2-6）。
   SECRET_STORE_UNAVAILABLE: say(reasonTexts.SECRET_STORE_UNAVAILABLE as string),

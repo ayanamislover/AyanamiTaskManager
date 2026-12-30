@@ -12,6 +12,7 @@ pub mod docs;
 pub mod envelope;
 pub mod ids;
 pub mod keys;
+pub mod lan;
 pub mod limits;
 pub mod manifest;
 pub mod names;

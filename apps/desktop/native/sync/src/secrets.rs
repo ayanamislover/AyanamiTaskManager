@@ -24,8 +24,11 @@ use std::sync::Mutex;
 /// `<数据目录>/sync/` 下的文件名。
 pub const FILE_NAME: &str = "secrets.dpapi.json";
 
-/// 自检不通过时给用户看的原因（与 2.x 一字不差，界面与文档引用它）。
+/// 自检不通过时给用户看的原因（Windows 的与 2.x 一字不差，界面与文档引用它）。
+#[cfg(windows)]
 pub const UNAVAILABLE_REASON: &str = "Windows 数据保护（DPAPI）当前不可用：为了不把中继 token 和配对密钥明文落盘，手机同步暂时不能保存密钥";
+#[cfg(not(windows))]
+pub const UNAVAILABLE_REASON: &str = "数据目录里的 sync/secrets.key 读不了或写不了：为了不把中继 token 和配对密钥明文落盘，同步暂时不能保存密钥";
 
 /// 状态接口里的 `secretStore`：3.0 只有系统加密一种。
 pub const STATUS_KIND: &str = "os-encrypted";
@@ -45,6 +48,8 @@ pub enum SecretName {
     DeskSpaceSecret,
     /// 加入机器空间时还没完成的登记身份（空间、设备号、化身、加入时间；不是秘密）：名册写成了、应答丢了时重试沿用。
     DeskPendingJoin,
+    /// 局域网直连（ADR-021）：20 位码与主机地址；主机自己没有地址（`crate::desk_lan`）。
+    DeskLan,
 }
 
 impl SecretName {
@@ -56,6 +61,7 @@ impl SecretName {
             Self::DeskRelayToken => "desk-relay-token",
             Self::DeskSpaceSecret => "desk-space-secret",
             Self::DeskPendingJoin => "desk-pending-join",
+            Self::DeskLan => "desk-lan",
         }
     }
 }
@@ -64,9 +70,16 @@ impl SecretName {
 pub trait Cipher {
     fn protect(&self, data: &[u8]) -> Option<Vec<u8>>;
     fn unprotect(&self, sealed: &[u8]) -> Option<Vec<u8>>;
+    /// 同 [`Cipher::protect`]，`dir` 是密钥文件所在的目录。
+    fn protect_in(&self, _dir: &Path, data: &[u8]) -> Option<Vec<u8>> {
+        self.protect(data)
+    }
+    fn unprotect_in(&self, _dir: &Path, sealed: &[u8]) -> Option<Vec<u8>> {
+        self.unprotect(sealed)
+    }
 }
 
-/// 进程内的 Windows DPAPI（[`crate::dpapi`]）。
+/// 系统加密（[`crate::dpapi`]）：Windows 上是 DPAPI，macOS 上是 `dir` 里的主钥。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Dpapi;
 
@@ -76,6 +89,12 @@ impl Cipher for Dpapi {
     }
     fn unprotect(&self, sealed: &[u8]) -> Option<Vec<u8>> {
         crate::dpapi::unprotect(sealed, crate::dpapi::ENTROPY)
+    }
+    fn protect_in(&self, dir: &Path, data: &[u8]) -> Option<Vec<u8>> {
+        crate::dpapi::protect_in(dir, data, crate::dpapi::ENTROPY)
+    }
+    fn unprotect_in(&self, dir: &Path, sealed: &[u8]) -> Option<Vec<u8>> {
+        crate::dpapi::unprotect_in(dir, sealed, crate::dpapi::ENTROPY)
     }
 }
 
@@ -107,11 +126,16 @@ impl std::fmt::Display for SecretError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unavailable => f.write_str(UNAVAILABLE_REASON),
-            Self::Protect => f.write_str("Windows 数据保护（DPAPI）加密失败，同步密钥没有保存"),
+            Self::Protect => f.write_str(if cfg!(windows) {
+                "Windows 数据保护（DPAPI）加密失败，同步密钥没有保存"
+            } else {
+                "加密失败，同步密钥没有保存"
+            }),
             Self::Io(e) => write!(f, "保存同步密钥失败：{e}"),
             Self::Unreadable(why) => write!(
                 f,
-                "同步密钥文件 sync\\{FILE_NAME} 读不出来（{why}）：为了不冲掉里面已有的密钥（包括另一套同步的），这次没有修改它"
+                "同步密钥文件 sync{}{FILE_NAME} 读不出来（{why}）：为了不冲掉里面已有的密钥（包括另一套同步的），这次没有修改它",
+                std::path::MAIN_SEPARATOR
             ),
         }
     }
@@ -136,9 +160,9 @@ fn file_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 impl<C: Cipher> DpapiSecretStore<C> {
-    /// `directory` 是 `<数据目录>/sync`。`cipher` 为 `None`（不是 Windows 等）时直接不可用。
+    /// `directory` 是 `<数据目录>/sync`。`cipher` 为 `None` 时直接不可用。
     pub fn open(directory: &Path, cipher: Option<C>) -> Self {
-        let available = cipher.as_ref().is_some_and(self_test);
+        let available = cipher.as_ref().is_some_and(|c| self_test(c, directory));
         Self {
             path: directory.join(FILE_NAME),
             cipher,
@@ -148,6 +172,10 @@ impl<C: Cipher> DpapiSecretStore<C> {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    fn directory(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
     }
 
     pub fn available(&self) -> bool {
@@ -172,7 +200,7 @@ impl<C: Cipher> DpapiSecretStore<C> {
             .into_iter()
             .find_map(|(k, v)| (k == name.as_str()).then_some(v))
             .filter(|v| !v.is_empty())?;
-        let mut plain = cipher.unprotect(&node_base64_decode(&sealed))?;
+        let mut plain = cipher.unprotect_in(self.directory(), &node_base64_decode(&sealed))?;
         let text = String::from_utf8_lossy(&plain).into_owned();
         plain.fill(0);
         Some(text)
@@ -186,7 +214,7 @@ impl<C: Cipher> DpapiSecretStore<C> {
             .ok_or(SecretError::Unavailable)?;
         let sealed = base64_encode(
             &cipher
-                .protect(value.as_bytes())
+                .protect_in(self.directory(), value.as_bytes())
                 .ok_or(SecretError::Protect)?,
         );
         let _guard = file_lock();
@@ -211,17 +239,17 @@ impl<C: Cipher> DpapiSecretStore<C> {
     }
 }
 
-fn self_test(cipher: &impl Cipher) -> bool {
+fn self_test(cipher: &impl Cipher, directory: &Path) -> bool {
     let Some(probe) = atm_sync_protocol::encoding::random_bytes::<16>() else {
         return false;
     };
-    let Some(sealed) = cipher.protect(&probe) else {
+    let Some(sealed) = cipher.protect_in(directory, &probe) else {
         return false;
     };
     if sealed.is_empty() || sealed.windows(probe.len()).any(|w| w == probe) {
         return false;
     }
-    cipher.unprotect(&sealed).as_deref() == Some(&probe[..])
+    cipher.unprotect_in(directory, &sealed).as_deref() == Some(&probe[..])
 }
 
 /// 写、删之前的严格读：文件不存在或是 0 字节才是空；其余读不出来、结构不对的一律报错，不改原文件。
@@ -276,7 +304,13 @@ fn save(path: &Path, values: &[(String, String)]) -> std::io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(format!(".{}.tmp", std::process::id()));
     let temporary = PathBuf::from(temporary);
-    let result = std::fs::write(&temporary, serialize(values))
+    let mut create = std::fs::OpenOptions::new();
+    create.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut create, 0o600);
+    let result = create
+        .open(&temporary)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, serialize(values).as_bytes()))
         .and_then(|()| std::fs::rename(&temporary, path));
     let _ = std::fs::remove_file(&temporary);
     result

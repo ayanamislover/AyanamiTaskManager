@@ -31,6 +31,7 @@ export const status = {
     OFF_TRACK: "偏离计划",
     UNKNOWN: "未知",
     ONLINE: "在线",
+    REMOTE: "在另一台电脑",
     CLOSED: "已关闭",
     PRIMARY: "主 Agent",
     SUBAGENT: "子 Agent",

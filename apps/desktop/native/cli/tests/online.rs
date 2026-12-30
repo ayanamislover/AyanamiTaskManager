@@ -213,6 +213,68 @@ fn tasks_are_listed_shown_created_and_patched_in_their_own_sessions() {
     );
 }
 
+/// `task assign`（ADR-021）：交给另一台电脑、拿回来；任务正被一个会话领着时带 `--session` 用它的名义交。
+#[test]
+fn a_task_is_handed_to_another_computer_from_the_command_line() {
+    let w = world("cli-assign");
+    let off = w.atm(&["--json", "task", "assign", &w.task, "--to", "mac-mini"]);
+    assert_eq!(off.code, 1, "{}{}", off.stdout, off.stderr);
+    w.svc
+        .store()
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+                 VALUES (1, 'SP', 'pc-000000000001', 1, '5a5a000000000001', 1, '0000000000000000', 'ACTIVE',
+                         '2026-10-07T00:00:00.000Z')",
+            )?;
+            let names = [(1, "书房".to_owned()), (2, "mac-mini".to_owned())];
+            atm_service::sites::store_names(tx, &names.into()).map(|_| ())
+        })
+        .unwrap();
+    let r = w.ok(&[
+        "task",
+        "assign",
+        &w.task,
+        "--to",
+        "Mac-Mini",
+        "--note",
+        "先看文档",
+    ]);
+    assert_eq!(r["assigned"]["to"], "mac-mini", "{r}");
+    assert_eq!(sessions(&w), (2, 0));
+    let shown = w.ok(&["task", "show", &w.task]);
+    assert_eq!(shown["assigned_to"], "mac-mini", "{shown}");
+    w.ok(&["task", "assign", &w.task, "--to", "here"]);
+
+    w.svc
+        .patch_work_items(
+            &w.agent(),
+            &atm_service::work::Target::new(&w.project_id, Some(&w.session), "start-1"),
+            vec![atm_service::work::PatchItem::new(
+                &w.task,
+                atm_domain::work::Operation::Start,
+            )],
+        )
+        .unwrap();
+    let held = w.atm(&["--json", "task", "assign", &w.task, "--to", "mac-mini"]);
+    assert_eq!(held.code, 1);
+    assert_eq!(held.json()["error"]["code"], "CLAIM_NOT_OWNED");
+    let r = w.ok(&[
+        "task",
+        "assign",
+        &w.task,
+        "--to",
+        "mac-mini",
+        "--session",
+        &w.session,
+    ]);
+    assert_eq!(
+        r["entities"][0]["claimed_by_session_id"],
+        Value::Null,
+        "{r}"
+    );
+}
+
 /// `task list` 跟随游标翻页：单页最多 100 条，要 105 条时取两页拼起来。
 #[test]
 fn task_list_follows_the_cursor() {

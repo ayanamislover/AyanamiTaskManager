@@ -420,7 +420,7 @@ pub(crate) fn request(w: &mut Work<'_>, req: &ReviewRequest) -> Result<Value, Do
     // R1：review_request 也在领取归属的覆盖范围里。
     let claim = review.claim();
     ownership::may_modify(claim, w.requester(&claim), w.now)
-        .map_err(|e| claim_not_owned(&review_key, e))?;
+        .map_err(|e| claim_not_owned(w, &review, &review_key, e))?;
     // 3. 版本。
     task_version_check(
         w,

@@ -6,13 +6,19 @@
 //!   上传       出站整体暂停（ATM-D-794，`outbound::desk_paused`）→ 本轮不上传。否则逐项目、逐流取 PENDING 的
 //!              发件记录：先写记录引用的外置块 `o/<stream>/<q>-<k>`，再按 q 组批写 `b/<stream>/<q0>`（都是 CAS 0
 //!              的不可变对象，§6.10）。写成功，或 409 且解密后与本机逐字节相同（上次写成了、没来得及记）→ UPLOADED
-//!   拉取       逐个在同步的项目列 `b/`，跳过本机 site 的流与已接收水位以内的批；读批与外置块，交给 `apply::receive`
+//!   拉取       逐个在同步的项目列 `b/`，跳过水位以内的批；读批与外置块，交给 `apply::receive`。本机自己的流也看：平时
+//!              水位就是本机写到的 `q`，一条不读；库退回去过（恢复备份、断电丢了最后几次写入）时把丢的那几条补回来，
+//!              本机之后的写入改用一条新的流
 //!   应用       收件表里待应用的逐条 `try_apply`（与 `apply::apply_ready` 同一驱动，每条一个写事务）。一条出内部
 //!              错误不挡别的，留在收件表里下一轮再试
 //!   密钥库     同一个通道上的密钥库条目（`crate::desk_vault`，ATM-D-797）：补齐、上传、拉取、回收。密钥库没接上
 //!              或不可用时一个请求都不发；它自己的服务层错误不挡项目的同步（下一轮再试）
-//! start/stop   后台线程按间隔调 `sync_now`；stop 打断等待，等在途的这一轮做完
+//!   代码       随任务带过去的半成品代码（`crate::desk_code`，ADR-021 第 4 节）：收、清、发，排在最后
+//! start/stop   后台线程按间隔调 `sync_now`；stop 打断等待，等在途的这一轮做完；nudge 让下一轮马上开始
 //! ```
+//!
+//! 局域网直连（ADR-021）用同一套：客户端在内存里留着键表，每轮开头一个请求取新增的键（[`RelayClient::refresh`]），
+//! 列表都就地回答，没有变化的一轮就是这一个请求。
 //!
 //! 对中继的写只经 `crate::outbound`（出站暂停的唯一出口，`tests/guards.rs` 守着），这里只读。
 //!
@@ -32,12 +38,13 @@ use atm_store::sync::apply::{self, Ctx, Incoming, Outcome};
 use atm_store::sync::outbox;
 use atm_sync_protocol::desk::DeskKeys;
 use atm_sync_protocol::desk::envelope::{self, Kind};
-use atm_sync_protocol::desk::ids::StreamId;
+use atm_sync_protocol::desk::ids::{Inc, StreamId};
 use atm_sync_protocol::desk::keys::{
-    DeskKeyKind, Scope, batch_key, classify, log_prefix, record_block_key,
+    DeskKeyKind, Scope, batch_key, classify, log_prefix, record_block_key, roster_key, space_prefix,
 };
 use atm_sync_protocol::desk::limits::{OBJECT_MAX_PLAINTEXT, POLL};
 use atm_sync_protocol::desk::record::{Body, Log, LogKind, OpKind, Row, TxRecord, pack};
+use atm_sync_protocol::desk::roster::Roster;
 use atm_sync_protocol::{SyncError, SyncErrorCode};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
@@ -86,6 +93,8 @@ pub struct Round {
     pub paused: bool,
     /// 密钥库这一轮（ATM-D-797）。不进 `round_value`：设置页从状态里读计数。
     pub vault: crate::desk_vault::VaultRound,
+    /// 随任务带过去的代码这一轮（ADR-021 第 4 节）。同样不进 `round_value`。
+    pub code: crate::desk_code::CodeRound,
 }
 
 /// 云端满时给人看的话（满额自动清理推迟，ATM-D-796）。
@@ -93,7 +102,7 @@ pub const QUOTA_FULL: &str = "云端存储已满，本机的修改暂时传不�
 
 /// 409 且内容不同时给人看的话（换化身重编推迟，ATM-D-796）。
 pub const STREAM_TAKEN: &str =
-    "云端的同步记录与本机对不上（可能复制过数据目录）：这条记录流暂停上传，请联系维护者处理";
+    "传出去过的同步记录与本机的对不上（可能恢复过备份，或复制过数据目录）：先退出同步，再重新连接";
 
 /// 写一个不可变对象的结果。
 enum Put {
@@ -120,15 +129,33 @@ struct Inner {
     /// 密钥库这一步最近一次被当成「这一轮不做」的本机错误（码与原文）；之后成功一轮就清掉。
     /// 不算这一轮失败（项目的同步已经做完），但不能无声：设置页的状态里看得到。
     secrets_problem: Mutex<Option<String>>,
+    code: Mutex<crate::desk_code::Inbox>,
     /// 同一时刻只有一轮；里面是本进程读过的批键 → 它的末尾 `q`（不用每轮重读已经收下的最后一批）。
     round: Mutex<HashMap<String, u64>>,
     last: Mutex<Option<Result<Round, Failure>>>,
     /// 最近一轮结束的时间（ISO，设置页「最近同步」）。
     last_at: Mutex<Option<String>>,
+    /// 最近一次成功的那轮结束的时间（ISO）。
+    last_ok_at: Mutex<Option<String>>,
+    /// 读过的项目清单，按 `(键, 修订号)`。
+    manifests: crate::desk_scope::Manifests,
+    names: Mutex<Names>,
+    /// 轮询的等待；取消它就是「现在就来一轮」（[`DeskConnector::nudge`]）。
+    waiting: Mutex<Cancel>,
     /// 最近一次读到的云端用量（设置页接近上限时提示）。
     usage: Mutex<Option<Usage>>,
     /// 最近一次去读用量的时刻，成败都记（[`USAGE_EVERY`] 读一次；评审 sync-tail R2-2）。
     usage_tried: Mutex<Option<std::time::Instant>>,
+}
+
+/// 名册里的电脑名读到哪了。
+#[derive(Default)]
+struct Names {
+    /// 读到的名册修订号（局域网：键表里的变了才重读）。
+    revision: Option<f64>,
+    /// 上次读的时刻（中继：隔 [`USAGE_EVERY`]，或见到不认识的机器号时重读）。
+    at: Option<std::time::Instant>,
+    sites: BTreeSet<u16>,
 }
 
 /// 云端用量隔多久读一次（`GET /v1/apps/{app}` 的答复带着前 500 个文档，不必每轮都读）。
@@ -147,15 +174,65 @@ fn local<E: std::fmt::Debug>(e: E) -> Failure {
     Failure::Other(format!("本机库读写失败：{e:?}"))
 }
 
-/// 中继报的错里认出「云端满了」（设置页的入口也经它，`desk_admin::public_error`）。
+/// 中继报的错里认出「云端满了」与「这台连不了别处的中继」（设置页的入口也经它，`desk_admin::public_error`）。
 pub fn explain(f: Failure) -> Failure {
     match &f {
         Failure::Relay(RelayError {
             code: RelayErrorCode::InsufficientStorage,
             ..
         }) => Failure::command("DESK_QUOTA_FULL", QUOTA_FULL),
+        Failure::Relay(e) if e.code == RelayErrorCode::Unsupported => {
+            Failure::command("DESK_RELAY_UNSUPPORTED", &e.message)
+        }
         _ => f,
     }
+}
+
+/// 主机上的同步数据丢了时给人看的话。
+pub const RELAY_LOST: &str =
+    "主机上的同步数据不见了：两台电脑都先退出同步，再重新连接（两边的任务都还在）";
+
+const ADDRESS_WRONG: (&str, &str) = (
+    "DESK_ADDRESS_NOT_FOUND",
+    "这个地址上的不是 ATM 主机：核对主机上显示的地址和端口",
+);
+
+/// 局域网直连的错：每一种都说清是哪里不对、下一步做什么。`joined`：已经连着的一台（不是正在输码）。
+pub fn explain_lan(f: Failure, joined: bool) -> Failure {
+    let Failure::Relay(e) = &f else {
+        return f;
+    };
+    let (code, message) = match e.code {
+        RelayErrorCode::Network if e.is_unknown_name() => (
+            "DESK_ADDRESS_NOT_FOUND",
+            "找不到这个地址：核对主机上显示的地址，或改用它的 IP 地址",
+        ),
+        RelayErrorCode::Network => (
+            "DESK_HOST_OFFLINE",
+            "连不上主机：确认地址没错、主机开着 ATM、两台在同一个网络里",
+        ),
+        RelayErrorCode::Unauthorized if joined => (
+            "DESK_CODE_CHANGED",
+            "主机重新开启过，码已经换了：先在这台退出同步，再用主机上的新码连接",
+        ),
+        RelayErrorCode::Unauthorized => (
+            "DESK_CODE_REJECTED",
+            "主机不认这个码：照主机上现在显示的码再输一遍",
+        ),
+        RelayErrorCode::SchemaMismatch => (
+            "DESK_VERSION_MISMATCH",
+            "两台电脑的 ATM 版本不一样：先把两台升到同一版",
+        ),
+        RelayErrorCode::InsufficientStorage => (
+            "DESK_QUOTA_FULL",
+            "主机的磁盘满了：在主机上腾出空间后会自动接着同步",
+        ),
+        // 主机的错误码都在白名单里：认不出的 4xx 是别的程序（路由器的管理页之类）答的。
+        RelayErrorCode::AppMismatch | RelayErrorCode::NotFound => ADDRESS_WRONG,
+        RelayErrorCode::RelayError if (400..500).contains(&e.status) => ADDRESS_WRONG,
+        _ => return f,
+    };
+    Failure::command(code, message)
 }
 
 impl DeskConnector {
@@ -172,9 +249,14 @@ impl DeskConnector {
                 held: Mutex::new(crate::desk_vault::Held::new()),
                 progress: Mutex::new(crate::desk_vault::Progress::default()),
                 secrets_problem: Mutex::new(None),
+                code: Mutex::default(),
                 round: Mutex::new(HashMap::new()),
                 last: Mutex::new(None),
                 last_at: Mutex::new(None),
+                last_ok_at: Mutex::new(None),
+                manifests: Mutex::default(),
+                names: Mutex::default(),
+                waiting: Mutex::default(),
                 usage: Mutex::new(None),
                 usage_tried: Mutex::new(None),
             }),
@@ -195,6 +277,15 @@ impl DeskConnector {
     /// 最近一轮结束的时间（ISO）；还没跑过是 `None`。
     pub fn last_at(&self) -> Option<String> {
         lock(&self.inner.last_at).clone()
+    }
+
+    /// 最近一次成功的那轮结束的时间（ISO）；还没成功过是 `None`。
+    pub fn last_ok_at(&self) -> Option<String> {
+        lock(&self.inner.last_ok_at).clone()
+    }
+
+    pub fn client(&self) -> &RelayClient {
+        &self.inner.client
     }
 
     /// 密钥库这一步最近一次没做成的本机原因；最近一轮做成了是 `None`。
@@ -226,27 +317,37 @@ impl DeskConnector {
         let cancel = Cancel::new();
         let (inner, stop) = (self.inner.clone(), cancel.clone());
         let handle = std::thread::spawn(move || {
-            if !immediately && !stop.sleep(inner.poll) {
-                return;
-            }
+            let mut run = immediately;
             loop {
+                // 先换上新的等待、再跑这一轮：这一轮当中来的叫醒（不论几次）换来紧接着的一轮，不会丢。
+                let wait = Cancel::new();
+                *lock(&inner.waiting) = wait.clone();
                 if stop.is_cancelled() {
                     break;
                 }
-                let _ = inner.run();
-                if !stop.sleep(inner.poll) {
-                    break;
+                if std::mem::replace(&mut run, true) {
+                    let _ = inner.run();
                 }
+                wait.sleep(inner.poll);
             }
         });
         *poller = Some((cancel, handle));
     }
 
-    /// 停下轮询：打断等待；正在跑的一轮做完才返回。
+    /// 不等下一个间隔，现在就来一轮（只叫醒，不等它做完）。正在跑的那轮做完再来；连着叫几次只多跑一轮。没起轮询时
+    /// 什么都不做。
+    pub fn nudge(&self) {
+        lock(&self.inner.waiting).cancel();
+    }
+
+    /// 停下轮询：打断等待；正在跑的一轮做完才返回。局域网里的主机不在时一个请求要等满十秒，所以连着主机的直接掐断——
+    /// 写的都是不可变对象，下次接着传。
     pub fn stop(&self) {
         let taken = lock(&self.poller).take();
         if let Some((cancel, handle)) = taken {
             cancel.cancel();
+            self.inner.client.abort();
+            self.nudge();
             let _ = handle.join();
         }
     }
@@ -261,19 +362,75 @@ impl Drop for DeskConnector {
 impl Inner {
     fn run(&self) -> Result<Round, Failure> {
         let mut seen = lock(&self.round);
-        let result = self.round(&mut seen).map_err(explain);
+        let result = self.round(&mut seen).map_err(|f| {
+            if self.client.is_lan() {
+                explain_lan(f, true)
+            } else {
+                explain(f)
+            }
+        });
         *lock(&self.last) = Some(result.clone());
-        *lock(&self.last_at) = Some(crate::time::iso(crate::time::now_ms()));
+        let now = crate::time::iso(crate::time::now_ms());
+        if result.is_ok() {
+            *lock(&self.last_ok_at) = Some(now.clone());
+        }
+        *lock(&self.last_at) = Some(now);
         result
+    }
+
+    /// 名册里的电脑名变了就写进本机（`atm_service::sites`）：任务归属按名字显示、按名字指定。
+    fn read_names(&self) -> Result<(), Failure> {
+        let key = roster_key(&self.space_id)?;
+        let mut known = lock(&self.names);
+        if self.client.is_lan() {
+            // 名册是第一个写进去的：键表里没有它，就是主机上的同步数据丢了。
+            let here = self
+                .client
+                .revision_here(&key)
+                .ok_or_else(|| Failure::command("DESK_RELAY_LOST", RELAY_LOST))?;
+            if known.revision == Some(here) {
+                return Ok(());
+            }
+        } else if known.at.is_some_and(|at| at.elapsed() < USAGE_EVERY) {
+            return Ok(());
+        }
+        known.at = Some(std::time::Instant::now());
+        let Some((plain, revision)) = read_doc(&self.client, &self.keys, &self.space_id, &key)?
+        else {
+            return Ok(());
+        };
+        let roster = Roster::parse(
+            &serde_json::from_slice(&plain)
+                .map_err(|_| SyncError::with(SyncErrorCode::SchemaInvalid, "名册"))?,
+        )?;
+        let names: BTreeMap<u16, String> = roster
+            .sites
+            .iter()
+            .map(|s| (s.site, s.name.clone()))
+            .collect();
+        known.sites = names.keys().copied().collect();
+        self.service
+            .store()
+            .write(move |tx| atm_service::sites::store_names(tx, &names))
+            .map_err(local)?;
+        known.revision = Some(revision);
+        Ok(())
     }
 
     fn round(&self, seen: &mut HashMap<String, u64>) -> Result<Round, Failure> {
         let mut r = Round::default();
+        self.client.refresh(&space_prefix(&self.space_id)?)?;
+        self.read_names()?;
         // 先补齐在同步的项目与云端清单（评审 min-r1 R1-3、R1-4）。
-        let settled =
-            crate::desk_scope::reconcile(&self.service, &self.client, &self.keys, &self.space_id)?;
+        let settled = crate::desk_scope::reconcile(
+            &self.service,
+            &self.client,
+            &self.keys,
+            &self.space_id,
+            &self.manifests,
+        )?;
         (r.subscribed, r.skipped) = (settled.subscribed.len(), settled.skipped.len());
-        (r.uploaded, r.paused) = self.upload()?;
+        (r.uploaded, r.paused) = self.upload(seen)?;
         r.paused |= settled.paused;
         r.received = self.pull(seen)?;
         let (applied, failed, paused, touched) = self.apply()?;
@@ -284,7 +441,7 @@ impl Inner {
         self.notify(&settled.subscribed, &touched)?;
         r.vault = self.vault()?;
         r.paused |= r.vault.paused;
-        if !r.paused {
+        if !r.paused && !self.client.is_lan() {
             self.refresh_usage();
         }
         r.staged = self
@@ -298,7 +455,30 @@ impl Inner {
                 )
             })
             .map_err(local)? as usize;
+        r.code = self.code()?;
         Ok(r)
+    }
+
+    /// 随任务带过去的代码这一轮。本机不在空间里（正在退出）时什么都不做。
+    fn code(&self) -> Result<crate::desk_code::CodeRound, Failure> {
+        let me = self
+            .service
+            .store()
+            .read(|tx| atm_service::sites::me(tx))
+            .map_err(local)?;
+        let Some(me) = me else {
+            return Ok(Default::default());
+        };
+        let relay = crate::relay::Patient::new(&self.client);
+        let ctx = crate::desk_code::Ctx {
+            service: &self.service,
+            relay: &relay,
+            keys: &self.keys,
+            space_id: &self.space_id,
+            me,
+            lan: self.client.is_lan(),
+        };
+        crate::desk_code::round(&ctx, &mut lock(&self.code))
     }
 
     /// 密钥库这一轮。它自己的服务层错误（密钥库此刻不可用、本机库忙）不挡项目的同步，留到下一轮；中继与协议的
@@ -399,7 +579,7 @@ impl Inner {
     // ---------- 上传 ----------
 
     /// 返回 `(标成 UPLOADED 的条数, 是否因暂停停下)`。
-    fn upload(&self) -> Result<(usize, bool), Failure> {
+    fn upload(&self, seen: &mut HashMap<String, u64>) -> Result<(usize, bool), Failure> {
         if outbound::desk_paused(&self.service)? {
             return Ok((0, true));
         }
@@ -424,7 +604,7 @@ impl Inner {
             .map_err(local)?;
         let mut uploaded = 0;
         for ((project, stream), rows) in pending {
-            match self.upload_stream(&project, &stream, &rows)? {
+            match self.upload_stream(&project, &stream, &rows, seen)? {
                 (n, false) => uploaded += n,
                 (n, true) => return Ok((uploaded + n, true)),
             }
@@ -437,6 +617,7 @@ impl Inner {
         project: &str,
         stream: &str,
         rows: &[String],
+        seen: &mut HashMap<String, u64>,
     ) -> Result<(usize, bool), Failure> {
         let s = StreamId::parse(stream)?;
         let scope = self.scope(project)?;
@@ -472,6 +653,7 @@ impl Inner {
             let n = self.mark_uploaded(project, stream, first, to)?;
             uploaded += n;
             pending.retain(|r| r.q > to);
+            seen.insert(key, to);
         }
         Ok((uploaded, false))
     }
@@ -529,13 +711,17 @@ impl Inner {
     // ---------- 拉取 ----------
 
     fn pull(&self, seen: &mut HashMap<String, u64>) -> Result<usize, Failure> {
-        let (site, projects) = self
+        let (mine, projects) = self
             .service
             .store()
             .read(|tx| {
-                let site: Option<i64> = tx
-                    .query_row("SELECT site FROM sync_space WHERE singleton = 1", [], |r| r.get(0))
-                    .ok();
+                let mine: Option<String> = tx
+                    .query_row(
+                        "SELECT printf('%04d', site) || '.' || inc FROM sync_space WHERE singleton = 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
                 let projects: Vec<String> = tx
                     .prepare(
                         "SELECT project_id FROM sync_scope
@@ -544,15 +730,16 @@ impl Inner {
                     )?
                     .query_map([], |r| r.get(0))?
                     .collect::<rusqlite::Result<_>>()?;
-                Ok::<_, rusqlite::Error>((site, projects))
+                Ok::<_, rusqlite::Error>((mine, projects))
             })
             .map_err(local)?;
-        let Some(site) = site.and_then(|s| u16::try_from(s).ok()) else {
+        let Some(mine) = mine else {
             return Ok(0);
         };
+        let mine = StreamId::parse(&mine)?;
         let mut received = 0;
         for p in projects {
-            received += self.pull_project(&p, site, seen)?;
+            received += self.pull_project(&p, mine, seen)?;
         }
         Ok(received)
     }
@@ -560,7 +747,7 @@ impl Inner {
     fn pull_project(
         &self,
         project: &str,
-        site: u16,
+        mine: StreamId,
         seen: &mut HashMap<String, u64>,
     ) -> Result<usize, Failure> {
         let scope = self.scope(project)?;
@@ -572,12 +759,17 @@ impl Inner {
             if let Some(c) = classify(&self.space_id, &meta.key)
                 && c.shard.is_none()
                 && let DeskKeyKind::Batch(_, s, q0) = c.kind
-                && s.site != site
             {
                 streams.entry(s).or_default().push((q0, c.logical_key));
             }
         }
         let mut received = 0;
+        {
+            let mut known = lock(&self.names);
+            if streams.keys().any(|s| !known.sites.contains(&s.site)) {
+                known.at = None;
+            }
+        }
         for (s, mut batches) in streams {
             batches.sort();
             let floor = self.received_q(project, s)?;
@@ -607,12 +799,13 @@ impl Inner {
                     let blocks = self.blocks(&scope, s, &rec)?;
                     incoming.push(Incoming { rec, blocks });
                 }
-                received += self.receive(project, s, incoming)?;
+                received += self.receive(project, s, incoming, s == mine)?;
             }
         }
         Ok(received)
     }
 
+    /// 这条流到哪一条为止本机已经有了（本机自己的流：写到了哪一条，记在 `applied_q`）。
     fn received_q(&self, project: &str, s: StreamId) -> Result<u64, Failure> {
         let (p, s) = (project.to_owned(), s.to_string());
         let q: Option<i64> = self
@@ -620,7 +813,7 @@ impl Inner {
             .store()
             .read(move |tx| {
                 tx.query_row(
-                    "SELECT received_q FROM sync_streams WHERE project_id = ?1 AND stream = ?2",
+                    "SELECT max(received_q, applied_q) FROM sync_streams WHERE project_id = ?1 AND stream = ?2",
                     [&p, &s],
                     |r| r.get(0),
                 )
@@ -674,19 +867,35 @@ impl Inner {
         Ok(out)
     }
 
+    /// `own`：本机正在写的那条流上有本机没有的记录，库退回去过。同一个事务里改用一条新的流：本机之后的写入接在它们
+    /// 后面的话，还没应用的那几条会被当成早就有了。
     fn receive(
         &self,
         project: &str,
         s: StreamId,
         incoming: Vec<Incoming>,
+        own: bool,
     ) -> Result<usize, Failure> {
         if incoming.is_empty() {
             return Ok(0);
         }
-        let (p, s) = (project.to_owned(), s.to_string());
+        let fresh =
+            match own {
+                true => Some(Inc::random().ok_or_else(|| {
+                    Failure::command("DESK_RANDOM_UNAVAILABLE", "系统随机数不可用")
+                })?),
+                false => None,
+            };
+        let (p, old, s) = (project.to_owned(), s.inc, s.to_string());
         self.service
             .store()
             .write(move |tx| {
+                if let Some(fresh) = fresh {
+                    tx.execute(
+                        "UPDATE sync_space SET inc = ?1 WHERE inc = ?2",
+                        [fresh.to_string(), old.to_string()],
+                    )?;
+                }
                 let ctx = Ctx::now();
                 let mut n = 0;
                 for inc in &incoming {

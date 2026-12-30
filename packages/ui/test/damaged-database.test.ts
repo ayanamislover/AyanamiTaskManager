@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { DataSourceState } from "../src/contracts.js";
 import { DamagedDatabasePage } from "../src/features/damaged-database.js";
@@ -33,6 +33,17 @@ function backupList(markup: string): string {
 }
 
 describe("DamagedDatabasePage（W8f-3）", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("Mac 上从菜单栏退出、在「终端」里运行，不提托盘与 PowerShell", () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" });
+    const markup = render();
+    const steps = markup.slice(markup.indexOf("<ol"), markup.indexOf("</ol>"));
+    expect(steps).toContain("菜单栏");
+    expect(steps).toContain("打开「终端」");
+    expect(steps).not.toMatch(/托盘|PowerShell|开始菜单/u);
+  });
+
   it("说清楚没动数据、先退出再恢复，给出能直接运行的命令与原因原文", () => {
     const markup = render();
     expect(markup).toContain("数据库读不出，需要从备份恢复");

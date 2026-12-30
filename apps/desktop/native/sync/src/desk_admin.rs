@@ -16,14 +16,19 @@
 //! start() / stop()              宿主：开着同步就起轮询；退出时停
 //! ```
 //!
+//! 局域网直连（ADR-021：主机自己带中继、另一台按地址和码连）的入口在 [`crate::desk_lan`]，与这里共用加入、退出与轮询。
+//!
+//! 退出之后可以再开启、再加入、再直连（ADR-021）：本机数据与每个条目当初的版本都留着，只清上一个空间的收发记账
+//! （`lifecycle::join_space`）；设备号与机器号沿用原来的。
+//!
 //! 入口全部是 USER_ONLY：先查能力再做任何事。开启、加入、退出、立即同步要 `sync.configure`，重新取配对码要
 //! `sync.pairing_create`，状态要 `sync.status`——都是 User 有、Agent 没有的能力（与手机同步共用，没有另立能力）。
 //!
 //! 密钥在 `<数据目录>/sync/secrets.dpapi.json`（与手机同一个 DPAPI 文件，名字不同：`desk-*`），不进库、日志、状态。
 //!
-//! 推迟、留接口不实现（ATM-D-796）：同代码不同 ID 的项目合并改号（加入时跳过、在结果里列出）、退出后重新加入的
-//! 对账（现在拒绝：`DESK_REJOIN_UNSUPPORTED`）、每次启动的化身与重编、克隆识别、换钥与撤销（退出时名册里的本机
-//! 条目不标撤销）、设备文档与在线状态、恢复整库备份后找回密钥（现在报 `DESK_CREDENTIALS_MISSING`）。
+//! 推迟、留接口不实现（ATM-D-796）：同代码不同 ID 的项目合并改号（加入时跳过、在结果里列出）、每次启动的化身与重编、
+//! 克隆识别、换钥与撤销（退出时名册里的本机条目不标撤销）、设备文档、恢复整库备份后找回密钥（现在报
+//! `DESK_CREDENTIALS_MISSING`）。
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -36,10 +41,10 @@ use atm_sync_protocol::SyncErrorCode;
 use atm_sync_protocol::desk::DeskKeys;
 use atm_sync_protocol::desk::envelope::{self, Kind};
 use atm_sync_protocol::desk::ids::Inc;
-use atm_sync_protocol::desk::keys::roster_key;
+use atm_sync_protocol::desk::keys::{roster_key, space_prefix};
 use atm_sync_protocol::desk::limits::PROTOCOL_LEVEL;
 use atm_sync_protocol::desk::pairing::{self, DeskPairing};
-use atm_sync_protocol::desk::roster::{JoinOutcome, JoinRequest, Range, Roster};
+use atm_sync_protocol::desk::roster::{JoinOutcome, JoinRequest, Range, Roster, join_at};
 use atm_sync_protocol::encoding::{random_bytes, to_hex};
 use serde_json::{Value, json};
 
@@ -47,13 +52,13 @@ use crate::config::{DEFAULT_APP_ID, default_device_name, hostname};
 use crate::desk::{Changed, DeskConnector, DeskOptions, Round, read_doc};
 use crate::errors::Failure;
 use crate::outbound;
-use crate::relay::{RelayClient, RelayClientOptions};
+use crate::relay::{ClientError, RelayClient, RelayClientOptions};
 use crate::secrets::{
     Dpapi, DpapiSecretStore, SecretName, decode_space_secret, encode_space_secret,
 };
 use crate::snapshot::reader;
 use crate::time::{iso, now_ms};
-use crate::transport::Transport;
+use crate::transport::{Cancel, Transport};
 
 pub struct DeskAdminOptions {
     pub service: Arc<Service>,
@@ -65,35 +70,67 @@ pub struct DeskAdminOptions {
     pub device_name: Option<String>,
     /// 轮询间隔；省略时 `POLL`。
     pub poll: Option<Duration>,
+    /// 当局域网主机时听哪个地址；省略时是全部网卡（用例只听回环）。
+    pub listen: Option<std::net::IpAddr>,
 }
 
 /// 机器空间的密钥与中继（只在内存里）。
-struct Creds {
-    relay_url: String,
-    token: String,
-    space_id: String,
-    secret: String,
+pub(crate) struct Creds {
+    pub relay_url: String,
+    pub token: String,
+    pub space_id: String,
+    pub secret: String,
+    /// 局域网直连时：本机是不是主机。
+    pub lan: Option<bool>,
 }
 
-pub struct DeskAdmin {
-    o: DeskAdminOptions,
+/// 多台电脑同步的管理入口。丢弃时停下轮询与主机的中继。方法都在 [`Desk`] 上。
+pub struct DeskAdmin(Arc<Desk>);
+
+/// [`DeskAdmin`] 的内容；主机的后台线程（[`crate::desk_lan`]）也拿着它。
+pub struct Desk {
+    pub(crate) o: DeskAdminOptions,
     /// 设置页的操作串行。
-    admin: Mutex<()>,
-    connector: Mutex<Option<Arc<DeskConnector>>>,
-    /// 交给连接器的「项目被同步改过了」通知（[`DeskAdmin::on_change`]）。
+    pub(crate) admin: Mutex<()>,
+    pub(crate) connector: Mutex<Option<Arc<DeskConnector>>>,
+    /// 交给连接器的「项目被同步改过了」通知（[`Desk::on_change`]）。
     changed: Mutex<Option<Changed>>,
+    /// 本机当主机时开着的中继。
+    pub(crate) hosting: Mutex<Option<crate::desk_lan::Hosting>>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn local<E: std::fmt::Debug>(e: E) -> Failure {
+pub(crate) fn local<E: std::fmt::Debug>(e: E) -> Failure {
     Failure::Other(format!("本机库读写失败：{e:?}"))
 }
 
-fn fail(code: &str, message: &str) -> Failure {
+pub(crate) fn fail(code: &str, message: &str) -> Failure {
     Failure::command(code, message)
+}
+
+/// 按密钥建一个中继客户端；`make` 决定是哪一种（自建中继、局域网主机）。
+pub(crate) fn client(
+    make: impl FnOnce(RelayClientOptions) -> Result<RelayClient, ClientError>,
+    c: &Creds,
+    transport: Arc<dyn Transport>,
+    timeout: Option<Duration>,
+    lifetime: Option<Cancel>,
+) -> Result<RelayClient, Failure> {
+    make(RelayClientOptions {
+        base_url: c.relay_url.clone(),
+        app_id: DEFAULT_APP_ID.to_owned(),
+        token: c.token.clone(),
+        transport,
+        timeout,
+        lifetime,
+    })
+    .map_err(|e| match e {
+        ClientError::Url(e) => Failure::Protocol(e),
+        ClientError::Relay(e) => Failure::Relay(e),
+    })
 }
 
 /// 名册里的名字：1～32 个字符、两端无空白。
@@ -105,36 +142,53 @@ fn machine_name(name: Option<&str>) -> String {
 
 impl DeskAdmin {
     pub fn new(o: DeskAdminOptions) -> DeskAdmin {
-        DeskAdmin {
+        let service = o.service.clone();
+        let desk = Arc::new(Desk {
             o,
             admin: Mutex::new(()),
             connector: Mutex::new(None),
             changed: Mutex::new(None),
-        }
+            hosting: Mutex::new(None),
+        });
+        // 有写入要马上让另一台看到（交出任务、收工）：叫醒轮询。没开同步时没有连接器，什么都不做。
+        let weak = Arc::downgrade(&desk);
+        service.on_sync_soon(Some(Arc::new(move || {
+            let connector = weak.upgrade().and_then(|d| lock(&d.connector).clone());
+            if let Some(c) = connector {
+                c.nudge();
+            }
+        })));
+        DeskAdmin(desk)
     }
+}
 
+impl std::ops::Deref for DeskAdmin {
+    type Target = Arc<Desk>;
+
+    fn deref(&self) -> &Arc<Desk> {
+        &self.0
+    }
+}
+
+impl Desk {
     /// 宿主接线：同步改了哪个项目就告诉谁（手机同步的快照去抖，评审 min-r1 R1-13）。在 [`start`](Self::start)
     /// 之前调用；之后才建出的连接器（开启、加入）同样带上。
     pub fn on_change(&self, changed: Changed) {
         *lock(&self.changed) = Some(changed);
     }
 
-    fn client(&self, relay_url: &str, token: &str) -> Result<RelayClient, Failure> {
-        RelayClient::new(RelayClientOptions {
-            base_url: relay_url.to_owned(),
-            app_id: DEFAULT_APP_ID.to_owned(),
-            token: token.to_owned(),
-            transport: self.o.transport.clone(),
-            timeout: None,
-            lifetime: None,
-        })
-        .map_err(|e| match e {
-            crate::relay::ClientError::Url(e) => Failure::Protocol(e),
-            crate::relay::ClientError::Relay(e) => Failure::Relay(e),
-        })
+    /// `site`：本机的机器号，加入之前是 `None`。
+    pub(crate) fn client_of(&self, c: &Creds, site: Option<u16>) -> Result<RelayClient, Failure> {
+        match c.lan {
+            Some(_) => self.lan_client(c, site),
+            None => client(RelayClient::new, c, self.o.transport.clone(), None, None),
+        }
     }
 
     fn creds(&self) -> Option<Creds> {
+        if let Some(link) = self.lan_link() {
+            return Some(Creds::of_lan(&link));
+        }
         let s = &self.o.secrets;
         let relay_url = s.read(SecretName::DeskRelayUrl)?;
         let token = s.read(SecretName::DeskRelayToken)?;
@@ -146,12 +200,15 @@ impl DeskAdmin {
             token,
             space_id: space_id.to_owned(),
             secret,
+            lan: None,
         })
     }
 
     fn save_creds(&self, c: &Creds) -> Result<(), Failure> {
         let s = &self.o.secrets;
         let err = |e: crate::secrets::SecretError| fail(e.reason(), &e.to_string());
+        // 直连没连成留下的那一项：它在就以它为准（[`Self::creds`]）。
+        s.remove(SecretName::DeskLan).map_err(err)?;
         s.write(SecretName::DeskRelayUrl, &c.relay_url)
             .map_err(err)?;
         s.write(SecretName::DeskRelayToken, &c.token).map_err(err)?;
@@ -162,7 +219,7 @@ impl DeskAdmin {
         .map_err(err)
     }
 
-    fn membership(&self) -> Result<Option<(String, u16, String)>, Failure> {
+    pub(crate) fn membership(&self) -> Result<Option<(String, u16, String)>, Failure> {
         self.o
             .service
             .store()
@@ -172,7 +229,7 @@ impl DeskAdmin {
 
     /// 开着同步：本机在空间里（ACTIVE）且密钥读得出来。ACTIVE 却读不出密钥（例如恢复了一份开着同步的整库备份，
     /// 密钥文件没跟着回来）报 `DESK_CREDENTIALS_MISSING`，不当作没开（评审 min-r1 R1-7；恢复路径归以后的重新加入）。
-    fn active(&self) -> Result<Option<Creds>, Failure> {
+    pub(crate) fn active(&self) -> Result<Option<Creds>, Failure> {
         match self.membership()? {
             Some((_, _, state)) if state == "ACTIVE" => self.creds().map(Some).ok_or_else(|| {
                 fail(
@@ -184,14 +241,15 @@ impl DeskAdmin {
         }
     }
 
-    fn connector(&self, c: &Creds) -> Result<Arc<DeskConnector>, Failure> {
+    pub(crate) fn connector(&self, c: &Creds) -> Result<Arc<DeskConnector>, Failure> {
+        let client = self.client_of(c, self.active_site()?)?;
         let mut slot = lock(&self.connector);
         if let Some(existing) = slot.as_ref() {
             return Ok(existing.clone());
         }
         let made = Arc::new(DeskConnector::new(DeskOptions {
             service: self.o.service.clone(),
-            client: self.client(&c.relay_url, &c.token)?,
+            client,
             space_id: c.space_id.clone(),
             keys: DeskKeys::derive(&c.secret)?,
             poll: self.o.poll,
@@ -204,9 +262,14 @@ impl DeskAdmin {
 
     // ---------- 宿主 ----------
 
-    /// 宿主启动时调用：开着同步就起轮询。返回是否起了。
-    pub fn start(&self) -> Result<bool, Failure> {
+    /// 宿主启动时调用：本机是主机就先起中继；开着同步就起轮询。返回轮询起了没有。
+    pub fn start(self: &Arc<Self>) -> Result<bool, Failure> {
         let _admin = lock(&self.admin);
+        if lock(&self.hosting).is_none()
+            && let Some(link) = self.lan_link().filter(|l| l.is_host())
+        {
+            self.open_host(&link)?;
+        }
         let Some(c) = self.active()? else {
             return Ok(false);
         };
@@ -214,12 +277,14 @@ impl DeskAdmin {
         Ok(true)
     }
 
-    /// 宿主退出、或退出同步时：停轮询（等在途的一轮做完）。
+    /// 宿主退出、或退出同步时：停轮询（等在途的一轮做完），再停主机的中继。
     pub fn stop(&self) {
+        self.stop_tending();
         let taken = lock(&self.connector).take();
         if let Some(c) = taken {
             c.stop();
         }
+        self.close_host();
     }
 
     // ---------- 入口（USER_ONLY） ----------
@@ -237,55 +302,30 @@ impl DeskAdmin {
         let _admin = lock(&self.admin);
         self.refuse_if_member()?;
         self.secrets_writable()?;
-        let client = self.client(relay_url, token)?;
         let (space_id, secret) = atm_sync_protocol::pairing::generate_space()
             .ok_or_else(|| fail("DESK_RANDOM_UNAVAILABLE", "系统随机数不可用"))?;
-        let keys = DeskKeys::derive(&secret)?;
+        let mut creds = Creds {
+            relay_url: relay_url.to_owned(),
+            token: token.to_owned(),
+            space_id,
+            secret,
+            lan: None,
+        };
+        let client = self.client_of(&creds, None)?;
+        creds.relay_url = client.base_url().to_owned();
+        let keys = DeskKeys::derive(&creds.secret)?;
         let me = self.new_member(name)?;
-        let (roster, site) = Roster::create(me.clone())?;
-        let sealed = envelope::seal(
-            &keys,
-            &roster_key(&space_id)?,
-            &roster.to_plaintext()?,
-            Kind::Mutable,
-        )?;
-        if !outbound::desk_roster(&client, &sealed, 0.0)? {
+        let (past, used) = self.past()?;
+        let (roster, site) = Roster::create_at(me.clone(), past.unwrap_or(0), used)?;
+        if !self.write_roster(&client, &keys, &creds.space_id, &roster, 0.0)? {
             return Err(fail("DESK_SPACE_TAKEN", "云端已有同一个空间，请重试"));
         }
-        let creds = Creds {
-            relay_url: client.base_url().to_owned(),
-            token: token.to_owned(),
-            space_id: space_id.clone(),
-            secret,
-        };
         self.save_creds(&creds)?;
-        let membership = Membership {
-            space_id: space_id.clone(),
-            device_id: me.dev.clone(),
-            site,
-            inc: me.inc.to_string(),
-        };
-        self.o
-            .service
-            .store()
-            .submit_with(Duration::from_secs(120), move |tx| {
-                lifecycle::join_space(tx, &membership)?;
-                lifecycle::subscribe(tx, "", "kb", None)?;
-                lifecycle::publish_existing(tx, "")?;
-                Ok::<_, rusqlite::Error>(())
-            })
-            .map_err(local)?
-            .wait()
-            .map_err(local)?;
-        // 项目的订阅、初始事务与云端清单都由每一轮开头的补齐做（`desk_scope`）：这里失败了，下一轮接着补。
-        let connector = self.connector(&creds)?;
-        let round = connector.sync_now();
-        connector.start_after_round();
-        let projects = self.subscribed()?;
+        let entered = self.enter(&creds, &keys, &me, site, true)?;
         let mut out = self.pairing_value(&creds, &me.name)?;
-        out["site"] = json!(site);
-        out["projects"] = json!(projects);
-        out["round"] = round_value(&round);
+        for name in ["site", "projects", "round"] {
+            out[name] = entered[name].clone();
+        }
         Ok(out)
     }
 
@@ -346,6 +386,12 @@ impl DeskAdmin {
         let c = self
             .active()?
             .ok_or_else(|| fail("DESK_NOT_ENABLED", "这台电脑还没有开启多台电脑同步"))?;
+        if c.lan.is_some() {
+            return Err(fail(
+                "DESK_LAN_LINK",
+                "局域网直连不用配对码：在主机上看地址和那 20 位码",
+            ));
+        }
         self.pairing_value(&c, &machine_name(name.or(self.o.device_name.as_deref())))
     }
 
@@ -361,21 +407,38 @@ impl DeskAdmin {
         let p = pairing::decode(code, u64::try_from(now_ms()).unwrap_or(0))?;
         self.refuse_if_member()?;
         self.secrets_writable()?;
-        let client = self.client(&p.relay_url, &p.relay_token)?;
+        let mut creds = Creds {
+            relay_url: p.relay_url.clone(),
+            token: p.relay_token.clone(),
+            space_id: p.space_id.clone(),
+            secret: p.space_secret.clone(),
+            lan: None,
+        };
+        let client = self.client_of(&creds, None)?;
+        creds.relay_url = client.base_url().to_owned();
         let keys = DeskKeys::derive(&p.space_secret)?;
         // 登记之前先把这次加入的身份存下来：名册写成了、应答却丢了时，重试用同一个身份，名册认出是同一台
         // （评审 min-WI11-r1 R1-2）。加入完成后清掉。
         let me = self.pending_member(&p.space_id, name)?;
-        let site = self.register(&client, &keys, &p.space_id, me.clone())?;
-        let creds = Creds {
-            relay_url: client.base_url().to_owned(),
-            token: p.relay_token.clone(),
-            space_id: p.space_id.clone(),
-            secret: p.space_secret.clone(),
-        };
+        let (site, _) = self.register(&client, &keys, &p.space_id, me.clone(), false, None)?;
         self.save_creds(&creds)?;
+        self.enter(&creds, &keys, &me, site, false)
+    }
+
+    /// 名册与密钥都落定之后：加入空间，补齐项目，立即同步一轮，起轮询。
+    ///
+    /// `publisher`（建名册的那台）发布本机的全部 ACTIVE 项目与知识库；后加入的只接上以前同步过的，本机别的项目一律
+    /// 只留在本机。
+    pub(crate) fn enter(
+        &self,
+        creds: &Creds,
+        keys: &DeskKeys,
+        me: &JoinRequest,
+        site: u16,
+        publisher: bool,
+    ) -> Result<Value, Failure> {
         let membership = Membership {
-            space_id: p.space_id.clone(),
+            space_id: creds.space_id.clone(),
             device_id: me.dev.clone(),
             site,
             inc: me.inc.to_string(),
@@ -385,32 +448,53 @@ impl DeskAdmin {
             .o
             .service
             .store()
-            .write(move |tx| {
-                lifecycle::join_space(tx, &membership)?;
-                // 本机原有的项目一律只留在本机（评审 min-r2 重新评估）：同一个事务，之后任何一轮都不会发布它们。
-                crate::desk_scope::detach_existing(tx, &held)?;
-                // 本机知识库已有条目：不订阅，免得首次拉取盖掉本机没同步过的修改（评审 min-r1 R1-2）。
-                let here: bool =
-                    tx.query_row("SELECT EXISTS (SELECT 1 FROM knowledge_entries)", [], |r| {
-                        r.get(0)
-                    })?;
-                if here {
-                    crate::desk_scope::detach(tx, "", "kb")?;
-                } else {
-                    lifecycle::subscribe(tx, "", "kb", None)?;
+            .submit_with(Duration::from_secs(120), move |tx| {
+                let kb_synced = lifecycle::join_space(tx, &membership)?;
+                crate::desk_vault::restart(tx)?;
+                if !publisher {
+                    // 本机原有的项目一律只留在本机（评审 min-r2 重新评估）：同一个事务，之后任何一轮都不会发布它们。
+                    crate::desk_scope::detach_existing(tx, &held)?;
+                    // 本机知识库已有条目：不订阅，免得首次拉取盖掉本机没同步过的修改（评审 min-r1 R1-2）。
+                    let here: bool =
+                        tx.query_row("SELECT EXISTS (SELECT 1 FROM knowledge_entries)", [], |r| {
+                            r.get(0)
+                        })?;
+                    if here && !kb_synced {
+                        crate::desk_scope::detach(tx, "", "kb")?;
+                        return Ok(true);
+                    }
                 }
-                Ok::<_, rusqlite::Error>(here)
+                lifecycle::subscribe(tx, "", "kb", None)?;
+                lifecycle::publish_existing(tx, "")?;
+                Ok::<_, rusqlite::Error>(false)
             })
+            .map_err(local)?
+            .wait()
             .map_err(local)?;
         // 本机已经记下自己在空间里：未完成的登记身份用不着了（清不掉也不影响，下次加入会被「已加入」挡住）。
         let _ = self.o.secrets.remove(SecretName::DeskPendingJoin);
-        let settled =
-            crate::desk_scope::reconcile_joined(&self.o.service, &client, &keys, &p.space_id);
-        let connector = self.connector(&creds)?;
+        // 项目的订阅、初始事务与云端清单都由每一轮开头的补齐做（`desk_scope`）：这里失败了，下一轮接着补。加入时先单独
+        // 补一次，好列出跳过了哪些。
+        let connector = self.connector(creds)?;
+        let settled = if publisher {
+            Ok(Default::default())
+        } else {
+            connector
+                .client()
+                .refresh(&space_prefix(&creds.space_id)?)
+                .map_err(Failure::from)
+                .and_then(|()| {
+                    crate::desk_scope::reconcile_joined(
+                        &self.o.service,
+                        connector.client(),
+                        keys,
+                        &creds.space_id,
+                    )
+                })
+        };
         let round = connector.sync_now();
         connector.start_after_round();
-        let settled = settled?;
-        let mut skipped: Vec<Value> = settled
+        let mut skipped: Vec<Value> = settled?
             .skipped
             .iter()
             .map(|(code, why)| json!({ "code": code, "reason": why }))
@@ -419,7 +503,7 @@ impl DeskAdmin {
             skipped.push(json!({ "code": "", "reason": crate::desk_scope::KB_NOT_EMPTY }));
         }
         Ok(json!({
-            "spaceId": p.space_id,
+            "spaceId": creds.space_id,
             "site": site,
             "projects": self.subscribed()?,
             "skipped": skipped,
@@ -427,11 +511,12 @@ impl DeskAdmin {
         }))
     }
 
-    /// 退出同步：本机数据保留，只是不再同步。
+    /// 退出同步（主机还在等另一台时就是停止托管）：本机数据保留，只是不再同步；之后可以再开启。
     pub fn leave(&self, principal: &Principal) -> Result<Value, Failure> {
         capability::require(principal, Capability::SyncConfigure)?;
         let _admin = lock(&self.admin);
-        if self.membership()?.is_none() {
+        let member = self.membership()?.is_some();
+        if !member && self.lan_link().is_none() {
             return Err(fail("DESK_NOT_ENABLED", "这台电脑没有加入多台电脑同步"));
         }
         // 退出提交之后就没有入口再清密钥了：文件读不出来时先停下，什么都不改（评审 sync-tail R2-1）。
@@ -440,18 +525,25 @@ impl DeskAdmin {
         self.o
             .service
             .store()
-            .write(lifecycle::leave)
+            .write(|tx| {
+                atm_service::sites::store_names(tx, &Default::default())?;
+                atm_service::sites::store_skipped(tx, &Default::default())?;
+                lifecycle::leave(tx)
+            })
             .map_err(local)?;
+        self.o.service.drop_outgoing_code();
         let s = &self.o.secrets;
         for name in [
             SecretName::DeskRelayUrl,
             SecretName::DeskRelayToken,
             SecretName::DeskSpaceSecret,
             SecretName::DeskPendingJoin,
+            SecretName::DeskLan,
         ] {
             s.remove(name)
                 .map_err(|e| fail(e.reason(), &e.to_string()))?;
         }
+        self.remove_relay();
         Ok(json!({ "left": true }))
     }
 
@@ -466,7 +558,8 @@ impl DeskAdmin {
         self.connector(&c)?.sync_now()
     }
 
-    /// 状态：是否开着、空间与机器号、各项目、待上传与暂存的条数、出站是否暂停、最近一轮。不含任何秘密。
+    /// 状态：是否开着、空间与机器号、各项目、待上传与暂存的条数、出站是否暂停、最近一轮；连的是哪一种（`link`：`lan` /
+    /// `relay`）、主机的地址与端口、别的电脑叫什么、最近一次什么时候在；`skipped` 是没接上的项目与知识库。不含任何秘密。
     pub fn status(&self, principal: &Principal) -> Result<Value, Failure> {
         capability::require(principal, Capability::SyncStatus)?;
         let membership = self.membership()?;
@@ -477,7 +570,8 @@ impl DeskAdmin {
             }
             Err(e) => return Err(e),
         };
-        let (projects, pending, staged): (Vec<Value>, i64, i64) = self
+        let me = membership.as_ref().filter(|m| m.2 == "ACTIVE").map(|m| m.1);
+        let (projects, pending, staged, names, skipped) = self
             .o
             .service
             .store()
@@ -490,29 +584,62 @@ impl DeskAdmin {
                     .query_map([], |r| {
                         Ok(json!({ "code": r.get::<_, String>(0)?, "state": r.get::<_, String>(1)? }))
                     })?
-                    .collect::<rusqlite::Result<_>>()?;
+                    .collect::<rusqlite::Result<Vec<Value>>>()?;
                 let count = |sql: &str| tx.query_row(sql, [], |r| r.get::<_, i64>(0));
+                // 主机不在时补齐不跑，新建的项目进不了发件表：一个算一处，免得看着像都传完了。
+                let untracked = if me.is_some() {
+                    count(&format!(
+                        "SELECT count(*) FROM projects WHERE {}",
+                        crate::desk_scope::UNTRACKED
+                    ))?
+                } else {
+                    0
+                };
+                let mut skipped: Vec<Value> = atm_service::sites::skipped(tx)?
+                    .into_iter()
+                    .map(|code| json!({ "code": code, "reason": crate::desk_scope::SAME_CODE_OTHER_ID }))
+                    .collect();
+                if me.is_some()
+                    && count("SELECT count(*) FROM sync_projects WHERE project_id = '' AND state = 'DETACHED'")? > 0
+                {
+                    skipped.push(json!({ "code": "", "reason": crate::desk_scope::KB_NOT_EMPTY }));
+                }
                 Ok::<_, rusqlite::Error>((
                     projects,
-                    count("SELECT count(*) FROM sync_outbox WHERE state = 'PENDING'")?,
+                    untracked + count("SELECT count(*) FROM sync_outbox WHERE state = 'PENDING'")?,
                     count("SELECT count(*) FROM sync_inbox WHERE state = 'STAGED'")?,
+                    atm_service::sites::names(tx)?,
+                    skipped,
                 ))
             })
             .map_err(local)?;
+        // 没送到的代码也算：待上传为 0 就是都到那边了，可以关机（ADR-021）。
+        let pending = pending + self.o.service.code_waiting()?.len() as i64;
         let (last, last_at, usage, secrets_problem) = lock(&self.connector)
             .as_ref()
             .map_or((None, None, None, None), |c| {
                 (c.last(), c.last_at(), c.usage(), c.secrets_problem())
             });
-        Ok(json!({
+        let peers: Vec<Value> = names
+            .iter()
+            .filter(|(site, _)| me.is_some_and(|me| me != **site))
+            .map(|(site, name)| {
+                json!({ "site": site, "name": name, "lastSeen": self.last_seen(*site) })
+            })
+            .collect();
+        let (lan, hosting_problem) = self.lan_status(enabled);
+        let mut out = json!({
             "enabled": enabled,
-            "problem": problem,
-            "name": machine_name(self.o.device_name.as_deref()),
+            "problem": problem.or(hosting_problem),
+            "name": me
+                .and_then(|me| names.get(&me).cloned())
+                .unwrap_or_else(|| machine_name(self.o.device_name.as_deref())),
             "relayReady": self.saved_relay(principal)?.is_some(),
             "spaceId": membership.as_ref().map(|m| &m.0),
             "site": membership.as_ref().map(|m| m.1),
             "state": membership.as_ref().map(|m| &m.2),
             "projects": projects,
+            "skipped": skipped,
             "pendingUpload": pending,
             "staged": staged,
             "paused": self.o.service.sync_paused(&reader())?,
@@ -536,7 +663,12 @@ impl DeskAdmin {
             } else {
                 Value::Null
             },
-        }))
+            "peers": peers,
+        });
+        if let (Value::Object(out), Value::Object(lan)) = (&mut out, lan) {
+            out.extend(lan);
+        }
+        Ok(out)
     }
 
     // ---------- 内部 ----------
@@ -552,22 +684,24 @@ impl DeskAdmin {
         Ok(url.zip(self.o.secrets.read(SecretName::RelayToken)))
     }
 
-    fn refuse_if_member(&self) -> Result<(), Failure> {
-        match self.membership()? {
-            None => Ok(()),
-            Some((_, _, state)) if state == "ACTIVE" => Err(fail(
+    pub(crate) fn refuse_if_member(&self) -> Result<(), Failure> {
+        if self.active_site()?.is_some() {
+            return Err(fail(
                 "DESK_ALREADY_JOINED",
-                "这台电脑已经在多台电脑同步里了",
-            )),
-            Some(_) => Err(fail(
-                "DESK_REJOIN_UNSUPPORTED",
-                "这台电脑退出过同步：重新加入尚未实现",
-            )),
+                "这台电脑已经在多台电脑同步里了：要换一种连法，先退出同步",
+            ));
         }
+        if self.lan_link().is_some_and(|l| l.is_host()) {
+            return Err(fail(
+                "DESK_HOSTING",
+                "这台电脑正等着另一台连过来：要改成连到别处，先停止",
+            ));
+        }
+        Ok(())
     }
 
     /// 开启、加入在动中继之前的预检：DPAPI 可用，且密钥文件能通过严格读取（评审 sync-tail R2-1）。
-    fn secrets_writable(&self) -> Result<(), Failure> {
+    pub(crate) fn secrets_writable(&self) -> Result<(), Failure> {
         match self.o.secrets.unavailable_reason() {
             Some(reason) => Err(fail("SECRET_STORE_UNAVAILABLE", reason)),
             None => self.secrets_file_ok(),
@@ -584,7 +718,11 @@ impl DeskAdmin {
 
     /// 加入同一个空间的未完成登记：有就沿用设备号、化身与加入时间（名字取这一次的），没有（或是别的空间的）就新建并
     /// 先存下来。
-    fn pending_member(&self, space_id: &str, name: Option<&str>) -> Result<JoinRequest, Failure> {
+    pub(crate) fn pending_member(
+        &self,
+        space_id: &str,
+        name: Option<&str>,
+    ) -> Result<JoinRequest, Failure> {
         let s = &self.o.secrets;
         if let Some(saved) = s.read(SecretName::DeskPendingJoin)
             && let Ok(v) = serde_json::from_str::<Value>(&saved)
@@ -617,7 +755,17 @@ impl DeskAdmin {
 
     fn new_member(&self, name: Option<&str>) -> Result<JoinRequest, Failure> {
         let random = || fail("DESK_RANDOM_UNAVAILABLE", "系统随机数不可用");
-        let dev = format!("pc-{}", to_hex(&random_bytes::<6>().ok_or_else(random)?));
+        // 退出过的沿用原来的设备号。
+        let past = self
+            .o
+            .service
+            .store()
+            .read(lifecycle::past)
+            .map_err(local)?;
+        let dev = match past {
+            Some((dev, _)) => dev,
+            None => format!("pc-{}", to_hex(&random_bytes::<6>().ok_or_else(random)?)),
+        };
         let inc = Inc::random().ok_or_else(random)?;
         let app: String = self.o.app_version.chars().take(32).collect();
         Ok(JoinRequest {
@@ -630,47 +778,86 @@ impl DeskAdmin {
         })
     }
 
-    /// 名册里 CAS 登记本机，返回分到的机器号。
-    fn register(
+    /// 名册里 CAS 登记本机，返回 `(分到的机器号, 名册是不是本机建的)`。退出过的机器尽量拿回原来的号。
+    ///
+    /// `rename`：名字与别的电脑相同时自动加编号（用户没有自己起名时）。`create`：还没有名册就建一份，
+    /// `(本机的机器号, 用过的号都小于它)`（局域网直连里由连过来的那台建）。
+    pub(crate) fn register(
         &self,
         client: &RelayClient,
         keys: &DeskKeys,
         space_id: &str,
-        req: JoinRequest,
-    ) -> Result<u16, Failure> {
+        mut req: JoinRequest,
+        rename: bool,
+        create: Option<(u16, u32)>,
+    ) -> Result<(u16, bool), Failure> {
         let key = roster_key(space_id)?;
+        let prefer = self.past()?.0;
+        let base = req.name.clone();
         for _ in 0..5 {
-            let (plain, revision) = read_doc(client, keys, space_id, &key)?.ok_or_else(|| {
-                fail(
-                    "DESK_SPACE_NOT_FOUND",
-                    "云端没有这个同步空间：配对码可能已失效",
-                )
-            })?;
+            let Some((plain, revision)) = read_doc(client, keys, space_id, &key)? else {
+                let Some((site, used)) = create else {
+                    return Err(fail(
+                        "DESK_SPACE_NOT_FOUND",
+                        "云端没有这个同步空间：配对码可能已失效",
+                    ));
+                };
+                let (roster, site) = Roster::create_at(req.clone(), site, used)?;
+                if self.write_roster(client, keys, space_id, &roster, 0.0)? {
+                    return Ok((site, true));
+                }
+                continue;
+            };
             let value: Value = serde_json::from_slice(&plain)
                 .map_err(|_| fail("DESK_ROSTER_INVALID", "云端的机器名册读不懂"))?;
             let roster = Roster::parse(&value)?;
-            let (next, site) = match atm_sync_protocol::desk::roster::join(&roster, req.clone())? {
-                JoinOutcome::Joined { roster, site } => (roster, site),
-                JoinOutcome::AlreadyMember { site } => return Ok(site),
-                JoinOutcome::NameTaken => {
-                    return Err(fail(
-                        "DESK_NAME_TAKEN",
-                        "同步空间里已有同名的电脑：换一个名字再加入",
-                    ));
-                }
-                JoinOutcome::LevelIncompatible { .. } => {
-                    return Err(fail(
-                        "DESK_LEVEL_INCOMPATIBLE",
-                        "两台电脑的 ATM 版本不兼容：先把版本较旧的那台升级",
-                    ));
+            let mut n = 1;
+            let (next, site) = loop {
+                match join_at(&roster, req.clone(), prefer)? {
+                    JoinOutcome::Joined { roster, site } => break (roster, site),
+                    JoinOutcome::AlreadyMember { site } => {
+                        // 上一次建好了名册、应答丢了：仍然算本机建的，项目照样由本机发布。
+                        let mine = roster.sites.first().is_some_and(|s| s.dev == req.dev);
+                        return Ok((site, mine));
+                    }
+                    JoinOutcome::NameTaken if rename && n < 10 => {
+                        n += 1;
+                        let short: String = base.chars().take(29).collect();
+                        req.name = format!("{} {n}", short.trim_end());
+                    }
+                    JoinOutcome::NameTaken => {
+                        return Err(fail(
+                            "DESK_NAME_TAKEN",
+                            "同步空间里已有同名的电脑：换一个名字再加入",
+                        ));
+                    }
+                    JoinOutcome::LevelIncompatible { .. } => {
+                        return Err(fail(
+                            "DESK_LEVEL_INCOMPATIBLE",
+                            "两台电脑的 ATM 版本不兼容：先把版本较旧的那台升级",
+                        ));
+                    }
                 }
             };
-            let sealed = envelope::seal(keys, &key, &next.to_plaintext()?, Kind::Mutable)?;
-            if outbound::desk_roster(client, &sealed, revision)? {
-                return Ok(site);
+            if self.write_roster(client, keys, space_id, &next, revision)? {
+                return Ok((site, false));
             }
         }
         Err(fail("DESK_ROSTER_BUSY", "云端的机器名册一直在变：稍后再试"))
+    }
+
+    /// 写名册（CAS）；修订号对不上是 `false`。
+    fn write_roster(
+        &self,
+        client: &RelayClient,
+        keys: &DeskKeys,
+        space_id: &str,
+        roster: &Roster,
+        revision: f64,
+    ) -> Result<bool, Failure> {
+        let key = roster_key(space_id)?;
+        let sealed = envelope::seal(keys, &key, &roster.to_plaintext()?, Kind::Mutable)?;
+        outbound::desk_roster(client, &sealed, revision)
     }
 
     /// 本机在同步的项目代码。

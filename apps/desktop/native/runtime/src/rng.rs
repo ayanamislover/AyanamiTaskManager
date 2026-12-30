@@ -1,20 +1,13 @@
 //! 系统随机数：令牌、实例 id、generation。
 
-use windows_sys::Win32::Security::Cryptography::{
-    BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
-};
+use atm_sync_protocol::encoding::random_bytes;
 
 /// 用系统首选的随机源填满 `buf`。失败只可能是系统坏了，不能拿弱随机数顶替。
 pub fn fill(buf: &mut [u8]) {
-    let status = unsafe {
-        BCryptGenRandom(
-            std::ptr::null_mut(),
-            buf.as_mut_ptr(),
-            buf.len() as u32,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-    };
-    assert_eq!(status, 0, "BCryptGenRandom failed: {status:#x}");
+    for part in buf.chunks_mut(16) {
+        let random = random_bytes::<16>().expect("the system random source answers");
+        part.copy_from_slice(&random[..part.len()]);
+    }
 }
 
 /// `bytes` 个随机字节的小写十六进制。
@@ -28,7 +21,7 @@ const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 /// 26 位 Crockford base32 ULID（与 store 的 `events::ulid` 同一格式）。
 pub fn ulid() -> String {
-    let millis = atm_install_state::handoff::now_ms();
+    let millis = atm_install_state::startup::now_ms();
     let mut random = [0u8; 10];
     fill(&mut random);
     let mut value: u128 = u128::from(millis & 0xffff_ffff_ffff) << 80;

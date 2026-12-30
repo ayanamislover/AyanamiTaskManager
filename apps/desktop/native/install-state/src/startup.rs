@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// `%LOCALAPPDATA%` 下新根的目录名（07 §1）。
+/// [`crate::app_data`] 下新根的目录名（07 §1）。
 pub const V3_DIR_NAME: &str = "AyanamiTaskManager3";
 pub const PROGRESS_FILE: &str = "startup-progress.json";
 /// 进入数据源冲突（07 §7）的新进程写的阶段：它在等用户在窗口里选数据来源，不是卡住。
@@ -23,13 +23,25 @@ pub const AWAITING_USER: &str = "SOURCE_CONFLICT";
 /// 这几个文件都很小；大得离谱就是坏了。
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-/// 新根 `N`：`ATM3_DATA_DIR` 覆盖（演练、测试），否则 `%LOCALAPPDATA%\AyanamiTaskManager3`。
+/// 新根 `N`：`ATM3_DATA_DIR` 覆盖（演练、测试），否则 `%LOCALAPPDATA%\AyanamiTaskManager3`
+/// （macOS：`~/Library/Application Support/AyanamiTaskManager3`）。
 pub fn v3_root() -> Result<PathBuf, String> {
     if let Some(value) = std::env::var_os("ATM3_DATA_DIR").filter(|value| !value.is_empty()) {
         return std::path::absolute(PathBuf::from(value)).map_err(|error| error.to_string());
     }
-    let local = std::env::var_os("LOCALAPPDATA").ok_or("ATM_DATA_DIRECTORY_UNAVAILABLE")?;
-    Ok(PathBuf::from(local).join(V3_DIR_NAME))
+    Ok(crate::app_data()?.join(V3_DIR_NAME))
+}
+
+/// 建出 `N`。它里面有明文令牌（daemon.json）与密钥：Windows 上由用户目录的权限挡住别的用户，macOS 上建成 0700。
+/// 已经在的不改。
+pub fn create_root(n: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(n)
+    }
+    #[cfg(not(unix))]
+    fs::create_dir_all(n)
 }
 
 /// `3.0.0`、`3.1.2-beta` 这类版本的数据在新根 `N`（主版本号 ≥ 3）。`legacy:1.x`、`2.0.0` 不是。
@@ -322,6 +334,13 @@ pub fn await_admission_released(n: &Path, timeout: Duration) -> bool {
     }
 }
 
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// Unix 毫秒 → `2026-10-07T01:02:03.004Z`（与 `toISOString` 同形）。
 pub fn iso_utc(ms: u64) -> String {
     let (secs, millis) = (ms / 1000, ms % 1000);
@@ -381,6 +400,36 @@ mod tests {
             },
             updated_at: 0,
         }
+    }
+
+    /// 数据根只有本人能进；已经在的目录照旧。
+    #[test]
+    #[cfg(unix)]
+    fn the_data_root_is_created_for_the_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../target/install-state-tests/data-root");
+        let _ = fs::remove_dir_all(&base);
+        let n = base.join("N");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        create_root(&n).unwrap();
+        assert_eq!(mode(&n), 0o700);
+        fs::set_permissions(&n, fs::Permissions::from_mode(0o755)).unwrap();
+        create_root(&n).unwrap();
+        assert_eq!(mode(&n), 0o755);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_default_roots_are_siblings_in_application_support() {
+        let base = crate::app_data().unwrap();
+        assert!(base.is_absolute());
+        assert!(
+            base.ends_with("Library/Application Support"),
+            "{}",
+            base.display()
+        );
     }
 
     const MIN: Duration = Duration::from_secs(60);

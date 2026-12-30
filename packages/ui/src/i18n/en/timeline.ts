@@ -48,6 +48,8 @@ export const timeline: Messages<typeof zh> = {
       cancelled: (label) => seq("Cancelled task ", label),
       reopened: (label) => seq("Reopened ", label),
       replied: (label, text) => seq("Replied on ", label, text ? seq(": ", text) : null),
+      assigned: (label, computer) => seq("Handed ", label, " to ", computer),
+      unassigned: (label) => seq(label, " is no longer tied to a computer"),
       shelved: (label, until) => seq("Shelved ", label, until ? ` until ${until}` : null),
       due: (label) => seq(label, " reached its date and is back"),
       dueMany: (count) =>
@@ -150,6 +152,7 @@ export const timeline: Messages<typeof zh> = {
     "work.cancelled": "Task cancelled",
     "work.reopened": "Task reopened",
     "work.replied": "Replied to the agent",
+    "work.assigned": "Task moved between computers",
     "work.shelved": "Task shelved",
     "work.due": "Shelved task is due",
     "work.unshelved": "Task restored",

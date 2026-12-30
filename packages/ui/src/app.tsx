@@ -15,6 +15,7 @@ import { CommandPalette } from "./features/command-palette.js";
 import { LegacyDataPage } from "./features/legacy-data.js";
 import { DamagedDatabasePage } from "./features/damaged-database.js";
 import { TaskDrawer } from "./features/task-drawer.js";
+import { useHasVault } from "./features/vault-parts.js";
 import { AppRouter } from "./routes/app-router.js";
 import type { KnowledgeDraftSeed } from "./features/knowledge.js";
 import {
@@ -74,6 +75,7 @@ function App({
   const i18n = useI18n();
   const { t } = i18n;
   const projects = useQuery({ queryKey: ["projects"], queryFn: () => client.projects.list() });
+  const vault = useHasVault(client);
   const dataSource = useDataSource(desktop);
   const [route, setRoute] = useAppRouteState();
   const [palette, setPalette] = useState(false);
@@ -105,6 +107,7 @@ function App({
       onRoute={setRoute}
       projects={projectList}
       projectOrder={projectOrder}
+      vault={vault}
       {...(brandLogoSrc ? { brandLogoSrc } : {})}
       title={title}
       theme={theme}

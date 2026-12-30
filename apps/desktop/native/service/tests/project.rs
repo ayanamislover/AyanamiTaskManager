@@ -775,6 +775,7 @@ fn l008_what_each_state_allows() {
                 release_claims: false,
                 retirement_reason: None,
                 git: None,
+                code: None,
             },
         )
     });

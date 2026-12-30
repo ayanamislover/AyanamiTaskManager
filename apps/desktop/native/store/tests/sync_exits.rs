@@ -377,7 +377,8 @@ fn statements(s: &str) -> Vec<Vec<String>> {
 fn sql_tx_statement(s: &str) -> bool {
     let sql = s.contains(';');
     statements(s).iter().any(|w| match w[0].as_str() {
-        "COMMIT" => true,
+        // 后面跟别的词就不是 SQL（git 的 `commit-tree`）。
+        "COMMIT" => w.get(1).is_none_or(|n| n == "TRANSACTION"),
         "END" => w.get(1).is_some_and(|n| n == "TRANSACTION"),
         "BEGIN" => match w.get(1) {
             None => sql,

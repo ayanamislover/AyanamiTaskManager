@@ -18,6 +18,8 @@ use serde_json::{Map, Value, json};
 const LOG_BYTES: u64 = 256 * 1024;
 const LOG_FILES: usize = 3;
 const MAX_STATE_BYTES: u64 = 4096;
+const MAX_HOST_LOG_BYTES: u64 = 512 * 1024;
+const HOST_LOG_FILES: usize = 3;
 /// 心跳每分钟都刷新 `lifecycle-state.json`（最后存活时间），但只有第一次和之后每这么多次才进 ndjson：
 /// 每次都写的话，三份日志里 99% 是心跳，启动、退出与异常几天就被挤掉（ATM-T-1322）。
 const HEARTBEATS_PER_LINE: u64 = 60;
@@ -335,6 +337,32 @@ pub fn rotate(dir: &Path, stem: &str, ext: &str, incoming: u64, max: u64, files:
         if source.exists() {
             let _ = std::fs::rename(&source, &target);
         }
+    }
+}
+
+/// 宿主日志 `<N>\logs\host.log`：一行一条，令牌脱敏（[`redact_line`]），512 KiB × 3 轮换（W5g）。
+pub fn log(data_dir: &Path, line: &str) {
+    let dir = data_dir.join("logs");
+    let _ = std::fs::create_dir_all(&dir);
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default();
+    let text = format!("{secs} pid={} {}\n", std::process::id(), redact_line(line));
+    rotate(
+        &dir,
+        "host",
+        "log",
+        text.len() as u64,
+        MAX_HOST_LOG_BYTES,
+        HOST_LOG_FILES,
+    );
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("host.log"))
+    {
+        let _ = file.write_all(text.as_bytes());
     }
 }
 

@@ -206,6 +206,7 @@ fn a_machine_without_data_is_a_fresh_install() {
 /// 只有 2.x 的数据（ATM-D-806）：拒绝，`N` 不建、`L` 不动（[`probe`] 逐文件核对）。转换到一半的、回退到 2.x 之后
 /// 以 2.x 为准的同样。空的 `L`、只有 setup 的 `current` 的 `L` 不算在（07 §1），是全新安装（W8b）。
 #[test]
+#[cfg(windows)]
 fn only_2x_data_is_refused() {
     let d = dir("legacy-only");
     let (n, l) = (d.join("n"), d.join("l"));
@@ -255,6 +256,7 @@ fn only_2x_data_is_refused() {
 /// 切换过去必然服务不了的组合在探测时就拒绝，`N`、`L` 逐文件不变（[`probe`] 核对）：旁边有 2.x 数据时，3.x 的清单
 /// 损坏、缺失、代际对不上，隔离做到一半，以及丢弃后只剩 2.x 数据的空库尝试。没有 2.x 数据时这些都自己收得了场，放行。
 #[test]
+#[cfg(windows)]
 fn data_that_would_leave_only_2x_behind_is_refused_before_the_switch() {
     type Break = fn(&Layout, &cv::Manifest);
     let cases: [(&str, Break, (&str, &str), &str); 6] = [
@@ -430,7 +432,9 @@ fn a_published_store_with_an_unrolled_journal_is_left_as_it_is() {
 
 /// W8 关口 peer r2：旧版一直占着写锁（写事务开着不提交），探测冻结不了库，就拒绝（`*_BUSY`），让 setup 稍后重来。
 /// `N` 不按损坏放行（那会跳过迁移检查），也不读冻结不了的内容。等待期限是 `detached::PATIENCE`。
+/// 写者与读者在同一个进程里，只有 Windows 的字节锁能让它们互相挡住；探测也只有 Windows 的安装器用。
 #[test]
+#[cfg(windows)]
 fn a_database_that_is_written_without_pause_is_refused_as_busy() {
     let d = dir("busy-v3");
     let (n, l) = (d.join("n"), d.join("l"));

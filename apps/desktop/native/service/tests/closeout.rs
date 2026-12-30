@@ -357,6 +357,7 @@ fn a_parent_someone_is_working_on_is_not_closed() {
                 release_claims: true,
                 retirement_reason: None,
                 git: None,
+                code: None,
             },
         )
         .unwrap();
@@ -442,6 +443,7 @@ fn a_handoff_that_says_nothing_does_not_hold_the_parent() {
                 release_claims: true,
                 retirement_reason: None,
                 git: None,
+                code: None,
             },
         )
         .unwrap();

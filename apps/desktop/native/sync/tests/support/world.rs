@@ -67,14 +67,7 @@ pub fn world_with(
     let dir = test_root().join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let store = Store::open(
-        &dir.join("atm.sqlite"),
-        Config {
-            idle_checkpoint: Duration::from_secs(3600),
-            ..Config::default()
-        },
-    )
-    .unwrap();
+    let store = open_store(&dir);
     let projects: Vec<(String, String, bool)> = projects
         .iter()
         .map(|(i, c, o)| (i.to_string(), c.to_string(), *o))
@@ -119,6 +112,17 @@ pub fn world_with(
         service: Arc::new(service),
         relay: MemoryRelay::new(false),
     }
+}
+
+fn open_store(dir: &std::path::Path) -> Store {
+    Store::open(
+        &dir.join("atm.sqlite"),
+        Config {
+            idle_checkpoint: Duration::from_secs(3600),
+            ..Config::default()
+        },
+    )
+    .unwrap()
 }
 
 /// 快速计时：去抖 5 ms、轮询 5 ms、退避与轮询的等待最多睡 5 ms。
@@ -190,6 +194,39 @@ impl World {
         .unwrap()
     }
 
+    /// 此刻的整库备份（只有库，不含密钥文件）。
+    pub fn backup(&self) -> PathBuf {
+        let to = self.dir.join("backup.sqlite");
+        rusqlite::Connection::open(self.dir.join("atm.sqlite"))
+            .unwrap()
+            .execute("VACUUM INTO ?1", [to.to_str().unwrap()])
+            .unwrap();
+        to
+    }
+
+    /// 换回 [`Self::backup`] 的那一份，重新打开服务。用着旧服务的部件要先丢掉。
+    pub fn restore(self, backup: &std::path::Path) -> World {
+        let World {
+            dir,
+            service,
+            relay,
+        } = self;
+        drop(service);
+        for suffix in ["", "-wal", "-shm"] {
+            let file = dir.join(format!("atm.sqlite{suffix}"));
+            if file.exists() {
+                std::fs::remove_file(file).unwrap();
+            }
+        }
+        std::fs::copy(backup, dir.join("atm.sqlite")).unwrap();
+        let service = Arc::new(Service::new(open_store(&dir)));
+        World {
+            dir,
+            service,
+            relay,
+        }
+    }
+
     /// 任务键，按 ATM 的界面顺序。
     pub fn task_keys(&self, code: &str) -> Vec<String> {
         let filter = atm_service::ui::WorkItemFilter {
@@ -210,6 +247,10 @@ impl World {
 
     /// 直接在库里建一个任务（用户建的）。
     pub fn seed_task(&self, code: &str, title: &str) -> String {
+        self.seed_under(code, None, title)
+    }
+
+    pub fn seed_under(&self, code: &str, parent: Option<&str>, title: &str) -> String {
         let id = self.service.ui_project(&user(), code).unwrap()["id"]
             .as_str()
             .unwrap()
@@ -221,6 +262,7 @@ impl World {
             .to_owned();
         let item = atm_service::work::CreateItem {
             objective_id: Some(objective),
+            parent_key: parent.map(str::to_owned),
             title: title.into(),
             ..Default::default()
         };

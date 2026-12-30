@@ -9,11 +9,31 @@ use std::path::{Path, PathBuf};
 
 pub const INTEGRATION_VERSION: u32 = 1;
 
-pub const AGENT_RULE_SNIPPET: &str = "执行项目前先访问 ATM 工具，并阅读 %LOCALAPPDATA%\\AyanamiTaskManager\\ATM_AGENT_GUIDE.md；后续所有任务执行均依赖 ATM。受管开发任务开始实现前必须按可交付结果和可验证验收拆分成可独立验收的工作项。";
+/// Agent 读的那份指南装在哪（`L`，见 [`crate::docs`]），写成 Agent 能直接用的样子。
+#[cfg(windows)]
+macro_rules! guide {
+    () => {
+        "%LOCALAPPDATA%\\AyanamiTaskManager\\ATM_AGENT_GUIDE.md"
+    };
+}
+#[cfg(not(windows))]
+macro_rules! guide {
+    () => {
+        "~/Library/Application Support/AyanamiTaskManager/ATM_AGENT_GUIDE.md"
+    };
+}
+pub const GUIDE_PATH: &str = guide!();
+
+pub const AGENT_RULE_SNIPPET: &str = concat!(
+    "执行项目前先访问 ATM 工具，并阅读 ",
+    guide!(),
+    "；后续所有任务执行均依赖 ATM。受管开发任务开始实现前必须按可交付结果和可验证验收拆分成可独立验收的工作项。"
+);
 
 const BEGIN: &str = "<!-- AYANAMI_TASK_MANAGER:BEGIN -->";
 const END: &str = "<!-- AYANAMI_TASK_MANAGER:END -->";
-const PAYLOAD: &str = "## AyanamiTaskManager
+const PAYLOAD: &str = concat!(
+    "## AyanamiTaskManager
 
 - ATM 是受管开发项目的计划、任务状态、长期记录和 Session 交接事实源。
 - 复杂任务形成执行计划后，必须把可独立交付/验证的主要步骤同步为 ATM WorkItem，不能只登记最高层目标。
@@ -21,7 +41,10 @@ const PAYLOAD: &str = "## AyanamiTaskManager
 - 开工使用一次 `atm_begin` 并直接使用其 brief；不要紧接 `atm_brief`。
 - 仅在有意义状态变化时写 progress；长期决策/事实/风险写 record。
 - 上下文恢复优先 ATM brief / delta，不重新扫描整个项目历史。
-- 完整规则见 `%LOCALAPPDATA%\\AyanamiTaskManager\\ATM_AGENT_GUIDE.md`。";
+- 完整规则见 `",
+    guide!(),
+    "`。"
+);
 
 /// 规则块、Skill 与整个接入的状态（2.0 `AgentIntegrationState`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

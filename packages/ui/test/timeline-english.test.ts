@@ -87,6 +87,8 @@ const EXPECTED: [type: string, sentence: string, data: string[]][] = [
   ["work.reopened", "Reopened K-T-0001 “拆分列表”", ["拆分列表"]],
   ["work.moved", "Moved task K-T-0001 “拆分列表”", ["拆分列表"]],
   ["work.readied", "K-T-0001 “拆分列表” moved from Backlog to Ready", ["拆分列表"]],
+  ["work.assigned", "Handed K-T-0001 “拆分列表” to 办公室", ["拆分列表", "办公室"]],
+  ["work.assigned", "K-T-0001 “拆分列表” is no longer tied to a computer", ["拆分列表"]],
   [
     "work.relations_changed",
     "Changed relations of K-T-0001 “拆分列表”: depends on K-T-0002, K-T-0003; discovered from K-T-0009",

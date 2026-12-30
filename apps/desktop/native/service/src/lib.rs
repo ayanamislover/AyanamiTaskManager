@@ -2,10 +2,12 @@
 //! 第一步做能力检查，先于一切副作用（03 P-004）；写入经存储的写线程，一次服务调用就是一个写事务。
 
 pub mod backups;
+pub mod carry;
 pub mod dispatch_state;
 pub(crate) mod evidence;
 pub mod exchange;
 pub mod fp;
+pub mod git;
 mod keyring;
 pub use keyring::TaskKeyKind;
 pub mod knowledge;
@@ -26,6 +28,7 @@ pub mod review_dispatch;
 pub(crate) mod review_rounds;
 pub mod session;
 pub mod settings;
+pub mod sites;
 pub mod sync_project;
 pub mod sync_state;
 pub mod ui;

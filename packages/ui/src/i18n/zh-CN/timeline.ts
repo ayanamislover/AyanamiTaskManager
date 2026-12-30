@@ -57,6 +57,9 @@ export const timeline = {
       reopened: (label: ReactNode): ReactNode => seq("重新打开 ", label),
       replied: (label: ReactNode, text: ReactNode | null): ReactNode =>
         seq("回复 ", label, text ? seq("：", text) : null),
+      assigned: (label: ReactNode, computer: ReactNode): ReactNode =>
+        seq("把 ", label, " 交给 ", computer),
+      unassigned: (label: ReactNode): ReactNode => seq(label, " 不再指定电脑"),
       shelved: (label: ReactNode, until: string | null): ReactNode =>
         seq("搁置 ", label, until ? `，到 ${until}` : null),
       due: (label: ReactNode): ReactNode => seq(label, " 到日子了，已恢复"),
@@ -183,6 +186,7 @@ export const timeline = {
     "work.cancelled": "任务已取消",
     "work.reopened": "任务已重新打开",
     "work.replied": "已回复 Agent",
+    "work.assigned": "任务换了电脑",
     "work.shelved": "任务已搁置",
     "work.due": "搁置的任务到日子了",
     "work.unshelved": "任务已恢复",

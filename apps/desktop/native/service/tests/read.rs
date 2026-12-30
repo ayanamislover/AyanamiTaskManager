@@ -87,6 +87,7 @@ fn pause(w: &World, session: &str) {
                 release_claims: false,
                 retirement_reason: None,
                 git: None,
+                code: None,
             },
         )
         .unwrap();
@@ -2565,6 +2566,7 @@ fn stale_tasks_reach_the_agent_that_left_them() {
                     release_claims: true,
                     retirement_reason: None,
                     git: None,
+                    code: None,
                 },
             )
             .unwrap();
@@ -2737,6 +2739,7 @@ fn a_stale_task_waiting_on_a_reopened_dependency_is_not_offered_as_next() {
                 release_claims: true,
                 retirement_reason: None,
                 git: None,
+                code: None,
             },
         )
         .unwrap();

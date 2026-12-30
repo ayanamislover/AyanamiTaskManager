@@ -55,8 +55,8 @@ function missingShellContracts(source: string): string[] {
     "onClick={onToggleTheme}",
     "onClick={onCreate}",
     "{t.shell.search}",
-    "<kbd>{t.shell.shortcuts.search}</kbd>",
-    "<kbd>{t.shell.shortcuts.create}</kbd>",
+    "<kbd>{shortcuts.search}</kbd>",
+    "<kbd>{shortcuts.create}</kbd>",
     'className="atm-notice" role="status"',
   ];
   return contracts.filter((contract) => !source.includes(contract));
@@ -112,6 +112,14 @@ describe("AppShell", () => {
     const darkProject = renderShell({ route: "project:ATM", theme: "dark" });
     expect(darkProject).toContain('aria-label="切换至亮色模式" title="切换至亮色模式"');
     expect(darkProject).toContain("新建任务<kbd>Ctrl N</kbd>");
+  });
+
+  it("Mac 上写 ⌘ 键", () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" });
+    const markup = renderShell();
+    expect(markup).toContain("<kbd>⌘ K</kbd>");
+    expect(markup).toContain("<kbd>⌘ N</kbd>");
+    expect(markup).not.toContain("Ctrl");
   });
 
   it("源码契约守卫有阳性变异红灯", () => {

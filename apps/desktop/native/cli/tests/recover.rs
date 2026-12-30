@@ -194,7 +194,11 @@ fn recover_without_offline_or_with_a_bad_backup_changes_nothing() {
     assert_eq!(run.json()["error"]["code"], "ATM_RECOVER_NO_BACKUP");
     let mut expected = before;
     expected.insert(
-        format!("backups\\{}\\atm.sqlite", f.backup),
+        Path::new("backups")
+            .join(&f.backup)
+            .join("atm.sqlite")
+            .display()
+            .to_string(),
         std::fs::read(&db).unwrap(),
     );
     let now: std::collections::BTreeMap<_, _> = tree(&f.root)
@@ -228,7 +232,12 @@ fn recover_is_refused_while_anything_holds_the_admission() {
     let held = tree(&f.root);
     let run = atm_with(&f.root, &args, &[TEST_MODE]);
     assert_eq!(run.code, 5, "{}{}", run.stdout, run.stderr);
-    assert!(run.stdout.contains("挂住"), "{}", run.stdout);
+    let why = if cfg!(windows) {
+        "挂住"
+    } else {
+        "请先从菜单栏退出 ATM"
+    };
+    assert!(run.stdout.contains(why), "{}", run.stdout);
     assert_eq!(tree(&f.root), held);
     drop(lock);
 
@@ -269,10 +278,11 @@ fn recover_is_refused_while_anything_holds_the_admission() {
     let _ = std::fs::remove_dir_all(&install);
 
     // 3. 宿主在跑：同一个 2.x 根 L 起名的单实例互斥。放在最后：这个进程拿到的互斥要到进程结束才放掉。
-    let f = fixture("cli-recover-host");
-    let before = tree(&f.root);
-    let legacy = f.root.join("localappdata").join("AyanamiTaskManager");
+    #[cfg(windows)]
     {
+        let f = fixture("cli-recover-host");
+        let before = tree(&f.root);
+        let legacy = f.root.join("localappdata").join("AyanamiTaskManager");
         let _host = atm_install_state::ipc::acquire(&legacy).expect("take the host mutex");
         let run = atm_with(&f.root, &args, &[TEST_MODE]);
         assert_eq!(run.code, 5, "{}{}", run.stdout, run.stderr);
@@ -281,8 +291,8 @@ fn recover_is_refused_while_anything_holds_the_admission() {
         // --list 只读，不取准入：照样能看。
         let list = atm_with(&f.root, &["--json", "recover", "--offline", "--list"], &[]);
         assert_eq!(list.code, 0, "{}", list.stderr);
+        assert_eq!(tree(&f.root), before);
     }
-    assert_eq!(tree(&f.root), before);
 }
 
 /// R2 / T-GONE：Agent HTTP、MCP、ui-bridge、e2e 适配器、服务层、调度器的源码里没有恢复的调用；

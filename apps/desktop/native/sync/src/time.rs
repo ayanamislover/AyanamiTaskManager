@@ -84,7 +84,20 @@ fn local_to_utc(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64, ms: i64) -> Op
 
 #[cfg(not(windows))]
 fn local_to_utc(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64, ms: i64) -> Option<i64> {
-    Some(((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60_000 + s * 1000 + ms)
+    // SAFETY: 全零是合法的初值；`mktime` 只读写这个结构，时区用当前的。
+    let seconds = unsafe {
+        let mut local: libc::tm = std::mem::zeroed();
+        local.tm_year = i32::try_from(y - 1900).ok()?;
+        local.tm_mon = (mo - 1) as i32;
+        local.tm_mday = d as i32;
+        local.tm_hour = h as i32;
+        local.tm_min = mi as i32;
+        local.tm_sec = s as i32;
+        // 夏令时由系统判断。
+        local.tm_isdst = -1;
+        libc::mktime(&mut local)
+    };
+    Some(seconds * 1000 + ms)
 }
 
 /// 8.64e15：`Date` 能表示的最大毫秒数。
@@ -264,5 +277,26 @@ mod tests {
         }
         // 没写时区的日期时间按本地时间：与带上当前偏移的写法一致。
         assert!(js_date_parse("2026-10-10T13:50:34.123").is_some());
+        // 半年两头都照系统的时区算（有夏令时的地方两个偏移不同），差不出一天。
+        for day in ["2026-01-10", "2026-07-10"] {
+            let utc = js_date_parse(&format!("{day}T13:50:34.123Z")).unwrap();
+            let local = js_date_parse(&format!("{day}T13:50:34.123")).unwrap();
+            assert!((utc - local).abs() <= 14 * 3_600_000, "{day}");
+            #[cfg(unix)]
+            assert_eq!(utc - local, utc_offset_ms(utc), "{day}");
+        }
+    }
+
+    /// 系统在 `at` 这一刻用的偏移（东为正）。
+    #[cfg(unix)]
+    fn utc_offset_ms(at: i64) -> i64 {
+        let seconds = at.div_euclid(1000) as libc::time_t;
+        // SAFETY: 全零是合法的初值；两个指针在调用期间有效。
+        let local = unsafe {
+            let mut out: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&seconds, &mut out);
+            out
+        };
+        local.tm_gmtoff * 1000
     }
 }

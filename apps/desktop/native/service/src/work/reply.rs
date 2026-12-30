@@ -10,6 +10,7 @@ use super::patch::lineage_holds;
 use super::shelf::SHELVED_SQL;
 use crate::fp::JsValue;
 use crate::read::lists::READY_SQL;
+use crate::sites::ELSEWHERE_SQL;
 use crate::write::{Family, FpInput, Service, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
@@ -73,6 +74,7 @@ pub(super) fn run(w: &mut Work<'_>, req: &ReplyRequest) -> Result<Value, DomainE
             next: json!([]),
             blocker: None,
             evidence: json!([]),
+            worked: false,
         },
     )?;
     if asked {
@@ -216,7 +218,7 @@ pub(crate) fn clip(text: &str, max: usize) -> String {
     }
 }
 
-/// 项目里等 Agent 看的回复，每个任务取最近一条。搁置着的、别的在线会话正领着的不算：不归这个会话接。
+/// 项目里等 Agent 看的回复，每个任务取最近一条。搁置着的、归别的电脑的、别的在线会话正领着的不算：不归这个会话接。
 pub(crate) fn heard(
     tx: &rusqlite::Connection,
     project: &str,
@@ -227,8 +229,9 @@ pub(crate) fn heard(
         "SELECT w.local_no, w.title, r.question, r.reply, {READY_SQL}, MAX(r.at)
          FROM work_item_replies r JOIN work_items w ON w.project_id = r.project_id AND w.id = r.work_item_id
          WHERE r.project_id = ?1 AND {UNSEEN_SQL} AND w.status NOT IN ('DONE', 'CANCELLED') AND NOT {SHELVED_SQL}
+           AND NOT {ELSEWHERE_SQL}
            AND NOT EXISTS (SELECT 1 FROM agent_sessions s WHERE s.project_id = w.project_id
-                             AND s.id = w.claimed_by_session_id AND s.connection_state = 'ONLINE'
+                             AND s.id = w.claimed_by_session_id AND s.connection_state = 'ONLINE' AND s.origin_site IS NULL
                              AND s.id NOT IN (SELECT value FROM json_each(?2)))
          GROUP BY w.id ORDER BY MAX(r.at) DESC LIMIT 3"
     ))

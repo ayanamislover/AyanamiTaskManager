@@ -248,7 +248,8 @@ fn terminal(task: &Task, key: &str) -> Result<(), DomainError> {
 
 fn may_modify(w: &Work<'_>, task: &Task, key: &str) -> Result<(), DomainError> {
     let claim = task.claim();
-    ownership::may_modify(claim, w.requester(&claim), w.now).map_err(|e| claim_not_owned(key, e))
+    ownership::may_modify(claim, w.requester(&claim), w.now)
+        .map_err(|e| claim_not_owned(w, task, key, e))
 }
 
 fn normalized(

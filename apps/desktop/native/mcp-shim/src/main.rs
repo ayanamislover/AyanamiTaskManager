@@ -96,7 +96,7 @@ fn main() {
 fn mcp_path(args: &[String]) -> Result<&'static str, String> {
     let Some(index) = args.iter().position(|arg| arg == "--profile") else {
         return Err(
-            "MCP_PROFILE_REQUIRED: atm-mcp.exe needs --profile core, memory or actions; \
+            "MCP_PROFILE_REQUIRED: atm-mcp needs --profile core, memory or actions; \
              this MCP configuration predates ATM 3, reinstall it from the ATM window"
                 .to_owned(),
         );
