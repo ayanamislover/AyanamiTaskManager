@@ -53,7 +53,8 @@ describe("测试与产品不弹窗（W8k）", () => {
   it("拉起宿主的测试脚本都先导入 test-windows：宿主窗口不抢焦点、压在最底层", () => {
     const scripts = join(repo, "scripts");
     const offenders = readdirSync(scripts)
-      .filter((name) => name.endsWith(".ts"))
+      // mac-smoke 只在 Mac 上跑，检查的正是前台的窗口与真的键盘。
+      .filter((name) => name.endsWith(".ts") && name !== "mac-smoke.ts")
       .filter((name) => startsHostsInTheForeground(readFileSync(join(scripts, name), "utf8")));
     expect(offenders).toEqual([]);
   });

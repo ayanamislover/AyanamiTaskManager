@@ -3,6 +3,7 @@
 *.db binary
 *.exe binary
 *.gif binary
+*.icns binary
 *.ico binary
 *.jpeg binary
 *.jpg binary
