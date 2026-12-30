@@ -886,6 +886,14 @@ fn second_computer(name: &str) -> World {
     w
 }
 
+/// 只带 `project`，没说是首次使用。
+fn just_looking(dir: &str, repo: Option<&str>, code: &str) -> BeginRequest {
+    BeginRequest {
+        allow_project_create: false,
+        ..begin_in(dir, repo, Some(code))
+    }
+}
+
 fn code_of(w: &World, req: BeginRequest) -> String {
     let r = w.svc.begin(&agent(), req).unwrap();
     r.result["project"]["code"].as_str().unwrap().to_owned()
@@ -908,7 +916,7 @@ fn a_synced_project_claims_its_directory_instead_of_a_duplicate() {
 
     let r = w
         .svc
-        .begin(&agent(), begin_in(dir, Some(repo), Some("ATM")))
+        .begin(&agent(), just_looking(dir, Some(repo), "ATM"))
         .unwrap();
     assert_eq!(r.result["sourcePath"], dir);
     assert_eq!(r.result["marker"]["directory"], dir);
@@ -960,7 +968,8 @@ fn the_candidate_comes_from_the_repository_or_is_listed() {
     assert!(e.details.get("next").is_none(), "{e:?}");
     assert_eq!(e.details["synced_projects"], json!(["ATM", "EMP"]));
     assert!(
-        e.message.contains("ATM「AyanamiTaskManager」"),
+        e.message.contains("ATM「AyanamiTaskManager」")
+            && e.message.contains("project 与 allow_project_create:true"),
         "{}",
         e.message
     );
@@ -981,6 +990,43 @@ fn the_candidate_comes_from_the_repository_or_is_listed() {
     let code = code_of(&w, new);
     assert!(code != "ATM" && code != "EMP", "{code}");
     assert_eq!(w.count("SELECT count(*) FROM projects"), 3);
+}
+
+/// 在别的仓库里带着 `project` 看一眼它的任务：不占成它的目录。不然真正的仓库再来时不再提示认领，
+/// 就会另建一个重复项目，那个别的仓库以后也都进错项目。
+#[test]
+fn looking_from_another_repository_does_not_take_it() {
+    let w = second_computer("as-bind-look");
+    let site = ("/src/website", "/src/website/.git");
+    let real = ("/src/AyanamiTaskManager", "/src/AyanamiTaskManager/.git");
+    let r = w
+        .svc
+        .begin(&agent(), just_looking(site.0, Some(site.1), "ATM"))
+        .unwrap();
+    assert_eq!(r.result["project"]["code"], "ATM");
+    assert!(
+        r.result.get("marker").is_none_or(Value::is_null),
+        "{:?}",
+        r.result
+    );
+    assert_eq!(w.count("SELECT count(*) FROM project_paths"), 0);
+
+    let e = w.refused(ErrorCode::PROJECT_REQUIRED, || {
+        w.svc.begin(&agent(), begin_in(real.0, Some(real.1), None))
+    });
+    assert_eq!(e.details["next"]["project"], "ATM", "{e:?}");
+    // 仓库换了名字：说明是首次使用就登记。
+    assert_eq!(
+        code_of(
+            &w,
+            begin_in("/src/atm-fork", Some("/src/atm-fork/.git"), Some("ATM"))
+        ),
+        "ATM"
+    );
+    assert_eq!(
+        w.scalar("SELECT canonical_path FROM project_paths"),
+        "/src/atm-fork"
+    );
 }
 
 /// 在主目录之类的地方随手带个 project，不把它占成项目目录。

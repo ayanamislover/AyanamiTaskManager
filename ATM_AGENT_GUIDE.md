@@ -92,7 +92,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
   - `CREATED`：全新的会话。拿不准该接哪个时也是 `CREATED`，同时在 `resume_candidates` 里列出还领着任务或留了交接的旧会话（带任务与最后活动时间）；要接哪个，就带它的 `predecessor_session_id` 再 begin 一次，不要猜。
   - `QUICK`：`mode: "quick"` 且没认出项目时开的临时任务。
 - `mode` 默认 `auto`：认不出项目时报 `PROJECT_REQUIRED`，`fix` 是带 `allow_project_create: true` 的同一次 begin；不会悄悄建临时任务。cwd 绑定的项目在垃圾箱里时报 `PROJECT_DB_UNAVAILABLE`，只有用户能在「项目 → 垃圾箱」恢复。
-- 有从另一台电脑同步来、这台还没有目录的项目时，`PROJECT_REQUIRED` 先让你认领：照 `fix` 带 `project` 再 begin 一次，就把这个目录登记给它，以后不用再带。确实是另一个新项目，用 `mode: "project"` 加 `allow_project_create: true`。
+- 有从另一台电脑同步来、这台还没有目录的项目时，`PROJECT_REQUIRED` 先让你认领：带 `project` 再 begin 一次，就把这个目录登记给它，以后不用再带。目录、仓库与项目不同名时，要连 `allow_project_create: true` 一起带才登记；只带 `project` 是在别处看一眼，不占目录。确实是另一个新项目，用 `mode: "project"` 加 `allow_project_create: true`。
 - **超时按客户端进程判断**：客户端进程退出，会话立即关闭；进程还在时 120 分钟没有任何调用才关闭；识别不出客户端进程时 5 分钟。安静写代码不会丢会话。
 - **领取租约** 10 分钟。本会话的写入，以及本会话的 `atm_brief`、`atm_task_list`、`atm_task_get` 都会续租。
 - **`atm_end`** 只能结束自己会话链上的会话；结束别人的会话要用户在界面里强制关闭（Agent 得到 `403 USER_AUTHORIZATION_REQUIRED`）。`release_claims` 默认 `true`；`paused`、`retired` 会给未完成的领取写交接（只取 `next` 的第一条，手上没有未完成的任务就不写）；释放后仍停在进行中的任务列在回执的 `unowned_items` 里，下一个会话在 brief 的 `stale` 里看得到。`outcome: "completed"` 时本会话链还领着 IN*PROGRESS / VERIFYING 的任务会被拒绝（`UNFINISHED_CLAIMS`，零写入）：做完的先 `complete`，没做完就照 `fix` 改成 `paused`；BLOCKED、WAITING*\* 已写明去向，不拦。会话已经超时关闭时，`atm_end` 只认它已有的接续会话，没有就报 `SESSION_CLOSED`。

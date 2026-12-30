@@ -1340,6 +1340,7 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
             tx,
             (&project.id, &project.code, &project.name),
             &path,
+            b.req.allow_project_create,
             &at_iso,
         )?,
         _ => None,
@@ -1503,7 +1504,7 @@ fn claim_synced_first(tx: &Transaction<'_>, b: &Begin) -> Result<(), DomainError
         ),
         [] => (
             format!(
-                "有从另一台电脑同步来、这台还没有目录的项目：{}{}。这里是其中一个就带 project 再来一次。{NEW}",
+                "有从另一台电脑同步来、这台还没有目录的项目：{}{}。这里是其中一个，就带 project 与 allow_project_create:true 再来一次，把目录登记给它。{NEW}",
                 list(&synced.iter().collect::<Vec<_>>()),
                 if synced.len() > SYNCED_SHOWN {
                     " 等"

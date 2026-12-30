@@ -366,14 +366,16 @@ pub(crate) fn named_like(code: &str, name: &str, path: &PathInfo) -> bool {
 }
 
 /// 同步来的项目第一次带着 `project` 在这台电脑上开工：把目录登记给它，返回待写的 marker。
-/// 只认仓库，或与项目同名的目录：在主目录之类的地方随手带个 project，不该把它占成项目目录。
+/// 目录与项目同名才认；名字对不上的，要是仓库、又说明了是首次使用（`first_use`）。在别的仓库里看一眼它的任务，
+/// 不该把那个仓库占成它的目录：真正的仓库再来时，就只剩另建一个重复项目了。
 pub(crate) fn bind_synced(
     tx: &Transaction<'_>,
     (id, code, name): (&str, &str, &str),
     path: &PathInfo,
+    first_use: bool,
     at: &str,
 ) -> Result<Option<Value>, DomainError> {
-    if path.git_common_dir.is_none() && !named_like(code, name, path) {
+    if !(named_like(code, name, path) || first_use && path.git_common_dir.is_some()) {
         return Ok(None);
     }
     let bind: bool = tx
