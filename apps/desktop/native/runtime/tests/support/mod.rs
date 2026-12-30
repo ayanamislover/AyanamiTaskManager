@@ -97,6 +97,7 @@ pub fn options(n: &Path, legacy: &Path, events: &Events) -> Options {
         maintenance: false,
         metrics_capture: false,
         mobile: None,
+        desk: None,
         may_open: None,
     }
 }

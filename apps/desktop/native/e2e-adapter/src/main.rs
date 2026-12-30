@@ -112,6 +112,10 @@ fn main() {
         usage(&why);
     }
     let observe: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(|e| eprintln!("atm-core-e2e: {e:?}"));
+    let transport = Arc::new(atm_runtime::sync::winhttp::WinHttp::new(
+        "AyanamiTaskManager/3.0.0-e2e",
+    ));
+    let device_name = Some("ATM e2e".to_owned());
     let options = Options {
         n: c.n.clone(),
         legacy: c.legacy.clone(),
@@ -132,17 +136,22 @@ fn main() {
                     .filter(|p| !p.is_empty())
                     .map(std::path::PathBuf::from)
             }),
-            transport: Arc::new(atm_runtime::sync::winhttp::WinHttp::new(
-                "AyanamiTaskManager/3.0.0-e2e",
-            )),
+            transport: transport.clone(),
             log: Arc::new(StderrLog),
             base_env: std::env::vars_os().collect(),
             comspec: std::env::var_os("ComSpec").map(std::path::PathBuf::from),
-            device_name: Some("ATM e2e".into()),
+            device_name: device_name.clone(),
             feature_wait: atm_runtime::dispatch::mobile::FEATURE_WAIT,
             track_every: atm_runtime::dispatch::dispatcher::TRACK_INTERVAL,
             // 评审派单的设置界面要能显示；评审方一律「找不到」，e2e 里不会拉起任何程序。
             resolve_reviewer: Some(Arc::new(|_| None)),
+        }),
+        // 当局域网主机时只听回环：e2e 不对外开端口，也不让防火墙弹窗。
+        desk: Some(atm_runtime::entries::Desk {
+            transport,
+            log: Arc::new(StderrLog),
+            device_name,
+            listen: Some(std::net::Ipv4Addr::LOCALHOST.into()),
         }),
         may_open: None,
     };

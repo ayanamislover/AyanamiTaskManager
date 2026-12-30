@@ -88,6 +88,7 @@ fn main() {
         maintenance: false,
         metrics_capture: false,
         mobile: drill_mobile.then(drill_mobile_config),
+        desk: None,
         may_open: None,
     };
     let serving = match atm_runtime::start(&options) {
