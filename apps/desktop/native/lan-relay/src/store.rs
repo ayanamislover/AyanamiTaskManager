@@ -51,8 +51,12 @@ impl Store {
     pub fn open(path: &Path, space: &str) -> rusqlite::Result<Store> {
         let c = Connection::open(path)?;
         c.busy_timeout(std::time::Duration::from_secs(5))?;
-        // 答应对方「写好了」之后它就可能关机：每次提交都落盘。
-        c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
+        // 答应对方「写好了」之后它就可能关机：每次提交都落盘。macOS 的 fsync 只交给磁盘、不等它写完，要另开后两项；
+        // 别的系统上它们不起作用。
+        c.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;
+             PRAGMA fullfsync = ON; PRAGMA checkpoint_fullfsync = ON;",
+        )?;
         c.execute_batch(SCHEMA)?;
         let s = Store(c);
         match s.meta("space")? {
@@ -158,5 +162,26 @@ impl Store {
             [key],
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 「待上传为 0 就可以关机」靠这几项：少一项，主机断电时最后几次写入就可能没了，而对方不会再传。
+    #[test]
+    fn every_commit_reaches_the_disk() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/lan-relay-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::open(&dir.join("durable.sqlite"), "space").unwrap();
+        for (pragma, on) in [
+            ("synchronous", 2),
+            ("fullfsync", 1),
+            ("checkpoint_fullfsync", 1),
+        ] {
+            let value: i64 = s.0.pragma_query_value(None, pragma, |r| r.get(0)).unwrap();
+            assert_eq!(value, on, "{pragma}");
+        }
     }
 }
