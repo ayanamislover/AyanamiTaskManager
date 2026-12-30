@@ -135,7 +135,7 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 
 用户开了「设置 → 多台电脑」同步时才有。
 
-- **交出去**：`atm_task_patch(operation: "assign", assign_to: "<电脑名>", note: "做到哪、下一步")`。电脑名不分大小写，写错时报错会列出有哪些；`here` 是拿到这台，空串是不指定。做到一半的会放掉领取、保留状态，`note` 连同当下的分支、提交和没提交、没推送的情况记成一条进度；没结束的子任务一起走。回执的 `assigned.warning` 说有改动没提交或没推送：代码不随任务过去，提交并推送后原样再发一次。
+- **交出去**：`atm_task_patch(operation: "assign", assign_to: "<电脑名>", note: "做到哪、下一步")`。电脑名不分大小写，写错时报错会列出有哪些；`here` 是拿到这台，空串是不指定。做到一半的会放掉领取、保留状态，`note` 连同当下的分支、提交和没提交、没推送的情况记成一条进度；没结束的子任务一起走。不带 `note` 时沿用任务最近一条进度，连同用户刚回的话。回执的 `assigned.warning` 说有改动没提交或没推送：代码不随任务过去，提交并推送后再发一次，说明不用重写。
 - **接过来**：另一台 `atm_begin` 的 brief 里，`next` 最前面就是它，`assigned` 带交接说明，直接 `start`。原来那台不再列出它，`start` 会报 `TASK_ALREADY_CLAIMED`，`fix` 是先 `assign_to: "here"`。
 - **那台没来得及交**（断电、合上了盖子）：在这台 `assign_to: "here"`。那边的领取最多 10 分钟后过期，没过期时 `fix` 写明还要等多久。
 - 正常收工（`atm_end`）不用交：领取已经放掉，另一台照常从 `next`、`stale` 接着做。

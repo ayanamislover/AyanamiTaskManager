@@ -1,7 +1,7 @@
 //! 交给哪台电脑做（ADR-021 第 3 节）：`assign` 写 `work_items.assigned_site`，随状态组同步到另一台。
 //!
 //! - 没开工的只写归属；做到一半的同一个事务里放掉领取，状态与等待、阻塞的原因一字不改。
-//! - `note` 连同当下的代码状态写成一条进度：进度本来就同步，对方不用另学一种交接。
+//! - `note`（没写就沿用最近一条进度）连同当下的代码状态写成一条进度：进度本来就同步，对方不用另学一种交接。
 //! - 没结束的子任务一起走，别的会话正领着的除外。
 
 use super::Target;
@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 pub const ASSIGN_OPERATION: &str = "work.assign";
 /// 交接说明最长多少字：`note` 的 500 加上代码状态那一行。brief 在这个长度内整条给出。
 pub(crate) const HANDOFF_CHARS: usize = 700;
+/// 其中代码状态以外的部分。
+pub(crate) const NOTE_CHARS: usize = 500;
 /// 分支名写进说明时最长多少字。
 const BRANCH_CHARS: usize = 100;
 
@@ -50,14 +52,14 @@ impl GitFacts {
         out
     }
 
-    /// 交接说明里的一行。
+    /// 交接说明里的一行；再交一次时由 [`without_code`] 认出来换掉。
     fn line(&self) -> String {
         let at = self.head.as_deref().map_or("还没有提交".to_owned(), |h| {
             h.chars().take(8).collect()
         });
         let place = match &self.branch {
             Some(b) => format!("分支 {} @ {at}", super::reply::clip(b, BRANCH_CHARS)),
-            None => at,
+            None => format!("@ {at}"),
         };
         let missing = self.missing();
         let state = match (missing.is_empty(), self.unpushed) {
@@ -87,6 +89,62 @@ pub struct AssignRequest {
     pub to: String,
     pub note: Option<String>,
     pub git: Option<GitFacts>,
+}
+
+/// 去掉末尾那行旧的代码状态。
+fn without_code(note: &str) -> &str {
+    let (head, tail) = note.rsplit_once('\n').unwrap_or(("", note));
+    if tail.starts_with("代码：") && tail.contains("@ ") {
+        head
+    } else {
+        note
+    }
+}
+
+/// 超长才截；没超长的原样，换行也留着。
+pub(crate) fn shorten(text: &str, max: usize) -> String {
+    if text.chars().count() > max {
+        super::reply::clip(text, max)
+    } else {
+        text.to_owned()
+    }
+}
+
+/// 这个任务最近说到哪了。用户刚回的话接在后面：回复另列在这台的 `replies` 里，那台看不到。
+fn last_word(w: &Work<'_>, task: &Task) -> Result<Option<String>, DomainError> {
+    let rows: Vec<(String, bool)> = w
+        .tx
+        .prepare_cached(
+            "SELECT u.summary, EXISTS (SELECT 1 FROM work_item_replies r WHERE r.project_id = u.project_id
+                                         AND r.work_item_id = u.work_item_id AND r.at = u.created_at)
+             FROM progress_updates u WHERE u.project_id = ?1 AND u.work_item_id = ?2
+             ORDER BY u.created_at DESC, u.id DESC LIMIT 2",
+        )
+        .map_err(db)?
+        .query_map([&w.project, &task.id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(db)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db)?;
+    Ok(match rows.as_slice() {
+        [(reply, true), (said, _)] => Some(format!(
+            "{}\n用户回复：{}",
+            shorten(without_code(said), NOTE_CHARS / 2 - 10),
+            shorten(reply, NOTE_CHARS / 2),
+        )),
+        [(said, _), ..] => Some(shorten(said, HANDOFF_CHARS)),
+        [] => None,
+    })
+}
+
+/// 交接说明：这次写的；没写就沿用最近那句，一句套话只会盖住真正的进度。代码状态换成现查的。
+fn compose(said: Option<&str>, git: Option<&GitFacts>) -> Option<String> {
+    let Some(git) = git else {
+        return said.map(str::to_owned);
+    };
+    Some(match said.map(without_code).filter(|t| !t.is_empty()) {
+        Some(head) => format!("{}\n{}", shorten(head, NOTE_CHARS), git.line()),
+        None => git.line(),
+    })
 }
 
 /// 领着它的会话在哪台电脑上；没有领取是 `None`。
@@ -236,24 +294,14 @@ fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
         Status::Backlog | Status::Ready | Status::Claimed
     );
     let away = to.is_some_and(|s| s != sites.me);
-    let own = req
-        .note
-        .as_deref()
-        .map(js_trim)
-        .filter(|n| !n.is_empty())
-        .map(str::to_owned);
+    let own = req.note.as_deref().map(js_trim).filter(|n| !n.is_empty());
     let git = req.git.as_ref().filter(|_| away && started);
-    let note = if away && started {
-        let head =
-            own.unwrap_or_else(|| format!("交给 {} 接着做", name.as_deref().unwrap_or_default()));
-        Some(match git {
-            Some(g) => format!("{head}\n{}", g.line()),
-            None => head,
-        })
-    } else {
-        own
-    };
-    op_note(w, &task, &key, note.as_deref())?;
+    let last = if away { last_word(w, &task)? } else { None };
+    let note = compose(own.or(last.as_deref()), git);
+    // 沿用的那句本来就在进度里：没有新的话、代码也没变，就不再写一条。
+    if (own.is_some() || git.is_some()) && note != last {
+        op_note(w, &task, &key, note.as_deref())?;
+    }
 
     let mut line = vec![task.id.clone()];
     for id in open_children(w, &task.id)? {

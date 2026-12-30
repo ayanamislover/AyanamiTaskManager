@@ -108,6 +108,37 @@ fn begin(w: &World, agent_id: &str) -> String {
     r.result["session"]["id"].as_str().unwrap().to_owned()
 }
 
+/// 在自己的目录里开工：两台电脑的路径不会一样。
+fn begin_at(w: &World, cwd: &str) -> String {
+    let req = BeginRequest {
+        cwd: Some(cwd.into()),
+        ..begin_req("claude")
+    };
+    let r = w.svc.begin(&agent(), req).unwrap();
+    r.result["session"]["id"].as_str().unwrap().to_owned()
+}
+
+fn say(w: &World, session: &str, key: &str, text: &str) {
+    w.svc
+        .add_progress(
+            &agent(),
+            &w.target(Some(session)),
+            ProgressRequest::task(key, text),
+        )
+        .unwrap();
+}
+
+/// 任务的全部进度，新的在前。
+fn told(w: &World, key: &str) -> Vec<String> {
+    let id = w.col(key, "id");
+    let all = w.scalar(&format!(
+        "SELECT json_group_array(summary) FROM (SELECT summary FROM progress_updates
+         WHERE work_item_id = '{}' ORDER BY created_at DESC, id DESC)",
+        id.as_str().unwrap()
+    ));
+    serde_json::from_str(all.as_str().unwrap()).unwrap()
+}
+
 fn begin_req(agent_id: &str) -> BeginRequest {
     BeginRequest {
         selector: ProjectSelector {
@@ -315,6 +346,132 @@ fn an_unstarted_task_only_gets_the_owner() {
     assert!(on_b["next"].to_string().contains(&newer));
     assert_eq!(on_b["assigned"][0]["note"], "在那台上装了工具链");
     assert_eq!(on_b["ready"], 3);
+}
+
+/// 从窗口交往往不写说明：沿用最后写的那条进度，不拿套话盖住它。开工前、开工后看到的都是原话。
+#[test]
+fn without_a_note_the_last_word_goes_along() {
+    let p2 = pair("as-last-word");
+    let (sa, k) = p2.started_on_a("没写说明");
+    say(&p2.a, &sa, &k, "接口写完了，下一步补 e2e");
+    let quiet = |git: Option<GitFacts>| {
+        let req = AssignRequest {
+            git,
+            ..to(&k, OFFICE)
+        };
+        p2.a.svc
+            .assign_work_item(&user(), &p2.a.target(None), req)
+            .unwrap();
+    };
+    quiet(git(0, false));
+    p2.sync();
+    let sb = begin_at(&p2.b, "/Users/me/atm");
+    let note = "接口写完了，下一步补 e2e\n代码：分支 feat/x @ 01234567，都已提交并推送";
+    let on_b = brief(&p2.b, &sb);
+    assert_eq!(on_b["assigned"][0]["note"], note, "{on_b}");
+    patch(&p2.b, &sb, p(&k, Operation::Start));
+    assert_eq!(brief(&p2.b, &sb)["recentProgress"], note);
+
+    // 代码没变：不再记一条一样的。变了：只换代码那一行。
+    quiet(git(0, false));
+    assert_eq!(told(&p2.a, &k).len(), 2, "{:?}", told(&p2.a, &k));
+    quiet(git(2, false));
+    assert_eq!(
+        told(&p2.a, &k)[0],
+        "接口写完了，下一步补 e2e\n代码：分支 feat/x @ 01234567，2 处改动没提交"
+    );
+    // 没查到代码：进度里已经有了，不再写；说明照样带着。
+    quiet(None);
+    assert_eq!(told(&p2.a, &k).len(), 3);
+    assert_eq!(
+        p2.a.scalar(
+            "SELECT json_extract(payload_json, '$.note') FROM events WHERE type = 'work.assigned' ORDER BY seq DESC LIMIT 1"
+        ),
+        told(&p2.a, &k)[0].as_str()
+    );
+}
+
+/// 照回执的提醒推送后再发一次、忘了带说明：第一次的说明还在。
+#[test]
+fn sending_it_again_keeps_the_first_note() {
+    let p2 = pair("as-again");
+    let (sa, k) = p2.started_on_a("再发一次");
+    let send = |note: Option<&str>, git| {
+        assign(
+            &p2.a,
+            &sa,
+            AssignRequest {
+                note: note.map(str::to_owned),
+                git,
+                ..to(&k, OFFICE)
+            },
+        )
+    };
+    let r = send(Some("做到一半，剩测试"), git(1, true));
+    assert!(r.result["assigned"]["warning"].is_string());
+    assign(&p2.a, &sa, to(&k, "here"));
+    let r = send(None, git(0, false));
+    assert!(r.result["assigned"].get("warning").is_none());
+    p2.sync();
+    let sb = begin_at(&p2.b, "/Users/me/atm");
+    assert_eq!(
+        brief(&p2.b, &sb)["assigned"][0]["note"],
+        "做到一半，剩测试\n代码：分支 feat/x @ 01234567，都已提交并推送"
+    );
+}
+
+/// 用户在这台回的话，那台没有 `replies` 可看：一起写进说明，也不盖住 Agent 说到哪了。
+#[test]
+fn the_users_answer_goes_along() {
+    let p2 = pair("as-answer");
+    let (sa, k) = p2.started_on_a("问过用户");
+    say(&p2.a, &sa, &k, "两种做法都写了草稿");
+    patch(&p2.a, &sa, wait(&k, Operation::WaitUser, "选哪种"));
+    let reply = ReplyRequest {
+        task_key: k.clone(),
+        text: "选第二种".into(),
+        question: None,
+    };
+    p2.a.svc
+        .reply_work_item(&user(), &p2.a.target(None), reply)
+        .unwrap();
+    let req = AssignRequest {
+        git: git(0, false),
+        ..to(&k, OFFICE)
+    };
+    p2.a.svc
+        .assign_work_item(&user(), &p2.a.target(None), req)
+        .unwrap();
+    p2.sync();
+    let sb = begin_at(&p2.b, "/Users/me/atm");
+    assert_eq!(
+        brief(&p2.b, &sb)["assigned"][0]["note"],
+        "两种做法都写了草稿\n用户回复：选第二种\n代码：分支 feat/x @ 01234567，都已提交并推送"
+    );
+}
+
+/// 从来没说过什么：有代码状态就只写代码状态，没有就什么都不写。
+#[test]
+fn nothing_said_means_no_filler() {
+    let p2 = pair("as-silent");
+    let (sa, k) = p2.started_on_a("没写过进度");
+    assign(&p2.a, &sa, to(&k, OFFICE));
+    assert_eq!(told(&p2.a, &k), [""; 0]);
+    p2.sync();
+    let sb = begin_at(&p2.b, "/Users/me/atm");
+    assert_eq!(
+        brief(&p2.b, &sb)["assigned"],
+        json!([{ "key": k, "from": "mac-mini" }])
+    );
+    let req = AssignRequest {
+        git: git(1, false),
+        ..to(&k, OFFICE)
+    };
+    assign(&p2.a, &sa, req);
+    assert_eq!(
+        told(&p2.a, &k),
+        ["代码：分支 feat/x @ 01234567，1 处改动没提交"]
+    );
 }
 
 /// CLAIMED 不是开工了：放掉就回到 READY，不留领取人。

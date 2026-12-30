@@ -146,7 +146,7 @@ fn the_code_is_looked_at_when_the_task_is_handed_over() {
         "{note}"
     );
 
-    // 提交、推送之后照提醒再交一次：说明跟着更新，不再提醒。
+    // 提交、推送之后照提醒再交一次，没再带说明：代码那行跟着更新，原来的话还在，不再提醒。
     let remote = w.dir.join("remote.git");
     std::fs::create_dir_all(&remote).unwrap();
     git(&remote, &["init", "-q", "--bare"]);
@@ -164,7 +164,11 @@ fn the_code_is_looked_at_when_the_task_is_handed_over() {
     ));
     assert!(r["assigned"].get("warning").is_none(), "{r}");
     let note = last_progress(&w);
-    assert!(note.ends_with("，都已提交并推送"), "{note}");
+    assert!(
+        note.starts_with("剩测试\n代码：分支 feat/x @ ") && note.ends_with("，都已提交并推送"),
+        "{note}"
+    );
+    assert_eq!(note.matches("代码：").count(), 1, "{note}");
 }
 
 /// 没有目录、或目录不在仓库里：照样交，不提代码。

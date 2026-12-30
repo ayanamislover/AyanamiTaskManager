@@ -1,5 +1,5 @@
 //! 任务抽屉里的「交给 <电脑名>」（ADR-021 第 3 节）走的界面路由：读得到能选的电脑与现在归谁，交出时代码状态取自
-//! 领着它的那个会话的目录，回执带提醒。
+//! 领着它的那个会话的目录，窗口里不写说明，带过去的是那个会话最后写的进度，回执带提醒。
 
 mod support;
 
@@ -73,7 +73,10 @@ fn the_window_hands_a_task_over_with_the_holders_code_state() {
         .patch_work_items(
             &agent(),
             &Target::new(&id, Some(&session), "start-1"),
-            vec![PatchItem::new(&key, atm_domain::work::Operation::Start)],
+            vec![PatchItem {
+                note: Some("接口写完了，剩联调".into()),
+                ..PatchItem::new(&key, atm_domain::work::Operation::Start)
+            }],
         )
         .unwrap();
 
@@ -117,7 +120,7 @@ fn the_window_hands_a_task_over_with_the_holders_code_state() {
         })
         .unwrap();
     assert!(
-        summary.starts_with("交给 mac-mini 接着做\n代码：分支 trunk @ "),
+        summary.starts_with("接口写完了，剩联调\n代码：分支 trunk @ "),
         "{summary}"
     );
 
