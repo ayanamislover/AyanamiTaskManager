@@ -4,7 +4,7 @@
 //! [`Startup::Damaged`]。判定与启动都不移动 `N\data\`。
 //!
 //! 只管文件与状态；进程级的事（单实例互斥、旧版是否静止、起不起入口）由宿主决定，这里给出判定结果。
-//! 发布之前不起任何入口：[`decide`] 返回 [`Startup::Published`] 之前，宿主不应启动服务。
+//! 只有 [`decide`] 返回 [`Startup::Published`] 或 [`Startup::FinishPublishing`] 时才起入口。
 //!
 //! 2.x → 3.x 的转换已移除（ATM-D-806），最后一个能转换的版本是 [`LAST_CONVERTING_VERSION`]。旧根 `L` 里还有没转换过的
 //! 2.x 数据时停在 [`Startup::LegacyOnly`]：不建空库、不动 `L`。`M` 的字段与文件名照旧（`conversion.json`）：已经

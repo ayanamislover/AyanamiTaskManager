@@ -268,7 +268,7 @@ async function main(): Promise<void> {
       check("点关闭不改语言", prefs(existing)?.language === "system", prefs(existing));
 
       process.stdout.write("[3] 切到简体中文，关窗再开\n");
-      await renderer.page.getByRole("button", { name: "设置" }).first().click();
+      await renderer.page.getByRole("button", { name: "Settings" }).first().click();
       await renderer.page.getByTestId("language-setting").waitFor({ timeout: 30_000 });
       await renderer.page.getByRole("combobox", { name: "Interface language" }).click();
       await renderer.page.getByRole("option", { name: "简体中文" }).click();
