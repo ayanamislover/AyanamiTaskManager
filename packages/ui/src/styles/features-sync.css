@@ -333,9 +333,40 @@
   line-clamp: 2;
 }
 
-/* 任务抽屉操作行里的「交给 Claude」失败原因：独占一整行，不挤在按钮中间。 */
-.atm-drawer-actions > .atm-task-dispatch-error {
+/* 任务抽屉操作行里「交给 Claude」的失败原因、「交给 <电脑名>」的结果：独占最后一行，不挤在按钮中间。 */
+.atm-drawer-actions > :is(.atm-task-dispatch-error, .atm-drawer-action-result) {
   flex-basis: 100%;
+  order: 1;
+}
+.atm-drawer-action-result > p {
+  margin: 0;
+}
+.atm-drawer-action-result > p + p {
+  margin-top: 4px;
+}
+/* 任务归哪台电脑：图标加名字。名字是用户起的，可能很长。 */
+.atm-task-computer {
+  max-width: 100%;
+  gap: 4px;
+}
+.atm-task-computer > svg {
+  flex: none;
+}
+.atm-task-computer > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.atm-task-holder {
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+}
+.atm-task-holder > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 「添加手机」：左边二维码，右边步骤、配对码和提醒。 */

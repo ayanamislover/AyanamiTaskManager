@@ -193,6 +193,30 @@ const create = {
   noObjective: "请先为项目创建活动目标",
 };
 
+/** 交出去之后：正在传、已经传到、对方几秒内会来取、等它连上。 */
+export type HandoverDelivery = "sending" | "reached" | "soon" | "waiting";
+const reached: Record<HandoverDelivery, string> = {
+  sending: "正在传过去",
+  reached: "已经传到",
+  soon: "它几秒内会收到",
+  waiting: "它连上后会自动收到",
+};
+
+/** 交给哪台电脑做（ADR-021 §3）。 */
+const computer = {
+  badge: (name: string) => `由 ${name} 来做`,
+  handTo: (name: string) => `交给 ${name}`,
+  note: "交接说明（可不填）",
+  notePlaceholder: "不填就带上最近一条进度",
+  takeBack: "拿回本机",
+  takenBack: "已拿回本机",
+  handed: (name: string, subtasks: number, delivery: HandoverDelivery) =>
+    `已交给 ${name}${subtasks > 0 ? `，连同 ${subtasks} 个子任务` : ""}，${reached[delivery]}`,
+  codeAlong: "没推送的代码会随任务一起带过去。",
+  /** 英文界面用：后面是服务端的原话。中文直接显示原话。 */
+  codeLeft: "有代码没带过去。",
+};
+
 export const tasks = {
   operations,
   /** 按当前状态换叫法的操作（待验收时「重新打开」叫「退回」）。 */
@@ -200,6 +224,7 @@ export const tasks = {
     reopen: { VERIFYING: "退回" },
   },
   drawer,
+  computer,
   controls,
   views,
   create,

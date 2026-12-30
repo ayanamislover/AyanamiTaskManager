@@ -36,6 +36,8 @@ export type PromptOptions = {
   /** 打开时已经填好的内容（改名）。 */
   initial?: string;
   multiline?: boolean;
+  /** 可以不填：空着确认时返回空串。 */
+  optional?: boolean;
   maxLength?: number;
   /** 对必须输入确认词的不可撤销操作使用现有危险按钮样式。 */
   tone?: "danger" | "primary";
@@ -51,7 +53,7 @@ export type DayOptions = {
 
 export type Dialogs = {
   confirm: (options: ConfirmOptions) => Promise<boolean>;
-  /** 取消返回 null；确认时返回去掉首尾空白后的非空文本（`verbatim` 时返回原文）。 */
+  /** 取消返回 null；确认时返回去掉首尾空白后的非空文本（`verbatim` 时返回原文，`optional` 时可以是空串）。 */
   prompt: (options: PromptOptions) => Promise<string | null>;
   /** 选一个今天之后的日子（`YYYY-MM-DD`），也可以不选；取消返回 null。 */
   day: (options: DayOptions) => Promise<{ day: string | null } | null>;
@@ -165,7 +167,7 @@ function RequestDialog({
     if (request.kind === "confirm") settle(true);
     else if (request.kind === "day") settle({ day });
     else {
-      const result = promptValue(value, request.verbatim);
+      const result = promptValue(value, request.verbatim) ?? (request.optional ? "" : null);
       if (result !== null) settle(result);
     }
   };
@@ -250,7 +252,7 @@ function RequestDialog({
             <button
               className={`atm-button ${danger ? "danger" : "primary"}`}
               type="submit"
-              disabled={request.kind === "prompt" && !trimmed}
+              disabled={request.kind === "prompt" && !request.optional && !trimmed}
               {...(request.kind !== "prompt" && !danger ? { "data-dialog-autofocus": true } : {})}
             >
               {request.kind === "day" ? request.confirmLabel(day) : request.confirmLabel}

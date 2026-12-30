@@ -1,6 +1,13 @@
 import { plural } from "../plural.js";
 import type { Messages } from "../types.js";
-import type { tasks as zh } from "../zh-CN/tasks.js";
+import type { HandoverDelivery, tasks as zh } from "../zh-CN/tasks.js";
+
+const reached: Record<HandoverDelivery, string> = {
+  sending: "Sending it now",
+  reached: "It has arrived",
+  soon: "It arrives within seconds",
+  waiting: "It arrives when that computer connects",
+};
 
 export const tasks: Messages<typeof zh> = {
   operations: {
@@ -107,6 +114,20 @@ export const tasks: Messages<typeof zh> = {
       testLines: "Test +",
       dependencies: (names) => `New dependencies: ${names.join(", ") || "none"}`,
     },
+  },
+  computer: {
+    badge: (name) => `Goes to ${name}`,
+    handTo: (name) => `Hand to ${name}`,
+    note: "Hand-over note (optional)",
+    notePlaceholder: "Leave empty to send the latest progress note",
+    takeBack: "Take back to this computer",
+    takenBack: "Back on this computer",
+    handed: (name, subtasks, delivery) =>
+      `Handed to ${name}${
+        subtasks > 0 ? ` with ${plural(subtasks, { one: "# subtask", other: "# subtasks" })}` : ""
+      }. ${reached[delivery]}`,
+    codeAlong: "Code that isn't pushed goes along with it.",
+    codeLeft: "Some of the code didn't go along:",
   },
   controls: {
     viewsAria: "Project task views",

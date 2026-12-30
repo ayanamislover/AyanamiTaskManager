@@ -22,6 +22,7 @@ import { useProjectOrder } from "../project-order.js";
 import { Status, formatTime, sidebarProjectHint } from "../presentation.js";
 import { isSystemTimelineEvent, presentTimelineEvent } from "../timeline-events.js";
 import { NeedsYouPanel, needsYouHeadline, useNeedsYou } from "./overview-inbox.js";
+import { TaskHolder } from "./task-computer.js";
 
 export function OverviewPage({
   client,
@@ -505,7 +506,9 @@ export function TasksAcrossProjectsView({
                 <td>
                   <Status value={task.status} />
                 </td>
-                <td>{task.assigneeAgentId ?? t.unassigned}</td>
+                <td>
+                  <TaskHolder task={task} unassigned={t.unassigned} />
+                </td>
                 <td className="atm-key">{Math.round(task.progress ?? 0)}%</td>
                 <td className="atm-key">{formatTime(task.updatedAt, i18n)}</td>
               </tr>

@@ -14,6 +14,7 @@ import { useI18n } from "../i18n/index.js";
 import { Status } from "../presentation.js";
 import { workItemUiActions } from "../task-actions.js";
 import { phaseBadgeLabel, taskProgressPresentation } from "../task-progress.js";
+import { TaskComputerBadge, TaskHandover } from "./task-computer.js";
 import { TaskDispatchBadge, TaskDispatchButton } from "./task-dispatch.js";
 import {
   TaskActivity,
@@ -64,8 +65,13 @@ export function TaskDrawer({
         client.tasks.get(project, taskKey, "full"),
         client.tasks.getForUi(project, taskKey),
       ]);
-      // 计划日只在 UI 读模型里，full 视图没有；抽屉要显示就得自己带上。
-      return { ...metadata, ...view, targetDate: metadata.targetDate ?? null };
+      // 计划日只在 UI 读模型里，full 视图没有；归哪台电脑，full 视图里只有给 Agent 看的名字。
+      return {
+        ...metadata,
+        ...view,
+        targetDate: metadata.targetDate ?? null,
+        assignedTo: metadata.assignedTo ?? null,
+      };
     },
   });
   // 工程变更那一路要跑 git，重且慢；先让正文出来，别跟正文抢同一个 daemon。
@@ -80,6 +86,16 @@ export function TaskDrawer({
     Boolean(query.data),
   );
   const executionSessions = executionSessionCollection.items as any[];
+  const refreshTask = () =>
+    Promise.all([
+      // 总览、搁置页的列表跨项目，键里没有单个项目。
+      queryClient.invalidateQueries({ queryKey: ["tasks", "all"] }),
+      queryClient.invalidateQueries({ queryKey: ["tasks", project] }),
+      queryClient.invalidateQueries({ queryKey: ["task", project, taskKey] }),
+      queryClient.invalidateQueries({ queryKey: ["reconciliation", project] }),
+      queryClient.invalidateQueries({ queryKey: ["brief", project] }),
+      queryClient.invalidateQueries({ queryKey: ["overview"] }),
+    ]);
   const patch = useMutation({
     mutationFn: async (input: Record<string, unknown>) =>
       client.tasks.patchAsUser(project, {
@@ -87,15 +103,7 @@ export function TaskDrawer({
         items: [{ taskKey, expectedVersion: Number(query.data!.version), ...input }],
       }),
     onSuccess: async (_, input) => {
-      await Promise.all([
-        // 总览、搁置页的列表跨项目，键里没有单个项目。
-        queryClient.invalidateQueries({ queryKey: ["tasks", "all"] }),
-        queryClient.invalidateQueries({ queryKey: ["tasks", project] }),
-        queryClient.invalidateQueries({ queryKey: ["task", project, taskKey] }),
-        queryClient.invalidateQueries({ queryKey: ["reconciliation", project] }),
-        queryClient.invalidateQueries({ queryKey: ["brief", project] }),
-        queryClient.invalidateQueries({ queryKey: ["overview"] }),
-      ]);
+      await refreshTask();
       notify(input.operation === "reply" ? d.reply.sent : d.notifyUpdated);
     },
     // 回复没收下多半是 Agent 换了问题：读回新的问题，草稿留着。
@@ -117,16 +125,7 @@ export function TaskDrawer({
         status: input.status,
         evidence: input.evidence ?? input.item.evidence ?? [],
       }),
-    onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["tasks", "all"] }),
-        queryClient.invalidateQueries({ queryKey: ["task", project, taskKey] }),
-        queryClient.invalidateQueries({ queryKey: ["tasks", project] }),
-        queryClient.invalidateQueries({ queryKey: ["reconciliation", project] }),
-        queryClient.invalidateQueries({ queryKey: ["brief", project] }),
-        queryClient.invalidateQueries({ queryKey: ["overview"] }),
-      ]);
-    },
+    onSuccess: refreshTask,
     // 失败必须可见：证据闸门是最常见的拒绝原因，静默会让人以为勾选框坏了。
     onError: (error) => notify(d.checklistFailed(i18n.errorText(error))),
   });
@@ -257,6 +256,7 @@ export function TaskDrawer({
                 {d.section.targetDate} {String(task.targetDate)}
               </span>
             ) : null}
+            <TaskComputerBadge assignedTo={task?.assignedTo} />
             <TaskDispatchBadge client={client} project={project} taskKey={taskKey} />
           </div>
           <h2>{task ? String(task.title) : query.isLoading ? d.loading : taskKey}</h2>
@@ -298,6 +298,18 @@ export function TaskDrawer({
                 }}
                 notify={notify}
               />
+              {closed ? null : (
+                <TaskHandover
+                  key={`${project}:${taskKey}`}
+                  client={client}
+                  project={project}
+                  taskKey={taskKey}
+                  computers={task.computers ?? []}
+                  assignedTo={task.assignedTo ?? null}
+                  onChanged={refreshTask}
+                  notify={notify}
+                />
+              )}
               {actions.filter(({ operation }) => operation === "cancel").map(actionButton)}
             </div>
             <MutationErrorAlert errors={[patch.error, check.error]} />
