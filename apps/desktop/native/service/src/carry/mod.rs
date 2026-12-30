@@ -18,7 +18,7 @@ use std::time::Duration;
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::DomainError;
 use atm_domain::keys::KeyClass;
-use atm_domain::principal::Principal;
+use atm_domain::principal::{Principal, PrincipalKind};
 use atm_domain::time::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -701,35 +701,29 @@ fn session_places(
     Ok(out)
 }
 
-/// 在这个任务上干过活的会话，最近的在前：开工、进度、受阻、收工留话、放下、完成都算，交接说明自己记成的那条进度不算。接续来的会话
-/// 直接写、不用再开工，领取放掉以后也只有这里还看得出是谁。任务自己没人干过的（父任务常常是），看会跟着一起走的子任务：别人正做
-/// 着的留在原地，不算；来交的会话自己（`line` 是它的接续线）正做着的跟着走。
+/// 干过活的会话：开过工的，和单独记过进度、受阻的（收工留的话也是）。接续来的会话直接写、不用再开工，领取放掉以后也只有这里还看得出
+/// 是谁。随别的操作带的一句话不算，那是记账：交接说明，替人放下、搁着、改成在等的，子任务做完自动关上又打开的。先是在任务自己上
+/// 干过的（最近的在前），再是在跟着一起走的子任务上的，最后是已经做完的那些。
+/// `events` 没有按任务的索引：只扫一遍，再对照这一家子（`CROSS JOIN` 定下先后）。
 fn workers(
     c: &Connection,
     project: &str,
     task: &str,
-    line: &[String],
+    family: &[(String, bool)],
 ) -> rusqlite::Result<Vec<String>> {
     c.prepare_cached(
-        "WITH RECURSIVE down(id, depth) AS (
-           VALUES (?2, 0)
-           UNION
-           SELECT w.id, 1 FROM down JOIN work_items w ON w.project_id = ?1 AND w.parent_id = down.id
-            WHERE NOT EXISTS (SELECT 1 FROM agent_sessions s
-                               WHERE s.project_id = ?1 AND s.id = w.claimed_by_session_id
-                                 AND s.id NOT IN (SELECT value FROM json_each(?4))
-                                 AND (w.claim_lease_until > ?3 OR s.connection_state = 'ONLINE' AND s.origin_site IS NULL))
-         )
-         SELECT e.session_id FROM down JOIN events e ON e.project_id = ?1 AND e.aggregate_id = down.id
-          WHERE e.session_id IS NOT NULL
-            AND e.type IN ('work.started', 'work.reopened', 'work.progressed', 'work.blocked', 'work.waiting',
-                           'work.verification_requested', 'work.released', 'work.completed')
-            AND NOT EXISTS (SELECT 1 FROM events a
-                             WHERE a.project_id = ?1 AND a.op_id = e.op_id AND a.type = 'work.assigned')
-          GROUP BY e.session_id ORDER BY MIN(down.depth), MAX(e.seq) DESC",
+        "WITH family AS MATERIALIZED (SELECT value ->> 0 AS id, value ->> 1 AS goes FROM json_each(?3))
+         SELECT e.session_id FROM events e CROSS JOIN family f ON f.id = e.aggregate_id
+          WHERE e.project_id = ?1 AND e.session_id IS NOT NULL
+            AND (e.type = 'work.started' OR e.type IN ('work.progressed', 'work.blocked')
+                 AND NOT EXISTS (SELECT 1 FROM events a
+                                  WHERE a.project_id = ?1 AND a.op_id = e.op_id AND a.aggregate_id = e.aggregate_id
+                                    AND a.type NOT IN ('work.started', 'work.progressed', 'work.blocked')))
+          GROUP BY e.session_id
+          ORDER BY MAX(CASE WHEN f.id = ?2 THEN e.seq END) DESC, MAX(CASE WHEN f.goes THEN e.seq END) DESC, MAX(e.seq) DESC",
     )?
     .query_map(
-        params![project, task, crate::session::now().to_string(), serde_json::json!(line).to_string()],
+        params![project, task, serde_json::json!(family).to_string()],
         |r| r.get(0),
     )?
     .collect()
@@ -780,13 +774,15 @@ fn errand(
     let Some((task, holder)) = found else {
         return Ok(None);
     };
-    // 活是谁在干，就看谁的目录：领着任务的会话；没人领着，是最后干过活的。来交的会话就是它、或接续着它的，看来交的那个（换过工作区
+    // 活是谁在干，就看谁的目录：领着任务的会话；没人领着，是最后干过活的；它的目录不在这台、或已经不在了，看再前一个。来交的会话就是它、或接续着它的，看来交的那个（换过工作区
     // 的，只有它是新的）；不是的，只是来说一声「交出去」。
     let line = match session {
         Some(session) => crate::lineage::lineage(c, project, session).map_err(db)?,
         None => Vec::new(),
     };
-    let workers = workers(c, project, &task, &line).map_err(db)?;
+    let now = crate::session::now().to_string();
+    let family = crate::work::assign::family(c, project, &task, &line, &now).map_err(db)?;
+    let workers = workers(c, project, &task, &family).map_err(db)?;
     let doer = holder.as_ref().or(workers.first()).map(String::as_str);
     let same = match (session, doer) {
         (Some(session), Some(doer)) => {
@@ -799,13 +795,12 @@ fn errand(
         }
         _ => true,
     };
-    let order = if same {
-        [session, doer]
-    } else {
-        [doer, session]
-    };
-    let order: Vec<&str> = order.into_iter().flatten().collect();
     let all: Vec<&str> = holder.iter().chain(&workers).map(String::as_str).collect();
+    let order: Vec<&str> = if same {
+        session.into_iter().chain(all.iter().copied()).collect()
+    } else {
+        all.iter().copied().chain(session).collect()
+    };
     let known = crate::project::known(c, project).map_err(db)?;
     let others = session_places(c, project, &known, &all).map_err(db)?.dirs;
     let places = places(c, project, &order).map_err(db)?;
@@ -862,7 +857,9 @@ impl Service {
         to: &str,
     ) -> Result<Option<GitFacts>, DomainError> {
         capability::require(principal, Capability::WorkPatch)?;
-        let session = target.session.as_deref();
+        // 用户来交不受领取约束，写入那一步也不看会话。
+        let agent = principal.kind() == PrincipalKind::Agent;
+        let session = target.session.as_deref().filter(|_| agent);
         let errand = self
             .store()
             .read(|tx| errand(tx, &target.project_id, task_key, to, session))

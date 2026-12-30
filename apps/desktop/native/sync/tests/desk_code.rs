@@ -12,6 +12,7 @@ use std::process::{Command, Output};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use atm_domain::error::ErrorCode;
 use atm_domain::principal::{JobId, Principal};
 use atm_domain::time::Timestamp;
 use atm_domain::work::Operation;
@@ -1375,27 +1376,33 @@ fn code_taken_in_a_linked_worktree_counts() {
     assert!(said.contains(&*other.display().to_string()), "{said}");
 }
 
+/// 另开一个工作区，里面有没提交的改动；会话开在里面。
+fn tree(w: &World, dir: &Path, name: &str) -> (String, PathBuf) {
+    git(dir, &["worktree", "add", "-q", &format!("../{name}")]);
+    let at = w.dir.join(name);
+    std::fs::write(at.join("half.txt"), name).unwrap();
+    (begin_in_repo(w, &at, Some(&dir.join(".git"))), at)
+}
+
+/// 连交两次，看的都是 `at`。
+fn twice(w: &World, session: &str, key: &str, at: &Path) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..2 {
+        last = hand(w, session, key, MAC);
+        let said = last["code"].as_str().unwrap();
+        assert!(said.contains(&*at.display().to_string()), "{last}");
+    }
+    last
+}
+
 /// 活是谁在干，就看谁的目录：来交的会话自己（或它接续着的）在干，看它的；只是来说一声的，看干活的那个。连交两次也一样。
 #[test]
 fn the_code_comes_from_where_the_work_is_done() {
     let t = two("在哪干的");
     let dir = repo(&t.pc);
     let common = dir.join(".git");
-    let tree = |name: &str| {
-        git(&dir, &["worktree", "add", "-q", &format!("../{name}")]);
-        let at = t.pc.dir.join(name);
-        std::fs::write(at.join("half.txt"), name).unwrap();
-        (begin_in_repo(&t.pc, &at, Some(&common)), at)
-    };
-    let twice = |session: &str, key: &str, at: &Path| {
-        let mut last = Value::Null;
-        for _ in 0..2 {
-            last = hand(&t.pc, session, key, MAC);
-            let said = last["code"].as_str().unwrap();
-            assert!(said.contains(&*at.display().to_string()), "{last}");
-        }
-        last
-    };
+    let tree = |name: &str| tree(&t.pc, &dir, name);
+    let twice = |session: &str, key: &str, at: &Path| twice(&t.pc, session, key, at);
     let close = |session: &str| {
         let session = session.to_owned();
         t.pc.service
@@ -1516,6 +1523,220 @@ fn the_code_comes_from_where_the_work_is_done() {
             assert!(!warning.contains("没提交的改动"), "{r}");
         }
     }
+}
+
+/// 跟着父任务走的是哪些子任务，就看是谁在干那些：做完的不抢，别人正做着的留下，它下面放下了的照样跟着走。
+#[test]
+fn the_subtasks_that_go_along_decide() {
+    let t = two("跟着走的");
+    let dir = repo(&t.pc);
+    let main = begin(&t.pc, &dir);
+    std::fs::write(dir.join("别的事.txt"), "没提交\n").unwrap();
+    let tree = |name: &str| tree(&t.pc, &dir, name);
+    let twice = |key: &str, at: &Path| twice(&t.pc, &main, key, at);
+    let under = |parent: &str, title: &str| t.pc.seed_under("PA", Some(parent), title);
+    let worked = |session: &str, key: &str| {
+        patch(&t.pc, session, key, Operation::Start);
+        patch(&t.pc, session, key, Operation::Release);
+    };
+    // 交给那台了没有。
+    let went = |key: &str| {
+        let no = key.rsplit('-').next().unwrap();
+        let sql = format!("SELECT assigned_site IS 1 FROM work_items WHERE local_no = {no}");
+        scalar(&t.pc, &sql) == 1
+    };
+
+    // 一块放下了、没提交，另一块后来在主检出里做完了：看没做完的那块；做完的那里还有没提交的，说一声。
+    let parent = t.pc.seed_task("PA", "做完了一块的");
+    let [half, done] = ["放下的", "主检出里做完的"].map(|n| under(&parent, n));
+    let (s, at) = tree("没做完的");
+    worked(&s, &half);
+    patch(&t.pc, &main, &done, Operation::Complete);
+    let r = twice(&parent, &at);
+    let warning = r["warning"].as_str().unwrap();
+    assert!(warning.contains("我的 项目 里没提交的改动"), "{r}");
+    assert_eq!(
+        [went(&parent), went(&half), went(&done)],
+        [true, true, false]
+    );
+
+    // 剩下的还没人动过：看做完的那块，它的提交没推送。
+    let parent = t.pc.seed_task("PA", "只做了一块的");
+    let [done, rest] = ["在工作区里做完的", "没人动过的"].map(|n| under(&parent, n));
+    let (s, at) = tree("做完的");
+    patch(&t.pc, &s, &done, Operation::Complete);
+    commit(&at, "做完了一块");
+    twice(&parent, &at);
+    assert_eq!([went(&done), went(&rest)], [false, true]);
+
+    // 中间那层别人正做着，留下；它下面放下了的跟着走，看那里。
+    let parent = t.pc.seed_task("PA", "三层的");
+    let middle = under(&parent, "中间那层");
+    let leaf = under(&middle, "最里面那层");
+    let (busy, _) = tree("中间的");
+    patch(&t.pc, &busy, &middle, Operation::Start);
+    let (s, at) = tree("最里面的");
+    worked(&s, &leaf);
+    twice(&parent, &at);
+    assert_eq!(
+        [went(&parent), went(&middle), went(&leaf)],
+        [true, false, true]
+    );
+
+    // 旧账本里没写租约的领取不会过期：会话关了也留下，不看它的。
+    let parent = t.pc.seed_task("PA", "旧账本的");
+    let child = under(&parent, "没写租约的");
+    let (old, _) = tree("旧的");
+    patch(&t.pc, &old, &child, Operation::Start);
+    let id = old.clone();
+    t.pc.service
+        .store()
+        .write(move |tx| {
+            tx.execute("UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'CLIENT_EXITED' WHERE id = ?1", [&id])?;
+            tx.execute("UPDATE work_items SET claim_lease_until = NULL WHERE claimed_by_session_id = ?1", [&id])
+        })
+        .unwrap();
+    twice(&parent, &dir);
+    assert!(!went(&child));
+    // 单独交它也一样：还有人领着。
+    let req = AssignRequest {
+        task_key: child.clone(),
+        to: MAC.into(),
+        note: None,
+        git: None,
+    };
+    let refused = t.pc.service.assign_work_item(&agent(), &target(&main), req);
+    assert_eq!(refused.unwrap_err().code, ErrorCode::CLAIM_NOT_OWNED);
+
+    // 父任务自己先后两个会话干过，前一个后来又去做子任务：看后一个的。
+    let parent = t.pc.seed_task("PA", "先后两个人的");
+    let child = under(&parent, "前一个后来做的");
+    let (first, _) = tree("先来的");
+    let (then, at) = tree("后来的");
+    worked(&first, &parent);
+    worked(&then, &parent);
+    worked(&first, &child);
+    twice(&parent, &at);
+}
+
+/// 记账不算干活：替人放下、改成在等的会话，子任务做完自动关上、又因为加了一块自动打开的父任务，都不改变看谁的目录。
+#[test]
+fn keeping_the_books_is_not_work() {
+    let t = two("记账");
+    let dir = repo(&t.pc);
+    let main = begin(&t.pc, &dir);
+    let under = |parent: &str, title: &str| t.pc.seed_under("PA", Some(parent), title);
+    let expire = |session: &str| {
+        let id = session.to_owned();
+        let sql = "UPDATE work_items SET claim_lease_until = '2026-01-01T00:00:00.000Z' WHERE claimed_by_session_id = ?1";
+        let closed = "UPDATE agent_sessions SET connection_state = 'CLOSED', close_reason = 'CLIENT_EXITED' WHERE id = ?1";
+        t.pc.service
+            .store()
+            .write(move |tx| {
+                tx.execute(closed, [&id])
+                    .and_then(|_| tx.execute(sql, [&id]))
+            })
+            .unwrap();
+    };
+    let tidy = |key: &str, op: Operation| {
+        let mut item = PatchItem::new(key, op);
+        item.note = Some("昨天那个窗口关了，先收拾一下".into());
+        item.takeover_stale = true;
+        item.waiting_for = (op == Operation::WaitUser).then(|| "用户看一眼".into());
+        let no = key.rsplit('-').next().unwrap();
+        let sql = format!("SELECT version FROM work_items WHERE local_no = {no}");
+        item.expected_version = Some(scalar(&t.pc, &sql));
+        t.pc.service
+            .patch_work_items(&agent(), &target(&main), vec![item])
+            .unwrap();
+    };
+
+    // 昨天的窗口关了，今天新开的会话先替它收拾，再交出去。
+    for (n, op) in [Operation::Release, Operation::WaitUser]
+        .into_iter()
+        .enumerate()
+    {
+        let task = t.pc.seed_task("PA", &format!("没收工的 {n}"));
+        let (s, at) = tree(&t.pc, &dir, &format!("没收工的{n}"));
+        patch(&t.pc, &s, &task, Operation::Start);
+        expire(&s);
+        tidy(&task, op);
+        twice(&t.pc, &main, &task, &at);
+    }
+
+    // 第一块做完，父任务自动关上；主检出里的会话又加了一块，自动打开，另一个会话做到一半。
+    let parent = t.pc.seed_task("PA", "一块一块加的");
+    let first = under(&parent, "第一块");
+    let (a, _) = tree(&t.pc, &dir, "第一块");
+    patch(&t.pc, &a, &first, Operation::Complete);
+    let more = atm_service::work::CreateItem {
+        parent_key: Some(parent.clone()),
+        title: "后加的一块".into(),
+        ..Default::default()
+    };
+    let made =
+        t.pc.service
+            .create_work_items(&agent(), &target(&main), vec![more]);
+    let second = made.unwrap().result["items"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (b, at) = tree(&t.pc, &dir, "第二块");
+    patch(&t.pc, &b, &second, Operation::Start);
+    patch(&t.pc, &b, &second, Operation::Release);
+    twice(&t.pc, &main, &parent, &at);
+}
+
+/// 最后干活的会话目录已经不在了（工作区合并后删掉），或在另一台：看再前一个，不直接落到来交的那里。
+#[test]
+fn the_one_before_counts_when_the_last_has_no_directory() {
+    let t = two("再前一个");
+    let dir = repo(&t.pc);
+    let main = begin(&t.pc, &dir);
+    let (first, at) = tree(&t.pc, &dir, "还在的");
+    patch(&t.pc, &first, &t.key, Operation::Start);
+    patch(&t.pc, &first, &t.key, Operation::Release);
+    let (last, gone) = tree(&t.pc, &dir, "删掉的");
+    patch(&t.pc, &last, &t.key, Operation::Start);
+    patch(&t.pc, &last, &t.key, Operation::Release);
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &gone.display().to_string()],
+    );
+    twice(&t.pc, &main, &t.key, &at);
+}
+
+/// 同一个项目另外克隆的一份里有没推送的提交：这边的仓库里没有那个提交，也说一声。
+#[test]
+fn another_clone_is_named_too() {
+    let t = two("另外克隆的");
+    let dir = repo(&t.pc);
+    let main = begin(&t.pc, &dir);
+    git(&t.pc.dir, &["clone", "-q", "我的 项目", "另一份"]);
+    let clone = t.pc.dir.join("另一份");
+    let (path, common) = (clone.clone(), clone.join(".git"));
+    t.pc.service
+        .store()
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO project_paths (id, project_id, path_key, canonical_path, git_common_dir, is_primary, last_seen_at)
+                 VALUES ('PQ', 'PA', ?1, ?1, ?2, 0, '2026-10-01T00:00:00.000Z')",
+                [path.display().to_string(), common.display().to_string()],
+            )
+        })
+        .unwrap();
+    let there = begin(&t.pc, &clone);
+    patch(&t.pc, &there, &t.key, Operation::Start);
+    patch(&t.pc, &there, &t.key, Operation::Release);
+    patch(&t.pc, &main, &t.key, Operation::Start);
+    std::fs::write(dir.join("half.txt"), "一半\n").unwrap();
+    let r = twice(&t.pc, &main, &t.key, &dir);
+    assert!(r.get("warning").is_none(), "{r}");
+    std::fs::write(clone.join("more.txt"), "另一半\n").unwrap();
+    commit(&clone, "那边的一半");
+    let r = twice(&t.pc, &main, &t.key, &dir);
+    let warning = r["warning"].as_str().unwrap();
+    assert!(warning.contains("另一份 里没推送的提交"), "{r}");
 }
 
 /// 先后交的两个任务，各是各的一份：交回时另一个分支上的提交带不走，没取过的也不冒充，取另一份时原来分支上的提交留在那里，

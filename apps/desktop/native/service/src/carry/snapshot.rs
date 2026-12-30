@@ -294,7 +294,9 @@ fn left_elsewhere(here: &Git, others: &[PathBuf]) -> Vec<String> {
                     "HEAD",
                     "--remotes",
                 ];
-                here.line(&args).is_ok_and(|out| !out.is_empty())
+                // 另外克隆的一份，它的提交这里没有：看它自己推了没有。
+                here.line(&args)
+                    .map_or(there.facts.unpushed == Some(true), |out| !out.is_empty())
             };
             if there.facts.uncommitted > 0 {
                 out.push(format!("{at} 里没提交的改动"));

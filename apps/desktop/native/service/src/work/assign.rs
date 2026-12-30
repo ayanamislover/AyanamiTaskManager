@@ -6,9 +6,8 @@
 //! - 没结束的子任务一起走，别的会话正领着的除外。
 
 use super::Target;
-use super::closeout::holder_online;
 use super::core::{SessionEffect, Task, Work, db};
-use super::patch::{check_note, claim_not_owned, lineage_holds, op_note};
+use super::patch::{check_note, claim_not_owned, op_note};
 use crate::carry::Carried;
 use crate::fp::JsValue;
 use crate::sites::{self, Sites};
@@ -16,10 +15,10 @@ use crate::write::{Family, FpInput, Service, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::ownership::{ClaimNotOwned, Requester};
-use atm_domain::principal::Principal;
+use atm_domain::principal::{Principal, PrincipalKind};
 use atm_domain::text::js_trim;
 use atm_domain::work::{Status, WorkState};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 pub const ASSIGN_OPERATION: &str = "work.assign";
@@ -235,11 +234,57 @@ fn moves_away(holder: Option<u16>, to: Option<u16>) -> bool {
     matches!((holder, to), (Some(h), Some(t)) if h != t)
 }
 
-/// 别的会话正领着、不能从它手里拿走：租约没过期，或会话还在这台电脑上在线。
-fn busy(w: &Work<'_>, task: &Task, holder: Option<u16>) -> Result<bool, DomainError> {
-    Ok(holder.is_some()
-        && !lineage_holds(w, task)
-        && (!task.claim().is_stale(w.now) || holder_online(w, task)?))
+/// 别的会话正领着、不能从它手里拿走：租约没过期（没写租约的不会过期），或会话还在这台电脑上在线。`?1` 项目，`?3` 来交的会话的接续线，
+/// `?4` 现在。
+const BUSY_SQL: &str = "(w.claimed_by_session_id IS NOT NULL
+     AND w.claimed_by_session_id NOT IN (SELECT value FROM json_each(?3))
+     AND (w.claim_lease_until IS NULL OR w.claim_lease_until > ?4
+          OR EXISTS (SELECT 1 FROM agent_sessions s
+                      WHERE s.project_id = ?1 AND s.id = w.claimed_by_session_id
+                        AND s.connection_state = 'ONLINE' AND s.origin_site IS NULL)))";
+
+/// 任务自己，和它下面别的会话没在做的子任务，任务自己在前；`.1`：这次跟着一起交出去的（没结束，也不在结束了的下面）。交出去（[`run`]）与
+/// 看谁的目录（`carry::errand`）都问这里。`line` 是来交的会话的接续线，用户来交是空的。
+pub(crate) fn family(
+    c: &Connection,
+    project: &str,
+    task: &str,
+    line: &[String],
+    now: &str,
+) -> rusqlite::Result<Vec<(String, bool)>> {
+    c.prepare_cached(&format!(
+        "WITH RECURSIVE down(id, goes) AS (
+           VALUES (?2, 1)
+           UNION
+           SELECT w.id, down.goes AND w.status NOT IN ('DONE', 'CANCELLED')
+             FROM down JOIN work_items w ON w.project_id = ?1 AND w.parent_id = down.id
+         )
+         SELECT w.id, down.goes FROM down JOIN work_items w ON w.project_id = ?1 AND w.id = down.id
+          WHERE w.id = ?2 OR NOT {BUSY_SQL}
+          ORDER BY w.id <> ?2, w.local_no"
+    ))?
+    .query_map(params![project, task, json!(line).to_string(), now], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })?
+    .collect()
+}
+
+/// 来交的 Agent 会话的接续线；用户不受领取约束，是空的。
+fn own_line<'a>(w: &'a Work<'_>) -> &'a [String] {
+    match w.actor().kind {
+        PrincipalKind::Agent => &w.actor().lineage,
+        _ => &[],
+    }
+}
+
+fn busy(w: &Work<'_>, task: &Task) -> Result<bool, DomainError> {
+    let line = json!(own_line(w)).to_string();
+    w.tx.prepare_cached(&format!(
+        "SELECT {BUSY_SQL} FROM work_items w WHERE w.project_id = ?1 AND w.id = ?2"
+    ))
+    .map_err(db)?
+    .query_row(params![w.project, task.id, line, w.now_iso], |r| r.get(0))
+    .map_err(db)
 }
 
 /// Agent 只能交自己领着的、或没人在做的。
@@ -251,7 +296,7 @@ fn check_holder(
     to: Option<u16>,
 ) -> Result<(), DomainError> {
     let holder = holder_site(w, task, sites.me)?;
-    if !matches!(w.requester(&task.claim()), Requester::Agent { .. }) || !busy(w, task, holder)? {
+    if !matches!(w.requester(&task.claim()), Requester::Agent { .. }) || !busy(w, task)? {
         return Ok(());
     }
     // 只改归属、不动那台的领取：放行。
@@ -355,24 +400,6 @@ pub(super) fn check_here(
     ))
 }
 
-/// 下面没结束的子任务，逐层；不穿过已经结束的。
-fn open_children(w: &Work<'_>, id: &str) -> Result<Vec<String>, DomainError> {
-    w.tx.prepare_cached(
-        "WITH RECURSIVE line(id) AS (
-           SELECT id FROM work_items WHERE project_id = ?1 AND parent_id = ?2 AND status NOT IN ('DONE', 'CANCELLED')
-           UNION
-           SELECT c.id FROM line JOIN work_items c ON c.project_id = ?1 AND c.parent_id = line.id
-           WHERE c.status NOT IN ('DONE', 'CANCELLED')
-         )
-         SELECT w.id FROM line JOIN work_items w ON w.project_id = ?1 AND w.id = line.id ORDER BY w.local_no",
-    )
-    .map_err(db)?
-    .query_map([w.project.as_str(), id], |r| r.get(0))
-    .map_err(db)?
-    .collect::<rusqlite::Result<_>>()
-    .map_err(db)
-}
-
 fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
     let sites = Sites::load(w.tx).map_err(db)?.ok_or_else(sites::sync_off)?;
     let to = sites.resolve(&req.to)?;
@@ -416,14 +443,10 @@ fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
         op_note(w, &task, &key, note.as_deref())?;
     }
 
-    let mut line = vec![task.id.clone()];
-    for id in open_children(w, &task.id)? {
-        let child = w.load(&id)?;
-        let holder = holder_site(w, &child, sites.me)?;
-        if !busy(w, &child, holder)? {
-            line.push(id);
-        }
-    }
+    let family = family(w.tx, &w.project, &task.id, own_line(w), &w.now_iso).map_err(db)?;
+    let line: Vec<String> = (family.into_iter().filter(|(_, goes)| *goes))
+        .map(|(id, _)| id)
+        .collect();
     for id in &line {
         let mut t = w.load(id)?;
         if moves_away(holder_site(w, &t, sites.me)?, to) {
