@@ -677,6 +677,7 @@ fn publication_digest(dir: &Path) -> std::io::Result<String> {
 ///
 /// 共享的 Agent 文档资产（[`shared_agent_asset`]）同理：3.x 每次启动都往 `L` 里装指南、docs 与 skills。
 /// 它们不是 2.x 的数据。
+#[cfg(windows)]
 pub fn legacy_present(legacy: &Path) -> std::io::Result<bool> {
     let entries = match std::fs::read_dir(legacy) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -689,6 +690,12 @@ pub fn legacy_present(legacy: &Path) -> std::io::Result<bool> {
             return Ok(true);
         }
     }
+    Ok(false)
+}
+
+/// 2.x 只有 Windows 版：旧根里除了共享的 Agent 文档，多出来的只会是 Finder 的 `.DS_Store` 之类。
+#[cfg(not(windows))]
+pub fn legacy_present(_legacy: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 

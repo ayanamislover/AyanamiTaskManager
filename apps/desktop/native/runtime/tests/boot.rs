@@ -295,6 +295,7 @@ fn legacy_only(n: &std::path::Path, l: &std::path::Path) -> String {
 
 /// ATM-D-806：只有 2.x 的数据时停下，不建空库、入口一个都不开，`L` 一个字节不动；再启动还是一样。
 #[test]
+#[cfg(windows)]
 fn only_2x_data_is_never_served_as_an_empty_database() {
     let d = dir("legacy-only");
     let (n, l) = (d.join("N"), legacy_root(&d));
@@ -419,6 +420,7 @@ fn a_half_done_conversion_is_kept_when_its_2x_root_is_gone() {
 /// 3.x 的清单损坏、缺失或对不上库，旁边还留着 2.x 的旧根：不把 3.x 的数据隔离走再说「只有 2.x 的数据」，按损坏
 /// 停在原地；`atm recover --offline` 从这一代的备份恢复之后照常服务。
 #[test]
+#[cfg(windows)]
 fn untrusted_3x_data_beside_an_old_2x_root_is_reported_damaged_and_recoverable() {
     use atm_store::recover::{self, RecoverOptions};
     for case in ["corrupt", "missing", "other-generation"] {
@@ -494,6 +496,7 @@ fn untrusted_3x_data_beside_an_old_2x_root_is_reported_damaged_and_recoverable()
 
 /// 反过来：停在「只有 2.x 数据」时，之前的损坏记录也不再成立。
 #[test]
+#[cfg(windows)]
 fn stopping_at_2x_data_clears_the_damaged_record() {
     let d = dir("legacy-clears-damaged");
     let (n, l) = (d.join("N"), legacy_root(&d));
@@ -505,6 +508,7 @@ fn stopping_at_2x_data_clears_the_damaged_record() {
 
 /// 没做完的全新安装旁边出现了 2.x 数据：那份空库没有内容，但也不先删掉再说「只有 2.x 数据」。
 #[test]
+#[cfg(windows)]
 fn an_interrupted_fresh_install_beside_2x_data_is_left_alone() {
     let d = dir("fresh-attempt-beside-2x");
     let (n, l) = (d.join("N"), legacy_root(&d));
@@ -530,6 +534,7 @@ fn an_interrupted_fresh_install_beside_2x_data_is_left_alone() {
 /// 回退到 2.x 之后（`A=legacy`）再升级：之后的写入在 2.x 里，不能悄悄改用转换时的旧数据。
 /// 旧目录已经不在的，3.x 的数据就是唯一的一份，照常服务。
 #[test]
+#[cfg(windows)]
 fn data_left_behind_by_a_rollback_to_2x_is_not_served() {
     let d = dir("after-rollback");
     let (n, l) = (d.join("N"), legacy_root(&d));

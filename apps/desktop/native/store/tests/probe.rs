@@ -206,6 +206,7 @@ fn a_machine_without_data_is_a_fresh_install() {
 /// 只有 2.x 的数据（ATM-D-806）：拒绝，`N` 不建、`L` 不动（[`probe`] 逐文件核对）。转换到一半的、回退到 2.x 之后
 /// 以 2.x 为准的同样。空的 `L`、只有 setup 的 `current` 的 `L` 不算在（07 §1），是全新安装（W8b）。
 #[test]
+#[cfg(windows)]
 fn only_2x_data_is_refused() {
     let d = dir("legacy-only");
     let (n, l) = (d.join("n"), d.join("l"));
@@ -255,6 +256,7 @@ fn only_2x_data_is_refused() {
 /// 切换过去必然服务不了的组合在探测时就拒绝，`N`、`L` 逐文件不变（[`probe`] 核对）：旁边有 2.x 数据时，3.x 的清单
 /// 损坏、缺失、代际对不上，隔离做到一半，以及丢弃后只剩 2.x 数据的空库尝试。没有 2.x 数据时这些都自己收得了场，放行。
 #[test]
+#[cfg(windows)]
 fn data_that_would_leave_only_2x_behind_is_refused_before_the_switch() {
     type Break = fn(&Layout, &cv::Manifest);
     let cases: [(&str, Break, (&str, &str), &str); 6] = [
