@@ -582,6 +582,10 @@ const ACK_EXTRA: &[(&str, &str)] = &[
         "`start`：任务带着另一台没提交、没推送的代码，这台还没取过。值是取代码的命令，照原样执行；代码还没到这台时，说明怎么等。",
     ),
     (
+        "code_left",
+        "`atm_end`：开着多台电脑同步、手上还有做到一半的任务、工作树有没提交的改动。代码只留在这台，用户要换电脑接着做时照它说的办。",
+    ),
+    (
         "refs",
         "`atm_task_create`：本批序号（`\"1\"` 起）与 `client_ref` 到任务 key 的对照。",
     ),
@@ -604,7 +608,7 @@ const ACK_EXTRA: &[(&str, &str)] = &[
 ];
 
 /// 不靠一次简单调用就能触发的字段（有各自的专门用例），不要求在样本里出现。
-const ACK_UNSAMPLED: &[&str] = &["merges", "replies", "code"];
+const ACK_UNSAMPLED: &[&str] = &["merges", "replies", "code", "code_left"];
 
 const ENTITY_FIELDS: &[&str] = &[
     "entity_type",

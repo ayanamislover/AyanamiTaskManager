@@ -126,6 +126,9 @@ pub struct Outgoing {
     pub dir: String,
     /// 送到了，或者太大没送（留着只为清掉 ref）。
     pub sent: bool,
+    /// 没带上的文件：交回来时收拾工作树，不能把它们一起收走。
+    #[serde(default)]
+    pub left: Vec<String>,
 }
 
 /// `<数据目录>/sync/handoff` 里的文件。每份两个：`<名字>.json` 是说明，后写，它在就是齐了；`<名字>.bundle` 是代码包。
@@ -334,7 +337,16 @@ impl Carry {
 
     /// 收到的这一份怎么取。
     fn command(&self, p: &Parcel, repo: &Repo) -> String {
-        command(p, &self.in_stem(p).with_extension("bundle"), repo)
+        let take = command(p, &self.in_stem(p).with_extension("bundle"), repo);
+        // 这台当初交出去的就是没提交的改动：它们还在工作树里，切换一定被拒。写成注释，三种 shell 里都不影响执行。
+        let mine = self.outgoing().unwrap_or_default().into_iter();
+        let mine = mine.filter(|o| {
+            (&o.parcel.project, &o.parcel.task) == (&p.project, &p.task) && o.parcel.base.is_some()
+        });
+        match mine.max_by(|a, b| a.parcel.rev.cmp(&b.parcel.rev)) {
+            Some(o) => format!("{take} # {}", put_away(repo, &o.left)),
+            None => take,
+        }
     }
 }
 
@@ -362,6 +374,32 @@ enum Repo {
     New,
 }
 
+/// 命令里的 git，写明在哪个仓库。`new`：新建的那个目录。
+fn git_in(repo: &Repo, new: &str) -> String {
+    match repo {
+        Repo::Here => "git".to_owned(),
+        // git 在 Windows 上也认正斜杠，而反斜杠在 bash 里会被吃掉。
+        Repo::At(path) => format!("git -C {}", quote(&path.replace('\\', "/"))),
+        Repo::New => format!("git -C {new}"),
+    }
+}
+
+/// 交回来的代码切换被拒时怎么收拾。没带走的文件（`.env` 之类）不收：收了程序就跑不起来。
+fn put_away(repo: &Repo, left: &[String]) -> String {
+    let mut stash = format!("{} stash push -u", git_in(repo, "\".\""));
+    let plain = |p: &&String| !p.contains(['"', '\'', '`', '$', '\\', '\n', '\r']);
+    let left: Vec<&String> = left.iter().filter(plain).take(20).collect();
+    if !left.is_empty() {
+        stash += " -- \":/\"";
+        for path in left {
+            stash += &format!(" \":(top,exclude,literal){path}\"");
+        }
+    }
+    format!(
+        "切换被拒：这里没提交的改动是当初交出去的那份，取来的分支里已经有。先 {stash}，再跑一遍；别提交它，也不用 pop"
+    )
+}
+
 /// 一条命令把代码取成与那台一样的状态：一个新分支，没提交的改动仍然没提交（都已暂存）。
 ///
 /// 几步之间用 `;`：Windows 自带的 PowerShell 5.1 不认 `&&`。所以每一步都写成「前一步没成就什么也做不了」：不用 `cd`，仓库
@@ -378,14 +416,8 @@ fn command(p: &Parcel, bundle: &Path, repo: &Repo) -> String {
         .remote
         .as_ref()
         .filter(|r| plain(&r.url) && safe(&r.name) == r.name && !r.name.starts_with('-'));
-    // git 在 Windows 上也认正斜杠，而反斜杠在 bash 里会被吃掉。
-    let slashes = |path: &str| path.replace('\\', "/");
     let new = quote(&folder(&p.repo));
-    let git = match repo {
-        Repo::Here => "git".to_owned(),
-        Repo::At(path) => format!("git -C {}", quote(&slashes(path))),
-        Repo::New => format!("git -C {new}"),
-    };
+    let git = git_in(repo, &new);
     let mut steps = Vec::new();
     match (repo, remote) {
         (Repo::New, Some(r)) => steps.push(format!("git clone {} {new}", quote(&r.url))),
@@ -395,7 +427,7 @@ fn command(p: &Parcel, bundle: &Path, repo: &Repo) -> String {
     }
     steps.push(format!(
         "{git} fetch {} {}:refs/heads/{branch}",
-        quote(&slashes(&bundle.display().to_string())),
+        quote(&bundle.display().to_string().replace('\\', "/")),
         reference(&p.key)
     ));
     steps.push(format!("{git} switch --no-overwrite-ignore {branch}"));

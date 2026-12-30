@@ -7,7 +7,7 @@ use atm_domain::error::ErrorCode;
 use atm_domain::work::Operation;
 use atm_service::memory::ProgressRequest;
 use atm_service::read::{BriefRequest, ReconcileRequest, TaskListRequest};
-use atm_service::session::{BeginRequest, EndRequest, Outcome, ProjectSelector};
+use atm_service::session::{BeginRequest, EndRequest, GitContext, Outcome, ProjectSelector};
 use atm_service::sites;
 use atm_service::ui::WorkItemFilter;
 use atm_service::work::{
@@ -726,6 +726,8 @@ fn waiting_and_blocked_tasks_keep_their_reasons() {
     let on_b = brief(&p2.b, &sb);
     assert_eq!(on_b["next"], json!([]), "{on_b}");
     assert_eq!(on_b["assigned"].as_array().unwrap().len(), 2);
+    assert_eq!(on_b["assigned"][0]["status"], "BLOCKED", "{on_b}");
+    assert_eq!(on_b["assigned"][1]["status"], "WAITING_USER", "{on_b}");
 
     // 用户在 B 上回了话：B 上接，A 上不提。
     p2.b.svc
@@ -1029,6 +1031,37 @@ fn what_was_said_at_the_end_reaches_the_other_computer() {
     assert_eq!(on_a["recentProgress"], "e2e 全绿\n下一步：发版", "{on_a}");
 }
 
+/// 直接收工、代码还有一半没提交：那台看得到这一半留在哪，开工前后都在，不会在旧代码上接着写。
+#[test]
+fn the_other_computer_hears_that_the_code_stayed_behind() {
+    let p2 = pair("as-code-left");
+    let (sa, k) = p2.started_on_a("写到一半");
+    let git = GitContext {
+        available: true,
+        branch: Some("feat/x".into()),
+        dirty: Some(true),
+        ..GitContext::default()
+    };
+    let ending = EndRequest {
+        outcome: Outcome::Paused,
+        summary: "接口写到一半".into(),
+        next: vec!["写 delete".into()],
+        release_claims: true,
+        retirement_reason: None,
+        git: Some(git),
+    };
+    p2.a.svc
+        .end_session(&agent(), &p2.a.target(Some(&sa)), ending)
+        .unwrap();
+    p2.sync();
+    let sb = begin(&p2.b, "claude");
+    let said =
+        "接口写到一半\n下一步：写 delete\n代码：分支 feat/x 有没提交的改动，只在 mac-mini 上";
+    assert_eq!(brief(&p2.b, &sb)["recentProgress"], said);
+    patch(&p2.b, &sb, p(&k, Operation::Start));
+    assert_eq!(brief(&p2.b, &sb)["recentProgress"], said);
+}
+
 /// 同一台上还是原来的交接：收工的话不再当成进度重复一遍，它前面那条进度照样看得到。
 #[test]
 fn the_same_computer_gets_its_handoff_as_before() {
@@ -1043,6 +1076,97 @@ fn the_same_computer_gets_its_handoff_as_before() {
     assert_eq!(on_a["handoff"]["summary"], "接口写完了", "{on_a}");
     assert_eq!(on_a["next"][0], "跑完 e2e 再发版");
     assert_eq!(on_a["recentProgress"], "表结构定了");
+}
+
+/// 一次交了几个，在等的最后交：排在前面的仍是能直接开工的，在等的看得出在等，不会被顺手开工、把要用户答的问题抹掉。
+#[test]
+fn what_can_be_started_comes_before_what_is_waiting() {
+    let p2 = pair("as-order");
+    let sa = begin(&p2.a, "claude");
+    let half = p2.a.task("做到一半");
+    let w = p2.a.task("等用户");
+    let b = p2.a.task("受阻");
+    patch(&p2.a, &sa, p(&half, Operation::Start));
+    patch(&p2.a, &sa, block(&b, "缺权限"));
+    patch(&p2.a, &sa, wait(&w, Operation::WaitUser, "选蓝还是绿"));
+    for k in [&half, &b, &w] {
+        assign(&p2.a, &sa, to(k, OFFICE));
+    }
+    p2.sync();
+    let on_b = brief(&p2.b, &begin(&p2.b, "claude"));
+    let shown: Vec<_> = on_b["assigned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["key"].clone(), a["status"].clone()))
+        .collect();
+    let want = [
+        (json!(half), Value::Null),
+        (json!(w), json!("WAITING_USER")),
+    ];
+    assert_eq!(shown, want, "{on_b}");
+    assert_eq!(on_b["assigned"][1]["title"], "等用户", "{on_b}");
+}
+
+/// 那台断了电、直接关了机，没收工也没交：领取过期以后，这台看得到做到一半的那个，还看得出是哪台的。没过期时不提。
+#[test]
+fn work_left_on_a_computer_that_went_dark_can_be_found() {
+    let p2 = pair("as-dark");
+    let (_, k) = p2.started_on_a("断电时在做的");
+    let sb = begin(&p2.b, "claude");
+    assert_eq!(
+        listed(&brief(&p2.b, &sb), &k),
+        [""; 0],
+        "still held over there"
+    );
+    lease_ran_out(&p2.b, &k);
+    let on_b = brief(&p2.b, &sb);
+    let found = &on_b["stale"][0];
+    assert_eq!(
+        (&found["key"], &found["on"]),
+        (&json!(k), &json!("mac-mini")),
+        "{on_b}"
+    );
+    assert!(on_b["next"].as_array().unwrap().is_empty(), "{on_b}");
+    // 自己这台上断了的，不带名字。
+    p2.b.exec(&format!(
+        "UPDATE work_items SET claimed_by_session_id = NULL WHERE local_no = {}",
+        k.rsplit('-').next().unwrap()
+    ));
+    assert!(brief(&p2.b, &sb)["stale"][0].get("on").is_none());
+}
+
+/// 交给那台、那台做了一半收了工，第二天回到这台：看得到它在那台、没人在做，拿回来就能接着做。那台还没动手时不提，
+/// 也不占 `next` 的位置。
+#[test]
+fn work_put_down_on_the_other_computer_can_be_found_here() {
+    let p2 = pair("as-put-down");
+    let (sa, k) = p2.started_on_a("跨两天的活");
+    assign(&p2.a, &sa, to(&k, OFFICE));
+    p2.sync();
+    let sb = begin(&p2.b, "claude");
+    p2.sync();
+    assert_eq!(
+        listed(&brief(&p2.a, &sa), &k),
+        [""; 0],
+        "not begun there yet"
+    );
+
+    patch(&p2.b, &sb, p(&k, Operation::Start));
+    p2.sync();
+    assert_eq!(listed(&brief(&p2.a, &sa), &k), [""; 0], "being worked on");
+    end_saying(&p2.b, &sb, "做了一半", &["补测试"]);
+    p2.sync();
+    let mine = p2.a.task("自己的活");
+    let on_a = brief(&p2.a, &sa);
+    assert_eq!(listed(&on_a, &k), ["stale"], "{on_a}");
+    assert_eq!(on_a["stale"][0]["on"], OFFICE, "{on_a}");
+    assert_eq!(on_a["next"], json!([mine]), "{on_a}");
+
+    assign(&p2.a, &sa, to(&k, "here"));
+    patch(&p2.a, &sa, p(&k, Operation::Start));
+    let on_a = brief(&p2.a, &sa);
+    assert_eq!(on_a["handoff"]["nextAction"], "补测试", "{on_a}");
 }
 
 /// 最近一条进度就是最近一条：没开同步时收工的话不另记，与它说得一样的那条也是真的进度。开着同步、只问进度那一节时，

@@ -527,6 +527,7 @@ impl Desk {
             .store()
             .write(|tx| {
                 atm_service::sites::store_names(tx, &Default::default())?;
+                atm_service::sites::store_skipped(tx, &Default::default())?;
                 lifecycle::leave(tx)
             })
             .map_err(local)?;
@@ -558,7 +559,7 @@ impl Desk {
     }
 
     /// 状态：是否开着、空间与机器号、各项目、待上传与暂存的条数、出站是否暂停、最近一轮；连的是哪一种（`link`：`lan` /
-    /// `relay`）、主机的地址与端口、别的电脑叫什么、最近一次什么时候在。不含任何秘密。
+    /// `relay`）、主机的地址与端口、别的电脑叫什么、最近一次什么时候在；`skipped` 是没接上的项目与知识库。不含任何秘密。
     pub fn status(&self, principal: &Principal) -> Result<Value, Failure> {
         capability::require(principal, Capability::SyncStatus)?;
         let membership = self.membership()?;
@@ -570,7 +571,7 @@ impl Desk {
             Err(e) => return Err(e),
         };
         let me = membership.as_ref().filter(|m| m.2 == "ACTIVE").map(|m| m.1);
-        let (projects, pending, staged, names) = self
+        let (projects, pending, staged, names, skipped) = self
             .o
             .service
             .store()
@@ -594,11 +595,21 @@ impl Desk {
                 } else {
                     0
                 };
+                let mut skipped: Vec<Value> = atm_service::sites::skipped(tx)?
+                    .into_iter()
+                    .map(|code| json!({ "code": code, "reason": crate::desk_scope::SAME_CODE_OTHER_ID }))
+                    .collect();
+                if me.is_some()
+                    && count("SELECT count(*) FROM sync_projects WHERE project_id = '' AND state = 'DETACHED'")? > 0
+                {
+                    skipped.push(json!({ "code": "", "reason": crate::desk_scope::KB_NOT_EMPTY }));
+                }
                 Ok::<_, rusqlite::Error>((
                     projects,
                     untracked + count("SELECT count(*) FROM sync_outbox WHERE state = 'PENDING'")?,
                     count("SELECT count(*) FROM sync_inbox WHERE state = 'STAGED'")?,
                     atm_service::sites::names(tx)?,
+                    skipped,
                 ))
             })
             .map_err(local)?;
@@ -628,6 +639,7 @@ impl Desk {
             "site": membership.as_ref().map(|m| m.1),
             "state": membership.as_ref().map(|m| &m.2),
             "projects": projects,
+            "skipped": skipped,
             "pendingUpload": pending,
             "staged": staged,
             "paused": self.o.service.sync_paused(&reader())?,

@@ -133,10 +133,11 @@ export const deskSync: Messages<typeof zh> = {
     state: { ACTIVE: "Syncing", DETACHED: "Local only", LEFT: "Left" },
   },
   skipped: {
-    title: "These stay on this computer only and didn't join sync:",
+    title: "These aren't synced; each computer keeps its own:",
     reason: {
       SAME_ID_LOCAL: "This computer already has this project",
-      SAME_CODE_OTHER_ID: "Another project here uses the same code",
+      SAME_CODE_OTHER_ID:
+        "Each computer has its own project with this code. Permanently delete the one here and the other one joins by itself",
       KB_NOT_EMPTY: "This computer's knowledge base isn't empty",
     },
   },

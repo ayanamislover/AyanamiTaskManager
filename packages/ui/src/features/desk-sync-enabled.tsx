@@ -106,7 +106,7 @@ export function DeskEnabledView({
   /** 最近一次没读到，`status` 是之前的。 */
   stale: boolean;
   pending: string | null;
-  skipped: DeskSkipped[] | null;
+  skipped: DeskSkipped[];
   /** 屏幕上的码：中继的配对码，或主机的地址与码。 */
   code: ReactNode;
   onPairing: () => void;
@@ -151,7 +151,7 @@ export function DeskEnabledView({
             {problem}
           </div>
         ) : null}
-        {skipped ? <SkippedNote skipped={skipped} i18n={i18n} /> : null}
+        {skipped.length ? <SkippedNote skipped={skipped} i18n={i18n} /> : null}
         {stale ? null : <DeliveryNote status={status} />}
         <dl className="atm-sync-facts">
           <Fact

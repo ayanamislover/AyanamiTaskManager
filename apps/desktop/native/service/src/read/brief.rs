@@ -307,7 +307,7 @@ struct Stale {
     version: i64,
     /// 还挂着别人已过期的领取：接手要 `start` 带 `expected_version` 与 `takeover_stale: true`。
     takeover: bool,
-    /// 能照 `next` 的契约直接 `start`：状态在做、没有领取、依赖都已 DONE（R1-1、R1-2）。
+    /// 能照 `next` 的契约直接 `start`：状态在做、没有领取、不归别的电脑、依赖都已 DONE（R1-1、R1-2）。
     /// 等人、等别的 Agent、受阻、要接管、前置没好的只在 stale 里列着，不往 next 里塞。
     resumable: bool,
     /// 子任务都已结束、至少做完了一个：差的是核对验收后关掉它，不是接着做（ATM-T-1335）。
@@ -316,6 +316,8 @@ struct Stale {
     back: bool,
     /// 归这台电脑做（ADR-021）。
     here: bool,
+    /// 归哪台别的电脑、或挂着哪台的领取：续租不同步，那台也许还在做，要看得出来。
+    on: Option<String>,
 }
 
 impl Stale {
@@ -333,14 +335,19 @@ impl Stale {
         if self.children_done {
             v["childrenDone"] = json!(true);
         }
+        if let Some(on) = &self.on {
+            v["on"] = json!(on);
+        }
         v
     }
 }
 
 /// 无主：没有领取，或领取它的 session 已关闭（或已不存在）且租约过期。租约过期但 session 仍在线的不算——
-/// 那个 Agent 可能还在干（对账视图的 `LEASE_EXPIRED_ONLINE`）。本 lineage 领着的已经在 `own` 里，不重复。
+/// 那个 Agent 可能还在干（对账视图的 `LEASE_EXPIRED_ONLINE`）。别的电脑的会话在这台上一直记着在线，不作数：断了电、
+/// 直接关了机的都这样，过期就算（与对账视图相同）。本 lineage 领着的已经在 `own` 里，不重复。
 /// 还有没结束的子任务的父任务不列：真正要接的是那些子任务。子任务都做完了的，没开过工也列（ATM-T-1335）。
-/// 归别的电脑的不列，归这台的排在最前（ADR-021）：同一个 agent_id 留下的旧账再多，也不把它挤出这三条。
+/// 归这台的排在最前（ADR-021）：同一个 agent_id 留下的旧账再多，也不把它挤出这三条。归别的电脑的，那台做过、现在没人在做
+/// 才列，排在最后，带那台的名字：交过去、做了一半、第二天回到这台，得找得到。刚交过去、那台还没动手的不列。
 fn stale_sql() -> String {
     format!(
         "
@@ -361,7 +368,8 @@ fn stale_sql() -> String {
                      AND c.status = 'DONE' AND c.type <> 'REVIEW'),
            EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id
                      AND sh.state = 'KEPT' AND sh.until IS NOT NULL) AS back,
-           {HERE_SQL} AS here
+           {HERE_SQL} AS here,
+           CASE WHEN {ELSEWHERE_SQL} THEN w.assigned_site WHEN w.claimed_by_session_id IS NOT NULL THEN s.origin_site END AS place
     FROM work_items w
     LEFT JOIN agent_sessions s ON s.project_id = w.project_id AND s.id = w.claimed_by_session_id
     WHERE w.project_id = :pid
@@ -370,14 +378,18 @@ fn stale_sql() -> String {
                  SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
                    AND c.status = 'DONE' AND c.type <> 'REVIEW')))
       AND (w.claimed_by_session_id IS NULL
-           OR (w.claim_lease_until <= :now AND (s.id IS NULL OR s.connection_state = 'CLOSED')
+           OR (w.claim_lease_until <= :now AND (s.id IS NULL OR s.connection_state = 'CLOSED' OR s.origin_site IS NOT NULL)
                AND w.claimed_by_session_id NOT IN (SELECT value FROM json_each(:lineage))))
       AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
                         AND c.status NOT IN ('DONE', 'CANCELLED'))
       AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id
                         AND sh.state = 'SHELVED')
-      AND NOT {ELSEWHERE_SQL}
-    ORDER BY here DESC, back DESC,
+      AND (NOT {ELSEWHERE_SQL} OR w.claimed_by_session_id IS NOT NULL OR
+           (SELECT us.origin_site FROM progress_updates u
+              LEFT JOIN agent_sessions us ON us.project_id = u.project_id AND us.id = u.session_id
+             WHERE u.project_id = w.project_id AND u.work_item_id = w.id
+             ORDER BY u.created_at DESC, u.id DESC LIMIT 1) IS NOT NULL)
+    ORDER BY here DESC, {ELSEWHERE_SQL}, back DESC,
              back AND unblocked AND w.claimed_by_session_id IS NULL
                AND w.status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING') DESC, -- 到日子又能直接开工的，不被同一天的别的挤掉
              mine DESC,
@@ -388,6 +400,7 @@ fn stale_sql() -> String {
 }
 
 fn stale(cx: &Ctx<'_>, who: Option<&Who>) -> Result<Vec<Stale>, DomainError> {
+    let sites = Sites::load(cx.tx).map_err(db)?;
     let lineage = json!(who.map_or(&[][..], |w| w.lineage.as_slice())).to_string();
     let agent = who.and_then(|w| w.agent.clone());
     cx.tx
@@ -403,12 +416,16 @@ fn stale(cx: &Ctx<'_>, who: Option<&Who>) -> Result<Vec<Stale>, DomainError> {
             |r| {
                 let status: String = r.get(2)?;
                 let takeover: bool = r.get(7)?;
+                let on = r
+                    .get::<_, Option<u16>>(12)?
+                    .and_then(|s| Some(sites.as_ref()?.name(s)));
                 let deps_ready: bool = r.get(8)?;
                 Ok(Stale {
                     key: views::task_key(cx, r.get(0)?),
                     title: r.get(1)?,
                     resumable: matches!(status.as_str(), "CLAIMED" | "IN_PROGRESS" | "VERIFYING")
                         && !takeover
+                        && on.is_none()
                         && deps_ready,
                     status,
                     evidence: r.get(3)?,
@@ -419,6 +436,7 @@ fn stale(cx: &Ctx<'_>, who: Option<&Who>) -> Result<Vec<Stale>, DomainError> {
                     children_done: r.get(9)?,
                     back: r.get(10)?,
                     here: r.get(11)?,
+                    on,
                 })
             },
         )
@@ -427,7 +445,11 @@ fn stale(cx: &Ctx<'_>, who: Option<&Who>) -> Result<Vec<Stale>, DomainError> {
         .map_err(db)
 }
 
-/// 另一台电脑交过来、这台还没开工的任务，最近的在前：`{key, from, note, code}`。交接说明取自交过来的那条事件，
+/// 在等人、等别的 Agent、受阻：交过来了也别急着开工，开了工，要用户答的那个问题就从眼前没了。
+const WAITS: [&str; 3] = ["BLOCKED", "WAITING_AGENT", "WAITING_USER"];
+
+/// 另一台电脑交过来、这台还没开工的任务：`{key, from, note, code}`，在等的（[`WAITS`]）另带 `title` 与 `status`。
+/// 能直接开工的在前，在等的在后，同类里最近的在前。交接说明取自交过来的那条事件，
 /// `code` 是取代码的命令（[`crate::carry`]）。它自己、或跟着它走的哪个子任务在这台开了工，就不再出现，说明在进度里。
 fn handed_over(cx: &Ctx<'_>, session: Option<&str>) -> Result<Vec<Value>, DomainError> {
     let Some(sites) = Sites::load(cx.tx).map_err(db)? else {
@@ -448,29 +470,29 @@ fn handed_over(cx: &Ctx<'_>, session: Option<&str>) -> Result<Vec<Value>, Domain
         return Ok(Vec::new());
     }
     // 事件没有按任务的索引：从事件一侧走一遍，不逐个任务去找。取的是每个任务最后一次（MAX 所在的那一行）。
-    let last: Vec<(i64, String, String)> = cx
+    let last: Vec<(i64, String, String, String, String)> = cx
         .tx
         .prepare_cached(&format!(
             "WITH RECURSIVE last AS (
-               SELECT w.local_no, e.payload_json, w.id, MAX(e.seq) AS seq
+               SELECT w.local_no, e.payload_json, w.id, w.title, w.status, MAX(e.seq) AS seq
                FROM events e CROSS JOIN work_items w ON w.project_id = e.project_id AND w.id = e.aggregate_id
                WHERE e.project_id = ?1 AND e.type = 'work.assigned' AND {mine}
                GROUP BY w.id
              ), {}
-             SELECT local_no, payload_json, id FROM last
+             SELECT local_no, payload_json, id, title, status FROM last
              WHERE NOT EXISTS (SELECT 1 FROM begun WHERE begun.id = last.id AND begun.seq > last.seq)
-             ORDER BY seq DESC",
+             ORDER BY status IN ('BLOCKED', 'WAITING_AGENT', 'WAITING_USER'), seq DESC",
             begun_sql("last")
         ))
         .map_err(db)?
         .query_map([&cx.p.id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db)?;
     let mut out: Vec<Value> = Vec::new();
-    for (no, payload, id) in last {
+    for (no, payload, id, title, status) in last {
         let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
         // 载荷里的 `site` 是同步时补的来源；没有它、或就是这台，是在这台上指定的。
         let from = payload["site"].as_u64().and_then(|s| u16::try_from(s).ok());
@@ -478,6 +500,11 @@ fn handed_over(cx: &Ctx<'_>, session: Option<&str>) -> Result<Vec<Value>, Domain
             continue;
         };
         let mut v = json!({ "key": views::task_key(cx, no), "from": sites.name(from) });
+        // 能开工的在 `next` 里有标题；在等的哪儿都没有，得看得出它在等。
+        if WAITS.contains(&status.as_str()) {
+            v["title"] = json!(crate::work::reply::clip(&title, 60));
+            v["status"] = json!(status);
+        }
         if let Some(note) = payload["note"].as_str() {
             // 第一条的说明给全；后面的够看出是什么就行。
             v["note"] = json!(if out.is_empty() {
@@ -763,6 +790,7 @@ fn snapshot(
                 .map_err(db)?
                 .collect::<rusqlite::Result<_>>()
                 .map_err(db)?;
+            // 末行还说了代码留在哪台的不算同一段：交接里没有那一行。
             let repeated = recent.first() == Some(&told);
             let recent = recent.into_iter().nth(usize::from(repeated));
             // 开了工、还没写过进度：代码可能还没取，上下文压缩之后也找得到。

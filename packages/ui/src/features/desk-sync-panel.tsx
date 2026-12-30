@@ -8,7 +8,12 @@ import { errorInfo, useI18n } from "../i18n/index.js";
 import { isMac } from "../hooks/platform.js";
 import { DeskEnabledView, DeskNotice, PairingCode, type ShownCode } from "./desk-sync-enabled.js";
 import { DeskConnectForm, DeskHostCode, DeskHostStart, DeskRelaySetup } from "./desk-sync-setup.js";
-import { DESK_STATUS_QUERY_KEY, DESK_STATUS_REFRESH_MS, deskLamp } from "./desk-sync-support.js";
+import {
+  DESK_STATUS_QUERY_KEY,
+  DESK_STATUS_REFRESH_MS,
+  deskLamp,
+  deskSkipped,
+} from "./desk-sync-support.js";
 import { copyToClipboard, featureUnavailable } from "./mobile-sync-support.js";
 
 /** 一个按钮的操作：在跑的是哪一个、最近一次失败的是哪一个。不用 useMutation：有几个应答里有码。 */
@@ -228,7 +233,7 @@ export function DeskSyncPanel({
                   status={data}
                   stale={stale}
                   pending={pending}
-                  skipped={skipped}
+                  skipped={deskSkipped(data, skipped)}
                   code={
                     shown ? (
                       <PairingCode

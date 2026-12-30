@@ -17,6 +17,7 @@ import {
   deskPendingUpload,
   deskRoundLabel,
   deskRoundProblem,
+  deskSkipped,
 } from "../src/features/desk-sync-support.js";
 import { copyToClipboard } from "../src/features/mobile-sync-support.js";
 import type { DesktopBridge } from "../src/contracts.js";
@@ -363,9 +364,23 @@ describe("多台电脑面板", () => {
         ],
       }),
     );
-    expect(markup).toContain("这些只保留在本机，没有加入同步：");
+    expect(markup).toContain("这些没有同步，两台各是各的：");
     expect(markup).toContain("<li><strong>PB</strong> · 本机已有同一个项目</li>");
     expect(markup).toContain("<li><strong>知识库</strong> · 本机知识库已有内容</li>");
+  });
+
+  it("主机在后台自动加入：没接上的项目照状态说，写明怎么接上；没有就不提", () => {
+    const code = [{ code: "RELAY", reason: "SAME_CODE_OTHER_ID" }];
+    const markup = render(hosting({ skipped: code }));
+    expect(markup).toContain("<strong>RELAY</strong>");
+    expect(markup).toContain("把这台的永久删除，就会自动接上另一台的");
+    for (const none of [hosting(), hosting({ skipped: [] })])
+      expect(render(none)).not.toContain("两台各是各的");
+    // 加入的回执只在当时说一次：之后处理掉了，照新的状态。
+    const joined = [...code, { code: "PB", reason: "SAME_ID_LOCAL" }];
+    const codes = (status: DeskStatus) => deskSkipped(status, joined).map((item) => item.code);
+    expect(codes(connected({ skipped: code }))).toEqual(["RELAY", "PB"]);
+    expect(codes(connected({ skipped: [] }))).toEqual(["PB"]);
   });
 
   it("英文：每种状态渲染出来都没有中文", () => {
@@ -377,6 +392,7 @@ describe("多台电脑面板", () => {
       connected({ last: OFFLINE, pendingUpload: 1 }),
       connected({ last: OFFLINE, peers: [] }),
       hosting(),
+      hosting({ skipped: [{ code: "RELAY", reason: "SAME_CODE_OTHER_ID" }] }),
       enabled({ paused: true }),
       enabled({ cloud: { documents: 4500, bytes: 0, maxDocuments: 5000, maxBytes: null } }),
       enabled({ last: { ok: false, code: "DESK_QUOTA_FULL", error: "满了" } }),

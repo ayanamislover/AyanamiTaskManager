@@ -34,6 +34,8 @@ export type DeskStatus = {
   /** `ACTIVE`；退出过是 `PAUSED`（可以再开启、再连）；从未加入是 null。 */
   state: string | null;
   projects: Array<{ code: string; state: string }>;
+  /** 另一台有、这台没接上的（主机是在后台自动加入的，没有别处可看）。旧宿主没有这个字段。 */
+  skipped?: DeskSkipped[];
   /** 还没传上去的修改。 */
   pendingUpload: number;
   /** 收到了、还没能用上的修改（含编号相撞）。 */

@@ -3,18 +3,21 @@
 //! 名字来自云端名册，由连接器读到后写进本机设置；任务归属（`work_items.assigned_site`）只记机器号，
 //! 展示与 `assign_to` 都经这里换成名字。没开同步、已经退出时本机没有机器号，归属一律当作不存在。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use atm_domain::error::{DomainError, ErrorCode, Problem, ProblemKind};
 use atm_domain::text::js_trim;
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::write::Service;
 
 /// 名册里的名字在本机的存放处：`{"<机器号>": "<名字>"}`。
 const SITES_KEY: &str = "internal.desk-sites";
+/// 没接上的项目代码：`["<代码>"]`。
+const SKIPPED_KEY: &str = "internal.desk-skipped";
 
 /// 本机的机器号；没开同步或已经退出是 `None`。
 pub fn me(c: &Connection) -> rusqlite::Result<Option<u16>> {
@@ -26,12 +29,11 @@ pub fn me(c: &Connection) -> rusqlite::Result<Option<u16>> {
     .optional()
 }
 
-/// 机器号 → 名字（含本机）。
-pub fn names(c: &Connection) -> rusqlite::Result<BTreeMap<u16, String>> {
+fn stored<T: DeserializeOwned + Default>(c: &Connection, key: &str) -> rusqlite::Result<T> {
     let raw: Option<String> = c
         .query_row(
             "SELECT value_json FROM settings WHERE key = ?1",
-            [SITES_KEY],
+            [key],
             |r| r.get(0),
         )
         .optional()?;
@@ -40,18 +42,42 @@ pub fn names(c: &Connection) -> rusqlite::Result<BTreeMap<u16, String>> {
         .unwrap_or_default())
 }
 
-/// 连接器读到名册后调用；没变就不写。返回有没有变。
-pub fn store_names(c: &Connection, sites: &BTreeMap<u16, String>) -> rusqlite::Result<bool> {
-    if names(c)? == *sites {
+/// 没变就不写。返回有没有变。
+fn store<T: DeserializeOwned + Default + PartialEq + Serialize>(
+    c: &Connection,
+    key: &str,
+    value: &T,
+) -> rusqlite::Result<bool> {
+    if stored::<T>(c, key)? == *value {
         return Ok(false);
     }
     c.execute(
         "INSERT INTO settings(key, value_json, updated_at) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, version = version + 1,
                                         updated_at = excluded.updated_at",
-        params![SITES_KEY, serde_json::to_string(sites).unwrap_or_default()],
+        params![key, serde_json::to_string(value).unwrap_or_default()],
     )?;
     Ok(true)
+}
+
+/// 机器号 → 名字（含本机）。
+pub fn names(c: &Connection) -> rusqlite::Result<BTreeMap<u16, String>> {
+    stored(c, SITES_KEY)
+}
+
+/// 连接器读到名册后调用；没变就不写。返回有没有变。
+pub fn store_names(c: &Connection, sites: &BTreeMap<u16, String>) -> rusqlite::Result<bool> {
+    store(c, SITES_KEY, sites)
+}
+
+/// 另一台有、这台没接上的项目代码：这台已经有一个同代码的别的项目。
+pub fn skipped(c: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+    stored(c, SKIPPED_KEY)
+}
+
+/// 每轮补齐之后调用。
+pub fn store_skipped(c: &Connection, codes: &BTreeSet<String>) -> rusqlite::Result<bool> {
+    store(c, SKIPPED_KEY, codes)
 }
 
 /// 任务 `w` 归别的电脑。没开同步或已经退出时恒为假。

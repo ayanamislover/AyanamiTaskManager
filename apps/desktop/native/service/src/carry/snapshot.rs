@@ -140,17 +140,19 @@ fn carried(carry: &Carry, e: &Errand, git: &Git, seen: &Seen, remote: Option<Rem
                 ..Carried::default()
             };
         }
-        Ok(Some((top, tip, base))) => match wrap(carry, e, git, &top, tip, base, remote) {
-            Ok(parcel) => {
-                return Carried {
-                    tip: Some(parcel.tip),
-                    size: parcel.size,
-                    left_out,
-                    failed: None,
-                };
+        Ok(Some((top, tip, base))) => {
+            match wrap(carry, e, git, &top, (tip, base), remote, &left_out) {
+                Ok(parcel) => {
+                    return Carried {
+                        tip: Some(parcel.tip),
+                        size: parcel.size,
+                        left_out,
+                        failed: None,
+                    };
+                }
+                Err(why) => (why, by_hand(has_remote, Some(&reference(&e.key)))),
             }
-            Err(why) => (why, by_hand(has_remote, Some(&reference(&e.key)))),
-        },
+        }
         Err(e) => (why(e), by_hand(has_remote, None)),
     };
     Carried {
@@ -393,9 +395,9 @@ fn wrap(
     e: &Errand,
     git: &Git,
     top: &Path,
-    tip: String,
-    base: Option<String>,
+    (tip, base): (String, Option<String>),
     remote: Option<Remote>,
+    left_out: &[String],
 ) -> Result<Parcel, String> {
     let tip_ref = reference(&e.key);
     let pushed = remote.as_ref().map(|r| format!("--remotes={}", r.name));
@@ -436,6 +438,11 @@ fn wrap(
             to: e.to,
             dir: top.display().to_string(),
             sent: made.is_err(),
+            // `路径（原因）`。
+            left: left_out
+                .iter()
+                .filter_map(|l| Some(l.rsplit_once('（')?.0.to_owned()))
+                .collect(),
         },
         bundle,
     );

@@ -12,6 +12,7 @@ use atm_domain::error::ErrorCode;
 use atm_domain::work::Operation;
 use atm_lan_relay::{Relay, Server, bind};
 use atm_service::work::{PatchItem, Target};
+use atm_sync::desk_admin::DeskAdmin;
 use atm_sync::errors::Failure;
 use atm_sync::relay::{RelayClient, RelayClientOptions, RelayErrorCode};
 use atm_sync_protocol::desk::lan::LanCode;
@@ -401,6 +402,47 @@ fn a_project_created_while_the_host_is_away_counts_as_waiting() {
     p.leave(&user()).unwrap();
     create("ALONE");
     assert_eq!(waiting(), 0);
+}
+
+/// 先在 Mac 上试用过同一个仓库：两台各有一个同代码的项目，接力到不了那里，也没有哪里会报错。主机在后台自动加入，只有状态说得
+/// 出来；把 Mac 上的永久删除以后，下一轮自己接上，不用两边退出重连。
+#[test]
+fn a_project_with_the_same_code_on_both_is_reported_and_joins_once_the_local_one_is_gone() {
+    let mac = world("lan-same-code-mac", &[("MX", "PA", true)]);
+    let pc = world("lan-same-code-pc", &[("PA", "PA", true)]);
+    mac.seed_task("PA", "Mac 上试一下");
+    pc.seed_task("PA", "写接口");
+    let (m, p) = (
+        desk(&mac, "Mac", &Wire::new()),
+        desk(&pc, "台式机", &Wire::new()),
+    );
+    pair(&mac, &m, &p);
+    let skipped = |d: &DeskAdmin| d.status(&user()).unwrap()["skipped"].clone();
+    for _ in 0..2 {
+        assert_eq!(
+            skipped(&m),
+            json!([{ "code": "PA", "reason": "SAME_CODE_OTHER_ID" }])
+        );
+        assert_eq!(skipped(&p), json!([]));
+        assert_eq!(titles(&mac, "PA"), ["Mac 上试一下"]);
+        p.sync_now(&user()).unwrap();
+        m.sync_now(&user()).unwrap();
+    }
+
+    // 移入垃圾箱（测试世界没有备份目录，走不了生命周期入口，直接改库），再永久删除。
+    rusqlite::Connection::open(mac.dir.join("atm.sqlite"))
+        .unwrap()
+        .execute_batch("UPDATE projects SET lifecycle = 'TRASHED'; DELETE FROM sync_dirty; DELETE FROM sync_touch;")
+        .unwrap();
+    m.sync_now(&user()).unwrap();
+    assert_eq!(skipped(&m)[0]["code"], "PA", "the code is still taken");
+    let version = scalar(&mac, "SELECT version FROM projects WHERE id = 'MX'");
+    mac.service
+        .purge_project(&user(), "PA", "PA", version)
+        .unwrap();
+    m.sync_now(&user()).unwrap();
+    assert_eq!(skipped(&m), json!([]));
+    assert_eq!(titles(&mac, "PA"), ["写接口"]);
 }
 
 /// 主机没有应答（睡着了、断电了）：退出 ATM 不用等请求超时，状态页也不卡住。

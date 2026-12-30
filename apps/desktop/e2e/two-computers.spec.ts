@@ -311,7 +311,8 @@ test("Windows：按地址和码连到 Mac，把任务交过去再拿回来；Mac
     code: `OFF${worker}`,
     sourcePath: null,
   });
-  await expect(desk.getByText("还有 1 处修改没传到 Mac mini，它连上后会自动传")).toBeVisible({
+  // 几处不写死：前面的用例留下的会话，这时候也可能正好被清理掉一个。
+  await expect(desk.getByText(/还有 \d+ 处修改没传到 Mac mini，它连上后会自动传/u)).toBeVisible({
     timeout: 20_000,
   });
   await expect(delivered).toHaveCount(0);
@@ -413,13 +414,18 @@ test("Mac：显示地址和码等另一台连过来，连上后能再看码，�
   const second = (await shownCode.textContent())!;
   expect(second === first).toBe(false);
 
+  // 那台也有一个同代码的项目：接不上，这台要说出来。
   const pc = await peer("STUDY-PC", 4396);
+  await send(pc.api, `${pc.url}/projects`, { name: "同一个仓库", code, sourcePath: null });
   const { port } = await read(api, `${apiUrl}/desk/status`);
   await send(pc.api, `${pc.url}/desk/connect`, { address: `127.0.0.1:${port}`, code: second });
   await expect(lamp(page)).toHaveText("正常", { timeout: 40_000 });
   const facts = desk.locator(".atm-sync-facts");
   await expect(facts).toContainText("STUDY-PC", { timeout: 20_000 });
   await expect(facts).toContainText("局域网 · 本机是主机");
+  const apart = desk.locator(".atm-desk-skipped");
+  await expect(apart).toContainText(code, { timeout: 20_000 });
+  await expect(apart).toContainText("把这台的永久删除，就会自动接上另一台的");
   await expect(shownCode).toHaveCount(0);
   await desk.getByRole("button", { name: "查看地址和码" }).click();
   await expect(shownCode).toBeVisible();

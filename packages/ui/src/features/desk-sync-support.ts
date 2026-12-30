@@ -1,4 +1,4 @@
-import type { DeskRound, DeskStatus } from "@ayanami-task/client";
+import type { DeskRound, DeskSkipped, DeskStatus } from "@ayanami-task/client";
 import type { I18n } from "../i18n/index.js";
 
 /**
@@ -137,7 +137,13 @@ export function deskProjectState(state: string, i18n: I18n): string {
   return i18n.t.deskSync.projects.state[state] ?? state;
 }
 
-/** 加入时只留在本机的一项：`code` 为空串是知识库。 */
+/** 没接上的：照状态说；同一个项目两边都有、只留在本机的，只有加入那一刻的回执知道。 */
+export function deskSkipped(status: DeskStatus, joined: DeskSkipped[] | null): DeskSkipped[] {
+  const once = (joined ?? []).filter((item) => item.reason === "SAME_ID_LOCAL");
+  return [...(status.skipped ?? []), ...once];
+}
+
+/** 没接上的一项：`code` 为空串是知识库。 */
 export function deskSkippedLabel(
   item: { code: string; reason: string },
   i18n: I18n,

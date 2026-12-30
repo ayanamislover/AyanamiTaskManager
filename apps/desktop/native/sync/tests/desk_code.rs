@@ -510,19 +510,34 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
     let refused = run(shell, &dir, &command);
     assert_eq!(state(&dir).1[0], before.1[0], "still on main: {refused}");
     assert_eq!(state(&dir).0, before.0);
-    git(&dir, &["stash", "-q", "-u"]);
+    // 命令末尾说了怎么收：改动收起来，当初没带走的密钥、大文件留在原地。
+    let (_, hint) = command.split_once(" # ").unwrap();
+    let (_, stash) = hint.split_once("先 ").unwrap();
+    let (stash, _) = stash.split_once("，再跑一遍").unwrap();
+    let out = run(shell, &dir, stash);
+    for left in [".env", "server.pem", "big.bin"] {
+        assert!(dir.join(left).exists(), "{left}: {out}");
+    }
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "一\n");
     // 只照 git 说的收起来、再切一次：内容一样不少，只是多了快照那个提交。整条再跑一遍，才是没提交的样子。
     let (_, branch) = command
         .split_once("; git switch --no-overwrite-ignore ")
         .unwrap();
     let branch = branch.split(';').next().unwrap();
     git(&dir, &["switch", "-q", branch]);
-    assert_eq!(files(&dir), files(&there));
+    let carried = || {
+        let mut all = files(&dir);
+        for left in [".env", "server.pem", "big.bin"] {
+            all.remove(left).unwrap();
+        }
+        all
+    };
+    assert_eq!(carried(), files(&there));
     let out = run(shell, &dir, &command);
-    assert_eq!(files(&dir), files(&there), "{out}");
+    assert_eq!(carried(), files(&there), "{out}");
     assert_eq!(
         git(&dir, &["status", "--porcelain"]),
-        "M  b.txt\n?? vendor/"
+        "M  b.txt\nA  server.pem\n?? .env\n?? big.bin\n?? vendor/"
     );
     assert_eq!(git(&dir, &["log", "--format=%s"]), "Mac 上的提交\nfirst");
 }

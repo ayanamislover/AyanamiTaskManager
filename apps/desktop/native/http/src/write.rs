@@ -963,13 +963,19 @@ impl Surface {
                 _ => Outcome::Completed,
             },
         };
+        let cwd = match (&place.target.session, outcome) {
+            (Some(s), Outcome::Paused | Outcome::Retired) => {
+                self.svc.cwd_to_leave(p, &place.target.project_id, s)?
+            }
+            _ => None,
+        };
         let req = EndRequest {
             outcome,
             summary: a.str("summary").unwrap_or_default(),
             next: a.strs("next"),
             release_claims: a.flag("release_claims", true),
             retirement_reason: a.str("retirement_reason"),
-            git: None,
+            git: cwd.as_deref().map(workspace::git_context),
         };
         let written = self.svc.end_session(p, &place.target, req)?;
         let mut ack = self.ack(&place, "session.end", &written)?;
@@ -985,6 +991,14 @@ impl Surface {
             m.insert("outcome".into(), json!(outcome.as_str()));
             if !unowned.is_empty() {
                 m.insert("unowned_items".into(), Value::Array(unowned));
+            }
+            if let (Some(_), Some(left)) = (&cwd, written.result["codeLeft"].as_str()) {
+                m.insert(
+                    "code_left".into(),
+                    json!(format!(
+                        "{left}，只在这台电脑上：换到另一台接着做的话，重新 atm_begin，再把任务 assign 给那台，代码才会过去"
+                    )),
+                );
             }
         }
         Ok(ack)

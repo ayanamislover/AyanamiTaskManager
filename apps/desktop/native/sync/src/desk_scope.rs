@@ -13,12 +13,13 @@
 //!   云端有、本机没有记账的项目  本机没有同 ID 的项目 → 按同 ID、同代码建出并订阅
 //!                               本机有同 ID 的项目 → 以前同步过（退出后再来）的接着同步，两边各发各的、取较新；
 //!                                                    没同步过的跳过（SAME_ID_LOCAL），两边数据都不动
-//!                               本机有同代码、不同 ID 的项目 → 跳过（SAME_CODE_OTHER_ID，合并改号推迟）
+//!                               本机有同代码、不同 ID 的项目 → 跳过（SAME_CODE_OTHER_ID，合并改号推迟）；每轮再看，
+//!                                                    本机那个删掉或改了代码，就接上
 //!   云端有、本机已记 DETACHED 的同 ID 项目 → 不动；加入时那一轮报 SAME_ID_LOCAL
 //!   本机 ACTIVE、没有记账的项目（只可能是开启那台的、加入之后新建的，或退出之前同步过的）
 //!                               云端有同代码、不同 ID 的清单 → 跳过（SAME_CODE_OTHER_ID）
 //!                               否则订阅、把现有条目作为初始事务写进发件表
-//!   跳过的项目在 sync_projects 里记 DETACHED，之后各轮不再碰它，本机内容原样保留，永远不会被自动发布
+//!   跳过的项目在 sync_projects 里记 DETACHED，本机内容原样保留，永远不会被自动发布
 //!   本机永久删除过的项目（墓碑 internal.purged-project.<id>）不从云端建回来
 //! 本机在同步、云端没有清单的项目：补写代码占位与清单（CAS 0，409 当作已经在了，幂等）
 //! ```
@@ -226,6 +227,7 @@ fn settle(
         })
         .optional()
     };
+    let mut missing = BTreeSet::new();
     // 云端来的。
     for (m, p) in cloud.iter().filter(|(m, _)| !m.deleted) {
         let here: Option<Option<i64>> = tx
@@ -236,7 +238,9 @@ fn settle(
             )
             .optional()?;
         let by_id = here.is_some();
-        if let Some(state) = known(tx, &m.id)? {
+        if let Some(state) = known(tx, &m.id)?
+            && (by_id || state != "DETACHED")
+        {
             if joining && by_id && state == "DETACHED" {
                 out.skipped.push((m.code.clone(), SAME_ID_LOCAL));
             }
@@ -265,6 +269,9 @@ fn settle(
         };
         if let Some(why) = why {
             detach(tx, &m.id, p)?;
+            if why == SAME_CODE_OTHER_ID {
+                missing.insert(m.code.clone());
+            }
             out.skipped.push((m.code.clone(), why));
             continue;
         }
@@ -272,6 +279,8 @@ fn settle(
         lifecycle::subscribe(tx, &m.id, p, Some(m.home))?;
         out.subscribed.push(m.code.clone());
     }
+    // 设置页照着说：那个项目在这台上看不到，两台都不会报错。
+    atm_service::sites::store_skipped(tx, &missing)?;
     // 本机的：加入时原有的都已记 DETACHED，这里只剩开启那台的项目和加入之后新建的。
     let codes_in_cloud: BTreeMap<&str, &str> = cloud
         .iter()

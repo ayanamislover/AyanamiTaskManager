@@ -235,6 +235,59 @@ fn the_receipts_say_how_to_take_the_code() {
     assert!(r.get("code").is_none(), "{r}");
 }
 
+/// 直接收工、没有交：还有没提交的改动时，回执和写给那台看的进度都说代码留在这台。干净的、没开同步的不提。
+#[test]
+fn ending_with_unfinished_code_says_where_it_stays() {
+    for (name, synced, dirty) in [
+        ("end-dirty", true, true),
+        ("end-clean", true, false),
+        ("end-alone", false, true),
+    ] {
+        let w = world(name);
+        if synced {
+            join(&w, 1);
+        }
+        let dir = repo(&w, "repo");
+        let begun = ok(&call(
+            &w,
+            "core",
+            "atm_begin",
+            json!({"agent_id": "claude-code", "cwd": dir.display().to_string(), "project": w.project}),
+        ));
+        let s = begun["session"].as_str().unwrap();
+        ok(&patch(
+            &w,
+            s,
+            json!({"task_key": w.task, "operation": "start"}),
+        ));
+        if dirty {
+            std::fs::write(dir.join("a.txt"), "一半\n").unwrap();
+        }
+        let r = ok(&call(
+            &w,
+            "core",
+            "atm_end",
+            json!({"session": s, "summary": "接口写到一半", "next": ["写 delete"]}),
+        ));
+        assert_eq!(r["outcome"], "paused", "{r}");
+        let left = r["code_left"].as_str().unwrap_or_default();
+        assert_eq!(
+            left.contains("分支 main 有没提交的改动"),
+            synced && dirty,
+            "{name}: {r}"
+        );
+        if synced {
+            let told = last_progress(&w);
+            let words = "接口写到一半\n下一步：写 delete";
+            let want = match dirty {
+                true => format!("{words}\n代码：分支 main 有没提交的改动，只在 mac-mini 上"),
+                false => words.to_owned(),
+            };
+            assert_eq!(told, want, "{name}");
+        }
+    }
+}
+
 /// 没有目录、或目录不在仓库里：照样交，不提代码。
 #[test]
 fn no_repository_does_not_stand_in_the_way() {
