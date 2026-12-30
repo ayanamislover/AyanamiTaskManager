@@ -509,32 +509,30 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
     let b = brief(&t.mac, &sm);
     assert!(b["currentTask"].get("code").is_none(), "{b}");
 
-    // 交回来：同一套。PC 的工作树里还是当初没提交的那些，先收起来。
+    // 交回来：同一套。PC 的工作树里还是当初没提交的那些，先收起来：改动收走，当初没带走的密钥、大文件留在原地。
     std::fs::write(there.join("b.txt"), "Mac 改的，没提交\n").unwrap();
     let r = hand(&t.mac, &sm, &t.key, PC);
     assert!(r["code"].is_string() && r.get("warning").is_none(), "{r}");
     t.sync();
     assert_eq!(pending(&t.m), 0);
-    let command = code(&t.pc, &s);
+    let said = code(&t.pc, &s);
+    let (stash, command) = put_away_first(&said);
     assert!(command.starts_with("git fetch "), "{command}");
     let (_, shell) = &shells[0];
-    let refused = run(shell, &dir, &command);
-    assert_eq!(state(&dir).1[0], before.1[0], "still on main: {refused}");
-    assert_eq!(state(&dir).0, before.0);
-    // 命令末尾说了怎么收：改动收起来，当初没带走的密钥、大文件留在原地。
-    let (_, hint) = command.split_once(" # ").unwrap();
-    let (_, stash) = hint.split_once("先 ").unwrap();
-    let (stash, _) = stash.split_once("，再跑一遍").unwrap();
+    assert_eq!(state(&dir), before);
     let out = run(shell, &dir, stash);
     for left in [".env", "server.pem", "big.bin"] {
         assert!(dir.join(left).exists(), "{left}: {out}");
     }
     assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "一\n");
-    // 只照 git 说的收起来、再切一次：内容一样不少，只是多了快照那个提交。整条再跑一遍，才是没提交的样子。
+    // 收好以后只给取代码的命令。
+    assert_eq!(code(&t.pc, &s), command);
+    // 只切换过去、没跑完的：内容一样不少，只是多了快照那个提交。整条再跑一遍，才是没提交的样子。
     let (_, branch) = command
         .split_once("; git switch --no-overwrite-ignore ")
         .unwrap();
     let branch = branch.split(';').next().unwrap();
+    run(shell, &dir, command.split("; ").next().unwrap());
     git(&dir, &["switch", "-q", branch]);
     let carried = || {
         let mut all = files(&dir);
@@ -544,7 +542,7 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
         all
     };
     assert_eq!(carried(), files(&there));
-    let out = run(shell, &dir, &command);
+    let out = run(shell, &dir, command);
     assert_eq!(carried(), files(&there), "{out}");
     assert_eq!(
         git(&dir, &["status", "--porcelain"]),
@@ -598,8 +596,16 @@ fn only_what_the_remote_lacks_is_sent() {
             && said.contains("没有就 git clone \"https://example.invalid/far.git\"；"),
         "{said}"
     );
-    // 登记过的：在那个仓库里取。
+    // 登记过的：在那个仓库里取。那里还有这台自己没提交的改动时，先说一声；没跟踪的文件不碰，不算。
     bind(&t.mac, &clone);
+    std::fs::write(clone.join("mine.txt"), "没跟踪\n").unwrap();
+    std::fs::write(clone.join("a.txt"), "这台自己改的\n").unwrap();
+    let said = code(&t.mac, &sm);
+    assert!(
+        said.starts_with("那个仓库里还有没提交的改动，先提交，或 git stash。再取：git fetch "),
+        "{said}"
+    );
+    git(&clone, &["checkout", "-q", "a.txt"]);
     let command = code(&t.mac, &sm);
     assert!(
         command.starts_with("git fetch --all --no-auto-gc; git fetch "),
@@ -613,6 +619,7 @@ fn only_what_the_remote_lacks_is_sent() {
         "not pushed\npushed later\npushed\nfirst",
         "{out}"
     );
+    std::fs::remove_file(clone.join("mine.txt")).unwrap();
     assert_eq!(files(&clone), files(&dir));
     assert_eq!(git(&clone, &["status", "--porcelain"]), "");
 }
@@ -721,6 +728,13 @@ fn settle(w: &World, said: &str) -> PathBuf {
     let r = w.service.begin(&agent(), request).unwrap();
     assert_eq!(r.result["session"]["id"], json!(session), "{:?}", r.result);
     dir
+}
+
+/// 当初交出去的改动还在：先收起来的那条命令，和收好以后取代码的命令。
+fn put_away_first(said: &str) -> (&str, &str) {
+    let (_, rest) = said.split_once("先收起来：").expect(said);
+    let (stash, rest) = rest.split_once("；别提交它们").unwrap();
+    (stash, rest.split_once("。再取：").unwrap().1)
 }
 
 /// 两个任务一起交，带的是同一份代码：第一个开工时取过，第二个就不再给命令，不会把工作树从做好的切回当初的半成品。
@@ -930,7 +944,8 @@ fn from_the_folder_above_it_is_always_the_registered_repository() {
 
     let s = begin(&t.pc, &dir);
     patch(&t.pc, &s, &t.key, Operation::Start);
-    std::fs::write(dir.join("a.txt"), "PC 一半\n").unwrap();
+    // 只新建了一个文件：直接切换不会撞上什么，旧的会悄悄留下。
+    std::fs::write(dir.join("old.txt"), "新文件\n").unwrap();
     hand(&t.pc, &s, &t.key, MAC);
     t.sync();
     let sm = begin(&t.mac, &place);
@@ -952,25 +967,24 @@ fn from_the_folder_above_it_is_always_the_registered_repository() {
     assert!(seen.branch.unwrap().starts_with("handoff/PA-T-0001-"));
     assert_eq!(seen.uncommitted, 1);
 
-    // 交回去，PC 又改了，再交过来：Mac 上还是当初那些没提交的改动。
-    std::fs::write(ours.join("b.txt"), "Mac 接着改\n").unwrap();
+    // 交回去，PC 又改了，再交过来：两边都还留着当初那些没提交的改动。那台改了名的，这边不会留下旧的。
+    std::fs::rename(ours.join("old.txt"), ours.join("new.txt")).unwrap();
     let r = hand(&t.mac, &sm, &t.key, PC);
     assert!(r["code"].is_string(), "{r}");
     t.sync();
-    git(&dir, &["checkout", "-q", "-f", "main"]);
-    run(shell, &dir, &code(&t.pc, &s));
-    assert_eq!(files(&dir), files(&ours));
+    let retake = |w: &World, session: &str, from: &Path| {
+        let said = code(w, session);
+        let (stash, command) = put_away_first(&said);
+        run(shell, from, stash) + &run(shell, from, command)
+    };
+    let out = retake(&t.pc, &s, &dir);
+    assert_eq!(files(&dir), files(&ours), "{out}");
+    assert!(!dir.join("old.txt").exists());
     std::fs::write(dir.join("b.txt"), "PC 又改\n").unwrap();
     hand(&t.pc, &s, &t.key, MAC);
     t.sync();
-    let command = code(&t.mac, &sm);
-    let mine = files(&ours);
-    let refused = run(shell, &place, &command);
-    assert_eq!(files(&ours), mine, "{refused}");
-    let stash = command.split_once("先 ").unwrap().1;
-    let put_away = run(shell, &place, stash.split_once("，再跑一遍").unwrap().0);
-    let out = run(shell, &place, &command);
-    assert_eq!(files(&ours), files(&dir), "{put_away}{out}");
+    let out = retake(&t.mac, &sm, &place);
+    assert_eq!(files(&ours), files(&dir), "{out}");
     assert_eq!(state(&theirs), before, "{out}");
 }
 
@@ -1091,61 +1105,23 @@ fn a_session_in_another_repository_hands_over_the_right_code() {
     );
 }
 
-/// 新仓库还一次都没有提交过，来回一趟：到了那台仍然是没有提交、文件都已暂存，不会变成一个提交；取过认得出，再跑一遍也不变。
-/// 交回来时这里还是当初那些文件，照说明挪开再取。
+/// 还一次都没有提交过的仓库：交接照样成，说清先提交一次；照做以后就带过去了。
 #[test]
-fn a_repository_without_a_commit_stays_without_one() {
+fn a_repository_without_a_commit_needs_one_first() {
     let t = two("还没提交过");
     let dir = t.pc.dir.join("我的 项目");
     std::fs::create_dir_all(&dir).unwrap();
     git(&dir, &["init", "-q"]);
     std::fs::write(dir.join("a.txt"), "一半\n").unwrap();
-    std::fs::write(dir.join(".env"), "SECRET=1\n").unwrap();
     let s = begin(&t.pc, &dir);
-    hand(&t.pc, &s, &t.key, MAC);
-    t.sync();
-
-    let unborn = |dir: &Path, staged: &str| {
-        let args = ["rev-parse", "-q", "--verify", "HEAD"];
-        let head = plain(Command::new("git").args(args).current_dir(dir)).output();
-        assert!(!head.unwrap().status.success(), "there is a commit");
-        assert_eq!(git(dir, &["status", "--porcelain"]), staged);
-    };
-    let sm = begin(&t.mac, &workplace(&t.mac));
-    let there = settle(&t.mac, &code(&t.mac, &sm));
-    let command = code(&t.mac, &sm);
-    let (_, shell) = shells().pop().unwrap();
-    for _ in 0..2 {
-        let out = run(&shell, &t.mac.dir, &command);
-        assert_eq!(files(&there).keys().collect::<Vec<_>>(), ["a.txt"], "{out}");
-        unborn(&there, "A  a.txt");
-        assert_eq!(take(&t.mac, &t.key, Some(&sm)), None);
-    }
-
-    std::fs::write(there.join("a.txt"), "Mac 接着写\n").unwrap();
-    let r = hand(&t.mac, &sm, &t.key, PC);
+    let r = hand(&t.pc, &s, &t.key, MAC);
+    let said =
+        "1 处改动没提交，没能随任务带过去（这个仓库还没有提交过）：先提交一次，再发一次这个 assign";
+    assert_eq!(r["warning"], json!(said), "{r}");
+    commit(&dir, "第一个提交");
+    std::fs::write(dir.join("a.txt"), "又写了一点\n").unwrap();
+    let r = hand(&t.pc, &s, &t.key, MAC);
     assert!(r["code"].is_string() && r.get("warning").is_none(), "{r}");
-    t.sync();
-    let command = code(&t.pc, &s);
-    let mine = files(&dir);
-    let refused = run(&shell, &dir, &command);
-    assert_eq!(files(&dir), mine, "{refused}");
-    let (_, hint) = command.split_once(" # ").unwrap();
-    assert!(
-        hint.contains("挪到仓库外面") && hint.contains("留在原地：.env"),
-        "{hint}"
-    );
-    std::fs::rename(dir.join("a.txt"), t.pc.dir.join("a.txt")).unwrap();
-    let out = run(&shell, &dir, &command);
-    assert_eq!(
-        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
-        "Mac 接着写\n",
-        "{out}"
-    );
-    unborn(&dir, "A  a.txt\n?? .env");
-    // 自己提交了以后也还认得。
-    git(&dir, &["commit", "-q", "-m", "第一个提交"]);
-    assert_eq!(take(&t.pc, &t.key, Some(&s)), None);
 }
 
 /// 在同一个仓库的另一个工作区里取的也算取过，回到主工作区不再提：有没提交的改动的、只有没推送的提交的都是。
@@ -1265,6 +1241,8 @@ fn half_done_in_new(w: &World) -> (String, String, String) {
     let place = w.dir.join("新项目");
     std::fs::create_dir_all(&place).unwrap();
     git(&place, &["init", "-q"]);
+    std::fs::write(place.join("a.txt"), "一\n").unwrap();
+    commit(&place, "first");
     std::fs::write(place.join("a.txt"), "一半\n").unwrap();
     let s = begin_in(w, "NEW", &place);
     let item = atm_service::work::CreateItem {

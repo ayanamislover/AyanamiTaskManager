@@ -300,18 +300,19 @@ test("Windows：按地址和码连到 Mac，把任务交过去再拿回来；Mac
   await expect(row.locator(".atm-task-computer")).toHaveText("Mac mini");
   await shootAll(browser, `#project:${code}`, "09-task-list", (p) => p);
 
-  // Mac 关了：都传完了，可以关这台；这时新建的项目还没传到，就不能再这么说。点「立即同步」也不报错。
-  await mac.stop();
+  // 都传完了，可以关这台。Mac 关了以后新建的项目传不到，就不能再这么说；点「立即同步」也不报错。
+  // 先看这一句再关 Mac：前面的用例留下的会话随时会被后台收尾，那也是一处修改，Mac 关着就传不过去了。
   await page.getByRole("button", { name: "设置", exact: true }).click();
-  await expect(lamp(page)).toHaveText("对方不在线", { timeout: 20_000 });
   const delivered = desk.getByText("Mac mini 已收到全部修改，可以关掉这台电脑");
-  await expect(delivered).toBeVisible();
+  await expect(delivered).toBeVisible({ timeout: 20_000 });
+  await mac.stop();
+  await expect(lamp(page)).toHaveText("对方不在线", { timeout: 20_000 });
   await send(api, `${apiUrl}/projects`, {
     name: `Mac 关着时新建 ${worker}`,
     code: `OFF${worker}`,
     sourcePath: null,
   });
-  // 几处不写死：前面的用例留下的会话，这时候也可能正好被清理掉一个。
+  // 几处不写死：同上。
   await expect(desk.getByText(/还有 \d+ 处修改没传到 Mac mini，它连上后会自动传/u)).toBeVisible({
     timeout: 20_000,
   });

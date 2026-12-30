@@ -304,6 +304,9 @@ fn a_repository_made_after_beginning_is_handed_back() {
         );
         let s = begin(&dir);
         git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "一\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "first"]);
         std::fs::write(dir.join("a.txt"), "一半\n").unwrap();
         let progress = json!({"session": s, "task_key": w.task, "summary": "写了一半"});
         ok(&call(&w, "core", "atm_progress_add", progress));

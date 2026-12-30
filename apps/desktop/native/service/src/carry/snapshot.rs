@@ -60,6 +60,17 @@ pub(super) fn pack(carry: &Carry, e: &Errand) -> Option<GitFacts> {
         }
     };
     Some(match look(&git, remote.as_ref()) {
+        // 没有提交可以垫在下面，到那台就分不出哪些是没提交的，交回来也没法收拾。
+        Ok(seen) if seen.facts.head.is_none() && seen.facts.uncommitted > 0 => GitFacts {
+            code: Some(Carried {
+                failed: Some((
+                    "这个仓库还没有提交过".to_owned(),
+                    "先提交一次，再发一次这个 assign".to_owned(),
+                )),
+                ..Carried::default()
+            }),
+            ..seen.facts
+        },
         Ok(mut seen) => {
             if seen.facts.uncommitted > 0 || seen.away {
                 seen.facts.code = Some(carried(carry, e, &git, &seen, remote));
@@ -151,8 +162,7 @@ fn carried(carry: &Carry, e: &Errand, git: &Git, seen: &Seen, remote: Option<Rem
             };
         }
         Ok(Some((top, tip, base))) => {
-            let below = (base, seen.facts.head.is_none());
-            match wrap(carry, e, git, &top, (tip, below), remote, &left_out) {
+            match wrap(carry, e, git, &top, (tip, base), remote, &left_out) {
                 Ok(parcel) => {
                     return Carried {
                         tip: Some(parcel.tip),
@@ -222,7 +232,9 @@ fn snap(
     seen: &Seen,
     left_out: &mut Vec<String>,
 ) -> Result<Option<Made>, GitError> {
-    let facts = &seen.facts;
+    let Some(head) = seen.facts.head.as_deref() else {
+        return Ok(None);
+    };
     let places = git.line(&["rev-parse", "--show-toplevel", "--absolute-git-dir"])?;
     let (top, git_dir) = places.split_once('\n').unwrap_or((&places, ""));
     let (top, git_dir) = (PathBuf::from(top.trim()), PathBuf::from(git_dir.trim()));
@@ -233,7 +245,6 @@ fn snap(
     let _ = std::fs::remove_file(index.with_extension("lock"));
     match std::fs::copy(git_dir.join("index"), &index) {
         // 抄来的索引要保留修改时间（Windows 与 macOS 的 copy 都会）：git 靠它认出与暂存在同一秒里又改过的文件。
-        // 还没有索引（刚 init）：从空的开始。
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let _ = std::fs::remove_file(&index);
         }
@@ -266,10 +277,6 @@ fn snap(
     }
 
     // 与 HEAD 比：用户自己暂存过的密钥、大文件，换回 HEAD 里的样子（新的就是没有）。
-    let against = match &facts.head {
-        Some(_) => "HEAD".to_owned(),
-        None => git.line(&["mktree"])?,
-    };
     let raw = [
         "diff-index",
         "--cached",
@@ -277,7 +284,7 @@ fn snap(
         "-z",
         "--no-renames",
         "--no-abbrev",
-        &against,
+        "HEAD",
     ];
     let diff = list(&git, &raw)?;
     let mut fields = diff.split(|b| *b == 0);
@@ -313,30 +320,17 @@ fn snap(
             .map(|path| format!("{path}（子模块里的改动）")),
     );
 
-    let head = facts.head.as_deref();
-    let (tip, base) = match (kept, head) {
+    let (tip, base) = match kept {
         // 没有要带的改动：有那台取不到的提交就只带它们。
-        (0, Some(head)) if seen.away => (head.to_owned(), None),
-        (0, _) => return Ok(None),
-        (_, head) => {
+        0 if seen.away => (head.to_owned(), None),
+        0 => return Ok(None),
+        _ => {
             let tree = git.line(&["write-tree"])?;
             // 同样的内容得到同一个提交：时间取 HEAD 的，说明里不提是哪个任务。几个任务一起交时，那台认得出是同一份。
-            let at = match head {
-                Some(head) => git.line(&["rev-list", "--max-count=1", "--timestamp", head])?,
-                None => String::new(),
-            };
-            let at = format!(
-                "@{} +0000",
-                at.split(' ')
-                    .next()
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or("0")
-            );
-            let mut args = vec!["commit-tree", "-m", "ATM 交接快照：没提交的改动"];
-            if let Some(head) = head {
-                args.extend(["-p", head]);
-            }
-            args.push(&tree);
+            let at = git.line(&["rev-list", "--max-count=1", "--timestamp", head])?;
+            let at = format!("@{} +0000", at.split(' ').next().unwrap_or("0"));
+            let message = "ATM 交接快照：没提交的改动";
+            let args = ["commit-tree", "-m", message, "-p", head, &tree];
             let git = git
                 .clone()
                 .env("GIT_AUTHOR_NAME", "ATM")
@@ -345,7 +339,7 @@ fn snap(
                 .env("GIT_COMMITTER_NAME", "ATM")
                 .env("GIT_COMMITTER_EMAIL", "atm@localhost")
                 .env("GIT_COMMITTER_DATE", &at);
-            (git.line(&args)?, head.map(str::to_owned))
+            (git.line(&args)?, Some(head.to_owned()))
         }
     };
     let update = ["-c", "core.logAllRefUpdates=false", "update-ref"];
@@ -406,7 +400,7 @@ fn wrap(
     e: &Errand,
     git: &Git,
     top: &Path,
-    (tip, (base, unborn)): (String, (Option<String>, bool)),
+    (tip, base): (String, Option<String>),
     remote: Option<Remote>,
     left_out: &[String],
 ) -> Result<Parcel, String> {
@@ -434,7 +428,6 @@ fn wrap(
         rev: format!("{ms:012x}-{}", &digest[..12]),
         tip,
         base,
-        unborn,
         repo: top
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),

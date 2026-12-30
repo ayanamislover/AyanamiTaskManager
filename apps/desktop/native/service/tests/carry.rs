@@ -148,7 +148,7 @@ fn read(dir: &Path, name: &str) -> String {
     std::fs::read_to_string(dir.join(name)).unwrap()
 }
 
-/// 刚 `git init`、一个提交都没有：快照自己就是第一个提交，没有下面那个。
+/// 刚 `git init`、一个提交都没有：不带，请先提交一次。用户的仓库不动。
 #[test]
 fn a_repository_without_commits() {
     let d = desk("carry-unborn");
@@ -156,15 +156,11 @@ fn a_repository_without_commits() {
     d.write("b.txt", "二\n");
     git(&d.dir, &["add", "b.txt"]);
     let facts = d.pack();
-    assert_eq!((facts.head, facts.unpushed), (None, None));
-    assert!(facts.code.unwrap().tip.is_some());
-    assert_eq!(d.sent().parcel.base, None);
-    let (there, log) = d.take();
-    assert_eq!(log, "ATM 交接快照：没提交的改动");
-    assert_eq!(
-        (read(&there, "a.txt"), read(&there, "b.txt")),
-        ("一\n".into(), "二\n".into())
-    );
+    assert_eq!((facts.head, facts.uncommitted), (None, 2));
+    let (why, how) = facts.code.unwrap().failed.unwrap();
+    assert_eq!(why, "这个仓库还没有提交过");
+    assert!(how.starts_with("先提交一次"), "{how}");
+    assert_eq!(git(&d.dir, &["for-each-ref"]), "");
     assert_eq!(
         git(&d.dir, &["status", "--porcelain"]),
         "A  b.txt\n?? a.txt"

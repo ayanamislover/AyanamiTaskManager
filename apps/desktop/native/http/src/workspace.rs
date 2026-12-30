@@ -202,8 +202,7 @@ pub fn write_marker(marker: &Value) -> bool {
         return false;
     }
     // 标记只管这台电脑，不进仓库。目录自己忽略自己：登记时还不是仓库、之后才 `git init` 的也一样。
-    let _ = std::fs::write(parent.join(".gitignore"), "*\n");
-    true
+    std::fs::write(parent.join(".gitignore"), "*\n").is_ok()
 }
 
 #[cfg(test)]

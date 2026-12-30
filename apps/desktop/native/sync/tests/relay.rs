@@ -428,7 +428,9 @@ fn the_lifetime_cancels_requests_in_flight_and_after() {
     let probing = std::thread::spawn(move || a.probe());
     let getting =
         std::thread::spawn(move || b.get_document("atm1/0123456789abcdef01234567/head", None));
+    let deadline = Instant::now() + Duration::from_secs(20);
     while *seen.lock().unwrap() < 2 {
+        assert!(Instant::now() < deadline, "both requests are sent");
         std::thread::sleep(Duration::from_millis(1));
     }
     lifetime.cancel();

@@ -94,9 +94,6 @@ pub struct Parcel {
     pub tip: String,
     /// 最上面的提交是没提交的改动时，它下面的那个。
     pub base: Option<String>,
-    /// 那个仓库还没有提交过，整个快照都是没提交的改动。
-    #[serde(default)]
-    pub unborn: bool,
     /// 仓库目录叫什么：那台还没有仓库时照着建。
     pub repo: String,
     /// 那台也够得到的远端；没有就是把全部历史都装进了包里。
@@ -114,11 +111,6 @@ pub struct Remote {
 }
 
 impl Parcel {
-    /// 最上面的提交是我们做的，里面是没提交的改动。
-    fn uncommitted(&self) -> bool {
-        self.base.is_some() || self.unborn
-    }
-
     fn at_ms(&self) -> i64 {
         self.rev
             .get(..12)
@@ -338,17 +330,19 @@ impl Carry {
         read_all(&self.inbox())
     }
 
-    /// 收到的这一份怎么取。
+    /// 收到的这一份怎么取。取之前工作树要干净：还有没提交的改动时直接切换，撞上的会被 git 拒绝，没撞上的（那台已经改了名、
+    /// 删掉的）就悄悄留下来，混进取来的代码里。
     fn command(&self, p: &Parcel, repo: &Repo) -> String {
         let take = command(p, &self.in_stem(p).with_extension("bundle"), repo);
-        // 这台当初交出去的就是没提交的改动：它们还在工作树里，切换一定被拒。写成注释，三种 shell 里都不影响执行。
+        // 这台交出去过的没提交的改动，还在工作树里。
         let mine = self.outgoing().unwrap_or_default().into_iter();
-        let mine = mine.filter(|o| {
-            (&o.parcel.project, &o.parcel.task) == (&p.project, &p.task) && o.parcel.uncommitted()
-        });
-        match mine.max_by(|a, b| a.parcel.rev.cmp(&b.parcel.rev)) {
-            Some(o) => format!("{take} # {}", put_away(repo, &o.left, o.parcel.unborn)),
-            None => take,
+        let mine = mine.filter(|o| o.parcel.project == p.project && o.parcel.base.is_some());
+        let left = mine
+            .max_by(|a, b| a.parcel.rev.cmp(&b.parcel.rev))
+            .map(|o| o.left);
+        match dirty(repo, left.as_deref()) {
+            true => format!("{}。再取：{take}", put_away(repo, left.as_deref())),
+            false => take,
         }
     }
 }
@@ -399,8 +393,7 @@ fn git_in(repo: &Repo) -> String {
 /// 快照在这个仓库里取过了。只看仓库里的样子，不看任务开没开工、写没写进度：开工的先后、一次开几个，都说明不了代码取没取。
 ///
 /// 切换过去的那一刻，HEAD 到过快照，记在 reflog 里；被拒了就没有，得再跑一遍。之后分支删了、合并了、改名了都不影响。各个工作区的
-/// reflog 是分开的，在别的工作区里取的看分支：它离开了快照，或者正在哪个工作区里开着。还没有提交时没有 reflog 可看，看 HEAD
-/// 是不是指着那个分支。
+/// reflog 是分开的，在别的工作区里取的看分支：它离开了快照，或者正在哪个工作区里开着。
 fn taken(repo: &Repo, tip: &str) -> bool {
     let git = Git::new(repo.dir(), LOOK);
     let short: String = tip.chars().take(7).collect();
@@ -408,9 +401,7 @@ fn taken(repo: &Repo, tip: &str) -> bool {
     let any = |args: &[&str], is: &dyn Fn(&str) -> bool| {
         git.line(args).is_ok_and(|out| out.lines().any(is))
     };
-    let on = |at: &str| at.starts_with("refs/heads/handoff/") && at.ends_with(&format!("-{short}"));
     any(&["reflog", "show", "--format=%H", "HEAD"], &|at| at == tip)
-        || any(&["symbolic-ref", "-q", "HEAD"], &on)
         || any(
             &[
                 "for-each-ref",
@@ -442,34 +433,59 @@ fn no_repo(p: &Parcel, code: &str, session: Option<&str>) -> String {
     )
 }
 
-/// 交回来的代码切换被拒时怎么收拾。没带走的文件（`.env` 之类）不收：收了程序就跑不起来。名字在哪种 shell 里拼不进命令、
-/// 或太多时，只说要留下哪些。当初还没有提交过（`unborn`）的仓库里 git 不让 stash。
-fn put_away(repo: &Repo, left: &[String], unborn: bool) -> String {
+/// 工作树里有没提交的改动。这台交出去过的（`left` 是当初没带走、留在原地的），没跟踪的文件也算；没交出去过的只看跟踪着的，
+/// 别的是这台自己的。看不出来当作没有：撞上的 git 还会拦。
+fn dirty(repo: &Repo, left: Option<&[String]>) -> bool {
+    let untracked = match left {
+        Some(_) => "--untracked-files=all",
+        None => "--untracked-files=no",
+    };
+    // 子模块里的收不走，不算。
+    let args = [
+        "status",
+        "--porcelain",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=all",
+        untracked,
+    ];
+    let left = left.unwrap_or_default();
+    // `XY 路径`
+    let kept = |line: &str| {
+        line.get(3..)
+            .is_none_or(|path| left.iter().any(|l| l == path))
+    };
+    Git::new(repo.dir(), LOOK)
+        .run(&args, b"", 1 << 20)
+        .is_ok_and(|out| !out.text().split('\0').all(kept))
+}
+
+/// 取之前怎么把没提交的改动收起来。没带走的文件（`.env` 之类）不收：收了程序就跑不起来。名字在哪种 shell 里拼不进命令、或太多
+/// 时，只说要留下哪些。
+fn put_away(repo: &Repo, left: Option<&[String]>) -> String {
+    let git = git_in(repo);
+    let Some(left) = left else {
+        return format!("那个仓库里还有没提交的改动，先提交，或 {git} stash");
+    };
     // 外面是双引号：单引号在里面是普通字符，弯的双引号 PowerShell 也认。
     let plain = |p: &String| !p.contains(|c: char| c.is_control() || "\"“”„`$\\".contains(c));
-    let kept = || crate::work::reply::clip(&left.join("、"), 1000);
-    let (how, back) = if unborn {
-        let kept = match left.is_empty() {
-            true => String::new(),
-            false => format!("，当初没带走的留在原地：{}", kept()),
-        };
-        let how = format!("先把它们挪到仓库外面（还没有提交过，git 不让 stash{kept}）");
-        (how, "挪开的那份")
-    } else if left.len() > 20 || !left.iter().all(plain) {
-        let how = format!("先把它们 stash 起来（当初没带走的留在原地：{}）", kept());
-        (how, "这个 stash")
+    let how = if left.len() > 20 || !left.iter().all(plain) {
+        format!(
+            "stash 起来（当初没带走的留在原地：{}）",
+            crate::work::reply::clip(&left.join("、"), 1000)
+        )
     } else {
-        let mut stash = format!("先 {} stash push -u", git_in(repo));
+        let mut stash = format!("{git} stash push -u");
         if !left.is_empty() {
             stash += " -- \":/\"";
         }
         for path in left {
             stash += &format!(" \":(top,exclude,literal){path}\"");
         }
-        (stash, "这个 stash")
+        stash
     };
     format!(
-        "切换被拒：当初交出去的改动还在这里，取来的分支里已经有。{how}，再跑一遍；别提交它们。交出去之后又在这里改的不在分支里，取完从{back}里按文件拿回来"
+        "当初从这里交出去的改动还在，那台的代码里已经有，先收起来：{how}；别提交它们，交出去之后又在这里改的，取完从这个 stash 里按文件拿回来"
     )
 }
 
@@ -500,9 +516,6 @@ fn command(p: &Parcel, bundle: &Path, repo: &Repo) -> String {
             short(base, 12),
             short(&p.tip, 12)
         ));
-    } else if p.unborn {
-        // 退回「还没有提交」：分支没了，文件都还在暂存里。
-        steps.push(format!("{git} update-ref -d HEAD {}", short(&p.tip, 12)));
     }
     steps.join("; ")
 }
@@ -658,8 +671,9 @@ fn places(
     // 会话开在别的仓库里、只是带着 `project` 来看的，不算。算的是：就在登记过的仓库或目录里；这台自己建的项目，从没登记
     // 过仓库，眼前这个又不是别的项目的。
     let ours = |cwd: &str, repo: &Option<String>, theirs: bool| {
-        repo.is_none()
-            || known.iter().any(|k| k.git_common_dir == *repo)
+        known
+            .iter()
+            .any(|k| repo.is_some() && k.git_common_dir == *repo)
             || !theirs && (!settled || known.iter().any(|k| k.holds(cwd)))
     };
     let mut out = Places {
@@ -672,7 +686,7 @@ fn places(
             out.own |= *own;
             out.dirs.push(PathBuf::from(cwd));
         } else {
-            out.elsewhere = true;
+            out.elsewhere |= repo.is_some();
         }
     }
     let registered = known.iter().filter(|k| k.has_repo());
@@ -935,7 +949,6 @@ mod tests {
             rev: "0123456789ab-0123456789ab".into(),
             tip: "a".repeat(40),
             base: Some("b".repeat(40)),
-            unborn: false,
             repo: "我的 项目".into(),
             remote: Some(Remote {
                 name: "origin".into(),
@@ -952,11 +965,11 @@ mod tests {
     fn every_file_that_stayed_behind_is_accounted_for() {
         let say = |left: &[&str]| {
             let left: Vec<String> = left.iter().map(|s| (*s).to_owned()).collect();
-            put_away(&Repo::At("/Users/me/a b".into()), &left, false)
+            put_away(&Repo::At("/Users/me/a b".into()), Some(&left))
         };
-        assert!(say(&[]).contains("先 git -C \"/Users/me/a b\" stash push -u，再跑一遍"));
+        assert!(say(&[]).contains("先收起来：git -C \"/Users/me/a b\" stash push -u；"));
         let said = say(&[".env", "Bob's [x] 证书.pem"]);
-        let want = "stash push -u -- \":/\" \":(top,exclude,literal).env\" \":(top,exclude,literal)Bob's [x] 证书.pem\"，再";
+        let want = "stash push -u -- \":/\" \":(top,exclude,literal).env\" \":(top,exclude,literal)Bob's [x] 证书.pem\"；";
         assert!(said.contains(want), "{said}");
         for odd in ["a“; calc; ”", "$HOME/.env"] {
             let said = say(&[".env", odd]);
@@ -964,11 +977,8 @@ mod tests {
             assert!(said.contains(".env") && said.contains(odd), "{said}");
         }
         assert!(!say(&[".env"; 21]).contains("stash push"));
-        let said = put_away(&Repo::Here("/a".into()), &[".env".into()], true);
-        assert!(
-            said.contains("挪到仓库外面") && said.contains("留在原地：.env"),
-            "{said}"
-        );
+        // 没从这里交出去过：不替用户决定。
+        assert!(put_away(&Repo::Here("/a".into()), None).ends_with("先提交，或 git stash"));
     }
 
     #[test]

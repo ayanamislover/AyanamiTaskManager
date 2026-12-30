@@ -323,7 +323,7 @@ fn a_task_started_on_the_pc_is_finished_on_the_mac_while_the_pc_is_off() {
     let begun = ok(&mut claude, "atm_begin", json!({ "cwd": on_pc }));
     assert!(!begun["next"].to_string().contains(&task), "{begun}");
 
-    // 反过来，从一个空目录开始：Mac 上建项目，之后才 `git init`，还没有提交过就交给 PC。
+    // 反过来，从一个空目录开始：Mac 上建项目，之后才 `git init`，提交过一次，又写了一半交给 PC。
     let fresh = d.join("mac-src").join("fresh");
     std::fs::create_dir_all(&fresh).unwrap();
     let mut codex = mac.agent("codex-mcp-client");
@@ -340,8 +340,10 @@ fn a_task_started_on_the_pc_is_finished_on_the_mac_while_the_pc_is_off() {
     );
     let task = created["refs"]["1"].as_str().unwrap().to_owned();
     git(&fresh, &["init", "-q", "-b", "main"]);
-    std::fs::write(fresh.join("new.txt"), "half\n").unwrap();
+    std::fs::write(fresh.join("new.txt"), "one\n").unwrap();
     git(&fresh, &["add", "-A"]);
+    git(&fresh, &["commit", "-q", "-m", "one"]);
+    std::fs::write(fresh.join("new.txt"), "half\n").unwrap();
     ok(
         &mut codex,
         "atm_progress_add",
@@ -360,8 +362,13 @@ fn a_task_started_on_the_pc_is_finished_on_the_mac_while_the_pc_is_off() {
     let above = d.join("pc-src");
     let args = json!({ "cwd": above, "project": project });
     let begun = ok(&mut claude, "atm_begin", args);
-    let hint = begun["assigned"][0]["code"].as_str().unwrap();
-    assert!(hint.contains("allow_project_create:true"), "{begun}");
+    // 任务先到，代码随后。
+    let of = json!({ "project": project, "session": begun["session"] });
+    wait("the code has arrived too", || {
+        let brief = ok(&mut claude, "atm_brief", of.clone());
+        let hint = brief["assigned"][0]["code"].as_str().unwrap_or_default();
+        hint.contains("allow_project_create:true")
+    });
     let here = above.join("fresh");
     std::fs::create_dir_all(&here).unwrap();
     git(&here, &["init", "-q", "-b", "main"]);
@@ -373,11 +380,12 @@ fn a_task_started_on_the_pc_is_finished_on_the_mac_while_the_pc_is_off() {
     terminal(&here, command);
     let got = std::fs::read_to_string(here.join("new.txt")).unwrap();
     assert_eq!(got.replace("\r\n", "\n"), "half\n");
-    // 仍然一次都没提交过；两台各有自己的项目标记，都不在代码里。
+    // 仍然没提交；两台各有自己的项目标记，都不在代码里。
     for place in [&fresh, &here] {
         let status = git(place, &["status", "--porcelain", "--branch"]);
-        assert!(status.starts_with("## No commits yet on "), "{status}");
-        assert!(status.ends_with("\nA  new.txt\n"), "{status}");
+        assert_eq!(status.lines().count(), 2, "{status}");
+        assert!(status.ends_with(" new.txt\n"), "{status}");
+        assert_eq!(git(place, &["ls-files"]), "new.txt\n");
         assert!(place.join(".ayanami-task/project.json").exists());
     }
 }
