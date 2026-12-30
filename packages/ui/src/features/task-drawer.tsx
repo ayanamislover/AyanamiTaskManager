@@ -295,6 +295,7 @@ export function TaskDrawer({
                   status: task.status,
                   claimedBySessionId: task.claimedBySessionId,
                   claimLeaseUntil: task.claimLeaseUntil,
+                  assignedTo: task.assignedTo,
                 }}
                 notify={notify}
               />

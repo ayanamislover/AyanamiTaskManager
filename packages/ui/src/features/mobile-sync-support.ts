@@ -427,11 +427,14 @@ export type DispatchableTask = {
   status: string;
   claimedBySessionId?: unknown;
   claimLeaseUntil?: unknown;
+  /** 归哪台电脑（ADR-021 §3）。 */
+  assignedTo?: { here: boolean } | null;
 };
 
-/** §6：任务必须是 READY 或 BACKLOG，且没有有效领取（租约过期的领取不算）。 */
+/** §6：任务必须是 READY 或 BACKLOG，没有归别的电脑，且没有有效领取（租约过期的领取不算）。 */
 export function taskAcceptsDispatch(task: DispatchableTask, now = Date.now()): boolean {
   if (task.status !== "READY" && task.status !== "BACKLOG") return false;
+  if (task.assignedTo && !task.assignedTo.here) return false;
   if (typeof task.claimedBySessionId !== "string" || !task.claimedBySessionId) return true;
   const lease = typeof task.claimLeaseUntil === "string" ? Date.parse(task.claimLeaseUntil) : NaN;
   return Number.isFinite(lease) && lease <= now;

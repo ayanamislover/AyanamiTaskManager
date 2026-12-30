@@ -233,6 +233,13 @@ describe("派单", () => {
       ),
     ).toBe(true);
     expect(taskAcceptsDispatch({ status: "READY", claimedBySessionId: "s1" }, NOW)).toBe(false);
+    // 归别的电脑的，服务端不派；第一台电脑的机器号是 0。
+    const on = (site: number, here: boolean) => ({
+      status: "READY",
+      assignedTo: { site, name: "Mac mini", here },
+    });
+    expect(taskAcceptsDispatch(on(0, false), NOW)).toBe(false);
+    expect(taskAcceptsDispatch(on(0, true), NOW)).toBe(true);
   });
 
   it("同一任务取最近一次派单；运行中才加快刷新", () => {

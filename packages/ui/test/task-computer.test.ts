@@ -10,6 +10,7 @@ import {
   TaskHolder,
   type TaskComputer,
 } from "../src/features/task-computer.js";
+import { TaskDrawer } from "../src/features/task-drawer.js";
 import { i18nFor, LanguageProvider, type LanguageState } from "../src/i18n/index.js";
 import { CJK } from "./i18n-guard.js";
 
@@ -17,13 +18,17 @@ import { CJK } from "./i18n-guard.js";
 const MAC: TaskComputer = { site: 0, name: "Mac mini", here: false };
 const PC: TaskComputer = { site: 1, name: "Study-PC", here: true };
 
-function render(element: ReactElement, lang: "zh-CN" | "en" = "zh-CN"): string {
+function render(
+  element: ReactElement,
+  lang: "zh-CN" | "en" = "zh-CN",
+  queryClient = new QueryClient(),
+): string {
   const language: LanguageState = { preference: lang, resolved: lang, source: "preference" };
   return renderToStaticMarkup(
     createElement(
       LanguageProvider,
       { bridge: { language } },
-      createElement(QueryClientProvider, { client: new QueryClient() }, element),
+      createElement(QueryClientProvider, { client: queryClient }, element),
     ),
   );
 }
@@ -76,6 +81,40 @@ describe("任务归哪台电脑", () => {
     expect(labels(handover([MAC, PC], MAC))).toEqual(["拿回本机"]);
     const laptop = { site: 2, name: "Laptop", here: false };
     expect(labels(handover([MAC, PC, laptop]))).toEqual(["交给 Mac mini", "交给 Laptop"]);
+  });
+
+  it("抽屉里：归别的电脑的任务不给「交给 Claude」，服务端一定会拒绝", () => {
+    const drawer = (assignedTo: TaskComputer | null) => {
+      const queryClient = new QueryClient();
+      queryClient.setQueryData(["dispatch-status"], { enabled: true, runs: [] });
+      queryClient.setQueryData(["task", "ATM", "ATM-T-1", "full"], {
+        title: "任务",
+        status: "READY",
+        phase: "READY",
+        checklist: [],
+        relations: [],
+        acceptance: [],
+        computers: [MAC, PC],
+        assignedTo,
+      });
+      return labels(
+        render(
+          createElement(TaskDrawer, {
+            client: { tasks: {}, projects: {} } as unknown as AyanamiClient,
+            project: "ATM",
+            taskKey: "ATM-T-1",
+            close: vi.fn(),
+            notify: vi.fn(),
+          }),
+          "zh-CN",
+          queryClient,
+        ),
+      );
+    };
+    expect(drawer(null)).toEqual(expect.arrayContaining(["交给 Claude", "交给 Mac mini"]));
+    const away = drawer(MAC);
+    expect(away).toContain("拿回本机");
+    expect(away).not.toContain("交给 Claude");
   });
 
   it("英文里没有中文", () => {
