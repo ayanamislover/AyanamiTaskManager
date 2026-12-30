@@ -5,63 +5,76 @@
 //!
 //! 压缩过的文件一旦以写方式打开就会整份解压回去，所以只用在写完就不再改的文件上，并放在刷盘之后。
 
-use std::fs::OpenOptions;
-use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+#[cfg(windows)]
+pub(crate) use wof::compact_in_place;
 
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_PROVIDER_COMPRESSION_XPRESS16K, WOF_PROVIDER_FILE,
-};
-use windows_sys::Win32::System::IO::DeviceIoControl;
-use windows_sys::Win32::System::Ioctl::{
-    FILE_PROVIDER_CURRENT_VERSION, FILE_PROVIDER_EXTERNAL_INFO_V1, FSCTL_SET_EXTERNAL_BACKING,
-    WOF_CURRENT_VERSION, WOF_EXTERNAL_INFO,
-};
-
-#[repr(C)]
-struct Request {
-    wof: WOF_EXTERNAL_INFO,
-    file: FILE_PROVIDER_EXTERNAL_INFO_V1,
+/// 别的系统不压：只是省磁盘，备份照旧是完整的。
+#[cfg(not(windows))]
+pub(crate) fn compact_in_place(_path: &std::path::Path) -> bool {
+    false
 }
 
-/// 就地压缩一个写完的文件。做不到（不是 NTFS、压了不省地方、系统关了这项功能）就保持原样：
-/// 只是省磁盘，不能成为备份失败的理由。返回是否压缩了。
-pub(crate) fn compact_in_place(path: &Path) -> bool {
-    let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
-        return false;
+#[cfg(windows)]
+mod wof {
+    use std::fs::OpenOptions;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_PROVIDER_COMPRESSION_XPRESS16K, WOF_PROVIDER_FILE,
     };
-    let request = Request {
-        wof: WOF_EXTERNAL_INFO {
-            Version: WOF_CURRENT_VERSION,
-            Provider: WOF_PROVIDER_FILE,
-        },
-        file: FILE_PROVIDER_EXTERNAL_INFO_V1 {
-            Version: FILE_PROVIDER_CURRENT_VERSION,
-            Algorithm: FILE_PROVIDER_COMPRESSION_XPRESS16K,
-            Flags: 0,
-        },
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{
+        FILE_PROVIDER_CURRENT_VERSION, FILE_PROVIDER_EXTERNAL_INFO_V1, FSCTL_SET_EXTERNAL_BACKING,
+        WOF_CURRENT_VERSION, WOF_EXTERNAL_INFO,
     };
-    let mut returned = 0u32;
-    // SAFETY: 句柄在调用期间有效；输入缓冲区是上面这个 `repr(C)` 结构，长度如实；没有输出缓冲区。
-    let done = unsafe {
-        DeviceIoControl(
-            file.as_raw_handle(),
-            FSCTL_SET_EXTERNAL_BACKING,
-            (&raw const request).cast(),
-            size_of::<Request>() as u32,
-            std::ptr::null_mut(),
-            0,
-            &mut returned,
-            std::ptr::null_mut(),
-        )
-    };
-    done != 0 && file.sync_all().is_ok()
+
+    #[repr(C)]
+    struct Request {
+        wof: WOF_EXTERNAL_INFO,
+        file: FILE_PROVIDER_EXTERNAL_INFO_V1,
+    }
+
+    /// 就地压缩一个写完的文件。做不到（不是 NTFS、压了不省地方、系统关了这项功能）就保持原样：
+    /// 只是省磁盘，不能成为备份失败的理由。返回是否压缩了。
+    pub(crate) fn compact_in_place(path: &Path) -> bool {
+        let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
+            return false;
+        };
+        let request = Request {
+            wof: WOF_EXTERNAL_INFO {
+                Version: WOF_CURRENT_VERSION,
+                Provider: WOF_PROVIDER_FILE,
+            },
+            file: FILE_PROVIDER_EXTERNAL_INFO_V1 {
+                Version: FILE_PROVIDER_CURRENT_VERSION,
+                Algorithm: FILE_PROVIDER_COMPRESSION_XPRESS16K,
+                Flags: 0,
+            },
+        };
+        let mut returned = 0u32;
+        // SAFETY: 句柄在调用期间有效；输入缓冲区是上面这个 `repr(C)` 结构，长度如实；没有输出缓冲区。
+        let done = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_SET_EXTERNAL_BACKING,
+                (&raw const request).cast(),
+                size_of::<Request>() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        done != 0 && file.sync_all().is_ok()
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
     use windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW;
 
     fn on_disk(path: &Path) -> u64 {

@@ -168,6 +168,8 @@ pub struct Service {
     pub(crate) metrics_lock: std::sync::Mutex<()>,
     /// 加密密钥库的钥匙（ADR-020；[`crate::vault::Vault`]）。没接时密钥库的入口都是 `VAULT_UNAVAILABLE`。
     pub(crate) vault: Option<std::sync::Arc<crate::vault::Vault>>,
+    /// 叫醒多台电脑同步（[`crate::sites`]）。
+    pub(crate) sync_soon: std::sync::Mutex<Option<crate::sites::SyncSoon>>,
 }
 
 /// 见 [`Service::set_after_commit_read_fault`]：参数是读的位置（`knowledge.result`、`mutation.ack`）。
@@ -196,6 +198,7 @@ impl Service {
             metrics_sink: Default::default(),
             metrics_lock: Default::default(),
             vault: None,
+            sync_soon: Default::default(),
         }
     }
 

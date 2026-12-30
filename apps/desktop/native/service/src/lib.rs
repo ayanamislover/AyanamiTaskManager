@@ -26,6 +26,7 @@ pub mod review_dispatch;
 pub(crate) mod review_rounds;
 pub mod session;
 pub mod settings;
+pub mod sites;
 pub mod sync_project;
 pub mod sync_state;
 pub mod ui;
