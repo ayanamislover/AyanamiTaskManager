@@ -168,6 +168,10 @@ fn a_repository_without_commits() {
     // 一个文件都没有：没有要带的。
     let empty = desk("carry-empty");
     assert_eq!(empty.pack().code, None);
+    // Finder 写的不算改动：不说「有改动没提交」。
+    empty.write(".DS_Store", "Finder");
+    let facts = empty.pack();
+    assert_eq!((facts.uncommitted, facts.code), (0, None));
 }
 
 /// 合并到一半有冲突：文件现在的内容（带冲突标记）过去，说清合并的状态没有；这台的合并原样能接着做。

@@ -111,6 +111,13 @@ pub struct Remote {
 }
 
 impl Parcel {
+    /// 能写进命令的远端地址。它是那台来的：引号圈不住的、会被当成选项的不要。
+    fn url(&self) -> Option<&str> {
+        let bad = |c: char| c.is_control() || QUOTES.contains(c);
+        let url = self.remote.as_ref()?.url.as_str();
+        (!url.starts_with('-') && !url.contains(bad)).then_some(url)
+    }
+
     fn at_ms(&self) -> i64 {
         self.rev
             .get(..12)
@@ -330,12 +337,31 @@ impl Carry {
     /// 收到的这一份怎么取。取之前工作树要干净：还有没提交的改动时直接切换，撞上的会被 git 拒绝，没撞上的（那台已经改了名、
     /// 删掉的）就悄悄留下来，混进取来的代码里。只看工作树现在的样子，不看是不是从这里交出去的：那条记录会过期。
     fn command(&self, p: &Parcel, repo: &Path) -> String {
-        let take = command(p, &self.in_stem(p).with_extension("bundle"), repo);
-        let first = [put_away(p, repo), stays_behind(p, repo)];
-        let first: Vec<String> = first.into_iter().flatten().collect();
-        match first.is_empty() {
-            true => take,
-            false => format!("{}。再取：{take}", first.join("。")),
+        let git = Git::new(repo, LOOK);
+        let mut take = command(p, &self.in_stem(p).with_extension("bundle"), repo);
+        // 那台后来才有的远端，这里还没有：只写 fetch 什么也取不来。
+        if p.needs_remote
+            && git.line(&["remote"]).is_ok_and(|names| names.is_empty())
+            && let Some(url) = p.url()
+        {
+            let add = format!("{} remote add origin {}", git_in(repo), quote(url));
+            take = format!("{add}; {take}");
+        }
+        // 现在的分支上有、取来的那一份里没有的提交，切过去以后留在原来的分支上：取完列出来。取之前比不了，那台的新提交这里还没有。
+        let branch = git.line(&["symbolic-ref", "-q", "--short", "HEAD"]);
+        let plain = |b: &String| !b.contains(|c: char| c == '%' || QUOTES.contains(c));
+        let born = git.line(&["rev-parse", "-q", "--verify", "HEAD"]).is_ok();
+        if let Some(branch) = branch.ok().filter(plain).filter(|_| born) {
+            take += &format!(
+                "; {} --no-pager log --max-count=5 {} {}",
+                git_in(repo),
+                quote(&format!("--format=only on {branch}: %h %s")),
+                quote(&format!("HEAD..{branch}")),
+            );
+        }
+        match put_away(p, repo) {
+            Some(first) => format!("{first}。再取：{take}"),
+            None => take,
         }
     }
 }
@@ -371,25 +397,41 @@ fn git_in(repo: &Path) -> String {
 /// 工作区、那个分支后来删了也还在。
 const TAKEN: &str = "refs/atm/taken";
 
-/// 快照在这个仓库里取过了。只看仓库里记着的，不看任务开没开工、写没写进度：开工的先后、一次开几个，都说明不了代码取没取。
+/// 快照取过了没有。只看仓库里记着的，不看任务开没开工、写没写进度：开工的先后、一次开几个，都说明不了代码取没取。
 ///
 /// 没照着整条命令做、自己切换过去的，看 HEAD 到没到过；被拒了就没有，得再跑一遍。本来就有的提交也算。
 fn taken(git: &Git, tip: &str) -> bool {
-    [TAKEN, "HEAD"].iter().any(|at| {
-        git.line(&["reflog", "show", "--format=%H", at])
-            .is_ok_and(|out| out.lines().any(|at| at == tip))
-    })
+    reached(git, "HEAD", tip) || reached(git, TAKEN, tip)
+}
+
+fn reached(git: &Git, name: &str, tip: &str) -> bool {
+    git.line(&["reflog", "show", "--format=%H", name])
+        .is_ok_and(|out| out.lines().any(|at| at == tip))
+}
+
+/// 不是在眼前这个工作区里取的，而那一个还在：说清在哪。几个任务带着同一份代码来、各在各的工作区里做时，后一个就靠它。
+fn taken_elsewhere(git: &Git, tip: &str) -> Option<String> {
+    if reached(git, "HEAD", tip) {
+        return None;
+    }
+    let short: String = tip.chars().take(7).collect();
+    let args = [
+        "for-each-ref",
+        "--format=%(refname:short) %(worktreepath)",
+        &format!("refs/heads/handoff/*-{short}"),
+    ];
+    let found = git.line(&args).ok()?;
+    let mut found = found.lines().filter_map(|l| l.split_once(' '));
+    let (branch, dir) = found.find(|(_, dir)| !dir.is_empty())?;
+    Some(format!(
+        "代码在这台上取过了，在 {dir}（分支 {branch}）：要用就到那里接着做"
+    ))
 }
 
 /// 这台上找不到这个项目的仓库：不替 Agent 猜该建在哪、已有的同名目录是不是它，请它准备好，再在里面 `atm_begin`。那一次把目录
 /// 登记下来，以后都认得。带上原来的会话：已经开了工的，任务还在它名下。
 fn no_repo(p: &Parcel, code: &str, session: Option<&str>) -> String {
-    // 地址是那台来的：引号圈不住的、会被当成选项的，不写进命令。
-    let plain = |url: &&str| {
-        !url.starts_with('-') && !url.contains(|c: char| c.is_control() || QUOTES.contains(c))
-    };
-    let url = p.remote.as_ref().map(|r| r.url.as_str()).filter(plain);
-    let make = match url {
+    let make = match p.url() {
         Some(url) => format!("git clone {}", quote(url)),
         None => format!(
             "新建一个空目录（那台上叫 {}），在里面 git init",
@@ -405,7 +447,7 @@ fn no_repo(p: &Parcel, code: &str, session: Option<&str>) -> String {
 /// 工作树里有没提交的改动时，取之前怎么收起来。没跟踪的也算；交出去时不会带的（`.env` 之类）留在原地：收了程序就跑不起来。名字在哪种
 /// shell 里拼不进命令、或太多时，只说要留下哪些。
 ///
-/// 这些改动那台是不是已经有，这里说不准（交出去之后又改的、另一个任务的就没有），所以收好以后请它自己对一下。
+/// 这些改动是什么，这里说不准：多半是当初交出去的那些，也可能是交出去以后又改的、另一个任务的。所以说清各该怎么办。
 fn put_away(p: &Parcel, repo: &Path) -> Option<String> {
     let git = git_in(repo);
     let Ok(left) = snapshot::loose(&Git::new(repo, LOOK)) else {
@@ -433,21 +475,8 @@ fn stash(git: &str, key: &str, left: &[String]) -> String {
         }
     }
     format!(
-        "工作树里有没提交的改动，先收起来：{how}；别提交它们，取来的代码里多半已经有了。取完对一下名叫 {name} 的 stash，只有这里才有的再拿回来"
+        "工作树里有没提交的改动：是这台上另一个任务的，先提交在它自己的分支上；其余的先收起来：{how}。取完看一眼名叫 {name} 的 stash（{git} stash show -u），只拿回交出去以后又在这里改的，那台改掉、改名、删掉的不要拿回来"
     )
-}
-
-/// 现在的分支上有、取来的那一份里没有的提交：切过去以后它们留在原来的分支上，要说一声。
-fn stays_behind(p: &Parcel, repo: &Path) -> Option<String> {
-    let git = Git::new(repo, LOOK);
-    let theirs = p.base.as_deref().unwrap_or(&p.tip);
-    // 这里没有那个提交就比不出来。
-    let more = git.line(&["rev-list", "--max-count=1", "HEAD", "--not", theirs]);
-    more.ok().filter(|out| !out.is_empty())?;
-    let branch = git.line(&["symbolic-ref", "-q", "--short", "HEAD"]).ok()?;
-    Some(format!(
-        "{branch} 上有取来的那一份里没有的提交：切过去以后它们还在 {branch} 上，要一起用就再合并"
-    ))
 }
 
 /// 一条命令把代码取成与那台一样的状态：一个新分支，没提交的改动仍然没提交（都已暂存）。
@@ -543,11 +572,11 @@ pub(crate) fn to_take(
         return Ok(None);
     };
     let repo = places(c, project, session, None, None)?.repo();
-    if repo
-        .as_deref()
-        .is_some_and(|repo| taken(&Git::new(repo, LOOK), &n.tip))
-    {
-        return Ok(None);
+    if let Some(repo) = &repo {
+        let git = Git::new(repo, LOOK);
+        if taken(&git, &n.tip) {
+            return Ok(taken_elsewhere(&git, &n.tip));
+        }
     }
     let carry = Carry::at(Path::new(c.path().unwrap_or_default()));
     let mut received = carry.received().unwrap_or_default().into_iter();
@@ -603,7 +632,8 @@ fn in_repo(dir: &Path) -> bool {
         .is_ok()
 }
 
-/// 依次是：调用方自己的会话、领着任务的会话、最后写过进度的会话（只认这台电脑的），再是项目登记过的目录里现在有仓库的。
+/// 依次是：领着任务的会话、最后给它写过进度的会话、调用方自己的会话（只认这台电脑的），再是项目登记过的目录里现在有仓库的。活多半在
+/// 前两个那里：来说一声「交出去」的，可能是在另一个工作区里新开的会话。
 fn places(
     c: &Connection,
     project: &str,
@@ -616,7 +646,7 @@ fn places(
     let sessions: Vec<(String, Option<String>, bool)> = c
         .prepare_cached(
             "WITH who(rank, id) AS (
-               VALUES (0, ?2), (1, ?3), (2, (SELECT session_id FROM progress_updates
+               VALUES (2, ?2), (0, ?3), (1, (SELECT session_id FROM progress_updates
                                               WHERE project_id = ?1 AND work_item_id = ?4 AND session_id IS NOT NULL
                                               ORDER BY created_at DESC, id DESC LIMIT 1))
              )
@@ -944,10 +974,10 @@ mod tests {
             let left: Vec<String> = left.iter().map(|s| (*s).to_owned()).collect();
             stash("git -C \"/Users/me/a b\"", "ATM-T-1", &left)
         };
-        let bare = "先收起来：git -C \"/Users/me/a b\" stash push -u -m \"atm ATM-T-1\"；";
+        let bare = "先收起来：git -C \"/Users/me/a b\" stash push -u -m \"atm ATM-T-1\"。取完";
         assert!(say(&[]).contains(bare));
         let said = say(&[".env", "Bob's [x] 证书.pem"]);
-        let want = "-m \"atm ATM-T-1\" -- \":/\" \":(top,exclude,literal).env\" \":(top,exclude,literal)Bob's [x] 证书.pem\"；";
+        let want = "-m \"atm ATM-T-1\" -- \":/\" \":(top,exclude,literal).env\" \":(top,exclude,literal)Bob's [x] 证书.pem\"。取完";
         assert!(said.contains(want), "{said}");
         for odd in ["a“; calc; ”", "$HOME/.env"] {
             let said = say(&[".env", odd]);

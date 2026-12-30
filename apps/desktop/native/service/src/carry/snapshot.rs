@@ -136,7 +136,7 @@ fn look(git: &Git, remote: Option<&Remote>) -> Result<Seen, GitError> {
     let facts = GitFacts {
         branch,
         head,
-        uncommitted: changed(&status).count(),
+        uncommitted: changed(&status).filter(|line| !litter(line)).count(),
         unpushed,
         code: None,
         dir: None,
@@ -225,7 +225,7 @@ fn secret(name: &str) -> bool {
 
 /// Finder 随手写的，不是谁的改动。
 fn litter(path: &str) -> bool {
-    path.rsplit('/').next() == Some(".DS_Store")
+    path.rsplit(['/', ' ']).next() == Some(".DS_Store")
 }
 
 /// 工作树里有没有没提交的改动；有的话，收的时候哪些要留在原地：交出去时不会带的那些。

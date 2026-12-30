@@ -132,8 +132,12 @@ impl GitFacts {
             [] => "代码".to_owned(),
             missing => missing.join("、"),
         };
+        let stay = match self.uncommitted {
+            0 => "",
+            _ => "。原件还留在这个工作树里，不在这里接着做就 stash 起来",
+        };
         Some(format!(
-            "{what}随任务带过去（{} KB，来自 {dir}）：那台收到之前别关机",
+            "{what}随任务带过去（{} KB，来自 {dir}）：那台收到之前别关机{stay}",
             code.size.div_ceil(1024)
         ))
     }

@@ -496,6 +496,7 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
         assert!(b["currentTask"].get("code").is_none(), "said once: {b}");
         let out = run(shell, &there, &command);
         assert_eq!(files(&there), want, "{name}: {out}");
+        assert!(!out.contains("fatal"), "{name}: {out}");
         // 没提交的仍然没提交，最上面是原来那个提交。
         assert_eq!(
             git(&there, &["log", "--format=%s"]),
@@ -633,11 +634,12 @@ fn only_what_the_remote_lacks_is_sent() {
     );
     assert_eq!(stash, want);
     std::fs::remove_file(mine).unwrap();
+    // 这台的仓库还没有远端（交过一次以后，那台才发布上去的）：命令自己加上。
+    git(&clone, &["remote", "remove", "origin"]);
     let command = code(&t.mac, &sm);
-    assert!(
-        command.starts_with(&(fetch(&clone) + "--all --no-auto-gc; ")),
-        "{command}"
-    );
+    let git_c = format!("git -C {}", slashed(&clone));
+    let want = format!("{git_c} remote add origin \"{url}\"; {git_c} fetch --all --no-auto-gc; ");
+    assert!(command.starts_with(&want), "{command}");
     assert!(!command.contains("update-ref HEAD"), "{command}");
     let (_, shell) = &shells()[0];
     let out = run(shell, &clone, &command);
@@ -760,7 +762,7 @@ fn settle(w: &World, said: &str) -> PathBuf {
 /// 当初交出去的改动还在：先收起来的那条命令，和收好以后取代码的命令。
 fn put_away_first(said: &str) -> (&str, &str) {
     let (_, rest) = said.split_once("先收起来：").expect(said);
-    let (stash, rest) = rest.split_once("；别提交它们").unwrap();
+    let (stash, rest) = rest.split_once("。取完看一眼").unwrap();
     (stash, rest.split_once("。再取：").unwrap().1)
 }
 
@@ -1297,8 +1299,33 @@ fn code_taken_in_a_linked_worktree_counts() {
         let (_, shell) = &shells()[0];
         let out = run(shell, &linked, &there);
         assert_eq!(files(&linked), files(&dir), "{out}");
-        assert_eq!(take(&t.mac, &t.key, Some(&sm)), None, "{commits}");
+        // 在那个工作区里不再提；从别处问，说得出在哪。
+        let common = clone.join(".git");
+        let a = begin_in_repo(&t.mac, &linked, Some(&common));
+        assert_eq!(take(&t.mac, &t.key, Some(&a)), None, "{commits}");
+        let said = take(&t.mac, &t.key, Some(&sm)).unwrap();
+        assert!(
+            said.starts_with("代码在这台上取过了")
+                && said.contains(&*slashed(&linked).replace('"', "")),
+            "{said}"
+        );
         if !commits {
+            // 在那里接着做、没提交，另一个会话来说「交回去」：带走的是那里的。
+            patch(&t.mac, &a, &t.key, Operation::Start);
+            std::fs::write(linked.join("a.txt"), "接着做\n").unwrap();
+            let progress = atm_service::memory::ProgressRequest::task(&t.key, "写了一段");
+            let done = t.mac.service.add_progress(&agent(), &target(&a), progress);
+            done.unwrap();
+            patch(&t.mac, &a, &t.key, Operation::Release);
+            let r = hand(
+                &t.mac,
+                &begin_in_repo(&t.mac, &clone, Some(&common)),
+                &t.key,
+                PC,
+            );
+            let said = r["code"].as_str().unwrap();
+            assert!(said.contains(&*linked.display().to_string()), "{r}");
+            t.sync();
             commit(&linked, "接着做");
         }
     }
@@ -1338,7 +1365,7 @@ fn code_taken_in_a_linked_worktree_counts() {
     assert!(said.contains(&*other.display().to_string()), "{r}");
 }
 
-/// 先后交的两个任务，各是各的一份：取第二份会把第一份的成果留在原来的分支上，交回时另一个分支上的提交带不走，没取过的也不冒充，
+/// 先后交的两个任务，各是各的一份：交回时另一个分支上的提交带不走，没取过的也不冒充，取另一份时原来分支上的提交留在那里，
 /// 都说一声。
 #[test]
 fn two_tasks_handed_over_at_different_times() {
@@ -1361,13 +1388,6 @@ fn two_tasks_handed_over_at_different_times() {
     assert_eq!(files(&place), files(&dir));
     commit(&place, "晚上的做完了");
     let on = git(&place, &["symbolic-ref", "--short", "HEAD"]);
-    let said = take(&t.mac, &t.key, Some(&sm)).unwrap();
-    let want = format!("{on} 上有取来的那一份里没有的提交：");
-    assert!(
-        said.starts_with(&want) && said.contains(&format!("。再取：{}", fetch(&place))),
-        "{said}"
-    );
-
     let r = hand(&t.mac, &sm, &second, PC);
     assert!(r["code"].is_string() && r.get("warning").is_none(), "{r}");
     std::fs::write(place.join("c.txt"), "接着写\n").unwrap();
@@ -1378,6 +1398,25 @@ fn two_tasks_handed_over_at_different_times() {
     let r = hand(&t.mac, &sm, &second, PC);
     let warning = r["warning"].as_str().unwrap();
     assert!(warning.contains(&format!("分支 {on} 上的提交")), "{r}");
+
+    // 切过去以后，原来分支上多出来的提交列得出来：那台的新提交这里还没有，取之前比不了。
+    commit(&place, "mine stays");
+    commit(&dir, "PC 又做完一段");
+    std::fs::write(dir.join("a.txt"), "再来一份\n").unwrap();
+    let last = t.pc.seed_task("PA", "第三个");
+    hand(&t.pc, &s, &last, MAC);
+    t.sync();
+    let command = take(&t.mac, &last, Some(&sm)).unwrap();
+    for (name, shell) in &all {
+        undo(&place);
+        git(&place, &["switch", "-q", "别处"]);
+        let out = run(shell, &t.mac.dir, &command);
+        assert!(
+            out.contains("only on ") && out.contains("mine stays"),
+            "{name}: {out}"
+        );
+    }
+    assert_eq!(files(&place), files(&dir));
 }
 
 /// 同步来的项目，开工以后才 `git init`，也没写过进度：说不准是不是它的仓库，不带，但要说一声。
