@@ -165,6 +165,29 @@ fn numbers_left_from_the_previous_space_are_never_taken_again() {
     assert_eq!(next(&mut c, "record"), 3);
 }
 
+/// 时间戳接着上一个空间的走：见过的版本比本机的钟还新（对方的钟快）时，新空间里的修改也不会反而更旧。
+#[test]
+fn versions_in_the_new_space_are_newer_than_any_seen_before() {
+    let mut c = world("rejoin-clock");
+    enter(&mut c, "0123456789abcdef01234567", 0);
+    tx(&mut c, lifecycle::leave);
+    let hlc: String = c
+        .query_row("SELECT hlc FROM sync_space", [], |r| r.get(0))
+        .unwrap();
+    // 高 48 位是毫秒：快一个小时。
+    let ahead = format!(
+        "{:016x}",
+        u64::from_str_radix(&hlc, 16).unwrap() + (3_600_000 << 16)
+    );
+    c.execute("UPDATE sync_space SET hlc = ?1", [&ahead])
+        .unwrap();
+    enter(&mut c, NEW_SPACE, 0);
+    let sent = ops(&c).len();
+    write(&mut c, "UPDATE work_items SET title = 'x' WHERE id = 'W1'");
+    let (r, _, _) = l(op(&ops(&c)[sent..], "wic", &json!("W1")).unwrap());
+    assert!(r.as_str() > ahead.as_str(), "{r} vs {ahead}");
+}
+
 /// 从没同步过的库：没有上一个身份，机器号从 0 起，取号不变。
 #[test]
 fn a_computer_that_never_synced_starts_from_zero() {

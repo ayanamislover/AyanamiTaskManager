@@ -142,17 +142,21 @@ struct ToLan {
 
 impl ToLan {
     fn resolve(name: &str) -> Option<IpAddr> {
-        let mut found: Vec<IpAddr> = (name, LAN_PORT)
-            .to_socket_addrs()
-            .ok()?
-            .map(|a| a.ip().to_canonical())
+        let found = (name, LAN_PORT).to_socket_addrs().ok()?;
+        Self::pick(found.map(|a| a.ip()))
+    }
+
+    /// 只要局域网里的，IPv4 优先。
+    fn pick(found: impl Iterator<Item = IpAddr>) -> Option<IpAddr> {
+        let mut near: Vec<IpAddr> = found
+            .map(|ip| ip.to_canonical())
             // 链路本地的 IPv6 要带网卡号，写不进 URL。
             .filter(|ip| {
                 is_lan_ip(*ip) && !matches!(ip, IpAddr::V6(a) if a.is_unicast_link_local())
             })
             .collect();
-        found.sort_by_key(|ip| ip.is_ipv6());
-        found.first().copied()
+        near.sort_by_key(IpAddr::is_ipv6);
+        near.first().copied()
     }
 }
 
@@ -678,6 +682,13 @@ mod tests {
             }
         );
         assert!(lock(&sent.0).is_empty());
+        let pick = |ips: &[&str]| ToLan::pick(ips.iter().map(|ip| ip.parse().unwrap()));
+        assert_eq!(pick(&["8.8.8.8", "2001:db8::1", "fe80::1"]), None);
+        assert_eq!(
+            pick(&["2001:db8::1", "fd00::2", "8.8.8.8", "192.168.1.5"]),
+            "192.168.1.5".parse().ok()
+        );
+        assert_eq!(pick(&["2001:db8::1", "fd00::2"]), "fd00::2".parse().ok());
         get("http://localhost:8790/x?y=1");
         get("http://192.168.1.20:8790/x");
         get("https://relay.example.com/x");

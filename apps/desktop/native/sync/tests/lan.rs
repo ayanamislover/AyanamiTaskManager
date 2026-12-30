@@ -133,6 +133,14 @@ fn a_pc_connects_to_the_mac_and_they_take_turns() {
         "{idle:?}"
     );
 
+    assert!(
+        !wire
+            .since(0)
+            .iter()
+            .any(|(_, url)| url.ends_with("/apps/atm")),
+        "the storage used is only asked of a relay with limits"
+    );
+
     let (sm, sp) = (m.status(&user()).unwrap(), p.status(&user()).unwrap());
     assert_eq!(peers(&sm), [(0, "台式机".into(), true)], "{sm}");
     assert_eq!(peers(&sp), [(1, "Mac".into(), true)], "{sp}");
@@ -698,6 +706,37 @@ fn switching_between_the_relay_and_the_lan_keeps_everything() {
         .unwrap();
     assert_eq!(tasks(&mac, "PA"), tasks(&pc, "PA"));
     assert_eq!(titles(&mac, "PA").len(), 4);
+}
+
+/// 两台以前各自是别的空间里的 0 号：主机拿回 0 号，连过来的那台另取一个；两边的编号不相撞。
+#[test]
+fn two_computers_that_both_were_number_zero_do_not_share_it() {
+    let (mac, pc) = (
+        world("lan-zero-mac", &[]),
+        world("lan-zero-pc", &[("PA", "PA", true)]),
+    );
+    for (w, name) in [(&mac, "Mac"), (&pc, "台式机")] {
+        let relay = MemoryRelay::new(false);
+        let d = desk_with(w, name, Arc::new(relay), MANUAL, None);
+        d.enable(&user(), RELAY_URL, TOKEN, None).unwrap();
+        d.leave(&user()).unwrap();
+    }
+    let (m, p) = (
+        desk(&mac, "Mac", &Wire::new()),
+        desk(&pc, "台式机", &Wire::new()),
+    );
+    pc.seed_task("PA", "PC 的");
+    let (_, _, joined) = pair(&mac, &m, &p);
+    assert_eq!(joined["site"], 1, "{joined}");
+    assert_eq!(m.status(&user()).unwrap()["site"], 0);
+    mac.seed_task("PA", "Mac 的");
+    pc.seed_task("PA", "PC 又一个");
+    for d in [&m, &p, &m] {
+        let r = d.sync_now(&user()).unwrap();
+        assert_eq!((r.staged, r.failed), (0, 0), "{r:?}");
+    }
+    assert_eq!(titles(&mac, "PA").len(), 3);
+    assert_eq!(tasks(&mac, "PA"), tasks(&pc, "PA"));
 }
 
 /// 停止托管（还没有人连过来）：码与中继数据都没了，端口还回去；之后可以改去连别人。
