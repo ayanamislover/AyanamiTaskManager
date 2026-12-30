@@ -9,6 +9,7 @@ use atm_service::memory::ProgressRequest;
 use atm_service::read::{BriefRequest, ReconcileRequest, TaskListRequest};
 use atm_service::session::{BeginRequest, EndRequest, Outcome, ProjectSelector};
 use atm_service::sites;
+use atm_service::ui::WorkItemFilter;
 use atm_service::work::{
     AssignRequest, CreateItem, GitFacts, PatchItem, ReplyRequest, ShelveRequest,
 };
@@ -842,6 +843,12 @@ fn views_say_which_computer() {
         p2.a.svc.ui_work_item(&user(), "ATM", &k).unwrap()["assignedTo"],
         there
     );
+    // 任务页的列表也带，不影响哪些任务在列。
+    let page =
+        p2.a.svc
+            .ui_work_items(&user(), "ATM", &WorkItemFilter::default())
+            .unwrap();
+    assert_eq!(page["items"][0]["assignedTo"], there, "{page}");
     let list = |w: &World| {
         w.svc
             .task_list(&agent(), "ATM", &TaskListRequest::default())
