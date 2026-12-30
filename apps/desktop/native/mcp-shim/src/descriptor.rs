@@ -1,6 +1,7 @@
 //! Discovery of the running service through `runtime/daemon.json` under the 3.0 data
-//! root (`ATM3_DATA_DIR`, else `%LOCALAPPDATA%\AyanamiTaskManager3`). The 2.x root is
-//! never consulted: a 3.0 bridge talking to a 2.x daemon would speak the wrong surface.
+//! root (`ATM3_DATA_DIR`, else `%LOCALAPPDATA%\AyanamiTaskManager3`, on macOS
+//! `~/Library/Application Support/AyanamiTaskManager3`). The 2.x root is never consulted:
+//! a 3.0 bridge talking to a 2.x daemon would speak the wrong surface.
 //!
 //! The error categories decide what the caller does next: `DescriptorInvalid` fails the
 //! request at once, everything else means "not up yet" and is waited out (with one wake
@@ -33,8 +34,13 @@ pub fn data_directory() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("ATM3_DATA_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
-    Some(PathBuf::from(base).join("AyanamiTaskManager3"))
+    #[cfg(windows)]
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?);
+    #[cfg(not(windows))]
+    let base = std::env::home_dir()
+        .filter(|home| home.is_absolute())?
+        .join("Library/Application Support");
+    Some(base.join("AyanamiTaskManager3"))
 }
 
 /// `N/runtime/legacy-data.json` says this computer only has 2.x data: the host serves nothing

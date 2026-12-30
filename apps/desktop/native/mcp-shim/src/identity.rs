@@ -20,6 +20,11 @@ const WRAPPERS: &[&str] = &[
     "bash.exe",
     "sh.exe",
     "conhost.exe",
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "fish",
 ];
 
 /// Visible ASCII only, at most this many bytes in total (the service refuses anything else).
@@ -48,7 +53,7 @@ pub fn header(client_name: Option<&str>) -> Option<String> {
 /// (pid, creation FILETIME ticks) of the first non-wrapper ancestor.
 pub fn client_process() -> Option<(u32, u64)> {
     let table = imp::processes()?;
-    let mut pid = imp::parent_of(&table, std::process::id())?;
+    let mut pid = parent_of(&table, std::process::id())?;
     // A bounded walk: parent links can form cycles after pid reuse.
     for _ in 0..16 {
         let name = table
@@ -58,9 +63,16 @@ pub fn client_process() -> Option<(u32, u64)> {
         if !WRAPPERS.contains(&name.as_str()) {
             return Some((pid, imp::created(pid)?));
         }
-        pid = imp::parent_of(&table, pid)?;
+        pid = parent_of(&table, pid)?;
     }
     None
+}
+
+fn parent_of(table: &[Proc], pid: u32) -> Option<u32> {
+    let parent = table.iter().find(|p| p.pid == pid)?.parent;
+    // A parent created after its child is a reused pid, not the real parent.
+    let (child, father) = (imp::created(pid)?, imp::created(parent)?);
+    (father <= child).then_some(parent)
 }
 
 /// When process `pid` started, in Unix milliseconds (the host's `runtime/host.json` records
@@ -154,13 +166,6 @@ mod imp {
         }
     }
 
-    pub fn parent_of(table: &[Proc], pid: u32) -> Option<u32> {
-        let parent = table.iter().find(|p| p.pid == pid)?.parent;
-        // A parent created after its child is a reused pid, not the real parent.
-        let (child, father) = (created(pid)?, created(parent)?);
-        (father <= child).then_some(parent)
-    }
-
     pub fn created(pid: u32) -> Option<u64> {
         // SAFETY: the handle is checked and closed; the FILETIMEs are plain out parameters.
         unsafe {
@@ -180,21 +185,34 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::Proc;
+    use crate::process::macos::look;
 
+    /// This process and its ancestors, as far as they belong to the user.
     pub fn processes() -> Option<Vec<Proc>> {
-        None
+        let mut out = Vec::new();
+        let mut pid = std::process::id();
+        for _ in 0..18 {
+            let Some(found) = look(pid) else { break };
+            out.push(Proc {
+                pid,
+                parent: found.parent,
+                image: found.name,
+            });
+            // A process whose parent has exited belongs to launchd, which is nobody's client.
+            if found.parent <= 1 {
+                break;
+            }
+            pid = found.parent;
+        }
+        Some(out)
     }
 
-    pub fn parent_of(_: &[Proc], _: u32) -> Option<u32> {
-        None
-    }
-
-    pub fn created(_: u32) -> Option<u64> {
-        None
+    pub fn created(pid: u32) -> Option<u64> {
+        look(pid).map(|found| found.created)
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

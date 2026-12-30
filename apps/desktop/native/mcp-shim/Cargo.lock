@@ -11,6 +11,7 @@ name = "atm-mcp"
 version = "0.0.0"
 dependencies = [
  "atm-damaged-state",
+ "libc",
  "serde_json",
  "socket2",
 ]
