@@ -309,6 +309,7 @@ fn bind(w: &World, repo: &Path) {
     w.service
         .store()
         .write(move |tx| {
+            tx.execute("DELETE FROM project_paths WHERE project_id = 'PA'", [])?;
             tx.execute(
                 "INSERT INTO project_paths (id, project_id, path_key, canonical_path, git_common_dir, is_primary, last_seen_at)
                  VALUES ('PP', 'PA', ?1, ?1, ?2, 1, '2026-10-01T00:00:00.000Z')",
@@ -450,7 +451,7 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
 
-    // Mac 上还没有仓库：照命令在开工的目录下面建出来。
+    // Mac 上还没有仓库：先说怎么放好，在里面开工之后才给命令。
     let place = |name: &str| {
         let dir = t.mac.dir.join(format!("开 工 {name}"));
         std::fs::create_dir_all(&dir).unwrap();
@@ -461,21 +462,19 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
     for left in [".env", "server.pem", "big.bin"] {
         want.remove(left).unwrap();
     }
+    settle(&t.mac, &code(&t.mac, &begin(&t.mac, &workplace(&t.mac))));
     let (mut there, mut sm) = (PathBuf::new(), String::new());
     for (name, shell) in &shells {
-        there = place(name).join("我的 项目");
-        sm = begin(&t.mac, &place(name));
+        there = place(name);
+        git(&there, &["init", "-q"]);
+        bind(&t.mac, &there);
+        sm = begin(&t.mac, &there);
         let command = code(&t.mac, &sm);
-        let made = slashed(&there);
-        assert!(
-            command.starts_with(&format!("git init {made}; git -C {made} fetch ")),
-            "{command}"
-        );
+        assert!(command.starts_with("git fetch "), "{command}");
         let b = brief(&t.mac, &sm);
         assert_eq!(b["currentTask"]["key"], json!(t.key), "{b}");
         assert!(b["currentTask"].get("code").is_none(), "said once: {b}");
-        // 执行命令时在哪个目录都一样。
-        let out = run(shell, &t.mac.dir, &command);
+        let out = run(shell, &there, &command);
         assert_eq!(files(&there), want, "{name}: {out}");
         // 没提交的仍然没提交，最上面是原来那个提交。
         assert_eq!(
@@ -492,12 +491,12 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
             "{name}"
         );
         // 又跑一遍什么都不变；在新分支上提交之后再跑，也不会把提交退掉。
-        run(shell, &t.mac.dir, &command);
+        run(shell, &there, &command);
         assert_eq!(files(&there), want, "{name}");
         // 取过就不再提；分支删了、名字改了也一样。
         assert_eq!(take(&t.mac, &t.key, Some(&sm)), None);
         commit(&there, "Mac 上的提交");
-        run(shell, &t.mac.dir, &command);
+        run(shell, &there, &command);
         assert_eq!(
             git(&there, &["log", "--format=%s"]),
             "Mac 上的提交\nfirst",
@@ -510,7 +509,7 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
     let b = brief(&t.mac, &sm);
     assert!(b["currentTask"].get("code").is_none(), "{b}");
 
-    // 交回来：同一套，仓库就是刚才那条命令建的，会话的目录在它上一层（交过来时的分支名改掉了，照旧认得）。PC 的工作树里还是当初没提交的那些，先收起来。
+    // 交回来：同一套。PC 的工作树里还是当初没提交的那些，先收起来。
     std::fs::write(there.join("b.txt"), "Mac 改的，没提交\n").unwrap();
     let r = hand(&t.mac, &sm, &t.key, PC);
     assert!(r["code"].is_string() && r.get("warning").is_none(), "{r}");
@@ -592,24 +591,18 @@ fn only_what_the_remote_lacks_is_sent() {
     assert!(size < 100_000, "{size}");
     t.sync();
     let sm = begin(&t.mac, &clone);
-    // 这台还没登记过仓库：从远端克隆。
-    let command = code(&t.mac, &sm);
+    // 这台还没登记过仓库：说从哪克隆，已经有克隆的就用它。
+    let said = code(&t.mac, &sm);
     assert!(
-        command.starts_with(&format!(
-            "git clone \"https://example.invalid/far.git\" {}; git -C ",
-            slashed(&clone.join("我的 项目"))
-        )),
-        "{command}"
+        said.starts_with(NO_REPO)
+            && said.contains("git clone \"https://example.invalid/far.git\"（已经有克隆就用它）"),
+        "{said}"
     );
-    let (_, shell) = shells().pop().unwrap();
-    let out = run(&shell, &t.mac.dir, &command);
-    assert_eq!(files(&clone.join("我的 项目")), files(&dir), "{out}");
-    std::fs::rename(clone.join("我的 项目"), t.mac.dir.join("挪开")).unwrap();
     // 登记过的：在那个仓库里取。
     bind(&t.mac, &clone);
     let command = code(&t.mac, &sm);
     assert!(
-        command.starts_with("git fetch origin; git fetch "),
+        command.starts_with("git fetch --all; git fetch "),
         "{command}"
     );
     assert!(!command.contains("update-ref"), "{command}");
@@ -688,9 +681,25 @@ fn take(w: &World, key: &str, session: Option<&str>) -> Option<String> {
         .unwrap()
 }
 
+/// 放各个项目的上一层目录，自己不是仓库。
 fn workplace(w: &World) -> PathBuf {
     let dir = w.dir.join("开 工");
     std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// 这台还没有仓库时给的说明。照着做：建好，在里面开工，登记下来。
+const NO_REPO: &str = "代码已经到这台了，可这台还没有这个项目的仓库";
+
+fn settle(w: &World, said: &str) -> PathBuf {
+    assert!(
+        said.starts_with(NO_REPO) && said.contains("git init \"我的 项目\""),
+        "{said}"
+    );
+    let dir = workplace(w).join("我的 项目");
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q"]);
+    bind(w, &dir);
     dir
 }
 
@@ -720,13 +729,12 @@ fn the_same_code_with_two_tasks_is_taken_once() {
     hand(&t.pc, &s, &t.key, "here");
     patch(&t.pc, &s, &t.key, Operation::Start);
     t.sync();
-    assert!(take(&second).unwrap().starts_with("git init "));
+    let there = settle(&t.mac, &take(&second).unwrap());
     hand(&t.pc, &s, &t.key, MAC);
     t.sync();
 
     let (_, shell) = shells().pop().unwrap();
     let out = run(&shell, &place, &take(&t.key).unwrap());
-    let there = place.join("我的 项目");
     assert_eq!(files(&there), files(&dir), "{out}");
     patch(&t.mac, &sm, &t.key, Operation::Start);
     std::fs::write(there.join("a.txt"), "做完了\n").unwrap();
@@ -748,8 +756,8 @@ fn the_same_code_with_two_tasks_is_taken_once() {
     assert!(command.contains(&format!("handoff/{second}-")), "{command}");
 }
 
-/// 交的是父任务：子任务开工的回执与 `currentTask` 里都有；取过以后，新的会话、满 14 天清掉代码包以后都不再提，会话开在上一层
-/// 目录里也仍然认得取到哪了。从没取过、代码包又清掉了的，说清要重新交。
+/// 交的是父任务：子任务开工的回执与 `currentTask` 里都有；取过以后，新的会话、满 14 天清掉代码包以后都不再提，会话开在哪都
+/// 一样。从没取过、代码包又清掉了的，说清要重新交。
 #[test]
 fn a_subtask_takes_the_code_that_came_with_its_parent() {
     let t = two("父任务");
@@ -766,6 +774,7 @@ fn a_subtask_takes_the_code_that_came_with_its_parent() {
     let sm = begin(&t.mac, &place);
     let b = brief(&t.mac, &sm);
     assert_eq!(b["assigned"][0]["key"], json!(t.key), "{b}");
+    let there = settle(&t.mac, &code(&t.mac, &sm));
     let command = code(&t.mac, &sm);
     assert_eq!(take(&t.mac, &one, Some(&sm)).as_deref(), Some(&*command));
     patch(&t.mac, &sm, &one, Operation::Start);
@@ -774,7 +783,6 @@ fn a_subtask_takes_the_code_that_came_with_its_parent() {
     assert_eq!(b["currentTask"]["code"], json!(command), "{b}");
     let (_, shell) = shells().pop().unwrap();
     run(&shell, &place, &command);
-    let there = place.join("我的 项目");
     assert_eq!(files(&there), files(&dir));
     patch(&t.mac, &sm, &one, Operation::Complete);
 
@@ -785,17 +793,22 @@ fn a_subtask_takes_the_code_that_came_with_its_parent() {
         assert!(b.get("assigned").is_none(), "{days}: {b}");
         assert_eq!(take(&t.mac, &other, Some(&sm)), None, "{days}");
     }
-    assert_eq!(kept(&t.mac, "in"), ["PA-T-0001.json"]);
-    let elsewhere = t.mac.dir.join("另一处");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    let late = take(&t.mac, &other, Some(&begin(&t.mac, &elsewhere)));
-    assert!(late.unwrap().contains("要那台重新交一次"));
+    assert_eq!(kept(&t.mac, "in"), [""; 0]);
 
     let r = hand(&t.mac, &sm, &other, PC);
     assert!(r["code"].is_string() && r.get("warning").is_none(), "{r}");
-    // 不知道会话在哪：不给一条会落在随便哪个目录里的命令。
-    let nowhere = take(&t.mac, &one, None);
-    assert_eq!(nowhere, None, "done tasks are not offered: {nowhere:?}");
+    hand(&t.mac, &sm, &other, "here");
+    t.sync();
+
+    hand(&t.pc, &s, &t.key, MAC);
+    t.sync();
+    tidy(&t.mac, 15);
+    let empty = t.mac.dir.join("另一处");
+    std::fs::create_dir_all(&empty).unwrap();
+    git(&empty, &["init", "-q"]);
+    bind(&t.mac, &empty);
+    let late = take(&t.mac, &other, Some(&sm)).unwrap();
+    assert!(late.contains("要那台重新交一次"), "{late}");
 }
 
 /// 父任务交过来时代码还在路上，两个子任务一起开了工、写了进度：代码到了以后照样给，直到真的取了，之后两个都不再提。
@@ -833,11 +846,9 @@ fn starting_two_before_the_code_arrives_does_not_lose_it() {
         .service
         .add_progress(&agent(), &target(&sm), progress)
         .unwrap();
-    // 不知道会话在哪：不给一条会落在随便哪个目录里的命令。
-    assert!(take(&t.mac, &both[0], None).unwrap().contains("atm_begin"));
+    settle(&t.mac, shown().as_str().unwrap());
     let command = shown();
     let command = command.as_str().unwrap();
-    assert!(command.starts_with("git init "), "{command}");
     let (_, shell) = &shells()[0];
     run(shell, &t.mac.dir, command);
     for k in &both {
@@ -865,33 +876,31 @@ fn code_that_follows_a_task_already_begun_here_is_offered() {
     hand(&t.pc, &s, &t.key, MAC);
     hand(&t.pc, &s, &second, MAC);
     t.sync();
-    let b = brief(&t.mac, &sm);
-    let command = b["currentTask"]["code"].as_str().unwrap();
-    assert!(command.starts_with("git init "), "{command}");
+    let shown = || brief(&t.mac, &sm)["currentTask"]["code"].clone();
+    let there = settle(&t.mac, shown().as_str().unwrap());
     let (_, shell) = &shells()[0];
-    run(shell, &t.mac.dir, command);
-    commit(&workplace(&t.mac).join("我的 项目"), "接着做完了");
+    run(shell, &t.mac.dir, shown().as_str().unwrap());
+    commit(&there, "接着做完了");
     let b = brief(&t.mac, &sm);
     assert!(b["currentTask"].get("code").is_none(), "{b}");
     assert_eq!(b["assigned"][0]["key"], json!(second), "{b}");
     assert!(b["assigned"][0].get("code").is_none(), "{b}");
 }
 
-/// Agent 在放各个项目的上一层目录里开工（那一层自己也是个仓库），那里已经有一个同名的别的仓库，还留着另一个项目 `PA-V2` 取
-/// 代码的分支：代码取到旁边，那个不动。之后几趟都认得是哪个：交回去、再交过来、直接收工，看的都是它；被拒时怎么收起来，说的
-/// 也是它。
+/// 会话开在放各个项目的上一层目录里，那一层自己也是个仓库、里面还有同名的别的仓库：都不动。登记过之后几趟都认得是哪个：
+/// 交回去、再交过来、直接收工，看的都是它；被拒时怎么收起来，说的也是它。
 #[test]
-fn a_folder_of_the_same_name_is_left_alone_and_ours_is_found_again() {
-    let t = two("同名");
+fn from_the_folder_above_it_is_always_the_registered_repository() {
+    let t = two("上一层");
     let dir = repo(&t.pc);
     let place = workplace(&t.mac);
     let theirs = place.join("我的 项目");
     std::fs::create_dir_all(&theirs).unwrap();
-    git(&theirs, &["init", "-q"]);
     std::fs::write(theirs.join("a.txt"), "别的项目\n").unwrap();
+    for dir in [&theirs, &place] {
+        git(dir, &["init", "-q"]);
+    }
     commit(&theirs, "theirs");
-    git(&theirs, &["branch", "handoff/PA-V2-T-0001-abcdef0"]);
-    git(&place, &["init", "-q"]);
     let before = state(&theirs);
 
     let s = begin(&t.pc, &dir);
@@ -900,12 +909,13 @@ fn a_folder_of_the_same_name_is_left_alone_and_ours_is_found_again() {
     hand(&t.pc, &s, &t.key, MAC);
     t.sync();
     let sm = begin(&t.mac, &place);
+    let said = code(&t.mac, &sm);
+    assert!(said.starts_with(NO_REPO), "{said}");
+    let ours = t.mac.dir.join("我们的");
+    std::fs::create_dir_all(&ours).unwrap();
+    git(&ours, &["init", "-q"]);
+    bind(&t.mac, &ours);
     let command = code(&t.mac, &sm);
-    let ours = place.join("我的 项目-PA");
-    assert!(
-        command.starts_with(&format!("git init {}; ", slashed(&ours))),
-        "{command}"
-    );
     let (_, shell) = &shells()[0];
     let out = run(shell, &place, &command);
     assert_eq!(files(&ours), files(&dir), "{out}");
@@ -937,31 +947,6 @@ fn a_folder_of_the_same_name_is_left_alone_and_ours_is_found_again() {
     let out = run(shell, &place, &command);
     assert_eq!(files(&ours), files(&dir), "{out}");
     assert_eq!(state(&theirs), before, "{out}");
-}
-
-/// 用户自己已经克隆过，在上一层目录里开工：用那个克隆，不另建一个。
-#[test]
-fn a_clone_of_the_same_remote_is_used() {
-    let t = two("自己的克隆");
-    let dir = repo(&t.pc);
-    let url = "https://example.invalid/own.git";
-    git(&dir, &["remote", "add", "origin", url]);
-    let _ = std::fs::remove_dir_all(hosted().join("own.git"));
-    git(&hosted(), &["init", "-q", "--bare", "own.git"]);
-    git(&dir, &["push", "-q", "origin", "main"]);
-    let place = workplace(&t.mac);
-    git(&place, &["clone", "-q", url, "我的 项目"]);
-
-    let s = begin(&t.pc, &dir);
-    std::fs::write(dir.join("a.txt"), "一半\n").unwrap();
-    hand(&t.pc, &s, &t.key, MAC);
-    t.sync();
-    let command = code(&t.mac, &begin(&t.mac, &place));
-    assert!(!command.contains("git clone"), "{command}");
-    let (_, shell) = &shells()[0];
-    let out = run(shell, &place, &command);
-    assert_eq!(files(&place.join("我的 项目")), files(&dir), "{out}");
-    assert_eq!(std::fs::read_dir(&place).unwrap().count(), 1);
 }
 
 /// 做好快照、还没送出去时 ATM 关了：重新打开后仍算待上传，接着送。拔掉网线期间那台先从别处看到任务，说的是「还没到」。
@@ -1023,8 +1008,8 @@ fn an_unsent_snapshot_survives_a_restart() {
     hide("/h/0-7/", "/h/0-1/");
     m.sync_now(&user()).unwrap();
     let b = brief(&mac, &sm);
-    let command = b["currentTask"]["code"].as_str().unwrap_or_default();
-    assert!(command.starts_with("git init "), "{b}");
+    let said = b["currentTask"]["code"].as_str().unwrap_or_default();
+    assert!(said.starts_with(NO_REPO), "{b}");
 }
 
 /// 会话开在别的仓库里、带着 `project` 来交：带的是这个项目的代码，不是眼前那个仓库的。那台的会话也开在别处时，命令写明
@@ -1144,7 +1129,7 @@ fn an_ignored_file_is_never_overwritten() {
     assert_eq!(std::fs::read_to_string(&mine).unwrap(), "PC 的\n");
 }
 
-/// 说明有一份暂时读不出来：停在这里，不把中继上那台还没取的当成没用的删掉。任务还没到的那台，先到的代码也留着。
+/// 说明有一份暂时读不出来：停在这里，不把中继上那台还没取的当成没用的删掉。任务还没到的那台，先到的代码也留着，满 14 天为止。
 #[test]
 fn what_cannot_be_read_is_not_thrown_away() {
     let t = two("读不出");
@@ -1251,7 +1236,7 @@ fn a_project_handed_over_before_it_was_synced_arrives_whole() {
         "{b}"
     );
     assert!(
-        assigned["code"].as_str().unwrap().starts_with("git init "),
+        assigned["code"].as_str().unwrap().starts_with(NO_REPO),
         "{b}"
     );
 }
@@ -1343,9 +1328,9 @@ fn a_newer_snapshot_replaces_the_old_one_and_the_end_cleans_up() {
     t.m.sync_now(&user()).unwrap();
     t.p.sync_now(&user()).unwrap();
     let sm = begin(&t.mac, &t.mac.dir);
+    let there = settle(&t.mac, &code(&t.mac, &sm));
     let (_, shell) = &shells()[0];
     run(shell, &t.mac.dir, &code(&t.mac, &sm));
-    let there = t.mac.dir.join("我的 项目");
     assert_eq!(
         std::fs::read_to_string(there.join("a.txt")).unwrap(),
         "第二次\n"
@@ -1364,13 +1349,11 @@ fn a_newer_snapshot_replaces_the_old_one_and_the_end_cleans_up() {
     assert_eq!((kept(&t.mac, "in").len(), kept(&t.pc, "out").len()), (2, 1));
     assert_eq!(refs(&dir), "refs/atm/handoff/PA-T-0001");
     tidy(&t.mac, 15);
-    assert_eq!(kept(&t.mac, "in"), ["PA-T-0001.json"]);
+    assert_eq!(kept(&t.mac, "in"), [""; 0]);
 
-    // 做完了：两台都清干净，用户的分支照旧。
+    // 做完了：交出去的那台随后也清掉，用户的分支照旧。
     patch(&t.mac, &sm, &t.key, Operation::Start);
     patch(&t.mac, &sm, &t.key, Operation::Complete);
-    tidy(&t.mac, 0);
-    assert_eq!(kept(&t.mac, "in"), [""; 0]);
     t.m.sync_now(&user()).unwrap();
     t.p.sync_now(&user()).unwrap();
     tidy(&t.pc, 0);
@@ -1457,7 +1440,7 @@ fn a_broken_snapshot_never_stops_the_sync() {
     }
     hand(&t.pc, &s, &t.key, MAC);
     t.sync();
-    assert!(code(&t.mac, &sm).starts_with("git init "));
+    assert!(code(&t.mac, &sm).starts_with(NO_REPO));
     assert_eq!(mail(&t.mac), 0, "the broken ones went with it");
 }
 
@@ -1551,7 +1534,8 @@ fn over_a_relay_with_limits_it_takes_a_few_rounds() {
     assert!(!first_again, "the first segment is not read twice");
     assert!(!relay.keys().iter().any(|k| k.contains("/h/")));
     let sm = begin(&mac, &mac.dir);
+    let there = settle(&mac, &code(&mac, &sm));
     let (_, shell) = &shells()[0];
     let out = run(shell, &mac.dir, &code(&mac, &sm));
-    assert_eq!(files(&mac.dir.join("我的 项目")), files(&dir), "{out}");
+    assert_eq!(files(&there), files(&dir), "{out}");
 }

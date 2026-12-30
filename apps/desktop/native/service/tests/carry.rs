@@ -451,8 +451,13 @@ fn a_repository_that_cannot_be_read_is_not_the_same_as_none() {
     assert!(note.starts_with("剩联调\n代码：分支 main @ "), "{note}");
     assert_eq!(note.matches("代码：").count(), 1, "{note}");
 
-    // 会话开在别处：认得以前是从哪个仓库交出去的。那个目录也没了，才算没有仓库。
+    // 会话开在别处：用项目登记过的仓库。那个目录没了，说一声。
     let used = d.dir.clone();
+    d.w.exec(&format!(
+        "INSERT INTO project_paths (id, project_id, path_key, canonical_path, git_common_dir, is_primary, last_seen_at)
+         VALUES ('PP', (SELECT id FROM projects), 'used', '{0}', '{0}/.git', 1, '{T0}')",
+        used.display()
+    ));
     let place = d.w.dir.join("别处");
     std::fs::create_dir_all(&place).unwrap();
     std::fs::write(place.join(".git"), "gitdir: nowhere\n").unwrap();
@@ -470,11 +475,6 @@ fn a_repository_that_cannot_be_read_is_not_the_same_as_none() {
     };
     assert_eq!(pack().unwrap().branch.as_deref(), Some("main"));
     std::fs::rename(&used, used.with_file_name("挪走了")).unwrap();
-    assert_eq!(pack(), None);
-    elsewhere.w.exec(&format!(
-        "INSERT INTO project_paths (id, project_id, path_key, canonical_path, git_common_dir, is_primary, last_seen_at)
-         VALUES ('PP', (SELECT id FROM projects), 'gone', 'gone', 'gone/.git', 1, '{T0}')"
-    ));
     let (why, how) = pack().unwrap().code.unwrap().failed.unwrap();
     assert_eq!(why, "没找到这个项目的仓库");
     assert!(how.contains("atm_begin"), "{how}");

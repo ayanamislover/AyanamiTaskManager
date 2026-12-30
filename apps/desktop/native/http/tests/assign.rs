@@ -214,6 +214,7 @@ fn the_receipts_say_how_to_take_the_code() {
     exec(
         &w,
         "UPDATE sync_space SET site = 2;
+         UPDATE projects SET home_site = 1;
          UPDATE agent_sessions SET origin_site = 1;
          UPDATE events SET payload_json = json_set(payload_json, '$.site', 1) WHERE type = 'work.assigned'",
     );
@@ -221,11 +222,25 @@ fn the_receipts_say_how_to_take_the_code() {
     let command = r["assigned"][0]["code"]
         .as_str()
         .unwrap_or_else(|| panic!("{r}"));
-    // 这台还没有登记过仓库：先建出来。
+    // 这台还没有它的仓库：照说的放好，在里面开工，才给命令。项目已经登记过一个不是仓库的目录，也一样。
     assert!(
-        command.starts_with("git init \"")
-            && command.contains("/assign-take/repo\"; git -C \"")
-            && command.contains("/sync/handoff/in/"),
+        command.contains("git init \"repo\"") && command.contains("allow_project_create:true"),
+        "{command}"
+    );
+    exec(
+        &w,
+        "INSERT INTO project_paths (id, project_id, path_key, canonical_path, is_primary, last_seen_at)
+         VALUES ('PP', (SELECT id FROM projects), 'empty', 'empty', 1, '2026-10-01T00:00:00.000Z')",
+    );
+    let api = w.dir.join("api");
+    std::fs::create_dir_all(&api).unwrap();
+    git(&api, &["init", "-q"]);
+    let r = begin(&api);
+    let command = r["assigned"][0]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{r}"));
+    assert!(
+        command.starts_with("git fetch \"") && command.contains("/sync/handoff/in/"),
         "{command}"
     );
     assert_eq!(r["assigned"][0]["key"], json!(w.task), "{r}");
