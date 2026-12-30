@@ -506,6 +506,11 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
     assert_eq!(state(&dir).1[0], before.1[0], "still on main: {refused}");
     assert_eq!(state(&dir).0, before.0);
     git(&dir, &["stash", "-q", "-u"]);
+    // 只照 git 说的收起来、再切一次：内容一样不少，只是多了快照那个提交。整条再跑一遍，才是没提交的样子。
+    let (_, branch) = command.split_once("; git switch ").unwrap();
+    let branch = branch.split(';').next().unwrap();
+    git(&dir, &["switch", "-q", branch]);
+    assert_eq!(files(&dir), files(&there));
     let out = run(shell, &dir, &command);
     assert_eq!(files(&dir), files(&there), "{out}");
     assert_eq!(

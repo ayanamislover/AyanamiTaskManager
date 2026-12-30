@@ -333,7 +333,7 @@ fn quote(s: &str) -> String {
 /// 一条命令把代码取成与那台一样的状态：一个新分支，没提交的改动仍然没提交（都已暂存）。
 ///
 /// 几步之间用 `;`：Windows 自带的 PowerShell 5.1 不认 `&&`。所以每一步都写成「前一步没成就什么也做不了」：分支由取的那
-/// 一步建；最后一步只在分支还停在快照上时才退回去，切换没成、或以后又跑了一遍，都不会动到别的提交。
+/// 一步建；最后一步只在 HEAD 就是快照时才退回去。切换没成时分支还停在快照上，内容都在，以后只切换过去、或整条再跑都行。
 fn command(p: &Parcel, bundle: &Path, has_repo: bool) -> String {
     let short = |sha: &str, n: usize| sha.chars().take(n).collect::<String>();
     let branch = format!("handoff/{}-{}", safe(&p.key), short(&p.tip, 7));
@@ -372,7 +372,7 @@ fn command(p: &Parcel, bundle: &Path, has_repo: bool) -> String {
     steps.push(format!("git switch {branch}"));
     if let Some(base) = &p.base {
         steps.push(format!(
-            "git update-ref refs/heads/{branch} {} {}",
+            "git update-ref HEAD {} {}",
             short(base, 12),
             short(&p.tip, 12)
         ));
@@ -712,7 +712,7 @@ mod tests {
         let p = parcel();
         let take = "git fetch \"/Users/a b/中文/ATM-T-1.bundle\" refs/atm/handoff/ATM-T-1:refs/heads/handoff/ATM-T-1-aaaaaaa; \
                     git switch handoff/ATM-T-1-aaaaaaa; \
-                    git update-ref refs/heads/handoff/ATM-T-1-aaaaaaa bbbbbbbbbbbb aaaaaaaaaaaa";
+                    git update-ref HEAD bbbbbbbbbbbb aaaaaaaaaaaa";
         let file = Path::new("/Users/a b/中文/ATM-T-1.bundle");
         assert_eq!(command(&p, file, true), format!("git fetch origin; {take}"));
         assert_eq!(
