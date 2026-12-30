@@ -364,6 +364,45 @@ fn the_host_goes_away_and_comes_back() {
     assert_eq!(titles(&mac, "PA"), ["主机不在时建的"]);
 }
 
+/// 主机关着时新建的项目：还没有一轮给它记账，待传数里也要有它——界面照这个数说「可以关掉这台电脑」。
+#[test]
+fn a_project_created_while_the_host_is_away_counts_as_waiting() {
+    let (mac, pc) = (
+        world("lan-new-project-mac", &[]),
+        world("lan-new-project-pc", &[("PA", "PA", true)]),
+    );
+    let (m, p) = (
+        desk(&mac, "Mac", &Wire::new()),
+        desk(&pc, "台式机", &Wire::new()),
+    );
+    let waiting = || p.status(&user()).unwrap()["pendingUpload"].clone();
+    let create = |code: &str| {
+        let mut r = atm_service::project::CreateProjectRequest::new(code);
+        r.code = Some(code.into());
+        pc.service.create_project(&user(), r).unwrap();
+    };
+    assert_eq!(waiting(), 0, "not connected: nothing waits for anyone");
+    pair(&mac, &m, &p);
+    assert_eq!(waiting(), 0);
+
+    drop(m);
+    create("NEWOFF");
+    assert_eq!(code_of(p.sync_now(&user())), "DESK_HOST_OFFLINE");
+    assert_eq!(waiting(), 1);
+
+    let m = desk(&mac, "Mac", &Wire::new());
+    m.start().unwrap();
+    p.sync_now(&user()).unwrap();
+    assert_eq!(waiting(), 0);
+    m.sync_now(&user()).unwrap();
+    assert!(mac.service.ui_project(&user(), "NEWOFF").is_ok());
+
+    // 只留在本机的项目不等着传。
+    p.leave(&user()).unwrap();
+    create("ALONE");
+    assert_eq!(waiting(), 0);
+}
+
 /// 主机没有应答（睡着了、断电了）：退出 ATM 不用等请求超时，状态页也不卡住。
 #[test]
 fn quitting_does_not_wait_for_a_host_that_never_answers() {

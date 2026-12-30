@@ -584,9 +584,18 @@ impl Desk {
                     })?
                     .collect::<rusqlite::Result<Vec<Value>>>()?;
                 let count = |sql: &str| tx.query_row(sql, [], |r| r.get::<_, i64>(0));
+                // 主机不在时补齐不跑，新建的项目进不了发件表：一个算一处，免得看着像都传完了。
+                let untracked = if me.is_some() {
+                    count(&format!(
+                        "SELECT count(*) FROM projects WHERE {}",
+                        crate::desk_scope::UNTRACKED
+                    ))?
+                } else {
+                    0
+                };
                 Ok::<_, rusqlite::Error>((
                     projects,
-                    count("SELECT count(*) FROM sync_outbox WHERE state = 'PENDING'")?,
+                    untracked + count("SELECT count(*) FROM sync_outbox WHERE state = 'PENDING'")?,
                     count("SELECT count(*) FROM sync_inbox WHERE state = 'STAGED'")?,
                     atm_service::sites::names(tx)?,
                 ))

@@ -54,6 +54,10 @@ pub const KB_NOT_EMPTY: &str = "KB_NOT_EMPTY";
 /// 读过的清单：键 → `(修订号, 明文)`。清单几乎不变，没变就不再读（局域网里空闲的一轮因此只有一个请求）。
 pub type Manifests = Mutex<HashMap<String, (f64, Vec<u8>)>>;
 
+/// 本机该同步、还没有记账的项目（`projects` 上的条件）：下一轮补齐才订阅它们、把内容写进发件表。
+pub(crate) const UNTRACKED: &str =
+    "lifecycle = 'ACTIVE' AND id NOT IN (SELECT project_id FROM sync_projects)";
+
 /// 一次补齐的结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reconciled {
@@ -274,10 +278,9 @@ fn settle(
         .map(|(m, _)| (m.code.as_str(), m.id.as_str()))
         .collect();
     let locals: Vec<(String, String)> = tx
-        .prepare(
-            "SELECT id, code FROM projects
-              WHERE lifecycle = 'ACTIVE' AND id NOT IN (SELECT project_id FROM sync_projects) ORDER BY code",
-        )?
+        .prepare(&format!(
+            "SELECT id, code FROM projects WHERE {UNTRACKED} ORDER BY code"
+        ))?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (id, code) in locals {

@@ -229,7 +229,7 @@ describe("多台电脑面板", () => {
       expect(markup).toContain("还有 2 处修改没传到 Mac mini，它连上后会自动传");
       expect(markup).not.toMatch(/role="alert"|最近一次同步失败/u);
     }
-    // 都传完了再关的：照样可以关这台。
+    // 都传完了再关的：照样可以关这台。之后新建的项目也算在待传数里（native/sync/tests/lan.rs）。
     expect(render(connected({ last: OFFLINE }))).toContain("Mac mini 已收到全部修改");
     // 这次启动后还没见过它：第一次连接可能停在半路，不下「都到了」的结论。
     const never = render(
