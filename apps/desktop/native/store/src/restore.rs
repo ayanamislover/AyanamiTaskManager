@@ -117,7 +117,7 @@ pub fn restore_project(
     // 上一次恢复没换完的附件先换完；换不完就拒绝，不覆盖它的暂存。
     finish_swaps_locked(store, &mut serial)?;
     // 撤回放不回来的备份目录先归位，选中的那份才校验得过（W2 peer r2 P1-02）。
-    let mut backups = BackupsRoot::pin_for(store, opts.backups_root)?;
+    let mut backups = BackupsRoot::pin(opts.backups_root)?;
     crate::backup::sweep_withdrawn_locked(store, &mut backups);
     // 一轮清扫有上限（W8g）：选中的那份不论轮没轮到，都先单独放回。
     crate::backup::reinstate_locked(store, &mut backups, backup_id);
@@ -125,7 +125,7 @@ pub fn restore_project(
     require_project(store, &vb, project_id)?;
     refuse_synced(store, project_id)?;
     // 本程序之前的 schema 写的备份：先迁移一份副本，从副本恢复（备份本身不动）。
-    let (source_db, scratch) = readable_source(store, opts.backups_root, &vb)?;
+    let (source_db, scratch) = readable_source(opts.backups_root, &vb)?;
     pin(store, backup_id, opts.pin_until)?;
     let pre = create_backup_locked(store, &mut backups, &mut serial, "PRE_RESTORE", opts.at)?;
 
@@ -180,7 +180,7 @@ pub fn restore_knowledge(
     let mut serial = attachments_lock(store, "restore_knowledge")?;
     finish_swaps_locked(store, &mut serial)?;
     // 撤回放不回来的备份目录先归位，选中的那份才校验得过（W2 peer r2 P1-02）。
-    let mut backups = BackupsRoot::pin_for(store, opts.backups_root)?;
+    let mut backups = BackupsRoot::pin(opts.backups_root)?;
     crate::backup::sweep_withdrawn_locked(store, &mut backups);
     // 一轮清扫有上限（W8g）：选中的那份不论轮没轮到，都先单独放回。
     crate::backup::reinstate_locked(store, &mut backups, backup_id);
@@ -195,7 +195,7 @@ pub fn restore_knowledge(
     if !present {
         return Err(BackupError::ScopeMissing("knowledge".into()));
     }
-    let (source_db, scratch) = readable_source(store, opts.backups_root, &vb)?;
+    let (source_db, scratch) = readable_source(opts.backups_root, &vb)?;
     pin(store, backup_id, opts.pin_until)?;
     let pre = create_backup_locked(store, &mut backups, &mut serial, "PRE_RESTORE", opts.at)?;
     let ctx = KnowledgeCtx {
@@ -222,14 +222,13 @@ pub fn restore_knowledge(
 /// 恢复要读的库：备份与当前 schema 相同就是备份本身；是本程序之前的 schema 时，在备份根的暂存里迁移一份副本
 /// （先迁移再恢复）。返回的暂存由调用方在恢复结束后删掉。
 fn readable_source(
-    store: &Store,
     backups_root: &Path,
     vb: &VerifiedBackup,
 ) -> Result<(PathBuf, Option<crate::package::Scratch>)> {
     if !vb.upgrade {
         return Ok((vb.source_db(), None));
     }
-    let scratch = crate::package::scratch_in(&store.rebase(backups_root)?)
+    let scratch = crate::package::scratch_in(backups_root)
         .map_err(|e| BackupError::Io(std::io::Error::other(e.to_string())))?;
     match crate::backup::upgraded_copy(&vb.source_db(), scratch.dir()) {
         Ok(db) => Ok((db, Some(scratch))),

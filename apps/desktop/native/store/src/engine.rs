@@ -27,7 +27,6 @@
 //! 写线程空闲满 `idle_checkpoint` 时自己做 TRUNCATE（有读者或正在进行的 PASSIVE 挡着就下次再试）；
 //! 关闭时先停 checkpoint 线程，再做最后一次 TRUNCATE。
 
-use crate::location::{self, Location, refuse_loopback, unsupported_spelling};
 use crate::{StoreError, check_applied, configure, migrate};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::collections::VecDeque;
@@ -345,8 +344,6 @@ pub struct Store {
     root: crate::pin::Dir,
     /// 库文件在 `root` 真实位置里的路径。
     real: PathBuf,
-    /// 打开时数据根字面写法的位置（[`Location`]），[`Store::rebase`] 用它认「在数据根下」。
-    literal_root: Location,
     config: Config,
     shared: Arc<Shared>,
     stats: Arc<Stats>,
@@ -374,15 +371,8 @@ impl Store {
         let name = path
             .file_name()
             .ok_or_else(|| StoreError::Io(format!("{} has no file name", path.display())))?;
-        // 打开时就记下字面写法的位置键：之后当前目录变了，相对写法的数据根也认得出来。
-        let literal_root = Location::of(parent);
-        // 数据根的写法认不出来，之后就判断不了调用方给的位置在不在它下面（peer W6 r9 P1-01）。
-        if !literal_root.supported() {
-            return Err(StoreError::Io(unsupported_spelling(parent).to_string()));
-        }
         let root = crate::pin::open(parent)
             .map_err(|e| StoreError::Io(format!("{}: {e}", parent.display())))?;
-        refuse_loopback(parent, root.id().0).map_err(|e| StoreError::Io(e.to_string()))?;
         let real = root.path().join(name);
         #[cfg(test)]
         after_pin(path);
@@ -440,7 +430,6 @@ impl Store {
         Ok(Store {
             path: path_given.to_path_buf(),
             real: real.clone(),
-            literal_root,
             root,
             config,
             shared,
@@ -472,20 +461,6 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn forge_root_identity(&mut self) {
         self.root.forge_identity();
-    }
-
-    /// 调用方给的、在数据根字面写法之下的位置，换算到 Store 钉住的数据根的真实位置里；不在数据根下的原样返回
-    /// （调用方另选的外部位置，照它的写法用）。「在数据根下」按 Windows 的同一位置比（[`Location`]）：
-    /// 大小写、`\\?\` 与普通写法、相对写法、普通写法的 `.` / `..` 都认得出（peer W6 r6 P1-02），不按字符串前缀。
-    ///
-    /// 数据根以下的部分原样接在真实位置后面（按 `\` 拼字符串，不经 `PathBuf::push`：它在 `\\?\` 写法上会把
-    /// `.`、`..` 归一掉，peer W6 r7 P1-02）。所以 `\\?\` 写法里 Windows 本来不解释的 `.`、`..`、`/`，换算后
-    /// 仍是名字：原来打不开的路径换算后照样打不开，不会变成兄弟目录。
-    ///
-    /// `\\?\` 写法中间有空段（连续的 `\`）的，不论在不在数据根下都拒绝：Windows 打不开它，而之后按
-    /// `std::path` 拆父目录与名字时空段会被并掉、变成一个打得开的位置（peer W6 r8 P1-02）。
-    pub(crate) fn rebase(&self, literal: &Path) -> std::io::Result<PathBuf> {
-        location::rebase(literal, &self.literal_root, &self.root)
     }
 
     pub fn stats(&self) -> &Stats {
