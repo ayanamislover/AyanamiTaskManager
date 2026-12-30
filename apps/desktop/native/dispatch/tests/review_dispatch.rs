@@ -2,6 +2,8 @@
 //! 报告没有结论、评审方没写报告时 REVIEW 任务 block、记录说明原因与怎么办，且不重复派；开关关着、打开之前发起的、
 //! 评审方就是发起方的都不派；Agent 改不了开关；宿主重启时收拾上次没跑完的。
 
+#![cfg(windows)]
+
 mod support;
 
 use std::ffi::OsString;

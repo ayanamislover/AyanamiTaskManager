@@ -1,6 +1,8 @@
 //! 评审派单的运行器（ATM-T-1286）：配置的合并与校验、codex / claude 的参数、用假 codex 跑通报告、失败、没写报告、
 //! 超时与取消（整棵进程树结束），子进程环境剥离宿主会话与 ATM 凭证，以及 `%TEMP%` 空目录的清理边界。
 
+#![cfg(windows)]
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};

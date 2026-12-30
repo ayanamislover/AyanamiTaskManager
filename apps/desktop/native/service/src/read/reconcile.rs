@@ -451,8 +451,9 @@ fn verified_paths(root: &Path, acceptance: &[String]) -> Option<Vec<String>> {
         return None;
     }
     for p in &explicit {
-        // canonicalize 给的根是 verbatim 路径（`\\?\` 前缀），其中 `/` 不算分隔符：先统一成本机分隔符。
-        let lexical = normalize(&root.join(p.replace('/', std::path::MAIN_SEPARATOR_STR)));
+        // 先统一成本机分隔符：Windows 上 canonicalize 给的根是 verbatim 路径（`\\?\` 前缀），其中 `/` 不算分隔符；
+        // macOS 上 `\` 不算，而任务可能是在 Windows 那台写的。
+        let lexical = normalize(&root.join(p.replace(['/', '\\'], std::path::MAIN_SEPARATOR_STR)));
         if !lexical.starts_with(root) {
             return None;
         }

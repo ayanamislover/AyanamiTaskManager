@@ -15,7 +15,7 @@
 //!
 //! 路径怎么处理由调用方决定：宿主日志要留路径定位问题，更新日志换成占位。最后空白压成单个空格；截断由调用方做。
 
-/// 本机路径（`C:\…`、`\\server\…`、`file:///…`）的处理。
+/// 本机路径（`C:\…`、`\\server\…`、`/Users/…`、`file:///…`）的处理。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Paths {
     Keep,
@@ -24,6 +24,9 @@ pub enum Paths {
 
 const PLACEHOLDER: &str = "<redacted>";
 const LOCAL_PATH: &str = "<local-path>";
+
+/// macOS 上带着用户名或磁盘名的路径开头。别的以 `/` 开头的词多半是接口地址，不当路径。
+const MACOS_ROOTS: [&str; 3] = ["/Users/", "/Volumes/", "/private/"];
 
 /// 键，长的在前（同一位置先认长的）。
 const KEYS: [&str; 13] = [
@@ -168,15 +171,16 @@ fn local_path_end(text: &str, lower: &str, i: usize) -> Option<usize> {
         }
         start += 1;
     }
-    let t = text[start..]
-        .strip_prefix("file:///")
-        .unwrap_or(&text[start..]);
+    let whole = &text[start..];
+    let t = whole.strip_prefix("file:///").unwrap_or(whole);
+    let slashed = whole.strip_prefix("file://").unwrap_or(whole);
     let p = t.as_bytes();
     let is_path = (p.len() >= 3
         && p[0].is_ascii_alphabetic()
         && p[1] == b':'
         && (p[2] == b'\\' || p[2] == b'/'))
-        || t.starts_with("\\\\");
+        || t.starts_with("\\\\")
+        || MACOS_ROOTS.iter().any(|root| slashed.starts_with(root));
     if !is_path {
         return None;
     }
@@ -458,6 +462,17 @@ mod tests {
             ),
             ("open (\"D:\\data\\\") next", "open <local-path> next"),
             ("open ('E:\\x\\') next", "open <local-path> next"),
+            // macOS。
+            ("open /Users/me/a.db failed", "open <local-path> failed"),
+            (
+                "open (\"/Users/me/My Data/x\") failed",
+                "open <local-path> failed",
+            ),
+            (
+                "open file:///Volumes/disk/x failed",
+                "open <local-path> failed",
+            ),
+            ("GET /api/v1/Users/ failed", "GET /api/v1/Users/ failed"),
         ] {
             assert_eq!(redact_secrets(input, Paths::Hide), want, "{input:?}");
         }
