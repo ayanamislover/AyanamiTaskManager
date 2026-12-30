@@ -207,6 +207,7 @@ name = "atm-install-state"
 version = "0.0.0"
 dependencies = [
  "atm-locale",
+ "libc",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",

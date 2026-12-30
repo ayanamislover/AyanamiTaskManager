@@ -133,6 +133,7 @@ mod tests {
         for bad in ["", "ATM 修复", r"..\ATM Repair.lnk", "atm repair.lnk"] {
             assert!(!is_repair_name(bad), "{bad}");
         }
+        #[cfg(windows)]
         assert_eq!(
             start_menu_dir_in(Path::new(r"C:\Users\u\AppData\Roaming")),
             Path::new(r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\ayanami")
