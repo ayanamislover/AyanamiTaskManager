@@ -58,47 +58,52 @@ impl GitFacts {
 
     /// 交接说明里的一行；再交一次时由 [`without_code`] 认出来换掉。
     fn line(&self) -> String {
-        let at = self.head.as_deref().map_or("还没有提交".to_owned(), |h| {
-            h.chars().take(8).collect()
-        });
-        let place = match &self.branch {
-            Some(b) => format!("分支 {} @ {at}", super::reply::clip(b, BRANCH_CHARS)),
-            None => format!("@ {at}"),
-        };
-        let missing = self.missing();
-        let state = match (missing.is_empty(), self.unpushed) {
-            (false, _) => format!("，{}", missing.join("，")),
-            (true, Some(_)) => "，都已提交并推送".to_owned(),
-            (true, None) => String::new(),
-        };
-        let mut line = format!("代码：{place}{state}");
+        let mut said = Vec::new();
+        // 两样都没有是没查成：说不了什么。
+        if self.branch.is_some() || self.head.is_some() {
+            let at = self.head.as_deref().map_or("还没有提交".to_owned(), |h| {
+                h.chars().take(8).collect()
+            });
+            let mut place = match &self.branch {
+                Some(b) => format!("分支 {} @ {at}", super::reply::clip(b, BRANCH_CHARS)),
+                None => format!("@ {at}"),
+            };
+            let missing = self.missing();
+            if !missing.is_empty() {
+                place += &format!("，{}", missing.join("，"));
+            } else if self.code.is_none() && self.unpushed.is_some() {
+                place += "，都已提交并推送";
+            }
+            said.push(place);
+        }
         if let Some(code) = &self.code {
             if let Some(tip) = &code.tip {
                 let tip: String = tip.chars().take(8).collect();
-                line += &format!("；随任务带过去了（快照 {tip}）");
+                said.push(format!("随任务带过去了（快照 {tip}）"));
             }
             if let Some((why, _)) = &code.failed {
-                line += &format!(
-                    "；没能带过去（{}）",
+                said.push(format!(
+                    "没能带过去（{}）",
                     super::reply::clip(why, LEFT_OUT_CHARS)
-                );
+                ));
             }
             if !code.left_out.is_empty() {
                 let names = super::reply::clip(&code.left_out.join("、"), LEFT_OUT_CHARS);
-                line += &format!("；没带：{names}");
+                said.push(format!("没带：{names}"));
             }
         }
-        line
+        format!("代码：{}", said.join("；"))
     }
 
     /// 回执里的提醒：另一台拿不到的部分。
     fn warning(&self) -> Option<String> {
         let code = self.code.clone().unwrap_or_default();
         if let Some((why, how)) = &code.failed {
-            return Some(format!(
-                "{}，没能随任务带过去（{why}）：{how}",
-                self.missing().join("、")
-            ));
+            let what = match &self.missing()[..] {
+                [] => "代码".to_owned(),
+                missing => format!("{}，", missing.join("、")),
+            };
+            return Some(format!("{what}没能随任务带过去（{why}）：{how}"));
         }
         (!code.left_out.is_empty()).then(|| {
             format!(
@@ -111,9 +116,12 @@ impl GitFacts {
     /// 回执里说代码带上了。上传完之前关机，那台就拿不到。
     fn carried(&self) -> Option<String> {
         let code = self.code.as_ref().filter(|c| c.tip.is_some())?;
+        let what = match &self.missing()[..] {
+            [] => "代码".to_owned(),
+            missing => missing.join("、"),
+        };
         Some(format!(
-            "{}随任务带过去（{} KB）：「多台电脑」里的待上传归零后才能关机",
-            self.missing().join("、"),
+            "{what}随任务带过去（{} KB）：「多台电脑」里的待上传归零后才能关机",
             code.size.div_ceil(1024)
         ))
     }
@@ -131,7 +139,8 @@ pub struct AssignRequest {
 /// 去掉末尾那行旧的代码状态。
 fn without_code(note: &str) -> &str {
     let (head, tail) = note.rsplit_once('\n').unwrap_or(("", note));
-    if tail.starts_with("代码：") && tail.contains("@ ") {
+    if tail.starts_with("代码：没能带过去（") || (tail.starts_with("代码：") && tail.contains("@ "))
+    {
         head
     } else {
         note

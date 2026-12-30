@@ -303,9 +303,9 @@ struct Two {
     key: String,
 }
 
-/// 测试目录在开发仓库里面：放一个坏的 `.git`，往上找仓库就停在这里，不会碰到外面那个。
+/// 测试目录在开发仓库里面：放一个指向不存在的地方的 `.git`，往上找仓库就停在这里，git 说「不在仓库里」。
 fn fence(w: &World) {
-    std::fs::write(w.dir.join(".git"), "not a repository\n").unwrap();
+    std::fs::write(w.dir.join(".git"), "gitdir: nowhere\n").unwrap();
 }
 
 /// 连好的两台；项目 `PA` 在 PC 上建，里面一个任务。

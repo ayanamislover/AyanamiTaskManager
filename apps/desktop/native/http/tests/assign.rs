@@ -162,6 +162,9 @@ fn the_code_is_looked_at_when_the_task_is_handed_over() {
         &["remote", "add", "origin", &remote.display().to_string()],
     );
     git(&dir, &["push", "-q", "origin", "feat/x"]);
+    // 推送真的发生过，地址换成网上的：只在这台盘上的远端，那台够不到。
+    let url = "https://example.invalid/a.git";
+    git(&dir, &["remote", "set-url", "origin", url]);
     let r = ok(&patch(
         &w,
         &s,

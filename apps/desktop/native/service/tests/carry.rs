@@ -93,6 +93,20 @@ impl Desk {
         facts.unwrap()
     }
 
+    /// 交出去，返回写成进度的那段话。
+    fn hand(&self, note: Option<&str>, facts: GitFacts) -> String {
+        let target = self.w.target(Some(&self.session));
+        let req = AssignRequest {
+            task_key: self.key.clone(),
+            to: THERE.into(),
+            note: note.map(str::to_owned),
+            git: Some(facts),
+        };
+        self.w.svc.assign_work_item(&agent(), &target, req).unwrap();
+        let last = "SELECT summary FROM progress_updates ORDER BY created_at DESC, id DESC LIMIT 1";
+        self.w.scalar(last).as_str().unwrap().to_owned()
+    }
+
     fn code(&self) -> Carried {
         self.pack().code.unwrap()
     }
@@ -303,7 +317,7 @@ fn a_tracked_secret_goes_as_it_was_committed() {
     assert_eq!(remote.url, "https://example.com/a.git");
 }
 
-/// 远端只在这台自己的盘上、提交只推到了另一个远端：那台够不到的，包里都得有。
+/// 远端只在这台自己的盘上、提交只推到了另一个远端：那台够不到的，包里都得有，全都推送过、工作树干净也一样。
 #[test]
 fn what_the_other_computer_cannot_reach_is_in_the_bundle() {
     let d = desk("carry-near");
@@ -315,6 +329,18 @@ fn what_the_other_computer_cannot_reach_is_in_the_bundle() {
     d.commit("first");
     git(&d.dir, &["remote", "add", "origin", &near]);
     git(&d.dir, &["push", "-q", "origin", "main"]);
+    let facts = d.pack();
+    assert_eq!((facts.uncommitted, facts.unpushed), (0, Some(false)));
+    assert_eq!(facts.code.clone().unwrap().tip, facts.head);
+    assert!(!d.sent().parcel.needs_remote);
+    assert_eq!(d.take().1, "first");
+    // 说的是带过去了，不说「都已推送」，也不说没推送。
+    let note = d.hand(Some("剩联调"), facts);
+    assert!(
+        note.contains("代码：分支 main @ ") && note.contains("；随任务带过去了（快照 "),
+        "{note}"
+    );
+    assert!(!note.contains("推送"), "{note}");
     d.write("a.txt", "二\n");
     assert!(d.code().tip.is_some());
     assert_eq!(d.sent().parcel.remote, None);
@@ -335,6 +361,9 @@ fn what_the_other_computer_cannot_reach_is_in_the_bundle() {
     );
     git(&d.dir, &["push", "-q", "../fork.git", "main"]);
     git(&d.dir, &["update-ref", "refs/remotes/fork/main", "HEAD"]);
+    let facts = d.pack();
+    assert_eq!((facts.uncommitted, facts.unpushed), (0, Some(false)));
+    assert_eq!(facts.code.unwrap().tip, facts.head);
     d.write("a.txt", "四\n");
     d.code();
     let sent = d.sent().parcel;
@@ -384,6 +413,68 @@ fn only_a_sound_bundle_is_kept() {
     assert_eq!(carry.received(), std::slice::from_ref(&o.parcel));
     std::fs::write(d.bundle_path(), b"changed").unwrap();
     assert_eq!(carry.blob(&o), None);
+}
+
+/// 仓库在、却查不出状态，或者登记过的仓库不见了：说出来，不能与「这个项目没有仓库」混在一起。从来没有过仓库的照旧不提。
+#[test]
+fn a_repository_that_cannot_be_read_is_not_the_same_as_none() {
+    let d = desk("carry-unread");
+    d.write("a.txt", "一\n");
+    d.commit("first");
+    git(
+        &d.dir,
+        &["remote", "add", "origin", "https://example.com/a.git"],
+    );
+    let failed = || d.code().failed.unwrap();
+    let index = d.dir.join(".git/index");
+    let good = std::fs::read(&index).unwrap();
+    std::fs::write(&index, "坏的").unwrap();
+    let (why, how) = failed();
+    assert!(why.starts_with("git："), "{why}");
+    assert!(how.starts_with("提交并推送后再发一次"), "{how}");
+    let note = d.hand(Some("剩联调"), d.pack());
+    assert!(
+        note.starts_with("剩联调\n代码：没能带过去（git："),
+        "{note}"
+    );
+    std::fs::write(&index, good).unwrap();
+
+    let config = d.dir.join(".git/config");
+    let good = std::fs::read(&config).unwrap();
+    std::fs::write(&config, "[坏的").unwrap();
+    let (why, how) = failed();
+    assert!(why.starts_with("git："), "{why}");
+    assert!(how.contains("git status"), "{how}");
+    std::fs::write(&config, good).unwrap();
+    // 再交一次、没再写说明：没查成的那一行换掉，原来的话还在。
+    let note = d.hand(None, d.pack());
+    assert!(note.starts_with("剩联调\n代码：分支 main @ "), "{note}");
+    assert_eq!(note.matches("代码：").count(), 1, "{note}");
+
+    // 仓库的目录没了。
+    let place = d.w.dir.join("别处");
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::write(place.join(".git"), "gitdir: nowhere\n").unwrap();
+    let elsewhere = Desk {
+        session: begin(&d.w, &place),
+        dir: place,
+        key: d.w.task("没有仓库的"),
+        w: d.w,
+    };
+    let target = elsewhere.w.target(Some(&elsewhere.session));
+    let pack = || {
+        let svc = &elsewhere.w.svc;
+        svc.pack_code(&agent(), &target, &elsewhere.key, THERE)
+            .unwrap()
+    };
+    assert_eq!(pack(), None);
+    elsewhere.w.exec(&format!(
+        "INSERT INTO project_paths (id, project_id, path_key, canonical_path, git_common_dir, is_primary, last_seen_at)
+         VALUES ('PP', (SELECT id FROM projects), 'gone', 'gone', 'gone/.git', 1, '{T0}')"
+    ));
+    let (why, how) = pack().unwrap().code.unwrap().failed.unwrap();
+    assert_eq!(why, "没找到这个项目的仓库");
+    assert!(how.contains("atm_begin"), "{how}");
 }
 
 /// 做不成（这里是数据目录写不进）：交接照样成，提醒里有原因与今天的办法。

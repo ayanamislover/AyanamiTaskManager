@@ -61,6 +61,11 @@ pub(crate) const ELSEWHERE_SQL: &str =
 pub(crate) const HERE_SQL: &str =
     "EXISTS (SELECT 1 FROM sync_space sp WHERE sp.state = 'ACTIVE' AND w.assigned_site = sp.site)";
 
+/// 事件 `e` 是这台写的。库退回去过、从中继补回来的也算，它们带着这台的机器号。
+pub(crate) const OURS_SQL: &str =
+    "COALESCE(json_extract(e.payload_json, '$.site'), (SELECT site FROM sync_space))
+                                     = (SELECT site FROM sync_space)";
+
 /// 同步开着时的几台电脑。
 pub(crate) struct Sites {
     pub me: u16,

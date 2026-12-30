@@ -22,7 +22,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::project::{db, dom_read_error};
-use crate::sites::{HERE_SQL, Sites};
+use crate::sites::{HERE_SQL, OURS_SQL, Sites};
 use crate::work::GitFacts;
 use crate::write::Service;
 
@@ -478,6 +478,8 @@ struct Errand {
     task: String,
     key: String,
     to: u16,
+    /// 这台有过它的代码：登记过仓库，或者收到过另一台带来的。
+    had_code: bool,
 }
 
 /// 交给别的电脑时才有。目录依次是：调用方自己的会话、领着这个任务的会话、最后写过进度的会话（只认这台电脑的），
@@ -536,7 +538,19 @@ fn errand(
         .map(|place| place.map(PathBuf::from))
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db)?;
+    let had_code = c
+        .query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM project_paths WHERE project_id = ?1 AND git_common_dir IS NOT NULL)
+                     OR EXISTS (SELECT 1 FROM events e WHERE e.project_id = ?1 AND e.type = 'work.assigned'
+                                   AND json_extract(e.payload_json, '$.snapshot') IS NOT NULL AND NOT {OURS_SQL})"
+            ),
+            [project],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
     Ok(Some(Errand {
+        had_code,
         places,
         project: project.to_owned(),
         task,
@@ -551,7 +565,7 @@ impl Service {
     }
 
     /// 交给别的电脑之前：现查代码状态，那台拿不到的部分做成快照、放进待传。总共不超过十秒左右；做不成也不挡住交接，
-    /// 原因在返回的 [`GitFacts::code`] 里。不是交给别的电脑、没有目录、不在仓库里、没查出来是 `None`。
+    /// 原因在返回的 [`GitFacts::code`] 里。不是交给别的电脑、从来没有过仓库的项目是 `None`。
     pub fn pack_code(
         &self,
         principal: &Principal,

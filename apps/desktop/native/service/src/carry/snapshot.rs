@@ -28,29 +28,82 @@ static ONE: Mutex<()> = Mutex::new(());
 pub(super) fn pack(carry: &Carry, e: &Errand) -> Option<GitFacts> {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let git = Git::new(Path::new(""), LIMIT);
-    let (git, status) = e.places.iter().find_map(|place| {
+    // 不在仓库里的、目录已经没了的（git 起不来），看下一个。
+    let found = e.places.iter().find_map(|place| {
         let git = git.at(place);
-        let status = git.run(&STATUS, b"", MAX_LIST).ok()?.text();
-        Some((git, status))
-    })?;
+        match remote(&git) {
+            Err(GitError::NotGit) => None,
+            Err(GitError::Failed(line)) if line.is_empty() => None,
+            remote => Some((git, remote)),
+        }
+    });
+    let lost = |why: String, how: String| GitFacts {
+        code: Some(Carried {
+            failed: Some((why, how)),
+            ..Carried::default()
+        }),
+        ..GitFacts::default()
+    };
+    let Some((git, remote)) = found else {
+        let how = "在仓库目录里 atm_begin 后再发一次这个 assign".to_owned();
+        return e
+            .had_code
+            .then(|| lost("没找到这个项目的仓库".to_owned(), how));
+    };
+    let remote = match remote {
+        Ok(remote) => remote,
+        Err(e) => {
+            let how = "等 git status 在仓库里跑得通，再发一次这个 assign".to_owned();
+            return Some(lost(why(e), how));
+        }
+    };
+    Some(match look(&git, remote.as_ref()) {
+        Ok(mut seen) => {
+            if seen.facts.uncommitted > 0 || seen.away {
+                seen.facts.code = Some(carried(carry, e, &git, &seen, remote));
+            }
+            seen.facts
+        }
+        Err(e) => lost(why(e), by_hand(remote.is_some(), None)),
+    })
+}
+
+/// 看到的仓库。
+struct Seen {
+    facts: GitFacts,
+    /// [`STATUS`] 的输出。
+    status: String,
+    /// 有那台取不到的提交。
+    away: bool,
+}
+
+fn look(git: &Git, remote: Option<&Remote>) -> Result<Seen, GitError> {
+    let status = git.run(&STATUS, b"", MAX_LIST)?.text();
     let (head, branch, _) = parse_status(&status);
-    // 哪个远端分支上都没有的提交，一个就够说明问题；从来没推过的分支、没有远端的仓库也认得出。
-    let ahead = ["rev-list", "--max-count=1", "HEAD", "--not", "--remotes"];
-    let unpushed = head
-        .as_ref()
-        .and_then(|_| git.line(&ahead).ok())
-        .map(|out| !out.is_empty());
-    let mut facts = GitFacts {
+    // 有没有提交不在这些远端分支上，一个就够说明问题；从来没推过的分支、没有远端的仓库也认得出。
+    let beyond = |remotes: &str| {
+        let args = ["rev-list", "--max-count=1", "HEAD", "--not", remotes];
+        git.line(&args).map(|out| !out.is_empty())
+    };
+    let unpushed = head.as_ref().map(|_| beyond("--remotes")).transpose()?;
+    // 推送过，但只推到了那台够不到的、或不是它要去取的远端，也得带。
+    let away = match (unpushed, remote) {
+        (Some(false), Some(r)) => beyond(&format!("--remotes={}", r.name))?,
+        (Some(false), None) => true,
+        (unpushed, _) => unpushed == Some(true),
+    };
+    let facts = GitFacts {
         branch,
         head,
         uncommitted: changed(&status).count(),
         unpushed,
         code: None,
     };
-    if facts.uncommitted > 0 || unpushed == Some(true) {
-        facts.code = Some(carried(carry, e, &git, &facts, &status));
-    }
-    Some(facts)
+    Ok(Seen {
+        facts,
+        status,
+        away,
+    })
 }
 
 /// 失败时给人看的原因。
@@ -63,12 +116,24 @@ fn why(e: GitError) -> String {
     }
 }
 
-fn carried(carry: &Carry, e: &Errand, git: &Git, facts: &GitFacts, status: &str) -> Carried {
+/// 没带成时怎么办。`made`：快照做好了、记在这个 ref 下。
+fn by_hand(has_remote: bool, made: Option<&str>) -> String {
+    match made {
+        _ if has_remote => "提交并推送后再发一次这个 assign，交接说明会跟着更新".to_owned(),
+        Some(r) => {
+            let branch = r.rsplit_once("atm/").map_or("", |(_, b)| b);
+            format!(
+                "这个仓库没有那台够得到的远端，要手工带：在仓库里 git bundle create <U 盘上的文件> {r}，到那台再 git fetch <这个文件> {r}:refs/heads/{branch}"
+            )
+        }
+        None => "这个仓库没有那台够得到的远端，要手工把整个目录拷过去".to_owned(),
+    }
+}
+
+fn carried(carry: &Carry, e: &Errand, git: &Git, seen: &Seen, remote: Option<Remote>) -> Carried {
     let mut left_out = Vec::new();
-    let remote = remote(git);
     let has_remote = remote.is_some();
-    let made = snap(carry, e, git, facts, status, &mut left_out);
-    let (failed, by_hand) = match made {
+    let failed = match snap(carry, e, git, seen, &mut left_out) {
         Ok(None) => {
             return Carried {
                 left_out,
@@ -84,23 +149,12 @@ fn carried(carry: &Carry, e: &Errand, git: &Git, facts: &GitFacts, status: &str)
                     failed: None,
                 };
             }
-            Err(why) => (why, true),
+            Err(why) => (why, by_hand(has_remote, Some(&reference(&e.key)))),
         },
-        Err(e) => (why(e), false),
-    };
-    let how = if has_remote {
-        "提交并推送后再发一次这个 assign，交接说明会跟着更新".to_owned()
-    } else if by_hand {
-        let r = reference(&e.key);
-        let branch = r.rsplit_once("atm/").map_or("", |(_, b)| b);
-        format!(
-            "这个仓库没有那台够得到的远端，要手工带：在仓库里 git bundle create <U 盘上的文件> {r}，到那台再 git fetch <这个文件> {r}:refs/heads/{branch}"
-        )
-    } else {
-        "这个仓库没有那台够得到的远端，要手工把整个目录拷过去".to_owned()
+        Err(e) => (why(e), by_hand(has_remote, None)),
     };
     Carried {
-        failed: Some((failed, how)),
+        failed: Some(failed),
         ..Carried::default()
     }
 }
@@ -150,10 +204,10 @@ fn snap(
     carry: &Carry,
     e: &Errand,
     git: &Git,
-    facts: &GitFacts,
-    status: &str,
+    seen: &Seen,
     left_out: &mut Vec<String>,
 ) -> Result<Option<Made>, GitError> {
+    let facts = &seen.facts;
     let places = git.line(&["rev-parse", "--show-toplevel", "--absolute-git-dir"])?;
     let (top, git_dir) = places.split_once('\n').unwrap_or((&places, ""));
     let (top, git_dir) = (PathBuf::from(top.trim()), PathBuf::from(git_dir.trim()));
@@ -238,7 +292,7 @@ fn snap(
     }
     // `1 XY S<c><m><u> …`：子模块里有新提交或改动。
     left_out.extend(
-        changed(status)
+        changed(&seen.status)
             .filter(|l| l.starts_with("1 ") && l.split(' ').nth(2).is_some_and(|s| s != "N..."))
             .filter_map(|l| l.splitn(9, ' ').last())
             .map(|path| format!("{path}（子模块里的改动）")),
@@ -246,8 +300,8 @@ fn snap(
 
     let head = facts.head.as_deref();
     let (tip, base) = match (kept, head) {
-        // 没有要带的改动：有没推送的提交就只带它们。
-        (0, Some(head)) if facts.unpushed == Some(true) => (head.to_owned(), None),
+        // 没有要带的改动：有那台取不到的提交就只带它们。
+        (0, Some(head)) if seen.away => (head.to_owned(), None),
         (0, _) => return Ok(None),
         (_, head) => {
             let tree = git.line(&["write-tree"])?;
@@ -288,21 +342,24 @@ fn snap(
     Ok(Some((top, tip, base)))
 }
 
-/// 远端的名字与地址；地址里的用户名与口令去掉。远端在这台自己的盘上时那台够不到，等于没有。
-fn remote(git: &Git) -> Option<Remote> {
-    let names = git.line(&["remote"]).ok()?;
-    let name = names
+/// 那台去取的远端：名字与地址；地址里的用户名与口令去掉。没有远端、或它在这台自己的盘上那台够不到，是 `None`。
+fn remote(git: &Git) -> Result<Option<Remote>, GitError> {
+    let names = git.line(&["remote"])?;
+    let Some(name) = names
         .lines()
         .find(|n| *n == "origin")
-        .or(names.lines().next())?
-        .to_owned();
-    let url = git
-        .line(&["config", "--get", &format!("remote.{name}.url")])
-        .ok()?;
+        .or(names.lines().next())
+        .map(str::to_owned)
+    else {
+        return Ok(None);
+    };
+    let Ok(url) = git.line(&["config", "--get", &format!("remote.{name}.url")]) else {
+        return Ok(None);
+    };
     // `C:\…`、`../x`、`//主机/共享` 都不是地址；`git@host:path` 是。
     let far = |(scheme, _): (&str, &str)| scheme.len() > 1 && !scheme.contains(['/', '\\']);
     if url.starts_with("file:") || !url.split_once(':').is_some_and(far) {
-        return None;
+        return Ok(None);
     }
     let url = match url.split_once("://") {
         Some((scheme @ ("http" | "https"), rest)) => {
@@ -312,7 +369,7 @@ fn remote(git: &Git) -> Option<Remote> {
         }
         _ => url,
     };
-    Some(Remote { name, url })
+    Ok(Some(Remote { name, url }))
 }
 
 /// 打成代码包，放进待传。
