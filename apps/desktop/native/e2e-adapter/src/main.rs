@@ -1,7 +1,7 @@
 //! e2e 适配器（W5d，09 §2）：Playwright 用例里，浏览器中的界面经它进 ui-bridge。只在 `e2e` feature 下构建，不进安装包。
 //!
 //! ```text
-//! atm-core-e2e --n <新根> --legacy <旧根> --port <端口> --origin <界面的 origin> --user-token <令牌>
+//! atm-core-e2e --n <新根> --legacy <旧根> --port <端口> --origin <界面的 origin> --user-token <令牌> [--name <本机名>]
 //! ```
 //!
 //! - 服务与正式宿主同一个运行时库（[`atm_runtime::start`]）：Agent HTTP、daemon.json、调度器都是真的。
@@ -39,11 +39,14 @@ struct Config {
     port: u16,
     origin: String,
     user_token: String,
+    /// 本机在名册里的名字：两台一起跑的用例各起各的。
+    name: String,
 }
 
 fn config() -> Config {
     let mut args = std::env::args().skip(1);
     let (mut n, mut legacy, mut port, mut origin, mut token) = (None, None, None, None, None);
+    let mut name = "ATM e2e".to_owned();
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
@@ -63,6 +66,7 @@ fn config() -> Config {
             }
             "--origin" => origin = Some(value()),
             "--user-token" => token = Some(value()),
+            "--name" => name = value(),
             other => usage(&format!("unknown argument {other}")),
         }
     }
@@ -76,6 +80,7 @@ fn config() -> Config {
         port: port.unwrap_or_else(|| usage("--port is required")),
         origin: origin.unwrap_or_else(|| usage("--origin is required")),
         user_token,
+        name,
     }
 }
 
@@ -113,7 +118,7 @@ fn main() {
     }
     let observe: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(|e| eprintln!("atm-core-e2e: {e:?}"));
     let transport = atm_runtime::sync::transport::native("AyanamiTaskManager/3.0.0-e2e");
-    let device_name = Some("ATM e2e".to_owned());
+    let device_name = Some(c.name.clone());
     let options = Options {
         n: c.n.clone(),
         legacy: c.legacy.clone(),

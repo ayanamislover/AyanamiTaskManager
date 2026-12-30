@@ -14,7 +14,7 @@ import {
 // 中继是仓库里的 atm-relay，起在 127.0.0.1 上；中继地址与 token 经「手机同步」的配置接口保存（开启同步复用它）。
 // 全部交互都是真实点击。配对码含 token 与同步密钥：断言只比较出布尔值（失败信息里不会出现码本身），截图时遮住，
 // 不打日志；这个文件关掉失败时自动留的 trace、截图与录像，失败时先把屏幕上的码清掉再留页面快照（评审 R1-7）。
-// 用例最后退出同步：之后的用例不再捕获（退出后暂时不能重新加入，所以整个 e2e 里只开这一次）。
+// 用例最后退出同步：之后的用例不再捕获。自建中继收在「改用自建中继」里；局域网直连在 two-computers.spec.ts。
 const apiUrl = "http://127.0.0.1:4394/api/v1";
 const baseURL = "http://127.0.0.1:9999";
 const headers = { authorization: "Bearer e2e-user-token" };
@@ -98,6 +98,12 @@ async function openSettings(page: Page): Promise<Locator> {
   return desk;
 }
 
+/** 没开启时，自建中继的两栏收着：先展开。 */
+async function openRelay(desk: Locator, summary = "改用自建中继"): Promise<void> {
+  await desk.getByText(summary).click();
+  await expect(desk.locator("#desk-pairing-code")).toBeVisible();
+}
+
 async function shoot(section: Locator, name: string, mask: Locator[] = []): Promise<void> {
   await section.scrollIntoViewIfNeeded();
   // 等入场与状态切换的过渡结束再拍。
@@ -151,6 +157,7 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   const desk = await openSettings(page);
   await expect(desk.getByRole("heading", { name: "多台电脑" })).toBeVisible();
   await expect(desk.locator(".atm-sync-lamp")).toHaveText("未开启");
+  await openRelay(desk);
   await expect(desk.getByRole("button", { name: "开启同步" })).toBeDisabled();
   await expect(desk.getByText("先在「手机同步」里保存中继地址和 token")).toBeVisible();
 
@@ -169,6 +176,7 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   const enPage = await english.newPage();
   const enDesk = await openSettings(enPage);
   await expect(enDesk.getByRole("heading", { name: "Multiple computers" })).toBeVisible();
+  await openRelay(enDesk, "Use your own relay instead");
   await shoot(enDesk, "wi11-desk-setup-en.png");
 
   // 中继按「手机同步」的配置接口保存（不启用手机同步）：开启同步复用它。
@@ -202,7 +210,8 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
 
   await desk.getByRole("button", { name: "立即同步" }).click();
   await expect(page.getByText("同步完成").first()).toBeVisible({ timeout: 30_000 });
-  await expect(desk.locator(".atm-sync-facts")).toContainText("成功");
+  await expect(desk.locator(".atm-sync-facts")).toContainText("自建中继");
+  await expect(desk.getByText("全部修改已上传，可以关掉这台电脑")).toBeVisible({ timeout: 15_000 });
   await shoot(desk, "wi11-desk-enabled-zh.png", [codeBox.locator(".atm-pairing-code")]);
 
   await enPage.reload();
@@ -338,10 +347,10 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   await expect(row).toHaveCount(0);
   await vault.close();
 
-  // 退出要二次确认，并说明退出后暂时不能重新加入。先取消，再确认。
+  // 退出要二次确认。先取消，再确认；之后马上能重新开始。
   await desk.getByRole("button", { name: "退出同步" }).click();
   const confirm = page.getByRole("alertdialog", { name: "退出同步" });
-  await expect(confirm).toContainText("暂时不能重新加入");
+  await expect(confirm).toContainText("以后可以重新连接");
   await confirm.getByRole("button", { name: "取消" }).click();
   await expect(confirm).toHaveCount(0);
   await expect(desk.locator(".atm-sync-lamp")).toHaveText("正常");
@@ -352,8 +361,8 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
     .click();
   await expect(page.getByText("已退出同步").first()).toBeVisible({ timeout: 30_000 });
   await expect(desk.locator(".atm-sync-lamp")).toHaveText("未开启");
-  await expect(desk.getByText("这台电脑退出过同步，暂时不能重新加入")).toBeVisible();
-  await expect(desk.getByRole("button", { name: "开启同步" })).toBeDisabled();
+  await openRelay(desk);
+  await expect(desk.getByRole("button", { name: "开启同步" })).toBeEnabled();
   await expect(desk.locator(".atm-desk-pairing")).toHaveCount(0);
 
   // 收尾：手机同步的中继配置清掉，后面的用例从未配置开始。

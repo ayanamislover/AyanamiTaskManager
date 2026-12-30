@@ -443,6 +443,7 @@ async function main(): Promise<void> {
 
       // ── 1. A 开启（真点击）。
       let deskA = await openSettings(a);
+      await deskA.getByText("改用自建中继").click();
       await deskA.getByRole("button", { name: "开启同步" }).click();
       const codeBox = deskA.locator(".atm-desk-pairing");
       await codeBox.waitFor({ timeout: 60_000 });
@@ -454,6 +455,7 @@ async function main(): Promise<void> {
 
       // ── 2. B 加入（真点击：粘贴配对码、点加入）。
       let deskB = await openSettings(b);
+      await deskB.getByText("改用自建中继").click();
       await typeSecret(deskB.getByRole("textbox", { name: "配对码" }), code);
       await deskB.getByRole("button", { name: "加入", exact: true }).click();
       await lamp(deskB, "正常", 60_000);
