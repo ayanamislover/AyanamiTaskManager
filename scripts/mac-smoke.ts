@@ -130,6 +130,12 @@ async function press(name: string): Promise<void> {
   await until(`按下「${name}」`, 30, () => tell(script) === "pressed");
 }
 
+/** 菜单栏图标旁的字。 */
+const badge = () =>
+  tell(
+    'tell application "System Events" to get title of menu bar item 1 of menu bar 2 of process "AyanamiTaskManager"',
+  );
+
 /** 装好的包里的 MCP 桥，说 stdio 上的 JSON-RPC。 */
 class Bridge {
   private readonly child: ChildProcessWithoutNullStreams;
@@ -212,6 +218,26 @@ async function exportsKnowledge(app: string, session: unknown): Promise<void> {
   rmSync(file);
 }
 
+/** Agent 停下来等用户时窗口多半关着：要看得出来。 */
+async function asksTheUser(agent: Bridge, session: unknown): Promise<void> {
+  const { refs } = await agent.tool("atm_task_create", {
+    session,
+    items: [{ title: "选一个方案", status: "IN_PROGRESS" }],
+  });
+  const [task_key] = Object.values(refs as Record<string, string>);
+  const patch = { session, task_key };
+  await agent.tool("atm_task_patch", {
+    ...patch,
+    operation: "wait_user",
+    waiting_for: "选 A 还是 B",
+  });
+  await until("菜单栏图标旁有等你的任务数", 10, () => badge() === "1");
+  await until("发了系统通知", 10, () => count("notification posted") === 1);
+  screenshot("2-waiting");
+  await agent.tool("atm_task_patch", { ...patch, operation: "complete", evidence: ["选了 A"] });
+  await until("不等了数字就没了", 10, () => badge() === "");
+}
+
 async function everyday(app: string): Promise<void> {
   const exe = join(app, "Contents", "MacOS", "AyanamiTaskManager");
   const pid = await until("服务起来了", 60, serving);
@@ -245,6 +271,7 @@ async function everyday(app: string): Promise<void> {
   await visible("Cmd+W 之后", false);
   check("关掉窗口，服务照常", serving() === pid && alive(pid));
   await agent.tool("atm_brief", { session });
+  await asksTheUser(agent, session);
 
   sh(exe, ["--background", "--agent-wake"]);
   await delay(1500);
@@ -256,7 +283,7 @@ async function everyday(app: string): Promise<void> {
   await visible("再关一次", false);
   sh("open", [app]);
   await visible("再次打开程序之后", true);
-  screenshot("2-reopened");
+  screenshot("3-reopened");
 
   process.kill(pid, "SIGTERM");
   await until("SIGTERM 之后退干净", 20, () => !alive(pid) && serving() === null);
@@ -313,7 +340,7 @@ async function firstRun(): Promise<void> {
   check("说明书里没有 Windows 的路径", !/%\w+%|\.exe\b/u.test(text));
   await until("窗口", 40, () => hostLog(root).includes("window shown"));
   await delay(3000);
-  screenshot("3-first-run");
+  screenshot("4-first-run");
   sh("bash", [installer, "--uninstall"], plain);
 }
 

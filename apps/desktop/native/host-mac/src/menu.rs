@@ -125,6 +125,15 @@ pub fn tray() -> Made<TrayIcon> {
         .build()?)
 }
 
+/// 图标旁的数字：有几个任务在等用户。0 个就只有图标。
+pub fn set_waiting(tray: &TrayIcon, waiting: u64) {
+    let title = match waiting {
+        0 => String::new(),
+        some => some.to_string(),
+    };
+    tray.set_title(Some(title));
+}
+
 fn icon() -> Made<Icon> {
     let mut reader = png::Decoder::new(std::io::Cursor::new(ICON)).read_info()?;
     let mut rgba = vec![0; reader.output_buffer_size().ok_or("the icon is too large")?];

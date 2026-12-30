@@ -17,6 +17,7 @@ curl -fsSL https://github.com/ayanamislover/AyanamiTaskManager/releases/latest/d
 ## 日常使用
 
 - 关掉窗口后 ATM 留在屏幕右上角的菜单栏里，服务照常。点图标可以重新打开或退出。
+- 第一次打开时，系统问要不要允许 AyanamiTaskManager 的通知，点「允许」：Agent 等你回复时会弹出来，点它就打开那个任务。菜单栏图标旁的数字是正在等你的任务数。
 - 连接 Agent：「设置 → Agent 接入」，点一下对应的客户端。
 - 不想登录时启动：「设置」里关掉「登录时启动」。
 

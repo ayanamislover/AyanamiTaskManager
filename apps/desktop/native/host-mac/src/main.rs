@@ -39,6 +39,8 @@ mod mac;
 #[cfg(target_os = "macos")]
 mod menu;
 #[cfg(target_os = "macos")]
+mod notify;
+#[cfg(target_os = "macos")]
 mod paths;
 #[cfg(target_os = "macos")]
 mod start;

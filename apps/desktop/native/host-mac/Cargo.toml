@@ -31,10 +31,24 @@ atm-store = { path = "../store" }
 atm-sync = { path = "../sync" }
 atm-ui-bridge = { path = "../ui-bridge" }
 atm-vault = { path = "../vault" }
+block2 = "0.6"
 libc = "0.2"
-# 与 tao 同一份：只用来关 App Nap、写剪贴板（mac.rs）。
+# 与 tao 同一份：关 App Nap、写剪贴板（mac.rs），系统通知（notify.rs）。
+objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSProcessInfo", "NSString"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "bitflags",
+  "UNNotification",
+  "UNNotificationContent",
+  "UNNotificationRequest",
+  "UNNotificationResponse",
+  "UNNotificationSound",
+  "UNNotificationTrigger",
+  "UNUserNotificationCenter",
+] }
 png = "0.18"
 serde_json.workspace = true
 sha2 = "0.10"

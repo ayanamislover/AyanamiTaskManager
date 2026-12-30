@@ -1,7 +1,7 @@
 //! 事件循环：窗口与 WebView、界面桥、菜单、进程内的服务。
 //!
-//! 与 Windows 宿主（host/src/app.rs）同一套约定，少掉 Mac 上没有的部分（更新、通知、手机同步、密钥库、自绘
-//! 外框）。窗口第一次要用时才建；关窗只是藏起来，服务和菜单栏图标照常，再打开还是原来那一页。
+//! 与 Windows 宿主（host/src/app.rs）同一套约定，少掉 Mac 上没有的部分（更新、手机同步、密钥库、自绘外框）。
+//! 窗口第一次要用时才建；关窗只是藏起来，服务和菜单栏图标照常，再打开还是原来那一页。
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use atm_agents::integrations::Agents;
 use atm_install_state::startup::{iso_utc, now_ms};
-use atm_runtime::{BootError, Me, Options, Serving, entries};
+use atm_runtime::{BootError, Me, Observation, Options, Serving, entries};
 use atm_store::publication::{self, Writer};
 use atm_store::recover::{self, Candidate};
 use atm_ui_bridge::{Reply, Ui};
@@ -29,7 +29,7 @@ use crate::lifecycle::{self as life, Event as Life};
 use crate::paths::Layout;
 use crate::start::{Args, VERSION};
 use crate::status::{Phase, damaged_backups, damaged_retry, unavailable_in};
-use crate::{agents, assets, i18n, login_item, mac, menu, ui_api};
+use crate::{agents, assets, i18n, login_item, mac, menu, notify, ui_api};
 
 /// 页面迟迟不报到（加载失败）时，等这么久就照样把窗口显示出来：看得见、关得掉，好过点了没反应。
 const READY_WAIT: Duration = Duration::from_secs(10);
@@ -53,6 +53,10 @@ pub enum UserEvent {
     Quit,
     ReadyTimeout,
     Menu(MenuEvent),
+    /// 观察器要弹的通知、菜单栏图标旁的数字。
+    Observed(Observation),
+    /// 点了通知：把窗口叫出来，说的是某个任务就打开它。
+    Clicked(Option<String>),
     Ipc {
         source: String,
         body: bridge::Message,
@@ -119,6 +123,8 @@ struct App {
     epoch: u64,
     ready: bool,
     show_pending: bool,
+    /// 窗口出来以后要打开的地方。
+    route: Option<String>,
     /// 这一次加载的页面已经从服务拿到过回答（只为日志）。
     talking: bool,
 
@@ -164,6 +170,7 @@ pub fn run(layout: Layout, args: Args, primary: Primary, language: Language) -> 
         epoch: 0,
         ready: false,
         show_pending: false,
+        route: None,
         talking: false,
         menu: None,
         tray: None,
@@ -258,6 +265,10 @@ impl App {
             Ok(tray) => self.tray = Some(tray),
             Err(error) => self.log(&format!("menu bar icon unavailable: {error}")),
         }
+        let proxy = self.proxy.clone();
+        notify::receive_clicks(move |route| {
+            let _ = proxy.send_event(UserEvent::Clicked(route));
+        });
         self.start_service();
     }
 
@@ -280,6 +291,21 @@ impl App {
                 Some(menu::Action::Quit) => self.quit(),
                 None => {}
             },
+            UserEvent::Observed(Observation::Notice(notice)) => {
+                notify::show(&self.layout.v3_root, &notice);
+            }
+            UserEvent::Observed(Observation::Tray(counts)) => {
+                if let Some(tray) = &self.tray {
+                    menu::set_waiting(tray, counts.waiting);
+                }
+            }
+            UserEvent::Observed(Observation::Failed(error)) => {
+                self.log(&format!("notify observer: {error}"));
+            }
+            UserEvent::Clicked(route) => {
+                self.route = route;
+                self.show(target);
+            }
             UserEvent::Ipc { source, body } => self.on_ipc(&source, body.as_str(), target),
             UserEvent::PageLoad { started: true } => {
                 self.epoch += 1;
@@ -339,12 +365,13 @@ impl App {
         });
     }
 
-    /// 不带手机同步、派单与通知；多台电脑同步只当主机，不连别处的中继（ADR-021）。
+    /// 不带手机同步与派单；多台电脑同步只当主机，不连别处的中继（ADR-021）。
     fn options(&self) -> Options {
         let root = self.layout.v3_root.clone();
         let (events, diagnostics) = (root.clone(), root.clone());
         atm_domain::diag::set_sink(Box::new(move |line| crate::log(&diagnostics, line)));
         let docs_root = self.layout.docs_root.clone();
+        let proxy = self.proxy.clone();
         Options {
             n: root.clone(),
             legacy: docs_root.clone(),
@@ -353,7 +380,9 @@ impl App {
             quiesce: Box::new(move || atm_runtime::legacy_quiesce(&docs_root)),
             sweep_every: Duration::from_secs(60),
             observe: Arc::new(move |event| crate::log(&events, &format!("runtime: {event:?}"))),
-            notify: None,
+            notify: Some(Arc::new(move |observation| {
+                let _ = proxy.send_event(UserEvent::Observed(observation));
+            })),
             maintenance: true,
             metrics_capture: true,
             mobile: None,
@@ -688,6 +717,11 @@ impl App {
         window.set_focus();
         self.log("window shown");
         record(Life::WindowShown, &[]);
+        if let Some(route) = self.route.take() {
+            self.emit("navigate", json!(route));
+        }
+        // 趁用户就在跟前时问，不等 Agent 半夜停下来才问。
+        notify::ask();
     }
 
     fn close(&mut self, target: &Target) {
