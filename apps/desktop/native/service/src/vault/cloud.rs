@@ -77,6 +77,12 @@ fn desk_site(tx: &Transaction<'_>) -> Result<Option<u16>, DomainError> {
     .map_err(store_failed)
 }
 
+/// 本机换了一个机器空间（ADR-021）：新空间里还没有任何条目，全部重新待传。同一个版本两台都传时，后一台认出已经在了。
+pub fn requeue(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute("UPDATE vault_sync SET pending = 1", [])?;
+    Ok(())
+}
+
 fn new_vrev(tx: &Transaction<'_>, site: u16) -> Result<String, DomainError> {
     let hlc = atm_store::sync::clock::tx_hlc(tx)
         .map_err(store_failed)?

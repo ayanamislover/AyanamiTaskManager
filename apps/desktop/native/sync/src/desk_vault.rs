@@ -436,6 +436,11 @@ fn prune(c: &Ctx<'_>, listed: &Listing) -> Result<usize, Failure> {
     Ok(pruned)
 }
 
+/// 本机进了一个新的空间（与加入空间同一个事务）：条目全部重新待传。
+pub(crate) fn restart(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    atm_service::vault::cloud::requeue(tx)
+}
+
 fn encode(id: &str, vrev: &str, from: &str, body: Option<&Body>) -> Vec<u8> {
     let doc = match body {
         None => json!({ "v": DOC_V, "id": id, "vrev": vrev, "from": from, "del": true }),

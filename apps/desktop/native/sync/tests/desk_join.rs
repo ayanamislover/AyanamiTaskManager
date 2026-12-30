@@ -34,6 +34,7 @@ fn admin_polling(w: &World, relay: &MemoryRelay, name: &str, poll: Duration) -> 
         app_version: "3.0.0-test".into(),
         device_name: Some(name.into()),
         poll: Some(poll),
+        listen: None,
     })
 }
 

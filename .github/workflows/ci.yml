@@ -97,7 +97,7 @@ jobs:
           -p atm-sync-model -p atm-sync-protocol -p atm-install-state -p atm-store
           -p atm-service -p atm-http -p atm-jobs -p atm-sync -p atm-vault
           -p atm-dispatch -p atm-agents -p atm-ui-bridge -p atm-runtime -p atm-cli
-          -p atm-e2e-adapter
+          -p atm-lan-relay -p atm-e2e-adapter
   # 分支保护只认名为 verify 的检查。必须写 always()：前面的 job 失败时它默认会被跳过，而被跳过的
   # 必需检查算通过。新加的 job 要同时写进 needs 和下面的判断（workflow-actions.test.ts 守着）。
   verify:

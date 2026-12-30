@@ -46,6 +46,18 @@ pub struct Mobile {
         Option<Arc<dyn Fn(atm_dispatch::reviewer::Engine) -> Option<PathBuf> + Send + Sync>>,
 }
 
+/// 多台电脑同步要的宿主资源（ADR-019、ADR-021）。不依赖手机同步与派单：只当局域网主机的那台可以只给这一份。
+#[derive(Clone)]
+pub struct Desk {
+    /// 连中继或局域网里的主机（Windows 上是 WinHTTP；只当主机的给 `atm_sync::transport::NoNetwork`）。
+    pub transport: Arc<dyn atm_sync::transport::Transport>,
+    pub log: Arc<dyn atm_sync::host::Log>,
+    /// 本机在名册里的名字（缺省取主机名）。
+    pub device_name: Option<String>,
+    /// 当局域网主机时听哪个地址（缺省是全部网卡）。
+    pub listen: Option<std::net::IpAddr>,
+}
+
 pub struct Publish<'a> {
     pub layout: &'a Layout,
     /// 旧根 `L`：只读（转换时还在运行的 2.x 派单会话，日志在它的 `dispatch\logs\` 里）。
@@ -61,6 +73,7 @@ pub struct Publish<'a> {
     pub maintenance: bool,
     pub metrics_capture: bool,
     pub mobile: Option<&'a Mobile>,
+    pub desk: Option<&'a Desk>,
     pub may_open: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
 }
 
@@ -78,7 +91,7 @@ pub struct Entries {
     vault_cleanup: Option<atm_jobs::vault::VaultCleanup>,
     metrics: Option<atm_jobs::metrics::MetricsCapture>,
     mobile: Option<Arc<atm_dispatch::mobile::Features>>,
-    /// 多台电脑同步（WI-09 宿主接线）：开着同步就在轮询；退出时停。
+    /// 多台电脑同步（WI-09 宿主接线）：开着同步就在轮询，本机是局域网主机时还开着中继；退出时停。
     desk: Option<Arc<atm_sync::desk_admin::DeskAdmin>>,
     reviews: Option<atm_dispatch::review_dispatch::ReviewDispatcher>,
     runtime_dir: PathBuf,
@@ -336,9 +349,6 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
     // 9. 手机同步与 Claude 派单（W7e）：后台起，慢了不耽误入口；起好之前界面拿到的是 503 STARTING。
     if let Some(m) = p.mobile {
         entries.mobile = Some(start_mobile(m, &entries.svc, p.layout, p.legacy, p.version));
-        // 10. 多台电脑同步（ADR-019 WI-09 最小）：开着同步就起轮询；没开就只建出管理入口（界面在 WI-11 接）。
-        let features = entries.mobile.clone();
-        entries.desk = Some(start_desk(m, &entries.svc, p.layout, p.version, features));
         // 评审派单（ATM-T-1286）：默认关着，打开之后才会拉起评审方。
         if let Some(resolve) = &m.resolve_reviewer {
             let reviews = atm_dispatch::review_dispatch::ReviewDispatcher::new(
@@ -359,6 +369,12 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
             reviews.start();
             entries.reviews = Some(reviews);
         }
+    }
+    // 10. 多台电脑同步（ADR-019 WI-09 最小、ADR-021）：开着同步就起轮询，本机是局域网主机就先起中继；没开就只建出管理
+    // 入口。
+    if let Some(d) = p.desk {
+        let features = entries.mobile.clone();
+        entries.desk = Some(start_desk(d, &entries.svc, p.layout, p.version, features));
     }
 
     Ok(entries)
@@ -431,7 +447,7 @@ fn start_mobile(
 }
 
 fn start_desk(
-    m: &Mobile,
+    d: &Desk,
     svc: &Arc<Service>,
     layout: &Layout,
     version: &str,
@@ -441,10 +457,11 @@ fn start_desk(
         atm_sync::desk_admin::DeskAdminOptions {
             service: svc.clone(),
             secrets: atm_sync::connector::default_secrets(&layout.data()),
-            transport: m.transport.clone(),
+            transport: d.transport.clone(),
             app_version: version.to_string(),
-            device_name: m.device_name.clone(),
+            device_name: d.device_name.clone(),
             poll: None,
+            listen: d.listen,
         },
     ));
     // 同步改了哪个项目，手机快照就重建哪个（远端事务不一定带事件，手机同步的观察线程看不到，评审 min-r1 R1-13）。
@@ -456,7 +473,7 @@ fn start_desk(
         }));
     }
     if let Err(e) = desk.start() {
-        m.log
+        d.log
             .warn("多台电脑同步没有起来", &json!({ "error": e.to_string() }));
     }
     desk
@@ -488,7 +505,7 @@ impl Entries {
         self.mobile.clone()
     }
 
-    /// 多台电脑同步的管理入口（开启、加入、退出、立即同步、状态；起了手机同步资源时）。
+    /// 多台电脑同步的管理入口（开启、加入、直连、退出、立即同步、状态；宿主给了它要的资源时）。
     pub fn desk(&self) -> Option<Arc<atm_sync::desk_admin::DeskAdmin>> {
         self.desk.clone()
     }

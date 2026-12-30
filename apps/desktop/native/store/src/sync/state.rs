@@ -90,6 +90,9 @@ pub(crate) struct TxState {
     /// 不经业务行、直接发出的 L 版本（改号让出的是还没物化的条目，§6.7.2）。写入方同时给这个单元插一行
     /// 标脏，好让 flush 运行；计划时这个单元不读业务行，按这里的镜像与 base 发出。
     pub inject: Vec<Inject>,
+    /// 整个重发的项目（[`super::lifecycle::publish_existing`]）：没改过的单元按原来的头版本发出，op 一律不带 base——
+    /// 收的一方可能是第一次见到它们。
+    pub republish: HashSet<String>,
     /// 必须原样补发（`fw`）的单元 `(project, 单元, 身份)`，即使接收方应该已经有了：改号事务带上编号单元的同行
     /// 单元（`wic` 带 `wis`，`rrn` 带 `rr`，`rsn` 带 `rs`），好让任何机器都能独立落库（§6.7.2）。
     pub force: Vec<(String, &'static str, Value)>,

@@ -71,16 +71,20 @@ pub fn native(agent: &str) -> Arc<dyn Transport> {
     Arc::new(crate::winhttp::WinHttp::new(agent))
 }
 
-/// macOS 上还没有连别处中继的实现：主机的连接器在进程内直接调自己的中继（ADR-021），不经这里。
+/// macOS 上还没有连别处中继的实现，见 [`NoNetwork`]。
 #[cfg(not(windows))]
 pub fn native(_agent: &str) -> Arc<dyn Transport> {
-    struct Unsupported;
-    impl Transport for Unsupported {
-        fn send(&self, _: &HttpRequest, _: &[&Cancel]) -> Result<HttpResponse, NetFailure> {
-            Err(NetFailure::Unsupported)
-        }
+    Arc::new(NoNetwork)
+}
+
+/// 不联网的 [`Transport`]：只当局域网主机的那台用。它自己的连接器在进程内直接调自己的中继
+/// （ADR-021），不经这里；真有请求走到这里，就是要连别处的中继，如实说做不到。
+pub struct NoNetwork;
+
+impl Transport for NoNetwork {
+    fn send(&self, _: &HttpRequest, _: &[&Cancel]) -> Result<HttpResponse, NetFailure> {
+        Err(NetFailure::Unsupported)
     }
-    Arc::new(Unsupported)
 }
 
 #[derive(Default)]
@@ -154,23 +158,24 @@ pub fn any_cancelled(cancel: &[&Cancel]) -> bool {
     cancel.iter().any(|c| c.is_cancelled())
 }
 
-/// 在另一个线程上跑一个阻塞的往返，本线程每 `TICK` 看一次取消令牌。取消（或过了 `deadline`）时立即返回，
+/// 在另一个线程上跑一个阻塞的往返（或名字解析），本线程每 `TICK` 看一次取消令牌。取消（或过了 `deadline`）时立即返回，
 /// 留下的线程由请求自己的超时收尾（它只持有自己建的句柄，与调用方不共享任何东西）。
-pub fn run_cancellable<F>(
+pub fn run_cancellable<T, F>(
     cancel: &[&Cancel],
     deadline: Option<Duration>,
     job: F,
-) -> Result<HttpResponse, NetFailure>
+) -> Result<T, NetFailure>
 where
-    F: FnOnce() -> Result<HttpResponse, NetFailure> + Send + 'static,
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, NetFailure> + Send + 'static,
 {
     const TICK: Duration = Duration::from_millis(25);
     if any_cancelled(cancel) {
         return Err(NetFailure::Cancelled);
     }
     let until = deadline.map(|d| Instant::now() + d);
-    type Slot = (Mutex<Option<Result<HttpResponse, NetFailure>>>, Condvar);
-    let slot: Arc<Slot> = Arc::new((Mutex::new(None), Condvar::new()));
+    type Slot<T> = (Mutex<Option<Result<T, NetFailure>>>, Condvar);
+    let slot: Arc<Slot<T>> = Arc::new((Mutex::new(None), Condvar::new()));
     let filled = slot.clone();
     let spawned = std::thread::Builder::new()
         .name("atm-sync-http".into())

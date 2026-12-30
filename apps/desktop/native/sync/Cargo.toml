@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 atm-domain = { path = "../domain" }
+# 局域网直连（ADR-021）：主机在进程内带的中继，本机的连接器直接调它。
+atm-lan-relay = { path = "../lan-relay" }
 atm-service = { path = "../service" }
 # 机器空间连接器（WI-07）：读发件表、把读到的事务交给应用器（`atm_store::sync`）。
 atm-store = { path = "../store" }

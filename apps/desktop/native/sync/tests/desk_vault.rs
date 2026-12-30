@@ -61,6 +61,7 @@ fn manual(w: &World, relay: &MemoryRelay, name: &str) -> DeskAdmin {
         app_version: "3.0.0-test".into(),
         device_name: Some(name.into()),
         poll: Some(Duration::from_secs(600)),
+        listen: None,
     })
 }
 
@@ -1256,4 +1257,48 @@ fn a_pending_item_is_uploaded_while_the_shared_token_bucket_is_empty() {
 
     sync(&da);
     assert_eq!(value_of(&a, "PUT_LIMITED").0, format!("{MARK}-put"));
+}
+
+/// 两台都退出、换一个新空间再连上（ADR-021）：条目全部传进新空间，退出期间改过、新建的也在。退出期间删掉的，另一台还
+/// 留着就会回来：退出之后的删除只算本机的，宁可多一条，也不悄悄删掉另一台的。
+#[test]
+fn secrets_follow_into_a_new_space_after_leaving() {
+    let old = MemoryRelay::new(false);
+    let a = vault_world("desk-vault-again-a", &[("PA", "PA", true)]);
+    let b = vault_world("desk-vault-again-b", &[]);
+    let (da, db) = (manual(&a, &old, "台式机"), manual(&b, &old, "笔记本"));
+    for (name, value) in [("KEPT", "k1"), ("EDITED", "e1"), ("GONE", "g1")] {
+        create(&a, name, value, "");
+    }
+    let on = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap();
+    db.join(&user(), on["pairingCode"].as_str().unwrap(), None)
+        .unwrap();
+    assert_eq!(items(&b).len(), 3);
+    db.leave(&user()).unwrap();
+    da.leave(&user()).unwrap();
+    set_value(&b, "EDITED", "e2");
+    create(&b, "NEW", "n1", "");
+    delete(&a, "GONE");
+    drop((da, db));
+
+    let relay = MemoryRelay::new(false);
+    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
+    let on = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap();
+    assert!(!vault_keys(&relay).is_empty(), "uploaded to the new space");
+    db.join(&user(), on["pairingCode"].as_str().unwrap(), None)
+        .unwrap();
+    for _ in 0..2 {
+        sync(&da);
+        sync(&db);
+    }
+    for w in [&a, &b] {
+        assert_eq!(value_of(w, "KEPT").0, "k1");
+        assert_eq!(value_of(w, "EDITED").0, "e2");
+        assert_eq!(value_of(w, "NEW").0, "n1");
+        assert_eq!(value_of(w, "GONE").0, "g1");
+        assert_eq!(
+            scalar(w, "SELECT count(*) FROM vault_sync WHERE pending = 1"),
+            0
+        );
+    }
 }

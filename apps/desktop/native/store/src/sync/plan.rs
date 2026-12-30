@@ -419,6 +419,7 @@ impl<'c> Planner<'c> {
         row: Option<Current>,
     ) -> rusqlite::Result<Option<Pending>> {
         let slot = (project.to_owned(), key.to_owned());
+        let again = st.as_ref().is_some_and(|st| st.republish.contains(project));
         let (b0, forced) = match st {
             Some(st) => {
                 if !st.base.contains_key(&slot) {
@@ -437,21 +438,22 @@ impl<'c> Planner<'c> {
         }
         let mv = mirror.clone().map(Value::Object);
         let dg = unit_digest(unit.code, id, mv.as_ref()).map_err(protocol)?;
-        // 改了又改回原值：就当没改（头版本在重算前已恢复成事务开始时的样子）。
-        if let Some(b0) = &b0
-            && parse_rev(&b0.rev)?.digest == dg
-            && !forced
-        {
-            return Ok(None);
-        }
+        // 改了又改回原值：就当没改（头版本在重算前已恢复成事务开始时的样子）。整个重发时按原来的版本发。
         if let Some(b0) = &b0
             && !forced
-            && lease_only(unit.code, b0, mirror.as_ref())
+            && (parse_rev(&b0.rev)?.digest == dg || lease_only(unit.code, b0, mirror.as_ref()))
         {
-            return Ok(None);
+            return if again {
+                as_it_was(unit, id, key, b0).map(Some)
+            } else {
+                Ok(None)
+            };
         }
         let rev = Rev {
-            hlc: self.hlc,
+            hlc: match &b0 {
+                Some(b0) if again => self.edited(project, unit, id, parse_rev(&b0.rev)?.hlc)?,
+                _ => self.hlc,
+            },
             site: self.site,
             digest: dg,
         };
@@ -480,7 +482,7 @@ impl<'c> Planner<'c> {
                 id: id.clone(),
                 kind: OpKind::L {
                     r: rev,
-                    b: base,
+                    b: base.filter(|_| !again),
                     cr,
                     body,
                 },
@@ -491,6 +493,35 @@ impl<'c> Planner<'c> {
             known: false,
             mirror,
         }))
+    }
+
+    /// 整个重发时，退出期间改过的条目的版本时间：行上最后修改的时间，两边都改过时才分得出谁更新；一定晚于原来的
+    /// 版本、不晚于现在。行上没有修改时间的（关系边、项目名、知识）用现在。
+    fn edited(&self, project: &str, unit: &Unit, id: &Value, old: Hlc) -> rusqlite::Result<Hlc> {
+        const STAMPED: [&str; 6] = [
+            "objectives",
+            "milestones",
+            "work_items",
+            "checklist_items",
+            "blockers",
+            "records",
+        ];
+        let Some(id) = id.as_str().filter(|_| STAMPED.contains(&unit.table)) else {
+            return Ok(self.hlc);
+        };
+        let ms: Option<i64> = self.conn.query_row(
+            &format!(
+                "SELECT CAST(round((julianday(updated_at) - 2440587.5) * 86400000.0) AS INTEGER)
+                   FROM {} WHERE project_id = ?1 AND id = ?2",
+                unit.table
+            ),
+            [project, id],
+            |r| r.get(0),
+        )?;
+        let at = ms
+            .and_then(|ms| u64::try_from(ms).ok()?.checked_mul(1 << 16))
+            .unwrap_or(self.hlc.0);
+        Ok(Hlc(at.max(old.0 + 1).min(self.hlc.0)))
     }
 
     /// M 单元（§6.1.2「M」）：op 是本行最终的非空复制列；`sync_acts` = 事务开始前的值与它逐列取最大。
@@ -605,6 +636,36 @@ impl<'c> Planner<'c> {
             mirror: Some(a),
         })
     }
+}
+
+/// 头版本原样再发一次（整个重发项目时没改过的单元）：版本号不变，合并时谁新谁旧仍按当初修改的时间。
+fn as_it_was(unit: &'static Unit, id: &Value, key: &str, head: &Head) -> rusqlite::Result<Pending> {
+    let mirror: Option<Map<String, Value>> = match head.mirror_json.as_deref() {
+        Some(m) if !head.deleted => Some(
+            serde_json::from_str(m)
+                .map_err(|e| internal("SYNC_STATE", format!("sync_heads {key}：{e}")))?,
+        ),
+        _ => None,
+    };
+    Ok(Pending {
+        unit,
+        id: id.clone(),
+        op: Op {
+            t: unit.code.to_owned(),
+            id: id.clone(),
+            kind: OpKind::L {
+                r: parse_rev(&head.rev)?,
+                b: None,
+                cr: head.cr.as_deref().map(parse_rev).transpose()?,
+                body: mirror.clone().map_or(Body::Deleted, Body::Mirror),
+            },
+            fw: true,
+            extra: Map::new(),
+        },
+        effect: Effect::Keep,
+        known: false,
+        mirror,
+    })
 }
 
 /// 只续租、不改状态的列（评审 min-r1 R1-1）。

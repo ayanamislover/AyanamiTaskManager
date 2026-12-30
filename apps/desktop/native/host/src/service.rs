@@ -43,6 +43,13 @@ pub fn options(
         Arc::new(move |e| crate::log(&log_root, &format!("runtime: {e:?}")));
     let legacy = layout.data_dir.clone();
     let quiesce_root = legacy.clone();
+    let mobile = mobile(layout, version);
+    let desk = atm_runtime::entries::Desk {
+        transport: mobile.transport.clone(),
+        log: mobile.log.clone(),
+        device_name: None,
+        listen: None,
+    };
     Options {
         n: layout.v3_root.clone(),
         legacy,
@@ -56,7 +63,8 @@ pub fn options(
         })),
         maintenance: true,
         metrics_capture: true,
-        mobile: Some(mobile(layout, version)),
+        mobile: Some(mobile),
+        desk: Some(desk),
         may_open: None,
     }
 }
@@ -405,6 +413,7 @@ mod tests {
             maintenance: false,
             metrics_capture: false,
             mobile: None,
+            desk: None,
             may_open: None,
         };
         super::gate(&mut options, &slot);
