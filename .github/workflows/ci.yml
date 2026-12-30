@@ -73,6 +73,9 @@ jobs:
       - name: Test the desktop native workspace
         working-directory: apps/desktop/native
         run: cargo test --workspace --locked
+      - name: Hand a task from one computer to the other
+        working-directory: apps/desktop/native
+        run: cargo test -p atm-e2e-adapter --features e2e --locked
   # ADR-021：账本服务、命令行与 MCP 桥在 Apple 芯片的 macOS 上真的跑一遍。宿主、启动器与安装器只有 Windows 版。
   macos:
     runs-on: macos-latest

@@ -113,7 +113,10 @@ fn main() {
     }
     let observe: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(|e| eprintln!("atm-core-e2e: {e:?}"));
     let transport = atm_runtime::sync::transport::native("AyanamiTaskManager/3.0.0-e2e");
-    let device_name = Some("ATM e2e".to_owned());
+    // 两台电脑的用例各起一个：名册里不能重名。
+    let device_name = std::env::var("ATM_E2E_DEVICE")
+        .ok()
+        .or_else(|| Some("ATM e2e".to_owned()));
     let options = Options {
         n: c.n.clone(),
         legacy: c.legacy.clone(),
