@@ -119,7 +119,13 @@ fn a_pc_connects_to_the_mac_and_they_take_turns() {
     p.sync_now(&user()).unwrap();
     assert_eq!(titles(&pc, "PA"), ["Mac 加的", "Mac 改过的"]);
     pc.seed_task("PA", "PC 又加的");
+    let before = wire.count();
     p.sync_now(&user()).unwrap();
+    assert_eq!(
+        wire.count() - before,
+        2,
+        "the changes since and one batch; what was just written is not read back"
+    );
     m.sync_now(&user()).unwrap();
     assert_eq!(tasks(&mac, "PA"), tasks(&pc, "PA"));
     p.sync_now(&user()).unwrap();
@@ -734,6 +740,135 @@ fn the_connecting_computer_can_leave_and_come_back_with_the_same_code() {
         assert_eq!((r.staged, r.failed), (0, 0), "{r:?}");
     }
     assert_eq!(titles(&pc, "PA"), ["Mac 这时加的", "PC 退出时改的"]);
+    assert_eq!(tasks(&mac, "PA"), tasks(&pc, "PA"));
+}
+
+/// PC 的库比主机上它自己的记录旧。`rejoin`：退出、用原码连回来；不然什么都不做，只等下一轮。
+fn an_older_database_catches_up(name: &str, rejoin: bool) {
+    let (mac, pc) = (
+        world(&format!("{name}-mac"), &[]),
+        world(&format!("{name}-pc"), &[("PA", "PA", true)]),
+    );
+    let (m, p) = (
+        desk(&mac, "Mac", &Wire::new()),
+        desk(&pc, "台式机", &Wire::new()),
+    );
+    let (code, address, _) = pair(&mac, &m, &p);
+    pc.seed_task("PA", "1");
+    let backup = pc.backup();
+    pc.seed_task("PA", "2");
+    // 备份之前的那次写入还没传：两次写入进了同一批，丢的是这一批的后半段。
+    p.sync_now(&user()).unwrap();
+    m.sync_now(&user()).unwrap();
+    assert_eq!(titles(&mac, "PA"), ["1", "2"]);
+    drop(p);
+    let pc = pc.restore(&backup);
+    assert_eq!(titles(&pc, "PA"), ["1"]);
+
+    let wire = Wire::new();
+    let p = desk(&pc, "台式机", &wire);
+    if rejoin {
+        p.leave(&user()).unwrap();
+        p.connect(&user(), &address, &code, None).unwrap();
+    } else {
+        p.sync_now(&user()).unwrap();
+    }
+    assert_eq!(titles(&pc, "PA"), ["1", "2"]);
+    pc.seed_task("PA", "3");
+    for d in [&p, &m, &p] {
+        let r = d.sync_now(&user()).unwrap();
+        assert_eq!((r.staged, r.failed), (0, 0), "{r:?}");
+    }
+    assert_eq!(titles(&mac, "PA"), ["1", "2", "3"]);
+    assert_eq!(tasks(&mac, "PA"), tasks(&pc, "PA"));
+    let before = wire.count();
+    p.sync_now(&user()).unwrap();
+    assert_eq!(wire.count() - before, 1, "nothing is read over and over");
+}
+
+/// 恢复了较早的整库备份，或断电丢了最后几次写入：主机上还留着的那几条下一轮自己补回来，之后取的编号不撞。
+#[test]
+fn a_database_older_than_the_host_catches_up_by_itself() {
+    an_older_database_catches_up("lan-older", false);
+}
+
+/// 同上，但先退出、再用原码连回来：以前那条流上的记录照样补回来。
+#[test]
+fn an_older_database_catches_up_after_leaving_and_connecting_again() {
+    an_older_database_catches_up("lan-older-again", true);
+}
+
+/// 补回来的记录收下了、还没应用时（这里是出站暂停）本机又写了东西：两边的都在，补回来的不会被当成早就有了。
+#[test]
+fn what_is_still_to_be_applied_survives_new_writes() {
+    let (mac, pc) = (
+        world("lan-older-busy-mac", &[]),
+        world("lan-older-busy-pc", &[("PA", "PA", true)]),
+    );
+    let (m, p) = (
+        desk(&mac, "Mac", &Wire::new()),
+        desk(&pc, "台式机", &Wire::new()),
+    );
+    let first = pc.seed_task("PA", "1");
+    pair(&mac, &m, &p);
+    let backup = pc.backup();
+    pc.seed_task("PA", "2");
+    p.sync_now(&user()).unwrap();
+    drop(p);
+    let pc = pc.restore(&backup);
+    rusqlite::Connection::open(pc.dir.join("atm.sqlite"))
+        .unwrap()
+        .execute(
+            "INSERT INTO sync_dirty (project_id, unit_type, unit_id)
+             SELECT 'PA', 'wic', json_quote(id) FROM work_items",
+            [],
+        )
+        .unwrap();
+    let p = desk(&pc, "台式机", &Wire::new());
+    let r = p.sync_now(&user()).unwrap();
+    assert!(r.paused && r.received > 0 && r.applied == 0, "{r:?}");
+    retitle(&pc, "PA", &first, "1 改过");
+    p.resume(&user()).unwrap();
+    for d in [&m, &p] {
+        let r = d.sync_now(&user()).unwrap();
+        assert_eq!((r.staged, r.failed), (0, 0), "{r:?}");
+    }
+    assert_eq!(titles(&pc, "PA"), ["1 改过", "2"]);
+    assert_eq!(tasks(&mac, "PA"), tasks(&pc, "PA"));
+}
+
+/// 库退回去之后、下一轮之前又写了东西：同一个位置两份内容，停下来说清楚怎么办，照着做就接着同步。
+#[test]
+fn writing_on_top_of_an_older_database_is_reported_with_the_way_out() {
+    let (mac, pc) = (
+        world("lan-taken-mac", &[]),
+        world("lan-taken-pc", &[("PA", "PA", true)]),
+    );
+    let (m, p) = (
+        desk(&mac, "Mac", &Wire::new()),
+        desk(&pc, "台式机", &Wire::new()),
+    );
+    let key = pc.seed_task("PA", "1");
+    let (code, address, _) = pair(&mac, &m, &p);
+    let backup = pc.backup();
+    retitle(&pc, "PA", &key, "后来的标题");
+    p.sync_now(&user()).unwrap();
+    m.sync_now(&user()).unwrap();
+    drop(p);
+    let pc = pc.restore(&backup);
+    let p = desk(&pc, "台式机", &Wire::new());
+    retitle(&pc, "PA", &key, "恢复之后改的");
+    let e = p.sync_now(&user()).unwrap_err();
+    let (_, code_, message) = atm_sync::desk_admin::public_error(&e);
+    assert_eq!(code_, "DESK_STREAM_TAKEN");
+    assert!(message.contains("先退出同步，再重新连接"), "{message}");
+    p.leave(&user()).unwrap();
+    p.connect(&user(), &address, &code, None).unwrap();
+    for d in [&m, &p] {
+        let r = d.sync_now(&user()).unwrap();
+        assert_eq!((r.staged, r.failed), (0, 0), "{r:?}");
+    }
+    assert_eq!(titles(&pc, "PA"), ["恢复之后改的"]);
     assert_eq!(tasks(&mac, "PA"), tasks(&pc, "PA"));
 }
 

@@ -457,7 +457,7 @@ const code: ErrorTexts = {
   DESK_ROSTER_INVALID: say("The computer list on the relay couldn't be read."),
   DESK_MANIFEST_INVALID: say("The project list on the relay couldn't be read."),
   DESK_STREAM_TAKEN: say(
-    "The sync records on the relay don't match this computer (was the data folder copied?). Uploads from it are paused.",
+    "Sync records sent earlier don't match this computer (was a backup restored, or the data folder copied?). Leave sync, then connect again.",
   ),
   DESK_RANDOM_UNAVAILABLE: say("The system random number source isn't available."),
   DESK_RELAY_FAILED: say("The relay couldn't be reached or refused the request. Try again later."),

@@ -6,7 +6,9 @@
 //!   上传       出站整体暂停（ATM-D-794，`outbound::desk_paused`）→ 本轮不上传。否则逐项目、逐流取 PENDING 的
 //!              发件记录：先写记录引用的外置块 `o/<stream>/<q>-<k>`，再按 q 组批写 `b/<stream>/<q0>`（都是 CAS 0
 //!              的不可变对象，§6.10）。写成功，或 409 且解密后与本机逐字节相同（上次写成了、没来得及记）→ UPLOADED
-//!   拉取       逐个在同步的项目列 `b/`，跳过本机 site 的流与已接收水位以内的批；读批与外置块，交给 `apply::receive`
+//!   拉取       逐个在同步的项目列 `b/`，跳过水位以内的批；读批与外置块，交给 `apply::receive`。本机自己的流也看：平时
+//!              水位就是本机写到的 `q`，一条不读；库退回去过（恢复备份、断电丢了最后几次写入）时把丢的那几条补回来，
+//!              本机之后的写入改用一条新的流
 //!   应用       收件表里待应用的逐条 `try_apply`（与 `apply::apply_ready` 同一驱动，每条一个写事务）。一条出内部
 //!              错误不挡别的，留在收件表里下一轮再试
 //!   密钥库     同一个通道上的密钥库条目（`crate::desk_vault`，ATM-D-797）：补齐、上传、拉取、回收。密钥库没接上
@@ -35,7 +37,7 @@ use atm_store::sync::apply::{self, Ctx, Incoming, Outcome};
 use atm_store::sync::outbox;
 use atm_sync_protocol::desk::DeskKeys;
 use atm_sync_protocol::desk::envelope::{self, Kind};
-use atm_sync_protocol::desk::ids::StreamId;
+use atm_sync_protocol::desk::ids::{Inc, StreamId};
 use atm_sync_protocol::desk::keys::{
     DeskKeyKind, Scope, batch_key, classify, log_prefix, record_block_key, roster_key, space_prefix,
 };
@@ -97,7 +99,7 @@ pub const QUOTA_FULL: &str = "云端存储已满，本机的修改暂时传不�
 
 /// 409 且内容不同时给人看的话（换化身重编推迟，ATM-D-796）。
 pub const STREAM_TAKEN: &str =
-    "云端的同步记录与本机对不上（可能复制过数据目录）：这条记录流暂停上传，请联系维护者处理";
+    "传出去过的同步记录与本机的对不上（可能恢复过备份，或复制过数据目录）：先退出同步，再重新连接";
 
 /// 写一个不可变对象的结果。
 enum Put {
@@ -420,7 +422,7 @@ impl Inner {
             &self.manifests,
         )?;
         (r.subscribed, r.skipped) = (settled.subscribed.len(), settled.skipped.len());
-        (r.uploaded, r.paused) = self.upload()?;
+        (r.uploaded, r.paused) = self.upload(seen)?;
         r.paused |= settled.paused;
         r.received = self.pull(seen)?;
         let (applied, failed, paused, touched) = self.apply()?;
@@ -546,7 +548,7 @@ impl Inner {
     // ---------- 上传 ----------
 
     /// 返回 `(标成 UPLOADED 的条数, 是否因暂停停下)`。
-    fn upload(&self) -> Result<(usize, bool), Failure> {
+    fn upload(&self, seen: &mut HashMap<String, u64>) -> Result<(usize, bool), Failure> {
         if outbound::desk_paused(&self.service)? {
             return Ok((0, true));
         }
@@ -571,7 +573,7 @@ impl Inner {
             .map_err(local)?;
         let mut uploaded = 0;
         for ((project, stream), rows) in pending {
-            match self.upload_stream(&project, &stream, &rows)? {
+            match self.upload_stream(&project, &stream, &rows, seen)? {
                 (n, false) => uploaded += n,
                 (n, true) => return Ok((uploaded + n, true)),
             }
@@ -584,6 +586,7 @@ impl Inner {
         project: &str,
         stream: &str,
         rows: &[String],
+        seen: &mut HashMap<String, u64>,
     ) -> Result<(usize, bool), Failure> {
         let s = StreamId::parse(stream)?;
         let scope = self.scope(project)?;
@@ -619,6 +622,7 @@ impl Inner {
             let n = self.mark_uploaded(project, stream, first, to)?;
             uploaded += n;
             pending.retain(|r| r.q > to);
+            seen.insert(key, to);
         }
         Ok((uploaded, false))
     }
@@ -676,13 +680,17 @@ impl Inner {
     // ---------- 拉取 ----------
 
     fn pull(&self, seen: &mut HashMap<String, u64>) -> Result<usize, Failure> {
-        let (site, projects) = self
+        let (mine, projects) = self
             .service
             .store()
             .read(|tx| {
-                let site: Option<i64> = tx
-                    .query_row("SELECT site FROM sync_space WHERE singleton = 1", [], |r| r.get(0))
-                    .ok();
+                let mine: Option<String> = tx
+                    .query_row(
+                        "SELECT printf('%04d', site) || '.' || inc FROM sync_space WHERE singleton = 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
                 let projects: Vec<String> = tx
                     .prepare(
                         "SELECT project_id FROM sync_scope
@@ -691,15 +699,16 @@ impl Inner {
                     )?
                     .query_map([], |r| r.get(0))?
                     .collect::<rusqlite::Result<_>>()?;
-                Ok::<_, rusqlite::Error>((site, projects))
+                Ok::<_, rusqlite::Error>((mine, projects))
             })
             .map_err(local)?;
-        let Some(site) = site.and_then(|s| u16::try_from(s).ok()) else {
+        let Some(mine) = mine else {
             return Ok(0);
         };
+        let mine = StreamId::parse(&mine)?;
         let mut received = 0;
         for p in projects {
-            received += self.pull_project(&p, site, seen)?;
+            received += self.pull_project(&p, mine, seen)?;
         }
         Ok(received)
     }
@@ -707,7 +716,7 @@ impl Inner {
     fn pull_project(
         &self,
         project: &str,
-        site: u16,
+        mine: StreamId,
         seen: &mut HashMap<String, u64>,
     ) -> Result<usize, Failure> {
         let scope = self.scope(project)?;
@@ -719,7 +728,6 @@ impl Inner {
             if let Some(c) = classify(&self.space_id, &meta.key)
                 && c.shard.is_none()
                 && let DeskKeyKind::Batch(_, s, q0) = c.kind
-                && s.site != site
             {
                 streams.entry(s).or_default().push((q0, c.logical_key));
             }
@@ -760,12 +768,13 @@ impl Inner {
                     let blocks = self.blocks(&scope, s, &rec)?;
                     incoming.push(Incoming { rec, blocks });
                 }
-                received += self.receive(project, s, incoming)?;
+                received += self.receive(project, s, incoming, s == mine)?;
             }
         }
         Ok(received)
     }
 
+    /// 这条流到哪一条为止本机已经有了（本机自己的流：写到了哪一条，记在 `applied_q`）。
     fn received_q(&self, project: &str, s: StreamId) -> Result<u64, Failure> {
         let (p, s) = (project.to_owned(), s.to_string());
         let q: Option<i64> = self
@@ -773,7 +782,7 @@ impl Inner {
             .store()
             .read(move |tx| {
                 tx.query_row(
-                    "SELECT received_q FROM sync_streams WHERE project_id = ?1 AND stream = ?2",
+                    "SELECT max(received_q, applied_q) FROM sync_streams WHERE project_id = ?1 AND stream = ?2",
                     [&p, &s],
                     |r| r.get(0),
                 )
@@ -827,19 +836,35 @@ impl Inner {
         Ok(out)
     }
 
+    /// `own`：本机正在写的那条流上有本机没有的记录，库退回去过。同一个事务里改用一条新的流：本机之后的写入接在它们
+    /// 后面的话，还没应用的那几条会被当成早就有了。
     fn receive(
         &self,
         project: &str,
         s: StreamId,
         incoming: Vec<Incoming>,
+        own: bool,
     ) -> Result<usize, Failure> {
         if incoming.is_empty() {
             return Ok(0);
         }
-        let (p, s) = (project.to_owned(), s.to_string());
+        let fresh =
+            match own {
+                true => Some(Inc::random().ok_or_else(|| {
+                    Failure::command("DESK_RANDOM_UNAVAILABLE", "系统随机数不可用")
+                })?),
+                false => None,
+            };
+        let (p, old, s) = (project.to_owned(), s.inc, s.to_string());
         self.service
             .store()
             .write(move |tx| {
+                if let Some(fresh) = fresh {
+                    tx.execute(
+                        "UPDATE sync_space SET inc = ?1 WHERE inc = ?2",
+                        [fresh.to_string(), old.to_string()],
+                    )?;
+                }
                 let ctx = Ctx::now();
                 let mut n = 0;
                 for inc in &incoming {
