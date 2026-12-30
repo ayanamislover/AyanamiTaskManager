@@ -34,9 +34,9 @@ const TAKEOVER_TIMEOUT: Duration = Duration::from_secs(20);
 const QUIESCE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SEAL_ROUNDS: u8 = 3;
 const MAX_ATTEMPTS: u32 = 2;
-/// Refusals over the data on this machine, not failures of the package: once the user has dealt
-/// with the data the same package installs, so these never count as attempts.
-const DATA_REFUSALS: [&str; 2] = ["LEGACY_DATA_ONLY", "V3_DATA_UNTRUSTED"];
+/// A refusal over the data on this machine, not a failure of the package: once the user has dealt
+/// with the data the same package installs, so it never counts as an attempt.
+const DATA_REFUSAL: &str = "LEGACY_DATA_ONLY";
 
 pub struct Options {
     /// Terminate a service that will not quit (the user said so explicitly).
@@ -203,10 +203,7 @@ impl Setup {
         self.enter(&mut txn, TxnState::Lock)?;
         self.cleanup_before(&txn);
         let outcome = self.forward(&mut txn, Some(package), reuse);
-        let refused = txn
-            .error
-            .as_deref()
-            .is_some_and(|code| DATA_REFUSALS.contains(&code));
+        let refused = txn.error.as_deref() == Some(DATA_REFUSAL);
         if !refused {
             self.record_attempt(
                 &to,
@@ -425,12 +422,7 @@ impl Setup {
                 .and_then(|code| code.as_str())
                 .unwrap_or("PROBE_FAILED");
             return Err(match code {
-                "LEGACY_DATA_ONLY" => {
-                    crate::i18n::legacy_data_only(legacy::LAST_CONVERTING_VERSION)
-                }
-                "V3_DATA_UNTRUSTED" => {
-                    crate::i18n::data_untrusted(&self.env.v3_root.display().to_string())
-                }
+                DATA_REFUSAL => crate::i18n::legacy_data_only(legacy::LAST_CONVERTING_VERSION),
                 _ => format!("PROBE_FAILED: {code}"),
             });
         }

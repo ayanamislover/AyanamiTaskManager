@@ -4,7 +4,7 @@
  * 指定为 en-US（任何机器上结果一样）；`ATM_LANG` 去掉，语言由偏好文件与「系统语言」解析。
  *
  *   1. 新装、第一次是后台启动（登录自启的样子）：服务起来后再开窗，不提示；记录为 none、hadData 为假。
- *   2. 已有 3.x 发布物、清单缺失、没有偏好文件：启动时隔离并重建，开窗有横幅；记录为 pending，hadData 为真。
+ *   2. 已有 3.x 发布物、清单缺失、没有偏好文件：照常服务、清单写回，开窗有横幅；记录为 pending，hadData 为真。
  *      关窗（整个 WebView 销毁）再从托盘的「打开」开窗：宿主重新注入，横幅还在、记录没变。点关闭：记录 done。
  *   3. 同一个宿主里在设置页切到简体中文：偏好文件写回；关窗再开，首帧就是中文。
  *   4. 重启宿主：横幅不再出现，界面仍是中文。
@@ -19,7 +19,7 @@
 import "./test-windows.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Page } from "@playwright/test";
 import { assertSmokeHost } from "./package-native.js";
@@ -233,11 +233,10 @@ async function main(): Promise<void> {
   });
 
   process.stdout.write(
-    "[2] 已有 3.x 发布物、清单缺失：隔离重建后提示；关窗再开仍在；关闭记 done\n",
+    "[2] 已有 3.x 发布物、清单缺失：照常服务并提示；关窗再开仍在；关闭记 done\n",
   );
   const existing = box("existing");
-  mkdirSync(join(existing.n, "data"), { recursive: true });
-  writeFileSync(join(existing.n, "data", "atm.sqlite"), "an old 3.x database");
+  cpSync(join(fresh.n, "data"), join(existing.n, "data"), { recursive: true });
   await run(existing, [], async (host) => {
     let renderer = await shell(host);
     try {
@@ -249,7 +248,11 @@ async function main(): Promise<void> {
         p?.hadData === true && p.languageNotice === "pending",
         p,
       );
-      check("隔离区里有旧发布物", existsSync(join(existing.n, "quarantine")));
+      check(
+        "清单写回来了，库没有被挪走",
+        existsSync(join(existing.n, "conversion.json")) &&
+          !existsSync(join(existing.n, "quarantine")),
+      );
       await shot(renderer.page, "real-host-banner-en");
       renderer = await reopen(host, renderer);
       await banner().waitFor({ timeout: 30_000 });

@@ -134,7 +134,7 @@ fn blocked_for_the_window(finished: &mpsc::Receiver<()>) {
 }
 
 /// peer r2 P1-01：主文件里 generation 那一页可读却是错值，`-wal` 里同一页是对的。判定读的是 SQLite 正常打开时
-/// 看到的已提交状态（连同 `-wal`），不是单独的主文件：不能把这个错值当成代际不符去隔离这一代。
+/// 看到的已提交状态（连同 `-wal`），不是单独的主文件：不能把这个错值当成这一代。
 #[test]
 fn a_wrong_generation_in_the_main_file_is_overridden_by_the_valid_wal() {
     let d = dir("generation-in-wal");
