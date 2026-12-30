@@ -303,3 +303,32 @@ fn concurrent_joins_get_distinct_sites_that_are_never_reused() {
     assert_eq!(site, 4);
     assert_eq!(roster.next_site, 5);
 }
+
+/// 退出过又重来（ADR-021）：建空间的机器沿用自己的机器号，上一个空间用过的号不发给新来的机器；回来的机器拿回
+/// 自己的号，号被占了才往后取。
+#[test]
+fn a_computer_that_comes_back_keeps_its_number() {
+    use atm_sync_protocol::desk::roster::join_at;
+    let one = r(1, 1);
+    // 1 号机重建空间，上一个空间用到了 2 号：新来的机器从 3 起。
+    let (roster, site) = Roster::create_at(req(1, one), 1, 3).unwrap();
+    assert_eq!((site, roster.next_site), (1, 3));
+    let roster = Roster::parse(&roster.to_json()).unwrap();
+    let joined =
+        |roster: &Roster, n: u16, prefer: Option<u16>| match join_at(roster, req(n, one), prefer)
+            .unwrap()
+        {
+            JoinOutcome::Joined { roster, site } => {
+                (Roster::parse(&roster.to_json()).unwrap(), site)
+            }
+            other => panic!("{other:?}"),
+        };
+    // 原来的 0 号机回来，还是 0 号；新机器拿 3；想要的号被占了的往后取。
+    let (roster, zero) = joined(&roster, 0, Some(0));
+    let (roster, fresh) = joined(&roster, 5, None);
+    let (roster, taken) = joined(&roster, 6, Some(1));
+    assert_eq!((zero, fresh, taken, roster.next_site), (0, 3, 4, 5));
+    // 比 nextSite 还大的旧号：照样还给它，之后的号从它后面取。
+    let (roster, far) = joined(&roster, 7, Some(9));
+    assert_eq!((far, roster.next_site), (9, 10));
+}

@@ -165,13 +165,19 @@ impl SiteEntry {
 impl Roster {
     /// 新空间的名册：建空间的机器是 S0，等级就是它的程序支持范围里最低的那个。
     pub fn create(first: JoinRequest) -> Result<(Roster, u16)> {
+        Self::create_at(first, 0, 0)
+    }
+
+    /// 退出过的机器再建一个空间（ADR-021）：沿用它自己的机器号 `site`，`used` 以下的号不发给新来的机器——它们在
+    /// 上一个空间里可能属于别的电脑，本机的数据里还有那些段的编号。
+    pub fn create_at(first: JoinRequest, site: u16, used: u32) -> Result<(Roster, u16)> {
         let empty = Roster {
             level: first.program.min,
-            next_site: 0,
+            next_site: used,
             sites: Vec::new(),
             extra: Map::new(),
         };
-        match join(&empty, first)? {
+        match join_at(&empty, first, Some(site))? {
             JoinOutcome::Joined { roster, site } => Ok((roster, site)),
             _ => Err(bad("roster")),
         }
@@ -356,6 +362,12 @@ pub enum JoinOutcome {
 /// 在 `reconcile` 之后的名册上加入（§6.17「加入」）。`nextSite > MAX_SITE` 或条目已满是 ROSTER_FULL。
 /// 等级只看**生效范围**：当前等级在公共范围内就不变，低于公共范围就抬到满足全体的最小等级，否则拒绝。
 pub fn join(roster: &Roster, req: JoinRequest) -> Result<JoinOutcome> {
+    join_at(roster, req, None)
+}
+
+/// 同 [`join`]，机器在上一个空间里是 `prefer` 号、这个号现在没人用时就还给它（ADR-021）：它的编号段、会话与
+/// 任务归属都记着这个号。
+pub fn join_at(roster: &Roster, req: JoinRequest, prefer: Option<u16>) -> Result<JoinOutcome> {
     if !is_desk_device_id(&req.dev)
         || !name_ok(&req.name)
         || crate::encoding::js_len(&req.app) > 32
@@ -399,10 +411,12 @@ pub fn join(roster: &Roster, req: JoinRequest) -> Result<JoinOutcome> {
             upgrade_self: req.program.max < need,
         });
     };
-    let site = roster.next_site as u16;
+    let site = prefer
+        .filter(|p| *p <= MAX_SITE && roster.entry(*p).is_none())
+        .unwrap_or(roster.next_site as u16);
     let mut r = roster.clone();
     r.level = level;
-    r.next_site += 1;
+    r.next_site = r.next_site.max(u32::from(site) + 1);
     r.sites.push(SiteEntry {
         site,
         dev: req.dev,
