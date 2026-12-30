@@ -472,6 +472,9 @@ const code: ErrorTexts = {
   DESK_CODE_REJECTED: say(
     "The host doesn't accept this code. Enter the code it's showing right now.",
   ),
+  DESK_CODE_CHANGED: say(
+    "The host was set up again and has a new code. Leave sync on this computer, then connect with the new code.",
+  ),
   DESK_ADDRESS_INVALID: say(
     "That address isn't right. Enter the one shown on the host, such as 192.168.1.20 or mac-mini.local.",
   ),

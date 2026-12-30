@@ -25,7 +25,8 @@
 | `DESK_ADDRESS_INVALID`   | 地址写错了，或不是局域网里的地址                                                                 |
 | `DESK_ADDRESS_NOT_FOUND` | 名字解析不到，或那个地址上的不是 ATM。改用主机显示的 IP 地址                                     |
 | `DESK_CODE_INVALID`      | 码少了、多了或打错了一位                                                                         |
-| `DESK_CODE_REJECTED`     | 主机重新开启过，码已经换了。照主机上现在显示的再输                                               |
+| `DESK_CODE_REJECTED`     | 输的码不是主机现在显示的那个。照主机上的再输                                                     |
+| `DESK_CODE_CHANGED`      | 主机退出同步后重新开启过，码换了。连着的这台先退出同步，再用主机上的新码连接                     |
 | `DESK_VERSION_MISMATCH`  | 两台的 ATM 版本不同。先升到同一版                                                                |
 | `DESK_PORT_BUSY`         | 主机的端口（默认 8790）被别的程序占着。关掉那个程序后自动恢复                                    |
 | `DESK_RELAY_LOST`        | 主机上的同步数据（`<数据目录>\sync\lan-relay.sqlite`）不见了。两台都退出，再重新连接；任务都还在 |

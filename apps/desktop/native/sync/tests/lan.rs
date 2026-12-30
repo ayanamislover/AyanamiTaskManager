@@ -737,6 +737,36 @@ fn the_connecting_computer_can_leave_and_come_back_with_the_same_code() {
     assert_eq!(tasks(&mac, "PA"), tasks(&pc, "PA"));
 }
 
+/// 主机退出、重新开启过，码换了：连着的一台说清楚要先退出再用新码连，照着做就通（不是「再输一遍码」）。
+#[test]
+fn a_host_that_was_opened_again_tells_the_other_computer_how_to_reconnect() {
+    let (mac, pc) = (
+        world("lan-reopened-mac", &[]),
+        world("lan-reopened-pc", &[("PA", "PA", true)]),
+    );
+    let (m, p) = (
+        desk(&mac, "Mac", &Wire::new()),
+        desk(&pc, "台式机", &Wire::new()),
+    );
+    let (_, address, _) = pair(&mac, &m, &p);
+    m.leave(&user()).unwrap();
+    let (code, _) = open(&mac, &m);
+    pc.seed_task("PA", "断开时建的");
+    for e in [
+        p.sync_now(&user()).map(|_| ()),
+        p.set_address(&user(), &address).map(|_| ()),
+    ] {
+        let (_, got, message) = atm_sync::desk_admin::public_error(&e.unwrap_err());
+        assert_eq!(got, "DESK_CODE_CHANGED", "{message}");
+        assert!(message.contains("先在这台退出同步"), "{message}");
+    }
+    p.leave(&user()).unwrap();
+    p.connect(&user(), &address, &code, None).unwrap();
+    wait_joined(&m);
+    m.sync_now(&user()).unwrap();
+    assert_eq!(titles(&mac, "PA"), ["断开时建的"]);
+}
+
 /// 主机的中继数据打不开（这里换成一个目录）：状态说清楚，不当作没开。
 #[test]
 fn a_relay_that_cannot_be_opened_shows_in_the_status() {

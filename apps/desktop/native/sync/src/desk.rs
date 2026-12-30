@@ -188,8 +188,8 @@ const ADDRESS_WRONG: (&str, &str) = (
     "这个地址上的不是 ATM 主机：核对主机上显示的地址和端口",
 );
 
-/// 局域网直连的错：每一种都说清是哪里不对、下一步做什么。
-pub fn explain_lan(f: Failure) -> Failure {
+/// 局域网直连的错：每一种都说清是哪里不对、下一步做什么。`joined`：已经连着的一台（不是正在输码）。
+pub fn explain_lan(f: Failure, joined: bool) -> Failure {
     let Failure::Relay(e) = &f else {
         return f;
     };
@@ -201,6 +201,10 @@ pub fn explain_lan(f: Failure) -> Failure {
         RelayErrorCode::Network => (
             "DESK_HOST_OFFLINE",
             "连不上主机：确认地址没错、主机开着 ATM、两台在同一个网络里",
+        ),
+        RelayErrorCode::Unauthorized if joined => (
+            "DESK_CODE_CHANGED",
+            "主机重新开启过，码已经换了：先在这台退出同步，再用主机上的新码连接",
         ),
         RelayErrorCode::Unauthorized => (
             "DESK_CODE_REJECTED",
@@ -350,7 +354,7 @@ impl Inner {
         let mut seen = lock(&self.round);
         let result = self.round(&mut seen).map_err(|f| {
             if self.client.is_lan() {
-                explain_lan(f)
+                explain_lan(f, true)
             } else {
                 explain(f)
             }

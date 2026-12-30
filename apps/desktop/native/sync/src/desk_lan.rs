@@ -269,7 +269,7 @@ impl Desk {
         // 地址、码、版本都在这一个请求里见分晓，之前什么都没写。
         client
             .refresh(&space_prefix(&creds.space_id)?)
-            .map_err(|e| explain_lan(e.into()))?;
+            .map_err(|e| explain_lan(e.into(), false))?;
         let keys = DeskKeys::derive(&creds.secret)?;
         let me = self.pending_member(&creds.space_id, name)?;
         let (past, used) = self.past()?;
@@ -289,7 +289,7 @@ impl Desk {
                 name.is_none(),
                 Some((first, used)),
             )
-            .map_err(explain_lan)?;
+            .map_err(|e| explain_lan(e, false))?;
         self.save_link(&link)?;
         let mut out = self.enter(&creds, &keys, &me, site, publisher)?;
         out["address"] = json!(shown(&link));
@@ -319,7 +319,7 @@ impl Desk {
             &creds.space_id,
             &roster_key(&creds.space_id)?,
         )
-        .map_err(explain_lan)?
+        .map_err(|e| explain_lan(e, true))?
         .ok_or_else(|| fail("DESK_RELAY_LOST", RELAY_LOST))?;
         self.save_link(&link)?;
         let old = lock(&self.connector).take();
