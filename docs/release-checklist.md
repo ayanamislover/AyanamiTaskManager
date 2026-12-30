@@ -48,6 +48,22 @@ pnpm exec tsx scripts/release-and-install.ts --resume
 `verify` 没有记录、没跑完或最近一次不是 success 时不安装；离线或确有必要时加 `--allow-red-ci`。
 底层入口仍是 `pnpm release -- --full`；稳定签发不得依靠局部复用。独立 Windows workflow 的原始报告与制品必须上传，供 GitHub 侧复核。
 
+### Mac 版
+
+Mac 包不在 Windows 上做：每次 CI 的 `mac-app` job 都在 Apple 芯片的 Mac 上打包，再用安装脚本装上、
+从头用到卸载（`scripts/mac-smoke.ts`），产物与截图是这次运行的 artifact `mac`。发布的就是升版提交那次 `verify`
+验过的那一份，不另外构建：
+
+```powershell
+# <run>：升版提交在 GitHub 上那次 ci 运行的编号
+gh run download <run> --name mac --dir output/mac-release
+gh release upload v<版本> (Get-ChildItem output/mac-release/package-mac/atm-*, output/mac-release/package-mac/install-mac.sh)
+```
+
+先发布 Windows 版，再上传这三个文件（安装包、它的 `.sha256`、`install-mac.sh`）：发布脚本只认 Windows 的产物，
+草稿里多出文件会停下。上传前看一眼 artifact 里的截图。用户的安装命令取最新一个 release 里的 `install-mac.sh`，
+所以每个版本都要传，漏了它就报 404。
+
 ## 证据入口
 
 - `release/test-report/summary.json`：候选身份、最高证据层、逐层来源与原始证据哈希；
