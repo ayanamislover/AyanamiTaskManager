@@ -477,7 +477,7 @@ fn to_take(
         .find(|p| p.project == project && p.task == n.task && p.tip == n.tip)
     else {
         return Ok(Some(
-            "代码还没到这台：等那台「多台电脑」里的待上传归零，再调一次 atm_brief；交过来超过 14 天的已经清掉，要那台重新交一次"
+            "代码还没到这台：过一会儿再调一次 atm_brief；一直没有就是那台关着或没传完；交过来超过 14 天的已经清掉，要那台重新交一次"
                 .to_owned(),
         ));
     };

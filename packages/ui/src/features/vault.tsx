@@ -15,8 +15,10 @@ import {
   groupVaultItems,
   InfoTip,
   VAULT_ITEMS_KEY,
+  VAULT_NOT_CONFIGURED,
   VAULT_QUERY_KEY,
   VAULT_REFRESH_MS,
+  VAULT_STATUS_KEY,
 } from "./vault-parts.js";
 
 const TABS = ["items", "access"] as const;
@@ -26,7 +28,7 @@ export function VaultPage({ client, notify }: { client: AyanamiClient; notify: N
   const t = useI18n().t.vault;
   const queryClient = useQueryClient();
   const status = useQuery({
-    queryKey: [...VAULT_QUERY_KEY, "status"],
+    queryKey: VAULT_STATUS_KEY,
     queryFn: () => client.getVaultStatus(),
     refetchInterval: (query) => (featureUnavailable(query.state.error) ? false : VAULT_REFRESH_MS),
   });
@@ -118,14 +120,14 @@ export function VaultPage({ client, notify }: { client: AyanamiClient; notify: N
             )}
           </div>
         </>
-      ) : status.data ? (
+      ) : status.data && status.data.reason !== VAULT_NOT_CONFIGURED ? (
         <section className="atm-panel atm-panel-body">
           <p className="atm-sync-note" data-tone="warning">
             {t.unavailable}
             <InfoTip text={t.unavailableTip} />
           </p>
         </section>
-      ) : status.error && featureUnavailable(status.error) ? (
+      ) : status.data || featureUnavailable(status.error) ? (
         <section className="atm-panel atm-panel-body">
           <p className="atm-sync-note">{t.hostWithout}</p>
         </section>

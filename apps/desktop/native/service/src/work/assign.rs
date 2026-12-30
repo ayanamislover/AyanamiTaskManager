@@ -121,7 +121,7 @@ impl GitFacts {
             missing => missing.join("、"),
         };
         Some(format!(
-            "{what}随任务带过去（{} KB）：「多台电脑」里的待上传归零后才能关机",
+            "{what}随任务带过去（{} KB）：那台收到之前别关机",
             code.size.div_ceil(1024)
         ))
     }

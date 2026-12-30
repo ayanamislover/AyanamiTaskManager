@@ -19,6 +19,7 @@ export const shell = {
   search: "搜索任务、记录和项目",
   /** 快捷键提示：两种语言相同。 */
   shortcuts: { search: "Ctrl K", create: "Ctrl N" },
+  shortcutsMac: { search: "⌘ K", create: "⌘ N" },
   theme: {
     toDark: "切换至暗黑模式",
     toLight: "切换至亮色模式",

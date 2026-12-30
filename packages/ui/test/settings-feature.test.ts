@@ -136,7 +136,7 @@ describe("Settings feature", () => {
       "Agent 接入",
       "atm-plan",
       "atm-task",
-      "维护与 Windows",
+      "维护与启动",
       "每日备份保留数",
       "每周备份保留数",
       "手动与操作前备份保留数",
@@ -200,7 +200,7 @@ describe("Settings feature", () => {
     expect(markup).toContain('class="atm-panel atm-settings-integrations"');
     expect(markup).toContain('class="atm-panel atm-settings-maintenance"');
     expect(markup).toContain('class="atm-panel atm-settings-mcp"');
-    expect(markup.indexOf("维护与 Windows")).toBeLessThan(markup.indexOf("MCP 连接配置"));
+    expect(markup.indexOf("维护与启动")).toBeLessThan(markup.indexOf("MCP 连接配置"));
     expect(markup.indexOf("MCP 连接配置")).toBeLessThan(markup.indexOf("复制本次运行 HTTP"));
     const source = readFileSync(featurePath, "utf8");
     expect(source.indexOf("{t.mcp.title}")).toBeLessThan(source.indexOf("<McpBridgePanel"));

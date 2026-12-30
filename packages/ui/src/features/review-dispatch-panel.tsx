@@ -5,7 +5,7 @@ import { AtmSelect } from "../components/atm-select.js";
 import { LoadingRows, MutationErrorAlert, SectionLoadError } from "../components/async-state.js";
 import type { Notify } from "../contracts.js";
 import { useI18n } from "../i18n/index.js";
-import { featureUnavailable, modelInput } from "./mobile-sync-support.js";
+import { featureAbsent, featureUnavailable, modelInput } from "./mobile-sync-support.js";
 
 export const REVIEW_DISPATCH_QUERY_KEY = ["review-dispatch"] as const;
 
@@ -23,6 +23,7 @@ export function ReviewDispatchPanel({ client, notify }: { client: AyanamiClient;
     queryFn: () => client.getReviewDispatch(),
   });
   const t = useI18n().t.reviewDispatch;
+  if (featureAbsent(config.error)) return null;
   return (
     <section
       className="atm-panel atm-settings-review-dispatch"

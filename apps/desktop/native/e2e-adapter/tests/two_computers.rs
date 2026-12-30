@@ -60,7 +60,7 @@ impl Computer {
             .args(["--port", &self.port.to_string()])
             .args(["--origin", "http://127.0.0.1:1"])
             .args(["--user-token", TOKEN])
-            .env("ATM_E2E_DEVICE", self.name)
+            .args(["--name", self.name])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)

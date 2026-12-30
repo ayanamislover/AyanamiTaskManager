@@ -138,7 +138,7 @@ fn the_code_is_looked_at_when_the_task_is_handed_over() {
     assert!(r["assigned"].get("next").is_none(), "{r}");
     let code = r["assigned"]["code"].as_str().unwrap();
     assert!(
-        code.contains("3 处改动没提交") && code.contains("有提交没推送") && code.contains("待上传"),
+        code.contains("3 处改动没提交") && code.contains("有提交没推送") && code.contains("别关机"),
         "{code}"
     );
     let warning = r["assigned"]["warning"].as_str().unwrap();

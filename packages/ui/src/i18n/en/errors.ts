@@ -97,12 +97,11 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   PERCENT_RANGE: "Progress must be between 0 and 100.",
   PAIRING_NEEDS_RELAY: "Save the relay address and token before generating a pairing code.",
   SECRET_STORE_UNAVAILABLE:
-    "Windows Data Protection (DPAPI) isn't available. To keep the relay token and pairing key off the disk in plain text, phone sync can't save keys for now.",
-  DPAPI_FAILED:
-    "Windows Data Protection (DPAPI) couldn't encrypt the sync key, so it wasn't saved.",
+    "This computer can't encrypt sync keys right now. ATM never writes them to disk in plain text, so they can't be saved. Restart the computer and try again.",
+  DPAPI_FAILED: "The sync key couldn't be encrypted, so it wasn't saved.",
   SECRET_STORE_WRITE_FAILED: "The sync key couldn't be saved.",
   SECRET_STORE_UNREADABLE:
-    "The sync key file couldn't be read, so it was left untouched to keep the keys already in it (including the other sync's). Check sync\\secrets.dpapi.json in the data folder.",
+    "The sync key file couldn't be read, so it was left untouched to keep the keys already in it (including the other sync's). Check secrets.dpapi.json in the data folder's sync folder.",
   RELAY_URL_INSECURE:
     "The relay address must use https. Only local debugging addresses (127.0.0.1 / localhost) may use http.",
   APP_ID_FORMAT: "The app ID can only use lowercase letters, digits, - and _ (2–32 characters).",
@@ -446,7 +445,7 @@ const code: ErrorTexts = {
     "This computer is in a sync space, but its sync key is missing, so it can't sync.",
   ),
   DESK_QUOTA_FULL: say(
-    "Cloud storage is full. Clear old data on the relay or add space, then sync again.",
+    "Sync storage is full. Free up space on the host's disk or on the relay, then sync again.",
   ),
   DESK_SPACE_TAKEN: say("That sync space already exists on the relay. Try again."),
   DESK_SPACE_NOT_FOUND: say(

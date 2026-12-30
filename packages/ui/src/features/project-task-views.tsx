@@ -14,6 +14,7 @@ import { useI18n } from "../i18n/index.js";
 import { formatTime, priorityLabel, Status } from "../presentation.js";
 import { presentTimelineEvent } from "../timeline-events.js";
 import type { ProjectTaskSort, ProjectTaskSortField } from "../task-sort.js";
+import { TaskHolder } from "./task-computer.js";
 import { SystemEventsToggle, TimelineEventRow, useTimelineEvents } from "./timeline.js";
 import {
   ProjectTaskSortHeader,
@@ -399,9 +400,7 @@ export function ProjectTaskViews({
       </td>
       <td>{priorityLabel(task.priority, i18n)}</td>
       <td>
-        {task.assigneeAgentId === "USER"
-          ? t.common.desktopUser
-          : (task.assigneeAgentId ?? v.unassigned)}
+        <TaskHolder task={task} unassigned={v.unassigned} />
       </td>
       <td className="atm-key">{task.parentId ? v.subtask : v.rootTask}</td>
       <td>

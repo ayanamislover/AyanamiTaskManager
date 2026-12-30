@@ -395,7 +395,7 @@ fn uncommitted_work_arrives_exactly_and_comes_back_the_same_way() {
     let r = hand(&t.pc, &s, &t.key, MAC);
     assert_eq!(state(&dir), before);
     assert!(!dir.join(".git/ran").exists(), "a hook ran");
-    assert!(r["code"].as_str().unwrap().contains("待上传"), "{r}");
+    assert!(r["code"].as_str().unwrap().contains("别关机"), "{r}");
     let warning = r["warning"].as_str().unwrap();
     for name in [
         ".env（像密钥）",

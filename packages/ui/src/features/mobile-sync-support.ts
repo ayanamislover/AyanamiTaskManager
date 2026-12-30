@@ -43,6 +43,11 @@ export function featureUnavailable(error: unknown): boolean {
   );
 }
 
+/** 这个宿主压根不带这项功能（Mac 上的手机同步、派单）：整块不画。起不来、正在退出也是 404，那时要说一声。 */
+export function featureAbsent(error: unknown): boolean {
+  return featureUnavailable(error) && (error as { reason?: unknown }).reason === "NOT_ENABLED";
+}
+
 export type SyncLampState = "ok" | "connecting" | "error" | "off";
 
 /** 状态灯沿用侧栏「本地服务」那一盏：正常 / 连接中 / 出错，未启用时是灰灯。 */
@@ -422,11 +427,14 @@ export type DispatchableTask = {
   status: string;
   claimedBySessionId?: unknown;
   claimLeaseUntil?: unknown;
+  /** 归哪台电脑（ADR-021 §3）。 */
+  assignedTo?: { here: boolean } | null;
 };
 
-/** §6：任务必须是 READY 或 BACKLOG，且没有有效领取（租约过期的领取不算）。 */
+/** §6：任务必须是 READY 或 BACKLOG，没有归别的电脑，且没有有效领取（租约过期的领取不算）。 */
 export function taskAcceptsDispatch(task: DispatchableTask, now = Date.now()): boolean {
   if (task.status !== "READY" && task.status !== "BACKLOG") return false;
+  if (task.assignedTo && !task.assignedTo.here) return false;
   if (typeof task.claimedBySessionId !== "string" || !task.claimedBySessionId) return true;
   const lease = typeof task.claimLeaseUntil === "string" ? Date.parse(task.claimLeaseUntil) : NaN;
   return Number.isFinite(lease) && lease <= now;

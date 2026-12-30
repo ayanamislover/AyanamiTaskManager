@@ -106,7 +106,7 @@ describe("settings in English", () => {
       "Settings",
       "Service and database",
       "Agent integration",
-      "Maintenance and Windows",
+      "Maintenance and startup",
       "Daily backups to keep",
       "Critical only",
       'aria-label="Notification level"',

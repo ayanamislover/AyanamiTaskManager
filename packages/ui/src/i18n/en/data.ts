@@ -115,7 +115,10 @@ export const data: Messages<typeof zh> = {
     restore: "Restore from backup",
     stepQuit:
       'Choose "Quit" from the tray menu to close ATM. ATM can\'t be running during the restore.',
+    stepQuitMac: "Quit ATM from its icon in the menu bar. ATM can't be running during the restore.",
     stepRun: {
+      beforeMac:
+        "Open Terminal and run the command below. It picks the most recent usable full backup; enter the backup ID it shows to confirm and start the restore. The current database is moved as a whole into ",
       before:
         'Open PowerShell (search "PowerShell" in the Start menu) and run the command below. It picks the most recent usable full backup; enter the backup ID it shows to confirm and start the restore. The current database is moved as a whole into ',
       after: " and is not deleted. Changes made after the backup won't come back.",

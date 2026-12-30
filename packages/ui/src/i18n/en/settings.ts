@@ -4,8 +4,7 @@ import type { settings as zh } from "../zh-CN/settings.js";
 
 export const settings: Messages<typeof zh> = {
   title: "Settings",
-  description:
-    "Local service, agent integration, phone sync, automatic backups and Windows startup.",
+  description: "Local service, agent integration, sync, automatic backups and startup.",
   saved: "Settings saved",
   service: {
     title: "Service and database",
@@ -40,7 +39,7 @@ export const settings: Messages<typeof zh> = {
     browserText: "Automatic agent setup is only available in the desktop app.",
   },
   maintenance: {
-    title: "Maintenance and Windows",
+    title: "Maintenance and startup",
     dailyBackup: "Back up active projects at the first idle moment each day",
     dailyBackupHint:
       "If nothing changed since the last backup, the old one is reused and takes no extra space. Backups beyond the retention count are removed during maintenance.",
@@ -50,7 +49,7 @@ export const settings: Messages<typeof zh> = {
     loadFailed:
       "Couldn't read the backup and notification settings, so they can't be shown or changed.",
     autoLaunch: "Start at sign-in",
-    autoLaunchHint: "Starts 8–45 seconds after sign-in (randomized) and stays in the tray",
+    autoLaunchHint: "Starts shortly after sign-in and keeps running in the background",
   },
   notification: {
     title: "Notifications",
