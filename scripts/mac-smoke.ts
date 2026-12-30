@@ -17,6 +17,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -309,6 +310,32 @@ async function everyday(app: string): Promise<void> {
   });
 }
 
+/** 新程序换不上（比如系统不让「终端」改别的程序）：说清楚，原来的接着跑。 */
+async function blockedUpgrade(app: string): Promise<void> {
+  const bin = join(output, "bin");
+  mkdirSync(bin, { recursive: true });
+  const env = { ...sandbox, PATH: `${bin}${delimiter}${sandbox.PATH}` };
+  for (const [what, blocked] of [
+    ["移不走原来的程序", app],
+    ["放不进新的程序", "*/.atm-install.*/AyanamiTaskManager.app"],
+  ] as const) {
+    const mv = `#!/bin/sh\ncase "$1" in ${blocked}) exit 1 ;; esac\nexec /bin/mv "$@"\n`;
+    writeFileSync(join(bin, "mv"), mv, { mode: 0o755 });
+    const before = serving();
+    let said = "";
+    try {
+      install(env);
+    } catch (error) {
+      said = String(error);
+    }
+    check(`${what}时说清楚`, said.includes("已重新打开原来的版本"), said);
+    await until("原来的又跑起来了", 60, () => {
+      const now = serving();
+      return now === before ? null : now;
+    });
+  }
+}
+
 async function upgradeAndUninstall(app: string): Promise<void> {
   const before = serving()!;
   sh(join(app, "Contents", "MacOS", "AyanamiTaskManager"), ["--login-item", "off"]);
@@ -354,6 +381,7 @@ async function main(): Promise<void> {
   try {
     const app = install();
     await everyday(app);
+    await blockedUpgrade(app);
     await upgradeAndUninstall(app);
     if (process.env.CI) await firstRun();
   } catch (error) {

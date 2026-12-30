@@ -45,7 +45,7 @@ check_mac() {
     fail "ATM 只支持 Apple 芯片（M 系列）的 Mac。"
   local version
   version="$(sw_vers -productVersion)"
-  [ "${version%%.*}" -ge 13 ] || fail "ATM 需要 macOS 13 或更新的版本，这台是 $version。"
+  [ "${version%%.*}" -ge 13 ] || fail "ATM 需要 macOS 13 或更新的版本，这台是 ${version}。"
 }
 
 running() {
@@ -118,17 +118,28 @@ unlink_cli() {
   done
 }
 
+# 上一个刚退出时，系统有一小会儿既装不上登录项也打不开程序。
+retry() {
+  local tries
+  for tries in 1 2 3 4 5; do
+    ! "$@" 2>/dev/null || return 0
+    [ "$tries" = 5 ] || sleep 1
+  done
+  return 1
+}
+
 # 登录项装上就会在后台起来一份；没装上（比如在 SSH 里）时由下面的 open 来开。
 start_app() {
-  local tries=0
-  if [ -f "$PLIST" ]; then
-    until launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null; do
-      tries=$((tries + 1))
-      [ "$tries" -lt 5 ] || break
-      sleep 1
-    done
-  fi
-  open "$1" || echo "没能打开窗口，请到「应用程序」里打开 $NAME。"
+  [ ! -f "$PLIST" ] || retry launchctl bootstrap "$DOMAIN" "$PLIST" || true
+  retry open "$1" || echo "没能打开窗口，请到「应用程序」里打开 ${NAME}。"
+}
+
+# 换不上新的：旧的放回原处、重新打开，不让这台上的 ATM 就此停着。
+keep_old() {
+  [ -d "$1" ] || mv "$STAGE/old.app" "$1"
+  start_app "$1"
+  fail "没能替换 ${1}，已重新打开原来的版本。
+如果系统提示拦下了「终端」：系统设置 → 隐私与安全性 → App 管理，允许「终端」，再运行一次。"
 }
 
 install() {
@@ -153,15 +164,16 @@ install() {
   codesign --verify --deep --strict "$STAGE/$NAME.app" || fail "安装包里的程序不完整，请再运行一次。"
   if [ -n "$old" ]; then
     stop_app "$old"
-    mv "$old" "$STAGE/old.app"
+    mv "$old" "$STAGE/old.app" || keep_old "$old"
   fi
   if ! mv "$STAGE/$NAME.app" "$app"; then
-    [ -z "$old" ] || mv "$STAGE/old.app" "$app"
-    fail "没能放进 $folder，原来的程序没有动。"
+    [ -z "$old" ] || keep_old "$old"
+    fail "没能放进 ${folder}。"
   fi
-  "$app/Contents/MacOS/$NAME" --login-item "$login"
-  link_cli "$app"
+  "$app/Contents/MacOS/$NAME" --login-item "$login" ||
+    echo "没能设好「登录时启动」，可以在 ATM 的设置里再开一次。"
   start_app "$app"
+  link_cli "$app"
   echo "ATM 已装好：$app"
   echo "连接另一台电脑：设置 → 多台电脑。"
 }
@@ -191,7 +203,7 @@ main() {
         PACKAGE="$2"
         shift
         ;;
-      *) fail "不认识的参数：$1（可用：--file <安装包>、--uninstall）" ;;
+      *) fail "不认识的参数：${1}（可用：--file <安装包>、--uninstall）" ;;
     esac
     shift
   done

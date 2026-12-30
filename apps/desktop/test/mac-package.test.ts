@@ -61,6 +61,8 @@ describe("Mac 包", () => {
     );
     // 管道里断在半路的脚本什么都不会做：最后一行才开始执行。
     expect(source.trimEnd().split("\n").at(-1)).toBe('main "$@" </dev/null');
+    // 系统自带的 bash 3.2 把紧跟着的中文也算进变量名，脚本就停在那一行：要写成 `${NAME}。`。
+    expect(source.match(/\$\w+\P{ASCII}/gu)).toBeNull();
   });
 
   it("几种许可任选、其中有 MIT 而包里没带文本时，补标准 MIT 文本", () => {
