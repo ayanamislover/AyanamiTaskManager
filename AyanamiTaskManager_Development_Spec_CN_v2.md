@@ -119,7 +119,7 @@ P1 的表格密度不应直接复制。默认页面采用卡片、看板和详�
 
 | Hub 中的实现 | TaskManager 用法 |
 |---|---|
-| `packages/protocol` 的 Zod 枚举、状态机和进度辅助函数 | 建立 `@ayanami-task/protocol`，保留单一协议源、运行时校验和类型推导 |
+| `packages/protocol` 的 Zod 枚举、状态机和进度辅助函数 | 建立 `@ayanami-task/protocol`，保留 DTO 类型、操作表和中文标签；运行时校验在 Rust 服务 |
 | `apps/hub/src/db/database.ts` | 复用 SQLite 打开、PRAGMA 配置和数据库生命周期模式，改成 Registry/Project 两类数据库 |
 | `apps/hub/src/db/migration-runner.ts` | 复用迁移顺序、文件哈希、历史缺口校验和迁移前备份 |
 | `apps/hub/src/services/store/context.ts` | 复用“领域状态 + 事件 + 幂等响应同事务写入，提交后才推送”的模式 |
@@ -221,7 +221,7 @@ AyanamiTaskManager/
 │  │  └─ src/renderer/             # React 中文界面
 │  └─ daemon/                      # Fastify/WebSocket/MCP 服务入口，可独立测试
 ├─ packages/
-│  ├─ protocol/                    # Zod schema、枚举、DTO、状态迁移、中文标签映射键
+│  ├─ protocol/                    # DTO 类型、状态操作表、中文标签
 │  ├─ domain/                      # Project、WorkItem、Progress、Blocker、Record、Agent
 │  ├─ application/                 # 用例、事务边界、查询投影、上下文包
 │  ├─ storage-sqlite/              # Registry/Project DB、迁移、Repository、备份

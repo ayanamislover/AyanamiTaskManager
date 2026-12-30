@@ -5,7 +5,6 @@
 //!   不替换时目标已存在就失败。
 //! - **整份替换**：[`write_atomic`] 先写同目录的临时文件并刷盘（`FlushFileBuffers`），再按上面的方式改名替换：
 //!   读者看到的要么是完整的旧内容，要么是完整的新内容。
-//! - **复制来的文件**：发布之前用 [`sync_tree`] 逐个刷盘，再改名发布。
 //!
 //! 刚写完的文件常被杀毒或索引短暂打开，改名会得到 ACCESS_DENIED / SHARING_VIOLATION / LOCK_VIOLATION（5、32、33）：
 //! 退避重试约 10 秒，仍不行才报错。其余错误立即报错。
@@ -243,38 +242,6 @@ pub fn sync_file(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// `dir` 下的每个文件逐个刷盘（不跟随链接）。目录不在时什么都不做；列出之后又消失的文件跳过——
-/// 那是别的程序随建随删的临时文件，不是调用方写下的。
-pub fn sync_tree(dir: &Path) -> io::Result<()> {
-    sync_tree_each(dir, &mut || {})
-}
-
-/// [`sync_tree`]，每刷完一个文件调一次 `each`（转换拿它报进度，W4 关口 P2-W4A-01）。
-pub fn sync_tree_each(dir: &Path, each: &mut dyn FnMut()) -> io::Result<()> {
-    let entries = match fs::read_dir(dir) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        r => r?,
-    };
-    let mut entries: Vec<_> = entries.collect::<io::Result<_>>()?;
-    entries.sort_by_key(|e| e.file_name());
-    for e in entries {
-        let kind = match e.file_type() {
-            Err(x) if x.kind() == io::ErrorKind::NotFound => continue,
-            k => k?,
-        };
-        if kind.is_dir() {
-            sync_tree_each(&e.path(), each)?;
-        } else if kind.is_file() {
-            match sync_file(&e.path()) {
-                Err(x) if x.kind() == io::ErrorKind::NotFound => continue,
-                r => r?,
-            }
-            each();
-        }
-    }
-    Ok(())
-}
-
 #[cfg(windows)]
 mod imp {
     use std::io;
@@ -468,9 +435,6 @@ mod tests {
         assert_eq!(fs::read(d.join("b")).unwrap(), b"replaced");
         assert_eq!(fs::read_dir(&d).unwrap().count(), 2);
         assert!(matches!(&ops[..], [Op::Move { to, flags: 0x9, .. }] if *to == d.join("b")));
-        let (r, ops) = record(|| sync_tree(&d));
-        r.unwrap();
-        assert_eq!(ops, [Op::Sync(d.join("a")), Op::Sync(d.join("b"))]);
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -508,15 +472,13 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
-    /// 刷盘：被短暂占着（不共享写）就等它放开；列出之后消失的文件在整树刷盘里跳过，单个刷盘时照样报错。
-    /// 只有 Windows 有「不共享写」。
+    /// 刷盘：被短暂占着（不共享写）就等它放开；文件不在就报错。只有 Windows 有「不共享写」。
     #[test]
     #[cfg(windows)]
-    fn a_briefly_held_file_is_still_flushed_and_a_vanished_one_is_skipped() {
+    fn a_briefly_held_file_is_still_flushed_and_a_missing_one_fails() {
         use std::os::windows::fs::OpenOptionsExt;
         let d = scratch("sync-held");
         fs::write(d.join("a"), b"a").unwrap();
-        fs::write(d.join("b"), b"b").unwrap();
         let held = fs::OpenOptions::new()
             .read(true)
             .share_mode(1)
@@ -530,18 +492,6 @@ mod tests {
         release.join().unwrap();
         r.unwrap();
         assert_eq!(ops, [Op::Sync(d.join("a"))]);
-        let gone = d.join("a");
-        let (r, ops) = record(|| {
-            inject(
-                Box::new(move |op| {
-                    matches!(op, Op::Sync(p) if *p == gone)
-                        .then(|| io::Error::from(io::ErrorKind::NotFound))
-                }),
-                || sync_tree(&d),
-            )
-        });
-        r.unwrap();
-        assert_eq!(ops, [Op::Sync(d.join("b"))]);
         assert!(sync_file(&d.join("missing")).is_err());
         fs::remove_dir_all(&d).unwrap();
     }

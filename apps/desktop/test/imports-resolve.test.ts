@@ -241,7 +241,7 @@ describe("引用都落在存在的文件与包上", () => {
     expect(Object.keys(sources).length).toBeGreaterThan(450);
     for (const expected of [
       "apps/desktop/e2e/desk-settings.spec.ts",
-      "apps/desktop/native/service/tests/data/knowledge-v1-vectors.mjs",
+      "apps/desktop/native/service/tests/data/fp-vectors.mjs",
       "packages/ui/test/task-key-parse-guard.test.ts",
       "scripts/packaged-smoke.ts",
     ])

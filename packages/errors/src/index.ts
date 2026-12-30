@@ -273,13 +273,6 @@ export type AtmErrorOptions<C extends AtmErrorCode> = {
   readonly cause?: unknown;
 };
 
-export type AtmErrorDto<C extends AtmErrorCode = AtmErrorCode> = {
-  readonly code: C;
-  readonly message: string;
-  readonly retryable: boolean;
-  readonly details?: ErrorDetailsByCode[C];
-};
-
 export function isAtmErrorCode(value: unknown): value is AtmErrorCode {
   return typeof value === "string" && Object.hasOwn(ERROR_POLICIES, value);
 }
@@ -307,103 +300,4 @@ export class AtmError<C extends AtmErrorCode = AtmErrorCode> extends Error {
     this.retryable = options.retryable ?? defaults.retryable;
     this.details = options.details ?? null;
   }
-
-  withDetails(details: ErrorDetailsByCode[C] | null): AtmError<C> {
-    return new AtmError(this.code, {
-      message: this.message,
-      details,
-      httpStatus: this.httpStatus,
-      retryable: this.retryable,
-      cause: this,
-    });
-  }
-}
-
-export function isAtmError(error: unknown): error is AtmError {
-  return error instanceof AtmError;
-}
-
-export function asAtmError(error: unknown): AtmError {
-  if (isAtmError(error)) return error;
-  return new AtmError("INTERNAL_ERROR", {
-    message: error instanceof Error ? error.message : String(error),
-    cause: error,
-  });
-}
-
-/**
- * Keep a secondary failure on the primary error (`error.suppressed`) without replacing it.
- * Cleanup after a failure can fail too; the caller must still see why the work failed,
- * and the cleanup failure must not vanish either. `cause` would claim the cleanup caused
- * the primary failure, so it rides alongside instead. Non-object primaries are left alone.
- */
-export function noteSuppressed(primary: unknown, secondary: unknown): void {
-  if (typeof primary !== "object" || primary === null) return;
-  const earlier: unknown = Reflect.get(primary, "suppressed");
-  Reflect.set(primary, "suppressed", [...(Array.isArray(earlier) ? earlier : []), secondary]);
-}
-
-export function atmErrorDto<C extends AtmErrorCode>(error: AtmError<C>): AtmErrorDto<C> {
-  return {
-    code: error.code,
-    message: error.message,
-    retryable: error.retryable,
-    ...(error.details === null ? {} : { details: error.details }),
-  };
-}
-
-export function normalizedSuggestionText(value: string): string {
-  return value
-    .slice(0, 128)
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/gu, "");
-}
-
-export function editDistance(left: string, right: string): number {
-  const previous = Array.from({ length: right.length + 1 }, (_, index) => index);
-  for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
-    const current = [leftIndex];
-    for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
-      current[rightIndex] = Math.min(
-        current[rightIndex - 1]! + 1,
-        previous[rightIndex]! + 1,
-        previous[rightIndex - 1]! + (left[leftIndex - 1] === right[rightIndex - 1] ? 0 : 1),
-      );
-    }
-    previous.splice(0, previous.length, ...current);
-  }
-  return previous[right.length]!;
-}
-
-export function rankSuggestions<T>(
-  queryValue: string,
-  candidates: readonly T[],
-  identities: (candidate: T) => readonly string[],
-  limit = 5,
-): { didYouMean: string | null; candidates: T[] } {
-  const query = normalizedSuggestionText(queryValue);
-  if (!query) return { didYouMean: null, candidates: [] };
-  const ranked = candidates
-    .map((candidate) => {
-      const values = identities(candidate).map(normalizedSuggestionText).filter(Boolean);
-      const rawScore = Math.min(...values.map((value) => editDistance(query, value)));
-      const prefix = values.some((value) => value.startsWith(query) || query.startsWith(value));
-      return {
-        candidate,
-        identity: values[0] ?? "",
-        rawScore,
-        score: rawScore - (prefix ? 0.5 : 0),
-        prefix,
-      };
-    })
-    .sort((left, right) => left.score - right.score || left.identity.localeCompare(right.identity))
-    .slice(0, limit);
-  const first = ranked[0];
-  const plausible =
-    first !== undefined &&
-    (first.prefix || first.rawScore <= Math.max(2, Math.ceil(query.length * 0.34)));
-  return {
-    didYouMean: plausible && first ? (identities(first.candidate)[0] ?? null) : null,
-    candidates: ranked.map(({ candidate }) => candidate),
-  };
 }

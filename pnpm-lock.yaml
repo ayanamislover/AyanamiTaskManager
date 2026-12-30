@@ -44,9 +44,6 @@ importers:
       react-dom:
         specifier: 19.2.8
         version: 19.2.8(react@19.2.8)
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
     devDependencies:
       '@eslint/js':
         specifier: 9.32.0
@@ -174,14 +171,7 @@ importers:
 
   packages/errors: {}
 
-  packages/protocol:
-    dependencies:
-      '@ayanami-task/errors':
-        specifier: workspace:*
-        version: link:../errors
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
+  packages/protocol: {}
 
   packages/sync-protocol:
     dependencies:

@@ -49,8 +49,8 @@ fn files(roots: &[&Path]) -> BTreeMap<PathBuf, (u64, SystemTime, String)> {
             };
             for e in entries {
                 let e = e.unwrap();
-                // 库旁边会冒出别的程序的临时文件（实测有 `ATM.SQLITE-SHM.tmp`，随建随删，见 `publication.rs` 的
-                // `publication_digest`）：不属于探测，不记。列出后又消失的同理。
+                // 库旁边会冒出别的程序的临时文件（实测有 `ATM.SQLITE-SHM.tmp`，随建随删）：不属于探测，不记。
+                // 列出后又消失的同理。
                 if e.file_name()
                     .to_string_lossy()
                     .to_ascii_uppercase()

@@ -108,12 +108,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 // ---------------------------------------------------------------- 原子写
 
-/// 改名，落盘之后才返回（07 §1）：共用的持久化契约（[`atm_install_state::durable::rename`]，
-/// `MoveFileExW(WRITE_THROUGH [| REPLACE_EXISTING])`，共享冲突退避重试）。不替换时目标已存在就失败（发布不覆盖）。
-fn rename_durable(from: &Path, to: &Path, replace: bool) -> std::io::Result<()> {
-    atm_install_state::durable::rename(from, to, replace)
-}
-
 /// IO 错误带上操作与路径：诊断时光有「系统找不到指定的文件」无从下手。
 fn located(e: std::io::Error, what: &str, path: &dyn std::fmt::Display) -> std::io::Error {
     std::io::Error::new(e.kind(), format!("{what} {path}: {e}"))
@@ -586,16 +580,6 @@ fn read_published_generation(
     Ok(generation)
 }
 
-/// 发布物逐个刷盘：库，与 `artifacts\`、`sync\`、`dispatch\` 三个子树。库旁边会冒出别的程序的临时文件（实测有
-/// `ATM.SQLITE-SHM.tmp`，随建随删、还被占着），它们不属于发布物，不碰。
-fn flush_publication(dir: &Path) -> std::io::Result<()> {
-    atm_install_state::durable::sync_file(&dir.join("atm.sqlite"))?;
-    for sub in ["artifacts", "sync", "dispatch"] {
-        atm_install_state::durable::sync_tree_each(&dir.join(sub), &mut || {})?;
-    }
-    Ok(())
-}
-
 /// `L` 在不在。setup 维护的 `current` junction 不属于业务数据（07 §1）：
 /// 只剩它、或者什么都没有的 `L` 当作不在。从没装过 2.x 的机器首装 3.x，setup 的 FENCE 先在 `L` 里建好
 /// `current`，宿主随后才判定；把它当成 2.x 数据根，全新安装就永远起不来（W8b 演练）。
@@ -628,8 +612,9 @@ pub fn legacy_present(_legacy: &Path) -> std::io::Result<bool> {
 /// `L` 下共享的 Agent 文档资产（00 决定 #6）：`ATM_AGENT_GUIDE.md`、`docs`、`skills` 三件本体，以及装它们
 /// 时的 `<件>.<staging|backup|backup-committed>-<16 位小写十六进制>`。当前运行的版本每次启动维护它们，和 setup
 /// 的 `current` 一样不是 2.x 的业务数据。名字与
-/// agents/src/docs.rs 的 `COMPONENTS` / `KINDS` 是同一份，用例钉住两边。
-pub fn shared_agent_asset(name: &str) -> bool {
+/// agents/src/docs.rs 的 `COMPONENTS` / `KINDS` 是同一份，改一边要同时改另一边。
+#[cfg(windows)]
+fn shared_agent_asset(name: &str) -> bool {
     const COMPONENTS: [&str; 3] = ["ATM_AGENT_GUIDE.md", "docs", "skills"];
     const KINDS: [&str; 3] = ["backup-committed", "staging", "backup"];
     COMPONENTS.iter().any(|c| {
@@ -837,10 +822,10 @@ pub fn fresh_install(layout: &Layout, generation: &str, at: &str) -> Result<Mani
         )?;
         c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")?;
     }
-    flush_publication(&data)?;
+    atm_install_state::durable::sync_file(&data.join("atm.sqlite"))?;
     let mut m = new_manifest(generation, at);
     write_manifest(layout, &m)?;
-    rename_durable(&data, &layout.data(), false)?;
+    atm_install_state::durable::rename(&data, &layout.data(), false)?;
     publish(layout, &mut m, at)?;
     let _ = std::fs::remove_dir_all(&staging);
     Ok(m)

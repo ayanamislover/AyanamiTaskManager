@@ -27,9 +27,9 @@ use crate::schema::{Fields, int_in};
 
 /// 对象的大小类别。
 ///
-/// - `Mutable`：单片、明文不超过 `MUTABLE_MAX_PLAINTEXT`。名册、设备文档、两种清单、领取文档（可变，按修订号
+/// - `Mutable`：单片、明文不超过 `MUTABLE_MAX_PLAINTEXT`。名册、设备文档、项目清单、领取文档（可变，按修订号
 ///   CAS），以及代码占位、撤销与迁出标记（CAS 0 的小文档，规格没有单列上限，按更严的单片小文档处理）。
-/// - `Immutable`：最多 48 片、明文不超过 `OBJECT_MAX_PLAINTEXT`。批、段、分区（含 B）、两种外置块（CAS 0）。
+/// - `Immutable`：最多 48 片、明文不超过 `OBJECT_MAX_PLAINTEXT`。批、段、外置块（CAS 0）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Mutable,

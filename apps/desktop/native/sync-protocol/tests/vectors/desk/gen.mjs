@@ -240,42 +240,6 @@ emit("pairing_atmd1.json", {
   phoneEntry: { code: enc(pay), error: "PAIRING_CODE_WRONG_PURPOSE" },
 });
 
-// ---- 覆盖（格式部分，§10.6）与 B 大小 ----
-const S = "0000.0000000000000000";
-const T = "0001.0000000000000000";
-const R = "0002.0000000000000000";
-emit("coverage.json", {
-  covered: [
-    { cov: { [S]: { p: 10, x: [12, 15] } }, s: S, q: 10, expect: true },
-    { cov: { [S]: { p: 10, x: [12, 15] } }, s: S, q: 11, expect: false },
-    { cov: { [S]: { p: 10, x: [12, 15] } }, s: S, q: 12, expect: true },
-    { cov: { [S]: { p: 10, x: [12, 15] } }, s: S, q: 16, expect: false },
-    { cov: { [S]: { p: 10, x: [12, 15] } }, s: T, q: 1, expect: false },
-  ],
-  superset: [
-    { old: { [S]: { p: 10, x: [12] } }, new: { [S]: { p: 12 } }, ret: [], expect: true },
-    { old: { [S]: { p: 10, x: [12] } }, new: { [S]: { p: 11 } }, ret: [], expect: false },
-    { old: { [S]: { p: 10 }, [R]: { p: 5 } }, new: { [S]: { p: 10 } }, ret: [R], expect: true },
-  ],
-});
-const MAXQ = 2 ** 53 - 1;
-const bObj = (cov) => jcs({ cov, k: "B", v: 1 });
-const many = {};
-for (let i = 0; i < 1000; i++) many[`0000.${i.toString(16).padStart(16, "0")}`] = { p: MAXQ };
-const bRows = [
-  { name: "one stream p=1", cov: { [S]: { p: 1 } }, bytes: 55 },
-  { name: "one stream p=max", cov: { [S]: { p: MAXQ } }, bytes: 70 },
-  { name: "1000 streams p=max", cov: many, bytes: 47023 },
-  { name: "with exceptions", cov: { [S]: { p: 10, x: [12, 15] } }, bytes: 68, text: '{"cov":{"0000.0000000000000000":{"p":10,"x":[12,15]}},"k":"B","v":1}' },
-];
-for (const r of bRows) {
-  const text = bObj(r.cov);
-  assert(Buffer.byteLength(text) === r.bytes, `b_size ${r.name}: ${Buffer.byteLength(text)}`);
-  if (r.text) assert(text === r.text, "b text");
-}
-// 1000 条流的那一行不写出 cov，只写生成规则：流 ID 为 `0000.<i 的 16 位 hex>`，i = 0..count。
-emit("b_size.json", bRows.map((r) => (r.cov === many ? { name: r.name, generated: { count: 1000, p: MAXQ }, bytes: r.bytes } : r)));
-
 // ---- 外置块的 k 与 i（§5.11 勘误）：同一记录里两个外置镜像与一个外置事件 ----
 // 块序号 k 在整条记录内按出现顺序（先 op、后事件）连续分配；块明文的 i 是这份镜像或载荷内的序号。
 const CHUNK_RAW_MAX = 3145536;

@@ -25,25 +25,20 @@ pub const SUFFIX_MAX: usize = 11;
 /// 2⁵³ − 1。
 pub const MAX_Q: u64 = (1 << 53) - 1;
 pub const PART_CHARS: usize = 160_000;
-/// 最终序列化后的完整明文：批、段、分区、B 对象、大镜像块（每个对象整体）。
+/// 最终序列化后的完整明文：批、段、大镜像块（每个对象整体）。
 pub const OBJECT_MAX_PLAINTEXT: usize = 4 * MIB;
 /// 一条事务记录序列化后的上限（给批的外壳留 1 KiB，§5.8）。
 pub const RECORD_MAX: usize = OBJECT_MAX_PLAINTEXT - KIB;
 /// 大镜像每块的原始字节数（base64url 后 4,194,048 字符，§5.11）。
 pub const CHUNK_RAW_MAX: usize = 3_145_536;
-/// 名册、设备文档、清单、领取文档、项目清单。
+/// 名册、设备文档、领取文档、项目清单。
 pub const MUTABLE_MAX_PLAINTEXT: usize = 112 * KIB;
-/// 清单到这里就先做流退休（§6.9）。
-pub const MUTABLE_SOFT_PLAINTEXT: usize = 84 * KIB;
 /// 镜像或事件超过就外置（§5.11）。
 pub const LARGE_MIRROR_BYTES: usize = 160 * KIB;
 pub const SEGMENT_TARGET_BYTES: usize = 128 * KIB;
 pub const SEGMENT_EVERY: Duration = Duration::from_secs(HOUR);
 /// 或者自己的批超过这么多个（§6.9）。
 pub const SEGMENT_EVERY_BATCHES: usize = 64;
-pub const PARTITION_TARGET_BYTES: usize = MIB;
-/// 分区前缀最长的 hex 位数。
-pub const PARTITION_MAX_PREFIX: usize = 8;
 /// 某条流未覆盖日志的明文。
 pub const CHECKPOINT_LOG_BYTES: usize = 4 * MIB;
 pub const CHECKPOINT_EVERY: Duration = Duration::from_secs(7 * DAY);
@@ -92,7 +87,6 @@ pub const REKEY_CATCHUP: Duration = Duration::from_secs(2 * MINUTE);
 /// `submit_with` 专用预算（§6.15）。
 pub const REBUILD_BUDGET: Duration = Duration::from_secs(60);
 pub const REKEY_OLD_KEEP: Duration = Duration::from_secs(30 * DAY);
-pub const B_MAX_REFS: usize = 256;
 /// 配对码显示后自动遮住。
 pub const MASK_AFTER: Duration = Duration::from_secs(10 * MINUTE);
 

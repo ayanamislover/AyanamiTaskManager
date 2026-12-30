@@ -186,7 +186,7 @@ fn a_fresh_install_killed_before_the_rename_is_installed_afresh() {
     let d = dir("fresh-before-rename");
     let (n, l) = (d.join("N"), d.join("L-missing"));
     let layout = Layout::new(&n);
-    // 照 `fresh_install` 的步骤留下它在 `write_manifest` 与 `rename_durable` 之间的样子：
+    // 照 `fresh_install` 的步骤留下它在 `write_manifest` 与改名发布之间的样子：
     // 建好的空库还在 staging，`M` 停在 PUBLISHING，发布物与 `A` 都还没有。
     let done = cv::fresh_install(&layout, INTERRUPTED, T).unwrap();
     std::fs::create_dir_all(layout.staging(INTERRUPTED)).unwrap();

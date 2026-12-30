@@ -14,9 +14,5 @@
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --clean",
     "typecheck": "tsc -p tsconfig.json --noEmit"
-  },
-  "dependencies": {
-    "@ayanami-task/errors": "workspace:*",
-    "zod": "4.6.7"
   }
 }

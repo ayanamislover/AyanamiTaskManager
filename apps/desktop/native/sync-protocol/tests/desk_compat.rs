@@ -1,5 +1,5 @@
 //! 兼容与边界：A 类事实外置（§5.8、§5.11）、嵌套未知字段在重写时保留（§5 开头）、读取端按对象类别执行
-//! 大小与片数上限（§1、§5.1）、B 的分包预检与实际切分一致（§5.12）。
+//! 大小与片数上限（§1、§5.1）。
 
 use atm_sync_protocol::SyncErrorCode;
 use atm_sync_protocol::desk::blob;
@@ -7,16 +7,13 @@ use atm_sync_protocol::desk::docs::DeviceDoc;
 use atm_sync_protocol::desk::envelope::{self, Kind};
 use atm_sync_protocol::desk::ids::{Hlc, Inc, Rev, StreamId};
 use atm_sync_protocol::desk::keys::{self, Scope};
-use atm_sync_protocol::desk::limits::{LARGE_MIRROR_BYTES, MUTABLE_MAX_PLAINTEXT};
-use atm_sync_protocol::desk::manifest::{Cov, CovEntry, Manifest};
-use atm_sync_protocol::desk::partition;
+use atm_sync_protocol::desk::limits::MUTABLE_MAX_PLAINTEXT;
 use atm_sync_protocol::desk::record::{BlockNumbers, Op, OpKind, Row, TxRecord};
-use atm_sync_protocol::desk::rekey::{b_plaintext, check_b, plan_b, split_b};
 use atm_sync_protocol::desk::roster::{Range, Roster, reconcile};
 use atm_sync_protocol::desk::{DeskKeys, Version, version};
 use atm_sync_protocol::encoding::to_base64url;
 use atm_sync_protocol::jcs;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 const SPACE: &str = "0123456789abcdef01234567";
 
@@ -69,55 +66,6 @@ fn append_only_facts_can_be_externalized() {
     let rec = json!({ "q": 3, "hlc": "0193f5c2a1b20000", "ltx": "cd".repeat(16), "part": 0, "parts": 1,
         "ops": [op], "ev": [], "crit": [], "pv": 1 });
     assert_eq!(TxRecord::parse(&rec).unwrap().to_json(), rec);
-
-    // 分区 rows 的外置写法：`o` 是 x/ 块地址，计入分区的块引用。
-    let a = "3c".repeat(16);
-    let planned = partition::plan(
-        "rs",
-        vec![json!({ "id": "01R", "r": rev(1), "o": [a], "h": "ab".repeat(32) })],
-    )
-    .unwrap();
-    assert_eq!(planned[0].o, vec!["3c".repeat(16)]);
-}
-
-#[test]
-fn nested_unknown_fields_survive_a_rewrite_of_the_manifest() {
-    let doc = json!({
-        "v": 1, "k": "cm", "gen": 4, "rg": 1, "level": 1, "by": 0, "at": "t",
-        "cov": { "0000.0000000000000001": { "p": 3, "x": [5], "seen": "c1" } },
-        "parts": [{ "t": "wic", "pre": "", "a": "00".repeat(16), "h": "11".repeat(32), "n": 1, "b": 9, "o": [], "zone": "p1" }],
-        "policy": { "gen": 1, "records": true, "sessions": false, "audit": "p2" },
-        "T": 0, "maxNo": {},
-        "rekey": { "from": "fedcba9876543210fedcba98", "revoked": 2, "why": "p3",
-            "parts": [{ "a": "22".repeat(16), "h": "33".repeat(32), "first": "0000.0000000000000001", "last": "0000.0000000000000001", "n": "p4" }] }
-    });
-    let mut m = Manifest::parse(&doc, false).unwrap();
-    assert_eq!(m.to_json(), doc);
-    // 读取 → 改已知字段 → 写回：每一层的扩展都还在，改动也生效。
-    let s = StreamId::parse("0000.0000000000000001").unwrap();
-    m.cov.get_mut(&s).unwrap().p = 9;
-    m.cov.get_mut(&s).unwrap().x.clear();
-    m.parts[0].n = 2;
-    m.policy.as_mut().unwrap().records = false;
-    m.rekey.as_mut().unwrap().revoked = 3;
-    m.rekey.as_mut().unwrap().parts[0].h = "44".repeat(32);
-    m.generation = 5;
-    let back: Value = serde_json::from_slice(&m.to_plaintext().unwrap()).unwrap();
-    assert_eq!(
-        back["cov"]["0000.0000000000000001"],
-        json!({ "p": 9, "seen": "c1" })
-    );
-    assert_eq!(back["parts"][0]["zone"], "p1");
-    assert_eq!(back["parts"][0]["n"], 2);
-    assert_eq!(
-        back["policy"],
-        json!({ "gen": 1, "records": false, "sessions": false, "audit": "p2" })
-    );
-    assert_eq!(back["rekey"]["why"], "p3");
-    assert_eq!(back["rekey"]["revoked"], 3);
-    assert_eq!(back["rekey"]["parts"][0]["n"], "p4");
-    assert_eq!(back["rekey"]["parts"][0]["h"], "44".repeat(32));
-    assert_eq!(Manifest::parse(&back, false).unwrap(), m);
 }
 
 #[test]
@@ -228,61 +176,4 @@ fn receivers_enforce_the_per_kind_limits() {
         exact
     );
     assert_eq!(version(&json!({ "v": 1 })).unwrap(), Version::Known);
-}
-
-fn cov(n: u64, wide: bool) -> Cov {
-    (0..n)
-        .map(|i| {
-            let mut e = CovEntry::prefix(i * 13);
-            if wide && i % 4 == 0 {
-                e.x = [i * 13 + 2, i * 13 + 7].into();
-            }
-            if wide && i % 7 == 0 {
-                e.extra = Map::from_iter([("tag".to_owned(), json!("x"))]);
-            }
-            (
-                StreamId {
-                    site: (i % 10_000) as u16,
-                    inc: Inc(i),
-                },
-                e,
-            )
-        })
-        .collect()
-}
-
-#[test]
-fn b_precheck_guarantees_the_split() {
-    // 预检成功 ⇔ 切分成功，且方案里的每个对象与真正的明文逐字节同长。
-    for (n, wide) in [(0, false), (1, true), (9, true), (120, false), (333, true)] {
-        let c = cov(n, wide);
-        let whole = b_plaintext(&c).unwrap();
-        let layout = check_b(&c).unwrap();
-        assert_eq!(layout.total, whole.len() as u64);
-        for max in [70, 90, 200, 1_000, 5_000] {
-            let plan = plan_b(&c, max);
-            let split = split_b(&c, max);
-            assert_eq!(plan.is_ok(), split.is_ok(), "{n} {max}");
-            if let (Ok(plan), Ok(objects)) = (plan, split) {
-                assert_eq!(plan.objects.len(), objects.len());
-                for (slice, o) in plan.objects.iter().zip(&objects) {
-                    assert_eq!(slice.bytes, o.plaintext.len());
-                    assert!(o.plaintext.len() <= max);
-                    assert_eq!((slice.first, slice.last), (o.first, o.last));
-                }
-            } else {
-                assert_eq!(
-                    plan_b(&c, max).unwrap_err().code,
-                    SyncErrorCode::RekeyBoundaryTooLarge
-                );
-            }
-        }
-    }
-    // 总大小远小于 1 GiB，分包却不可行：对象数超过 B_MAX_REFS。预检在冻结时就能发现。
-    let c = cov(300, false);
-    assert!(b_plaintext(&c).unwrap().len() < 20_000);
-    let e = plan_b(&c, 60).unwrap_err();
-    assert_eq!(e.code, SyncErrorCode::RekeyBoundaryTooLarge);
-    assert!(check_b(&c).is_ok());
-    assert!(c.values().all(|e| e.p < LARGE_MIRROR_BYTES as u64));
 }

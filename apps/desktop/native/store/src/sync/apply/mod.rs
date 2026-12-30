@@ -14,11 +14,10 @@
 //!
 //! 判断全在写之前完成，暂存时库里只改收件表那一行，所以不需要保存点（生产代码禁用保存点，WI-03）。
 //! 四种进度（ADR §2.3）：已接收 `sync_streams.received_q`、已应用 `applied_q` + `sync_applied_extra`、暂存
-//! `sync_inbox.state = STAGED`、检查点覆盖（清单，WI-07）。
+//! `sync_inbox.state = STAGED`、检查点覆盖（没有实现）。
 //!
-//! 留给后续 WI 的：清单的覆盖判断（`receive` 只认 `ever_p` 与已应用集合，读到清单后的跳过由连接器先做，WI-07）；
-//! 「等待中的数据」的提示与人工出口（WI-11）；异常时间提示（WI-08）；搜索索引与投影经 [`super::set_projector`]
-//! 的注入点（WI-05）；「接手改号」（USER，WI-11）。
+//! 留给后续 WI 的：「等待中的数据」的提示与人工出口（WI-11）；异常时间提示（WI-08）；搜索索引与投影经
+//! [`super::set_projector`] 的注入点（WI-05）；「接手改号」（USER，WI-11）。
 
 mod check;
 mod events;
@@ -209,7 +208,7 @@ fn i(q: u64) -> i64 {
 
 /// 收下一条读到的事务记录（§6.2 `receive`）。`stream` 是流 ID。返回是否写了收件表。
 ///
-/// 调用方（连接器，WI-07）先按已加载的清单跳过已覆盖的记录；这里只认 `ever_p` 与本机已应用集合。
+/// 要不要跳过只认 `ever_p` 与本机已应用集合；检查点清单的覆盖判断没有实现。
 /// 同一条记录以 `MISSING_BLOCK` 暂存着时再收到（补读到了块），把新读到的项拼回去，等下一次重试。
 pub fn receive(
     conn: &Connection,

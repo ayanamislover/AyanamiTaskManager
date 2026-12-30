@@ -65,8 +65,7 @@ describe("渲染进程生产包", () => {
     expect(scripts).toContain("ATM_DESKTOP_BRIDGE_MISSING");
   });
 
-  // packages/protocol 的入口转出一批 zod schema，界面从不调用；它的 package.json 标了
-  // sideEffects: false，打包器才敢整个丢掉。标记没了，这里会多出 18 个 zod 模块（112 KB）。
+  // zod 只有手机端用（packages/sync-protocol）；桌面界面不该把它带进来。
   it("不带 zod：界面只用 protocol 里的操作表", () => {
     expect(modules.some((id) => id.endsWith("packages/protocol/src/work-item-operations.ts"))).toBe(
       true,

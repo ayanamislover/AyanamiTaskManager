@@ -13,11 +13,9 @@ import type { CursorPage } from "./cursor-drain.js";
 
 export type {
   KnowledgeArchiveInput,
-  KnowledgeContent,
   KnowledgeEntry,
   KnowledgeGetInput,
   KnowledgeGetPage,
-  KnowledgeHit,
   KnowledgeRevision,
   KnowledgeSaveInput,
   KnowledgeSearchInput,

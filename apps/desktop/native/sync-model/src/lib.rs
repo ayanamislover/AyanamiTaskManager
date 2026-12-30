@@ -8,13 +8,11 @@
 //! | 版本合并（取最大、并集、活动时间、墓碑） | [`merge`] | §8.2 |
 //! | 可应用集合（暂存的不动点） | [`applicable`] | §8.3 |
 //! | 物化与投影 | [`materialize`] | §8.4 |
-//! | 覆盖、检查点、换钥边界、缺块去向 | [`coverage`] | §8.5、§6.10 `route` |
 //! | 带种子的生成器（3 台机器的随机操作与交付） | [`generate`] | §8.6 末尾 |
 //!
 //! 只建模一个项目：项目之间没有外键（§5.8），逐项目应用互不影响。
 
 pub mod applicable;
-pub mod coverage;
 pub mod generate;
 pub mod materialize;
 pub mod merge;

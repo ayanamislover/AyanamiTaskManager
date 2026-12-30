@@ -332,18 +332,6 @@ fn new_error_codes_and_versions() {
         ),
         (SyncErrorCode::RosterFull, "ROSTER_FULL"),
         (SyncErrorCode::StreamConflict, "STREAM_CONFLICT"),
-        (
-            SyncErrorCode::CheckpointManifestFull,
-            "CHECKPOINT_MANIFEST_FULL",
-        ),
-        (
-            SyncErrorCode::RekeyBoundaryTooLarge,
-            "REKEY_BOUNDARY_TOO_LARGE",
-        ),
-        (
-            SyncErrorCode::CheckpointPartitionFull,
-            "CHECKPOINT_PARTITION_FULL",
-        ),
     ];
     for (code, name) in codes {
         assert_eq!(code.as_str(), name);
