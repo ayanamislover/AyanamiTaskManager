@@ -324,7 +324,7 @@ fn swing_back(alias: &Path, old: &Path) {
     fs::rename(old, alias).unwrap();
 }
 
-/// r5 P1-01：Store 已打开、守卫还没取得时把 alias 换向 FOREIGN，公开的 `export_project` 导出的仍是 ORIGINAL 的项目与附件。
+/// r5 P1-01：Store 已打开、守卫还没取得时把 alias 换向 FOREIGN，公开的 `export_project` 导出的仍是 ORIGINAL 的项目。
 #[test]
 fn an_export_after_an_early_alias_swing_still_reads_the_live_store() {
     let (b, _real, foreign, alias, store, other) = two_roots("early-export");
