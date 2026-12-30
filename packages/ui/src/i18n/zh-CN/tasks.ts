@@ -1,6 +1,6 @@
 import type { WorkItemOperation } from "@ayanami-task/protocol";
 
-/** 任务（ADR-018 第 7 节第 2 批）。操作按钮的叫法按操作标识取，不读 `protocol` 里的 `ui.label`。 */
+/** 任务（ADR-018 第 7 节第 2 批）。操作按钮的叫法按操作标识取。 */
 const operations: Record<WorkItemOperation, string> = {
   claim: "领取",
   start: "开始",
