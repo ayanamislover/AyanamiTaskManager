@@ -19,6 +19,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { connect } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -62,9 +63,13 @@ function check(name: string, ok: unknown, detail: unknown = ""): void {
     throw new Error(`${name}：${typeof detail === "string" ? detail : JSON.stringify(detail)}`);
 }
 
-async function until<T>(name: string, seconds: number, read: () => T): Promise<NonNullable<T>> {
+async function until<T>(
+  name: string,
+  seconds: number,
+  read: () => T | Promise<T>,
+): Promise<NonNullable<T>> {
   for (let left = seconds * 5; ; left -= 1) {
-    const value = read();
+    const value = await read();
     if (value) {
       console.log(`ok   ${name}`);
       return value;
@@ -201,8 +206,8 @@ async function visible(name: string, shown: boolean): Promise<void> {
   );
 }
 
-/** 界面里的下载：文件落进「下载」。 */
-async function exportsKnowledge(app: string, session: unknown): Promise<void> {
+/** 知识库页面：下载的文件落进「下载」；界面自己的写入也走得通（操作号要安全来源才生成得出来）。 */
+async function usesKnowledge(app: string, session: unknown): Promise<void> {
   const memory = await Bridge.open(app, "memory");
   await memory.tool("atm_knowledge_save", {
     session,
@@ -217,6 +222,34 @@ async function exportsKnowledge(app: string, session: unknown): Promise<void> {
   for (const button of ["工作区", "知识库", "导出 Markdown"]) await press(button);
   await until("导出的文件在「下载」里", 20, () => read(file).endsWith("正文\n"));
   rmSync(file);
+  // 归档写成了，按钮才会变成「恢复条目」。
+  for (const button of ["归档条目", "恢复条目"]) await press(button);
+}
+
+const reachable = (address: string) =>
+  new Promise<boolean>((done) => {
+    const [host, port] = address.split(":") as [string, string];
+    const socket = connect({ host, port: Number(port), timeout: 3000 });
+    const end = (ok: boolean) => {
+      socket.destroy();
+      done(ok);
+    };
+    socket.on("connect", () => end(true));
+    socket.on("timeout", () => end(false));
+    socket.on("error", () => end(false));
+  });
+
+/** 当主机：另一台照着窗口上的地址连得过来。给出这个地址。 */
+async function hostsTheOther(): Promise<string> {
+  for (const button of ["设置", "让另一台电脑连到这台", "复制地址"]) await press(button);
+  const address = await until(
+    "地址复制好了",
+    10,
+    () => /^\S+\.local:\d+$/u.exec(sh("pbpaste", []))?.[0],
+  );
+  await until("照窗口上的地址连得上", 20, () => reachable(address));
+  screenshot("2-hosting");
+  return address;
 }
 
 /** Agent 停下来等用户时窗口多半关着：要看得出来。 */
@@ -234,7 +267,7 @@ async function asksTheUser(agent: Bridge, session: unknown): Promise<void> {
   });
   await until("菜单栏图标旁有等你的任务数", 10, () => badge() === "1");
   await until("发了系统通知", 10, () => count("notification posted") === 1);
-  screenshot("2-waiting");
+  screenshot("3-waiting");
   await agent.tool("atm_task_patch", { ...patch, operation: "complete", evidence: ["选了 A"] });
   await until("不等了数字就没了", 10, () => badge() === "");
 }
@@ -266,7 +299,8 @@ async function everyday(app: string): Promise<void> {
   const begun = await agent.tool("atm_begin", { cwd: project, allow_project_create: true });
   const { session } = begun;
   check("Agent 经包里的 atm-mcp 开了工", session, begun);
-  await exportsKnowledge(app, session);
+  await usesKnowledge(app, session);
+  const address = await hostsTheOther();
 
   tell('tell application "System Events" to keystroke "w" using command down');
   await visible("Cmd+W 之后", false);
@@ -284,7 +318,7 @@ async function everyday(app: string): Promise<void> {
   await visible("再关一次", false);
   sh("open", [app]);
   await visible("再次打开程序之后", true);
-  screenshot("3-reopened");
+  screenshot("4-reopened");
 
   process.kill(pid, "SIGTERM");
   await until("SIGTERM 之后退干净", 20, () => !alive(pid) && serving() === null);
@@ -308,6 +342,7 @@ async function everyday(app: string): Promise<void> {
     const now = serving();
     return now !== crashed && now !== null && alive(now);
   });
+  await until("另一台仍然连得上", 20, () => reachable(address));
 }
 
 /** 新程序换不上（比如系统不让「终端」改别的程序）：说清楚，原来的接着跑。 */
@@ -367,7 +402,7 @@ async function firstRun(): Promise<void> {
   check("说明书里没有 Windows 的路径", !/%\w+%|\.exe\b/u.test(text));
   await until("窗口", 40, () => hostLog(root).includes("window shown"));
   await delay(3000);
-  screenshot("4-first-run");
+  screenshot("5-first-run");
   sh("bash", [installer, "--uninstall"], plain);
 }
 

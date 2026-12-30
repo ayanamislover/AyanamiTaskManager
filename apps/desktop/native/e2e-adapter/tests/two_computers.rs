@@ -151,7 +151,7 @@ fn ok(b: &mut Bridge, tool: &str, args: Value) -> Value {
     r["structuredContent"].clone()
 }
 
-fn git(cwd: &Path, args: &[&str]) {
+fn git(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
         .args(args)
@@ -161,6 +161,30 @@ fn git(cwd: &Path, args: &[&str]) {
     assert!(
         out.status.success(),
         "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Agent 在自己的终端里原样执行一条命令：Windows 上是系统自带的 PowerShell，Mac 上是 zsh。
+fn terminal(cwd: &Path, command: &str) {
+    let shell: (PathBuf, &[&str]) = match std::env::var_os("SystemRoot") {
+        Some(root) => (
+            Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+            &["-NoProfile", "-NonInteractive", "-Command"],
+        ),
+        None if Path::new("/bin/zsh").exists() => ("/bin/zsh".into(), &["-c"]),
+        None => ("/bin/sh".into(), &["-c"]),
+    };
+    let out = Command::new(shell.0)
+        .args(shell.1)
+        .arg(command)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{command}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
@@ -185,6 +209,9 @@ fn a_task_started_on_the_pc_is_finished_on_the_mac_while_the_pc_is_off() {
     std::fs::write(on_pc.join("main.txt"), "one\n").unwrap();
     git(&on_pc, &["add", "-A"]);
     git(&on_pc, &["commit", "-q", "-m", "one"]);
+    // 没有远端，改动也没提交。
+    std::fs::write(on_pc.join("main.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(on_pc.join("timeout.txt"), "half\n").unwrap();
     let mut claude = pc.agent("claude-code");
     ok(
         &mut claude,
@@ -225,6 +252,7 @@ fn a_task_started_on_the_pc_is_finished_on_the_mac_while_the_pc_is_off() {
         json!({ "task_key": task, "operation": "assign", "assign_to": "mac mini", "note": "还差超时处理" }),
     );
     assert_eq!(handed["assigned"]["to"], json!("Mac mini"), "{handed}");
+    assert!(handed["assigned"]["code"].is_string(), "{handed}");
     pc.wait_uploaded();
     drop(claude);
     pc.power_off();
@@ -257,6 +285,17 @@ fn a_task_started_on_the_pc_is_finished_on_the_mac_while_the_pc_is_off() {
         assigned["note"].to_string().contains("还差超时处理"),
         "{begun}"
     );
+    // 没提交的代码也过来了，照给的命令取：仍然是没提交的样子。
+    terminal(&on_mac, assigned["code"].as_str().unwrap());
+    for (file, text) in [("main.txt", "one\ntwo\n"), ("timeout.txt", "half\n")] {
+        let got = std::fs::read_to_string(on_mac.join(file)).unwrap();
+        assert_eq!(got.replace("\r\n", "\n"), text, "{file}");
+    }
+    assert_eq!(
+        git(&on_mac, &["status", "--porcelain"]),
+        "M  main.txt\nA  timeout.txt\n"
+    );
+    assert_eq!(git(&on_mac, &["log", "--format=%s"]), "one\n");
     // Codex 一个进程承载多个对话，写入要带 session。
     let session = &begun["session"];
     for patch in [
