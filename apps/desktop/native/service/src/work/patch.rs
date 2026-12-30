@@ -11,6 +11,7 @@
 //!
 //! 批内任一条失败，整个事务回滚（W-041）。
 
+use super::assign;
 use super::checklist::CompleteChecklist;
 use super::closeout;
 use super::core::{SessionEffect, Task, Work, db, invalid_argument, validation, with_next};
@@ -472,8 +473,13 @@ fn apply(
         let claim = task.claim();
         let requester = w.requester(&claim);
         if let Err(e) = ownership::may_modify(claim, requester, w.now) {
-            return Err(claim_not_owned(&key, e));
+            return Err(claim_not_owned(w, &task, &key, e));
         }
+    }
+
+    // 还挂在别的电脑上的：先说是哪台、怎么拿过来，不让它补了版本再撞一次。
+    if matches!(op, Operation::Claim | Operation::Start) {
+        assign::check_here(w, &task, &key, item.takeover_stale)?;
     }
 
     // ③ 版本
@@ -892,6 +898,10 @@ fn check_version(
         None => {
             let kind = PatchKind::Basic(op);
             if version_need(kind, holds_claim(w, task, kind)) == VersionNeed::Required {
+                // 会自动补 start 的也一样。
+                if unclaimed_needs_no_version(kind) {
+                    assign::check_here(w, task, key, item.takeover_stale)?;
+                }
                 return Err(version_required(key, op.as_str(), task.version));
             }
             Ok(None)
@@ -1028,14 +1038,17 @@ fn check_dependencies(w: &Work<'_>, task: &Task, key: &str) -> Result<(), Domain
 
 /// 任务进度的自动补 start（U-1，`StateWrite::Progress`）：尽力而为。前置没完成、
 /// 领不到或状态机不放行时不补、不报错，进度照记。返回是否补了。
+/// 归别的电脑的除外：照样报错，不然就是在两台上各做一遍。
 pub(crate) fn auto_start_for_progress(
     w: &mut Work<'_>,
     task: &mut Task,
     key: &str,
 ) -> Result<bool, DomainError> {
-    if auto_start(StateWrite::Progress, task.status()) != AutoStart::Apply
-        || start_preconditions(w, task, key, false).is_err()
-    {
+    if auto_start(StateWrite::Progress, task.status()) != AutoStart::Apply {
+        return Ok(false);
+    }
+    assign::check_here(w, task, key, false)?;
+    if start_preconditions(w, task, key, false).is_err() {
         return Ok(false);
     }
     let Ok(target) = resolve(Operation::Start, task.state, false) else {
@@ -1052,6 +1065,7 @@ pub(crate) fn start_first(
     key: &str,
     takeover: bool,
 ) -> Result<(), DomainError> {
+    assign::check_here(w, task, key, takeover)?;
     start_preconditions(w, task, key, takeover)?;
     let target = resolve(Operation::Start, task.state, false)
         .map_err(|e| invalid_transition(key, e, false))?;
@@ -1525,7 +1539,7 @@ pub(crate) fn verify_and_complete(
     // R1：verify_and_complete 改的是领取中的任务。
     let claim = task.claim();
     if let Err(e) = ownership::may_modify(claim, w.requester(&claim), w.now) {
-        return Err(claim_not_owned(&key, e));
+        return Err(claim_not_owned(w, &task, &key, e));
     }
     match req.expected_version {
         Some(expected) if expected != task.version => {
@@ -1617,7 +1631,17 @@ pub(crate) fn verify_and_complete(
 
 // ---------- 错误 ----------
 
-pub(crate) fn claim_not_owned(key: &str, e: ClaimNotOwned) -> DomainError {
+pub(crate) fn claim_not_owned(
+    w: &Work<'_>,
+    task: &Task,
+    key: &str,
+    e: ClaimNotOwned,
+) -> DomainError {
+    // 在另一台电脑上：不是「换一个任务」，是等它过期再拿过来。
+    match assign::held_remotely(w, task, key) {
+        Ok(Some(remote)) | Err(remote) => return remote,
+        Ok(None) => {}
+    }
     with_next(
         DomainError::new(
             ErrorCode::CLAIM_NOT_OWNED,

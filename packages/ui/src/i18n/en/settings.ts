@@ -59,7 +59,7 @@ export const settings: Messages<typeof zh> = {
       ALL: {
         label: "All",
         description:
-          "Waiting, blockers, completions, shelved tasks that are due, tasks left unfinished and maintenance failures",
+          "Waiting, blockers, completions, shelved tasks that are due, tasks left unfinished, tasks handed over from another computer and maintenance failures",
       },
       CRITICAL: {
         label: "Critical only",

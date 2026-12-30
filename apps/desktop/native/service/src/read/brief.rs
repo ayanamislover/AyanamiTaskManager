@@ -13,6 +13,7 @@ use super::delta;
 use super::lists::READY_SQL;
 use super::views::{self, TaskView};
 use super::{Ctx, db, too_large};
+use crate::sites::{ELSEWHERE_SQL, HERE_SQL, Sites};
 use crate::work::shelf::{BACK_SQL, SHELVED_SQL};
 use crate::write::{Service, Written};
 use atm_domain::capability::Capability;
@@ -22,7 +23,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
 /// 分节名 → 载荷字段（2.x `briefSections`）。顺序也是 include 掩码的位序。
-const SECTIONS: [(&str, &[&str]); 14] = [
+const SECTIONS: [(&str, &[&str]); 15] = [
     ("objective", &["objective", "milestone"]),
     (
         "counts",
@@ -51,10 +52,12 @@ const SECTIONS: [(&str, &[&str]); 14] = [
     ("knowledge", &["knowledge"]),
     // ATM-T-1338：用户在 ATM 里写的、还没有 Agent 看到的回复，只在有时出现。
     ("replies", &["replies"]),
+    // ADR-021：另一台电脑交过来、这台还没开工的，只在有时出现。
+    ("assigned", &["assigned"]),
 ];
 
 /// 装不下时的丢弃顺序（越靠前越先丢）。
-const DROP_ORDER: [&str; 14] = [
+const DROP_ORDER: [&str; 15] = [
     "artifacts",
     "records",
     "knowledge",
@@ -69,6 +72,7 @@ const DROP_ORDER: [&str; 14] = [
     "current",
     "handoff",
     "replies",
+    "assigned",
 ];
 
 const ALWAYS: [&str; 3] = ["truncated", "project", "seq"];
@@ -189,8 +193,9 @@ fn parse_include(include: &[String]) -> Result<Vec<&'static str>, DomainError> {
     Ok(out)
 }
 
-/// 旧版不带 include 时的 mask：3.1 及以前 12 个分节全选（knowledge 之前），3.9 及以前 13 个（replies 之前）。
-const LEGACY_DEFAULT_MASKS: [i64; 2] = [(1 << 12) - 1, (1 << 13) - 1];
+/// 旧版不带 include 时的 mask：3.1 及以前 12 个分节全选（knowledge 之前），3.9 及以前 13 个（replies 之前），
+/// 3.10 及以前 14 个（assigned 之前）。
+const LEGACY_DEFAULT_MASKS: [i64; 3] = [(1 << 12) - 1, (1 << 13) - 1, (1 << 14) - 1];
 
 fn mask(include: &[&str]) -> i64 {
     SECTIONS
@@ -309,6 +314,8 @@ struct Stale {
     children_done: bool,
     /// 搁置到日子刚回来，还没人动过（ATM-T-1348）。
     back: bool,
+    /// 归这台电脑做（ADR-021）。
+    here: bool,
 }
 
 impl Stale {
@@ -333,7 +340,10 @@ impl Stale {
 /// 无主：没有领取，或领取它的 session 已关闭（或已不存在）且租约过期。租约过期但 session 仍在线的不算——
 /// 那个 Agent 可能还在干（对账视图的 `LEASE_EXPIRED_ONLINE`）。本 lineage 领着的已经在 `own` 里，不重复。
 /// 还有没结束的子任务的父任务不列：真正要接的是那些子任务。子任务都做完了的，没开过工也列（ATM-T-1335）。
-const STALE_SQL: &str = "
+/// 归别的电脑的不列，归这台的排在最前（ADR-021）：同一个 agent_id 留下的旧账再多，也不把它挤出这三条。
+fn stale_sql() -> String {
+    format!(
+        "
     SELECT w.local_no, w.title, w.status, w.last_evidence_at IS NOT NULL,
            CAST(julianday(:now) - julianday(w.updated_at) AS INTEGER),
            COALESCE(:agent IS NOT NULL AND (
@@ -350,7 +360,8 @@ const STALE_SQL: &str = "
            EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
                      AND c.status = 'DONE' AND c.type <> 'REVIEW'),
            EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id
-                     AND sh.state = 'KEPT' AND sh.until IS NOT NULL) AS back
+                     AND sh.state = 'KEPT' AND sh.until IS NOT NULL) AS back,
+           {HERE_SQL} AS here
     FROM work_items w
     LEFT JOIN agent_sessions s ON s.project_id = w.project_id AND s.id = w.claimed_by_session_id
     WHERE w.project_id = :pid
@@ -365,19 +376,22 @@ const STALE_SQL: &str = "
                         AND c.status NOT IN ('DONE', 'CANCELLED'))
       AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id
                         AND sh.state = 'SHELVED')
-    ORDER BY back DESC,
+      AND NOT {ELSEWHERE_SQL}
+    ORDER BY here DESC, back DESC,
              back AND unblocked AND w.claimed_by_session_id IS NULL
                AND w.status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING') DESC, -- 到日子又能直接开工的，不被同一天的别的挤掉
              mine DESC,
              CASE WHEN w.status IN ('BLOCKED', 'WAITING_AGENT', 'WAITING_USER') THEN 1 ELSE 0 END,
              w.updated_at DESC, w.local_no DESC
-    LIMIT 3";
+    LIMIT 3"
+    )
+}
 
 fn stale(cx: &Ctx<'_>, who: Option<&Who>) -> Result<Vec<Stale>, DomainError> {
     let lineage = json!(who.map_or(&[][..], |w| w.lineage.as_slice())).to_string();
     let agent = who.and_then(|w| w.agent.clone());
     cx.tx
-        .prepare_cached(STALE_SQL)
+        .prepare_cached(&stale_sql())
         .map_err(db)?
         .query_map(
             rusqlite::named_params! {
@@ -404,12 +418,71 @@ fn stale(cx: &Ctx<'_>, who: Option<&Who>) -> Result<Vec<Stale>, DomainError> {
                     takeover,
                     children_done: r.get(9)?,
                     back: r.get(10)?,
+                    here: r.get(11)?,
                 })
             },
         )
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db)
+}
+
+/// 另一台电脑交过来、这台还没开工的任务，最近的在前：`{key, from, note}`。交接说明取自交过来的那条事件；
+/// 开工之后（`last_started_at` 更晚）不再出现，说明在进度里。
+fn handed_over(cx: &Ctx<'_>) -> Result<Vec<Value>, DomainError> {
+    let Some(sites) = Sites::load(cx.tx).map_err(db)? else {
+        return Ok(Vec::new());
+    };
+    let mine = format!(
+        "{HERE_SQL} AND w.claimed_by_session_id IS NULL AND w.status NOT IN ('DONE', 'CANCELLED') AND NOT {SHELVED_SQL}"
+    );
+    let any: bool = cx
+        .tx
+        .prepare_cached(&format!(
+            "SELECT EXISTS (SELECT 1 FROM work_items w WHERE w.project_id = ?1 AND {mine})"
+        ))
+        .map_err(db)?
+        .query_row([&cx.p.id], |r| r.get(0))
+        .map_err(db)?;
+    if !any {
+        return Ok(Vec::new());
+    }
+    // 事件没有按任务的索引：从事件一侧走一遍，不逐个任务去找。取的是每个任务最后一次（MAX 所在的那一行）。
+    let last: Vec<(i64, String, bool)> = cx
+        .tx
+        .prepare_cached(&format!(
+            "SELECT w.local_no, e.payload_json, e.created_at >= COALESCE(w.last_started_at, ''), MAX(e.seq) AS seq
+             FROM events e CROSS JOIN work_items w ON w.project_id = e.project_id AND w.id = e.aggregate_id
+             WHERE e.project_id = ?1 AND e.type = 'work.assigned' AND {mine}
+             GROUP BY w.id ORDER BY seq DESC"
+        ))
+        .map_err(db)?
+        .query_map([&cx.p.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(db)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db)?;
+    let mut out: Vec<Value> = Vec::new();
+    for (no, payload, _) in last.into_iter().filter(|(.., waiting)| *waiting) {
+        let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+        // 载荷里的 `site` 是同步时补的来源；没有它就是在这台上指定的。
+        let Some(from) = payload["site"].as_u64().and_then(|s| u16::try_from(s).ok()) else {
+            continue;
+        };
+        let mut v = json!({ "key": views::task_key(cx, no), "from": sites.name(from) });
+        if let Some(note) = payload["note"].as_str() {
+            // 第一条的说明给全；后面的够看出是什么就行。
+            v["note"] = json!(if out.is_empty() {
+                note.to_owned()
+            } else {
+                crate::work::reply::clip(note, 100)
+            });
+        }
+        out.push(v);
+        if out.len() == 2 {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// 快照载荷（camelCase，2.x `BriefSnapshot`）与记录 key 列表。
@@ -441,15 +514,17 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     // 搁置着的不算在里面，另给一个数（ATM-T-1336）。
     let counts: (i64, i64, i64, i64, i64, i64, i64) = tx
         .query_row(
-            "SELECT COALESCE(SUM(status IN ('CLAIMED','IN_PROGRESS','VERIFYING')), 0),
+            &format!(
+                "SELECT COALESCE(SUM(status IN ('CLAIMED','IN_PROGRESS','VERIFYING')), 0),
                     COALESCE(SUM(status = 'BLOCKED'), 0), COALESCE(SUM(status = 'WAITING_USER'), 0),
-                    COALESCE(SUM(status = 'WAITING_AGENT'), 0), COALESCE(SUM(status = 'READY'), 0),
+                    COALESCE(SUM(status = 'WAITING_AGENT'), 0), COALESCE(SUM(status = 'READY' AND NOT {ELSEWHERE_SQL}), 0),
                     COALESCE(SUM(status NOT IN ('DONE','CANCELLED')), 0),
                     (SELECT COUNT(*) FROM work_items w WHERE w.project_id = ?1
                        AND w.status NOT IN ('DONE','CANCELLED') AND EXISTS (SELECT 1 FROM work_item_shelf sh
                          WHERE sh.project_id = ?1 AND sh.work_item_id = w.id AND sh.state = 'SHELVED'))
-             FROM work_items WHERE project_id = ?1 AND id NOT IN (
-               SELECT work_item_id FROM work_item_shelf WHERE project_id = ?1 AND state = 'SHELVED')",
+             FROM work_items w WHERE project_id = ?1 AND id NOT IN (
+               SELECT work_item_id FROM work_item_shelf WHERE project_id = ?1 AND state = 'SHELVED')"
+            ),
             [pid],
             |r| {
                 Ok((
@@ -464,19 +539,19 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
             },
         )
         .map_err(db)?;
-    // next：搁置到日子刚回来的最先（ATM-T-1348），其余近 30 天动过的在前，再按优先级，同级里最近动过的在前；同一批建的（时间相同）仍按计划次序。
+    // next：归这台电脑的最先（ADR-021），再是搁置到日子刚回来的（ATM-T-1348），其余近 30 天动过的在前，再按优先级，同级里最近动过的在前；同一批建的（时间相同）仍按计划次序。
     // sort_key 只是创建次序，不能排在时间前面，否则永远是最老的那几个。
     let fresh_since = cx.now.plus_minutes(-NEXT_FRESH_DAYS * 24 * 60).to_string();
-    let ready_rows: Vec<(String, String, bool)> = tx
+    let ready_rows: Vec<(String, String, bool, bool)> = tx
         .prepare_cached(&format!(
-            "SELECT w.local_no, w.title, {BACK_SQL} AS back FROM work_items w WHERE w.project_id = ?1 AND {READY_SQL}
-             ORDER BY back DESC, w.updated_at < ?2,
+            "SELECT w.local_no, w.title, {BACK_SQL} AS back, {HERE_SQL} AS here FROM work_items w WHERE w.project_id = ?1 AND {READY_SQL}
+             ORDER BY here DESC, back DESC, w.updated_at < ?2,
                       CASE w.priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,
                       w.updated_at DESC, w.sort_key, w.local_no LIMIT 3"
         ))
         .map_err(db)?
         .query_map([pid, &fresh_since], |r| {
-            Ok((views::task_key(cx, r.get::<_, i64>(0)?), r.get(1)?, r.get(2)?))
+            Ok((views::task_key(cx, r.get::<_, i64>(0)?), r.get(1)?, r.get(2)?, r.get(3)?))
         })
         .map_err(db)?
         .collect::<rusqlite::Result<_>>()
@@ -515,7 +590,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
             let agent = w.agent.clone().unwrap_or_default();
             let sql = format!(
                 "SELECT {} FROM work_items w WHERE w.project_id = ? AND w.status NOT IN ('DONE','CANCELLED') AND NOT {SHELVED_SQL}
-                   AND (w.claimed_by_session_id IN ({lin}) OR (w.assignee_agent_id = ?
+                   AND (w.claimed_by_session_id IN ({lin}) OR (w.assignee_agent_id = ? AND NOT {ELSEWHERE_SQL}
                         -- ATM-T-1213、ATM-T-1346：同一个 agent 的别的会话领着的，不是「你的当前任务」，那个会话断了也一样
                         -- （要接手的在 stale 里）；它自己留了还没人接的交接才算。
                         AND (w.claimed_by_session_id IS NULL OR EXISTS (
@@ -529,7 +604,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
                    WHEN EXISTS (SELECT 1 FROM handoffs h WHERE h.project_id = w.project_id AND h.work_item_id = w.id
                                 AND h.from_session_id IN ({src}) AND h.to_session_id IS NULL
                                 AND h.acknowledged_at IS NULL AND h.to_agent_id = ?) THEN 2
-                   ELSE 3 END, w.updated_at DESC, w.local_no DESC LIMIT 1",
+                   ELSE 3 END, {HERE_SQL} DESC, w.updated_at DESC, w.local_no DESC LIMIT 1",
                 views::TASK_COLS
                     .split(',')
                     .map(|c| format!("w.{}", c.trim()))
@@ -555,6 +630,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
                 .map_err(db)?;
             let handoff = match (&row, &w.agent) {
                 (Some(t), Some(agent)) => {
+                    // 之后别的电脑又在上面写过进度的不给：那边已经往前走了，照旧的下一步做就是倒回去（ADR-021）。
                     let sql = format!(
                         "SELECT h.summary, h.next_action, h.checkpoint_sequence FROM handoffs h
                          JOIN agent_sessions s ON s.project_id = h.project_id AND s.id = h.from_session_id
@@ -562,6 +638,10 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
                            AND (h.to_session_id = ? OR (h.to_session_id IS NULL AND h.acknowledged_at IS NULL
                                 AND h.from_session_id IN ({src}) AND h.to_agent_id = ?))
                            AND s.agent_id = ? AND s.role = ?
+                           AND NOT EXISTS (SELECT 1 FROM progress_updates u
+                                 JOIN agent_sessions o ON o.project_id = u.project_id AND o.id = u.session_id
+                                 WHERE u.project_id = h.project_id AND u.work_item_id = h.work_item_id
+                                   AND u.created_at > h.created_at AND o.origin_site IS NOT NULL)
                          ORDER BY CASE WHEN h.to_session_id IS NOT NULL THEN 0 ELSE 1 END,
                                   h.checkpoint_sequence DESC, h.created_at DESC LIMIT 1",
                         src = if sources.is_empty() {
@@ -645,11 +725,16 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
             {
                 task["review"] = review;
             }
+            // 收工的话已经在 `handoff` 里时，给它前面那条。
+            let told = handoff.as_ref().map(|h| {
+                let text = |k: &str| h[k].as_str().unwrap_or_default().to_owned();
+                crate::session::closing_note(&text("summary"), &text("nextAction"))
+            });
             let recent: Option<String> = tx
                 .query_row(
-                    "SELECT summary FROM progress_updates WHERE project_id = ?1 AND work_item_id = ?2
+                    "SELECT summary FROM progress_updates WHERE project_id = ?1 AND work_item_id = ?2 AND summary IS NOT ?3
                      ORDER BY created_at DESC, id DESC LIMIT 1",
-                    params![pid, t.id],
+                    params![pid, t.id, told],
                     |r| r.get(0),
                 )
                 .optional()
@@ -672,12 +757,31 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     };
 
     let stale = stale(cx, who.as_ref())?;
+    let handed = handed_over(cx)?;
+    // 同一段说明不写两遍：当前任务就是交过来的那个时，只在 `assigned` 里。
+    let recent = recent.filter(|r| {
+        !handed
+            .iter()
+            .any(|h| h["key"] == current_task["key"] && h["note"].as_str() == Some(r.as_str()))
+    });
 
-    let mut next: Vec<String> = Vec::new();
+    // 归这台电脑的：用户点名要在这里做，先于其余的一切；只让着写明了下一步的交接。
+    let mut next: Vec<String> = stale
+        .iter()
+        .filter(|s| s.here && s.resumable)
+        .map(|s| &s.key)
+        .chain(ready_rows.iter().filter(|r| r.3).map(|r| &r.0))
+        .cloned()
+        .collect();
     if let Some(action) = handoff.as_ref().and_then(|h| h["nextAction"].as_str())
         && !action.is_empty()
     {
-        next.push(action.to_owned());
+        let at = if action == crate::session::DEFAULT_NEXT {
+            next.len()
+        } else {
+            0
+        };
+        next.insert(at, action.to_owned());
     }
     // 定了日子的，到日子就是今天该做的：排在最前，不被回复、旧账挤掉（那两样另有 replies、stale 列着）。
     let back = stale
@@ -712,7 +816,7 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     let next_titles: Map<String, Value> = stale
         .iter()
         .map(|s| (s.key.clone(), s.title.clone()))
-        .chain(ready_rows.into_iter().map(|(k, title, _)| (k, title)))
+        .chain(ready_rows.into_iter().map(|(k, title, ..)| (k, title)))
         .chain(replies.iter().map(|r| (r.key.clone(), r.title.clone())))
         .filter(|(k, _)| next.contains(k))
         .map(|(k, title)| (k, json!(title)))
@@ -760,9 +864,9 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
     m.insert("records".into(), Value::Array(records));
     m.insert("currentTask".into(), current_task);
     m.insert("handoff".into(), handoff.unwrap_or(Value::Null));
-    // 进展最多 500 字；更长的只会是用户的回复，已经另列在 `replies` 里。
+    // 进展最多 500 字，交接说明再加一行代码状态；更长的只会是用户的回复，这台上的另列在 `replies` 里。
     let recent = recent.map(|r| {
-        if r.chars().count() > 500 {
+        if r.chars().count() > crate::work::assign::HANDOFF_CHARS {
             crate::work::reply::clip(&r, 100)
         } else {
             r
@@ -781,6 +885,9 @@ fn snapshot(cx: &Ctx<'_>, session: Option<&str>) -> Result<Map<String, Value>, D
             .map(crate::work::reply::Heard::view)
             .collect();
         m.insert("replies".into(), Value::Array(views));
+    }
+    if !handed.is_empty() {
+        m.insert("assigned".into(), Value::Array(handed));
     }
     if !knowledge.is_empty() {
         m.insert("knowledge".into(), Value::Array(knowledge));
@@ -1340,6 +1447,7 @@ impl Service {
                 "stale",
                 "knowledge",
                 "replies",
+                "assigned",
             ] {
                 m.remove(k);
             }
@@ -1510,7 +1618,9 @@ impl Service {
                 Value::Object(m) => m,
                 _ => Map::new(),
             };
-            let minimal: [&'static str; 5] = ["counts", "next", "current", "handoff", "replies"];
+            let minimal: [&'static str; 6] = [
+                "counts", "next", "current", "handoff", "replies", "assigned",
+            ];
             let selected = if mode == BeginBrief::Minimal {
                 pick(&payload, &minimal)
             } else {

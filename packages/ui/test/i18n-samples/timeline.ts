@@ -32,6 +32,8 @@ export const samples: SamplesOf<typeof zh> = {
         ["ATM-T-1", "use option two"],
         ["ATM-T-1", null],
       ],
+      assigned: [["ATM-T-1", "mac-mini"]],
+      unassigned: [["ATM-T-1"]],
       shelved: [
         ["ATM-T-1", null],
         ["ATM-T-1", "2027-01-02"],

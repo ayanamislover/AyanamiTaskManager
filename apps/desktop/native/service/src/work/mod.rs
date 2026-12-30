@@ -7,6 +7,7 @@
 //!
 //! 复合操作各有自己的入口，结构上就不能与别的操作混在一个批次里（W-050 的混批拒绝在 W4 的适配层）。
 
+pub(crate) mod assign;
 mod checklist;
 mod closeout;
 pub(crate) mod core;
@@ -19,6 +20,7 @@ pub(crate) mod reply;
 pub(crate) mod review;
 pub(crate) mod shelf;
 
+pub use assign::{ASSIGN_OPERATION, AssignRequest, GitFacts};
 pub use checklist::{
     ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle, CompleteChecklist,
 };

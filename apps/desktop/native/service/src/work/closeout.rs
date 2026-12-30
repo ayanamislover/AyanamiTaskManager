@@ -222,10 +222,11 @@ fn unowned(w: &Work<'_>, task: &Task) -> Result<bool, DomainError> {
     Ok(task.claim().is_stale(w.now) && !holder_online(w, task)?)
 }
 
-/// 领着它的会话还在线。
+/// 领着它的会话还在线。别的电脑的会话在这台上只有占位的 ONLINE，看不出在不在，不算（ADR-021）。
 pub(crate) fn holder_online(w: &Work<'_>, task: &Task) -> Result<bool, DomainError> {
     w.tx.prepare_cached(
-        "SELECT EXISTS (SELECT 1 FROM agent_sessions WHERE project_id = ?1 AND id = ?2 AND connection_state = 'ONLINE')",
+        "SELECT EXISTS (SELECT 1 FROM agent_sessions WHERE project_id = ?1 AND id = ?2 AND connection_state = 'ONLINE'
+           AND origin_site IS NULL)",
     )
     .map_err(db)?
     .query_row(params![w.project, task.claimed_by], |r| r.get(0))

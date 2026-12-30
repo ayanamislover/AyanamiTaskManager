@@ -292,18 +292,117 @@ pub(crate) struct Created {
     pub generation: i64,
 }
 
+/// 待写进项目目录的 marker（C-L03：提交之后由调用方写）。
+fn marker_view(id: &str, code: &str, name: &str, directory: &str) -> Value {
+    json!({
+        "directory": directory,
+        "file": ".ayanami-task/project.json",
+        "content": { "schema_version": 1, "project_id": id, "project_code": code, "name": name },
+        "gitExclude": ".ayanami-task/",
+    })
+}
+
+/// 登记项目的第一个目录。
+fn insert_path(
+    tx: &Transaction<'_>,
+    project: &str,
+    p: &PathInfo,
+    at: &str,
+) -> Result<(), DomainError> {
+    let id = store_events::ulid(tx).map_err(db)?;
+    tx.execute(
+        "INSERT INTO project_paths (id, project_id, path_key, canonical_path, git_common_dir, is_primary, last_seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)",
+        params![id, project, path_key(&p.canonical_path), p.canonical_path, p.git_common_dir, at],
+    )
+    .map(|_| ())
+    .map_err(db)
+}
+
+/// 从另一台电脑同步来、这台还没有目录的项目 `(代码, 名字)`（ADR-021）。没开同步时是空的。
+pub(crate) fn synced_without_path(
+    tx: &Transaction<'_>,
+) -> Result<Vec<(String, String)>, DomainError> {
+    tx.prepare_cached(&format!(
+        "SELECT p.code, p.name FROM projects p WHERE p.lifecycle = 'ACTIVE' AND {SYNCED_WITHOUT_PATH_SQL} ORDER BY p.code"
+    ))
+    .map_err(db)?
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+    .map_err(db)?
+    .collect::<rusqlite::Result<_>>()
+    .map_err(db)
+}
+
+const SYNCED_WITHOUT_PATH_SQL: &str =
+    "EXISTS (SELECT 1 FROM sync_space sp WHERE sp.state = 'ACTIVE' AND p.home_site <> sp.site)
+     AND NOT EXISTS (SELECT 1 FROM project_paths pp WHERE pp.project_id = p.id)";
+
+/// 项目与目录是不是同一个名字：只比字母和数字，不分大小写（`ayanami-task-manager` 就是 `AyanamiTaskManager`）。
+/// 工作区、子目录里开工时看仓库的名字。
+pub(crate) fn named_like(code: &str, name: &str, path: &PathInfo) -> bool {
+    let plain = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let last = |p: &str| {
+        plain(
+            p.trim_end_matches(['\\', '/'])
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or_default(),
+        )
+    };
+    let repo = path.git_common_dir.as_deref().map(|d| {
+        let d = d.trim_end_matches(['\\', '/']);
+        last(d.strip_suffix(".git").unwrap_or(d))
+    });
+    let (code, name) = (plain(code), plain(name));
+    [Some(last(&path.canonical_path)), repo]
+        .into_iter()
+        .flatten()
+        .any(|d| !d.is_empty() && (d == code || d == name))
+}
+
+/// 同步来的项目第一次带着 `project` 在这台电脑上开工：把目录登记给它，返回待写的 marker。
+/// 目录与项目同名才认；名字对不上的，要是仓库、又说明了是首次使用（`first_use`）。在别的仓库里看一眼它的任务，
+/// 不该把那个仓库占成它的目录：真正的仓库再来时，就只剩另建一个重复项目了。
+pub(crate) fn bind_synced(
+    tx: &Transaction<'_>,
+    (id, code, name): (&str, &str, &str),
+    path: &PathInfo,
+    first_use: bool,
+    at: &str,
+) -> Result<Option<Value>, DomainError> {
+    if !(named_like(code, name, path) || first_use && path.git_common_dir.is_some()) {
+        return Ok(None);
+    }
+    let bind: bool = tx
+        .query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM projects p WHERE p.id = ?1 AND {SYNCED_WITHOUT_PATH_SQL})
+                    AND NOT EXISTS (SELECT 1 FROM project_paths
+                      WHERE path_key = ?2 OR (?3 IS NOT NULL AND git_common_dir = ?3))"
+            ),
+            params![id, path_key(&path.canonical_path), path.git_common_dir],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    if !bind {
+        return Ok(None);
+    }
+    insert_path(tx, id, path, at)?;
+    Ok(Some(marker_view(id, code, name, &path.canonical_path)))
+}
+
 impl Created {
-    /// 回执里的项目与待写的 marker（C-L03：提交之后由调用方写）。
+    /// 回执里的项目与待写的 marker。
     pub fn view(&self, path: Option<&PathInfo>) -> Value {
         json!({
             "project": { "id": self.id, "code": self.code, "name": self.name, "lifecycle": "ACTIVE", "version": 0 },
             "sourcePath": path.map(|p| p.canonical_path.clone()),
-            "marker": path.map(|p| json!({
-                "directory": p.canonical_path,
-                "file": ".ayanami-task/project.json",
-                "content": { "schema_version": 1, "project_id": self.id, "project_code": self.code, "name": self.name },
-                "gitExclude": ".ayanami-task/",
-            })),
+            "marker": path.map(|p| marker_view(&self.id, &self.code, &self.name, &p.canonical_path)),
         })
     }
 }
@@ -436,13 +535,7 @@ pub(crate) fn create_tx(
         .map_err(db)?;
     }
     if let Some(p) = &s.path {
-        let path_id = store_events::ulid(tx).map_err(db)?;
-        tx.execute(
-            "INSERT INTO project_paths (id, project_id, path_key, canonical_path, git_common_dir, is_primary, last_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)",
-            params![path_id, id, path_key(&p.canonical_path), p.canonical_path, p.git_common_dir, at],
-        )
-        .map_err(db)?;
+        insert_path(tx, &id, p, at)?;
     }
     store_events::append_global(
         tx,
@@ -1157,12 +1250,7 @@ impl Service {
                     "project": project_view(&p),
                     "path": canonical,
                     "primary": primary,
-                    "marker": {
-                        "directory": canonical,
-                        "file": ".ayanami-task/project.json",
-                        "content": { "schema_version": 1, "project_id": p.id, "project_code": p.code, "name": p.name },
-                        "gitExclude": ".ayanami-task/",
-                    },
+                    "marker": marker_view(&p.id, &p.code, &p.name, &canonical),
                 }))
             },
         )

@@ -106,8 +106,9 @@ fn every_project_event(w: &World) -> String {
 }
 
 #[test]
-fn the_policy_is_all_six_or_only_what_needs_the_user() {
+fn the_policy_is_all_seven_or_only_what_needs_the_user() {
     let kinds = [
+        "work.assigned",
         "work.due",
         "work.waiting",
         "work.blocked",
@@ -125,13 +126,13 @@ fn the_policy_is_all_six_or_only_what_needs_the_user() {
     };
     assert_eq!(
         expect("ALL"),
-        [true, true, true, true, true, true, false, false]
+        [true, true, true, true, true, true, true, false, false]
     );
     assert_eq!(
         expect("CRITICAL"),
-        [true, false, true, false, true, true, false, false]
+        [false, true, false, true, false, true, true, false, false]
     );
-    assert_eq!(expect("OFF"), [false; 8]);
+    assert_eq!(expect("OFF"), [false; 9]);
     // 等的是用户：只发严重事件时也要发，关掉时照样不发。
     assert!(should_notify("CRITICAL", "work.waiting", true));
     assert!(!should_notify("OFF", "work.waiting", true));
@@ -554,6 +555,59 @@ fn a_shelved_task_reaching_its_day_is_announced() {
         format!("{a}「甲」 · {b}「乙」 · {c}「丙」 · …")
     );
     assert_eq!(many[0].task, None);
+}
+
+/// 交任务（ADR-021）：只有另一台电脑交到这台来的提醒一次；这台上自己指定的、交给别的电脑的都不出声。
+#[test]
+fn only_a_task_handed_to_this_computer_is_announced() {
+    let w = world("notify-assigned");
+    w.exec(&format!(
+        "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+           VALUES (1, 'SP', 'pc-000000000002', 2, '5a5a000000000002', 1, '0000000000000000', 'ACTIVE', '{T0}')"
+    ));
+    let k = w.task("接着做");
+    let mut observer = Observer::new();
+    observer.step(&w.svc, T);
+    let arrive = |payload: serde_json::Value| {
+        let payload = payload.to_string();
+        w.svc
+            .store()
+            .write(move |tx| {
+                let event = NewEvent {
+                    project_id: "PA",
+                    kind: "work.assigned",
+                    actor_type: "AGENT",
+                    actor_id: "claude",
+                    session_id: None,
+                    aggregate_type: "WORK_ITEM",
+                    aggregate_id: "x",
+                    correlation_id: None,
+                    op_id: None,
+                    payload_json: &payload,
+                    at: T0,
+                };
+                append_event(tx, &event).map(|_| ())
+            })
+            .unwrap();
+    };
+    let body = |to: Option<u16>| serde_json::json!({"key": k, "title": "接着做", "toSite": to, "note": "剩测试"});
+    // 这台上自己指定给自己；那台上交给它自己、改成不指定。
+    arrive(body(Some(2)));
+    for to in [Some(1), None] {
+        let mut p = body(to);
+        p["site"] = serde_json::json!(1);
+        arrive(p);
+    }
+    assert!(notices(&observer.step(&w.svc, T + MINUTE).observations).is_empty());
+
+    let mut p = body(Some(2));
+    p["site"] = serde_json::json!(1);
+    arrive(p);
+    let one = notices(&observer.step(&w.svc, T + 2 * MINUTE).observations);
+    assert_eq!(one.len(), 1, "{one:?}");
+    assert_eq!(one[0].title, "ATM · 另一台电脑交来一个任务");
+    assert_eq!(one[0].body, format!("{k}「接着做」"));
+    assert_eq!(one[0].task, Some(("ATM".to_owned(), k.clone())));
 }
 
 /// 开机那一轮不拿：观察器比调度器晚启动，那时拿回来的提醒会丢。下一轮再拿，提醒照到。

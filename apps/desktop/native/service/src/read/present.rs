@@ -34,6 +34,7 @@ fn title_of(kind: &str) -> Option<&'static str> {
         "quick.created" => "创建临时任务",
         "quick.updated" => "更新临时任务",
         "quick.promoted" => "提升为项目任务",
+        "work.assigned" => "指定电脑",
         "work.blocked" => "任务受阻",
         "work.cancelled" => "取消任务",
         "work.claimed" => "领取任务",
@@ -143,6 +144,10 @@ fn work_detail(kind: &str, key: &str, payload: &Map<String, Value>) -> String {
             payload.get("count").and_then(Value::as_i64).unwrap_or(0)
         ),
         "work.unshelved" => format!("取消搁置 {label}"),
+        "work.assigned" => match text(payload, "toName") {
+            Some(name) => format!("把 {label} 交给 {name}"),
+            None => format!("{label} 不再指定电脑"),
+        },
         "work.moved" => format!("移动任务 {label}"),
         "work.readied" => format!("{label} 从待办转为就绪"),
         "work.relations_changed" => {
@@ -391,6 +396,11 @@ pub(crate) fn facts(kind: &str, actor: &str, payload: &Map<String, Value>) -> Va
     {
         out.insert("until".into(), Value::from(until));
     }
+    if kind == "work.assigned"
+        && let Some(name) = text(payload, "toName")
+    {
+        out.insert("toName".into(), Value::from(name));
+    }
     if kind == "work.due"
         && let Some(n) = payload.get("count").and_then(Value::as_i64)
     {
@@ -443,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn shelving_and_replies_read_as_sentences() {
+    fn shelving_assigning_and_replies_read_as_sentences() {
         let auto = json!({ "auto": true, "count": 12, "days": 30 });
         let e = p("work.shelved", auto.clone());
         assert_eq!(e.detail, "自动搁置 12 个 30 天没动过的任务");
@@ -475,6 +485,20 @@ mod tests {
         assert_eq!(
             facts("work.due", "SYSTEM", many.as_object().unwrap())["count"],
             4
+        );
+        let given = json!({ "key": "ATM-T-1", "title": "一", "toSite": 1, "toName": "mac-mini" });
+        assert_eq!(
+            p("work.assigned", given.clone()).detail,
+            "把 ATM-T-1「一」 交给 mac-mini"
+        );
+        assert_eq!(
+            facts("work.assigned", "claude", given.as_object().unwrap()),
+            json!({ "title": "一", "toName": "mac-mini" })
+        );
+        let cleared = json!({ "key": "ATM-T-1", "title": "一", "toSite": null, "toName": null });
+        assert_eq!(
+            p("work.assigned", cleared).detail,
+            "ATM-T-1「一」 不再指定电脑"
         );
         let reply = json!({ "key": "ATM-T-1", "title": "一", "summary": "用方案二" });
         assert_eq!(

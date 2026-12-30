@@ -26,9 +26,9 @@ use atm_service::memory::{
 use atm_service::read::BeginBrief;
 use atm_service::session::{BeginRequest, EndRequest, Outcome, Resume};
 use atm_service::work::{
-    ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle, CompleteChecklist, CreateItem,
-    EditFields, ExpectedFields, NewChecklist, PatchItem, ReplyRequest, ReviewRequest, ReviewSubmit,
-    ShelveRequest, Target, Verdict, VerifyAndComplete,
+    AssignRequest, ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle,
+    CompleteChecklist, CreateItem, EditFields, ExpectedFields, NewChecklist, PatchItem,
+    ReplyRequest, ReviewRequest, ReviewSubmit, ShelveRequest, Target, Verdict, VerifyAndComplete,
 };
 use atm_service::write::Written;
 use serde_json::{Map, Value, json};
@@ -321,6 +321,29 @@ impl Surface {
                     })
                     .collect();
                 m.insert("replies".into(), Value::Array(replies));
+            }
+            // ADR-021：交给了哪台电脑、带走几个子任务、另一台拿不到的代码；拿到这台来的，下一步就是开工。
+            if operation == "work.assign" {
+                let x = &r["assigned"];
+                let mut v = json!({"to": x["to"]});
+                if let Some(n) = x["count"].as_u64().filter(|n| *n > 1) {
+                    v["with_subtasks"] = json!(n - 1);
+                }
+                if let Some(warning) = x.get("warning") {
+                    v["warning"] = warning.clone();
+                }
+                // 没人领着、也不在等什么：下一步就是开工。
+                let task = &r["items"][0];
+                if x["here"] == true
+                    && task["claimedBySessionId"].is_null()
+                    && matches!(
+                        task["status"].as_str(),
+                        Some("BACKLOG" | "READY" | "IN_PROGRESS" | "VERIFYING")
+                    )
+                {
+                    v["next"] = json!({"task_key": task["key"], "operation": "start"});
+                }
+                m.insert("assigned".into(), v);
             }
             // ATM-T-1335：最后一个子任务结束时父任务的去向。
             if let Some(Value::Array(closed)) = r.get("parentsClosed") {
@@ -669,6 +692,26 @@ impl Surface {
                 };
                 let written = self.svc.reply_work_item(p, &place.target, req)?;
                 self.ack(&place, "work.reply", &written)
+            }
+            "assign" => {
+                let to = first.str("assign_to").unwrap_or_default();
+                let mut req = AssignRequest {
+                    task_key: first.str("task_key").unwrap_or_default(),
+                    to: to.clone(),
+                    note: first.str("note"),
+                    git: None,
+                };
+                // 拿到本机、不指定都用不着代码状态。查不到就不写，不挡住交接。
+                if !matches!(to.trim().to_ascii_lowercase().as_str(), "" | "here") {
+                    let t = &place.target;
+                    req.git = self
+                        .svc
+                        .assign_cwd(p, &t.project_id, &req.task_key, t.session.as_deref())?
+                        .as_deref()
+                        .and_then(workspace::git_facts);
+                }
+                let written = self.svc.assign_work_item(p, &place.target, req)?;
+                self.ack(&place, "work.assign", &written)
             }
             op @ ("shelve" | "unshelve") => {
                 let req = ShelveRequest {
@@ -1102,6 +1145,7 @@ pub const COMPOSITE: &[&str] = &[
     "checklist_batch",
     "shelve",
     "unshelve",
+    "assign",
     "reply",
 ];
 
@@ -1123,6 +1167,7 @@ pub fn operation_fields(op: &str) -> (&'static [&'static str], &'static [&'stati
         "complete" => (&["evidence", "checklist"], &[]),
         "reply" => (&["reply", "waiting_for"], &["reply"]),
         "shelve" => (&["until"], &[]),
+        "assign" => (&["assign_to"], &["assign_to"]),
         "cancel" => (&["cancel_reason", "duplicate_of", "superseded_by"], &[]),
         "edit" => (
             &[

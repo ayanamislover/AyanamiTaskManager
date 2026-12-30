@@ -28,7 +28,8 @@ pub struct FeedEvent {
     pub kind: String,
     pub key: Option<String>,
     pub summary: String,
-    /// 说的是哪个任务（`KEY「标题」`）。`agent.recovered_stale` 是那个会话名下做到一半的任务，没有就是 `None`。
+    /// 说的是哪个任务（`KEY「标题」`）。`agent.recovered_stale` 是那个会话名下做到一半的任务，没有就是 `None`；
+    /// `work.assigned` 只在另一台电脑交到这台来时有。
     pub task: Option<String>,
     /// 受阻的原因、等待的内容；其余事件没有。
     pub reason: Option<String>,
@@ -151,6 +152,7 @@ impl Service {
                         has_more: false,
                     });
                 };
+                let me = crate::sites::me(tx).map_err(db)?;
                 let mut read = tx
                     .prepare(
                         "SELECT f.global_seq, f.type, f.aggregate_id, f.actor, f.payload_json, p.code, p.lifecycle, f.project_id
@@ -173,6 +175,14 @@ impl Service {
                                 text("key").map(|key| labelled(key, text("title").unwrap_or_default())),
                                 text("blockedReason").or(text("waitingFor")).map(str::to_owned),
                             ),
+                            // 从另一台电脑交到这台来的（ADR-021）；在这台上指定的、交给那台的都不提醒。
+                            "work.assigned"
+                                if payload.contains_key("site")
+                                    && me.is_some()
+                                    && payload.get("toSite").and_then(Value::as_u64) == me.map(u64::from) =>
+                            {
+                                (text("key").map(|key| labelled(key, text("title").unwrap_or_default())), None)
+                            }
                             // 别的电脑上到日子的：搁置是各机各的，这台不提醒。
                             "work.due" if payload.contains_key("site") => (None, None),
                             // 一起回来的说前几个（ATM-T-1348）。

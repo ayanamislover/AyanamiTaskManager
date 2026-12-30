@@ -134,6 +134,27 @@
     }
   },
   {
+    "type": "work.assigned",
+    "key": "K-T-0001",
+    "actor": "claude",
+    "title": "指定电脑",
+    "detail": "把 K-T-0001「拆分列表」 交给 办公室",
+    "facts": {
+      "title": "拆分列表",
+      "toName": "办公室"
+    }
+  },
+  {
+    "type": "work.assigned",
+    "key": "K-T-0001",
+    "actor": "USER",
+    "title": "指定电脑",
+    "detail": "K-T-0001「拆分列表」 不再指定电脑",
+    "facts": {
+      "title": "拆分列表"
+    }
+  },
+  {
     "type": "work.relations_changed",
     "key": "K-T-0001",
     "actor": "claude",

@@ -51,7 +51,7 @@ export const settings = {
     modes: {
       ALL: {
         label: "全部通知",
-        description: "等待、受阻、完成、搁置到期、任务做到一半没人了和维护失败",
+        description: "等待、受阻、完成、搁置到期、任务做到一半没人了、另一台电脑交来任务和维护失败",
       },
       CRITICAL: {
         label: "仅严重事件",

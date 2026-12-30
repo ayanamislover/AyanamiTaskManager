@@ -326,7 +326,7 @@ fn task_progress(w: &mut Work<'_>, r: &ProgressRequest) -> Result<Value, DomainE
     // R1：进度上报无论带不带 blocker、percent 都受领取归属约束。
     let claim = task.claim();
     if let Err(e) = ownership::may_modify(claim, w.requester(&claim), w.now) {
-        return Err(crate::work::claim_not_owned(&key, e));
+        return Err(crate::work::claim_not_owned(w, &task, &key, e));
     }
     let blocker = blocker_text(r);
     let summary = js_trim(&r.summary).to_owned();

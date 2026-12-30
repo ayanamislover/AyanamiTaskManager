@@ -59,6 +59,11 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   VAULT_INVARIANT: "The secret vault failed an internal check, so the change was undone.",
   PURGE_DESK_SYNCED:
     "This project is still syncing between computers and can't be deleted permanently. To delete it, leave computer sync first. You can connect again afterwards.",
+  SYNC_OFF: "Computer sync is off, so there's no other computer to hand this to.",
+  ASSIGNED: "This task belongs to another computer. Bring it to this one first.",
+  REMOTE_CLAIM: "A session on another computer still holds this task.",
+  SYNCED_PROJECT_UNBOUND:
+    "This folder may belong to a project synced from another computer. Open it with that project's code.",
   RENUMBERED:
     "This number was moved to another item when computers merged. Pick one of the listed items and use its number.",
   SUFFIX:

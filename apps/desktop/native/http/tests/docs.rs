@@ -574,6 +574,10 @@ const ACK_EXTRA: &[(&str, &str)] = &[
         "子任务全部结束、父任务等你核对：`[{task_key, title, acceptance, acceptance_total, next}]`。满足就照 `next` 发 `complete`（带 `evidence`）。带 `handoff_next` 的，是上次收工留下的下一步，做完再关；没有 `next` 说明用户刚在它上面回了话，先照 `replies` 做（评审提交的回执不带，留给接着做的会话）。",
     ),
     (
+        "assigned",
+        "`assign`：`{to, with_subtasks, warning, next}`。`to` 是电脑名（不指定时为 null）；`with_subtasks` 是一起走的子任务个数；`warning` 说哪些改动没提交、没推送，另一台拿不到；拿到这台来的带 `next`，是填好的 `start`。",
+    ),
+    (
         "refs",
         "`atm_task_create`：本批序号（`\"1\"` 起）与 `client_ref` 到任务 key 的对照。",
     ),
@@ -716,7 +720,24 @@ fn mutation_ack(w: &World) -> String {
         closeout["parents_ready"][0]["next"],
         json!({"task_key": tree["refs"]["3"], "operation": "complete"})
     );
+    // 交给哪台电脑（assigned）：同步开着才有。
+    w.svc
+        .store()
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO sync_space (singleton, space_id, device_id, site, inc, level, hlc, state, joined_at)
+                 VALUES (1, 'SP', 'pc-000000000001', 1, '5a5a000000000001', 1, '0000000000000000', 'ACTIVE', '2026-10-07T00:00:00.000Z')",
+            )
+        })
+        .unwrap();
+    let assigned = ok(&call(
+        w,
+        "core",
+        "atm_task_patch",
+        json!({"session": w.session, "task_key": many["refs"]["1"], "operation": "assign", "assign_to": "here"}),
+    ));
     let samples = [
+        &assigned,
         &created,
         &example,
         &adjusted,
