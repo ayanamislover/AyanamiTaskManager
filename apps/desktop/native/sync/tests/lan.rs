@@ -373,11 +373,11 @@ fn quitting_does_not_wait_for_a_host_that_never_answers() {
     // 连得上、一个字都不回。
     let silent = std::net::TcpListener::bind((ip_of(&mac), 8790)).unwrap();
     let (asked, waiting) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let held: Vec<_> = silent.incoming().take(1).collect();
+    let (done, until) = std::sync::mpsc::channel::<()>();
+    let holding = std::thread::spawn(move || {
+        let _held: Vec<_> = silent.incoming().take(1).collect();
         let _ = asked.send(());
-        std::thread::sleep(Duration::from_secs(20));
-        drop(held);
+        let _ = until.recv();
     });
     waiting
         .recv_timeout(Duration::from_secs(15))
@@ -385,11 +385,10 @@ fn quitting_does_not_wait_for_a_host_that_never_answers() {
     let started = std::time::Instant::now();
     p.status(&user()).unwrap();
     p.stop();
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
+    let took = started.elapsed();
+    drop(done);
+    holding.join().unwrap();
+    assert!(took < Duration::from_secs(2), "{took:?}");
 }
 
 /// 重启时端口被别的程序占着：主机自己照常用，状态里说清楚；端口一空出来就接着开，不用重启。
@@ -419,8 +418,9 @@ fn a_taken_port_is_reported_and_retried() {
     p.sync_now(&user()).unwrap();
 }
 
-/// 主机换了地址：旧地址连不上，改成新的就接上；改成不对的地址不生效。
+/// 主机换了地址：旧地址连不上，改成新的就接上；改成不对的地址不生效。（macOS 的回环口只有一个地址，换不了。）
 #[test]
+#[cfg(windows)]
 fn a_changed_address_is_checked_before_it_is_saved() {
     let (mac, pc) = (
         world("lan-address-mac", &[]),

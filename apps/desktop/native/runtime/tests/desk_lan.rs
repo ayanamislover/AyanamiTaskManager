@@ -9,8 +9,12 @@ use atm_domain::principal::{Principal, UiSurface};
 use serde_json::json;
 use support::*;
 
-/// 用例只听自己的回环地址：别的用例与本机真的在用的 ATM 都碰不到。
-const IP: [u8; 4] = [127, 77, 21, 1];
+/// 用例只听自己的回环地址：别的用例与本机真的在用的 ATM 都碰不到。macOS 的回环口只有 127.0.0.1。
+const IP: [u8; 4] = if cfg!(windows) {
+    [127, 77, 21, 1]
+} else {
+    [127, 0, 0, 1]
+};
 
 fn user() -> Principal {
     Principal::trusted_ui(UiSurface::WebView {
@@ -62,10 +66,12 @@ fn a_host_needs_no_phone_sync_and_only_serves_the_relay_on_its_port() {
         assert_eq!(status, 401, "{path}: {body}");
         assert!(!body.contains("instanceId"), "{body}");
     }
-    assert!(
-        get_at(s.port(), "/health", "").is_none(),
-        "the agent API still listens on 127.0.0.1 only"
-    );
+    if cfg!(windows) {
+        assert!(
+            get_at(s.port(), "/health", "").is_none(),
+            "the agent API still listens on 127.0.0.1 only"
+        );
+    }
 
     drop(desk);
     s.stop(&|_| {});
