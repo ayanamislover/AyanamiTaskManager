@@ -3,6 +3,7 @@
 //! same process (W5a: `atm-runtime` is linked, no Node core). Replaces the Electron main process.
 
 mod agents;
+mod agents_call;
 mod app;
 mod args;
 mod assets;
@@ -22,6 +23,7 @@ mod probe;
 mod service;
 mod session_end;
 mod single_instance;
+mod status;
 mod tray;
 mod ui_api;
 mod update;
@@ -29,14 +31,14 @@ mod watchdog;
 mod webview_frames;
 mod win;
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use atm_install_state::repair::repair_entry_label;
 use atm_install_state::{Admission, Context, LaunchIntent};
+
+pub use lifecycle::log;
 
 // 正式宿主永远不带 e2e 的界面来源（09 §2）：e2e 适配器只在测试构建里，特性一旦被合并进宿主的构建就编译失败。
 const _: () = assert!(
@@ -45,38 +47,6 @@ const _: () = assert!(
 );
 
 const INSTALLER_WAIT: Duration = Duration::from_secs(60);
-const MAX_HOST_LOG_BYTES: u64 = 512 * 1024;
-const HOST_LOG_FILES: usize = 3;
-
-/// 宿主日志 `<N>\logs\host.log`：一行一条，令牌脱敏（`lifecycle::redact_line`），512 KiB × 3 轮换（W5g）。
-pub fn log(data_dir: &Path, line: &str) {
-    let dir = data_dir.join("logs");
-    let _ = fs::create_dir_all(&dir);
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or_default();
-    let text = format!(
-        "{secs} pid={} {}\n",
-        std::process::id(),
-        lifecycle::redact_line(line)
-    );
-    lifecycle::rotate(
-        &dir,
-        "host",
-        "log",
-        text.len() as u64,
-        MAX_HOST_LOG_BYTES,
-        HOST_LOG_FILES,
-    );
-    if let Ok(mut file) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("host.log"))
-    {
-        let _ = file.write_all(text.as_bytes());
-    }
-}
 
 fn message_box(text: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};

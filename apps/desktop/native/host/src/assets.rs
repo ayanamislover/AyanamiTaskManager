@@ -1,9 +1,9 @@
 //! `atm://localhost/…` → files under the renderer directory only (§5).
 //!
-//! wry serves the custom protocol as `https://atm.localhost/` on WebView2. Only GET of a
-//! plain relative path made of `[A-Za-z0-9._-/]` is served, the resolved file must stay
-//! inside the renderer directory after resolving links, and every response carries
-//! nosniff plus, for the document, a CSP with no network, no frames and no plugins.
+//! wry serves the custom protocol as `https://atm.localhost/` on WebView2 (WKWebView keeps
+//! `atm://localhost/`). Only GET of a plain relative path made of `[A-Za-z0-9._-/]` is served,
+//! the resolved file must stay inside the renderer directory after resolving links, and every
+//! response carries nosniff plus, for the document, a CSP with no network, no frames and no plugins.
 
 use std::borrow::Cow;
 use std::fs;
@@ -13,7 +13,10 @@ use wry::http::{Request, Response, StatusCode};
 
 pub const ENTRY_URL: &str = "atm://localhost/index.html";
 /// The URL the page reports once wry has mapped the scheme (see the WebView2 spike).
+#[cfg(windows)]
 pub const ENTRY_SOURCE: &str = "https://atm.localhost/index.html";
+#[cfg(not(windows))]
+pub const ENTRY_SOURCE: &str = ENTRY_URL;
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
@@ -146,7 +149,7 @@ mod tests {
 
     #[test]
     fn source_and_navigation_are_exact() {
-        assert!(ipc_source_trusted("https://atm.localhost/index.html"));
+        assert!(ipc_source_trusted(ENTRY_SOURCE));
         for bad in [
             "https://atm.localhost/other.html",
             "https://atm.localhost.evil.com/index.html",
