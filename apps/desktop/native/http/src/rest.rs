@@ -578,6 +578,25 @@ pub const ROUTES: &[Route] = &[
         "/api/v1/projects/:code",
         UStar(Cap(C::ProjectRename)),
     ),
+    // 局域网直连（ADR-021）：当主机、连到主机、改主机的地址；同样只有 User。
+    r(
+        145,
+        "POST",
+        "/api/v1/desk/host",
+        UStar(Cap(C::SyncPairingCreate)),
+    ),
+    r(
+        146,
+        "POST",
+        "/api/v1/desk/connect",
+        UStar(Cap(C::SyncConfigure)),
+    ),
+    r(
+        147,
+        "POST",
+        "/api/v1/desk/address",
+        UStar(Cap(C::SyncConfigure)),
+    ),
 ];
 
 /// 运行时补进 `/api/v1/system/status` 的部分（产品版本、启动时间、转换状态……）。服务层不知道这些。

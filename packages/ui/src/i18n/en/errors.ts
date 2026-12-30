@@ -58,7 +58,7 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   NOT_TEXT: "This item isn't text, so it can't be copied.",
   VAULT_INVARIANT: "The secret vault failed an internal check, so the change was undone.",
   PURGE_DESK_SYNCED:
-    "This project is still syncing between computers and can't be deleted permanently. To delete it, leave computer sync first (this version can't rejoin after leaving).",
+    "This project is still syncing between computers and can't be deleted permanently. To delete it, leave computer sync first. You can connect again afterwards.",
   RENUMBERED:
     "This number was moved to another item when computers merged. Pick one of the listed items and use its number.",
   SUFFIX:
@@ -434,8 +434,9 @@ const code: ErrorTexts = {
   DESK_UNAVAILABLE: say("Computer sync isn't available in this ATM host."),
   DESK_RELAY_MISSING: say("Save a relay address and token under Phone sync first."),
   DESK_NOT_ENABLED: say("Computer sync isn't on for this computer."),
-  DESK_ALREADY_JOINED: say("This computer is already syncing."),
-  DESK_REJOIN_UNSUPPORTED: say("This computer left sync before and can't rejoin yet."),
+  DESK_ALREADY_JOINED: say(
+    "This computer is already syncing. To connect it another way, leave sync first.",
+  ),
   DESK_CREDENTIALS_MISSING: say(
     "This computer is in a sync space, but its sync key is missing, so it can't sync.",
   ),
@@ -461,6 +462,38 @@ const code: ErrorTexts = {
   DESK_RANDOM_UNAVAILABLE: say("The system random number source isn't available."),
   DESK_RELAY_FAILED: say("The relay couldn't be reached or refused the request. Try again later."),
   DESK_FAILED: say("Sync didn't finish. Try again later."),
+  DESK_HOSTING: say(
+    "This computer is waiting for the other one to connect. Stop that first to connect elsewhere.",
+  ),
+  DESK_PORT_BUSY: say(
+    "Another program is using the port for your other computer. Close it and ATM recovers by itself.",
+  ),
+  DESK_CODE_INVALID: say("That code isn't right. Enter the 20 characters shown on the host again."),
+  DESK_CODE_REJECTED: say(
+    "The host doesn't accept this code. Enter the code it's showing right now.",
+  ),
+  DESK_ADDRESS_INVALID: say(
+    "That address isn't right. Enter the one shown on the host, such as 192.168.1.20 or mac-mini.local.",
+  ),
+  DESK_ADDRESS_NOT_FOUND: say(
+    "No ATM host at this address. Check the address shown on the host, or use its IP address.",
+  ),
+  DESK_HOST_OFFLINE: say(
+    "Can't reach the host. Check the address, that ATM is running there, and that both computers are on the same network.",
+  ),
+  DESK_VERSION_MISMATCH: say(
+    "The two computers run different ATM versions. Update both to the same version first.",
+  ),
+  DESK_NOT_CONNECTED: say(
+    "This computer isn't connected to a host on your network, so there's no address to change.",
+  ),
+  DESK_LAN_LINK: say(
+    "A direct connection doesn't use pairing codes. Use the address and code shown on the host.",
+  ),
+  DESK_RELAY_LOST: say(
+    "The host's sync data is gone. Leave sync on both computers, then connect them again. Tasks on both are still there.",
+  ),
+  DESK_RELAY_UNAVAILABLE: say("The host's sync data couldn't be opened. Restart ATM on the host."),
   // 电脑同步把密钥存储的子码直接当顶层码回（`desk_admin` 的 `fail(e.reason(), …)`），与手机同步的子码同一句
   // （评审 sync-tail R2-6）。
   SECRET_STORE_UNAVAILABLE: say(reasonTexts.SECRET_STORE_UNAVAILABLE as string),
