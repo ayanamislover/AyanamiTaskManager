@@ -43,7 +43,7 @@ ATM keeps plans, tasks, progress, blockers, long-lived records, evidence and han
 
 ## Get started
 
-1. From the [latest release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest), download `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` into the same folder and run `atm-setup.exe`. The installer reads the manifest and package from its own folder; with `atm-setup.exe` alone it stops with "No installer manifest was found". Windows 10/11 x64; the UI renders in the WebView2 runtime that ships with Windows. Prefer no installer? Use `AyanamiTaskManager-*-win-x64-portable.zip`.
+1. From the [latest release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest), download `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` into the same folder and run `atm-setup.exe`. The installer reads the manifest and package from its own folder; with `atm-setup.exe` alone it stops with "No installer manifest was found". Windows 10/11 x64; the UI renders in the WebView2 runtime that ships with Windows. Prefer no installer? Use `AyanamiTaskManager-*-win-x64-portable.zip`. Apple-silicon Macs: [installing on a Mac](./docs/mac-install.md) (in Chinese).
 2. Open ATM, go to **Settings → Agent integration** and click **Install** for each client you use: Codex, Claude Desktop, Claude Code, Kimi Code. ATM merges only its own entries and backs up the original config first. Restart the client afterwards.
 3. Tell your agent once:
 

@@ -230,6 +230,11 @@ fn write_compact(out: &mut String, v: &Value) {
     }
 }
 
+/// Finder 在它打开过的文件夹里自动建的文件，不是内容的一部分：算进去就会把没改过的 Skill 认成「被改过」。
+pub fn finder_file(name: &str) -> bool {
+    name == ".DS_Store"
+}
+
 /// 2.0 `directoryFingerprint`：按名字（UTF-16 码元序，与 JS 的 sort 相同）递归，`相对路径 \0 内容 \0` 的 sha256。
 /// 安装基线 `.atm-skills.json` 里存的就是它，必须与 2.0 算出的一致，老安装的基线才认得。
 pub fn directory_fingerprint(path: &Path) -> io::Result<Option<String>> {
@@ -241,6 +246,7 @@ pub fn directory_fingerprint(path: &Path) -> io::Result<Option<String>> {
         let mut names: Vec<String> = fs::read_dir(dir)?
             .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
             .collect::<io::Result<_>>()?;
+        names.retain(|name| !finder_file(name));
         names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
         for name in names {
             let abs = dir.join(&name);

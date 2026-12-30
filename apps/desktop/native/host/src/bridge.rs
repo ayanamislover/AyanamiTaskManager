@@ -278,8 +278,17 @@ pub fn init_script(language: &Value) -> String {
         .unwrap_or_else(|_| "null".into())
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029");
-    INIT_SCRIPT.replacen("__ATM_LANGUAGE__", &json, 1)
+    INIT_SCRIPT
+        .replacen("__ATM_LANGUAGE__", &json, 1)
+        .replacen("__ATM_ABSENT__", ABSENT, 1)
 }
+
+/// 这个系统上没有的方法不放进桥里：界面看不到方法，就不显示对应的部分。
+#[cfg(windows)]
+const ABSENT: &str = "[]";
+/// Mac 用系统标题栏，没有自动更新，也不数 MCP 桥占的内存（ADR-021 第 5 节）。
+#[cfg(not(windows))]
+const ABSENT: &str = r#"["getUpdateStatus","checkForUpdates","applyUpdate","getMcpBridges","minimizeWindow","toggleMaximizeWindow","isWindowMaximized","closeWindow","getWindowFrame","startWindowResize","onWindowMaximizedChange"]"#;
 
 /// Only the top document gets a working bridge; frames are forbidden by CSP and the host,
 /// and their messages never reach the handler.
@@ -350,6 +359,7 @@ const INIT_SCRIPT: &str = r#"(() => {
     onWindowMaximizedChange: subscribe(listeners.maximized),
     onNavigate: subscribe(listeners.navigate),
   };
+  for (const name of __ATM_ABSENT__) delete bridge[name];
   Object.defineProperty(window, "ayanamiDesktop", { value: Object.freeze(bridge) });
 })();"#;
 
@@ -357,7 +367,7 @@ const INIT_SCRIPT: &str = r#"(() => {
 mod tests {
     use super::*;
 
-    const SOURCE: &str = "https://atm.localhost/index.html";
+    const SOURCE: &str = crate::assets::ENTRY_SOURCE;
 
     #[test]
     fn source_method_and_arguments_are_checked() {
@@ -583,7 +593,12 @@ mod tests {
             "https://evil.example/https://atm.localhost/index.html",
             "https://atm.localhost:443/index.html",
             "https://atm.localhost@evil.example/index.html",
-            "atm://localhost/index.html",
+            // 另一个系统上的入口。
+            if cfg!(windows) {
+                "atm://localhost/index.html"
+            } else {
+                "https://atm.localhost/index.html"
+            },
             "file:///C:/renderer/index.html",
         ] {
             assert_eq!(parse(forged, body), Err(Rejected::Source), "{forged}");
@@ -625,6 +640,7 @@ mod tests {
     }
 
     /// 缩放把手只收固定的几个边名；顶边、大小写不同、数组、数字一律在桥上被拒。
+    #[cfg(windows)]
     #[test]
     fn window_resize_takes_one_of_the_handle_edges() {
         for edge in [
@@ -725,7 +741,11 @@ mod tests {
     fn the_init_script_carries_the_language() {
         let script =
             init_script(&json!({ "preference": "en", "resolved": "en", "source": "preference" }));
-        assert!(!script.contains("__ATM_LANGUAGE__"));
+        assert!(!script.contains("__ATM_LANGUAGE__") && !script.contains("__ATM_ABSENT__"));
+        // 去掉的名字都得是桥上真有的：写错了就等于没去掉。
+        for name in serde_json::from_str::<Vec<String>>(ABSENT).unwrap() {
+            assert!(INIT_SCRIPT.contains(&format!("\n    {name}: ")), "{name}");
+        }
         assert!(script.contains(
             r#"language: Object.freeze({"preference":"en","resolved":"en","source":"preference"})"#
         ));

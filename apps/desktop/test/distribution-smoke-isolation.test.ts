@@ -118,10 +118,13 @@ describe("distribution-smoke 的两半", () => {
     expect(env.WEBVIEW2_USER_DATA_FOLDER).toBe(decoy);
     expect(env.ATM3_DATA_DIR).toBeUndefined();
 
-    // 宿主写的行：`<秒> pid=<pid> scrubbed from the environment: <名字>, …`（host/src/main.rs）。
-    const host = readFileSync(join(process.cwd(), "apps/desktop/native/host/src/main.rs"), "utf8");
-    expect(host).toContain('"{secs} pid={} {}\\n"');
-    expect(host).toContain('&format!("scrubbed from the environment: {}", scrubbed.join(", ")),');
+    // 宿主写的行：`<秒> pid=<pid> scrubbed from the environment: <名字>, …`（host/src/main.rs、lifecycle.rs）。
+    const source = (name: string) =>
+      readFileSync(join(process.cwd(), "apps/desktop/native/host/src", name), "utf8");
+    expect(source("lifecycle.rs")).toContain('"{secs} pid={} {}\\n"');
+    expect(source("main.rs")).toContain(
+      '&format!("scrubbed from the environment: {}", scrubbed.join(", ")),',
+    );
     const log =
       "1 pid=7 scrubbed from the environment: WEBVIEW2_USER_DATA_FOLDER\r\n" +
       "2 pid=9 scrubbed from the environment: WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, WEBVIEW2_USER_DATA_FOLDER\n";

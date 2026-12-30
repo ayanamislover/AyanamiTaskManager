@@ -126,7 +126,10 @@ impl World {
             .join("AppData")
             .join("Local")
             .join("AyanamiTaskManager");
-        let shim = l.join("current").join("resources").join("atm-mcp.exe");
+        let shim = l
+            .join("current")
+            .join("resources")
+            .join(atm_agents::env::SHIM);
         fs::create_dir_all(shim.parent().unwrap()).unwrap();
         fs::write(&shim, b"MZ").unwrap();
         // Skills 的来源：`<L>\skills`。
@@ -729,7 +732,9 @@ fn skill_backups_live_beside_the_skills_root() {
     assert_eq!(names, ["atm-plan", "atm-knowledge"]);
 }
 
+/// 2.x 只有 Windows 版；macOS 上块里写的是那里的路径。
 #[test]
+#[cfg(windows)]
 fn the_rule_block_is_byte_identical_to_2x() {
     use sha2::{Digest, Sha256};
     let hex = |b: &[u8]| {
@@ -928,6 +933,8 @@ fn agent_docs_are_replaced_together_and_an_interrupted_rollback_is_finished_firs
         docs::bundled_manifest(&bundled).unwrap()
     );
     assert!(artifacts(&w.l).is_empty(), "{:?}", artifacts(&w.l));
+    // Finder 留下的文件不算差异，不会每次启动都换一遍。
+    fs::write(w.l.join("docs").join(".DS_Store"), "finder").unwrap();
     assert_eq!(
         w.agents.install_docs(&job, &bundled).unwrap(),
         docs::Outcome::Current
@@ -1042,8 +1049,10 @@ fn a_docs_swap_that_cannot_finish_puts_everything_back() {
 #[test]
 fn every_pointer_to_the_guide_names_where_the_docs_are_installed() {
     let guide = r"%LOCALAPPDATA%\AyanamiTaskManager\ATM_AGENT_GUIDE.md";
-    assert!(rules::render().contains(guide));
-    assert!(rules::AGENT_RULE_SNIPPET.contains(guide));
+    assert!(rules::render().contains(rules::GUIDE_PATH));
+    assert!(rules::AGENT_RULE_SNIPPET.contains(rules::GUIDE_PATH));
+    #[cfg(windows)]
+    assert_eq!(rules::GUIDE_PATH, guide);
     let w = World::new("guide-path", true);
     assert_eq!(
         w.agents.env.legacy_root,
@@ -1766,6 +1775,11 @@ fn an_unmodified_shared_dir_follows_the_package_and_a_modified_one_is_kept() {
     let state = || skills::inspect(&source, &root).state;
     assert_eq!(state(), State::Installed);
     assert!(skills::to_repair(&source, &root).is_empty());
+    // Mac 上用 Finder 打开过这些文件夹：不算改过。
+    for name in ["atm-task", "_shared"] {
+        fs::write(root.join(name).join(".DS_Store"), "finder").unwrap();
+    }
+    assert_eq!(state(), State::Installed);
 
     // 安装包里出了新的共享文件：没被改过的副本算 NEEDS_UPDATE，无人值守修复会补上。
     fs::write(source.join("_shared").join("review.md"), "new").unwrap();

@@ -47,7 +47,7 @@ ATM 把计划、任务、进度、阻塞、长期记录、证据和交接放进�
 
 ## 三步用起来
 
-1. 从 [Latest Release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest) 把 `atm-setup.exe`、`atm-<版本>-win-x64.json`、`atm-<版本>-win-x64.zip` 下载到同一个文件夹，运行 `atm-setup.exe`。安装器从它所在的文件夹读取清单和安装包，只下载 `atm-setup.exe` 会报「没有找到安装包清单」。支持 Windows 10/11 x64；界面用系统自带的 WebView2 渲染，一般已经预装。不想安装就用 `AyanamiTaskManager-*-win-x64-portable.zip`。
+1. 从 [Latest Release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest) 把 `atm-setup.exe`、`atm-<版本>-win-x64.json`、`atm-<版本>-win-x64.zip` 下载到同一个文件夹，运行 `atm-setup.exe`。安装器从它所在的文件夹读取清单和安装包，只下载 `atm-setup.exe` 会报「没有找到安装包清单」。支持 Windows 10/11 x64；界面用系统自带的 WebView2 渲染，一般已经预装。不想安装就用 `AyanamiTaskManager-*-win-x64-portable.zip`。Apple 芯片的 Mac 见[在 Mac 上安装](./docs/mac-install.md)。
 2. 打开 ATM，进入「设置 → Agent 接入」，给要用的客户端点「安装」：Codex、Claude Desktop、Claude Code、Kimi Code。ATM 只合并自己的条目，写入前先备份原配置。装完重启客户端。
 3. 对 Agent 说一句：
 

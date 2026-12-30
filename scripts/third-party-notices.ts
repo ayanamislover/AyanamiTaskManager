@@ -13,7 +13,7 @@ import {
  *
  * 3.0 的包是单进程、没有 Node（W8a），两处来源，各按「实际进了包的」收：
  * - Rust：宿主、根启动器、安装器、atm.exe 与 MCP shim 经正常依赖（不含 build/dev 依赖）链接进来的
- *   crate，取自 `cargo metadata`（--locked、Windows x64 目标），许可证文件取自 crate 源码目录；
+ *   crate，取自 `cargo metadata`（--locked、那个包的目标平台），许可证文件取自 crate 源码目录；
  * - npm：renderer bundle 里实际打进去的包（Vite 构建时记下的 `dist/renderer-packages.json`），
  *   许可证文件取自各自的包目录。
  *
@@ -24,6 +24,16 @@ export const THIRD_PARTY_NOTICES = "THIRD_PARTY_NOTICES.txt";
 export const LICENSE_TEXT_PENDING = "LICENSE_TEXT_PENDING";
 /** 链接进包里各个 exe 的工作区 crate（atm-mcp 在 mcp-shim 自己的工作区里）。 */
 export const PACKAGED_CRATES = ["atm-host", "atm-launcher", "atm-setup", "atm-cli"] as const;
+
+export type PackageTarget = { platform: string; crates: readonly string[] };
+export const WINDOWS_PACKAGE: PackageTarget = {
+  platform: "x86_64-pc-windows-msvc",
+  crates: PACKAGED_CRATES,
+};
+export const MAC_PACKAGE: PackageTarget = {
+  platform: "aarch64-apple-darwin",
+  crates: ["atm-host-mac", "atm-cli"],
+};
 
 type Component = {
   ecosystem: "cargo" | "npm";
@@ -36,7 +46,7 @@ type Component = {
 
 /**
  * 少数 MIT 包的发行物里没带许可证文件。MIT 要求随附版权声明与许可文本，这里按包声明的作者
- * 补上标准 MIT 文本；其他许可证没有文件时只写声明，由内容守卫列出来人工核对。
+ * 补上标准 MIT 文本（几种任选、其中有 MIT 的也按 MIT）；其他许可证没有文件时只写声明，由内容守卫列出来人工核对。
  */
 function standardMit(authors: readonly string[]): string {
   return [
@@ -58,6 +68,8 @@ function standardMit(authors: readonly string[]): string {
     "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
   ].join("\n");
 }
+
+const offersMit = (license: string): boolean => license.split(/ OR |\//u).includes("MIT");
 
 const LICENSE_FILE = /^(?:licen[cs]e|copying|notice|copyright|unlicense)(?:[-._].*)?$/iu;
 
@@ -93,18 +105,15 @@ type CargoMetadata = {
 };
 
 /** 从给定 crate 出发，沿正常依赖收集所有非本地 crate。 */
-export function cargoComponents(workspace: string, roots: readonly string[]): Component[] {
+export function cargoComponents(
+  workspace: string,
+  roots: readonly string[],
+  platform = WINDOWS_PACKAGE.platform,
+): Component[] {
   const metadata = JSON.parse(
     execFileSync(
       "cargo",
-      [
-        "metadata",
-        "--format-version",
-        "1",
-        "--locked",
-        "--filter-platform",
-        "x86_64-pc-windows-msvc",
-      ],
+      ["metadata", "--format-version", "1", "--locked", "--filter-platform", platform],
       { cwd: workspace, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true },
     ),
   ) as CargoMetadata;
@@ -208,7 +217,7 @@ export function renderThirdPartyNotices(input: { components: readonly Component[
       const body =
         component.texts.length > 0
           ? component.texts.map((text) => `--- ${text.file} ---\n${text.text}`).join("\n\n")
-          : component.license === "MIT"
+          : offersMit(component.license)
             ? `--- MIT (the package ships no license file) ---\n${standardMit(component.authors)}`
             : `${LICENSE_TEXT_PENDING}: no license file is shipped in this package; its declared license is stated above.`;
       return `${head}\n\n${body}`;
@@ -224,11 +233,11 @@ export function renderThirdPartyNotices(input: { components: readonly Component[
 }
 
 /** 实际随包分发的第三方组件（去重）：notices 与 SBOM 用同一份清单。 */
-export function shippedComponents(root: string): Component[] {
+export function shippedComponents(root: string, target = WINDOWS_PACKAGE): Component[] {
   const native = join(root, "apps", "desktop", "native");
   const components = [
-    ...cargoComponents(native, PACKAGED_CRATES),
-    ...cargoComponents(join(native, "mcp-shim"), ["atm-mcp"]),
+    ...cargoComponents(native, target.crates, target.platform),
+    ...cargoComponents(join(native, "mcp-shim"), ["atm-mcp"], target.platform),
     ...npmComponents(root),
   ];
   const unique = new Map(
@@ -237,8 +246,8 @@ export function shippedComponents(root: string): Component[] {
   return [...unique.values()];
 }
 
-export function buildThirdPartyNotices(root: string): string {
-  return renderThirdPartyNotices({ components: shippedComponents(root) });
+export function buildThirdPartyNotices(root: string, target = WINDOWS_PACKAGE): string {
+  return renderThirdPartyNotices({ components: shippedComponents(root, target) });
 }
 
 /**
