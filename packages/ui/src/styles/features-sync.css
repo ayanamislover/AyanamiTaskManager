@@ -1,7 +1,7 @@
 /*
  * 设置页「手机同步」「多台电脑」「密钥库」「Claude 自动开工」「自动评审」几张面板与「添加手机」对话框（ATM-T-0546）。
  *
- * 两张面板和「Agent 接入」「维护与 Windows」一样横跨整行，里面左右两栏：左边设置，右边列表。
+ * 两张面板和「Agent 接入」「维护与启动」一样横跨整行，里面左右两栏：左边设置，右边列表。
  * 面板里所有东西都落在同一条竖线上（面板内边距 20px）：说明、字段标签、行标题、列表行的字。
  * 通用的 .atm-row 自带 12px 内缩，放进这里的行用负外边距抵掉，行的分隔线仍然只画在文字区。
  */
@@ -130,9 +130,58 @@
 .atm-desk-notice > .atm-button {
   flex: none;
 }
-/* 「已退出过」那条横跨左右两栏。 */
-.atm-sync-layout > .atm-desk-wide {
-  grid-column: 1 / -1;
+/* 连到 Mac：地址和码并排，一样宽。 */
+.atm-desk-subhead {
+  margin-bottom: 0;
+}
+.atm-sync-fields.atm-desk-connect-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.atm-desk-relay > .atm-sync-layout {
+  margin-top: 12px;
+}
+/* Mac 上还没开：左边一句话，右边唯一的主按钮。 */
+.atm-desk-start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+/* 主机要抄到另一台的两样：宽时左右并排，窄时上下排。 */
+.atm-desk-host {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  gap: 16px 28px;
+}
+.atm-desk-host h3 {
+  margin: 0 0 8px;
+  color: var(--atm-text-muted);
+  font-size: 12px;
+}
+.atm-desk-host-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 8px 8px 14px;
+  border-radius: var(--atm-radius-row);
+  background: var(--atm-surface-muted);
+}
+/* 要照着念、照着打：放大，字之间拉开一点。 */
+.atm-desk-host-line > code {
+  min-width: 0;
+  font: 600 20px/1.4 var(--atm-mono);
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.atm-desk-host p {
+  margin: 8px 0 0 14px;
+  user-select: text;
+}
+.atm-desk-host-line > .atm-button {
+  flex: none;
 }
 /* 未开启时左右两块（开启 / 加入）：小标题对齐，按钮落在各自的底部。 */
 .atm-desk-setup {
@@ -170,8 +219,8 @@
   padding-left: 18px;
 }
 
-/* 状态灯借侧栏「本地服务」那一盏；未启用画成空心灯，和「连接中」的实心灰灯区分开。 */
-.atm-sync-lamp[data-state="off"]::before {
+/* 状态灯借侧栏「本地服务」那一盏；未启用、对方不在线画成空心灯，和「连接中」的实心灰灯区分开。 */
+.atm-sync-lamp:is([data-state="off"], [data-state="away"])::before {
   background: transparent;
   box-shadow: inset 0 0 0 1.5px var(--atm-st-ready);
 }
@@ -367,6 +416,7 @@
 @media (max-width: 760px) {
   .atm-sync-fields,
   .atm-sync-layout .atm-sync-fields,
+  .atm-sync-fields.atm-desk-connect-fields,
   .atm-dispatch-fields,
   .atm-sync-facts {
     grid-template-columns: 1fr;

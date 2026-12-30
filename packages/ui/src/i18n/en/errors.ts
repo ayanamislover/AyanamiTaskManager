@@ -446,7 +446,7 @@ const code: ErrorTexts = {
     "This computer is in a sync space, but its sync key is missing, so it can't sync.",
   ),
   DESK_QUOTA_FULL: say(
-    "Cloud storage is full. Clear old data on the relay or add space, then sync again.",
+    "Sync storage is full. Free up space on the host's disk or on the relay, then sync again.",
   ),
   DESK_SPACE_TAKEN: say("That sync space already exists on the relay. Try again."),
   DESK_SPACE_NOT_FOUND: say(

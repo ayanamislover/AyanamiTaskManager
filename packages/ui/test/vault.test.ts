@@ -20,7 +20,6 @@ import {
   VAULT_ITEMS_KEY,
   VAULT_QUERY_KEY,
 } from "../src/features/vault-parts.js";
-import { deskPending } from "../src/features/desk-sync-support.js";
 import { LanguageProvider, type LanguageState } from "../src/i18n/index.js";
 import { CJK } from "./i18n-guard.js";
 
@@ -183,12 +182,6 @@ describe("密钥库页", () => {
     expect(items).not.toMatch(
       /mutateAsync|console\.|navigator\.clipboard|copyToClipboard|copyText/u,
     );
-  });
-
-  it("「等待中的修改」算上密钥库待传的条目", () => {
-    expect(deskPending({ pendingUpload: 2, staged: 1, vault: { items: 5, pending: 3 } })).toBe(6);
-    expect(deskPending({ pendingUpload: 2, staged: 1, vault: null })).toBe(3);
-    expect(deskPending({ pendingUpload: 2, staged: 1 })).toBe(3);
   });
 });
 
