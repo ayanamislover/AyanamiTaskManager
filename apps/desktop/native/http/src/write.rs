@@ -329,8 +329,10 @@ impl Surface {
                 if let Some(n) = x["count"].as_u64().filter(|n| *n > 1) {
                     v["with_subtasks"] = json!(n - 1);
                 }
-                if let Some(warning) = x.get("warning") {
-                    v["warning"] = warning.clone();
+                for said in ["code", "warning"] {
+                    if let Some(text) = x.get(said) {
+                        v[said] = text.clone();
+                    }
                 }
                 // 没人领着、也不在等什么：下一步就是开工。
                 let task = &r["items"][0];
@@ -695,21 +697,13 @@ impl Surface {
             }
             "assign" => {
                 let to = first.str("assign_to").unwrap_or_default();
-                let mut req = AssignRequest {
-                    task_key: first.str("task_key").unwrap_or_default(),
-                    to: to.clone(),
+                let task_key = first.str("task_key").unwrap_or_default();
+                let req = AssignRequest {
+                    git: self.svc.pack_code(p, &place.target, &task_key, &to)?,
+                    task_key,
+                    to,
                     note: first.str("note"),
-                    git: None,
                 };
-                // 拿到本机、不指定都用不着代码状态。查不到就不写，不挡住交接。
-                if !matches!(to.trim().to_ascii_lowercase().as_str(), "" | "here") {
-                    let t = &place.target;
-                    req.git = self
-                        .svc
-                        .assign_cwd(p, &t.project_id, &req.task_key, t.session.as_deref())?
-                        .as_deref()
-                        .and_then(workspace::git_facts);
-                }
                 let written = self.svc.assign_work_item(p, &place.target, req)?;
                 self.ack(&place, "work.assign", &written)
             }
@@ -728,8 +722,20 @@ impl Surface {
                     .iter()
                     .map(|m| patch_item(&Args(m)))
                     .collect::<Vec<_>>();
+                // 另一台带过来的代码怎么取：开工前问，开了工就不再是「刚交过来」。读不出来不挡住开工。
+                let code = match (&ops[..], first.str("task_key")) {
+                    ([op], Some(key)) if op == "start" => self
+                        .svc
+                        .code_to_take(p, &place.target.project_id, &key)
+                        .unwrap_or_default(),
+                    _ => None,
+                };
                 let written = self.svc.patch_work_items(p, &place.target, list)?;
-                self.ack(&place, "work.patch.batch", &written)
+                let mut ack = self.ack(&place, "work.patch.batch", &written)?;
+                if let (Some(code), Value::Object(m)) = (code, &mut ack) {
+                    m.insert("code".into(), json!(code));
+                }
+                Ok(ack)
             }
         }
     }

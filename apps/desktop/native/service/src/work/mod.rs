@@ -20,6 +20,7 @@ pub(crate) mod reply;
 pub(crate) mod review;
 pub(crate) mod shelf;
 
+pub use crate::carry::Carried;
 pub use assign::{ASSIGN_OPERATION, AssignRequest, GitFacts};
 pub use checklist::{
     ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle, CompleteChecklist,

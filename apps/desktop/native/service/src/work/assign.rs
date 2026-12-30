@@ -2,18 +2,19 @@
 //!
 //! - 没开工的只写归属；做到一半的同一个事务里放掉领取，状态与等待、阻塞的原因一字不改。
 //! - `note`（没写就沿用最近一条进度）连同当下的代码状态写成一条进度：进度本来就同步，对方不用另学一种交接。
+//! - 那台拿不到的代码做成快照随任务过去（[`crate::carry`]）：事件的 `snapshot` 点它的名，说明里写清带了什么、没带什么。
 //! - 没结束的子任务一起走，别的会话正领着的除外。
 
 use super::Target;
 use super::closeout::holder_online;
 use super::core::{SessionEffect, Task, Work, db};
 use super::patch::{check_note, claim_not_owned, lineage_holds, op_note};
+use crate::carry::Carried;
 use crate::fp::JsValue;
 use crate::sites::{self, Sites};
 use crate::write::{Family, FpInput, Service, Written};
-use atm_domain::capability::{self, Capability};
+use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
-use atm_domain::keys::KeyClass;
 use atm_domain::ownership::{ClaimNotOwned, Requester};
 use atm_domain::principal::Principal;
 use atm_domain::text::js_trim;
@@ -23,11 +24,12 @@ use serde_json::{Value, json};
 
 pub const ASSIGN_OPERATION: &str = "work.assign";
 /// 交接说明最长多少字：`note` 的 500 加上代码状态那一行。brief 在这个长度内整条给出。
-pub(crate) const HANDOFF_CHARS: usize = 700;
+pub(crate) const HANDOFF_CHARS: usize = 800;
 /// 其中代码状态以外的部分。
 pub(crate) const NOTE_CHARS: usize = 500;
-/// 分支名写进说明时最长多少字。
+/// 分支名、没带上的文件写进说明时最长多少字。
 const BRANCH_CHARS: usize = 100;
+const LEFT_OUT_CHARS: usize = 100;
 
 /// 交出那一刻现查的代码状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -38,6 +40,8 @@ pub struct GitFacts {
     pub uncommitted: usize,
     /// 有没有提交还没推到任何远端；查不到是 `None`。
     pub unpushed: Option<bool>,
+    /// 那台拿不到的部分带过去了没有；没有这样的部分是 `None`。
+    pub code: Option<Carried>,
 }
 
 impl GitFacts {
@@ -67,18 +71,51 @@ impl GitFacts {
             (true, Some(_)) => "，都已提交并推送".to_owned(),
             (true, None) => String::new(),
         };
-        format!("代码：{place}{state}")
+        let mut line = format!("代码：{place}{state}");
+        if let Some(code) = &self.code {
+            if let Some(tip) = &code.tip {
+                let tip: String = tip.chars().take(8).collect();
+                line += &format!("；随任务带过去了（快照 {tip}）");
+            }
+            if let Some((why, _)) = &code.failed {
+                line += &format!(
+                    "；没能带过去（{}）",
+                    super::reply::clip(why, LEFT_OUT_CHARS)
+                );
+            }
+            if !code.left_out.is_empty() {
+                let names = super::reply::clip(&code.left_out.join("、"), LEFT_OUT_CHARS);
+                line += &format!("；没带：{names}");
+            }
+        }
+        line
     }
 
     /// 回执里的提醒：另一台拿不到的部分。
     fn warning(&self) -> Option<String> {
-        let missing = self.missing();
-        (!missing.is_empty()).then(|| {
+        let code = self.code.clone().unwrap_or_default();
+        if let Some((why, how)) = &code.failed {
+            return Some(format!(
+                "{}，没能随任务带过去（{why}）：{how}",
+                self.missing().join("、")
+            ));
+        }
+        (!code.left_out.is_empty()).then(|| {
             format!(
-                "{}，另一台拿不到：提交并推送后再发一次这个 assign，交接说明会跟着更新",
-                missing.join("、")
+                "没带过去：{}。那台要用就另外拷",
+                super::reply::clip(&code.left_out.join("、"), 1000)
             )
         })
+    }
+
+    /// 回执里说代码带上了。上传完之前关机，那台就拿不到。
+    fn carried(&self) -> Option<String> {
+        let code = self.code.as_ref().filter(|c| c.tip.is_some())?;
+        Some(format!(
+            "{}随任务带过去（{} KB）：「多台电脑」里的待上传归零后才能关机",
+            self.missing().join("、"),
+            code.size.div_ceil(1024)
+        ))
     }
 }
 
@@ -327,7 +364,11 @@ fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
     );
     let away = to.is_some_and(|s| s != sites.me);
     let own = req.note.as_deref().map(js_trim).filter(|n| !n.is_empty());
-    let git = req.git.as_ref().filter(|_| away && started);
+    // 没开工的只在有代码要说时才写：那台可能连仓库都还没有。
+    let git = req
+        .git
+        .as_ref()
+        .filter(|g| away && (started || g.code.is_some()));
     let last = if away { last_word(w, &task)? } else { None };
     let note = compose(own.or(last.as_deref()), git);
     // 沿用的那句本来就在进度里：没有新的话、代码也没变，就不再写一条。
@@ -378,6 +419,7 @@ fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
             "toName": name,
             "count": line.len(),
             "note": note,
+            "snapshot": git.and_then(|g| g.code.as_ref()?.tip.as_ref()),
         }),
     )?;
     w.finish()?;
@@ -387,6 +429,9 @@ fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
         "here": to == Some(sites.me),
         "count": line.len(),
     });
+    if let Some(code) = git.and_then(GitFacts::carried) {
+        assigned["code"] = json!(code);
+    }
     if let Some(warning) = git.and_then(GitFacts::warning) {
         assigned["warning"] = json!(warning);
     }
@@ -418,48 +463,5 @@ impl Service {
         )?;
         self.sync_soon();
         Ok(written)
-    }
-
-    /// 交出去之前在哪个目录查代码状态：调用方自己的会话；它没有目录（从窗口、命令行交）时，是领着这个任务的、
-    /// 或最后写过进度的会话。只认这台电脑的会话。
-    pub fn assign_cwd(
-        &self,
-        principal: &Principal,
-        project_id: &str,
-        task_key: &str,
-        session: Option<&str>,
-    ) -> Result<Option<String>, DomainError> {
-        capability::require(principal, Capability::WorkPatch)?;
-        self.store()
-            .read(|tx| -> Result<Option<String>, DomainError> {
-                let keys = crate::keyring::load(tx, project_id)?;
-                let task = crate::keyring::resolve(
-                    tx,
-                    &keys,
-                    project_id,
-                    KeyClass::Task,
-                    task_key,
-                    crate::keyring::Intent::Read,
-                )?;
-                tx.query_row(
-                    "WITH who(rank, id) AS (
-                       SELECT 0, ?2
-                       UNION ALL
-                       SELECT 1, claimed_by_session_id FROM work_items WHERE project_id = ?1 AND local_no = ?3
-                       UNION ALL
-                       SELECT 2, (SELECT u.session_id FROM progress_updates u WHERE u.project_id = w.project_id
-                                    AND u.work_item_id = w.id AND u.session_id IS NOT NULL
-                                  ORDER BY u.created_at DESC, u.id DESC LIMIT 1)
-                       FROM work_items w WHERE w.project_id = ?1 AND w.local_no = ?3
-                     )
-                     SELECT s.cwd FROM who JOIN agent_sessions s ON s.project_id = ?1 AND s.id = who.id
-                     WHERE s.origin_site IS NULL AND s.cwd IS NOT NULL ORDER BY who.rank LIMIT 1",
-                    params![project_id, session, task],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(db)
-            })
-            .map_err(crate::project::dom_read_error)
     }
 }

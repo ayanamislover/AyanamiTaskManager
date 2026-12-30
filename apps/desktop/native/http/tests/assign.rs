@@ -103,7 +103,8 @@ fn last_progress(w: &World) -> String {
         .unwrap()
 }
 
-/// 代码状态是交出那一刻的，不是开工时记下的；没提交、没推送的在回执里提醒，推送以后再交就没有了。
+/// 代码状态是交出那一刻的，不是开工时记下的；没提交、没推送的随任务带过去，密钥留下并在回执里点名，推送以后再交就
+/// 没有要带的了。
 #[test]
 fn the_code_is_looked_at_when_the_task_is_handed_over() {
     let w = world("assign-git");
@@ -127,6 +128,7 @@ fn the_code_is_looked_at_when_the_task_is_handed_over() {
     git(&dir, &["checkout", "-q", "-b", "feat/x"]);
     std::fs::write(dir.join("a.txt"), "二\n").unwrap();
     std::fs::write(dir.join("b.txt"), "新的\n").unwrap();
+    std::fs::write(dir.join(".env"), "KEY=1\n").unwrap();
     let r = ok(&patch(
         &w,
         &s,
@@ -134,19 +136,22 @@ fn the_code_is_looked_at_when_the_task_is_handed_over() {
     ));
     assert_eq!(r["assigned"]["to"], "办公室", "{r}");
     assert!(r["assigned"].get("next").is_none(), "{r}");
-    let warning = r["assigned"]["warning"].as_str().unwrap();
+    let code = r["assigned"]["code"].as_str().unwrap();
     assert!(
-        warning.contains("2 处改动没提交") && warning.contains("有提交没推送"),
-        "{warning}"
+        code.contains("3 处改动没提交") && code.contains("有提交没推送") && code.contains("待上传"),
+        "{code}"
     );
+    let warning = r["assigned"]["warning"].as_str().unwrap();
+    assert!(warning.starts_with("没带过去：.env"), "{warning}");
     assert_eq!(r["entities"][0]["key"], json!(w.task), "{r}");
     let note = last_progress(&w);
     assert!(
-        note.starts_with("剩测试\n代码：分支 feat/x @ ") && note.contains("2 处改动没提交"),
+        note.starts_with("剩测试\n代码：分支 feat/x @ ") && note.contains("3 处改动没提交"),
         "{note}"
     );
 
-    // 提交、推送之后照提醒再交一次，没再带说明：代码那行跟着更新，原来的话还在，不再提醒。
+    // 提交、推送之后再交一次，没再带说明：代码那行跟着更新，原来的话还在，没有要带的，也不再提醒。
+    std::fs::remove_file(dir.join(".env")).unwrap();
     let remote = w.dir.join("remote.git");
     std::fs::create_dir_all(&remote).unwrap();
     git(&remote, &["init", "-q", "--bare"]);
@@ -163,12 +168,68 @@ fn the_code_is_looked_at_when_the_task_is_handed_over() {
         json!({"task_key": w.task, "operation": "assign", "assign_to": "办公室"}),
     ));
     assert!(r["assigned"].get("warning").is_none(), "{r}");
+    assert!(r["assigned"].get("code").is_none(), "{r}");
     let note = last_progress(&w);
     assert!(
         note.starts_with("剩测试\n代码：分支 feat/x @ ") && note.ends_with("，都已提交并推送"),
         "{note}"
     );
     assert_eq!(note.matches("代码：").count(), 1, "{note}");
+}
+
+/// 带着代码交过来的任务：begin 回执里就有取代码的那条命令，说明写满了也不挤掉它；直接开工的，开工回执里有。
+#[test]
+fn the_receipts_say_how_to_take_the_code() {
+    let w = world("assign-take");
+    join(&w, 1);
+    let dir = repo(&w, "repo");
+    std::fs::write(dir.join("a.txt"), "二\n").unwrap();
+    let begin = |cwd: &Path| {
+        ok(&call(
+            &w,
+            "core",
+            "atm_begin",
+            json!({"agent_id": "claude-code", "cwd": cwd.display().to_string(), "project": w.project}),
+        ))
+    };
+    let s = begin(&dir)["session"].as_str().unwrap().to_owned();
+    let start = json!({"task_key": w.task, "operation": "start"});
+    let r = ok(&patch(&w, &s, start.clone()));
+    assert!(r.get("code").is_none(), "{r}");
+    let note = "做到哪、下一步是什么。".repeat(45);
+    ok(&patch(
+        &w,
+        &s,
+        json!({"task_key": w.task, "operation": "assign", "assign_to": "办公室", "note": note}),
+    ));
+    // 从这里起当作自己是 2 号机：记录与代码都已经到了。
+    let carry = w.svc.carry();
+    let sent = carry.outgoing();
+    assert_eq!(sent.len(), 1);
+    assert!(carry.receive(&carry.blob(&sent[0]).unwrap()).unwrap());
+    exec(
+        &w,
+        "UPDATE sync_space SET site = 2;
+         UPDATE agent_sessions SET origin_site = 1;
+         UPDATE events SET payload_json = json_set(payload_json, '$.site', 1) WHERE type = 'work.assigned'",
+    );
+    let r = begin(&w.dir);
+    let command = r["assigned"][0]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{r}"));
+    // 这台还没有登记过仓库：先建出来。
+    assert!(
+        command.starts_with("git init \"repo\"; cd \"repo\"; git fetch \"")
+            && command.contains("/sync/handoff/in/"),
+        "{command}"
+    );
+    assert_eq!(r["assigned"][0]["key"], json!(w.task), "{r}");
+    let s = r["session"].as_str().unwrap();
+    let r = ok(&patch(&w, s, start.clone()));
+    assert_eq!(r["code"], json!(command), "{r}");
+    // 再开一次工（已经在做了）就不再提。
+    let r = ok(&patch(&w, s, start));
+    assert!(r.get("code").is_none(), "{r}");
 }
 
 /// 没有目录、或目录不在仓库里：照样交，不提代码。
