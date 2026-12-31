@@ -1,8 +1,8 @@
 //! 安装探测（W8a，方案 §6 PROBE）：新版能不能打开这台机器上的数据，全程只读。
 //!
 //! `N` 用全新安装发布的空库；`L` 只看它在不在，用几个占位的文件。
-//! 每条都核对：探测前后两个根里的文件（路径、大小、修改时间、内容）一个不差。例外只有库旁边的 `-shm` 与空的 `-wal`：
-//! SQLite 每次打开 WAL 库都会用到它们。
+//! 每条都核对：探测前后两个根里的文件（路径、大小、修改时间、内容）一个不差。例外只有库旁边的 `atm.sqlite-shm` 与空的
+//! `atm.sqlite-wal`：SQLite 每次打开 WAL 库都会用到它们。
 
 use atm_store::probe::{Checked, Failure, run};
 use atm_store::publication::{self as cv, Layout};
@@ -51,13 +51,13 @@ fn files(roots: &[&Path]) -> BTreeMap<PathBuf, (u64, SystemTime, String)> {
                 let e = e.unwrap();
                 // `-shm` 不是数据；别的程序还会在它旁边随建随删 `ATM.SQLITE-SHM.tmp`。
                 let name = e.file_name().to_string_lossy().to_ascii_uppercase();
-                if name.ends_with("-SHM") || name.ends_with("-SHM.TMP") {
+                if name == "ATM.SQLITE-SHM" || name == "ATM.SQLITE-SHM.TMP" {
                     continue;
                 }
                 let Ok(meta) = e.metadata() else {
                     continue;
                 };
-                if name.ends_with("-WAL") && meta.len() == 0 {
+                if name == "ATM.SQLITE-WAL" && meta.len() == 0 {
                     continue;
                 }
                 if meta.is_dir() {
@@ -167,6 +167,69 @@ fn a_published_store_killed_with_frames_in_its_wal_is_read() {
         let e = probe(&n, &l).unwrap_err();
         assert_eq!((e.code, e.scope), ("V3_SCHEMA_UNKNOWN", "v3"), "{e:?}");
     }
+}
+
+/// 主文件里 generation 那一页读得出却是旧值，`-wal` 里同一页是对的：判定按 SQLite 正常打开时看到的已提交状态，不按单独的
+/// 主文件，否则会以为清单记着另一代。
+#[test]
+fn a_generation_still_in_the_wal_is_the_one_that_counts() {
+    let d = dir("generation-in-wal");
+    let layout = Layout::new(d.join("n"));
+    let m = cv::fresh_install(&layout, G, AT).unwrap();
+    let db = layout.database();
+    kill_with_frames(
+        &db,
+        "UPDATE app_meta SET instance_epoch = 'new-epoch'",
+        true,
+    );
+    let mut bytes = fs::read(&db).unwrap();
+    let at = bytes
+        .windows(G.len())
+        .position(|w| w == G.as_bytes())
+        .unwrap();
+    bytes[at + G.len() - 1] = b'H';
+    fs::write(&db, bytes).unwrap();
+    assert_eq!(cv::decide(&layout, false), cv::Startup::Published(m));
+}
+
+/// 主文件坏成空的、`-wal` 里还有内容：SQLite 打开空库会删掉 `-wal`，所以不打开它。报告坏库，两个文件原样留着。
+#[test]
+fn an_empty_main_file_does_not_cost_the_wal() {
+    for len in [0usize, 1] {
+        let d = dir(&format!("empty-main-{len}"));
+        let (n, l) = (d.join("n"), d.join("l"));
+        let layout = Layout::new(&n);
+        cv::fresh_install(&layout, G, AT).unwrap();
+        kill_with_frames(&layout.database(), FUTURE_V3, true);
+        fs::write(layout.database(), vec![0; len]).unwrap();
+        let wal = fs::read(with_suffix(&layout.database(), "-wal")).unwrap();
+        assert!(!wal.is_empty());
+        assert_eq!(probe(&n, &l).unwrap().startup, "DAMAGED");
+        assert_eq!(
+            fs::read(with_suffix(&layout.database(), "-wal")).unwrap(),
+            wal
+        );
+    }
+}
+
+/// 坏掉的 `-journal` 旁边还有 `-wal`：为回滚而打开的那一次只回滚，不把 `-wal` 并回主文件。
+#[test]
+fn rolling_back_a_journal_leaves_the_wal_alone() {
+    let d = dir("journal-and-wal");
+    let layout = Layout::new(d.join("n"));
+    let m = cv::fresh_install(&layout, G, AT).unwrap();
+    let db = layout.database();
+    kill_with_frames(
+        &db,
+        "UPDATE app_meta SET instance_epoch = 'new-epoch'",
+        true,
+    );
+    fs::write(with_suffix(&db, "-journal"), [7; 600]).unwrap();
+    let before = ["", "-wal"].map(|s| fs::read(with_suffix(&db, s)).unwrap());
+    assert_eq!(cv::decide(&layout, false), cv::Startup::Published(m));
+    assert!(!with_suffix(&db, "-journal").exists());
+    let after = ["", "-wal"].map(|s| fs::read(with_suffix(&db, s)).unwrap());
+    assert!(before == after);
 }
 
 /// 空的（冷的）`-journal` 不是没回滚的日志：什么都不动。

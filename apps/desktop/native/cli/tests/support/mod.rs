@@ -224,8 +224,8 @@ impl Mock {
     }
 }
 
-/// 数据根下每个文件的相对路径与内容（比对「没有改数据」用）。库旁边的 `-shm` 与空的 `-wal` 不是数据：SQLite 每次
-/// 打开 WAL 库都会用到它们。
+/// 数据根下每个文件的相对路径与内容（比对「没有改数据」用）。库旁边的 `atm.sqlite-shm` 与空的
+/// `atm.sqlite-wal` 不是数据：SQLite 每次打开 WAL 库都会用到它们。
 pub fn tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     let mut out = std::collections::BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
@@ -242,7 +242,8 @@ pub fn tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
                     .into_owned();
                 // 被别的进程锁住的文件（服务的准入锁）读不了：记一个占位值，名字照样比对。
                 let bytes = std::fs::read(&path).unwrap_or_else(|_| b"<locked>".to_vec());
-                if rel.ends_with("-shm") || (rel.ends_with("-wal") && bytes.is_empty()) {
+                let name = path.file_name().unwrap();
+                if name == "atm.sqlite-shm" || (name == "atm.sqlite-wal" && bytes.is_empty()) {
                     continue;
                 }
                 out.insert(rel, bytes);

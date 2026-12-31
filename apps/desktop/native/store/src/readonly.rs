@@ -5,11 +5,14 @@
 //!
 //! 只有一种情形会动库：上次写到一半被杀，留下还没回滚的日志。只读连接读不了它，就照 SQLite 平常的做法打开一次，让它
 //! 回滚，和下次启动会做的一样。
+//!
+//! 主文件坏成空的除外：SQLite 见到空库会把旁边的 `-wal` 删掉，只读连接也一样。那里面可能有还没进备份的内容，所以不打开它。
 
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::ffi::SQLITE_READONLY_ROLLBACK;
+use rusqlite::config::DbConfig;
+use rusqlite::ffi::{self, SQLITE_NOTADB, SQLITE_READONLY_ROLLBACK};
 use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction};
 
 /// 按只读连接打开。
@@ -18,6 +21,13 @@ pub(crate) fn open(db: &Path) -> rusqlite::Result<Connection> {
 }
 
 fn connect(db: &Path, mode: OpenFlags) -> rusqlite::Result<Connection> {
+    // macOS 上 SQLite 把 1 字节的文件也当成空的。
+    if std::fs::metadata(db).is_ok_and(|m| m.len() <= 1) {
+        return Err(rusqlite::Error::SqliteFailure(
+            ffi::Error::new(SQLITE_NOTADB),
+            Some("the database file is empty".into()),
+        ));
+    }
     let c = Connection::open_with_flags(
         crate::pin::for_sqlite(db),
         mode | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI,
@@ -39,7 +49,11 @@ pub fn read<T>(db: &Path, f: impl FnOnce(&Connection) -> T) -> rusqlite::Result<
     let conn = open(db)?;
     let tx = match snapshot(&conn) {
         Err(e) if e.sqlite_error().map(|e| e.extended_code) == Some(SQLITE_READONLY_ROLLBACK) => {
-            snapshot(&connect(db, OpenFlags::SQLITE_OPEN_READ_WRITE)?)?;
+            let once = connect(db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            // 只要它回滚：关闭时不把 `-wal` 并回主文件。
+            once.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+            snapshot(&once)?;
+            drop(once);
             snapshot(&conn)?
         }
         other => other?,

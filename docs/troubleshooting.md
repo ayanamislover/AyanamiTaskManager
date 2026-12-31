@@ -7,7 +7,7 @@
 & "$env:LOCALAPPDATA\AyanamiTaskManager\current\AyanamiTaskManager.exe" --cli doctor
 ```
 
-`status` 从 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json` 发现并探测当前服务，报告 SQLite 版本、项目总数与按 lifecycle（`ACTIVE`、`ARCHIVED`、`TRASHED`）的计数；`doctor` 在此之外只读检查本地文件：发布清单 `conversion.json`、是不是只有 2.x 的数据、是否在等用户从备份恢复、`runtime\daemon.json`、单库 `data\atm.sqlite` 的 `quick_check`、`backups\` 下的整库备份数和保活状态，发现的问题列在 `problems` 里。服务没在运行时用 `--cli doctor --offline`：不连服务，不改数据目录里的任何文件。服务连不上时 `status`、`doctor` 以退出码 4 结束，并附上同一份本地检查。CLI 没有 endpoint/token 命令行参数，也不要把 token 粘贴到 issue、日志或命令行。
+`status` 从 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json` 发现并探测当前服务，报告 SQLite 版本、项目总数与按 lifecycle（`ACTIVE`、`ARCHIVED`、`TRASHED`）的计数；`doctor` 在此之外只读检查本地文件：发布清单 `conversion.json`、是不是只有 2.x 的数据、是否在等用户从备份恢复、`runtime\daemon.json`、单库 `data\atm.sqlite` 的 `quick_check`、`backups\` 下的整库备份数和保活状态，发现的问题列在 `problems` 里。服务没在运行时用 `--cli doctor --offline`：不连服务，不改数据。服务连不上时 `status`、`doctor` 以退出码 4 结束，并附上同一份本地检查。CLI 没有 endpoint/token 命令行参数，也不要把 token 粘贴到 issue、日志或命令行。
 
 ## 应用无法启动
 
