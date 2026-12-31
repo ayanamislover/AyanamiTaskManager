@@ -18,7 +18,7 @@
 use super::codec::js_len;
 use super::views::PRIORITY_RANK_SQL;
 use super::{Ctx, db, field};
-use crate::sites::ELSEWHERE_SQL;
+use crate::task_sql::{ELSEWHERE, SHELVED};
 use crate::write::Service;
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
@@ -230,9 +230,8 @@ fn load(c: &Ctx<'_>) -> Result<Loaded, DomainError> {
                     w.last_evidence_at IS NOT NULL, w.reported_progress,
                     (SELECT u.summary FROM progress_updates u WHERE u.project_id = w.project_id AND u.work_item_id = w.id
                       ORDER BY u.created_at DESC, u.id DESC LIMIT 1),
-                    EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id
-                              AND sh.work_item_id = w.id AND sh.state = 'SHELVED'),
-                    {ELSEWHERE_SQL}
+                    {SHELVED},
+                    {ELSEWHERE}
                FROM work_items w WHERE w.project_id = ?1
               ORDER BY {rank}, w.sort_key, w.created_at, w.local_no"
         ))

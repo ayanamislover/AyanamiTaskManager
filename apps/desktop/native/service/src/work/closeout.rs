@@ -14,6 +14,7 @@ use super::core::{Task, Work, db};
 use super::patch::{commit, complete_write, gate_input, lineage_holds};
 use super::reply;
 use crate::session::DEFAULT_NEXT;
+use crate::task_sql::HELD;
 use crate::write::internal;
 use atm_domain::error::DomainError;
 use atm_domain::gate::{self, GateReason};
@@ -219,17 +220,16 @@ fn unowned(w: &Work<'_>, task: &Task) -> Result<bool, DomainError> {
         return Ok(task.assignee.as_deref() != Some("USER")
             || !matches!(task.status(), Status::Claimed | Status::InProgress));
     }
-    Ok(task.claim().is_stale(w.now) && !holder_online(w, task)?)
+    Ok(!super::assign::busy(w, task)?)
 }
 
-/// 领着它的会话还在线。别的电脑的会话在这台上只有占位的 ONLINE，看不出在不在，不算（ADR-021）。
+/// 领着它的会话还在线（[`HELD`]）。
 pub(crate) fn holder_online(w: &Work<'_>, task: &Task) -> Result<bool, DomainError> {
-    w.tx.prepare_cached(
-        "SELECT EXISTS (SELECT 1 FROM agent_sessions WHERE project_id = ?1 AND id = ?2 AND connection_state = 'ONLINE'
-           AND origin_site IS NULL)",
-    )
+    w.tx.prepare_cached(&format!(
+        "SELECT {HELD} FROM work_items w WHERE w.project_id = ?1 AND w.id = ?2"
+    ))
     .map_err(db)?
-    .query_row(params![w.project, task.claimed_by], |r| r.get(0))
+    .query_row([&w.project, &task.id], |r| r.get(0))
     .map_err(db)
 }
 

@@ -2,7 +2,7 @@
 
 use crate::project::dom_read_error;
 use crate::read::{db, present, views};
-use crate::sites::ELSEWHERE_SQL;
+use crate::task_sql::{ELSEWHERE, SHELVED};
 use crate::write::Service;
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::DomainError;
@@ -436,7 +436,7 @@ fn summary(
     };
     let mut v = tx
         .query_row(
-            "SELECT
+            &format!("SELECT
                COALESCE(SUM(CASE WHEN live AND status IN ('CLAIMED','IN_PROGRESS','VERIFYING') THEN 1 ELSE 0 END), 0),
                COALESCE(SUM(CASE WHEN live AND status = 'READY' THEN 1 ELSE 0 END), 0),
                COALESCE(SUM(CASE WHEN live AND status = 'BLOCKED' THEN 1 ELSE 0 END), 0),
@@ -449,9 +449,7 @@ fn summary(
                MAX(updated_at),
                MIN(CASE WHEN live AND status NOT IN ('DONE','CANCELLED') THEN target_date END),
                COALESCE(SUM(NOT live AND status NOT IN ('DONE','CANCELLED')), 0)
-             FROM (SELECT w.*, w.id NOT IN (SELECT work_item_id FROM work_item_shelf
-                     WHERE project_id = ?1 AND state = 'SHELVED') AS live
-                   FROM work_items w WHERE w.project_id = ?1)",
+             FROM (SELECT w.*, NOT {SHELVED} AS live FROM work_items w WHERE w.project_id = ?1)"),
             params![id, now],
             |r| {
                 Ok(json!({
@@ -501,9 +499,8 @@ fn summary(
             &format!(
                 "SELECT COUNT(*) FROM work_items w WHERE w.project_id = ?1
                AND w.status IN ('CLAIMED','IN_PROGRESS','VERIFYING','BLOCKED','WAITING_AGENT','WAITING_USER')
-               AND w.claimed_by_session_id IS NULL AND NOT {ELSEWHERE_SQL}
-               AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id
-                                 AND sh.work_item_id = w.id AND sh.state = 'SHELVED')
+               AND w.claimed_by_session_id IS NULL AND NOT {ELSEWHERE}
+               AND NOT {SHELVED}
                AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id)"
             ),
             [id],

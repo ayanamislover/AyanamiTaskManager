@@ -10,11 +10,10 @@
 use super::codec::{b64, js_len, js_text, jsify, sha256};
 use super::cursor::{self, BRIEF};
 use super::delta;
-use super::lists::READY_SQL;
 use super::views::{self, TaskView};
 use super::{Ctx, db, too_large};
-use crate::sites::{ELSEWHERE_SQL, HERE_SQL, Sites, begun_sql};
-use crate::work::shelf::{BACK_SQL, SHELVED_SQL};
+use crate::sites::{Sites, begun_sql};
+use crate::task_sql::{BACK, DEPS_DONE, ELSEWHERE, HERE, READY, SHELVED, taken};
 use crate::write::{Service, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
@@ -360,16 +359,12 @@ fn stale_sql() -> String {
                         WHERE u.project_id = w.project_id AND u.work_item_id = w.id AND us.agent_id = :agent)
            ), 0) AS mine,
            w.version, w.claimed_by_session_id IS NOT NULL,
-           NOT EXISTS (SELECT 1 FROM work_item_relations r
-                       JOIN work_items d ON d.project_id = r.project_id AND d.id = r.source_id
-                       WHERE r.project_id = w.project_id AND r.target_id = w.id
-                         AND r.relation_type = 'BLOCKS' AND d.status <> 'DONE') AS unblocked,
+           {DEPS_DONE} AS unblocked,
            EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
                      AND c.status = 'DONE' AND c.type <> 'REVIEW'),
-           EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id
-                     AND sh.state = 'KEPT' AND sh.until IS NOT NULL) AS back,
-           {HERE_SQL} AS here,
-           CASE WHEN {ELSEWHERE_SQL} THEN w.assigned_site WHEN w.claimed_by_session_id IS NOT NULL THEN s.origin_site END AS place
+           {BACK} AS back,
+           {HERE} AS here,
+           CASE WHEN {ELSEWHERE} THEN w.assigned_site WHEN w.claimed_by_session_id IS NOT NULL THEN s.origin_site END AS place
     FROM work_items w
     LEFT JOIN agent_sessions s ON s.project_id = w.project_id AND s.id = w.claimed_by_session_id
     WHERE w.project_id = :pid
@@ -377,25 +372,24 @@ fn stale_sql() -> String {
            OR (w.status IN ('BACKLOG', 'READY') AND EXISTS (
                  SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
                    AND c.status = 'DONE' AND c.type <> 'REVIEW')))
-      AND (w.claimed_by_session_id IS NULL
-           OR (w.claim_lease_until <= :now AND (s.id IS NULL OR s.connection_state = 'CLOSED' OR s.origin_site IS NOT NULL)
-               AND w.claimed_by_session_id NOT IN (SELECT value FROM json_each(:lineage))))
+      AND NOT {taken}
+      AND (w.claimed_by_session_id IS NULL OR w.claimed_by_session_id NOT IN (SELECT value FROM json_each(:lineage)))
       AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.project_id = w.project_id AND c.parent_id = w.id
                         AND c.status NOT IN ('DONE', 'CANCELLED'))
-      AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id
-                        AND sh.state = 'SHELVED')
-      AND (NOT {ELSEWHERE_SQL} OR w.claimed_by_session_id IS NOT NULL OR
+      AND NOT {SHELVED}
+      AND (NOT {ELSEWHERE} OR w.claimed_by_session_id IS NOT NULL OR
            (SELECT us.origin_site FROM progress_updates u
               LEFT JOIN agent_sessions us ON us.project_id = u.project_id AND us.id = u.session_id
              WHERE u.project_id = w.project_id AND u.work_item_id = w.id
              ORDER BY u.created_at DESC, u.id DESC LIMIT 1) IS NOT NULL)
-    ORDER BY here DESC, {ELSEWHERE_SQL}, back DESC,
+    ORDER BY here DESC, {ELSEWHERE}, back DESC,
              back AND unblocked AND w.claimed_by_session_id IS NULL
                AND w.status IN ('CLAIMED', 'IN_PROGRESS', 'VERIFYING') DESC, -- 到日子又能直接开工的，不被同一天的别的挤掉
              mine DESC,
              CASE WHEN w.status IN ('BLOCKED', 'WAITING_AGENT', 'WAITING_USER') THEN 1 ELSE 0 END,
              w.updated_at DESC, w.local_no DESC
-    LIMIT 3"
+    LIMIT 3",
+        taken = taken(":lineage", ":now")
     )
 }
 
@@ -456,7 +450,7 @@ fn handed_over(cx: &Ctx<'_>, session: Option<&str>) -> Result<Vec<Value>, Domain
         return Ok(Vec::new());
     };
     let mine = format!(
-        "{HERE_SQL} AND w.claimed_by_session_id IS NULL AND w.status NOT IN ('DONE', 'CANCELLED') AND NOT {SHELVED_SQL}"
+        "{HERE} AND w.claimed_by_session_id IS NULL AND w.status NOT IN ('DONE', 'CANCELLED') AND NOT {SHELVED}"
     );
     let any: bool = cx
         .tx
@@ -563,13 +557,11 @@ fn snapshot(
             &format!(
                 "SELECT COALESCE(SUM(status IN ('CLAIMED','IN_PROGRESS','VERIFYING')), 0),
                     COALESCE(SUM(status = 'BLOCKED'), 0), COALESCE(SUM(status = 'WAITING_USER'), 0),
-                    COALESCE(SUM(status = 'WAITING_AGENT'), 0), COALESCE(SUM(status = 'READY' AND NOT {ELSEWHERE_SQL}), 0),
-                    COALESCE(SUM(status NOT IN ('DONE','CANCELLED')), 0),
+                    COALESCE(SUM(status = 'WAITING_AGENT'), 0), COALESCE(SUM(status = 'READY' AND NOT {ELSEWHERE}), 0),
+                    COUNT(*),
                     (SELECT COUNT(*) FROM work_items w WHERE w.project_id = ?1
-                       AND w.status NOT IN ('DONE','CANCELLED') AND EXISTS (SELECT 1 FROM work_item_shelf sh
-                         WHERE sh.project_id = ?1 AND sh.work_item_id = w.id AND sh.state = 'SHELVED'))
-             FROM work_items w WHERE project_id = ?1 AND id NOT IN (
-               SELECT work_item_id FROM work_item_shelf WHERE project_id = ?1 AND state = 'SHELVED')"
+                       AND w.status NOT IN ('DONE','CANCELLED') AND {SHELVED})
+             FROM work_items w WHERE w.project_id = ?1 AND w.status NOT IN ('DONE','CANCELLED') AND NOT {SHELVED}"
             ),
             [pid],
             |r| {
@@ -590,7 +582,7 @@ fn snapshot(
     let fresh_since = cx.now.plus_minutes(-NEXT_FRESH_DAYS * 24 * 60).to_string();
     let ready_rows: Vec<(String, String, bool, bool)> = tx
         .prepare_cached(&format!(
-            "SELECT w.local_no, w.title, {BACK_SQL} AS back, {HERE_SQL} AS here FROM work_items w WHERE w.project_id = ?1 AND {READY_SQL}
+            "SELECT w.local_no, w.title, {BACK} AS back, {HERE} AS here FROM work_items w WHERE w.project_id = ?1 AND {READY}
              ORDER BY here DESC, back DESC, w.updated_at < ?2,
                       CASE w.priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,
                       w.updated_at DESC, w.sort_key, w.local_no LIMIT 3"
@@ -611,7 +603,7 @@ fn snapshot(
         Some(w) => {
             let sql = format!(
                 "SELECT local_no, title FROM work_items w WHERE project_id = ? AND claimed_by_session_id IN ({})
-                 AND status NOT IN ('DONE','CANCELLED') AND NOT {SHELVED_SQL} ORDER BY updated_at DESC, local_no DESC LIMIT 5",
+                 AND status NOT IN ('DONE','CANCELLED') AND NOT {SHELVED} ORDER BY updated_at DESC, local_no DESC LIMIT 5",
                 in_list(w.lineage.len())
             );
             let mut args: Vec<&dyn rusqlite::ToSql> = vec![pid];
@@ -635,8 +627,8 @@ fn snapshot(
             let sources = pending_sources(cx, w)?;
             let agent = w.agent.clone().unwrap_or_default();
             let sql = format!(
-                "SELECT {} FROM work_items w WHERE w.project_id = ? AND w.status NOT IN ('DONE','CANCELLED') AND NOT {SHELVED_SQL}
-                   AND (w.claimed_by_session_id IN ({lin}) OR (w.assignee_agent_id = ? AND NOT {ELSEWHERE_SQL}
+                "SELECT {} FROM work_items w WHERE w.project_id = ? AND w.status NOT IN ('DONE','CANCELLED') AND NOT {SHELVED}
+                   AND (w.claimed_by_session_id IN ({lin}) OR (w.assignee_agent_id = ? AND NOT {ELSEWHERE}
                         -- ATM-T-1213、ATM-T-1346：同一个 agent 的别的会话领着的，不是「你的当前任务」，那个会话断了也一样
                         -- （要接手的在 stale 里）；它自己留了还没人接的交接才算。
                         AND (w.claimed_by_session_id IS NULL OR EXISTS (
@@ -650,7 +642,7 @@ fn snapshot(
                    WHEN EXISTS (SELECT 1 FROM handoffs h WHERE h.project_id = w.project_id AND h.work_item_id = w.id
                                 AND h.from_session_id IN ({src}) AND h.to_session_id IS NULL
                                 AND h.acknowledged_at IS NULL AND h.to_agent_id = ?) THEN 2
-                   ELSE 3 END, {HERE_SQL} DESC, w.updated_at DESC, w.local_no DESC LIMIT 1",
+                   ELSE 3 END, {HERE} DESC, w.updated_at DESC, w.local_no DESC LIMIT 1",
                 views::TASK_COLS
                     .split(',')
                     .map(|c| format!("w.{}", c.trim()))

@@ -9,9 +9,9 @@
 use crate::fp;
 use crate::ops::Target as Branch;
 use crate::receipts::{self, CallKey, NewReceipt, ReceiptScope, Verdict};
+use crate::task_sql::SHELVED;
 use crate::work::Target;
 use crate::work::core::{NewProgress, Work};
-use crate::work::shelf::SHELVED_SQL;
 use crate::write::{
     FpInput, Rebind, Service, SessionRef, WriteCtx, WriteRequest, Written, internal,
 };
@@ -1770,7 +1770,7 @@ fn tell_the_other_computer(
     let open: Vec<String> = tx
         .prepare(&format!(
             "SELECT id FROM work_items w WHERE project_id = ?1 AND claimed_by_session_id = ?2
-               AND status NOT IN ('CLAIMED', 'DONE', 'CANCELLED') AND NOT {SHELVED_SQL} ORDER BY local_no"
+               AND status NOT IN ('CLAIMED', 'DONE', 'CANCELLED') AND NOT {SHELVED} ORDER BY local_no"
         ))
         .map_err(db)?
         .query_map([w.project.as_str(), session], |r| r.get(0))

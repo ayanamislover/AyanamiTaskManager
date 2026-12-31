@@ -12,6 +12,7 @@ use super::views::{
 };
 use super::{Ctx, db, too_large};
 use crate::keyring::Lookup;
+use crate::task_sql;
 use crate::write::Service;
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
@@ -178,15 +179,6 @@ impl Default for TaskListRequest {
         }
     }
 }
-
-/// ready 的定义（02 §4.1）：READY 且没有未 DONE 的 BLOCKS 前置；搁置着的不算（ATM-T-1336），归别的电脑的也不算
-/// （ADR-021，与 [`crate::sites::ELSEWHERE_SQL`] 同一条件）。
-pub(crate) const READY_SQL: &str = "w.status = 'READY' AND NOT EXISTS (
-    SELECT 1 FROM work_item_relations r JOIN work_items d ON d.project_id = r.project_id AND d.id = r.source_id
-    WHERE r.project_id = w.project_id AND r.target_id = w.id AND r.relation_type = 'BLOCKS' AND d.status <> 'DONE')
-    AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh
-      WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id AND sh.state = 'SHELVED')
-    AND NOT EXISTS (SELECT 1 FROM sync_space sp WHERE sp.state = 'ACTIVE' AND w.assigned_site <> sp.site)";
 
 fn like(text: &str) -> String {
     let mut s = String::from("%");
@@ -377,7 +369,7 @@ fn task_filter(cx: &Ctx<'_>, r: &TaskListRequest) -> Result<TaskFilter, DomainEr
         }
     }
     if r.ready_only {
-        clauses.push(READY_SQL.into());
+        clauses.push(task_sql::READY.into());
     }
     let mine = match r.mine_session.as_deref() {
         Some(s) => {
@@ -633,7 +625,7 @@ impl Service {
                     }
                 }
                 if r.ready_only {
-                    clauses.push(READY_SQL.into());
+                    clauses.push(task_sql::READY.into());
                 }
                 let selection =
                     selection_hash(&json!(["*", status, owner, r.ready_only, query]));

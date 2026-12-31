@@ -9,6 +9,7 @@
 use crate::project::{db, dom_read_error};
 use crate::read::present::present;
 use crate::settings::NOTIFICATION_MODE;
+use crate::task_sql::SHELVED;
 use crate::write::Service;
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::DomainError;
@@ -110,11 +111,10 @@ impl Service {
             .read(move |tx| -> Result<Observed, DomainError> {
                 let (blocked, waiting): (i64, i64) = tx
                     .query_row(
-                        "SELECT COALESCE(SUM(CASE WHEN w.status = 'BLOCKED' THEN 1 ELSE 0 END), 0),
+                        &format!("SELECT COALESCE(SUM(CASE WHEN w.status = 'BLOCKED' THEN 1 ELSE 0 END), 0),
                                 COALESCE(SUM(CASE WHEN w.status = 'WAITING_USER' THEN 1 ELSE 0 END), 0)
                          FROM work_items w JOIN projects p ON p.id = w.project_id
-                         WHERE p.lifecycle <> 'TRASHED' AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh
-                           WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id AND sh.state = 'SHELVED')",
+                         WHERE p.lifecycle <> 'TRASHED' AND NOT {SHELVED}"),
                         [],
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )

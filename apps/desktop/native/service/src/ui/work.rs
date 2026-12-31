@@ -8,7 +8,7 @@ use crate::read::cursor::{self, int_of, str_of};
 use crate::read::views::{self, TaskView};
 use crate::read::{Ctx, db};
 use crate::sites::Sites;
-use crate::work::shelf::SHELVED_SQL;
+use crate::task_sql::SHELVED;
 use crate::write::Service;
 use atm_domain::capability::Capability;
 use atm_domain::error::DomainError;
@@ -32,7 +32,7 @@ const STRIP_WAITING: &str = "('WAITING_USER', 'BLOCKED')";
 fn hydrated_sql(where_sql: &str, tail: &str, order: &str) -> String {
     format!(
         "WITH selected AS (
-           SELECT work_items.* FROM work_items WHERE work_items.project_id = ?1 AND {where_sql} {tail}
+           SELECT w.* FROM work_items w WHERE w.project_id = ?1 AND {where_sql} {tail}
          ), child_summary AS (
            SELECT child.parent_id AS work_item_id,
                   COALESCE(SUM(CASE WHEN child.status = 'DONE' THEN child.weight ELSE 0 END), 0) AS done_weight,
@@ -194,7 +194,7 @@ pub(crate) fn hydrated(
     keys: &ProjectKeys,
     id: &str,
 ) -> Result<Value, DomainError> {
-    let sql = hydrated_sql("work_items.id = ?2", "", "");
+    let sql = hydrated_sql("w.id = ?2", "", "");
     let sites = Sites::load(tx).map_err(db)?;
     tx.query_row(&sql, rusqlite::params![project_id, id], |r| {
         work_item(keys, sites.as_ref(), r)
@@ -209,7 +209,6 @@ pub struct WorkItemFilter {
     pub assignee: Option<String>,
     pub milestone: Option<String>,
     pub query: Option<String>,
-    pub ready: bool,
     pub closed: Option<bool>,
     pub limit: Option<usize>,
     pub cursor: Option<String>,
@@ -223,7 +222,6 @@ impl WorkItemFilter {
             self.assignee,
             self.milestone,
             self.query,
-            self.ready,
             self.closed
         ])
         .to_string()
@@ -310,19 +308,6 @@ impl Service {
                     &mut params,
                     "(title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')",
                     json!(like_escape(q)),
-                );
-            }
-            if f.ready {
-                clauses.push(
-                    "status = 'READY' AND NOT EXISTS (
-                       SELECT 1 FROM work_item_relations relation
-                       JOIN work_items dependency ON dependency.project_id = relation.project_id
-                         AND dependency.id = relation.source_id
-                       WHERE relation.project_id = work_items.project_id AND relation.target_id = work_items.id
-                         AND relation.relation_type = 'BLOCKS' AND dependency.status <> 'DONE')
-                       AND id NOT IN (SELECT work_item_id FROM work_item_shelf
-                         WHERE project_id = ?1 AND state = 'SHELVED')"
-                        .to_owned(),
                 );
             }
             if let Some(token) = &f.cursor {
@@ -440,7 +425,7 @@ impl Service {
                                 COALESCE(SUM(CASE WHEN status IN {STRIP_ACTIVE} THEN 1 ELSE 0 END), 0),
                                 COALESCE(SUM(CASE WHEN status IN {STRIP_WAITING} THEN 1 ELSE 0 END), 0),
                                 COALESCE(SUM(CASE WHEN status = 'READY' THEN 1 ELSE 0 END), 0)
-                         FROM work_items w WHERE project_id = ?1 AND NOT {SHELVED_SQL}"
+                         FROM work_items w WHERE project_id = ?1 AND NOT {SHELVED}"
                     ),
                     [&cx.p.id, &since.to_owned()],
                     |r| {
@@ -481,7 +466,7 @@ impl Service {
     ) -> Result<Value, DomainError> {
         self.read_project(principal, Capability::WorkRead, project, |cx| {
             let row = views::task_by_key(cx, task)?;
-            let mut items = page(cx, "work_items.id = ?2", &[json!(row.id)], "", "")?;
+            let mut items = page(cx, "w.id = ?2", &[json!(row.id)], "", "")?;
             let mut v = items.pop().ok_or_else(|| views::not_found(cx, task))?;
             let keys_of = |sql: &str| -> Result<Vec<String>, DomainError> {
                 cx.tx
