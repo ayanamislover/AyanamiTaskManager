@@ -1,10 +1,10 @@
 //! 搁置单元（`shf`）的落库，与它遇到另一台的动静时怎么办。
 //!
 //! 「一动就回来」由迁移 0009 的触发器管，落库对方的修改时照样触发。只是对方的修改到得晚，不一定是搁置之后的动静，
-//! 所以落完之后按先后补一次：
-//! - 动静比搁置晚：回来，和一台电脑上一样；
-//! - 动静比搁置早：主动搁置的放回去；自动搁置的，动静要是就在它「这么多天没动」的那段里，说明判断时还不知道，也回来；
-//! - 同一次发布里一起过来的：放回去。
+//! 所以落完之后按先后补一次：动静比搁置晚的回来，和一台电脑上一样；其余的放回去。
+//!
+//! 「回来」要告诉另一台，版本时间是那次动静的时间，不是收到它的时间：那边在这之后又搁置过的话，后来的那次才算数。
+//! 程序自己搁置的不会压过另一台的动静，见 `plan.rs` 的 `after_news`。
 
 use atm_sync_protocol::desk::ids::{Hlc, Rev};
 use atm_sync_protocol::desk::record::{Op, OpKind, Row};
@@ -15,7 +15,6 @@ use std::collections::HashMap;
 use super::super::protocol;
 use super::rows::sql;
 use super::view::{View, id_of};
-use crate::AUTO_SHELVE_DAYS;
 
 pub(super) fn put(
     conn: &Connection,
@@ -39,8 +38,11 @@ pub(super) fn put(
     Ok(())
 }
 
-/// 落库之后调用（还拿着 `sync_applying`）：被触发器删掉的，该留的放回去；返回真该回来的任务，由调用方标脏告诉另一台。
-pub(super) fn settle(view: &View<'_>, ops: &[Op]) -> rusqlite::Result<Vec<String>> {
+/// 落库之后调用（还拿着 `sync_applying`）：被触发器删掉的，该留的放回去；返回真该回来的任务与那次动静的时间，由调用方
+/// 标脏告诉另一台。
+///
+/// 和搁置在同一笔里过来的动静，对方搁置时都知道：照对方的，留着。
+pub(super) fn settle(view: &View<'_>, ops: &[Op]) -> rusqlite::Result<Vec<(String, Hlc)>> {
     let gone: Vec<(String, String, String)> = view
         .conn
         .prepare_cached(
@@ -58,19 +60,17 @@ pub(super) fn settle(view: &View<'_>, ops: &[Op]) -> rusqlite::Result<Vec<String
     let mut woken = Vec::new();
     for (key, rev, mirror) in gone {
         let task = id_of(&key);
-        let row: Map<String, Value> = serde_json::from_str(&mirror)
-            .map_err(|e| super::super::internal("SYNC_STATE", format!("{key}：{e}")))?;
-        let shelved = Rev::parse(&rev).map_err(protocol)?.hlc;
-        let auto = row.get("source").and_then(Value::as_str) == Some("AUTO");
-        let back = moved.get(&task).is_some_and(|at| {
-            let before = shelved.physical_ms().saturating_sub(at.physical_ms());
-            *at > shelved
-                || (auto && *at < shelved && before < AUTO_SHELVE_DAYS as u64 * 86_400_000)
-        });
-        if back {
-            woken.push(task);
-        } else {
-            put(view.conn, &view.project, &task, Some(&row))?;
+        let shelved = Rev::parse(&rev).map_err(protocol)?;
+        let told = ops
+            .iter()
+            .any(|o| o.t == "shf" && matches!(o.kind, OpKind::L { r, .. } if r == shelved));
+        match moved.get(&task) {
+            Some(at) if *at > shelved.hlc && !told => woken.push((task, *at)),
+            _ => {
+                let row: Map<String, Value> = serde_json::from_str(&mirror)
+                    .map_err(|e| super::super::internal("SYNC_STATE", format!("{key}：{e}")))?;
+                put(view.conn, &view.project, &task, Some(&row))?;
+            }
         }
     }
     Ok(woken)

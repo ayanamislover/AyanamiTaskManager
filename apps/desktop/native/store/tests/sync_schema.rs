@@ -798,6 +798,25 @@ fn a_synced_project_with_shelved_tasks_upgrades() {
     );
 }
 
+/// 后一条迁移失败：前一条也不留下。安装器随后退回旧版，旧版不认识的迁移一条都没有，才打得开（评审 R1-1）。
+#[test]
+fn a_failed_migration_leaves_the_database_as_it_was() {
+    let d = dir("upgrade-fails");
+    let path = v1_database(&d);
+    // 最后一条迁移要建的触发器已经在了。
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TRIGGER sync_shf_ai AFTER INSERT ON agents BEGIN SELECT 1; END;")
+        .unwrap();
+    assert!(atm_store::Store::open(&path, atm_store::Config::default()).is_err());
+    let c = Connection::open(&path).unwrap();
+    let applied: i64 = c
+        .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(applied, 1);
+    assert!(table_columns(&c, "sync_scope").is_empty());
+}
+
 #[test]
 fn upgrading_from_v1_backs_up_first_and_changes_no_existing_value() {
     let d = dir("upgrade");

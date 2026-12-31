@@ -117,6 +117,38 @@ fn news_from_after_the_shelving_brings_the_task_back() {
     }
 }
 
+/// 两台断开的时候：这边搁置了，那边先做了一会儿、又主动搁置到别的日子。连上以后以那边后来的那次为准，不管这边是
+/// 一次收到还是分两次收到（4.0 整栈评审 R1-2：收到前一笔时发的「回来」曾经压过后一笔）。
+#[test]
+fn shelving_again_after_some_work_wins_over_being_brought_back() {
+    for at_once in [true, false] {
+        let (mut a, mut b) = pair(&format!("shelf-again-{at_once}"));
+        shelve(&mut a, "USER");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        work(&mut b, "PB");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        shelve(&mut b, "USER");
+        write(&mut b, "UPDATE work_item_shelf SET until = '2027-03-01'");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        if !at_once {
+            for one in sent(&b) {
+                deliver(&mut a, &[one], &ctx());
+            }
+        }
+        settle(&mut a, &mut b);
+        for c in [&a, &b] {
+            assert_eq!(
+                count(
+                    c,
+                    "SELECT count(*) FROM work_item_shelf WHERE state = 'SHELVED' AND until = '2027-03-01'"
+                ),
+                1,
+                "{at_once}"
+            );
+        }
+    }
+}
+
 /// 按项目恢复到建任务之前，搁置会留下而任务没了：带着它发布，不能让整个项目在另一台落不了库。
 #[test]
 fn a_shelved_row_without_its_task_does_not_hold_the_project_back() {
@@ -133,6 +165,31 @@ fn a_shelved_row_without_its_task_does_not_hold_the_project_back() {
         count(&b, "SELECT count(*) FROM work_items WHERE title = 'after'"),
         1
     );
+}
+
+/// 连上之前就搁置着的：发布时任务算刚发的、搁置算当初的时间，同一笔里过来，不能当成「搁置之后又动了」。
+#[test]
+fn tasks_shelved_before_connecting_stay_shelved() {
+    let mut a = machine("shelf-early-a", 0);
+    write(
+        &mut a,
+        "DELETE FROM sync_scope;
+         INSERT INTO objectives (project_id, id, local_no, title, status, created_at, updated_at)
+           VALUES ('P1', 'O1', 1, 'o', 'ACTIVE', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');
+         INSERT INTO work_items (project_id, id, local_no, objective_id, type, title, status, priority, created_at, updated_at)
+           VALUES ('P1', 'W1', 1, 'O1', 'TASK', 't', 'IN_PROGRESS', 'NORMAL', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');",
+    );
+    work(&mut a, "PA");
+    shelve(&mut a, "USER");
+    let tx = a.transaction().unwrap();
+    tx.execute("INSERT INTO sync_scope VALUES ('P1', 'base')", [])
+        .unwrap();
+    atm_store::sync::lifecycle::publish_existing(&tx, "P1").unwrap();
+    atm_store::sync::flush(&tx).unwrap();
+    tx.commit().unwrap();
+    let mut b = machine("shelf-early-b", 1);
+    settle(&mut a, &mut b);
+    assert_eq!(shelved(&a, &b), (1, 1));
 }
 
 /// 第一次连上：任务、进展、搁置一起过来，先后怎么排都还是搁置着的，也不往回发东西。

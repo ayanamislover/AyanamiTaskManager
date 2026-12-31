@@ -86,6 +86,8 @@ pub(crate) struct TxState {
     /// 不经业务行、直接发出的 L 版本（改号让出的是还没物化的条目，§6.7.2）。写入方同时给这个单元插一行
     /// 标脏，好让 flush 运行；计划时这个单元不读业务行，按这里的镜像与 base 发出。
     pub inject: Vec<Inject>,
+    /// 版本时间另有所指的单元（[`super::apply`] 判定「该回来」的搁置：那次动静的时间，不是收到它的时间）。
+    pub at: HashMap<(String, String), Hlc>,
     /// 整个重发的项目（[`super::lifecycle::publish_existing`]）：没改过的单元按原来的头版本发出，op 一律不带 base——
     /// 收的一方可能是第一次见到它们。
     pub republish: HashSet<String>,

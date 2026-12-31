@@ -502,11 +502,8 @@ pub fn try_apply(
     mark(tx, project, stream, q, None, ctx)?;
     advance_applied(tx, project, stream, q)?;
     guard.release()?;
-    for task in woken {
-        tx.execute(
-            "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES (?1, 'shf', json_quote(?2))",
-            [project, &task],
-        )?;
+    for (task, at) in woken {
+        super::mark_at(tx, project, "shf", &Value::String(task), at)?;
     }
     Ok(Outcome::Applied)
 }

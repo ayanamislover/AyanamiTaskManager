@@ -172,6 +172,29 @@ fn an_edit_made_while_away_carries_the_time_it_was_made() {
     assert_eq!(w3.hlc.to_string(), now);
 }
 
+/// 退出期间记的进展、做的搁置也按当时的时间：另一台在那之后搁置的，不会被晚来的旧进展带回来（4.0 整栈评审 R1-3）。
+#[test]
+fn work_and_shelving_done_while_away_carry_the_time_they_were_done() {
+    let mut c = world("rejoin-shelf");
+    enter(&mut c, "0123456789abcdef01234567", 0);
+    tx(&mut c, lifecycle::leave);
+    write(
+        &mut c,
+        "INSERT INTO progress_updates (project_id, id, work_item_id, summary, summary_hash, actor, created_at)
+           VALUES ('P1', 'AWAY', 'W1', 's', 'h', 'claude', '2026-11-05T00:00:00.000Z');
+         INSERT OR REPLACE INTO work_item_shelf (project_id, work_item_id, state, source, at)
+           VALUES ('P1', 'W3', 'SHELVED', 'USER', '2026-12-11T00:00:00.000Z');",
+    );
+    enter(&mut c, NEW_SPACE, 0);
+    let ops = ops(&c);
+    let ms = |code: &str, id: &str| match &op(&ops, code, &json!(id)).unwrap().kind {
+        OpKind::L { r, .. } | OpKind::A { r, .. } => r.hlc.physical_ms(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(ms("pu", "AWAY"), 1_793_836_800_000);
+    assert_eq!(ms("shf", "W3"), 1_796_947_200_000);
+}
+
 /// 上一个空间留下的编号（包括别的电脑的）取号时一律越过，哪怕本机这次换了机器号、或成了项目的原机器。
 #[test]
 fn numbers_left_from_the_previous_space_are_never_taken_again() {

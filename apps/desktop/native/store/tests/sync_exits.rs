@@ -589,7 +589,17 @@ fn unhooked_connections(src: &Src) -> Vec<(String, usize)> {
         if after.contains("configure(") || after.contains("SQLITE_OPEN_READ_ONLY") {
             continue;
         }
-        out.push(enclosing_fn(src, at));
+        // 先迁移、后注册的（`open`、`open_with`）：同一个函数里注册了就算。
+        let (name, start) = enclosing_fn(src, at);
+        let body = src.code[start..].iter().skip(1);
+        if after.contains("set_up(")
+            && body
+                .take_while(|l| !l.starts_with("fn ") && !l.starts_with("pub fn "))
+                .any(|l| l.contains("sync_hooks::install("))
+        {
+            continue;
+        }
+        out.push((name, start));
     }
     out
 }

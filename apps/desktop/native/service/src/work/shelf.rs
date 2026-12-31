@@ -21,7 +21,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub const SHELVE_OPERATION: &str = "work.shelve";
-pub use atm_store::AUTO_SHELVE_DAYS;
+/// 整条线这么多天没动过就自动搁置。
+pub const AUTO_SHELVE_DAYS: i64 = 30;
 /// 到日子回来的那条事件里最多写几个任务。
 const DUE_SHOWN: usize = 3;
 

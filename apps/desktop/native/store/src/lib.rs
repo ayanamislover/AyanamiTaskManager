@@ -119,9 +119,6 @@ pub const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-/// 整条线这么多天没动过就自动搁置。
-pub const AUTO_SHELVE_DAYS: i64 = 30;
-
 #[derive(Clone, Copy, Debug)]
 pub struct Migration {
     pub version: i64,
@@ -210,7 +207,7 @@ pub fn harden(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// 把库迁移到内置的最新版本。每条迁移和它的登记在同一个事务里提交。
+/// 把库迁移到内置的最新版本。缺的几条连同登记在一个事务里：哪条失败了库都原样不动，退回旧版还打得开。
 pub fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -218,18 +215,18 @@ pub fn migrate(conn: &Connection) -> Result<()> {
            sha256 TEXT NOT NULL, applied_at TEXT NOT NULL)",
     )?;
     let applied = check_applied(conn)?;
+    let tx = conn.unchecked_transaction()?;
     for m in MIGRATIONS
         .iter()
         .filter(|m| !applied.iter().any(|(v, _)| *v == m.version))
     {
-        let tx = conn.unchecked_transaction()?;
         tx.execute_batch(m.sql)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, name, sha256, applied_at) VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
             params![m.version, m.name, m.sha256()],
         )?;
-        tx.commit()?;
     }
+    tx.commit()?;
     Ok(())
 }
 
