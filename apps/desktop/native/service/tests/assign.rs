@@ -1112,11 +1112,14 @@ fn work_on_a_subtask_brings_back_a_parent_shelved_on_the_other_computer() {
         p2.sync();
         p2.sync();
         for w in [&p2.a, &p2.b] {
-            let id = w.col(&parent, "id").to_string().replace('"', "'");
-            let left = w.count(&format!(
-                "SELECT count(*) FROM work_item_shelf WHERE state = 'SHELVED' AND until = '2099-01-01' AND work_item_id = {id}"
-            ));
-            assert_eq!(left, stays, "{name}");
+            let left = |key: &str| {
+                let id = w.col(key, "id").to_string().replace('"', "'");
+                w.count(&format!(
+                    "SELECT count(*) FROM work_item_shelf WHERE state = 'SHELVED' AND until = '2099-01-01' AND work_item_id = {id}"
+                ))
+            };
+            // 它自己动了，总是回来的。
+            assert_eq!((left(&parent), left(&keys[0])), (stays, 0), "{name}");
         }
     }
 }

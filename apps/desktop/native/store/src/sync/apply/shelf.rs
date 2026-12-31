@@ -12,7 +12,7 @@ use atm_sync_protocol::desk::ids::{Hlc, Rev};
 use atm_sync_protocol::desk::record::{OpKind, Row, TxRecord};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use super::super::protocol;
 use super::rows::sql;
@@ -45,11 +45,7 @@ pub(super) fn put(
 /// 标脏告诉另一台。
 ///
 /// 和搁置在同一笔里过来的动静，对方搁置时都知道：照对方的，留着。
-pub(super) fn settle(
-    view: &View<'_>,
-    stream: &str,
-    rec: &TxRecord,
-) -> rusqlite::Result<Vec<(String, Hlc)>> {
+pub(super) fn settle(view: &View<'_>, rec: &TxRecord) -> rusqlite::Result<Vec<(String, Hlc)>> {
     let moved = moved(view, rec)?;
     for task in &moved.unseen {
         put(view.conn, &view.project, task, None)?;
@@ -64,16 +60,16 @@ pub(super) fn settle(
         )?
         .query_map([&view.project], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    if gone.is_empty() {
-        return Ok(Vec::new());
-    }
-    let told = told(view, stream, rec)?;
     let mut woken = Vec::new();
     for (key, rev, mirror) in gone {
         let task = id_of(&key);
         let shelved = Rev::parse(&rev).map_err(protocol)?;
+        let told = rec
+            .ops
+            .iter()
+            .any(|o| o.t == "shf" && matches!(o.kind, OpKind::L { r, .. } if r == shelved));
         match moved.at.get(&task) {
-            Some(at) if *at > shelved.hlc && !told.contains(&rev) => woken.push((task, *at)),
+            Some(at) if *at > shelved.hlc && !told => woken.push((task, *at)),
             _ => {
                 let row: Map<String, Value> = serde_json::from_str(&mirror)
                     .map_err(|e| super::super::internal("SYNC_STATE", format!("{key}：{e}")))?;
@@ -82,18 +78,6 @@ pub(super) fn settle(
         }
     }
     Ok(woken)
-}
-
-/// 这一笔里带着的搁置版本。大项目整个发一遍时一笔拆成几条，搁置可能在前面的那条里：连同它们一起看。
-fn told(view: &View<'_>, stream: &str, rec: &TxRecord) -> rusqlite::Result<HashSet<String>> {
-    let q = i64::try_from(rec.q).unwrap_or(i64::MAX);
-    view.conn
-        .prepare_cached(
-            "SELECT o.value ->> '$.r' FROM sync_inbox i, json_each(i.tx_json, '$.ops') o
-              WHERE i.project_id = ?1 AND i.stream = ?2 AND i.q BETWEEN ?3 AND ?4 AND o.value ->> '$.t' = 'shf'",
-        )?
-        .query_map(params![view.project, stream, q - i64::from(rec.part), q], |r| r.get(0))?
-        .collect()
 }
 
 /// 一笔里的动静。
@@ -129,7 +113,7 @@ fn moved(view: &View<'_>, rec: &TxRecord) -> rusqlite::Result<Moved> {
                 seen.push((id.to_owned(), r.hlc));
                 seen.extend(above(id)?.into_iter().map(|t| (t, r.hlc)));
             }
-            (OpKind::L { r, .. }, "ck") => {
+            (OpKind::L { r, .. }, "ck") if view.has_changed("ck", &op.id)? => {
                 let task: Option<String> =
                     ticked.query_row([project, id], |r| r.get(0)).optional()?;
                 if let Some(task) = task {
@@ -152,6 +136,7 @@ fn moved(view: &View<'_>, rec: &TxRecord) -> rusqlite::Result<Moved> {
     }
     for task in worked(rec) {
         unseen.extend(above(task)?.into_iter().map(|t| (t, rec.hlc)));
+        unseen.push((task.to_owned(), rec.hlc));
     }
     let mut at: HashMap<String, Hlc> = HashMap::new();
     for (task, when) in seen.into_iter().chain(unseen.iter().cloned()) {

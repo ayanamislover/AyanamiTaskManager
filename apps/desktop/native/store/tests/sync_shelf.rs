@@ -4,6 +4,7 @@ mod apply_support;
 
 use apply_support::{count, ctx, deliver, machine, sent, sync, write};
 use atm_store::events::{NewEvent, append_event};
+use atm_store::sync::lifecycle::{self, Membership};
 use rusqlite::Connection;
 
 const WORKED: &str = r#"{"worked":true}"#;
@@ -224,6 +225,26 @@ fn a_shelved_row_without_its_task_does_not_hold_the_project_back() {
     );
 }
 
+fn leave(c: &mut Connection) {
+    let tx = c.transaction().unwrap();
+    lifecycle::leave(&tx).unwrap();
+    tx.commit().unwrap();
+}
+
+/// 退出之后回到原来的空间。
+fn rejoin(c: &mut Connection, site: u16) {
+    let me = Membership {
+        space_id: "SP".into(),
+        device_id: format!("pc-{site:012x}"),
+        site,
+        inc: format!("{:016x}", 0xabc0 + u64::from(site)),
+    };
+    let tx = c.transaction().unwrap();
+    lifecycle::join_space(&tx, &me).unwrap();
+    lifecycle::subscribe(&tx, "P1", "h", None).unwrap();
+    tx.commit().unwrap();
+}
+
 /// 把项目整个发一遍：第一次连上，或退出之后再来。返回拆成了几条。
 fn publish(a: &mut Connection) -> i64 {
     let tx = a.transaction().unwrap();
@@ -237,7 +258,8 @@ fn publish(a: &mut Connection) -> i64 {
 }
 
 /// 连上之前就搁置着的：发布时任务和检查项算刚发的、搁置算当初的时间，同一笔里过来，不能当成「搁置之后又动了」。
-/// 大项目的一笔要拆成几条，检查项落在搁置后面的那条里也一样；退出之后再来，原样重发也一样。
+/// 大项目的一笔要拆成几条，检查项和搁置落在不同的两条里也一样；退出之后再来也一样，不管是把当初的记录重读一遍，还是
+/// 原样重发一遍。
 #[test]
 fn tasks_shelved_before_connecting_stay_shelved() {
     for (items, parts) in [(1, 1), (1200, 2)] {
@@ -272,10 +294,45 @@ fn stays_shelved_when_published(items: usize, parts: i64) {
     assert_eq!(shelved(&a, &b), (1, 1), "{parts}");
     let shelf = |c: &Connection| apply_support::heads(c)["shf|\"W1\""].clone();
     let before = shelf(&b);
+    leave(&mut b);
+    rejoin(&mut b, 1);
+    let report = sync(&a, &mut b);
+    assert!(
+        report.applied >= usize::try_from(parts).unwrap(),
+        "{report:?}"
+    );
+    settle(&mut a, &mut b);
+    assert_eq!(shelved(&a, &b), (1, 1), "{parts}, read again");
+    assert_eq!((shelf(&a), shelf(&b)), (before.clone(), before.clone()));
     assert_eq!(publish(&mut a), parts);
     settle(&mut a, &mut b);
     assert_eq!(shelved(&a, &b), (1, 1), "{parts}, again");
     assert_eq!((shelf(&a), shelf(&b)), (before.clone(), before));
+    // 同步过的这一台换接一台新电脑。
+    leave(&mut a);
+    rejoin(&mut a, 0);
+    assert_eq!(publish(&mut a), parts);
+    let mut new = machine(&format!("shelf-early-c{parts}"), 1);
+    settle(&mut a, &mut new);
+    assert_eq!(shelved(&a, &new), (1, 1), "{parts}, a new computer");
+    // 退出期间勾了一项，然后改了搁置的日期。
+    leave(&mut a);
+    write(
+        &mut a,
+        &format!("UPDATE checklist_items SET status = 'DONE' WHERE id = 'C{items}'"),
+    );
+    write(
+        &mut a,
+        "UPDATE work_item_shelf SET until = '2027-02-02', at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+    );
+    rejoin(&mut a, 0);
+    assert_eq!(publish(&mut a), parts);
+    settle(&mut a, &mut b);
+    for c in [&a, &b] {
+        let kept =
+            "SELECT count(*) FROM work_item_shelf WHERE state = 'SHELVED' AND until = '2027-02-02'";
+        assert_eq!(count(c, kept), 1, "{parts}, changed while away");
+    }
 }
 
 /// 第一次连上：任务、进展、搁置一起过来，先后怎么排都还是搁置着的，也不往回发东西。

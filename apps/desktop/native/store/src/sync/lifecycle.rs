@@ -243,12 +243,7 @@ pub fn publish_existing(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
     let mut st = state::take(&hooks);
     st.republish.insert(project_id.to_owned());
     state::put(&hooks, st);
-    let mut n = tx.execute(
-        "INSERT INTO sync_dirty (project_id, unit_type, unit_id)
-         SELECT project_id, substr(unit_key, 1, 3), substr(unit_key, 5) FROM sync_heads
-          WHERE project_id = ?1 AND substr(unit_key, 1, 4) IN ('rel|', 'shf|')",
-        [project_id],
-    )?;
+    let mut n = 0;
     for u in UNITS {
         let r = |e: &str| e.replace("{r}", "r");
         // 事件带着自己的 ID，那台已经有的会跳过；别的电脑写的（载荷里有 `site`）由它自己发。
@@ -277,6 +272,13 @@ pub fn publish_existing(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
             [project_id],
         )?;
     }
+    // 行已经没了的只剩墓碑。放在最后：大项目要拆成几条记录，搁置得和第一次发布时一样排在任务、检查项的后面。
+    n += tx.execute(
+        "INSERT INTO sync_dirty (project_id, unit_type, unit_id)
+         SELECT project_id, substr(unit_key, 1, 3), substr(unit_key, 5) FROM sync_heads
+          WHERE project_id = ?1 AND substr(unit_key, 1, 4) IN ('rel|', 'shf|')",
+        [project_id],
+    )?;
     Ok(n)
 }
 
