@@ -531,12 +531,14 @@ pub fn apply_ready(conn: &mut Connection, ctx: &Ctx) -> rusqlite::Result<Report>
                         progressed = true;
                     }
                 }
+                // 从头再来，不接着往下：各条按先后应用。
                 Outcome::OutsideEdit => {
                     let tx = conn.transaction()?;
                     super::lifecycle::adopt(&tx)?;
                     crate::sync::settle(&tx)?;
                     tx.commit()?;
                     progressed = true;
+                    break;
                 }
                 _ => {}
             }

@@ -709,7 +709,7 @@ fn knowledge_entries_keep_the_origin_id_and_append_revisions() {
         &mut a,
         "INSERT INTO knowledge_entries (id, slug, head_revision, version) VALUES ('K1', 'errors', 1, 1);
          INSERT INTO knowledge_revisions (entry_id, revision, revision_id, snapshot)
-           VALUES ('K1', 1, 'KR1', '{\"id\":\"K1\",\"revision\":1,\"revisionId\":\"KR1\",\"title\":\"T\",\"bodyMarkdown\":\"a\"}');",
+           VALUES ('K1', 1, 'KR1', CAST('{\"id\":\"K1\",\"revision\":1,\"revisionId\":\"KR1\",\"title\":\"T\",\"bodyMarkdown\":\"a\"}' AS BLOB));",
     );
     write(
         &mut a,
@@ -718,17 +718,17 @@ fn knowledge_entries_keep_the_origin_id_and_append_revisions() {
          UPDATE knowledge_entries SET head_revision = 2, version = 2 WHERE id = 'K1';",
     );
     // 知识库的记录在项目 ""。
-    let all: Vec<(String, Incoming)> = sent(&a);
-    {
+    let pass = |from: &Connection, to: &mut Connection| {
         let ctx = ctx();
-        let tx = b.transaction().unwrap();
-        for (s, inc) in &all {
+        let tx = to.transaction().unwrap();
+        for (s, inc) in &sent(from) {
             apply::receive(&tx, "", s, inc, &ctx).unwrap();
         }
         tx.commit().unwrap();
-        let r = apply::apply_ready(&mut b, &ctx).unwrap();
-        assert_eq!(r.applied, 2, "{:?}", inbox(&b));
-    }
+        let r = apply::apply_ready(to, &ctx).unwrap();
+        (r.applied, r.staged)
+    };
+    assert_eq!(pass(&a, &mut b), (2, 0), "{:?}", inbox(&b));
     let (id, head): (String, i64) = b
         .query_row(
             "SELECT id, head_revision FROM knowledge_entries WHERE slug = 'errors'",
@@ -749,6 +749,15 @@ fn knowledge_entries_keep_the_origin_id_and_append_revisions() {
         (snap["title"].as_str(), snap["id"].as_str()),
         (Some("T2"), Some("K1"))
     );
+
+    // 改了再传回来：那边第一版是外部工具写的，存成 BLOB。
+    write(
+        &mut b,
+        "INSERT INTO knowledge_revisions (entry_id, revision, revision_id, snapshot)
+           VALUES ('K1', 3, 'KR3', '{\"id\":\"K1\",\"revision\":3,\"revisionId\":\"KR3\",\"title\":\"T3\",\"bodyMarkdown\":\"c\"}');
+         UPDATE knowledge_entries SET head_revision = 3, version = 3 WHERE id = 'K1';",
+    );
+    assert_eq!(pass(&b, &mut a), (1, 0), "{:?}", inbox(&a));
 }
 
 #[test]

@@ -625,7 +625,8 @@ fn knowledge(
     let mut max = 0i64;
     {
         let mut st =
-            tx.prepare("SELECT revision, snapshot FROM knowledge_revisions WHERE entry_id = ?1")?;
+            // 外部工具写的快照可能存成 BLOB。
+            tx.prepare("SELECT revision, CAST(snapshot AS TEXT) FROM knowledge_revisions WHERE entry_id = ?1")?;
         let rows = st.query_map([&id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
         for row in rows {
             let (n, text) = row?;

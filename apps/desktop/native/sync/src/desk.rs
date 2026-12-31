@@ -933,9 +933,11 @@ impl Inner {
                         touched.insert(p);
                     }
                     Ok(Outcome::Staged(_) | Outcome::Skipped) => {}
+                    // 从头再来，不接着往下：后面的先应用了，事件就倒了过来，先交接的那份说明会盖过后交接的。
                     Ok(Outcome::OutsideEdit) => {
                         self.adopt()?;
                         progressed = true;
+                        break;
                     }
                     Err(_) => {
                         broken.insert((p, s, q));

@@ -225,6 +225,53 @@ fn an_outside_edit_made_during_a_round_is_merged_not_overwritten() {
     }
 }
 
+/// 一轮里收到先后两次修改，应用之前库外又改了别的任务：收走之后仍按先后应用。事件的先后决定哪份交接说明是最新的。
+#[test]
+fn what_arrived_is_applied_in_order_after_an_outside_edit_is_collected() {
+    let relay = MemoryRelay::new(false);
+    let (a, b, key) = paired("desk-settings-order", &relay);
+    let faulty = Faulty::new(&relay);
+    let (da, db) = (over(&a, &faulty, "台式机"), manual(&b, &relay, "笔记本"));
+    let other = a.seed_task("PA", "另一个任务");
+    da.sync_now(&user()).unwrap();
+    db.sync_now(&user()).unwrap();
+    for title in ["第一次", "第二次"] {
+        retitle(&b, &key, title);
+        db.sync_now(&user()).unwrap();
+    }
+
+    faulty.hold.armed.store(true, Ordering::SeqCst);
+    std::thread::scope(|s| {
+        let round = s.spawn(|| da.sync_now(&user()));
+        faulty.hold.wait_until_entered();
+        rusqlite::Connection::open(a.dir.join("atm.sqlite"))
+            .unwrap()
+            .execute(
+                "UPDATE work_items SET title = '库外改的' WHERE title = '另一个任务'",
+                [],
+            )
+            .unwrap();
+        faulty.hold.release();
+        assert_eq!(round.join().unwrap().unwrap().applied, 2);
+    });
+    let last_two = |w: &World| {
+        w.service
+            .store()
+            .read(|tx| {
+                tx.prepare(
+                    "SELECT e.id FROM events e JOIN work_items w ON w.id = e.aggregate_id
+                       WHERE w.title = '第二次' ORDER BY e.seq DESC LIMIT 2",
+                )?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap()
+    };
+    assert_eq!(last_two(&a), last_two(&b));
+    assert_eq!(title_of(&a, &key), "第二次");
+    assert_eq!(title_of(&a, &other), "库外改的");
+}
+
 /// 库退回去过（断电丢了最后几次写入），第一轮只补回来一半就断了网，断着的时候本机又写了东西：本机的写入改走一条新的
 /// 流，不会占掉还没补完的那几条的位置，两边最后都齐。
 #[test]
