@@ -426,9 +426,9 @@ L-014（begin 的 quick 分支幂等）在 W2g1 的 `a3_begin_quick_branch` 里�
 | 知识库身份行      | 新库第一次写知识时在单独的写事务里建 `knowledge_meta`（新 database_id、generation，`scope_generations` 记 KNOWLEDGE / CREATED）；转换来的库已经有，不动                                                                                                                                                                   | 写入流水线要先知道范围 id 和世代才能查回执                                    |
 | 回执与返回        | 回执只存 `knowledge-receipt-v2 {id, revisionId, version, archived}`；新写入和重放都按不可变修订展开，version / archived 用回执里的值；2.x 的旧格式回执本身就是条目，原样返回                                                                                                                                              | 04 L-107；回执不带正文，库不膨胀                                              |
 | operation 名      | `knowledge.save`、`knowledge.archive`、`knowledge.agent-save`；同一 op_id 换一种操作算冲突；转换来的旧行 operation 为 `*`，只比指纹                                                                                                                                                                                       | 2.x 三种操作共用一个命名空间，靠 payload 里的 operation 区分                  |
-| knowledge-v1 指纹 | payload 按 2.x zod 输出拼：`{operation, slug, title, summary, useWhen, tags, aliases, appliesTo, bodyMarkdown, sourceRefs, …}`，去空白、补默认值后的值；User 带 opId / id / expectedVersion / expectedRevisionId；Agent 的 project 是项目 id，作者按候选自己的 session 重建（agentId 从 session 行取）                    | 10 A2；向量由 2.x 的 zod schema 生成（`tests/data/knowledge-v1-vectors.mjs`） |
+| knowledge-v1 指纹 | payload 按 2.x zod 输出拼：`{operation, slug, title, summary, useWhen, tags, aliases, appliesTo, bodyMarkdown, sourceRefs, …}`，去空白、补默认值后的值；User 带 opId / id / expectedVersion / expectedRevisionId；Agent 的 project 是项目 id，作者按候选自己的 session 重建（agentId 从 session 行取）                    | 10 A2；向量由 2.x 的 zod 生成并冻结（`tests/data/knowledge-v1-vectors.json`） |
 | canon-v2 指纹     | 业务字段：operation、规范化后的内容、id、expected 系列、archived；不含 op_id、session、作者（命名空间已经绑定）                                                                                                                                                                                                           | 02 §3.4                                                                       |
-| 内容校验          | 照 2.x：slug ≤ 160、title ≤ 240、summary ≤ 1000（都去空白且非空），useWhen ≤ 2000，tags / aliases / appliesTo 各最多 30 项（每项去空白非空，上限 80 / 160 / 200），正文 ≤ 500000 且不含 NUL，来源最多 30 条、类型四选一、project_record 必须固定 projectId / recordId / sourceVersion；越界 `VALIDATION_ERROR` 带 `field` | 04 §5.2；`protocol/src/inputs/knowledge.ts`                                   |
+| 内容校验          | 照 2.x：slug ≤ 160、title ≤ 240、summary ≤ 1000（都去空白且非空），useWhen ≤ 2000，tags / aliases / appliesTo 各最多 30 项（每项去空白非空，上限 80 / 160 / 200），正文 ≤ 500000 且不含 NUL，来源最多 30 条、类型四选一、project_record 必须固定 projectId / recordId / sourceVersion；越界 `VALIDATION_ERROR` 带 `field` | 04 §5.2；实现在 `src/knowledge.rs`                                            |
 | 双 CAS            | User 保存：head 的 version 与 revisionId 都要匹配，新建时 expected_version 必须是 0；带 id 不带 expected_revision_id 是 schema 错误；归档的 expected_version 必须是正整数                                                                                                                                                 | 04 L-103、L-104                                                               |
 | Agent 保存        | 作者 `{type:"AGENT", agentId, sessionId, projectId}` 取自写入流水线解析出的 session（rebind 后是后继）；CAS 只看 revisionId（expected_version 取 head 当前值）；已归档 `INVALID_ARGUMENT`；session 所在项目在垃圾箱里 `PROJECT_DB_UNAVAILABLE`（重放之后判定）                                                            | 04 L-105；2.x 要先打开项目库                                                  |
 | slug 冲突         | `KNOWLEDGE_SLUG_CONFLICT`（409），带 `slug`、`holder_id`                                                                                                                                                                                                                                                                  | 04 C-L11                                                                      |
@@ -514,8 +514,7 @@ Agent 视图，否则给管理视图。
 
 ## 阶段验收：规格追溯（W2h2）
 
-追溯表与检查见 [`TRACE.md`](TRACE.md)：357 个编号（D01–D35、W / S / P / L 规则、00 §1–§4 与 10 的裁决）逐条落到用例或后续阶段，
-`tests/spec_trace.rs` 随整套测试运行。
+本阶段把规格的 357 个编号（D01–D35、W / S / P / L 规则、00 §1–§4 与 10 的裁决）逐条对到用例或后续阶段。
 
 补追溯时发现并修掉的实现缺口：
 
@@ -525,7 +524,7 @@ Agent 视图，否则给管理视图。
 - 10 R4′：范围恢复把已确认的交接退回待确认后，后继 resume（接回）时重新确认祖先发给它的交接；以前只在新建后继时确认。
 
 补追溯时更正的用例名：`s090`～`s092`、`s094` 测的是记录（02 §1.6），`s093` 是反馈，`s084` 是参数校验，`s030` 测的是 S-031 / S-032，
-`s085_s086` 与反馈无关——编号借用会让追溯检查误判覆盖，已改成不带编号或带正确编号的名字。
+`s085_s086` 与反馈无关——编号借用会让人误以为有覆盖，已改成不带编号或带正确编号的名字。
 
 规格没写死、由实现定下的：
 
@@ -535,9 +534,7 @@ Agent 视图，否则给管理视图。
 | 读是否续租   | R2 说读不续租，R11 P3 说 owner 的读也续租：按更晚的 R11，W4 读请求带上 session 后实现                                                                                                                                                                                                      | ATM 记录                                                |
 | C-16 的删除  | 按 00 C-16（优先于 01）：`work_items.archived_at / phase_inferred / planned_start_date`、labels 两表、RELATES / DUPLICATES 已从 3.0 schema 删除；检查项非 ACCEPTANCE kind、blockers CANCELLED、progress_source STATUS 改写为 3.0 取值（N-02g～i），CHECK 只收 3.0 取值；非默认值进报告附件 | W3a 已落地并经 peer r2 批准（`store/NORMALIZATION.md`） |
 
-变异验红：`output/w2-evidence/mutations/mut-w2h2.py`，11 条全部 RED（追溯检查对删用例、规格加规则、未知编号、引用不存在的用例、
-矩阵过期、去掉人工判定说明、去向不写阶段都变红；三处实现修复各自变红），证据 `output/w2-evidence/w2h2-mutation-evidence.json`。
-抽取脚本 `spec-trace-extract.py --check --spec <副本>` 在规格副本里加一条规则时失败、原规格通过。
+变异验红：`output/w2-evidence/mutations/mut-w2h2.py`，三处实现修复各自变红，证据 `output/w2-evidence/w2h2-mutation-evidence.json`。
 
 ## 阶段评审修订（W2h4，codex W2 r1）
 
@@ -556,8 +553,7 @@ W2 第一轮独立评审（`output/peer-atm3-w2-r1.md`）的五条 P1 与三条 
 - **P2-01 NFC**：搜索查询哈希与列表选择集里的文本先做 NFC（`unicode-normalization`）。
 - **P2-02 测试隔离**：`support::test_root()`；`tests/isolation.rs` 扫三个 crate 的测试源码，由 `CARGO_MANIFEST_DIR` 拼出的可写路径
   必须走 `CARGO_TARGET_DIR` 兜底。
-- **P2-03 追溯表**：改正 01/C-21、S-051、W-102 的说明，补 W-102 的服务层用例；`TRACE.md` 加「这张表证明什么、不证明什么」与
-  多通道规则（R1、R2、02/C-03、L2）的入口映射。
+- **P2-03 追溯**：补 W-102 的服务层用例。
 
 规格没写死、由实现定下的：
 

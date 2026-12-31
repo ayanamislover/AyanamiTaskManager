@@ -5,7 +5,7 @@
 //! 尺寸检查与名册协商；不做网络、不碰磁盘、不持有令牌（连接器在 WI-07）。
 //!
 //! 文档明文的写法：可变文档与批、段按字段的声明顺序写紧凑 JSON（与规格的示例同序）；按内容校验、要比较 `h`
-//! 的对象（分区、B、外置块）写 JCS，同样的内容一定得到同样的字节。
+//! 的外置块写 JCS，同样的内容一定得到同样的字节。
 
 pub mod blob;
 pub mod docs;
@@ -14,12 +14,9 @@ pub mod ids;
 pub mod keys;
 pub mod lan;
 pub mod limits;
-pub mod manifest;
 pub mod names;
 pub mod pairing;
-pub mod partition;
 pub mod record;
-pub mod rekey;
 pub mod roster;
 pub mod units;
 pub mod wire;

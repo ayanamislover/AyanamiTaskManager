@@ -1,19 +1,13 @@
-//! 不可变对象：事务记录与批/段（§5.8、§5.9）、检查点分区（§5.10）、外置块（§5.11）、B 对象（§5.12）。
-
-use std::collections::BTreeSet;
+//! 不可变对象：事务记录与批/段（§5.8、§5.9）、外置块（§5.11）。
 
 use atm_sync_protocol::SyncErrorCode;
-use atm_sync_protocol::crypto::sha256_hex;
 use atm_sync_protocol::desk::blob;
 use atm_sync_protocol::desk::ids::{Hlc, Inc, Rev, StreamId};
 use atm_sync_protocol::desk::limits::{
-    CHUNK_RAW_MAX, LARGE_MIRROR_BYTES, MAX_Q, OBJECT_MAX_PLAINTEXT, PARTITION_MAX_PREFIX,
-    RECORD_MAX, SEGMENT_TARGET_BYTES,
+    CHUNK_RAW_MAX, LARGE_MIRROR_BYTES, MAX_Q, OBJECT_MAX_PLAINTEXT, RECORD_MAX,
+    SEGMENT_TARGET_BYTES,
 };
-use atm_sync_protocol::desk::manifest::{CovEntry, parts_well_formed};
-use atm_sync_protocol::desk::partition::{self, Partition, key_hash, record_key};
 use atm_sync_protocol::desk::record::{Body, Log, LogKind, Op, OpKind, TxRecord, pack};
-use atm_sync_protocol::desk::rekey::{self, b_size, split_b};
 use atm_sync_protocol::jcs;
 use serde_json::{Map, Value, json};
 
@@ -235,104 +229,6 @@ fn pack_splits_by_serialized_size_and_keeps_q_contiguous() {
     assert!(Log::parse(&bad, LogKind::Batch).is_err());
 }
 
-fn head(id: &str, o: Option<Vec<String>>) -> Value {
-    json!({ "id": id, "r": rev(1), "b": null, "cr": rev(1), "v": { "title": id }, "o": o, "h": null })
-}
-
-#[test]
-fn partitions_split_by_record_key_hash() {
-    let entries: Vec<Value> = (0..300)
-        .map(|i| head(&format!("01J{i:05}"), None))
-        .collect();
-    // 整个放得下：一个 pre = "" 的分区。
-    let one = partition::plan("wic", entries.clone()).unwrap();
-    assert_eq!(one.len(), 1);
-    assert_eq!(one[0].partition.pre, "");
-    // 目标调小：拆成若干个，前缀两两不重叠、按 pre 排序，每条记录都在自己哈希的前缀下。
-    let many =
-        partition::plan_with_target("wic", entries.clone(), 4_000, OBJECT_MAX_PLAINTEXT).unwrap();
-    assert!(many.len() > 16);
-    let refs: Vec<_> = many
-        .iter()
-        .enumerate()
-        .map(|(i, p)| p.part_ref(&format!("{i:032x}")))
-        .collect();
-    assert!(parts_well_formed(&refs));
-    let mut total = 0;
-    for p in &many {
-        assert_eq!(sha256_hex(&p.plaintext), p.h);
-        assert!(p.plaintext.len() <= 4_000);
-        let back = Partition::parse(&serde_json::from_slice(&p.plaintext).unwrap()).unwrap();
-        assert_eq!(back, p.partition);
-        for e in &p.partition.entries {
-            assert!(key_hash(&record_key("wic", e).unwrap()).starts_with(&p.partition.pre));
-        }
-        total += p.partition.entries.len();
-    }
-    assert_eq!(total, 300);
-    // 输入顺序不影响明文与 h（JCS、按记录键排序）。
-    let mut reversed = entries.clone();
-    reversed.reverse();
-    let again = partition::plan_with_target("wic", reversed, 4_000, OBJECT_MAX_PLAINTEXT).unwrap();
-    assert_eq!(
-        again.iter().map(|p| &p.h).collect::<Vec<_>>(),
-        many.iter().map(|p| &p.h).collect::<Vec<_>>()
-    );
-    // 记录键重复。
-    assert!(partition::plan("wic", vec![head("a", None), head("a", None)]).is_err());
-}
-
-#[test]
-fn partition_at_max_prefix_still_too_big_is_partition_full() {
-    let entries: Vec<Value> = (0..4).map(|i| head(&format!("big{i}"), None)).collect();
-    // 目标极小：拆到 PARTITION_MAX_PREFIX 位为止，单条也超过上限就报 CHECKPOINT_PARTITION_FULL。
-    let e = partition::plan_with_target("wic", entries.clone(), 10, 50).unwrap_err();
-    assert_eq!(e.code, SyncErrorCode::CheckpointPartitionFull);
-    let deep = partition::plan_with_target("wic", entries, 10, OBJECT_MAX_PLAINTEXT).unwrap();
-    assert!(
-        deep.iter()
-            .all(|p| p.partition.pre.len() == PARTITION_MAX_PREFIX)
-    );
-}
-
-#[test]
-fn partition_contents_and_block_refs() {
-    let a1 = "11".repeat(16);
-    let a2 = "22".repeat(16);
-    let planned = partition::plan(
-        "wic",
-        vec![
-            head("x", Some(vec![a2.clone(), a1.clone()])),
-            head("y", Some(vec![a1.clone()])),
-        ],
-    )
-    .unwrap();
-    assert_eq!(planned[0].o, vec![a1.clone(), a2.clone()]);
-    let hev = json!({ "id": "01E", "hlc": "0193f5c2a1b20000", "e": { "id": "01E", "payload": null, "po": [a2], "ph": "ab".repeat(32) } });
-    let p = partition::plan("$hev", vec![hev]).unwrap();
-    assert_eq!(p[0].o.len(), 1);
-    let vers = json!({ "u": "wic|\"x\"", "r": rev(1), "b": null });
-    assert_eq!(
-        record_key("$vers", &vers).unwrap(),
-        format!("wic|\"x\"#{}", rev(1))
-    );
-    // 只装一种东西：$vers 分区里出现 heads 就不对。
-    let mut doc: Value =
-        serde_json::from_slice(&partition::plan("$vers", vec![vers]).unwrap()[0].plaintext)
-            .unwrap();
-    doc["heads"] = json!([head("x", None)]);
-    assert!(Partition::parse(&doc).is_err());
-    // 记录键不在 pre 之下。
-    let mut doc: Value = serde_json::from_slice(&planned[0].plaintext).unwrap();
-    let wrong = if key_hash("wic|\"x\"").starts_with('0') {
-        "1"
-    } else {
-        "0"
-    };
-    doc["pre"] = json!(wrong);
-    assert!(Partition::parse(&doc).is_err());
-}
-
 #[test]
 fn large_mirrors_are_chunked_and_verified() {
     // §5.11 的三种证据载荷：120,040、80,040 字节不外置，240,040 字节外置。
@@ -367,66 +263,4 @@ fn large_mirrors_are_chunked_and_verified() {
         String::from_utf8(small.plaintexts[0].clone()).unwrap(),
         "{\"c\":\"eyJhIjoxfQ\",\"i\":0,\"k\":\"o\",\"v\":1}"
     );
-}
-
-fn cov(n: u64) -> atm_sync_protocol::desk::manifest::Cov {
-    (0..n)
-        .map(|i| {
-            let x: BTreeSet<u64> = if i % 3 == 0 {
-                [i + 2, i + 9, 1_000_000 + i].into()
-            } else {
-                BTreeSet::new()
-            };
-            (
-                StreamId {
-                    site: (i % 10_000) as u16,
-                    inc: Inc(i * 7919),
-                },
-                CovEntry {
-                    p: i,
-                    x,
-                    extra: Map::new(),
-                },
-            )
-        })
-        .collect()
-}
-
-#[test]
-fn b_size_is_exact_and_b_splits_in_stream_order() {
-    for n in [0, 1, 2, 5, 37, 400] {
-        let c = cov(n);
-        assert_eq!(
-            b_size(&c).unwrap(),
-            rekey::b_plaintext(&c).unwrap().len() as u64,
-            "{n}"
-        );
-    }
-    let c = cov(400);
-    let objects = split_b(&c, 2_000).unwrap();
-    assert!(objects.len() > 5);
-    let mut merged = atm_sync_protocol::desk::manifest::Cov::new();
-    let mut prev_last: Option<StreamId> = None;
-    for o in &objects {
-        assert!(o.plaintext.len() <= 2_000);
-        assert_eq!(sha256_hex(&o.plaintext), o.h);
-        let part = rekey::parse_b(&serde_json::from_slice(&o.plaintext).unwrap()).unwrap();
-        assert_eq!(part.keys().next(), Some(&o.first));
-        assert_eq!(part.keys().next_back(), Some(&o.last));
-        assert!(prev_last.is_none_or(|p| p < o.first));
-        prev_last = Some(o.last);
-        merged.extend(part);
-    }
-    assert_eq!(merged, c);
-    assert!(
-        split_b(&Default::default(), OBJECT_MAX_PLAINTEXT)
-            .unwrap()
-            .is_empty()
-    );
-    // 对象数超过 B_MAX_REFS，或单条流放不进一个对象：REKEY_BOUNDARY_TOO_LARGE，不截断。
-    let e = split_b(&cov(400), 60).unwrap_err();
-    assert_eq!(e.code, SyncErrorCode::RekeyBoundaryTooLarge);
-    let e = split_b(&cov(300), 80).unwrap_err();
-    assert_eq!(e.code, SyncErrorCode::RekeyBoundaryTooLarge);
-    assert_eq!(rekey::B_MAX_BYTES, 1 << 30);
 }

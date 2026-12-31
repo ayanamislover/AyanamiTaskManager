@@ -1,13 +1,9 @@
-//! 机器空间的向量（`docs/multi-device-sync.md` §10.1～§10.4、§10.6 的格式部分、配对码）：
+//! 机器空间的向量（`docs/multi-device-sync.md` §10.1～§10.4、配对码）：
 //! `tests/vectors/desk/*.json` 由 Node 24 的 `Number#toString`、`JSON`、`crypto`、`zlib` 独立算出，规格里写明的
 //! 期望值在生成时逐条断言过；这里核对 Rust 实现与它们逐字节一致。
 
-use std::collections::BTreeSet;
-
 use atm_sync_protocol::desk::envelope::{self, Kind, SealedV2};
 use atm_sync_protocol::desk::ids::StreamId;
-use atm_sync_protocol::desk::manifest::{Cov, covered, superset};
-use atm_sync_protocol::desk::rekey::{b_plaintext, b_size};
 use atm_sync_protocol::desk::{DeskKeys, docs, pairing, units};
 use atm_sync_protocol::envelope::SealedPart;
 use atm_sync_protocol::{SpaceKeys, jcs};
@@ -249,60 +245,6 @@ fn atmd1_pairing_codes() {
         e.message(),
         "配对码用途不对：手机配对码以 atm1: 开头，多台电脑之间的配对码以 atmd1: 开头（这是多台电脑之间的配对码）"
     );
-}
-
-fn cov_of(v: &Value) -> Cov {
-    atm_sync_protocol::desk::rekey::parse_b(&json!({ "v": 1, "k": "B", "cov": v })).unwrap()
-}
-
-#[test]
-fn coverage_format_vectors() {
-    let v = load("coverage.json");
-    for c in v["covered"].as_array().unwrap() {
-        let stream = StreamId::parse(s(&c["s"])).unwrap();
-        assert_eq!(
-            covered(&cov_of(&c["cov"]), stream, c["q"].as_u64().unwrap()),
-            c["expect"].as_bool().unwrap(),
-            "{c}"
-        );
-    }
-    for c in v["superset"].as_array().unwrap() {
-        let ret: BTreeSet<StreamId> = c["ret"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| StreamId::parse(s(r)).unwrap())
-            .collect();
-        assert_eq!(
-            superset(&cov_of(&c["new"]), &cov_of(&c["old"]), &ret),
-            c["expect"].as_bool().unwrap(),
-            "{c}"
-        );
-    }
-}
-
-#[test]
-fn b_size_vectors() {
-    let v = load("b_size.json");
-    for row in v.as_array().unwrap() {
-        let cov = match row.get("generated") {
-            Some(g) => {
-                let p = g["p"].as_u64().unwrap();
-                let streams: serde_json::Map<String, Value> = (0..g["count"].as_u64().unwrap())
-                    .map(|i| (format!("0000.{i:016x}"), json!({ "p": p })))
-                    .collect();
-                cov_of(&Value::Object(streams))
-            }
-            None => cov_of(&row["cov"]),
-        };
-        let bytes = row["bytes"].as_u64().unwrap();
-        assert_eq!(b_size(&cov).unwrap(), bytes, "{}", s(&row["name"]));
-        let plain = b_plaintext(&cov).unwrap();
-        assert_eq!(plain.len() as u64, bytes, "{}", s(&row["name"]));
-        if let Some(text) = row.get("text") {
-            assert_eq!(plain, s(text).as_bytes());
-        }
-    }
 }
 
 /// §5.11 勘误：同一记录里两个外置镜像与一个外置事件。块序号 k 在记录内连续（0、1 | 2 | 3），块明文的 i 是

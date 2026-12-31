@@ -89,8 +89,6 @@ pub struct StreamId {
 }
 
 impl StreamId {
-    pub const LEN: usize = 21;
-
     pub fn parse(s: &str) -> Result<StreamId> {
         let (site, inc) = s.split_once('.').ok_or_else(|| bad("stream"))?;
         if site.len() != 4 || !site.bytes().all(|b| b.is_ascii_digit()) {
@@ -175,16 +173,12 @@ pub fn is_ltx(s: &str) -> bool {
     is_lower_hex(s, 32)
 }
 
-/// 对象地址 `A`：每写一个新对象取 16 个系统随机字节的 hex，**不由内容决定**（§2.9）。
-pub fn new_object_address() -> Option<String> {
-    random_bytes::<16>().map(|b| to_hex(&b))
-}
-
+/// 对象地址 `A`：16 个随机字节的 hex，不由内容决定（§2.9）。
 pub fn is_object_address(s: &str) -> bool {
     is_lower_hex(s, 32)
 }
 
-/// 64 位小写 hex 的 SHA-256（分区与块的 `h`、单元摘要）。
+/// 64 位小写 hex 的 SHA-256（块的 `h`、单元摘要）。
 pub fn is_sha256_hex(s: &str) -> bool {
     is_lower_hex(s, 64)
 }

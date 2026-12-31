@@ -1,37 +1,29 @@
-import { z } from "zod";
+export type RecordView = {
+  id: string;
+  key: string;
+  kind: string;
+  title: string;
+  summary: string;
+  detail: string;
+  importance: string;
+  scope: string;
+  workItemKey: string | null;
+  supersedes: string | null;
+  status: "ACTIVE" | "SUPERSEDED" | "RETRACTED";
+  topic: string | null;
+  subjectKey: string | null;
+  relatedRecords: string[];
+  opId: string | null;
+  sourceType: "USER" | "AGENT" | "SYSTEM" | "IMPORT";
+  sourceActorId: string | null;
+  sourceSessionId: string | null;
+  sourceRef: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
 
-export const RecordViewSchema = z
-  .object({
-    id: z.string(),
-    key: z.string(),
-    kind: z.string(),
-    title: z.string(),
-    summary: z.string(),
-    detail: z.string(),
-    importance: z.string(),
-    scope: z.string(),
-    workItemKey: z.string().nullable(),
-    supersedes: z.string().nullable(),
-    status: z.enum(["ACTIVE", "SUPERSEDED", "RETRACTED"]),
-    topic: z.string().nullable(),
-    subjectKey: z.string().nullable(),
-    relatedRecords: z.array(z.string()),
-    opId: z.string().nullable(),
-    sourceType: z.enum(["USER", "AGENT", "SYSTEM", "IMPORT"]),
-    sourceActorId: z.string().nullable(),
-    sourceSessionId: z.string().nullable(),
-    sourceRef: z.string().nullable(),
-    createdAt: z.string(),
-    updatedAt: z.string(),
-  })
-  .strict();
-export type RecordView = z.infer<typeof RecordViewSchema>;
-
-export const RecordPageSchema = z
-  .object({
-    items: z.array(RecordViewSchema),
-    nextCursor: z.string().nullable(),
-    hasMore: z.boolean(),
-  })
-  .strict();
-export type RecordPage = z.infer<typeof RecordPageSchema>;
+export type RecordPage = {
+  items: RecordView[];
+  nextCursor: string | null;
+  hasMore: boolean;
+};

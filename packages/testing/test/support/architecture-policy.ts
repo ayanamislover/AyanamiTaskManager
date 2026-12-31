@@ -49,7 +49,7 @@ export const DEFAULT_WORKSPACE_DEPENDENCIES: Readonly<Record<string, readonly st
     "@ayanami-task/sync-protocol",
     "@ayanami-task/ui",
   ],
-  "@ayanami-task/protocol": ["@ayanami-task/errors"],
+  "@ayanami-task/protocol": [],
   "@ayanami-task/relay": [],
   "@ayanami-task/sync-protocol": [],
   "@ayanami-task/testing": [],

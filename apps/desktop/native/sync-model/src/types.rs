@@ -8,7 +8,6 @@
 //! Fact  = { unit, r: Rev, row: Map<Col, Value> }                       // A
 //! Tx    = { stream: (site, inc), q, hlc, ltx, ops, ev: [EventId] }
 //! Raw   = { heads, acts, facts, events }
-//! Cov   = Map<Stream, (p, x)>
 //! ```
 
 use serde_json::{Map, Value};
@@ -172,12 +171,3 @@ pub fn kind(t: &str) -> Option<(Kind, bool)> {
         _ => return None,
     })
 }
-
-/// 覆盖向量的一项：前缀 `p` 与例外 `x`。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CovEntry {
-    pub p: u64,
-    pub x: BTreeSet<u64>,
-}
-
-pub type Cov = BTreeMap<Stream, CovEntry>;

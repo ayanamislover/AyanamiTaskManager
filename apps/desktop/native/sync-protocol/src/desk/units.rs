@@ -16,7 +16,7 @@ pub enum Merge {
     A,
 }
 
-/// §4 的全部单元：`(代码, 合并方式, 可编号)`。可编号的 L 单元在 op 与分区里带 `cr`（§2.5、§6.7）。
+/// §4 的全部单元：`(代码, 合并方式, 可编号)`。可编号的 L 单元在 op 里带 `cr`（§2.5、§6.7）。
 pub const UNIT_TYPES: &[(&str, Merge, bool)] = &[
     ("prj", Merge::L, false),
     ("obj", Merge::L, true),
@@ -42,9 +42,6 @@ pub const UNIT_TYPES: &[(&str, Merge, bool)] = &[
     ("ack", Merge::A, false),
     ("ali", Merge::A, false),
 ];
-
-/// 分区的伪类型（§5.10）。
-pub const PSEUDO_TYPES: &[&str] = &["$conf", "$vers", "$hev"];
 
 /// 单元类型的合并方式与是否可编号；不认识的代码 `None`。
 pub fn unit_type(t: &str) -> Option<(Merge, bool)> {

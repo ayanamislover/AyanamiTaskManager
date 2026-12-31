@@ -75,11 +75,6 @@ export class SpaceStore {
     return projectHash(this.keys, code);
   }
 
-  /** 让缓存忘掉某个键（例如变更流里看到别的设备删除了它）。 */
-  forget(key: string): void {
-    this.#revisions.delete(key);
-  }
-
   async #put(key: string, data: unknown): Promise<number> {
     const expected = this.#revisions.get(key) ?? 0;
     try {
@@ -219,10 +214,6 @@ export class SpaceStore {
     await this.writeObject(projectKey(this.spaceId, hash), ProjectDocSchema.parse(doc));
   }
 
-  async deleteProject(hash: string): Promise<void> {
-    await this.deleteObject(projectKey(this.spaceId, hash));
-  }
-
   /** 手机发命令：生成命令 ID 并以「新建」写入（ID 唯一，不会覆盖别人的命令）。 */
   async sendCommand(
     device: { id: string; name: string },
@@ -269,9 +260,5 @@ export class SpaceStore {
 
   readRevoked(): Promise<RevokedDoc | null> {
     return this.readObject(revokedKey(this.spaceId), RevokedDocSchema);
-  }
-
-  async writeRevoked(doc: RevokedDoc): Promise<void> {
-    await this.writeObject(revokedKey(this.spaceId), RevokedDocSchema.parse(doc));
   }
 }

@@ -609,7 +609,7 @@ fn knowledge_entries_keep_the_origin_id_and_append_revisions() {
 }
 
 #[test]
-fn an_external_mirror_is_staged_until_its_block_arrives_unless_already_owned() {
+fn an_external_mirror_is_staged_until_its_block_arrives() {
     let mut a = machine("block-a", 1);
     // 大镜像外置（§5.11）：描述超过 160 KiB。
     let big = "x".repeat(170 * 1024);
@@ -636,6 +636,47 @@ fn an_external_mirror_is_staged_until_its_block_arrives_unless_already_owned() {
     assert_eq!(
         count(&b, "SELECT length(description) FROM objectives"),
         170 * 1024
+    );
+    assert_eq!(heads(&a), heads(&b));
+}
+
+/// 缺块的那个版本已经被更新的版本取代：不再等它，同一条记录里读得出的部分照样落库。
+#[test]
+fn a_missing_block_is_not_waited_for_once_a_newer_version_is_here() {
+    let mut a = machine("superseded-a", 1);
+    let big = "x".repeat(170 * 1024);
+    write(
+        &mut a,
+        &format!(
+            "INSERT INTO objectives (project_id, id, local_no, title, description, status, created_at, updated_at)
+               VALUES ('{P}', 'BIG', 1, 'o', '{big}', 'ACTIVE', '{T}', '{T}'),
+                      ('{P}', 'SMALL', 2, 'readable', '', 'ACTIVE', '{T}', '{T}');"
+        ),
+    );
+    write(
+        &mut a,
+        "UPDATE objectives SET description = 'short' WHERE id = 'BIG'",
+    );
+    let mut all = sent(&a);
+    let (stream, newer) = all.remove(1);
+    let (_, inc) = all.remove(0);
+    let lost = Incoming {
+        blocks: vec![None; inc.blocks.len()],
+        rec: inc.rec,
+    };
+    let mut b = machine("superseded-b", 2);
+    let r = deliver(&mut b, &[(stream.clone(), lost)], &ctx());
+    assert_eq!((r.applied, r.staged), (0, 1));
+    assert_eq!(count(&b, "SELECT count(*) FROM objectives"), 0);
+    deliver(&mut b, &[(stream, newer)], &ctx());
+    assert_eq!(
+        count(
+            &b,
+            "SELECT count(*) FROM objectives WHERE description = 'short' OR title = 'readable'"
+        ),
+        2,
+        "{:?}",
+        inbox(&b)
     );
     assert_eq!(heads(&a), heads(&b));
 }

@@ -14,8 +14,7 @@ const operations = (
   ).map(({ operation, label }) => [operation, label]);
 
 describe("canonical WorkItem UI actions", () => {
-  // 按钮文字来自目录 `tasks.operations` / `tasks.operationsByStatus`（ADR-018 第 1 节），
-  // 不读 protocol 的 `ui.label`；中文结果与迁移前逐条相同。
+  // 按钮文字来自目录 `tasks.operations` / `tasks.operationsByStatus`（ADR-018 第 1 节）。
   it("projects status-specific labels and availability from the registry", () => {
     expect(operations("BACKLOG")).toEqual([
       ["start", "开始"],

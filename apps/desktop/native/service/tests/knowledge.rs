@@ -669,7 +669,7 @@ impl World {
     }
 }
 
-/// A2：转换来的 knowledge-v1 回执（用 2.x 运行环境与 zod schema 生成的向量）按旧算法比对：同一请求重放，
+/// A2：转换来的 knowledge-v1 回执（2.x 生成的向量，已冻结）按旧算法比对：同一请求重放，
 /// 不同请求冲突；Agent 的旧键经 lineage 找到。
 #[test]
 fn a2_converted_receipts_replay() {

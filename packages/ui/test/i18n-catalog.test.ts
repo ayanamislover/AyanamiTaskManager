@@ -120,7 +120,7 @@ describe("中英目录一致", () => {
     }
   });
 
-  it("packages/ui/src 不读协议层的中文叫法：不导入 *_LABELS，不读 .ui.label / .labelByStatus", () => {
+  it("packages/ui/src 不读协议层的中文叫法：不导入 *_LABELS", () => {
     const offenders: string[] = [];
     for (const file of scanFiles()) {
       if (!file.startsWith("packages/ui/src/")) continue;
@@ -128,20 +128,15 @@ describe("中英目录一致", () => {
       if (/import[^;]*\b[A-Z][A-Z0-9_]*_LABELS\b[^;]*from/u.test(source)) {
         offenders.push(`${file}: imports *_LABELS`);
       }
-      if (/\.ui\??\.label\b|\.labelByStatus\b/u.test(source)) {
-        offenders.push(`${file}: reads an operation label`);
-      }
     }
     expect(offenders).toEqual([]);
   });
 
-  it("阳性对照：*_LABELS 导入与 .ui.label 读取的写法确实会被认出来", () => {
+  it("阳性对照：*_LABELS 导入的写法确实会被认出来", () => {
     expect(
       /import[^;]*\b[A-Z][A-Z0-9_]*_LABELS\b[^;]*from/u.test(
         'import { WORK_ITEM_STATUS_LABELS } from "@ayanami-task/protocol";',
       ),
     ).toBe(true);
-    expect(/\.ui\??\.label\b|\.labelByStatus\b/u.test("definition.ui.label")).toBe(true);
-    expect(/\.ui\??\.label\b|\.labelByStatus\b/u.test("definition.labelByStatus[s]")).toBe(true);
   });
 });
