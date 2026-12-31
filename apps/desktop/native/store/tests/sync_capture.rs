@@ -665,6 +665,46 @@ fn a_failed_flush_latches_until_rollback() {
     assert_eq!(outbox(&c).len(), 1);
 }
 
+/// 写入超时、flush 做到一半被中断：事务要是已经被 SQLite 滚掉，失败不留给下一个事务；没滚掉的照样锁存。
+#[test]
+fn an_interrupted_flush_does_not_spoil_the_next_transaction() {
+    let mut c = synced("latch-interrupted");
+    let (mut gone, mut kept) = (0, 0);
+    for steps in 1.. {
+        let tx = c.transaction().unwrap();
+        tx.execute("UPDATE work_items SET title = 'x' WHERE id = 'W1'", [])
+            .unwrap();
+        let mut left = steps;
+        tx.progress_handler(
+            1,
+            Some(move || {
+                left -= 1;
+                left <= 0
+            }),
+        )
+        .unwrap();
+        let out = sync::flush(&tx);
+        tx.progress_handler(0, None::<fn() -> bool>).unwrap();
+        if out.is_ok() {
+            break;
+        }
+        let failed = sync_hooks::of(&tx).unwrap().has_failed();
+        assert_eq!(failed, !tx.is_autocommit(), "after {steps} steps");
+        *(if failed { &mut kept } else { &mut gone }) += 1;
+        drop(tx);
+        let tx = c.transaction().unwrap();
+        tx.execute("UPDATE work_items SET version = 7 WHERE id = 'W1'", [])
+            .unwrap();
+        sync::flush(&tx).unwrap();
+        assert!(!sync_hooks::of(&tx).unwrap().has_tx_state());
+        tx.commit().unwrap();
+    }
+    assert!(gone > 0 && kept > 0, "{gone} rolled back, {kept} latched");
+    assert!(outbox(&c).is_empty());
+    write(&mut c, "UPDATE work_items SET title = 'y' WHERE id = 'W1'");
+    assert_eq!(outbox(&c).len(), 1);
+}
+
 /// 投影失败也锁存：捕获已经落库、标志已清，提交仍要被否决。
 #[test]
 fn a_failing_projector_latches_too() {

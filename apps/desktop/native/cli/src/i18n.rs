@@ -845,10 +845,10 @@ pub const RECOVER_NEXT: Text = Text::new(
 pub fn recover_numbering(gap: i64) -> String {
     match current() {
         Lang::ZhCn => {
-            format!("原来的库读不出，不知道编号用到了哪里：之后的编号跳过 {gap} 个，不会和用过的重")
+            format!("原来的库读不出，不知道编号用到了哪里：之后的编号跳过 {gap} 个，避开可能用过的")
         }
         Lang::En => format!(
-            "The old database couldn't be read, so the last numbers used are unknown: new numbers skip {gap} and never repeat one"
+            "The old database couldn't be read, so the last numbers used are unknown: new numbers skip {gap} to stay clear of ones already used"
         ),
     }
 }

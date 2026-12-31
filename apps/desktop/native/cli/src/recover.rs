@@ -211,7 +211,7 @@ pub fn run(out: Out, r: Request) -> i32 {
                 "next": i18n::RECOVER_NEXT.get(),
             });
             if done.ledgers_lost {
-                value["numbering"] = i18n::recover_numbering(recover::NUMBER_GAP).into();
+                value["numbering"] = i18n::recover_numbering(done.skipped).into();
             }
             show(out, &value, None);
             OK

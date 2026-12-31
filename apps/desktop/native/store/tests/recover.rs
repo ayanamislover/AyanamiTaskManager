@@ -55,6 +55,7 @@ fn world(name: &str) -> World {
                    (1, 'PROJECT', 'PA', 'CREATED', 'EA', '{T0}'), (2, 'KNOWLEDGE', 'KDB', 'CREATED', 'EK', '{T0}');
                  INSERT INTO projects (id, code, name, lifecycle, health, meta_version, scope_gen, epoch, created_at, updated_at)
                    VALUES ('PA', 'ATM', '任务管理', 'ACTIVE', 'ON_TRACK', 0, 1, 'EA', '{T0}', '{T0}');
+                 INSERT INTO counters (project_id, name, next_value) VALUES ('PA', 'work_item', 5);
                  INSERT INTO knowledge_meta (singleton, database_id, generation, sequence, scope_gen) VALUES (1, 'KDB', 'KG', 0, 2);
                  INSERT INTO sync_state (singleton, v, enabled, app_id, device_id, device_name, cursor, updated_at)
                    VALUES (1, 1, 1, 'app', 'dev', '电脑', 'C-before', '{T0}');
@@ -373,6 +374,41 @@ fn a_corrupt_store_is_recovered_and_the_ledgers_are_marked_lost() {
         "the sync cursor is reset for the cursor rescue"
     );
     assert_eq!(strings(&c, "SELECT lost_before FROM dispatch_meta"), [T2]);
+}
+
+/// 库一再读不出，每次都用同一份备份，或者换着用中间做的那份恢复：之后发的编号不会回到以前各次发过的那几段里。一次恢复
+/// 做到一半再续做，只算一次。
+#[test]
+fn recovering_again_does_not_go_back_to_numbers_given_out_before() {
+    for step in [None, Some(Step::Staged), Some(Step::Quarantined)] {
+        let w = world(&format!("again-{step:?}"));
+        let recovered = |at: &str, backup: &str| -> i64 {
+            std::fs::write(w.layout.database(), b"not a database").unwrap();
+            let o = RecoverOptions { at, ..options() };
+            if let Some(step) = step {
+                recover::recover_with(&w.layout, backup, o, &mut |s| s != step).unwrap_err();
+            }
+            let r = recover::recover(&w.layout, backup, o).unwrap();
+            let next: i64 = open(&w.layout)
+                .query_row("SELECT next_value FROM counters", [], |r| r.get(0))
+                .unwrap();
+            assert!(r.skipped > 0 && r.skipped < next);
+            next
+        };
+        let first = recovered(T2, &w.backup);
+        let store = Store::open(&w.layout.database(), Config::default()).unwrap();
+        let between = create_backup(&store, &w.layout.root.join("backups"), "MANUAL", T2)
+            .unwrap()
+            .id;
+        drop(store);
+        let after = [
+            first,
+            recovered("2026-10-04T00:00:00.000Z", &w.backup),
+            recovered("2026-10-05T00:00:00.000Z", &between),
+            recovered("2026-10-06T00:00:00.000Z", &w.backup),
+        ];
+        assert_eq!(after, [1005, 2005, 5005, 8005], "{step:?}");
+    }
 }
 
 #[test]

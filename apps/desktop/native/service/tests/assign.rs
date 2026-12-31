@@ -6,6 +6,7 @@ mod support;
 use atm_domain::error::ErrorCode;
 use atm_domain::evidence::{Evidence, EvidenceKind};
 use atm_domain::gate::ChecklistStatus;
+use atm_domain::principal::{JobId, Principal};
 use atm_domain::work::Operation;
 use atm_service::memory::ProgressRequest;
 use atm_service::read::{BriefRequest, ReconcileRequest, TaskListRequest};
@@ -1064,6 +1065,11 @@ fn work_on_a_subtask_brings_back_a_parent_shelved_on_the_other_computer() {
         (21, "claim", 0),
         (26, "ticks the checklist", 0),
         (13, "user replies", 0),
+        // 本来就是这个状态，又报了一次。
+        (11, "block with a note", 0),
+        (12, "wait_user", 0),
+        (22, "verify with a note", 0),
+        (23, "wait_agent", 0),
         (14, "complete with a note", 1),
         (15, "complete, ticking its checklist", 1),
         (30, "ends, begins again", 1),
@@ -1095,6 +1101,9 @@ fn work_on_a_subtask_brings_back_a_parent_shelved_on_the_other_computer() {
                 .unwrap();
         let mut keys = vec![made.result["items"][0]["key"].as_str().unwrap().to_owned()];
         patch(&p2.a, &s, p(&keys[0], Operation::Start));
+        if matches!(what, 11 | 12 | 22 | 23) {
+            act(&p2.a, &mut s, "claude", &mut keys, (0, 0, what)).unwrap();
+        }
         p2.sync();
         let req = ShelveRequest {
             task_key: parent.clone(),
@@ -1120,6 +1129,120 @@ fn work_on_a_subtask_brings_back_a_parent_shelved_on_the_other_computer() {
             };
             // 它自己动了，总是回来的。
             assert_eq!((left(&parent), left(&keys[0])), (stays, 0), "{name}");
+        }
+    }
+}
+
+/// 在一台（B）上搁置上层，另一台（A）正在做的子任务不跟着收走，原来怎样还怎样：在不在做只有 A 知道，B 看到的租约十分钟就
+/// 过期了，断着的时候连开了工都不知道。直接搁置它自己的、领着它的会话已经断了的，照样搁置。
+#[test]
+fn shelving_a_parent_leaves_what_the_other_computer_is_working_on() {
+    const ASIDE: &str = "2099-01-01";
+    const PARENT: &str = "2099-02-02";
+    // 情形，和之后 `busy` 搁到哪天（没搁置是 `None`）。
+    for (case, busy_until) in [
+        ("connected", None),
+        ("apart", None),
+        ("apart, and moved to another plan on A", None),
+        ("its session is gone", Some(PARENT)),
+        ("itself", Some(PARENT)),
+        ("already aside", Some(ASIDE)),
+        (
+            "already aside, the parent is due before A hears",
+            Some(ASIDE),
+        ),
+        ("put aside on A afterwards", Some(ASIDE)),
+        ("held by a session of B that is gone", Some(PARENT)),
+    ] {
+        let p2 = pair("as-shelve-busy");
+        let holder = if case.contains("of B") { &p2.b } else { &p2.a };
+        let parent = p2.a.task("上层");
+        let under = |title: &str| {
+            let item = CreateItem {
+                parent_key: Some(parent.clone()),
+                ..item(title)
+            };
+            let made = p2.a.create_as(&agent(), Some("S1"), vec![item]).unwrap();
+            made.result["items"][0]["key"].as_str().unwrap().to_owned()
+        };
+        let (busy, idle) = (under("正在做"), under("没人做"));
+        p2.sync();
+        let s = begin(holder, "claude");
+        patch(holder, &s, p(&busy, Operation::Start));
+        let shelve = |w: &World, key: &str, until: &str| {
+            let req = ShelveRequest {
+                task_key: key.into(),
+                shelve: true,
+                until: Some(until.into()),
+                note: None,
+            };
+            w.svc
+                .shelve_work_item(&user(), &w.target(None), req)
+                .unwrap();
+        };
+        if case.starts_with("already aside") {
+            shelve(&p2.a, &busy, ASIDE);
+        }
+        if case.contains("moved") {
+            let mut item = p(&busy, Operation::Edit).version(p2.a.version(&busy));
+            item.edit.parent_key = Some(Some(p2.a.task("另一个计划")));
+            patch(&p2.a, &s, item);
+        }
+        if !case.starts_with("apart") {
+            p2.sync();
+            lease_ran_out(&p2.b, &busy);
+        }
+        if case.ends_with("gone") {
+            holder.exec(&format!(
+                "UPDATE agent_sessions SET connection_state = 'OFFLINE' WHERE id = '{s}'"
+            ));
+        }
+        let itself = case == "itself";
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        shelve(&p2.b, if itself { &busy } else { &parent }, PARENT);
+        if case.contains("afterwards") {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            shelve(&p2.a, &busy, ASIDE);
+        }
+        let due = case.contains("due");
+        if due {
+            // 日子到了：只把 B 上的日期拨到过去，不算一次修改。
+            p2.b.exec(
+                "INSERT INTO sync_applying VALUES (1);
+                 UPDATE work_item_shelf SET until = '2000-01-01';
+                 DELETE FROM sync_applying;",
+            );
+            let job = Principal::system_job(JobId::StartupRecover);
+            assert_eq!(p2.b.svc.wake_due(&job).unwrap()["PA"], 3);
+        }
+        p2.sync();
+        p2.sync();
+        let above = (!itself && !due).then_some(PARENT);
+        let state = |w: &World| {
+            [&parent, &idle, &busy].map(|key| {
+                w.scalar(&format!(
+                    "SELECT (SELECT until FROM work_item_shelf s WHERE s.work_item_id = '{}' AND s.state = 'SHELVED')",
+                    w.col(key, "id").as_str().unwrap()
+                ))
+            })
+        };
+        // 两边连版本也一样：收到的不比自己的新，就不再说一遍。
+        let version = |w: &World| {
+            w.scalar(&format!(
+                "SELECT (SELECT rev FROM sync_heads WHERE unit_key = 'shf|\"{}\"')",
+                w.col(&busy, "id").as_str().unwrap()
+            ))
+        };
+        for w in [&p2.a, &p2.b] {
+            assert_eq!(
+                state(w),
+                [above, above, busy_until].map(|u| json!(u)),
+                "{case}"
+            );
+        }
+        assert_eq!(version(&p2.a), version(&p2.b), "{case}");
+        if busy_until.is_none() {
+            assert_eq!(brief(&p2.a, &s)["own"], json!([busy]), "{case}");
         }
     }
 }
@@ -2028,6 +2151,12 @@ fn shelving_on_two_computers_behaves_like_on_one() {
     let status = |w: &World| {
         w.scalar("SELECT json_group_array(title || status) FROM (SELECT title, status FROM work_items ORDER BY title)")
     };
+    let ended = |w: &World| {
+        w.scalar(
+            "SELECT json_group_array(local_no) FROM (SELECT local_no FROM work_items
+               WHERE status IN ('DONE', 'CANCELLED') ORDER BY local_no)",
+        )
+    };
     let sorted = |v: Value| {
         let mut rows: Vec<String> = serde_json::from_str::<Vec<Value>>(v.as_str().unwrap())
             .unwrap()
@@ -2068,6 +2197,8 @@ fn shelving_on_two_computers_behaves_like_on_one() {
         let mut alone = [begin(&one, who[0]), begin(&one, who[1])];
         two.sync();
         let mut story = Vec::new();
+        // 手里有活的时候，另一台断着线搁置过东西，这台还不知道。
+        let mut blind = [false; 2];
         for step in 0..18 {
             std::thread::sleep(std::time::Duration::from_millis(3));
             let me = usize::from(roll(2) == 1);
@@ -2075,29 +2206,34 @@ fn shelving_on_two_computers_behaves_like_on_one() {
             let what = roll(30);
             // 只在建项目的那台建任务，两边的 key 才一样。
             let me = if what == 19 { 0 } else { me };
-            // 搁置跳过在线会话正领着的任务，回复按提问的会话在不在线放回去；另一台的会话在不在线这台看不见，它领着东西时
-            // 不比这两样。
-            let other = &alone[1 - me];
-            if ((3..=6).contains(&what) || what == 13)
-                && one.count(&format!(
-                    "SELECT count(*) FROM work_items WHERE claimed_by_session_id = '{other}'"
+            let holds = |session: &str| {
+                one.count(&format!(
+                    "SELECT count(*) FROM work_items WHERE claimed_by_session_id = '{session}'"
                 )) > 0
-            {
+            };
+            // 回复按提问的会话在不在线放回去；另一台的会话在不在线这台看不见，它领着东西时不比。
+            if what == 13 && holds(&alone[1 - me]) {
                 continue;
             }
+            let w = if me == 0 { &two.a } else { &two.b };
+            let shelves = (3..=6).contains(&what);
             // 做什么取决于看得见什么的（整条线里有哪些、哪些做完了、搁置着没有）先连上再做，不然两边本来就不该一样。
-            let depends = matches!(what, 7 | 14 | 15 | 18..=20);
+            let depends = matches!(what, 7 | 14 | 15 | 18..=20)
+                || (shelves && ended(w) != ended(&one))
+                || (what >= 28 && blind[me]);
             if depends {
                 two.sync();
                 two.sync();
             }
-            let w = if me == 0 { &two.a } else { &two.b };
             let there = act(w, &mut here[me], who[me], &mut keys, (step, which, what));
             let single = act(&one, &mut alone[me], who[me], &mut own, (step, which, what));
             let connected = run % 2 == 0 || depends || roll(3) == 0;
             if connected {
                 two.sync();
                 two.sync();
+                blind = [false; 2];
+            } else if shelves && there.is_ok() {
+                blind[1 - me] |= holds(&alone[1 - me]);
             }
             match (&there, &single) {
                 (Ok(name), Ok(_)) => {

@@ -335,6 +335,37 @@ fn stays_shelved_when_published(items: usize, parts: i64) {
     }
 }
 
+/// 重新发布的搁置不带事件，看不出直接搁置的是哪一个：照对方的，这台有会话正在做的也一样，那边再写一笔就回来。
+#[test]
+fn shelving_that_arrives_without_its_event_is_taken_as_it_is() {
+    let (mut a, mut b) = pair("shelf-no-event");
+    write(
+        &mut a,
+        "INSERT INTO agents (project_id, id, display_name, client_kind, created_at, updated_at)
+           VALUES ('P1', 'claude', 'Claude', 'cli', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');
+         INSERT INTO agent_sessions (project_id, id, agent_id, role, work_state, connection_state, started_at, updated_at)
+           VALUES ('P1', 'SA', 'claude', 'PRIMARY', 'WORKING', 'ONLINE', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');
+         INSERT INTO work_items (project_id, id, local_no, objective_id, parent_id, type, title, status, priority, claimed_by_session_id, created_at, updated_at)
+           VALUES ('P1', 'W2', 2, 'O1', 'W1', 'TASK', 'u', 'IN_PROGRESS', 'NORMAL', 'SA', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');",
+    );
+    settle(&mut a, &mut b);
+    write(
+        &mut b,
+        "INSERT INTO work_item_shelf (project_id, work_item_id, state, source, at)
+           SELECT 'P1', id, 'SHELVED', 'USER', '2026-12-10T00:00:00.000Z' FROM work_items",
+    );
+    settle(&mut a, &mut b);
+    for c in [&a, &b] {
+        let left = "SELECT count(*) FROM work_item_shelf WHERE state = 'SHELVED'";
+        assert_eq!(count(c, left), 2);
+    }
+    progress(&mut a, "PB", "W2", Some(WORKED));
+    settle(&mut a, &mut b);
+    for c in [&a, &b] {
+        assert_eq!(count(c, "SELECT count(*) FROM work_item_shelf"), 0);
+    }
+}
+
 /// 第一次连上：任务、进展、搁置一起过来，先后怎么排都还是搁置着的，也不往回发东西。
 #[test]
 fn shelved_tasks_arrive_shelved_on_a_new_computer() {

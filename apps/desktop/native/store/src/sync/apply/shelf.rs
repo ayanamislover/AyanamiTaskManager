@@ -7,6 +7,8 @@
 //!
 //! 「回来」要告诉另一台，版本时间是那次动静的时间，不是收到它的时间：那边在这之后又搁置过的话，后来的那次才算数。
 //! 程序自己搁置的不会压过另一台的动静，见 `plan.rs` 的 `after_news`。
+//!
+//! 搁置一个任务时，下面有在线会话正领着的不跟着。会话在不在线只有它那台知道，所以由那台在收到搁置时留下来（[`busy`]）。
 
 use atm_sync_protocol::desk::ids::{Hlc, Rev};
 use atm_sync_protocol::desk::record::{OpKind, Row, TxRecord};
@@ -41,11 +43,54 @@ pub(super) fn put(
     Ok(())
 }
 
+/// 这台上的会话正在做、却跟着上层一起搁置了的：任务，那次搁置的版本时间，这台上原来的搁置行。
+type Busy = (String, Hlc, Option<Map<String, Value>>);
+
+/// 落库之前调用。直接搁置的是哪一个看事件，它自己不算；程序自己搁置的，事件说的是整个项目。重新发布的历史不带事件，照
+/// 对方的。
+pub(super) fn busy(view: &View<'_>, rec: &TxRecord) -> rusqlite::Result<Vec<Busy>> {
+    let Some(event) = rec.ev.iter().find(|e| e["type"] == "work.shelved") else {
+        return Ok(Vec::new());
+    };
+    let mut held = view.conn.prepare_cached(
+        "SELECT CASE WHEN h.state IS NOT NULL
+                THEN json_object('state', h.state, 'source', h.source, 'at', h.at, 'until', h.until) END
+           FROM work_items w
+           JOIN agent_sessions s ON s.project_id = w.project_id AND s.id = w.claimed_by_session_id
+             AND s.connection_state = 'ONLINE' AND s.origin_site IS NULL
+           LEFT JOIN work_item_shelf h ON h.project_id = w.project_id AND h.work_item_id = w.id
+          WHERE w.project_id = ?1 AND w.id = ?2",
+    )?;
+    let mut busy = Vec::new();
+    for op in rec.ops.iter().filter(|o| o.t == "shf") {
+        let (OpKind::L { r, .. }, Some(task)) = (&op.kind, op.id.as_str()) else {
+            continue;
+        };
+        let row: Option<Option<String>> = held
+            .query_row([view.project.as_str(), task], |r| r.get(0))
+            .optional()?;
+        if let Some(row) = row
+            && event["aggregate_id"] != op.id
+        {
+            let row = row
+                .map(|row| serde_json::from_str(&row))
+                .transpose()
+                .map_err(|e| super::super::internal("SYNC_STATE", format!("shf|{task}：{e}")))?;
+            busy.push((task.to_owned(), r.hlc, row));
+        }
+    }
+    Ok(busy)
+}
+
 /// 落库之后调用（还拿着 `sync_applying`）：被触发器删掉的，该留的放回去；返回真该回来的任务与那次动静的时间，由调用方
-/// 标脏告诉另一台。
+/// 标脏告诉另一台。`busy` 照原来的样子放回去，同样告诉另一台。
 ///
 /// 和搁置在同一笔里过来的动静，对方搁置时都知道：照对方的，留着。
-pub(super) fn settle(view: &View<'_>, rec: &TxRecord) -> rusqlite::Result<Vec<(String, Hlc)>> {
+pub(super) fn settle(
+    view: &View<'_>,
+    rec: &TxRecord,
+    busy: Vec<Busy>,
+) -> rusqlite::Result<Vec<(String, Hlc)>> {
     let moved = moved(view, rec)?;
     for task in &moved.unseen {
         put(view.conn, &view.project, task, None)?;
@@ -76,6 +121,11 @@ pub(super) fn settle(view: &View<'_>, rec: &TxRecord) -> rusqlite::Result<Vec<(S
                 put(view.conn, &view.project, &task, Some(&row))?;
             }
         }
+    }
+    for (task, shelved, row) in busy {
+        put(view.conn, &view.project, &task, row.as_ref())?;
+        // 后面第二格：第一格留给那次搁置到日子自己回来（`after_news`），它不算新的决定。
+        woken.push((task, Hlc(shelved.0 + 2)));
     }
     Ok(woken)
 }
@@ -149,14 +199,21 @@ fn moved(view: &View<'_>, rec: &TxRecord) -> rusqlite::Result<Moved> {
     })
 }
 
-/// 开了工、单独记过进度（事件带 `worked`）、收到用户回复的任务，看写入方的事件。收工留的话也带 `worked`，但在写的那台
+/// 开了工、受阻、等待、送验、单独记过进度（事件带 `worked`）、收到用户回复的任务，看写入方的事件：状态本来就是那样、
+/// 又报了一次的，任务上没有变化可看。收工留的话也带 `worked`，但在写的那台
 /// 上层没有因此回来。重新发布的历史进展不带事件，不算。
 fn worked(rec: &TxRecord) -> impl Iterator<Item = &str> {
     let leaving = rec.ev.iter().any(|e| e["type"] == "agent.left");
     rec.ev
         .iter()
         .filter(move |e| match e["type"].as_str() {
-            Some("work.started" | "work.replied") => true,
+            Some(
+                "work.started"
+                | "work.blocked"
+                | "work.waiting"
+                | "work.verification_requested"
+                | "work.replied",
+            ) => true,
             _ => !leaving && e["payload"]["worked"] == true,
         })
         .filter_map(|e| e["aggregate_id"].as_str())
