@@ -188,12 +188,17 @@ impl Manifest {
             Value::Object(m) => m,
             _ => return None,
         };
+        // 半途的转换靠它认出来，不当成没做完的全新安装丢掉：没有这一项、或不是字符串与 null，就是损坏。
+        let source_root = match rest.remove("source_root")? {
+            Value::Null => None,
+            v => Some(text(&v)?),
+        };
         let mut take = |k: &str| rest.remove(k).and_then(|v| text(&v));
         Some(Manifest {
             // generation 拼进 `N\staging\<g>`：不是单独一层就按损坏处理（W4i peer r3 P1-01）。
             generation: take("generation").filter(|g| is_path_name(g))?,
             phase: Phase::parse(&take("phase")?)?,
-            source_root: take("source_root"),
+            source_root,
             published_at: take("published_at"),
             failure: take("failure"),
             rest,

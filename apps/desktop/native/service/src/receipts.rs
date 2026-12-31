@@ -174,8 +174,9 @@ pub enum Verdict {
     },
 }
 
-const COLUMNS: &str =
-    "receipt_id, ns_kind, ns_id, operation, fingerprint, receipt_json, tombstoned_by_gen";
+/// 2.x 转换来的行没有可比的指纹：有几种 operation 的旧指纹与现在的恰好相同，也不算同一个请求。
+const COLUMNS: &str = "receipt_id, ns_kind, ns_id, operation,
+    CASE fp_family WHEN 'canon-v2' THEN fingerprint ELSE '' END, receipt_json, tombstoned_by_gen";
 
 fn row(r: &rusqlite::Row<'_>, via: Option<&str>, exact: bool) -> rusqlite::Result<Candidate> {
     Ok(Candidate {

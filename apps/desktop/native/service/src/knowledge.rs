@@ -391,11 +391,8 @@ fn save_revision(
     Ok(receipt(&id, &revision_id, version, archived))
 }
 
-/// 回执 → 条目：v2 回执按原修订展开，version / archived 取回执里的值；2.x 的旧格式回执本身就是条目。
+/// 回执 → 条目：按原修订展开，version / archived 取回执里的值。
 fn expand(tx: &Transaction<'_>, r: &Value) -> Result<Value, DomainError> {
-    if r["format"] != RECEIPT_FORMAT {
-        return Ok(r.clone());
-    }
     let (id, revision_id) = (
         r["id"].as_str().unwrap_or_default(),
         r["revisionId"].as_str().unwrap_or_default(),

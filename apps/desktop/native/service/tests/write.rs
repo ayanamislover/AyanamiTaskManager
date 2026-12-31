@@ -604,7 +604,6 @@ fn a_successor_retrying_its_predecessors_write_replays_it() {
     let w = world("lineage-successor");
     let first = write(&w, &agent(), record(Some("S0"), "x", "a"), "a").unwrap();
     let before = snapshot(&w);
-    // 指纹里带作者：只有按原作者（S0）重建才匹配。
     for s in ["S1", "S2"] {
         let again = write(&w, &agent(), record(Some(s), "x", "a"), "a").unwrap();
         assert!(again.replayed, "{s}");
@@ -735,7 +734,8 @@ fn converted_rows_are_never_replayed() {
             legacy_class: Some("AGENT"),
             operation: "record.create",
             family: "kernel-v1",
-            fingerprint: "0".repeat(64),
+            // 与下面那个请求的指纹相同，也不重放。
+            fingerprint: canon("a"),
             receipt: "{}",
             actor_session: Some("S0"),
             generation: Some(1),
@@ -749,7 +749,7 @@ fn converted_rows_are_never_replayed() {
             legacy_key: Some("uop"),
             operation: "*",
             family: "knowledge-v1",
-            fingerprint: "0".repeat(64),
+            fingerprint: canon("K"),
             receipt: "{}",
             generation: Some(3),
             ..Raw::default()

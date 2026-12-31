@@ -100,6 +100,29 @@ fn what_a_conversion_recorded_survives_a_rewrite() {
     assert_eq!(got, want);
 }
 
+/// `source_root` 缺了或不是字符串：不当成没做完的全新安装，暂存里的半成品不丢。
+#[test]
+fn an_attempt_whose_source_is_unknown_is_not_thrown_away() {
+    let layout = Layout::new(dir("no-source"));
+    cv::fresh_install(&layout, G, T).unwrap();
+    std::fs::remove_dir_all(layout.data()).unwrap();
+    std::fs::create_dir_all(layout.staging(G)).unwrap();
+    for (source, restart) in [("null", true), ("7", false), ("", false)] {
+        let source = match source {
+            "" => String::new(),
+            v => format!(r#","source_root":{v}"#),
+        };
+        let manifest = format!(r#"{{"generation":"{G}","phase":"IMPORT"{source}}}"#);
+        std::fs::write(layout.manifest(), manifest).unwrap();
+        let startup = cv::decide(&layout, false);
+        assert_eq!(
+            matches!(startup, Startup::Restart { .. }),
+            restart,
+            "{source}: {startup:?}"
+        );
+    }
+}
+
 /// 2.x 没有 Mac 版：Finder 打开过旧根、留下 `.DS_Store`，不等于有 2.x 的数据。
 #[test]
 #[cfg(not(windows))]
