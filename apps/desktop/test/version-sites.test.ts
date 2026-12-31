@@ -19,9 +19,8 @@ const currentVersion = JSON.parse(readFileSync(join(root, "package.json"), "utf8
   .version as string;
 
 describe("版本号站点清单", () => {
-  // 漏改一处版本号，Squirrel 会拿同名不同哈希的包当升级处理，装出来的还是旧版。
   it("清单里每个文件都确实含有当前版本号", () => {
-    // 3.x 的版本只有 package.json 一个来源（外加用户指南里写给人看的那一处）。
+    // 版本只有 package.json 一个来源（外加用户指南里写给人看的那一处）。
     expect([...VERSIONED_FILES]).toEqual(["package.json", "docs/user-guide.md"]);
     expect(currentVersion).toMatch(/^\d+\.\d+\.\d+$/u);
     const missing = VERSIONED_FILES.filter(
@@ -30,17 +29,11 @@ describe("版本号站点清单", () => {
     expect(missing).toEqual([]);
   });
 
-  // 升版把用户指南里的当前版本号整篇替换：写死的旧版本（例如最后一个能转换 2.x 数据的版本）写进来会被改错，
-  // 那些说明放在 docs/troubleshooting.md。
+  // 升版把用户指南里的当前版本号整篇替换：写死的别的版本号写进来会被改错。
   it("用户指南里只有「当前版本」那一处版本号", () => {
     const guide = readFileSync(join(root, "docs/user-guide.md"), "utf8");
     expect(guide.split(currentVersion)).toHaveLength(2);
     expect(guide).toContain(`（当前版本 ${currentVersion}）`);
-  });
-
-  // 3.x 的 install-state `is_v3`：主版本 ≥ 3。2.0.0 的候选装上去会被当成 2.x（升级、保活都按它分支）。
-  it("当前产品版本是 3.x", () => {
-    expect(Number(currentVersion.split(".")[0])).toBeGreaterThanOrEqual(3);
   });
 
   // 原生 exe 的版本从 package.json 来：build-support（宿主、启动器、setup、CLI）与 shim 的 build.rs 都读它。

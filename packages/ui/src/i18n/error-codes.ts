@@ -17,7 +17,6 @@ export const DOMAIN_ERROR_CODES = [
   "AGENT_SKILLS_MISSING",
   "AGENT_SKILL_MISSING",
   "AGENT_SKILL_MODIFIED_REQUIRES_REPAIR",
-  "ATOMIC_BEGIN_REQUIRES_EXISTING_PROJECT",
   "BACKUP_FILE_MISSING",
   "BACKUP_HASH_MISMATCH",
   "BACKUP_INTEGRITY_FAILED",
@@ -156,7 +155,6 @@ export const DOMAIN_ERROR_CODES = [
 
 export const UI_ONLY_ERROR_CODES = [
   "SERVICE_BUSY",
-  "LEGACY_DATA_ONLY",
   "DISPATCH_UNAVAILABLE",
   "SYNC_UNAVAILABLE",
   "DISPATCH_STARTING",
@@ -250,13 +248,3 @@ export type DomainErrorCode = (typeof DOMAIN_ERROR_CODES)[number];
 export type UiOnlyErrorCode = (typeof UI_ONLY_ERROR_CODES)[number];
 export type UpdateStatusCode = (typeof UPDATE_STATUS_CODES)[number];
 export type DisplayErrorCode = DomainErrorCode | UiOnlyErrorCode | UpdateStatusCode;
-
-const known = new Set<string>([
-  ...DOMAIN_ERROR_CODES,
-  ...UI_ONLY_ERROR_CODES,
-  ...UPDATE_STATUS_CODES,
-]);
-
-export function isDisplayErrorCode(value: unknown): value is DisplayErrorCode {
-  return typeof value === "string" && known.has(value);
-}

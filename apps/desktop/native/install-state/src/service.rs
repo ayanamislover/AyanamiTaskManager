@@ -18,7 +18,6 @@ pub struct Descriptor {
     pub pid: u32,
     pub instance_id: String,
     pub version: String,
-    /// 3.x only, like the two below.
     #[serde(default)]
     pub layout: Option<String>,
     #[serde(default)]
@@ -31,34 +30,22 @@ struct LockOwner {
     pid: u32,
     #[serde(default)]
     process_identity: Option<LockIdentity>,
-    /// 3.x writes `"single"`: the lease holder is the host process itself (no core child).
-    /// 2.x locks have no such field.
+    /// `"single"`: the lease holder is the host process itself.
     #[serde(default)]
     layout: Option<String>,
-    /// The holder's instance id (3.x: equal to daemon.json `instanceId`).
+    /// The holder's instance id, equal to daemon.json `instanceId`.
     #[serde(default)]
     nonce: Option<String>,
     #[serde(default)]
     generation: Option<u64>,
 }
 
-/// Process layout of a running service, as its lease and witness declare it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Layout {
-    /// 2.x: host `AyanamiTaskManager.exe` + core child `atm-core.exe`.
-    HostAndCore,
-    /// 3.x: one `AyanamiTaskManager.exe` that is both host and service.
-    Single,
-}
-
+/// What the lease, daemon.json and witness of a service declare: one process that is both host and
+/// service.
 pub const LAYOUT_SINGLE: &str = "single";
 
-fn layout_of(field: Option<&str>) -> Layout {
-    if field == Some(LAYOUT_SINGLE) {
-        Layout::Single
-    } else {
-        Layout::HostAndCore
-    }
+fn single(layout: &Option<String>) -> bool {
+    layout.as_deref() == Some(LAYOUT_SINGLE)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -77,12 +64,7 @@ pub fn descriptor(runtime_dir: &Path) -> Option<Descriptor> {
 /// Same rule as `acquireDaemonRuntime`: a live pid whose birth differs from the recorded
 /// `createdAtTicks` is a recycled pid, i.e. a stale lease.
 pub fn lease_holder(runtime_dir: &Path) -> Option<u32> {
-    lease(runtime_dir).map(|(pid, _)| pid)
-}
-
-/// The lease holder together with the layout its lock declares.
-pub fn lease(runtime_dir: &Path) -> Option<(u32, Layout)> {
-    held_lock(runtime_dir).map(|owner| (owner.pid, layout_of(owner.layout.as_deref())))
+    held_lock(runtime_dir).map(|owner| owner.pid)
 }
 
 /// The lock, only if its holder is alive and is the process that took it.
@@ -91,16 +73,10 @@ fn held_lock(runtime_dir: &Path) -> Option<LockOwner> {
         .ok()
         .flatten()?;
     let proc = procs::find(owner.pid)?;
-    let layout = layout_of(owner.layout.as_deref());
-    let believed = match &owner.process_identity {
-        Some(identity) => {
-            procs::filetime_to_dotnet_ticks(proc.created).to_string() == identity.created_at_ticks
-        }
-        // Old locks without identity: a live pid is taken as the holder (conservative).
-        // Only 2.x wrote such locks, so a `single` claim without identity is not believed.
-        None => layout == Layout::HostAndCore,
-    };
-    believed.then_some(owner)
+    let took_it = owner.process_identity.as_ref().is_some_and(|identity| {
+        procs::filetime_to_dotnet_ticks(proc.created).to_string() == identity.created_at_ticks
+    });
+    (single(&owner.layout) && took_it).then_some(owner)
 }
 
 fn endpoint_port(endpoint: &str) -> Option<u16> {
@@ -109,17 +85,6 @@ fn endpoint_port(endpoint: &str) -> Option<u16> {
         .trim_end_matches('/')
         .parse()
         .ok()
-}
-
-pub fn port_open(endpoint: &str) -> bool {
-    let Some(port) = endpoint_port(endpoint) else {
-        return false;
-    };
-    TcpStream::connect_timeout(
-        &SocketAddr::from(([127, 0, 0, 1], port)),
-        Duration::from_secs(2),
-    )
-    .is_ok()
 }
 
 /// The pid owning the IPv4 listening socket on `127.0.0.1:port` (or `0.0.0.0:port`).
@@ -218,7 +183,7 @@ fn health_answer(port: u16, deadline: Instant) -> Result<HealthAnswer, String> {
         .set_write_timeout(Some(left()?))
         .map_err(|_| "service did not answer /health")?;
     stream
-        // Host 带端口：3.x 的 Agent HTTP 要求它逐字节等于 `127.0.0.1:<端口>`（挡 DNS 重绑定，W4i）。
+        // Host 带端口：Agent HTTP 要求它逐字节等于 `127.0.0.1:<端口>`（挡 DNS 重绑定，W4i）。
         .write_all(
             format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
                 .as_bytes(),
@@ -281,7 +246,6 @@ pub struct Witness {
     pub version: String,
     pub host: WitnessHost,
     pub core: WitnessCore,
-    /// `"single"` from 3.x; absent from 2.x.
     #[serde(default)]
     pub layout: Option<String>,
     #[serde(default)]
@@ -326,40 +290,27 @@ pub fn service_healthy(
     if Some(core_proc.started_at_ms()) != witness.core.started_at_ms {
         return Err("core start time differs".into());
     }
-    let layout = layout_of(witness.layout.as_deref());
+    // The service runs inside the host. Lease, daemon.json and witness must all name this one
+    // process, one instance and one generation.
+    if !single(&witness.layout) {
+        return Err("the witness is not from a single-process service".into());
+    }
+    if core_pid != host.pid || core_proc.created != host_proc.created {
+        return Err("single-process witness names another process".into());
+    }
     let published = descriptor(runtime_dir).ok_or("daemon.json missing")?;
-    match layout {
-        Layout::HostAndCore => {
-            if procs::parent_of(core_pid) != Some(host.pid) || core_proc.created < host_proc.created
-            {
-                return Err("core is not a child of the host".into());
-            }
-        }
-        // 3.x: the service runs inside the host. Lease, daemon.json and witness must all name
-        // this one process, one instance and one generation.
-        Layout::Single => {
-            if core_pid != host.pid || core_proc.created != host_proc.created {
-                return Err("single-process witness names another process".into());
-            }
-            let lock = held_lock(runtime_dir)
-                .filter(|lock| {
-                    lock.pid == host.pid && layout_of(lock.layout.as_deref()) == Layout::Single
-                })
-                .ok_or("single-process lease is not held by the host")?;
-            if lock.nonce.is_none() || lock.nonce != witness.core.instance_id {
-                return Err("single-process lease belongs to another instance".into());
-            }
-            if layout_of(published.layout.as_deref()) != Layout::Single {
-                return Err("daemon.json is not a single-process descriptor".into());
-            }
-            let generation = witness.generation;
-            if generation.is_none()
-                || lock.generation != generation
-                || published.generation != generation
-            {
-                return Err("generation differs across lease, daemon.json and witness".into());
-            }
-        }
+    let lock = held_lock(runtime_dir)
+        .filter(|lock| lock.pid == host.pid)
+        .ok_or("single-process lease is not held by the host")?;
+    if lock.nonce.is_none() || lock.nonce != witness.core.instance_id {
+        return Err("single-process lease belongs to another instance".into());
+    }
+    if !single(&published.layout) {
+        return Err("daemon.json is not a single-process descriptor".into());
+    }
+    let generation = witness.generation;
+    if generation.is_none() || lock.generation != generation || published.generation != generation {
+        return Err("generation differs across lease, daemon.json and witness".into());
     }
     if published.pid != core_pid
         || Some(&published.instance_id) != witness.core.instance_id.as_ref()
@@ -367,25 +318,16 @@ pub fn service_healthy(
     {
         return Err("daemon.json does not match the witness".into());
     }
-    match layout {
-        Layout::HostAndCore => {
-            if !port_open(&published.endpoint) {
-                return Err("service port refuses connections".into());
-            }
-        }
-        Layout::Single => {
-            let port = endpoint_port(&published.endpoint).ok_or("endpoint is not loopback")?;
-            if port_owner(port) != Some(host.pid) {
-                return Err("service port is not held by the host".into());
-            }
-            let answer = health_answer(port, deadline)?;
-            if answer.pid != host.pid
-                || Some(&answer.instance_id) != witness.core.instance_id.as_ref()
-                || answer.generation != witness.generation
-            {
-                return Err("/health names another instance".into());
-            }
-        }
+    let port = endpoint_port(&published.endpoint).ok_or("endpoint is not loopback")?;
+    if port_owner(port) != Some(host.pid) {
+        return Err("service port is not held by the host".into());
+    }
+    let answer = health_answer(port, deadline)?;
+    if answer.pid != host.pid
+        || Some(&answer.instance_id) != witness.core.instance_id.as_ref()
+        || answer.generation != witness.generation
+    {
+        return Err("/health names another instance".into());
     }
     Ok(())
 }
@@ -400,7 +342,7 @@ mod tests {
     const INSTANCE: &str = "0123456789abcdef0123456789abcdef";
     const GENERATION: u64 = 7;
 
-    /// This test process plays the 3.x single-process service: it is host, core and lease
+    /// This test process plays the single-process service: it is host, core and lease
     /// holder at once, and serves `/health` from a listener it owns.
     struct Fixture {
         dir: PathBuf,
@@ -468,7 +410,7 @@ mod tests {
                     std::thread::spawn(move || {
                         let mut buffer = [0u8; 1024];
                         let read = stream.read(&mut buffer).unwrap_or(0);
-                        // 与 3.x 的 Agent HTTP 一样：Host 不是 `127.0.0.1:<端口>` 就 403。
+                        // 与 Agent HTTP 一样：Host 不是 `127.0.0.1:<端口>` 就 403。
                         let host = format!("\r\nHost: 127.0.0.1:{port}\r\n");
                         if !String::from_utf8_lossy(&buffer[..read]).contains(&host) {
                             let _ = write!(
@@ -639,7 +581,6 @@ mod tests {
         let f = Fixture::new("single-healthy");
         f.single();
         assert_eq!(f.check(), Ok(()));
-        assert_eq!(lease(&f.runtime), Some((f.me.pid, Layout::Single)));
         assert_eq!(lease_holder(&f.runtime), Some(f.me.pid));
         assert_eq!(port_owner(f.port), Some(f.me.pid));
     }
@@ -666,14 +607,16 @@ mod tests {
     }
 
     #[test]
-    fn a_witness_without_the_layout_still_needs_a_core_child() {
+    fn a_witness_of_another_layout_is_refused() {
         let f = Fixture::new("single-no-layout");
         f.single();
-        f.witness(with(f.single_witness(&f.me), &["layout"], json!(null)));
-        assert_eq!(f.check(), Err("core is not a child of the host".into()));
-        // An unknown layout value is read as 2.x, not as single.
-        f.witness(with(f.single_witness(&f.me), &["layout"], json!("Single")));
-        assert_eq!(f.check(), Err("core is not a child of the host".into()));
+        for layout in [json!(null), json!("Single")] {
+            f.witness(with(f.single_witness(&f.me), &["layout"], layout));
+            assert_eq!(
+                f.check(),
+                Err("the witness is not from a single-process service".into())
+            );
+        }
     }
 
     #[test]
@@ -692,12 +635,12 @@ mod tests {
         let f = Fixture::new("single-lease");
         f.single();
         let refused = Err::<(), String>("single-process lease is not held by the host".into());
-        // 2.x-shaped lock (no layout) held by the same process.
+        // A lock without the layout, held by the same process.
         f.lock(with(f.single_lock(), &["layout"], json!(null)));
         assert_eq!(f.check(), refused);
         // `single` without identity is not believed.
         f.lock(with(f.single_lock(), &["processIdentity"], json!(null)));
-        assert_eq!(lease(&f.runtime), None);
+        assert_eq!(lease_holder(&f.runtime), None);
         assert_eq!(f.check(), refused);
         // `single` with a recycled-pid identity.
         f.lock(with(
@@ -935,6 +878,6 @@ mod tests {
             Instant::now() + Duration::from_secs(10),
         );
         assert_eq!(result, Ok(()));
-        assert_eq!(lease(&runtime), Some((pid, Layout::Single)));
+        assert_eq!(lease_holder(&runtime), Some(pid));
     }
 }

@@ -2,12 +2,13 @@
   <img src="./logo.png" width="128" alt="AyanamiTaskManager logo" />
   <h1>绫波任务管理器</h1>
   <p><strong>让 Codex、Claude、Kimi 与每一次开发 Session，共享同一份可信项目事实。</strong></p>
-  <p>Local-first tasks, handoffs and shared knowledge for AI agents on Windows.</p>
+  <p>Local-first tasks, handoffs and shared knowledge for AI agents on Windows and Mac.</p>
 
   <p>
     <a href="https://github.com/ayanamislover/AyanamiTaskManager/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ayanamislover/AyanamiTaskManager?style=flat-square&label=stable&color=7c5ce7" /></a>
     <a href="https://github.com/ayanamislover/AyanamiTaskManager/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ayanamislover/AyanamiTaskManager/actions/workflows/ci.yml/badge.svg?branch=main" /></a>
     <img alt="Windows" src="https://img.shields.io/badge/Windows-10%20%2F%2011-2d2838?style=flat-square" />
+    <img alt="macOS" src="https://img.shields.io/badge/macOS-13%2B-2d2838?style=flat-square" />
     <a href="./LICENSE"><img alt="AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-7c5ce7?style=flat-square" /></a>
   </p>
 
@@ -212,14 +213,10 @@ ATM 把计划、任务、进度、阻塞、长期记录、证据和交接放进�
 
 ## 升级
 
-- **数据在哪**：数据在 `%LOCALAPPDATA%\AyanamiTaskManager3`，项目、共享知识和设置都在 `data\atm.sqlite` 一个库里。`%LOCALAPPDATA%\AyanamiTaskManager` 放 ATM 同步给 Agent 的 Guide、文档与 Skills，以及 2.x 留下的旧数据（只读不写）。
+- **数据在哪**：数据在 `%LOCALAPPDATA%\AyanamiTaskManager3`，项目、共享知识和设置都在 `data\atm.sqlite` 一个库里。`%LOCALAPPDATA%\AyanamiTaskManager` 放 ATM 同步给 Agent 的 Guide、文档与 Skills。
 - **怎么装**：和首次安装一样，把 `atm-setup.exe`、`atm-<版本>-win-x64.json`、`atm-<版本>-win-x64.zip` 下载到同一个文件夹，运行 `atm-setup.exe`。应用内的「立即更新」不联网，只读本机数据目录下的 `updates\`。
-- **3.x 之间**：数据原样沿用；升级失败会自动回到原来的版本。
-- **从 2.x**：先装 [v3.5.0](https://github.com/ayanamislover/AyanamiTaskManager/releases/tag/v3.5.0) 并打开一次，让它把数据转换好，再装最新版。之后的版本不再转换 2.x 的数据，遇到时会停下说明，旧数据不动。
-- **从 1.x**：先装 [v2.0.0](https://github.com/ayanamislover/AyanamiTaskManager/releases/tag/v2.0.0)，再按上一条做。
+- **从 3.x**：数据原样沿用；升级失败会自动回到原来的版本。更早版本的数据不读取，也不改动。
 - **Agent 配置不用改**：新版把 `atm-mcp.exe` 放在原来的位置，启动时也会修正指向旧版本的条目。升级后重启客户端即可。
-
-步骤见[排障指南](./docs/troubleshooting.md#只有-2x-的数据)。
 
 ## 本地开发
 

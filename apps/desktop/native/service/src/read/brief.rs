@@ -550,14 +550,14 @@ fn snapshot(
         None => None,
     };
     // U-1：冷启动的 Agent 要回答「还有几个没做完」、按标题找到要做的任务，原来只能再调一次 task_list。
-    // 计数加上 ready 与 open（未终态），next 里的任务另给标题（nextTitles，key → 标题）。
+    // 计数加上 ready（现在能领取的 READY 任务，next 里还有能接着做的和刚交来的）与 open（未终态），next 里的任务另给标题（nextTitles，key → 标题）。
     // 搁置着的不算在里面，另给一个数（ATM-T-1336）。
     let counts: (i64, i64, i64, i64, i64, i64, i64) = tx
         .query_row(
             &format!(
                 "SELECT COALESCE(SUM(status IN ('CLAIMED','IN_PROGRESS','VERIFYING')), 0),
                     COALESCE(SUM(status = 'BLOCKED'), 0), COALESCE(SUM(status = 'WAITING_USER'), 0),
-                    COALESCE(SUM(status = 'WAITING_AGENT'), 0), COALESCE(SUM(status = 'READY' AND NOT {ELSEWHERE}), 0),
+                    COALESCE(SUM(status = 'WAITING_AGENT'), 0), COALESCE(SUM({READY}), 0),
                     COUNT(*),
                     (SELECT COUNT(*) FROM work_items w WHERE w.project_id = ?1
                        AND w.status NOT IN ('DONE','CANCELLED') AND {SHELVED})
@@ -911,7 +911,12 @@ fn snapshot(
     m.insert("nextTitles".into(), Value::Object(next_titles));
     m.insert(
         "stale".into(),
-        Value::Array(stale.iter().map(Stale::view).collect()),
+        // 刚交过来的在 `assigned` 里，不在这里再列一遍。
+        stale
+            .iter()
+            .filter(|s| !handed.iter().any(|h| h["key"] == s.key.as_str()))
+            .map(Stale::view)
+            .collect(),
     );
     m.insert("records".into(), Value::Array(records));
     m.insert("currentTask".into(), current_task);
@@ -1074,7 +1079,7 @@ fn decimal(text: &str) -> Option<i64> {
 fn decode(cx: &Ctx<'_>, token: &str) -> Result<Cursor, DomainError> {
     let parts: Vec<&str> = token.split('.').collect();
     if parts.first() != Some(&BRIEF) {
-        return Err(cursor::foreign(token));
+        return Err(cursor::tampered());
     }
     if parts.len() != 8 {
         return Err(cursor::tampered());

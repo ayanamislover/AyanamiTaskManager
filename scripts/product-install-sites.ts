@@ -1,10 +1,9 @@
-import { existsSync, rmSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
 // 「产品装在哪、快捷方式落在哪」只能有一份认知。发布脚本负责卸载后清理，
 // distribution-smoke 负责在验收前断言干净——两边各存一份清单，就会出现清理漏了
-// 一处、验收却查得到的情况：1.0.5 那次 Squirrel 静默卸载留下开始菜单快捷方式，
+// 一处、验收却查得到的情况：有一次静默卸载留下开始菜单快捷方式，
 // 发布链跑完九个阶段才在第十阶段的前置条件上倒掉。
 export function productShortcutRoots(env: NodeJS.ProcessEnv = process.env): string[] {
   return [
@@ -108,21 +107,6 @@ export function stopInstalledShimsScript(installRoot: string): string {
     "  }",
     "}",
   ].join("\n");
-}
-
-/**
- * Squirrel 卸载时在安装根写下 .dead，告诉启动壳「这个应用已经没了」。
- * distribution-smoke 会走一整轮装—验—卸，于是留下这个标记；紧接着的就地更新
- * 把 app-<version> 铺回来，却不会清掉它。结果是一个「已卸载」标记贴在活着的
- * 安装上——下一轮走快速路径时，Update.exe 要对着这个自相矛盾的状态跑。
- *
- * 只在确实有对应版本目录时清除：没有 app-<version> 的话，.dead 是准确的。
- */
-export function clearStaleDeadMarker(installRoot: string, version: string): boolean {
-  const marker = join(installRoot, ".dead");
-  if (!existsSync(marker) || !existsSync(join(installRoot, `app-${version}`))) return false;
-  rmSync(marker, { force: true });
-  return true;
 }
 
 // 删目录之前先证明它确实是安装目录。路径来自环境变量，环境变量出错时

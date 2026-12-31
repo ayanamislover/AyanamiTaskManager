@@ -69,7 +69,8 @@ export function DeskSyncPanel({
   const hide = useCallback(() => setShown(null), []);
 
   const data = status.data;
-  const waiting = Boolean(data?.hosting && !data.enabled);
+  const keysMissing = data?.problem?.code === "DESK_CREDENTIALS_MISSING";
+  const waiting = Boolean(data?.hosting && !data.enabled && !keysMissing);
   const host = () =>
     run("host", async () => {
       setHostCode((await client.hostDesk()).code);
@@ -126,16 +127,21 @@ export function DeskSyncPanel({
     run("pairing", async () => show((await client.createDeskPairing()).pairingCode));
   const syncNow = () =>
     run("sync", async () => {
-      const failed = await client.syncDeskNow().then(
-        () => null,
+      const outcome = await client.syncDeskNow().then(
+        (round) => ({ round }),
         (error: unknown) => ({ error }),
       );
       await refresh();
-      if (!failed) return notify(t.notify.synced);
+      if ("round" in outcome) {
+        // 有写不进这台、或还在等别的修改的，状态里已经说了，不报「同步完成」。
+        const { round } = outcome;
+        if (round.ok && !round.failed && !round.staged) notify(t.notify.synced);
+        return;
+      }
       // 这一轮没成的原因状态里已经说了（对方不在时是灯和那句话），不再报一遍。
       const last = queryClient.getQueryData<DeskStatus>(DESK_STATUS_QUERY_KEY)?.last;
-      if (last?.ok === false && last.code === errorInfo(failed.error).code) return;
-      throw failed.error;
+      if (last?.ok === false && last.code === errorInfo(outcome.error).code) return;
+      throw outcome.error;
     });
   const leave = async () => {
     const texts = waiting ? t.confirmStop : t.confirmLeave;
@@ -197,7 +203,7 @@ export function DeskSyncPanel({
         ) : null}
       </div>
       <div className="atm-panel-body">
-        {data?.problem?.code === "DESK_CREDENTIALS_MISSING" ? (
+        {data && keysMissing ? (
           <div className="atm-form">
             <DeskNotice text={t.credentialsMissing} tip={t.credentialsMissingTip} tone="danger">
               {leaveButton(t.actions.leave)}

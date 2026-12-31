@@ -900,7 +900,7 @@ fn a_recovered_backup_with_an_unsent_outside_edit_catches_up() {
     pc.seed_task("PA", "2");
     p.sync_now(&user()).unwrap();
     drop(p);
-    let pc = pc.recover(&backup);
+    let pc = pc.recover(&backup, false);
     assert_eq!(scalar(&pc, "SELECT count(*) FROM sync_dirty"), 1);
     let p = desk(&pc, "台式机", &Wire::new());
     let r = p.sync_now(&user()).unwrap();

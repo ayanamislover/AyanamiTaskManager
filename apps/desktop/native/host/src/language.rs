@@ -101,12 +101,7 @@ pub fn settle(n: &Path, language: &mut Language) {
     if language.notice != Some(LanguageNotice::Undecided) {
         return;
     }
-    let converted =
-        match atm_store::publication::read_manifest(&atm_store::publication::Layout::new(n)) {
-            atm_store::publication::ManifestState::Present(m) => m.source_root.is_some(),
-            _ => false,
-        };
-    match atm_locale::settle_notice(n, language.resolved, converted) {
+    match atm_locale::settle_notice(n, language.resolved) {
         Ok(notice) => {
             crate::log(
                 n,

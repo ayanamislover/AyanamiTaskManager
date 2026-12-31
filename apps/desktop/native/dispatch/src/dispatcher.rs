@@ -58,8 +58,6 @@ pub struct Options {
     pub service: Arc<Service>,
     /// 本数据根下的 `dispatch\logs`。
     pub logs: PathBuf,
-    /// 2.x 数据根下的 `dispatch\logs`：转换时还在跑的会话（`log_root='LEGACY'`）仍往那里写。只读。
-    pub legacy_logs: Option<PathBuf>,
     pub resolve_claude: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
     pub spawner: Arc<dyn Spawner>,
     pub probe: Arc<dyn Probe>,
@@ -110,7 +108,6 @@ struct State_ {
 struct Inner {
     service: Arc<Service>,
     logs: PathBuf,
-    legacy_logs: Option<PathBuf>,
     resolve_claude: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
     spawner: Arc<dyn Spawner>,
     probe: Arc<dyn Probe>,
@@ -255,7 +252,6 @@ impl Dispatcher {
         let inner = Arc::new_cyclic(|me| Inner {
             service: o.service,
             logs: o.logs,
-            legacy_logs: o.legacy_logs,
             resolve_claude: o.resolve_claude,
             spawner: o.spawner,
             probe: o.probe,
@@ -502,7 +498,6 @@ impl Dispatcher {
                             max_concurrent: i64::from(next.max_concurrent),
                             model: next.model.clone(),
                             effort: next.effort.clone(),
-                            source_state: "OK".into(),
                         }),
                         ..DispatchWrite::default()
                     },
@@ -790,12 +785,7 @@ impl Inner {
                 s.saved.remove(&run);
             }
         }
-        let keep: HashSet<String> = s
-            .runs
-            .iter()
-            .filter(|r| !r.legacy_logs)
-            .map(|r| r.run.clone())
-            .collect();
+        let keep: HashSet<String> = s.runs.iter().map(|r| r.run.clone()).collect();
         for (file, error) in record::prune_logs(&self.logs, &keep) {
             self.log.warn(
                 "清理旧的派单日志失败，下次再试",
@@ -806,14 +796,9 @@ impl Inner {
     }
 
     fn logs_of(&self, r: &Record) -> (PathBuf, PathBuf) {
-        let dir = if r.legacy_logs {
-            self.legacy_logs.as_deref().unwrap_or(&self.logs)
-        } else {
-            &self.logs
-        };
         (
-            record::stdout_log(dir, &r.run),
-            record::stderr_log(dir, &r.run),
+            record::stdout_log(&self.logs, &r.run),
+            record::stderr_log(&self.logs, &r.run),
         )
     }
 
@@ -1147,7 +1132,6 @@ impl Inner {
                 process_identity: None,
                 // 历史里也存一份命令 ID：账本缺了还能据此补回「这条命令派过哪次」。
                 request_id: reservation.map(|r| r.id.clone()),
-                legacy_logs: false,
             };
             s.runs.push(record.clone());
             if let Some(r) = reservation {

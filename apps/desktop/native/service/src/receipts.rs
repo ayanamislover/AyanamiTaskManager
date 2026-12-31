@@ -6,7 +6,7 @@
 //! - **落点取决于服务端状态**的三个 operation（begin、`project.create`、不带目标的 `quick.promote`）：
 //!   [`find_call`]，按调用索引 `(principal_kind, principal_id, operation, op_id)` 找。
 //!
-//! operation 与指纹（[`crate::fp`]）都相同才是同一个请求。2.x 转换来的行里带 session 键的也会被找到，指纹对不上，按不同的请求拒绝。
+//! operation 与指纹（[`crate::fp`]）都相同才是同一个请求。
 //!
 //! 查找和插入必须在同一个写事务里（单写线程保证没有竞态，R3）。
 
@@ -173,9 +173,7 @@ pub enum Verdict {
     },
 }
 
-/// 2.x 转换来的行没有可比的指纹：有几种 operation 的旧指纹与现在的恰好相同，也不算同一个请求。
-const COLUMNS: &str = "receipt_id, ns_id, operation,
-    CASE fp_family WHEN 'canon-v2' THEN fingerprint ELSE '' END, receipt_json, tombstoned_by_gen";
+const COLUMNS: &str = "receipt_id, ns_id, operation, fingerprint, receipt_json, tombstoned_by_gen";
 
 fn row(r: &rusqlite::Row<'_>, via: Option<&str>, exact: bool) -> rusqlite::Result<Candidate> {
     Ok(Candidate {
@@ -340,7 +338,7 @@ pub fn find_call(
     })
 }
 
-/// 3.0 新写入的回执（fp_v2，`canon-v2`）。
+/// 要写入的一条回执。
 #[derive(Clone, Debug)]
 pub struct NewReceipt<'a> {
     pub scope: &'a ReceiptScope,
@@ -353,7 +351,7 @@ pub struct NewReceipt<'a> {
     pub receipt_json: &'a str,
     pub author_agent: Option<&'a str>,
     pub author_session: Option<&'a str>,
-    /// 2.x 的 `actor_session_id` 列：Agent 写入是 session，User / System 是 NULL（R7）。
+    /// Agent 写入是 session，User / System 是 NULL（R7）。
     pub actor_session_id: Option<&'a str>,
     /// EXISTING / CREATE 分支落点的世代；GLOBAL 为 None。
     pub scope_generation: Option<i64>,

@@ -1,8 +1,6 @@
-# atm-runtime：3.x 无头运行时（W4i）
+# atm-runtime：无头运行时（W4i）
 
-> 2.x 的转换、权威比较、数据源冲突与选择，以及对应的用例和冒烟脚本已于 ATM-D-806 移除。现在的启动判定只有：FreshInstall / Restart → FinishPublishing → Published → 开放入口；库读得出就服务、清单按库重写，读不出是 Damaged，启动不再隔离（ATM-T-1378）；只有 2.x 的数据时停下（`BootError::LegacyData`，写 `runtime\legacy-data.json`），什么都不建。转换到一半的清单与 staging 原样保留，旧根在不在都一样。
-
-`atm-runtime` 是 ATM 3 单进程服务的运行时库：准入 → 启动判定 / 转换 → 权威判定 → 开放 Agent 入口 → 调度。
+`atm-runtime` 是单进程服务的运行时库：准入 → 启动判定 → 开放 Agent 入口 → 调度。旁边有没有 2.x 的数据都一样，不读、不动。
 正式宿主（`atm-host`，W5a 起）链接这个库，在自己的进程里跑服务；`atm-runtime.exe` 是开发与端到端用例用的无头二进制，不进安装包。
 调度器与客户端存活判定在 `atm-jobs`：System 主体只许在 `jobs` crate 里构造（`domain/tests/principal_guard.rs`）。
 
@@ -11,14 +9,13 @@
 ## 顺序
 
 ```
-admit（service.lock + 旧版静止）
+admit（service.lock）
   └─ 撤掉上一个进程留下的 daemon.json（拿到准入就没有别的实例在服务）
 decide 循环（最多 8 圈）
   ├─ FreshInstall → fresh_install → 再判定
   ├─ Restart（没做完的全新安装）→ discard_attempt → 再判定
   ├─ FinishPublishing（库读得出，清单要重写）→ finish_publishing，写不成只记日志 → 开放入口
   ├─ Damaged（库读不出）→ 停下，等 recover --offline
-  ├─ LegacyOnly（只有 2.x 的数据）→ 停下，什么都不建
   └─ Published(M) → 开放入口
 开放入口：lease 记录（daemon.lock）→ HTTP → daemon.json → 见证（setup 拉起时）→ 调度器
 ```
@@ -29,77 +26,34 @@ decide 循环（最多 8 圈）
 
 - **同一份代码**：setup 的进程身份（`procs`）、SERVICE_HEALTHY 核对（`service`）与 START 等待循环（`handoff::await_healthy`）
   都在 `atm-install-state`，setup 只委托。`tests/handoff.rs` 用的正是这一份，拉起真实的 `atm-runtime.exe`。
-- **3.x 的运行目录在 `N\runtime`**：lease、daemon.json 与 atm-mcp 桥读的是同一份（`handoff::runtime_dir_for`）。
-  setup 找正在运行的新式服务时两处都看（`Env::service_lease`）。
-- **预算按这个进程的这次启动累计**：`ProgressWatch::resume` 从 txn 目录里的 `start-wait.json`（`WaitLedger`）续算总上限、首条进度期限
-  与「多久没动」。只认同一 txn、同一进程（pid + 创建时间）的记账。时间用墙钟毫秒落盘；墙钟往回拨按「还没过去」算（只会多等）。
+- **运行目录在 `N\runtime`**：lease、daemon.json 与 atm-mcp 桥读的是同一份。
+- **等待预算**：每次等 60 s（`handoff::START_BUDGET`），健康只认见证；进程没了立刻判失败。
 - **`/health` 不要令牌**：setup 从不读令牌。Host、Origin、Sec-Fetch 照旧检查；setup 的探测带 `Host: 127.0.0.1:<端口>`。
   只有 `GET /health` 豁免，`POST /health` 照样要令牌。应答只有 setup 核对用的 `pid`、`instanceId`、
   `generation`（lease 序号）三项，没有版本与别的状态（W4 r1 P2-01；`tests/boot.rs` 守精确的字段集合）。
-- **写 `A` 之前等准入放掉**：进程结束之后系统释放文件锁是异步的；`settle_for_rollback` 最多等 `ADMISSION_GRACE`（10 s），
-  还没放掉才拒绝（`V3_STILL_ADMITTED`）。真实进程用例实测到过刚退出时锁还在。
 
 ## 端到端用例（`tests/handoff.rs`，真实自有进程）
 
-| 用例                                                               | 场景                                                                                                                                                           |
-| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `a_start_is_healthy_only_through_its_own_witness`                  | START：全新安装到 SERVICE_HEALTHY；别的 txn 去等同一个健康的进程，永远超时                                                                                     |
-| `a_long_conversion_is_waited_out_through_its_progress`             | F15：转换比首条进度期限长，靠进度一直等到健康；记账落盘                                                                                                        |
-| `a_restarted_setup_takes_over_with_the_budget_already_spent`       | F18 / P2-02：setup 重启接管同一进程，已用掉的总预算不重来                                                                                                      |
-| `a_stuck_start_is_given_up_and_cancelled_without_authority`        | F16 与取消：卡住判 START_STUCK；进程活着时拒绝写 `A`；结束它之后按持久阶段（未发布）不写 `A`                                                                   |
-| `a_dead_conversion_fails_the_start_and_the_next_one_restarts`      | F17：转换中途进程死了 → START_HOST_EXITED、不写 `A`；再次启动走 S3，换新 generation                                                                            |
-| `the_rollback_authority_is_written_only_after_the_process_is_gone` | 回滚事务：已发布的进程退出之后才写 `A=legacy`；再升级无损接回（resume-after-rollback）                                                                         |
-| `a_conflicting_start_never_publishes_an_entry`                     | 源身份不符：进程活着、持有准入，没有 daemon.json、没有见证，`N\runtime` 只多出启动状态；进度是「在等用户选」，setup 不判卡住、到总上限才放弃（W8b）            |
-| `a_chosen_source_completes_the_same_start`                         | 冲突后过 6 s 才选（`--drill-choose`）：setup 的等待（3 s 判卡住）不放弃；选好后同一个进程给同一个 txn 写见证，等待成功。沿用 3.0 同一代、重新转换新一代（W8h） |
-
-`--drill-pace-ms`、`--drill-hold-at` 只在开发二进制里：前者把小样本的转换拉长，后者让进度停在某一阶段（模拟卡住）。
+| 用例                                                     | 场景                                                                       |
+| -------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `a_start_is_healthy_only_through_its_own_witness`        | START：全新安装到 SERVICE_HEALTHY；别的 txn 去等同一个健康的进程，永远超时 |
+| `a_dead_start_fails_at_once_and_the_next_one_is_healthy` | F17：进程死了 → START_HOST_EXITED，不等满预算；准入随之放掉，再启动照常    |
 
 ## 进程内用例（`tests/boot.rs`；sweep 在 `jobs/tests/sweep.rs`）
 
 - 入口顺序固定（lease → HTTP → daemon.json → 见证 → 调度器）；撤下后不再监听、daemon.json 不在。
-- `L` 在不在看 `conversion::legacy_present`：只剩 setup 的 `current` junction（07 §1：不属于业务数据）当作不在。
-  首装时 setup 的 FENCE 先在 `L` 里建 `current`、宿主后判定，按「目录在」判会去转换空目录（W8b 演练发现）。
-  启动判定（S1 / S2）、PROBE、§6 比较（`LegacyGone`）用的是同一个函数。
-- 源身份不符：阻塞比较判冲突，没有 lease 记录、HTTP、daemon.json、调度器。
-- `A=legacy`：比较完才有入口；没动过 2.x 无损接回，动过就封存重转。
-- 后台比较判冲突：先撤下全部入口，再写启动状态。
 - 同一个 `N` 只有一个实例拿得到准入（F7）。
 - sweep：客户端进程还在的 session 30 min 没心跳也不收，退出了的收（CLIENT_EXITED），没有身份的按普通超时。
 
-## 不在 W4i
-
-- 同步、派单与其余调度任务（W7）；冲突时它们本来就不起。
-- 可信界面里的选源：W8h 补上，见下。
-- 旧版静止的判定：开发二进制直接判静止（联调里旧根由用例控制），不做任何检查；正式宿主用 [`legacy_quiesce`]（W5a，见下）。
-
-## 数据源冲突与选择（W8b / W8h）
-
-- 冲突时运行时把进度写成 `SOURCE_CONFLICT`（`Reporter::awaiting_user`）：等着的 setup 知道它在等用户选，不按 10 min 没动判卡住，
-  只按总上限（2 h）等；用户选好、服务开起来，同一个 txn 照常见证健康、提交。没人选就到上限超时，setup 确认进程退出后回滚到 2.x，
-  `settle_for_rollback` 写 `A=legacy` 并清掉启动状态（回到 2.x 就以 2.x 为准，再升级按 §6 正常判定）。
-- `Conflicted::choose(o, KeepV3 | Reconvert)`：落下用户的选择（`choose_v3` 重新比较并绑定这次的摘要；`choose_legacy` 封存当前 generation），
-  放掉准入，再按选择启动一次。这一轮不做后台比较：用户刚看着这次比较做的决定，比较不了（UNKNOWN）时后台比较会当场推翻它；
-  下一次正常启动照旧比较。3.0 是从另一个数据根转换来的（B3）时拒绝沿用（`SOURCE_KEEP_UNAVAILABLE`），重新转换照常。
-- 宿主只从可信的 WebView 收选择（`getDataSource` / `chooseDataSource` / `onDataSourceChange`，B2）；冲突时托盘显示「需要选择数据来源」，
-  窗口自己出来。界面在内容区显示二选一（`packages/ui/src/features/data-source-choice.tsx`），原因原文照给。
-- 用例：`tests/boot.rs::the_users_choice_settles_a_source_conflict`；setup 的等待：`tests/handoff.rs::a_chosen_source_completes_the_same_start`；真实宿主：`scripts/source-choice-smoke.ts`（CDP 点选两种选择）；
-  长转换不触发看门狗：`scripts/conversion-watchdog-smoke.ts`（阈值 500 ms，四十万条临时任务转换约 14 s）。
-
 ## 正式宿主（W5a）
 
-- `atm-host` 在工作线程上调 `start`，事件循环与托盘不等它；结果经事件循环交回，宿主持有 `Serving` / `Conflicted` 到退出。
-  退出时 `Serving::stop`：后台比较不再动手 → 撤入口 → 最后放准入。
-- 嵌入用的句柄：`Serving::service()` 给出服务与入口的 tokio `Handle`（界面派发用，入口撤下后是 `None`）；
-  `Serving::take_background()` 交出后台比较的结论通道，宿主在自己的线程上等。
-- `legacy_quiesce(L)`：`L\runtime\daemon.lock` 的持有者还活着（pid 与创建时间对得上，与 setup 的 `service_lease` 同一口径）就 `Wait`。
-  宿主每 5 s 再试一次，不计入失败重试的节流（10 min 内最多 5 次，退避 2、4、8、16 s）。
+- `atm-host` 在工作线程上调 `start`，事件循环与托盘不等它；结果经事件循环交回，宿主持有 `Serving` 到退出。
+  退出时 `Serving::stop`：撤入口 → 最后放准入。
+- 嵌入用的句柄：`Serving::service()` 给出服务与入口的 tokio `Handle`（界面派发用，入口撤下后是 `None`）。
 - 文件归属：宿主日志（`N\logs\host.log`）、`N\runtime\host.json`、WebView2 数据（`N\webview`）都在 `N`；
-  旧根 `L` 只用它的路径给单实例互斥与管道起名（setup 的 QUIT、launcher 的 SHOW / WAKE 照旧），不写任何文件。
-  setup 找 host.json 时两处都看（`quiesce::host_records`）。
-- 用例：`host/tests/single_process.rs`（GUI 路径不引用 Node core 的静态守卫；真实进程：`/health` 答宿主 pid、
-  没有子进程、`L` 没有文件、QUIT 后 daemon.json 撤下；旧版 lease 在时不开入口，走了再开）。
-  验红：`output/w5-evidence/mutations/mut-w5a.py`。
-- Node 入口（`--cli`、`--doctor`、`--mcp-stdio`、安装探测）在 W6 换掉之前照旧，它们还用 `L`。
+  共享的文档目录 `L` 的路径还用来给单实例互斥与管道起名（setup 的 QUIT、launcher 的 SHOW / WAKE）。
+- 用例：`host/tests/single_process.rs`（真实进程：`/health` 答宿主 pid、没有子进程、QUIT 后 daemon.json 撤下；旁边有 2.x 的
+  数据时是全新安装、那份数据逐字节不变）。
 - 安装与回滚全流程、掉电（W8）。
 
 ## 验红

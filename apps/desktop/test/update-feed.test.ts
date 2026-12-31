@@ -55,39 +55,33 @@ describe("本地更新源", () => {
 
   // 投递是一次性的，装完没人负责收。清理的判据必须和宿主的 scan_feed 是同一份，
   // 否则一边把包当「还没装」提示更新，另一边已经把它删了。
-  it("装好之后只清已消费的：不高于已装版本的包与 Squirrel 遗留，更新的与无关文件都留下", () => {
+  it("装好之后只清已消费的：不高于已装版本的包，更新的与无关文件都留下", () => {
     const feed = join(scratch(), "feed");
     mkdirSync(feed, { recursive: true });
     deliverUpdate(feed, packageDir("9.0.0"), "9.0.0");
     deliverUpdate(feed, packageDir("9.0.1"), "9.0.1");
     deliverUpdate(feed, packageDir("9.0.2"), "9.0.2");
-    writeFileSync(join(feed, "RELEASES"), "AAA AyanamiTaskManagerDesktop-1.2.2-full.nupkg 1\n");
-    writeFileSync(join(feed, "AyanamiTaskManagerDesktop-1.2.2-full.nupkg"), "old");
     writeFileSync(join(feed, "notes.txt"), "keep me");
 
     const removed = pruneConsumedFeed(feed, "9.0.1");
     expect(removed.sort()).toEqual(
       [
-        "AyanamiTaskManagerDesktop-1.2.2-full.nupkg",
-        "RELEASES",
         "atm-9.0.0-win-x64.json",
         "atm-9.0.0-win-x64.zip",
         "atm-9.0.1-win-x64.json",
         "atm-9.0.1-win-x64.zip",
       ].sort(),
     );
-    expect(readdirSync(feed).sort()).toEqual([
-      "atm-9.0.2-win-x64.json",
-      "atm-9.0.2-win-x64.zip",
-      "notes.txt",
-    ]);
+    // 别的程序（杀毒、备份）会在这里短暂放自己的 `.tmp`，不算。
+    const left = readdirSync(feed).filter((name) => !name.endsWith(".tmp"));
+    expect(left.sort()).toEqual(["atm-9.0.2-win-x64.json", "atm-9.0.2-win-x64.zip", "notes.txt"]);
     // 剩下的正是宿主会当成待装候选的那个版本，再扫一遍没有可清的。
     expect(consumedFeedFiles(feed, "9.0.1")).toEqual([]);
     // 幂等。
     expect(pruneConsumedFeed(feed, "9.0.1")).toEqual([]);
   });
 
-  // 名字不合模式的不碰：与宿主的 version_valid / squirrel_name 同一规则。
+  // 名字不合模式的不碰：与宿主的 version_valid 同一规则。
   it("只清合模式的名字：坏版本号、多一层后缀、目录都留下", () => {
     const feed = join(scratch(), "feed");
     mkdirSync(join(feed, "atm-1.0.0-win-x64.zip"), { recursive: true });
@@ -96,7 +90,6 @@ describe("本地更新源", () => {
       "atm-1.0.0.0-win-x64.zip",
       "atm-1.0.0-win-x64.json.partial",
       "atm-01234567890.0.0-win-x64.json",
-      "-bad.nupkg",
       "atm-1.0.0-rc.1-win-x64.json",
     ])
       writeFileSync(join(feed, name), "x");

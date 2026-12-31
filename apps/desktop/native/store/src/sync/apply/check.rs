@@ -23,6 +23,7 @@ const NO_FK: &[(&str, &str)] = &[
     ("wis", "assignee_agent_id"),
     ("wis", "claimed_by_session_id"),
     ("pu", "session_id"),
+    ("shf", "work_item_id"),
 ];
 
 /// 本机认识的高于等级 1 的必需能力（等级 1 没有）。

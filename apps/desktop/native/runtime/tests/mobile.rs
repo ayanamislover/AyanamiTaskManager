@@ -66,10 +66,10 @@ fn connect(s: &atm_runtime::Serving) -> String {
 #[test]
 fn t_sync_the_runtime_handles_phone_commands_and_stops_within_the_budget() {
     let d = dir("mobile-runtime");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let n = d.join("N");
     let relay = MemoryRelay::new(true);
     let events = Events::default();
-    let mut o = options(&n, &l, &events);
+    let mut o = options(&n, &events);
     o.mobile = Some(mobile(&relay));
     let s = atm_runtime::start(&o).unwrap();
     let features = s.mobile().expect("入口发布之后起了手机功能");
@@ -140,10 +140,10 @@ fn t_sync_the_runtime_handles_phone_commands_and_stops_within_the_budget() {
 #[test]
 fn a_withdrawn_service_stops_consuming_phone_commands() {
     let d = dir("mobile-withdrawn");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let n = d.join("N");
     let relay = MemoryRelay::new(true);
     let events = Events::default();
-    let mut o = options(&n, &l, &events);
+    let mut o = options(&n, &events);
     o.mobile = Some(mobile(&relay));
     let s = atm_runtime::start(&o).unwrap();
     let pairing = connect(&s);
@@ -208,14 +208,14 @@ impl atm_runtime::sync::transport::Transport for Stalling {
 #[test]
 fn a_stuck_relay_does_not_hold_the_exit_beyond_the_stop_budget() {
     let d = dir("mobile-stuck-exit");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let n = d.join("N");
     let relay = MemoryRelay::new(true);
     let stalling = Arc::new(Stalling {
         inner: MemoryRelay(relay.0.clone()),
         stall: AtomicBool::new(false),
     });
     let events = Events::default();
-    let mut o = options(&n, &l, &events);
+    let mut o = options(&n, &events);
     o.mobile = Some(with_transport(stalling.clone()));
     let s = atm_runtime::start(&o).unwrap();
     connect(&s);

@@ -49,7 +49,9 @@ export function deskLamp(
   }
   if (!status.last) return { state: "connecting", label: lamp.connecting };
   if (deskPeerAway(status)) return { state: "away", label: lamp.away };
-  return status.last.ok ? { state: "ok", label: lamp.ok } : { state: "error", label: lamp.error };
+  return status.last.ok && !status.last.failed
+    ? { state: "ok", label: lamp.ok }
+    : { state: "error", label: lamp.error };
 }
 
 /** 别的电脑叫什么；名册还没读到时是空串。 */
@@ -90,12 +92,16 @@ export function deskRoundLabel(round: DeskRound | null, i18n: I18n): string {
   return round.ok ? texts.ok(round.uploaded, round.received) : texts.failed;
 }
 
-/** 最近一轮失败的原因（按码出文字，ADR-018 第 4 节）；中继满了另有专门的提示，对方不在不算出错，这里都不出。 */
+/**
+ * 最近一轮失败的原因（按码出文字，ADR-018 第 4 节）；中继满了另有专门的提示，对方不在不算出错，这里都不出。
+ * 传到了却写不进本机的也算：不说的话看着一切正常，其实少了东西。
+ */
 export function deskRoundProblem(
   status: Pick<DeskStatus, "enabled" | "link" | "hosting" | "last" | "peers">,
   i18n: I18n,
 ): string | null {
   const round = status.last;
+  if (round?.ok && round.failed) return i18n.t.deskSync.notWritten(round.failed);
   if (!round || round.ok || deskQuotaFull(status) || deskPeerAway(status)) return null;
   return i18n.t.deskSync.roundFailed(i18n.errorText({ code: round.code, message: round.error }));
 }

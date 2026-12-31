@@ -22,10 +22,8 @@ const MAX_FILES: usize = 20_000;
 const MAX_UNPACKED_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Files the transaction itself depends on; a payload without them is not a version. 3.0 is one
-/// process (W8a): the host is the service, atm.exe the CLI, atm-mcp.exe the Agent bridge — no Node
-/// runtime. A 2.x version is only ever returned to from its kept directory, never installed from a
-/// package by this setup.
+/// Files the transaction itself depends on; a payload without them is not a version. One process
+/// (W8a): the host is the service, atm.exe the CLI, atm-mcp.exe the Agent bridge.
 pub const REQUIRED: &[&str] = &[
     "AyanamiTaskManager.exe",
     "atm-setup.exe",
@@ -68,6 +66,12 @@ pub struct Package {
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+/// One of our version directories: the command line marks the packaged layout (the host's
+/// `paths::PACKAGED_MARKER`).
+pub fn is_version_dir(dir: &Path) -> bool {
+    dir.join("resources").join("atm.exe").is_file()
 }
 
 fn valid_version(version: &str) -> bool {
@@ -406,10 +410,9 @@ mod tests {
         }
     }
 
-    /// W8a：3.0 的包是单进程布局。缺任何一个必需文件、或带着 Node 运行时 / 测试专用二进制，都不是一个版本；
-    /// 2.x 形状的包（`runtime\` 里的 Node core，没有 atm.exe）也不认。
+    /// W8a：包是单进程布局。缺任何一个必需文件、或带着 Node 运行时 / 测试专用二进制，都不是一个版本。
     #[test]
-    fn a_3_0_payload_is_one_process_without_node() {
+    fn a_payload_is_one_process_without_node() {
         let good = [
             "AyanamiTaskManager.exe",
             "atm-setup.exe",
@@ -450,20 +453,5 @@ mod tests {
                 "{extra}"
             );
         }
-        let two_x = [
-            "AyanamiTaskManager.exe",
-            "atm-setup.exe",
-            "launcher/AyanamiTaskManager.exe",
-            "resources/atm-mcp.exe",
-            "resources/mcp-stdio.cjs",
-            "runtime/atm-core.exe",
-            "runtime/core.mjs",
-            "runtime/cli.mjs",
-            "renderer/index.html",
-        ];
-        assert_eq!(
-            manifest(&two_x).validate(),
-            Err("missing resources/atm.exe".into())
-        );
     }
 }

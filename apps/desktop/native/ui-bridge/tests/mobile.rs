@@ -135,7 +135,6 @@ fn dispatch_options(w: &World) -> atm_dispatch::Options {
     atm_dispatch::Options {
         service: w.svc.clone(),
         logs: w.dir.join("dispatch").join("logs"),
-        legacy_logs: None,
         resolve_claude: Arc::new(|| None),
         spawner: Arc::new(Native),
         probe: Arc::new(Native),

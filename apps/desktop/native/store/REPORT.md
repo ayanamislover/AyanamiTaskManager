@@ -1,6 +1,6 @@
 # 转换报告与对象族清单（05 §3.4、§5.2；W3b1）
 
-> 这里记录的 2.x → 3.0 转换、权威比较、dry-run 与演练程序已于 ATM-D-806 移除。发布清单与启动判定留下的部分在 `src/publication.rs`；其中的封存、隔离与发布摘要的计算已于 ATM-T-1378 移除，发布物逐个刷盘（`sync_tree`）已于 ATM-T-1379 移除；只有 2.x 的数据时停在 `Startup::LegacyOnly`。
+> 这里记录的 2.x → 3.0 转换、权威比较、dry-run 与演练程序已于 ATM-D-806 移除。发布清单与启动判定留下的部分在 `src/publication.rs`；其中的封存、隔离与发布摘要的计算已于 ATM-T-1378 移除，发布物逐个刷盘（`sync_tree`）已于 ATM-T-1379 移除；2.x 的数据现在不读、不动。
 
 转换器（`store/src/legacy.rs`）的报告按一张固定的对象族表组织。族表在 `store/src/legacy/families.rs`，用例 `the_family_table_matches_05_and_claims_every_2x_table` 按 05 逐行手抄期望值比对。
 

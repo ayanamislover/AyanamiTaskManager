@@ -20,7 +20,6 @@ import {
   type ReleaseFingerprint,
   type ReleaseResumeDecision,
 } from "./release-fingerprint.js";
-import { isV3 } from "./version-sites.js";
 
 type CommandResult = {
   name: string;
@@ -47,7 +46,7 @@ const commands: Array<{ name: string; args: string[] }> = [
   { name: "package", args: ["exec", "tsx", "scripts/package-native.ts", "--release"] },
   { name: "packaged-smoke", args: ["smoke:packaged"] },
   { name: "distribution-smoke", args: ["exec", "tsx", "scripts/distribution-smoke.ts"] },
-  // 安装、更新、回滚、对旧版本的拒绝与保活的沙箱演练。
+  // 安装、更新、回滚与保活的沙箱演练。
   // 演练包从这次构建重打：上回留下的包里是旧的 exe，演练就不是在测候选。
   {
     name: "install-drill",
@@ -72,11 +71,6 @@ assertStageInputsResolve(
     .split("\0")
     .filter(Boolean),
 );
-// 3.x 的升级、转换与保活都按主版本认 3.x（install-state `is_v3`）：先拒，不白跑一遍流水线。
-const productVersion = (
-  JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { version: string }
-).version;
-if (!isV3(productVersion)) throw new Error(`RELEASE_VERSION_NOT_V3: ${productVersion}`);
 const releaseMode = parseReleaseRunMode(process.argv.slice(2));
 const fingerprint = await computeReleaseFingerprint(root);
 // 在十阶段开始前就拒绝脏工作树或「HEAD 还是旧版本」的升版输入，避免花完流水线

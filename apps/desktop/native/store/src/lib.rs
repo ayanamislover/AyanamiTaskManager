@@ -105,6 +105,18 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "work_item_shelf_until",
         sql: include_str!("../migrations/0011_work_item_shelf_until.sql"),
     },
+    // 依赖边原地改动也标脏；去掉没人读的 sync_touch。
+    Migration {
+        version: 12,
+        name: "relation_edits",
+        sql: include_str!("../migrations/0012_relation_edits.sql"),
+    },
+    // 搁置随项目同步。
+    Migration {
+        version: 13,
+        name: "shelf_sync",
+        sql: include_str!("../migrations/0013_shelf_sync.sql"),
+    },
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -152,13 +164,22 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 /// 打开（或新建）数据库并迁移到最新。
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
-    configure(&conn)?;
+    set_up(&conn)?;
     migrate(&conn)?;
+    sync_hooks::install(&conn)?;
     Ok(conn)
 }
 
-/// 每条连接都要设的参数。foreign_keys 是连接级的，默认关闭，必须显式打开。
+/// 每条读写连接都要做的：[`set_up`]，再注册同步钩子（规格 §3.4：标脏而未 flush 时否决提交）。
 pub fn configure(conn: &Connection) -> Result<()> {
+    set_up(conn)?;
+    sync_hooks::install(conn)?;
+    Ok(())
+}
+
+/// 连接参数。foreign_keys 是连接级的，默认关闭，必须显式打开。迁移在这之后、注册同步钩子之前做：迁移给已经在同步的
+/// 项目补的标脏留给下一轮收走，不该被钩子否决。
+pub(crate) fn set_up(conn: &Connection) -> Result<()> {
     // journal_mode 会返回一行；内存库得到的是 "memory"，文件库必须真的切到 WAL。
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
     if conn.path().is_some_and(|p| !p.is_empty()) && !mode.eq_ignore_ascii_case("wal") {
@@ -174,8 +195,6 @@ pub fn configure(conn: &Connection) -> Result<()> {
     }
     conn.pragma_update(None, "foreign_keys", "ON")?;
     harden(conn)?;
-    // 规格 §3.4：每个读写连接都注册同步钩子（标脏而未 flush 时否决提交）。
-    sync_hooks::install(conn)?;
     Ok(())
 }
 
@@ -188,7 +207,7 @@ pub fn harden(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// 把库迁移到内置的最新版本。每条迁移和它的登记在同一个事务里提交。
+/// 把库迁移到内置的最新版本。缺的几条连同登记在一个事务里：哪条失败了库都原样不动，退回旧版还打得开。
 pub fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -196,18 +215,18 @@ pub fn migrate(conn: &Connection) -> Result<()> {
            sha256 TEXT NOT NULL, applied_at TEXT NOT NULL)",
     )?;
     let applied = check_applied(conn)?;
+    let tx = conn.unchecked_transaction()?;
     for m in MIGRATIONS
         .iter()
         .filter(|m| !applied.iter().any(|(v, _)| *v == m.version))
     {
-        let tx = conn.unchecked_transaction()?;
         tx.execute_batch(m.sql)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, name, sha256, applied_at) VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
             params![m.version, m.name, m.sha256()],
         )?;
-        tx.commit()?;
     }
+    tx.commit()?;
     Ok(())
 }
 

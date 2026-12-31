@@ -1,7 +1,7 @@
 //! e2e 适配器（W5d，09 §2）：Playwright 用例里，浏览器中的界面经它进 ui-bridge。只在 `e2e` feature 下构建，不进安装包。
 //!
 //! ```text
-//! atm-core-e2e --n <新根> --legacy <旧根> --port <端口> --origin <界面的 origin> --user-token <令牌> [--name <本机名>]
+//! atm-core-e2e --n <数据根> --port <端口> --origin <界面的 origin> --user-token <令牌> [--name <本机名>]
 //! ```
 //!
 //! - 服务与正式宿主同一个运行时库（[`atm_runtime::start`]）：Agent HTTP、daemon.json、调度器都是真的。
@@ -10,7 +10,7 @@
 //!   与宿主的 WebView 是同一个分发（10 R8 的核对都在那里）。端口、origin、令牌都由调用方显式给出，不猜。
 //! - 只监听 127.0.0.1；Host 必须是 `127.0.0.1:<端口>`；带 Origin 的请求只认 `--origin`（CORS 也只对它开）。
 //!
-//! 两个根都不能碰到真实的数据根、安装根（与开发运行时同一个守卫）。退出码：2 参数不对；3 另一个实例持有准入；
+//! 数据根不能碰到真实的数据根、安装根（与开发运行时同一个守卫）。退出码：2 参数不对；3 另一个实例持有准入；
 //! 5 启动失败；6 端口绑不上。
 
 use std::path::PathBuf;
@@ -19,7 +19,6 @@ use std::time::Duration;
 
 use atm_domain::principal::{Principal, UiSurface};
 use atm_runtime::{BootError, Event, Options};
-use atm_store::publication::Quiesce;
 use atm_ui_bridge::{MAX_ANY_BODY_BYTES, Request as UiRequest, RuntimeStatus, Ui};
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -35,7 +34,6 @@ fn usage(why: &str) -> ! {
 
 struct Config {
     n: PathBuf,
-    legacy: PathBuf,
     port: u16,
     origin: String,
     user_token: String,
@@ -45,7 +43,7 @@ struct Config {
 
 fn config() -> Config {
     let mut args = std::env::args().skip(1);
-    let (mut n, mut legacy, mut port, mut origin, mut token) = (None, None, None, None, None);
+    let (mut n, mut port, mut origin, mut token) = (None, None, None, None);
     let mut name = "ATM e2e".to_owned();
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -54,7 +52,6 @@ fn config() -> Config {
         };
         match arg.as_str() {
             "--n" => n = Some(PathBuf::from(value())),
-            "--legacy" => legacy = Some(PathBuf::from(value())),
             "--port" => {
                 port = Some(
                     value()
@@ -76,7 +73,6 @@ fn config() -> Config {
     }
     Config {
         n: n.unwrap_or_else(|| usage("--n is required")),
-        legacy: legacy.unwrap_or_else(|| usage("--legacy is required")),
         port: port.unwrap_or_else(|| usage("--port is required")),
         origin: origin.unwrap_or_else(|| usage("--origin is required")),
         user_token,
@@ -113,7 +109,7 @@ impl atm_runtime::sync::host::Log for StderrLog {
 
 fn main() {
     let c = config();
-    let given: Vec<(&str, &std::path::Path)> = vec![("--n", &c.n), ("--legacy", &c.legacy)];
+    let given: Vec<(&str, &std::path::Path)> = vec![("--n", &c.n)];
     if let Err(why) =
         atm_runtime::guard::refuse_overlaps(&given, &atm_runtime::guard::protected_roots())
             .and_then(|()| atm_runtime::guard::refuse_links(&given))
@@ -128,11 +124,8 @@ fn main() {
     let device_name = Some(c.name.clone());
     let options = Options {
         n: c.n.clone(),
-        legacy: c.legacy.clone(),
         version: "3.0.0-e2e".into(),
         handoff: None,
-        // 旧根由用例控制（一般不存在）：没有存活的 lease 就算静止。
-        quiesce: Box::new(|| Quiesce::Quiet),
         sweep_every: Duration::from_secs(60),
         observe,
         notify: None,

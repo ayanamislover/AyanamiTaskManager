@@ -1,5 +1,5 @@
 //! 进程内的启动顺序（W4i，07 §2–§7，W3 peer r1 P2-02）：入口只在判定放行之后按 lease → HTTP → daemon.json →
-//! 调度器的顺序开放；只有 2.x 的数据时停下，入口一个都不开、不建空库、旧数据不动（ATM-D-806）。
+//! 调度器的顺序开放。
 
 mod support;
 
@@ -36,76 +36,27 @@ fn authority(n: &std::path::Path) -> cv::Authority {
     }
 }
 
-/// S1 的另一种样子（W8b 演练）：从没装过 2.x 的机器首装，setup 的 FENCE 已经在 `L` 里建好 `current` junction，
-/// 宿主才判定。只有它的 `L` 不是 2.x 数据根：建空库开放入口；`L` 原样不动。
+/// 每次启动换新的 Agent token（docs/security-model.md）。
 #[test]
-fn a_first_install_is_fresh_beside_setups_junction() {
-    let d = dir("fresh-junction");
-    let (n, l, install) = (d.join("N"), d.join("L"), d.join("install"));
-    std::fs::create_dir_all(&l).unwrap();
-    std::fs::create_dir_all(&install).unwrap();
-    #[cfg(not(windows))]
-    std::os::unix::fs::symlink(&install, l.join("current")).unwrap();
-    #[cfg(windows)]
-    {
-        let made = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(l.join("current"))
-            .arg(&install)
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
-    }
-    let events = Events::default();
-    let _s = atm_runtime::start(&options(&n, &l, &events)).unwrap();
-    let m = match cv::read_manifest(&Layout::new(&n)) {
-        cv::ManifestState::Present(m) => m,
-        other => panic!("{other:?}"),
+fn a_restart_rotates_the_agent_token() {
+    let n = dir("restart-token").join("N");
+    let token = || {
+        let s = atm_runtime::start(&options(&n, &Events::default())).unwrap();
+        let token = descriptor(&n).unwrap()["token"].clone();
+        s.stop(&|_| {});
+        assert!(token.is_string());
+        token
     };
-    assert_eq!(m.source_root, None, "a fresh install has no 2.x source");
-    assert!(
-        !n.join("staging").exists()
-            || std::fs::read_dir(n.join("staging"))
-                .unwrap()
-                .next()
-                .is_none()
-    );
-    let names: Vec<_> = std::fs::read_dir(&l)
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(names, ["current"]);
-    assert!(descriptor(&n).is_some());
+    assert_ne!(token(), token());
 }
 
-/// 全新安装的第二次启动（W8d packaged-smoke）：第一次启动后宿主往 `L` 里装了指南、docs 与 skills。它们是共享的
-/// Agent 文档资产（00 决定 #6），不是 2.x 数据根：照常服务。每次启动换新的 Agent token（docs/security-model.md）。
-#[test]
-fn a_fresh_install_restarts_beside_the_shared_agent_documents() {
-    let d = dir("fresh-docs");
-    let (n, l) = (d.join("N"), d.join("L"));
-    let first = Events::default();
-    let s = atm_runtime::start(&options(&n, &l, &first)).unwrap();
-    let old = descriptor(&n).unwrap()["token"].clone();
-    drop(s);
-    std::fs::create_dir_all(l.join("docs")).unwrap();
-    std::fs::create_dir_all(l.join("skills").join("atm-task")).unwrap();
-    std::fs::write(l.join("ATM_AGENT_GUIDE.md"), "guide").unwrap();
-    let again = Events::default();
-    let _s = atm_runtime::start(&options(&n, &l, &again)).unwrap();
-    let new = descriptor(&n).unwrap()["token"].clone();
-    assert!(old.is_string() && new.is_string());
-    assert_ne!(old, new, "the Agent token is rotated on every start");
-    assert_eq!(authority(&n).authority, "v3");
-}
-
-/// S1：没有 `L`，建空库后开放入口，顺序固定；`/health` 与 daemon.json、lease 对得上；没有「只有 2.x 数据」的记录。
+/// S1：建空库后开放入口，顺序固定；`/health` 与 daemon.json、lease 对得上。
 #[test]
 fn a_fresh_install_opens_the_entries_in_order() {
     let d = dir("fresh");
     let n = d.join("N");
     let events = Events::default();
-    let s = atm_runtime::start(&options(&n, &d.join("L-missing"), &events)).unwrap();
+    let s = atm_runtime::start(&options(&n, &events)).unwrap();
     assert_eq!(
         events.take(),
         [vec![Event::Admitted, Event::Published], ENTRIES.to_vec()].concat()
@@ -147,7 +98,6 @@ fn a_fresh_install_opens_the_entries_in_order() {
     assert_eq!(status["conversion"]["generation"], s.generation(), "{body}");
     assert!(!s.generation().is_empty());
     assert_eq!(status["conversion"], s.conversion());
-    assert!(!n.join("runtime/legacy-data.json").exists());
     let lease: Value =
         serde_json::from_slice(&std::fs::read(n.join("runtime/daemon.lock")).unwrap()).unwrap();
     assert_eq!(lease["nonce"], s.instance_id());
@@ -160,7 +110,7 @@ fn a_fresh_install_opens_the_entries_in_order() {
     assert!(get(port, "/health").is_none(), "nothing listens any more");
 
     // 第二次启动：lease 序号加一。
-    let again = atm_runtime::start(&options(&n, &d.join("L-missing"), &events)).unwrap();
+    let again = atm_runtime::start(&options(&n, &events)).unwrap();
     assert_eq!(again.lease_generation(), s_generation_plus_one(&lease));
     again.stop(&|_| {});
 }
@@ -184,7 +134,7 @@ fn published_manifest(n: &std::path::Path) -> cv::Manifest {
 #[test]
 fn a_fresh_install_killed_before_the_rename_is_installed_afresh() {
     let d = dir("fresh-before-rename");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let n = d.join("N");
     let layout = Layout::new(&n);
     // 照 `fresh_install` 的步骤留下它在 `write_manifest` 与改名发布之间的样子：
     // 建好的空库还在 staging，`M` 停在 PUBLISHING，发布物与 `A` 都还没有。
@@ -202,14 +152,14 @@ fn a_fresh_install_killed_before_the_rename_is_installed_afresh() {
     )
     .unwrap();
     assert_eq!(
-        cv::decide(&layout, false),
+        cv::decide(&layout),
         cv::Startup::Restart {
             generation: INTERRUPTED.into()
         }
     );
 
     let events = Events::default();
-    let s = atm_runtime::start(&options(&n, &l, &events)).unwrap();
+    let s = atm_runtime::start(&options(&n, &events)).unwrap();
     // 1. 恢复后真的在服务，而且发布完成：入口按顺序开放，这一代是 PUBLISHED。
     assert_eq!(
         events.take(),
@@ -220,18 +170,14 @@ fn a_fresh_install_killed_before_the_rename_is_installed_afresh() {
     let m = published_manifest(&n);
     assert_eq!(m.phase, cv::Phase::Published);
     assert_eq!(m.generation, s.generation());
-    assert_eq!(
-        cv::decide(&layout, false),
-        cv::Startup::Published(m.clone())
-    );
+    assert_eq!(cv::decide(&layout), cv::Startup::Published(m.clone()));
     assert!(descriptor(&n).is_some());
-    // 2. 来源仍是新装，不是 2.x 转换。
-    assert_eq!(m.source_root, None, "a fresh install has no 2.x source");
+    // 2. 来源仍是新装。
+    assert_eq!(m.source_root, None);
     let a = authority(&n);
     assert_eq!((a.authority.as_str(), a.by.as_str()), ("v3", "publish"));
     assert_eq!(a.generation.as_deref(), Some(s.generation()));
     assert!(!layout.staging(INTERRUPTED).exists());
-    assert!(!l.exists(), "nothing is read from or written to L");
     s.stop(&|_| {});
 }
 
@@ -241,7 +187,7 @@ fn a_start_from_setup_leaves_its_witness() {
     let d = dir("witness");
     let n = d.join("N");
     let events = Events::default();
-    let mut o = options(&n, &d.join("L-missing"), &events);
+    let mut o = options(&n, &events);
     o.handoff = Some(atm_runtime::Handoff {
         txn: "T1".into(),
         install_root: d.join("install"),
@@ -268,165 +214,50 @@ fn a_start_from_setup_leaves_its_witness() {
     s.stop(&|_| {});
 }
 
-/// 启动必须以「只有 2.x 的数据」结束；返回原因。
-fn legacy_only(n: &std::path::Path, l: &std::path::Path) -> String {
-    let events = Events::default();
-    let reason = match atm_runtime::start(&options(n, l, &events)) {
-        Err(e @ BootError::LegacyData { .. }) => {
-            let said = e.to_string();
-            assert!(
-                said.starts_with("LEGACY_DATA_ONLY") && said.contains(cv::LAST_CONVERTING_VERSION),
-                "{said}"
-            );
-            let BootError::LegacyData { reason } = e else {
-                unreachable!()
-            };
-            reason
-        }
-        Err(other) => panic!("{other}"),
-        Ok(_) => panic!("served without the 2.x data"),
-    };
-    assert_eq!(events.take(), [Event::Admitted]);
-    assert!(descriptor(n).is_none());
-    // 桥与 CLI 读它来说明原因。
-    assert_eq!(
-        cv::read_legacy_data(&Layout::new(n)).map(|d| d.reason),
-        Some(reason.clone())
-    );
-    assert!(
-        atm_install_state::startup::admission_released(n),
-        "the admission is let go"
-    );
-    reason
-}
-
-/// ATM-D-806：只有 2.x 的数据时停下，不建空库、入口一个都不开，`L` 一个字节不动；再启动还是一样。
+/// 3.5.0 及更早的转换停在半路：另建一代照常服务，它的暂存（可能是仅存的一份）逐字节不变。
 #[test]
-#[cfg(windows)]
-fn only_2x_data_is_never_served_as_an_empty_database() {
-    let d = dir("legacy-only");
-    let (n, l) = (d.join("N"), legacy_root(&d));
-    let before = tree(&l);
-    for _ in 0..2 {
-        legacy_only(&n, &l);
-        assert!(!n.join("data").exists(), "an empty database was created");
-        assert!(!n.join("conversion.json").exists());
-        assert!(tree(&l) == before, "L was touched");
-    }
-    // 用能转换的版本转换好（这里用一份发布物代替）之后照常服务，记录随之清掉。
-    cv::fresh_install(&Layout::new(&n), "G-CONVERTED", T).unwrap();
-    let s = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
-    assert_eq!(s.generation(), "G-CONVERTED");
-    assert_eq!(cv::read_legacy_data(&Layout::new(&n)), None);
-    s.stop(&|_| {});
-    assert!(tree(&l) == before, "L was touched");
-}
-
-/// 之前的版本转换到一半被打断：这里续不了，原样留给能转换的版本，不丢弃它的半成品，也不建空库。
-#[test]
-fn a_half_done_conversion_is_left_for_the_version_that_can_finish_it() {
-    let d = dir("half-converted");
-    let (n, l) = (d.join("N"), legacy_root(&d));
-    let layout = Layout::new(&n);
-    let done = cv::fresh_install(&layout, INTERRUPTED, T).unwrap();
-    std::fs::create_dir_all(layout.staging(INTERRUPTED)).unwrap();
-    std::fs::rename(layout.data(), layout.staging(INTERRUPTED).join("data")).unwrap();
-    std::fs::remove_file(layout.authority()).unwrap();
-    for phase in [cv::Phase::Import, cv::Phase::Publishing] {
+fn a_half_done_conversion_is_a_fresh_install_that_keeps_its_staging() {
+    for phase in [
+        cv::Phase::Snapshot,
+        cv::Phase::Import,
+        cv::Phase::Verify,
+        cv::Phase::Publishing,
+        cv::Phase::Failed,
+    ] {
+        let n = dir(&format!("half-converted-{}", phase.as_str())).join("N");
+        let layout = Layout::new(&n);
+        let done = cv::fresh_install(&layout, INTERRUPTED, T).unwrap();
+        let staged = layout.staging(INTERRUPTED);
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::rename(layout.data(), staged.join("data")).unwrap();
+        std::fs::create_dir_all(staged.join("data/artifacts/P1")).unwrap();
+        std::fs::write(staged.join("data/artifacts/P1/only.txt"), "the only copy").unwrap();
+        std::fs::remove_file(layout.authority()).unwrap();
         cv::write_manifest(
             &layout,
             &cv::Manifest {
                 phase,
                 published_at: None,
-                source_root: Some(l.to_string_lossy().into_owned()),
-                ..done.clone()
+                source_root: Some(r"C:\old".into()),
+                ..done
             },
         )
         .unwrap();
-        let manifest = std::fs::read(layout.manifest()).unwrap();
-        let reason = legacy_only(&n, &l);
-        assert!(reason.contains(phase.as_str()), "{reason}");
-        assert_eq!(std::fs::read(layout.manifest()).unwrap(), manifest);
-        assert!(layout.staging(INTERRUPTED).join("data").exists());
-        assert!(!layout.data().exists());
-    }
-}
-
-/// 同上，但这一次 2.x 的旧根不在：被移走、`ATM_DATA_DIR` 指到别处、或只剩共享的 Agent 文档。暂存里可能是仅存的
-/// 一份：清单与暂存逐字节不变，不当成没做完的全新安装丢掉，也不建空库。
-#[test]
-fn a_half_done_conversion_is_kept_when_its_2x_root_is_gone() {
-    for case in ["missing", "moved", "documents-only"] {
-        let d = dir(&format!("half-converted-{case}"));
-        let n = d.join("N");
-        let source = d.join("L-source");
-        let l = match case {
-            "moved" => d.join("L-elsewhere"),
-            _ => source.clone(),
-        };
-        if case == "documents-only" {
-            std::fs::create_dir_all(l.join("docs")).unwrap();
-            std::fs::create_dir_all(l.join("skills")).unwrap();
-            std::fs::write(l.join("ATM_AGENT_GUIDE.md"), "guide").unwrap();
-        }
-        let layout = Layout::new(&n);
-        let done = cv::fresh_install(&layout, INTERRUPTED, T).unwrap();
-        std::fs::create_dir_all(layout.staging(INTERRUPTED)).unwrap();
-        std::fs::rename(layout.data(), layout.staging(INTERRUPTED).join("data")).unwrap();
-        std::fs::create_dir_all(layout.staging(INTERRUPTED).join("data/artifacts/P1")).unwrap();
-        std::fs::write(
-            layout
-                .staging(INTERRUPTED)
-                .join("data/artifacts/P1/only.txt"),
-            "the only copy",
-        )
-        .unwrap();
-        std::fs::remove_file(layout.authority()).unwrap();
-        for phase in [
-            cv::Phase::Snapshot,
-            cv::Phase::Import,
-            cv::Phase::Verify,
-            cv::Phase::Publishing,
-            cv::Phase::Failed,
-        ] {
-            cv::write_manifest(
-                &layout,
-                &cv::Manifest {
-                    phase,
-                    published_at: None,
-                    source_root: Some(source.to_string_lossy().into_owned()),
-                    ..done.clone()
-                },
-            )
-            .unwrap();
-            let manifest = std::fs::read(layout.manifest()).unwrap();
-            let staging = tree(&n.join("staging"));
-            let reason = legacy_only(&n, &l);
-            assert!(
-                reason.contains(phase.as_str()) && reason.contains(&source.display().to_string()),
-                "{case}: {reason}"
-            );
-            assert_eq!(
-                std::fs::read(layout.manifest()).unwrap(),
-                manifest,
-                "{case}"
-            );
-            assert!(
-                tree(&n.join("staging")) == staging,
-                "{case}: staging changed"
-            );
-            assert!(
-                !layout.data().exists(),
-                "{case}: an empty database was created"
-            );
-            assert!(!layout.authority().exists(), "{case}");
+        let before = tree(&staged);
+        for _ in 0..2 {
+            let s = atm_runtime::start(&options(&n, &Events::default())).unwrap();
+            assert_ne!(s.generation(), INTERRUPTED);
+            let m = published_manifest(&n);
+            assert_eq!((m.phase, m.source_root), (cv::Phase::Published, None));
+            s.stop(&|_| {});
+            assert!(tree(&staged) == before, "{phase:?}: the staging changed");
         }
     }
 }
 
 /// 一个用过的数据根：建了一个项目，正常退出。返回这一代。
-fn used_root(n: &std::path::Path, l: &std::path::Path) -> String {
-    let s = atm_runtime::start(&options(n, l, &Events::default())).unwrap();
+fn used_root(n: &std::path::Path) -> String {
+    let s = atm_runtime::start(&options(n, &Events::default())).unwrap();
     let (svc, _) = s.service().unwrap();
     let project = atm_service::project::CreateProjectRequest {
         code: Some("KEEP".into()),
@@ -472,55 +303,40 @@ fn damage_manifest(layout: &Layout, case: &str) {
     }
 }
 
-/// ATM-T-1378：账本完好就服务它。清单缺失、损坏、记着另一代或停在半路，旁边有没有 2.x 的旧根，都一样：不挪走、不建空库，
-/// 按库把清单与权威记录写回来。
+/// ATM-T-1378：账本完好就服务它。清单缺失、损坏、记着另一代或停在半路都一样：不挪走、不建空库，按库把清单与权威记录写回来。
 #[test]
 fn a_readable_ledger_is_served_whatever_its_manifest_says() {
-    for legacy in [false, true] {
-        for case in [
-            "missing",
-            "corrupt",
-            "other-generation",
-            "never-published",
-            "seal",
-        ] {
-            let d = dir(&format!("manifest-{case}-{legacy}"));
-            let n = d.join("N");
-            let generation = used_root(&n, &d.join("L-missing"));
-            let layout = Layout::new(&n);
-            damage_manifest(&layout, case);
-            // 先前停在「只有 2.x 数据」时留下的记录：能服务了就不再成立。
-            cv::enter_legacy_data(&layout, "stale", T).unwrap();
-            let l = if legacy {
-                legacy_root(&d)
-            } else {
-                d.join("L-missing")
-            };
-            let old = legacy.then(|| tree(&l));
+    for case in [
+        "missing",
+        "corrupt",
+        "other-generation",
+        "never-published",
+        "seal",
+    ] {
+        let n = dir(&format!("manifest-{case}")).join("N");
+        let generation = used_root(&n);
+        let layout = Layout::new(&n);
+        damage_manifest(&layout, case);
 
-            let events = Events::default();
-            let s = atm_runtime::start(&options(&n, &l, &events))
-                .unwrap_or_else(|e| panic!("{case} {legacy}: {e}"));
-            assert_eq!(s.generation(), generation, "{case} {legacy}");
-            assert!(has_project(&s), "{case} {legacy}: the project is gone");
-            let mut expected = vec![Event::Admitted];
-            expected.extend((case != "seal").then_some(Event::Published));
-            expected.extend(ENTRIES);
-            assert_eq!(events.take(), expected, "{case} {legacy}");
-            s.stop(&|_| {});
+        let events = Events::default();
+        let s = atm_runtime::start(&options(&n, &events)).unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert_eq!(s.generation(), generation, "{case}");
+        assert!(has_project(&s), "{case}: the project is gone");
+        let mut expected = vec![Event::Admitted];
+        expected.extend((case != "seal").then_some(Event::Published));
+        expected.extend(ENTRIES);
+        assert_eq!(events.take(), expected, "{case}");
+        s.stop(&|_| {});
 
-            assert!(!n.join("quarantine").exists(), "{case} {legacy}");
-            assert_eq!(cv::read_legacy_data(&layout), None, "{case} {legacy}");
-            assert!(old.is_none_or(|old| tree(&l) == old), "{case}: 2.x changed");
-            let m = published_manifest(&n);
-            assert_eq!(
-                (m.phase, &m.generation),
-                (cv::Phase::Published, &generation)
-            );
-            let a = authority(&n);
-            assert_eq!((&*a.authority, a.generation), ("v3", Some(generation)));
-            assert_eq!(cv::decide(&layout, legacy), cv::Startup::Published(m));
-        }
+        assert!(!n.join("quarantine").exists(), "{case}");
+        let m = published_manifest(&n);
+        assert_eq!(
+            (m.phase, &m.generation),
+            (cv::Phase::Published, &generation)
+        );
+        let a = authority(&n);
+        assert_eq!((&*a.authority, a.generation), ("v3", Some(generation)));
+        assert_eq!(cv::decide(&layout), cv::Startup::Published(m));
     }
 }
 
@@ -529,8 +345,8 @@ fn a_readable_ledger_is_served_whatever_its_manifest_says() {
 fn a_manifest_that_cannot_be_written_does_not_stop_the_service() {
     use atm_install_state::durable::{Op, inject};
     let d = dir("manifest-locked");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
-    let generation = used_root(&n, &l);
+    let n = d.join("N");
+    let generation = used_root(&n);
     let layout = Layout::new(&n);
     damage_manifest(&layout, "missing");
     let target = layout.manifest();
@@ -539,102 +355,17 @@ fn a_manifest_that_cannot_be_written_does_not_stop_the_service() {
         _ => None,
     });
     let s = inject(locked, || {
-        atm_runtime::start(&options(&n, &l, &Events::default()))
+        atm_runtime::start(&options(&n, &Events::default()))
     })
     .unwrap();
     assert_eq!(s.generation(), generation);
     assert!(has_project(&s));
     s.stop(&|_| {});
     assert_eq!(cv::read_manifest(&layout), cv::ManifestState::Missing);
-    let s = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
+    let s = atm_runtime::start(&options(&n, &Events::default())).unwrap();
     assert!(has_project(&s));
     s.stop(&|_| {});
     assert_eq!(published_manifest(&n).generation, generation);
-}
-
-/// 反过来：停在「只有 2.x 数据」时，之前的损坏记录也不再成立。
-#[test]
-#[cfg(windows)]
-fn stopping_at_2x_data_clears_the_damaged_record() {
-    let d = dir("legacy-clears-damaged");
-    let (n, l) = (d.join("N"), legacy_root(&d));
-    let layout = Layout::new(&n);
-    cv::enter_damaged(&layout, "G1", "stale", T, None).unwrap();
-    legacy_only(&n, &l);
-    assert_eq!(cv::read_damaged(&layout), None);
-}
-
-/// 没做完的全新安装旁边出现了 2.x 数据：那份空库没有内容，但也不先删掉再说「只有 2.x 数据」。
-#[test]
-#[cfg(windows)]
-fn an_interrupted_fresh_install_beside_2x_data_is_left_alone() {
-    let d = dir("fresh-attempt-beside-2x");
-    let (n, l) = (d.join("N"), legacy_root(&d));
-    let layout = Layout::new(&n);
-    let done = cv::fresh_install(&layout, INTERRUPTED, T).unwrap();
-    std::fs::create_dir_all(layout.staging(INTERRUPTED)).unwrap();
-    std::fs::rename(layout.data(), layout.staging(INTERRUPTED).join("data")).unwrap();
-    std::fs::remove_file(layout.authority()).unwrap();
-    cv::write_manifest(
-        &layout,
-        &cv::Manifest {
-            phase: cv::Phase::Publishing,
-            published_at: None,
-            ..done
-        },
-    )
-    .unwrap();
-    let staging = tree(&n.join("staging"));
-    legacy_only(&n, &l);
-    assert!(tree(&n.join("staging")) == staging && layout.manifest().is_file());
-}
-
-/// 回退到 2.x 之后（`A=legacy`）再升级：之后的写入在 2.x 里，不能悄悄改用转换时的旧数据。
-/// 旧目录已经不在的，3.x 的数据就是唯一的一份，照常服务。
-#[test]
-#[cfg(windows)]
-fn data_left_behind_by_a_rollback_to_2x_is_not_served() {
-    let d = dir("after-rollback");
-    let (n, l) = (d.join("N"), legacy_root(&d));
-    let layout = Layout::new(&n);
-    cv::fresh_install(&layout, "G1", T).unwrap();
-    cv::write_authority(
-        &layout,
-        &cv::Authority {
-            authority: "legacy".into(),
-            by: "setup-rollback".into(),
-            ..authority(&n)
-        },
-    )
-    .unwrap();
-    let reason = legacy_only(&n, &l);
-    assert!(reason.contains("rollback"), "{reason}");
-    assert!(layout.database().is_file(), "the 3.x data stays");
-
-    let s = atm_runtime::start(&options(&n, &d.join("L-missing"), &Events::default())).unwrap();
-    assert_eq!(s.generation(), "G1");
-    s.stop(&|_| {});
-}
-
-/// 已有 3.x 数据、旁边留着旧的 2.x 目录（转换过的机器都是这样）：照常启动，2.x 变没变都不看、不动。
-#[test]
-fn a_converted_install_starts_beside_its_old_2x_root() {
-    let d = dir("beside-old-root");
-    let (n, l) = (d.join("N"), legacy_root(&d));
-    cv::fresh_install(&Layout::new(&n), "G1", T).unwrap();
-    let before = tree(&l);
-    for _ in 0..2 {
-        let events = Events::default();
-        let s = atm_runtime::start(&options(&n, &l, &events)).unwrap();
-        assert_eq!(
-            events.take(),
-            [vec![Event::Admitted], ENTRIES.to_vec()].concat()
-        );
-        assert_eq!(s.generation(), "G1");
-        s.stop(&|_| {});
-        assert!(tree(&l) == before, "L was touched");
-    }
-    assert!(!n.join("runtime/legacy-data.json").exists());
 }
 
 /// F7：同一个 `N` 只有一个实例拿得到准入。
@@ -643,9 +374,9 @@ fn a_second_instance_is_refused() {
     let d = dir("second");
     let n = d.join("N");
     let events = Events::default();
-    let s = atm_runtime::start(&options(&n, &d.join("L-missing"), &events)).unwrap();
+    let s = atm_runtime::start(&options(&n, &events)).unwrap();
     assert!(matches!(
-        atm_runtime::start(&options(&n, &d.join("L-missing"), &Events::default())),
+        atm_runtime::start(&options(&n, &Events::default())),
         Err(BootError::AlreadyRunning)
     ));
     s.stop(&|_| {});
@@ -656,16 +387,16 @@ fn a_second_instance_is_refused() {
 #[test]
 fn dropping_a_serving_closes_everything_before_the_admission_goes() {
     let d = dir("boot-drop");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
-    let first = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
+    let n = d.join("N");
+    let first = atm_runtime::start(&options(&n, &Events::default())).unwrap();
     let port = first.port();
     assert_eq!(get(port, "/health").map(|r| r.0), Some(200));
     drop(first);
-    assert!(atm_install_state::startup::admission_released(&n));
+    assert!(admission_released(&n));
     assert_eq!(get(port, "/health"), None, "the old HTTP still answers");
     assert!(!n.join("runtime").join("daemon.json").exists());
 
-    let next = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
+    let next = atm_runtime::start(&options(&n, &Events::default())).unwrap();
     if next.port() != port {
         assert_eq!(get(port, "/health"), None);
     }
@@ -685,7 +416,6 @@ fn a_publish_that_fails_halfway_leaves_no_entry_behind() {
             "boot-half-error"
         });
         let n = d.join("N");
-        let l = d.join("L-missing");
         let install = d.join("install");
         std::fs::create_dir_all(&install).unwrap();
         std::fs::write(
@@ -694,7 +424,7 @@ fn a_publish_that_fails_halfway_leaves_no_entry_behind() {
         )
         .unwrap();
         let port = Arc::new(Mutex::new(None));
-        let mut o = options(&n, &l, &Events::default());
+        let mut o = options(&n, &Events::default());
         o.handoff = (!panics).then(|| atm_runtime::Handoff {
             txn: "T1".into(),
             install_root: install.clone(),
@@ -732,8 +462,8 @@ fn a_publish_that_fails_halfway_leaves_no_entry_behind() {
             descriptor(&n).is_none(),
             "panics={panics}: daemon.json left behind"
         );
-        assert!(atm_install_state::startup::admission_released(&n));
-        let next = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
+        assert!(admission_released(&n));
+        let next = atm_runtime::start(&options(&n, &Events::default())).unwrap();
         next.stop(&|_| {});
     }
 }
@@ -743,10 +473,10 @@ fn a_publish_that_fails_halfway_leaves_no_entry_behind() {
 #[test]
 fn names_persisted_in_n_never_lead_outside_it() {
     let d = dir("boot-names-generation");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let n = d.join("N");
     let outside = d.join("outside");
     std::fs::create_dir_all(&outside).unwrap();
-    let generation = used_root(&n, &l);
+    let generation = used_root(&n);
     let layout = Layout::new(&n);
     let mut m: Value = serde_json::from_slice(&std::fs::read(layout.manifest()).unwrap()).unwrap();
     m["generation"] = Value::from(r"..\..\outside");
@@ -758,7 +488,7 @@ fn names_persisted_in_n_never_lead_outside_it() {
             .collect()
     };
     let before = beside();
-    let s = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
+    let s = atm_runtime::start(&options(&n, &Events::default())).unwrap();
     assert_eq!(s.generation(), generation);
     assert!(has_project(&s));
     s.stop(&|_| {});
@@ -771,9 +501,9 @@ fn names_persisted_in_n_never_lead_outside_it() {
 #[test]
 fn a_txn_that_is_not_one_name_is_refused_before_admission() {
     let d = dir("boot-bad-txn");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let n = d.join("N");
     for txn in [r"x\..\..\outside", "..", r"C:\x", "CON"] {
-        let mut o = options(&n, &l, &Events::default());
+        let mut o = options(&n, &Events::default());
         o.handoff = Some(atm_runtime::Handoff {
             txn: txn.into(),
             install_root: d.join("install"),
@@ -793,8 +523,7 @@ fn an_offline_recovery_is_settled_before_serving() {
     use atm_store::recover::{self, RecoverOptions, Step};
     let d = dir("offline-recovery");
     let n = d.join("N");
-    let l = d.join("L-missing");
-    atm_runtime::start(&options(&n, &l, &Events::default()))
+    atm_runtime::start(&options(&n, &Events::default()))
         .unwrap()
         .stop(&|_| {});
     let layout = Layout::new(&n);
@@ -815,7 +544,7 @@ fn an_offline_recovery_is_settled_before_serving() {
     recover::recover_with(&layout, &id, o, &mut |s| s != Step::Quarantined).unwrap_err();
 
     let events = Events::default();
-    match atm_runtime::start(&options(&n, &l, &events)) {
+    match atm_runtime::start(&options(&n, &events)) {
         Err(BootError::Failed(why)) => {
             assert!(why.contains("unfinished") && why.contains(&id), "{why}")
         }
@@ -827,7 +556,7 @@ fn an_offline_recovery_is_settled_before_serving() {
 
     recover::recover(&layout, &id, o).unwrap();
     assert!(n.join("runtime").join(recover::MARKER).is_file());
-    let s = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
+    let s = atm_runtime::start(&options(&n, &Events::default())).unwrap();
     assert!(!n.join("runtime").join(recover::MARKER).exists());
     let (svc, _) = s.service().unwrap();
     let recovered: i64 = svc
@@ -851,8 +580,7 @@ fn an_offline_recovery_is_settled_before_serving() {
 fn a_hot_journal_is_rolled_back_before_the_publication_is_judged() {
     let d = dir("hot-journal");
     let n = d.join("N");
-    let l = d.join("L-missing");
-    atm_runtime::start(&options(&n, &l, &Events::default()))
+    atm_runtime::start(&options(&n, &Events::default()))
         .unwrap()
         .stop(&|_| {});
     let layout = Layout::new(&n);
@@ -887,7 +615,7 @@ fn a_hot_journal_is_rolled_back_before_the_publication_is_judged() {
     std::fs::copy(d.join("side.sqlite-journal"), &journal).unwrap();
     drop(c);
 
-    let s = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
+    let s = atm_runtime::start(&options(&n, &Events::default())).unwrap();
     assert!(!journal.exists(), "the hot journal was rolled back");
     assert!(descriptor(&n).is_some());
     s.stop(&|_| {});
@@ -915,8 +643,8 @@ fn a_damaged_database_waits_for_an_offline_recovery() {
     use atm_store::recover::{self, RecoverOptions};
     for case in ["intact", "missing", "corrupt"] {
         let d = dir(&format!("damaged-database-{case}"));
-        let (n, l) = (d.join("N"), d.join("L-missing"));
-        let generation = used_root(&n, &l);
+        let n = d.join("N");
+        let generation = used_root(&n);
         let layout = Layout::new(&n);
         let store =
             atm_store::Store::open(&layout.database(), atm_store::Config::default()).unwrap();
@@ -933,7 +661,7 @@ fn a_damaged_database_waits_for_an_offline_recovery() {
 
         for _ in 0..2 {
             let events = Events::default();
-            match atm_runtime::start(&options(&n, &l, &events)) {
+            match atm_runtime::start(&options(&n, &events)) {
                 Err(BootError::Damaged {
                     generation: g,
                     reason,
@@ -957,7 +685,7 @@ fn a_damaged_database_waits_for_an_offline_recovery() {
             pin_until: "2027-01-02T01:00:00.000Z",
         };
         recover::recover(&layout, &id, o).unwrap();
-        let s = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
+        let s = atm_runtime::start(&options(&n, &Events::default())).unwrap();
         assert_eq!(s.generation(), generation, "{case}");
         assert!(has_project(&s), "{case}");
         s.stop(&|_| {});
@@ -969,9 +697,9 @@ fn a_damaged_database_waits_for_an_offline_recovery() {
 #[test]
 fn a_leftover_damaged_state_is_cleared_once_the_generation_is_readable() {
     let d = dir("damaged-cleared");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let n = d.join("N");
     let layout = Layout::new(&n);
-    atm_runtime::start(&options(&n, &l, &Events::default()))
+    atm_runtime::start(&options(&n, &Events::default()))
         .unwrap()
         .stop(&|_| {});
     cv::enter_damaged(
@@ -982,7 +710,7 @@ fn a_leftover_damaged_state_is_cleared_once_the_generation_is_readable() {
         None,
     )
     .unwrap();
-    atm_runtime::start(&options(&n, &l, &Events::default()))
+    atm_runtime::start(&options(&n, &Events::default()))
         .unwrap()
         .stop(&|_| {});
     assert_eq!(cv::read_damaged(&layout), None, "serving clears it");
@@ -995,7 +723,7 @@ fn a_host_that_is_exiting_opens_no_entry() {
     let d = dir("may-open-refused");
     let n = d.join("N");
     let events = Events::default();
-    let mut o = options(&n, &d.join("L-missing"), &events);
+    let mut o = options(&n, &events);
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = asked.clone();
     o.may_open = Some(std::sync::Arc::new(move || {

@@ -1,4 +1,4 @@
-//! 运行时用例的共用夹具：2.x 数据根的样子、选项、事件记录。
+//! 运行时用例的共用夹具：选项、事件记录。
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use atm_runtime::{Event, Options};
-use atm_store::publication::Quiesce;
 
 pub const T: &str = "2026-10-01T00:00:00.000Z";
 
@@ -29,21 +28,6 @@ pub fn dir(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
-}
-
-/// 2.x 的数据根：这个版本只看它在不在，不读内容。返回 `L`。
-pub fn legacy_root(base: &Path) -> PathBuf {
-    let root = base.join("L");
-    for (file, bytes) in [
-        ("registry/registry.sqlite", &b"registry"[..]),
-        ("projects/P1/project.sqlite", b"project"),
-        ("sync/config.json", b"{}"),
-    ] {
-        let path = root.join(file);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, bytes).unwrap();
-    }
-    root
 }
 
 /// 一棵目录里每个文件的相对路径、修改时间与内容：前后相等就是一个字节也没动。
@@ -84,13 +68,11 @@ impl Events {
     }
 }
 
-pub fn options(n: &Path, legacy: &Path, events: &Events) -> Options {
+pub fn options(n: &Path, events: &Events) -> Options {
     Options {
         n: n.to_path_buf(),
-        legacy: legacy.to_path_buf(),
         version: "3.0.0-test".into(),
         handoff: None,
-        quiesce: Box::new(|| Quiesce::Quiet),
         sweep_every: Duration::from_secs(3600),
         observe: events.observer(),
         notify: None,
@@ -99,6 +81,20 @@ pub fn options(n: &Path, legacy: &Path, events: &Events) -> Options {
         mobile: None,
         desk: None,
         may_open: None,
+    }
+}
+
+/// `N` 的准入（`runtime\service.lock`）没人持有。锁文件不存在也算。
+pub fn admission_released(n: &Path) -> bool {
+    let path = n.join("runtime").join("service.lock");
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+    {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+        Ok(file) => file.try_lock().is_ok(),
     }
 }
 

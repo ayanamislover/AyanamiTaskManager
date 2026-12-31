@@ -5,7 +5,7 @@ use atm_sync_protocol::desk::ids::{Hlc, Rev};
 use atm_sync_protocol::desk::record::{Body, Op, OpKind, Row};
 use atm_sync_protocol::desk::units::{unit_digest, unit_key};
 use atm_sync_protocol::jcs;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -51,6 +51,10 @@ pub(crate) struct Planner<'c> {
     pub conn: &'c Connection,
     pub site: u16,
     pub hlc: Hlc,
+    /// 整个重发的项目（[`TxState::republish`]）。
+    again: HashSet<String>,
+    /// 见 [`TxState::adopted`]。
+    adopted: bool,
     pub scopes: HashSet<(String, String)>,
     /// 本连接标脏的单元先各自算好（`None`：范围关着、改回原值、行不在），按需放进计划。
     own: HashMap<Slot, Option<Pending>>,
@@ -63,11 +67,14 @@ impl<'c> Planner<'c> {
         site: u16,
         hlc: Hlc,
         scopes: HashSet<(String, String)>,
+        st: &TxState,
     ) -> Self {
         Planner {
             conn,
             site,
             hlc,
+            again: st.republish.clone(),
+            adopted: st.adopted,
             scopes,
             own: HashMap::new(),
             plan: Plan::default(),
@@ -420,21 +427,22 @@ impl<'c> Planner<'c> {
         row: Option<Current>,
     ) -> rusqlite::Result<Option<Pending>> {
         let slot = (project.to_owned(), key.to_owned());
-        let again = st.as_ref().is_some_and(|st| st.republish.contains(project));
-        let (b0, forced) = match st {
+        let again = self.again.contains(project);
+        let (b0, forced, at) = match st {
             Some(st) => {
                 if !st.base.contains_key(&slot) {
                     let head = read_head(self.conn, project, key)?;
                     st.base.insert(slot.clone(), head);
                 }
-                (st.base[&slot].clone(), st.touched.contains(&slot))
+                let at = st.at.get(&slot).copied();
+                (st.base[&slot].clone(), st.touched.contains(&slot), at)
             }
             // 从没同步过的闭包目标：没有头版本。
-            None => (None, false),
+            None => (None, false, None),
         };
         let mirror = row.map(|r| r.mirror);
-        // 墓碑只有关系边有（§4）：别的 L 单元标了脏、行却被外部工具删掉了，没有内容可发。
-        if mirror.is_none() && unit.code != "rel" {
+        // 墓碑只有关系边与搁置有（§4）：别的 L 单元标了脏、行却被外部工具删掉了，没有内容可发。
+        if mirror.is_none() && !unit.delete {
             return Ok(None);
         }
         let mv = mirror.clone().map(Value::Object);
@@ -450,15 +458,26 @@ impl<'c> Planner<'c> {
                 Ok(None)
             };
         }
+        let old = b0.as_ref().map(|b| parse_rev(&b.rev)).transpose()?;
+        // 搁置里不是「此刻有人做的」：程序自己搁置、拿回来的，和以前就没了、现在才说的。
+        let late = again || self.adopted;
+        let quiet = unit.code == "shf"
+            && mirror.as_ref().map_or(late, |m| {
+                m.get("source").and_then(Value::as_str) == Some("AUTO")
+            });
         let rev = Rev {
-            hlc: match &b0 {
-                Some(b0) if again => self.edited(project, unit, id, parse_rev(&b0.rev)?.hlc)?,
+            hlc: match (at, old) {
+                (Some(at), _) => at,
+                _ if quiet => self.after_news(project, id, old.map(|r| r.hlc))?,
+                _ if late && unit.code == "shf" || again && old.is_some() => {
+                    self.edited(project, unit, id, old.map(|r| r.hlc))?
+                }
                 _ => self.hlc,
             },
             site: self.site,
             digest: dg,
         };
-        let base = b0.as_ref().map(|b| parse_rev(&b.rev)).transpose()?;
+        let base = old;
         let cr = match b0.as_ref().and_then(|b| b.cr.as_deref()) {
             Some(cr) => Some(parse_rev(cr)?),
             None => units::numbered(unit.code).then_some(rev),
@@ -496,9 +515,41 @@ impl<'c> Planner<'c> {
         }))
     }
 
+    /// 不是此刻有人做的搁置，算在本机知道的最后一次动静（这条线上的修改、进展、上一次搁置）之后一格，不算现在：
+    /// 另一台有本机还不知道的动静时，那边的更新，这边不该压过它。从没发布过的没有可比的，用现在。
+    fn after_news(&self, project: &str, id: &Value, old: Option<Hlc>) -> rusqlite::Result<Hlc> {
+        let news: Option<String> = self.conn.query_row(
+            "WITH RECURSIVE line(id) AS (
+               SELECT ?2 UNION SELECT w.id FROM line JOIN work_items w ON w.project_id = ?1 AND w.parent_id = line.id)
+             SELECT max(at) FROM (
+               SELECT substr(h.rev, 1, 16) AS at FROM line JOIN sync_heads h ON h.project_id = ?1
+                  AND h.unit_key IN ('wic|' || json_quote(line.id), 'wis|' || json_quote(line.id))
+               UNION ALL
+               SELECT substr(r.r, 1, 16) FROM line
+                 JOIN progress_updates p ON p.project_id = ?1 AND p.work_item_id = line.id
+                 JOIN sync_rows r ON r.project_id = ?1 AND r.unit_key = 'pu|' || json_quote(p.id))",
+            params![project, id.as_str()],
+            |r| r.get(0),
+        )?;
+        let news = news
+            .as_deref()
+            .map(Hlc::parse)
+            .transpose()
+            .map_err(protocol)?;
+        Ok(news
+            .max(old)
+            .map_or(self.hlc, |h| Hlc(h.0 + 1).min(self.hlc)))
+    }
+
     /// 整个重发时，退出期间改过的条目的版本时间：行上最后修改的时间，两边都改过时才分得出谁更新；一定晚于原来的
     /// 版本、不晚于现在。行上没有修改时间的（关系边、项目名、知识）用现在。
-    fn edited(&self, project: &str, unit: &Unit, id: &Value, old: Hlc) -> rusqlite::Result<Hlc> {
+    fn edited(
+        &self,
+        project: &str,
+        unit: &Unit,
+        id: &Value,
+        old: Option<Hlc>,
+    ) -> rusqlite::Result<Hlc> {
         const STAMPED: [&str; 6] = [
             "objectives",
             "milestones",
@@ -507,22 +558,36 @@ impl<'c> Planner<'c> {
             "blockers",
             "records",
         ];
-        let Some(id) = id.as_str().filter(|_| STAMPED.contains(&unit.table)) else {
-            return Ok(self.hlc);
+        let (time, key) = match unit.table {
+            "work_item_shelf" => ("at", "work_item_id"),
+            t if STAMPED.contains(&t) => ("updated_at", "id"),
+            _ => return Ok(self.hlc),
         };
+        let written: Option<String> = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {time} FROM {} WHERE project_id = ?1 AND {key} = ?2",
+                    unit.table
+                ),
+                [project, id.as_str().unwrap_or_default()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let at = self.at(written.as_deref())?;
+        Ok(at.max(Hlc(old.map_or(0, |h| h.0 + 1))).min(self.hlc))
+    }
+
+    /// 行上记着的时间对应的版本时间，不晚于现在；没有或认不出是现在。
+    fn at(&self, written: Option<&str>) -> rusqlite::Result<Hlc> {
         let ms: Option<i64> = self.conn.query_row(
-            &format!(
-                "SELECT CAST(round((julianday(updated_at) - 2440587.5) * 86400000.0) AS INTEGER)
-                   FROM {} WHERE project_id = ?1 AND id = ?2",
-                unit.table
-            ),
-            [project, id],
+            "SELECT CAST(round((julianday(?1) - 2440587.5) * 86400000.0) AS INTEGER)",
+            [written],
             |r| r.get(0),
         )?;
-        let at = ms
+        Ok(ms
             .and_then(|ms| u64::try_from(ms).ok()?.checked_mul(1 << 16))
-            .unwrap_or(self.hlc.0);
-        Ok(Hlc(at.max(old.0 + 1).min(self.hlc.0)))
+            .map_or(self.hlc, |at| Hlc(at).min(self.hlc)))
     }
 
     /// M 单元（§6.1.2「M」）：op 是本行最终的非空复制列；`sync_acts` = 事务开始前的值与它逐列取最大。
@@ -609,9 +674,16 @@ impl<'c> Planner<'c> {
                 !own,
             ),
             None => {
+                // 退出期间记的进展，重发时按记下的时间：不是刚有的动静。
+                let hlc = match row.mirror.get("created_at").and_then(Value::as_str) {
+                    Some(at) if unit.code == "pu" && self.again.contains(project) => {
+                        self.at(Some(at))?
+                    }
+                    _ => self.hlc,
+                };
                 let a = Value::Object(row.mirror.clone());
                 let r = Rev {
-                    hlc: self.hlc,
+                    hlc,
                     site: self.site,
                     digest: unit_digest(unit.code, id, Some(&a)).map_err(protocol)?,
                 };

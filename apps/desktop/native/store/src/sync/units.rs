@@ -45,6 +45,11 @@ pub fn unit(code: &str) -> Option<&'static Unit> {
     UNITS.iter().chain(VIRTUAL).find(|u| u.code == code)
 }
 
+/// 行会被硬删、删除要告诉另一台的单元。
+pub fn deletable(code: &str) -> bool {
+    unit(code).is_some_and(|u| u.delete)
+}
+
 pub fn numbered(code: &str) -> bool {
     NUMBERED.iter().any(|(c, _)| *c == code)
 }
@@ -93,6 +98,7 @@ pub const REFS: &[(&str, Ref, &str)] = &[
     ("pu", Ref::Col("session_id"), "ses"),
     ("rel", Ref::Id(0), "wic"),
     ("rel", Ref::Id(1), "wic"),
+    ("shf", Ref::Col("work_item_id"), "wic"),
     ("rr", Ref::Col("review_work_item_id"), "wic"),
     ("rr", Ref::Col("parent_work_item_id"), "wic"),
     ("rr", Ref::Col("parent_checklist_id"), "ck"),
@@ -228,7 +234,14 @@ pub fn read_row(
         }
         _ => conn
             .query_row(
-                &format!("{select} WHERE t.project_id = ?1 AND t.id = ?2"),
+                &format!(
+                    "{select} WHERE t.project_id = ?1 AND t.{} = ?2",
+                    if u.code == "shf" {
+                        "work_item_id"
+                    } else {
+                        "id"
+                    }
+                ),
                 [project_id, id_str(id, u.code)?],
                 build,
             )

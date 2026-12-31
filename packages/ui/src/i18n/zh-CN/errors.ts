@@ -19,7 +19,6 @@ export const errors = {
     AGENT_RULE_NEEDS_EXPLICIT_UPDATE: "全局规则有新版本，请点「更新」。",
     LANGUAGE_SAVE_FAILED: "界面语言没有保存，请稍后再试。",
     // 宿主桥的码（`host/src/app.rs`）：每个码只有一种说法，两种语言都取目录。
-    LEGACY_DATA_ONLY: "这台电脑上只有 2.x 的数据，需要先用 ATM 3.5.0 转换",
     ATM_BRIDGE_FAILED: "桌面端没有完成这次调用，请稍后再试。",
   },
   /**

@@ -21,7 +21,6 @@ mod secret;
 mod ulid;
 
 use atm_domain::capability::Capability;
-use atm_locale::Text;
 use i18n::{Words, arg, usage};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -279,7 +278,7 @@ enum Plan {
     /// 读：`list` 是人读输出时按行展开的列表字段（按顺序，每个一节）。
     Get {
         path: String,
-        list: &'static [(&'static str, Option<Text>)],
+        list: Option<&'static str>,
     },
     Post {
         path: String,
@@ -299,8 +298,6 @@ enum Plan {
         limit: usize,
     },
 }
-
-const NO_LIST: &[(&str, Option<Text>)] = &[];
 
 fn plan(args: &[String]) -> Result<Plan, Usage> {
     let first = args[0].as_str();
@@ -353,11 +350,11 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
         "doctor" => Plan::Doctor,
         "project list" => Plan::Get {
             path: "/api/v1/projects".into(),
-            list: &[("projects", None)],
+            list: Some("projects"),
         },
         "project open" => Plan::Get {
             path: format!("/api/v1/projects/{}", seg(&pos(0))),
-            list: NO_LIST,
+            list: None,
         },
         "project create" => {
             let path = std::path::absolute(pos(0))
@@ -398,7 +395,7 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
                 "/api/v1/quick-tasks",
                 &[("status", p.opt("status").map(str::to_ascii_uppercase))],
             ),
-            list: &[("quick_tasks", None)],
+            list: Some("quick_tasks"),
         },
         "quick promote" => Plan::Post {
             path: format!("/api/v1/quick-tasks/{}/promote", seg(&pos(0))),
@@ -411,7 +408,7 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
         },
         "brief" => Plan::Get {
             path: format!("/api/v1/projects/{}/brief", seg(&pos(0))),
-            list: NO_LIST,
+            list: None,
         },
         "task list" => {
             let limit = match p.opt("limit") {
@@ -458,7 +455,7 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
                     ),
                     &[("view", Some(p.opt("view").unwrap_or("context").to_owned()))],
                 ),
-                list: NO_LIST,
+                list: None,
             }
         }
         "task create" => {
@@ -564,7 +561,7 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
                         ("limit", limit.map(|l| l.to_string())),
                     ],
                 ),
-                list: &[("events", None)],
+                list: Some("events"),
             }
         }
         "search" => {
@@ -574,7 +571,7 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
             };
             Plan::Get {
                 path: with_query(&base, &[("query", Some(pos(0)))]),
-                list: &[("hits", None)],
+                list: Some("hits"),
             }
         }
         "backup list" => {
@@ -584,10 +581,7 @@ fn plan(args: &[String]) -> Result<Plan, Usage> {
                     "/api/v1/backups",
                     &[("limit", limit.map(|l| l.to_string()))],
                 ),
-                list: &[
-                    ("backups", Some(i18n::HEADING_BACKUPS)),
-                    ("legacyBackups", Some(i18n::HEADING_LEGACY_BACKUPS)),
-                ],
+                list: Some("backups"),
             }
         }
         "import" => {
@@ -846,8 +840,8 @@ fn execute(out: Out, plan: Plan) -> i32 {
         Ok(value) => {
             let list = match &plan {
                 Plan::Get { list, .. } => *list,
-                Plan::TaskList { .. } => &[("items", None)],
-                _ => NO_LIST,
+                Plan::TaskList { .. } => Some("items"),
+                _ => None,
             };
             show(out, &value, list);
             OK
@@ -976,7 +970,7 @@ fn doctor_offline(out: Out) -> i32 {
         return unavailable(out, &discover::Unavailable::NoDataRoot, false);
     };
     let report = offline::doctor(&root);
-    show(out, &report.value, NO_LIST);
+    show(out, &report.value, None);
     if report.problems.is_empty() {
         OK
     } else {
@@ -987,15 +981,11 @@ fn doctor_offline(out: Out) -> i32 {
 /// 服务不可用。`diagnose` 时（status / doctor）附上不含凭据的启动状态与离线检查（B2）。
 fn unavailable(out: Out, why: &discover::Unavailable, diagnose: bool) -> i32 {
     let root = discover::data_root();
-    let legacy = root
-        .as_deref()
-        .and_then(discover::legacy_data)
-        .map(|s| json!({"since": s.since, "reason": s.reason}));
     let damaged = root
         .as_deref()
         .and_then(discover::damaged)
         .map(|d| json!({"since": d.since, "generation": d.generation, "reason": d.reason}));
-    let mut error = json!({"code": why.code(), "message": why.message(), "legacy_data": legacy, "damaged": damaged});
+    let mut error = json!({"code": why.code(), "message": why.message(), "damaged": damaged});
     if diagnose && let Some(root) = &root {
         error["local"] = offline::doctor(root).value;
     }
@@ -1066,33 +1056,19 @@ fn fail(out: Out, failure: Failure) -> i32 {
 
 // ---- 输出 ----------------------------------------------------------------------------------------
 
-fn show(out: Out, value: &Value, list: &[(&str, Option<Text>)]) {
+fn show(out: Out, value: &Value, list: Option<&str>) {
     let mut buf = String::new();
     if out.json {
         buf.push_str(&value.to_string());
         buf.push('\n');
     } else {
-        let sections: Vec<(Option<Text>, &Vec<Value>)> = list
-            .iter()
-            .filter_map(|(key, heading)| {
-                value
-                    .get(*key)
-                    .and_then(Value::as_array)
-                    .map(|rows| (*heading, rows))
-            })
-            .collect();
-        if sections.is_empty() {
-            lines(&mut buf, value, out.compact);
-        } else {
-            let headed = sections.len() > 1;
-            for (heading, rows) in sections {
-                if headed {
-                    buf.push_str(&i18n::heading_line(heading.map_or("", Text::get)));
-                }
+        match list.and_then(|key| value.get(key)?.as_array()) {
+            None => lines(&mut buf, value, out.compact),
+            Some(rows) => {
                 rows_into(&mut buf, rows);
-            }
-            if value.get("has_more").and_then(Value::as_bool) == Some(true) {
-                buf.push_str(i18n::MORE_ROWS.get());
+                if value.get("has_more").and_then(Value::as_bool) == Some(true) {
+                    buf.push_str(i18n::MORE_ROWS.get());
+                }
             }
         }
     }

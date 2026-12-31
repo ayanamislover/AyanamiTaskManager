@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use atm_runtime::update::{self as updates, Coordinator, Schedule};
 use atm_runtime::{BootError, Handoff, Observation, Serving};
-use atm_store::publication::{LAST_CONVERTING_VERSION, enter_damaged};
+use atm_store::publication::enter_damaged;
 use atm_store::recover::Candidate;
 use atm_ui_bridge::{Reply, Ui};
 use serde_json::{Value, json};
@@ -40,8 +40,6 @@ const STARTUP_DELAY_MAX_MS: u64 = 5_000;
 /// host keeps its window and tray and says the service is unavailable until the next start.
 const BOOT_RETRY_WINDOW: Duration = Duration::from_secs(600);
 const BOOT_RETRY_LIMIT: usize = 5;
-/// The 2.x service has not quiesced yet: look again this often (not counted as a failure).
-const LEGACY_RECHECK: Duration = Duration::from_secs(5);
 /// `ATM_BACKGROUND_WINDOW=1`: the window of a test run stays out of the user's way. It is shown
 /// without being activated and put behind every other window, and nothing takes the focus for
 /// it. The test harness sets it for every host it starts (smoke, drills, budget, release chain);
@@ -133,11 +131,6 @@ enum Service {
     /// A retry is scheduled.
     Retrying,
     Serving(Box<Serving>),
-    /// Only 2.x data (ATM-D-806): this version cannot convert it and serves nothing; the window
-    /// tells the user which version to install first. Retrying cannot help; the admission is free.
-    LegacyData {
-        reason: String,
-    },
     /// Gave up after repeated failures; the next start tries again.
     Unavailable,
     /// The published database is missing or unreadable (W8f-3): nothing is served and no file
@@ -169,8 +162,6 @@ pub struct App {
     damaged_attempts: usize,
     /// The backups the Damaged page lists (W8h): `None` while the worker is still checking them.
     damaged_backups: Option<Result<Vec<Candidate>, String>>,
-    /// The last reason the 2.x service was waited for, logged once per change.
-    legacy_wait: Option<String>,
     queued: Vec<QueuedCall>,
     /// 进程内的界面 API（W5e），服务开始服务后第一次界面请求时建好。
     ui: Option<Arc<Ui>>,
@@ -413,7 +404,7 @@ pub fn run(
     {
         let proxy = proxy.clone();
         // Named after `L` like the mutex: setup's QUIT and the launcher's SHOW / WAKE find it.
-        if let Err(error) = crate::single_instance::serve(&layout.data_dir, move |command| {
+        if let Err(error) = crate::single_instance::serve(&layout.docs_root, move |command| {
             let _ = proxy.send_event(UserEvent::Second(command));
         }) {
             crate::log(
@@ -423,7 +414,8 @@ pub fn run(
         }
     }
     // 接收者的编号整台电脑只有一个：试跑的、演练的实例不来抢正式那个的点击。
-    if layout.packaged && crate::child_env::product_default_roots(&layout.data_dir, &layout.v3_root)
+    if layout.packaged
+        && crate::child_env::product_default_roots(&layout.docs_root, &layout.v3_root)
     {
         let proxy = proxy.clone();
         crate::notify::receive_clicks(
@@ -453,7 +445,6 @@ pub fn run(
         boot_failures: Vec::new(),
         damaged_attempts: 0,
         damaged_backups: None,
-        legacy_wait: None,
         queued: Vec::new(),
         ui: None,
         clipboard: Arc::default(),
@@ -639,7 +630,6 @@ impl App {
                             service.upgrade().and_then(|svc| svc.store().current_job())
                         }));
                 }
-                self.legacy_wait = None;
                 self.service = Service::Serving(Box::new(serving));
                 // ADR-018 第 2 节第二步：第一次真正服务时定首次升级提示的资格（只改 undecided）。
                 let before = self.language.notice;
@@ -648,20 +638,7 @@ impl App {
                     self.emit("language", self.language.state());
                 }
                 self.answer_queued();
-                self.mark_legacy_data(false);
                 self.emit_data_source();
-            }
-            Err(BootError::LegacyData { reason }) => {
-                crate::log(&self.layout.v3_root, &format!("LEGACY_DATA_ONLY: {reason}"));
-                record(
-                    Life::BootstrapFailed,
-                    &life::error_detail("LegacyDataOnly", &reason),
-                );
-                self.service = Service::LegacyData { reason };
-                self.answer_queued();
-                self.mark_legacy_data(true);
-                self.emit_data_source();
-                self.request_show_later();
             }
             Err(BootError::Damaged { generation, reason })
                 if let Some(wait) = damaged_retry(&mut self.damaged_attempts) =>
@@ -714,14 +691,6 @@ impl App {
                 self.emit_data_source();
                 // Only the user can act on it: bring the window up.
                 self.request_show_later();
-            }
-            Err(BootError::WaitLegacyQuiesce(why)) => {
-                if self.legacy_wait.as_deref() != Some(why.as_str()) {
-                    crate::log(&self.layout.v3_root, &format!("WAIT_LEGACY_QUIESCE: {why}"));
-                    self.legacy_wait = Some(why);
-                }
-                self.service = Service::Retrying;
-                after(LEGACY_RECHECK, &self.proxy, UserEvent::RetryService);
             }
             Err(error) => {
                 crate::log(
@@ -1135,7 +1104,6 @@ impl App {
     fn phase(&self) -> Phase {
         match &self.service {
             Service::Idle | Service::Booting | Service::Retrying => Phase::Starting,
-            Service::LegacyData { .. } => Phase::LegacyData,
             Service::Unavailable => Phase::Unavailable,
             Service::Damaged { .. } => Phase::Damaged,
             Service::Serving(serving) => Phase::Serving {
@@ -1492,14 +1460,6 @@ impl App {
 
     /// Where the service is, for the window (07 §7).
     fn data_source(&self) -> Value {
-        if let Service::LegacyData { reason } = &self.service {
-            return json!({
-                "state": "LEGACY_DATA",
-                "reason": reason,
-                "version": LAST_CONVERTING_VERSION,
-                "dataDir": self.layout.data_dir.display().to_string(),
-            });
-        }
         if let Service::Damaged { generation, reason } = &self.service {
             // The exact atm.exe of this version, so the command can be copied and run as is
             // (atm.exe is not on PATH). recover asks for the backup id on stdin.
@@ -1508,7 +1468,7 @@ impl App {
                 "state": "DAMAGED",
                 "generation": generation,
                 "reason": reason,
-                "command": recover_command(&self.layout.cli.exe),
+                "command": recover_command(&self.layout.cli),
                 "dataDir": self.layout.v3_root.display().to_string(),
                 "backups": backups,
                 "backupsError": backups_error,
@@ -1520,14 +1480,6 @@ impl App {
             _ => "STARTING",
         };
         json!({ "state": state })
-    }
-
-    /// Put the 2.x-data notice on the tray, or take it off once the service serves.
-    fn mark_legacy_data(&mut self, on: bool) {
-        if self.snapshot.legacy_data != on {
-            self.snapshot.legacy_data = on;
-            self.rebuild_tray();
-        }
     }
 
     /// Checks the whole-store backups on a worker (each one is hashed, which can take a while) and hands

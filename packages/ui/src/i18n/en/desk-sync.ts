@@ -106,6 +106,8 @@ export const deskSync: Messages<typeof zh> = {
     none: "Not synced yet",
   },
   roundFailed: (reason) => `The last sync failed: ${reason}`,
+  notWritten: (count) =>
+    `${count} batches of received changes can't be written to this computer. ATM keeps trying; the reason is in the log`,
   quotaFull: "Cloud storage is full, so changes from this computer can't be uploaded",
   quotaFullTip: 'Clear old data on the relay or add space, then click "Sync now".',
   cloudNearFull: (percent: number) =>

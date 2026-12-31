@@ -7,24 +7,14 @@ pub struct Args {
     pub agent_wake: bool,
     pub txn_start: Option<String>,
     pub health_probe: Option<String>,
-    pub squirrel_event: Option<String>,
-    pub headless: Option<Headless>,
+    /// `--cli <args…>` and `--doctor`: handed to atm.exe (06 §6, W6a) with inherited stdio,
+    /// instead of the GUI.
+    pub cli: Option<Vec<String>>,
     #[cfg(feature = "smoke")]
     pub smoke_quit: bool,
     /// lifecycle / 看门狗冒烟要发给主实例的命令（W5g）。
     #[cfg(feature = "smoke")]
     pub smoke_command: Option<atm_install_state::ipc::Command>,
-}
-
-/// Modes that run a Node entry with inherited stdio instead of the GUI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Headless {
-    /// `--cli <args…>` and `--doctor`: handed to atm.exe (06 §6, W6a); the host itself no
-    /// longer carries a CLI.
-    Cli(Vec<String>),
-    /// `--mcp-stdio [--profile p]`, or the Electron-as-node legacy form
-    /// `<dataDir>\mcp-stdio.cjs [--profile p]` with ELECTRON_RUN_AS_NODE=1.
-    McpStdio(Vec<String>),
 }
 
 fn is_txn_id(value: &str) -> bool {
@@ -33,52 +23,15 @@ fn is_txn_id(value: &str) -> bool {
         && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-fn profile_args(rest: &[String]) -> Result<Vec<String>, String> {
-    match rest {
-        [] => Ok(Vec::new()),
-        [flag, profile]
-            if flag == "--profile" && matches!(profile.as_str(), "core" | "memory" | "actions") =>
-        {
-            Ok(vec![flag.clone(), profile.clone()])
-        }
-        _ => Err("MCP_PROFILE_INVALID: expected --profile core|memory|actions".into()),
-    }
-}
-
-pub fn parse(argv: &[String], electron_run_as_node: bool) -> Result<Args, String> {
+pub fn parse(argv: &[String]) -> Result<Args, String> {
     let mut args = Args::default();
-    let first = argv.first().map(String::as_str);
-    // Legacy Agent configs: `current\AyanamiTaskManager.exe <dataDir>\mcp-stdio.cjs` with
-    // ELECTRON_RUN_AS_NODE=1. Route to the new bridge; never run an arbitrary script.
-    if electron_run_as_node {
-        return match first {
-            Some(script) if script.to_ascii_lowercase().ends_with("mcp-stdio.cjs") => {
-                args.headless = Some(Headless::McpStdio(profile_args(&argv[1..])?));
-                Ok(args)
-            }
-            _ => Err("ELECTRON_RUN_AS_NODE_UNSUPPORTED".into()),
-        };
-    }
-    match first {
+    match argv.first().map(String::as_str) {
         Some("--cli") => {
-            args.headless = Some(Headless::Cli(argv[1..].to_vec()));
+            args.cli = Some(argv[1..].to_vec());
             return Ok(args);
         }
         Some("--doctor") if argv.len() == 1 => {
-            args.headless = Some(Headless::Cli(vec!["doctor".into()]));
-            return Ok(args);
-        }
-        Some("--mcp-stdio") => {
-            args.headless = Some(Headless::McpStdio(profile_args(&argv[1..])?));
-            return Ok(args);
-        }
-        Some(
-            event @ ("--squirrel-install"
-            | "--squirrel-updated"
-            | "--squirrel-uninstall"
-            | "--squirrel-obsolete"),
-        ) => {
-            args.squirrel_event = Some(event.to_owned());
+            args.cli = Some(vec!["doctor".into()]);
             return Ok(args);
         }
         _ => {}
@@ -89,7 +42,6 @@ pub fn parse(argv: &[String], electron_run_as_node: bool) -> Result<Args, String
             "--background" => args.background = true,
             "--random-startup-delay" => args.random_startup_delay = true,
             "--agent-wake" => args.agent_wake = true,
-            "--squirrel-firstrun" => {}
             "--txn-start" => match iter.next() {
                 Some(id) if is_txn_id(id) => args.txn_start = Some(id.clone()),
                 _ => return Err("TXN_ID_INVALID".into()),
@@ -137,67 +89,33 @@ mod tests {
 
     #[test]
     fn gui_flags_and_transaction_ids() {
-        let args = parse(&v(&["--background", "--random-startup-delay"]), false).unwrap();
+        let args = parse(&v(&["--background", "--random-startup-delay"])).unwrap();
         assert!(args.background && args.random_startup_delay && !args.agent_wake);
         assert_eq!(
-            parse(&v(&["--txn-start", "t-1"]), false)
+            parse(&v(&["--txn-start", "t-1"]))
                 .unwrap()
                 .txn_start
                 .as_deref(),
             Some("t-1")
         );
         assert_eq!(
-            parse(&v(&["--health-probe", "--txn", "t1"]), false)
+            parse(&v(&["--health-probe", "--txn", "t1"]))
                 .unwrap()
                 .health_probe
                 .as_deref(),
             Some("t1")
         );
-        assert!(parse(&v(&["--health-probe"]), false).is_err());
-        assert!(parse(&v(&["--txn-start", "../x"]), false).is_err());
-        assert!(parse(&v(&["--open-devtools"]), false).is_err());
+        assert!(parse(&v(&["--health-probe"])).is_err());
+        assert!(parse(&v(&["--txn-start", "../x"])).is_err());
+        assert!(parse(&v(&["--open-devtools"])).is_err());
     }
 
     #[test]
-    fn legacy_commands_route_to_headless_bridges() {
+    fn cli_commands_are_handed_over_whole() {
+        assert_eq!(parse(&v(&["--doctor"])).unwrap().cli, Some(v(&["doctor"])));
         assert_eq!(
-            parse(&v(&["--mcp-stdio", "--profile", "memory"]), false)
-                .unwrap()
-                .headless,
-            Some(Headless::McpStdio(v(&["--profile", "memory"])))
-        );
-        assert!(parse(&v(&["--mcp-stdio", "--profile", "evil"]), false).is_err());
-        assert_eq!(
-            parse(
-                &v(&[
-                    r"C:\Users\u\AppData\Local\AyanamiTaskManager\mcp-stdio.cjs",
-                    "--profile",
-                    "core"
-                ]),
-                true
-            )
-            .unwrap()
-            .headless,
-            Some(Headless::McpStdio(v(&["--profile", "core"])))
-        );
-        // Electron-as-node with any other script is refused, not executed.
-        assert!(parse(&v(&[r"C:\evil.js"]), true).is_err());
-        assert_eq!(
-            parse(&v(&["--doctor"]), false).unwrap().headless,
-            Some(Headless::Cli(v(&["doctor"])))
-        );
-        assert_eq!(
-            parse(&v(&["--cli", "project", "list"]), false)
-                .unwrap()
-                .headless,
-            Some(Headless::Cli(v(&["project", "list"])))
-        );
-        assert_eq!(
-            parse(&v(&["--squirrel-updated", "1.2.3"]), false)
-                .unwrap()
-                .squirrel_event
-                .as_deref(),
-            Some("--squirrel-updated")
+            parse(&v(&["--cli", "project", "list"])).unwrap().cli,
+            Some(v(&["project", "list"]))
         );
     }
 }

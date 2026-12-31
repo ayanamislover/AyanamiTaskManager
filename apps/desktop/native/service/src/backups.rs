@@ -2,7 +2,7 @@
 //!
 //! 备份与按范围恢复的机制都在存储层（W1，`atm_store::backup` / `atm_store::restore`）；这里只加主体与
 //! 能力检查、选项与错误码。三者都不走写入流水线：备份是文件 IO 加一行登记，恢复自带世代与墓碑
-//! （R4），两者在 2.x 也都没有 op_id。
+//! （R4）。
 //!
 //! - 列表：最新的在前；Agent 也可以读（03 能力表 A=✓）。
 //! - 手动备份：kind `MANUAL`，只有 User。
@@ -12,7 +12,7 @@
 use crate::write::{Service, internal};
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
-use atm_domain::principal::{Principal, PrincipalKind};
+use atm_domain::principal::Principal;
 use atm_domain::text::js_trim;
 use atm_domain::time::Timestamp;
 use atm_store::backup::{BackupError, BackupInfo, StoreFailure, Withdrawal, create_backup};
@@ -122,7 +122,7 @@ impl Service {
             .ok_or_else(|| internal("没有配置备份目录"))
     }
 
-    /// 备份列表（`backup.list`），最新的在前，3.0 整库备份与 2.x 备份登记各最多 `limit`（1–200）条。
+    /// 备份列表（`backup.list`），最新的在前，最多 `limit`（1–200）条。
     pub fn list_backups(&self, principal: &Principal, limit: usize) -> Result<Value, DomainError> {
         capability::require(principal, Capability::BackupList)?;
         let limit = limit.clamp(1, LIST_MAX) as i64;
@@ -148,40 +148,6 @@ impl Service {
                 .collect::<rusqlite::Result<_>>()
             })
             .map_err(|e| internal(format!("{e:?}")))?;
-        // 06 #22：2.x 的备份只读登记（05 §2.2 `legacy_backups`），不受 3.0 保留策略管理，也不能恢复或导入
-        // （ATM-D-806）；列出来只为说明文件在哪里。
-        // 永久删除过的项目（有 `internal.purged-project.<id>` 墓碑）的 2.x 备份只给用户看，
-        // 不出现在 Agent 能读的列表里（ATM-D-712）。
-        let user = principal.kind() == PrincipalKind::User;
-        let legacy: Vec<Value> = self
-            .store()
-            .read(|tx| {
-                tx.prepare(
-                    "SELECT l.id, l.source, l.scope, p.code, l.legacy_path, l.sha256, l.size_bytes, l.reason,
-                            l.schema_version, l.created_at, l.verified_at
-                     FROM legacy_backups l LEFT JOIN projects p ON p.id = l.project_id
-                     WHERE ?2 OR l.project_id IS NULL OR NOT EXISTS (
-                       SELECT 1 FROM settings s WHERE s.key = 'internal.purged-project.' || l.project_id)
-                     ORDER BY l.created_at DESC, l.id DESC LIMIT ?1",
-                )?
-                .query_map(rusqlite::params![limit, user], |r| {
-                    Ok(json!({
-                        "id": r.get::<_, String>(0)?,
-                        "source": r.get::<_, String>(1)?,
-                        "scope": r.get::<_, String>(2)?,
-                        "project": r.get::<_, Option<String>>(3)?,
-                        "legacyPath": r.get::<_, String>(4)?,
-                        "sha256": r.get::<_, Option<String>>(5)?,
-                        "sizeBytes": r.get::<_, Option<i64>>(6)?,
-                        "reason": r.get::<_, Option<String>>(7)?,
-                        "schemaVersion": r.get::<_, Option<i64>>(8)?,
-                        "createdAt": r.get::<_, Option<String>>(9)?,
-                        "verifiedAt": r.get::<_, Option<String>>(10)?,
-                    }))
-                })?
-                .collect::<rusqlite::Result<_>>()
-            })
-            .map_err(|e| internal(format!("{e:?}")))?;
         // 数目有界（W8g）：数到上限就标 TRUNCATED，读不出来标 SCAN_FAILED，不当成 0。
         let (pending, counted) = self.backups_root.as_deref().map_or(
             (0, atm_store::backup::PendingCount::Exact),
@@ -196,7 +162,6 @@ impl Service {
             .collect();
         Ok(json!({
             "backups": rows,
-            "legacyBackups": legacy,
             "withdrawals": {
                 "cleanupPending": pending,
                 "cleanupPendingCount": counted.as_str(),

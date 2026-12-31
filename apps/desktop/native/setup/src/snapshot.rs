@@ -178,12 +178,5 @@ pub fn restore_registrations(env: &Env, snapshot: &Snapshot) -> Result<(), Strin
             }
         }
     }
-    crate::keepalive::restore(
-        env,
-        &snapshot.keepalive,
-        snapshot
-            .pointer
-            .as_ref()
-            .map(|pointer| pointer.current.as_str()),
-    )
+    crate::keepalive::restore(env, &snapshot.keepalive, snapshot.pointer.is_some())
 }

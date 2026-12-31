@@ -16,7 +16,6 @@ const DAMAGED_RETRY: [Duration; 2] = [Duration::from_secs(2), Duration::from_sec
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Starting,
-    LegacyData,
     Unavailable,
     Damaged,
     /// `open`：入口还开着。
@@ -29,7 +28,6 @@ pub enum Phase {
 pub fn unavailable_in(phase: Phase) -> Option<(&'static str, &'static str)> {
     match phase {
         Phase::Starting | Phase::Serving { open: true } => None,
-        Phase::LegacyData => Some(("LEGACY_DATA_ONLY", i18n::BRIDGE_LEGACY_DATA.get())),
         Phase::Unavailable | Phase::Serving { open: false } => Some((
             "SERVICE_UNAVAILABLE",
             i18n::BRIDGE_SERVICE_UNAVAILABLE.get(),
@@ -75,7 +73,6 @@ mod tests {
     #[test]
     fn a_stopped_service_answers_every_call_and_starting_queues_them() {
         let code = |phase| unavailable_in(phase).map(|(code, _)| code);
-        assert_eq!(code(Phase::LegacyData), Some("LEGACY_DATA_ONLY"));
         assert_eq!(code(Phase::Unavailable), Some("SERVICE_UNAVAILABLE"));
         // 入口撤下了：不能当成还在服务。
         assert_eq!(

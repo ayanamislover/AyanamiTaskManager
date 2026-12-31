@@ -30,8 +30,6 @@ impl Runtime {
         let mut child = Command::new(env!("CARGO_BIN_EXE_atm-runtime"))
             .arg("--n")
             .arg(n)
-            .arg("--legacy")
-            .arg(n.with_extension("none"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)

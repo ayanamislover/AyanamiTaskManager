@@ -2,9 +2,7 @@
 //! 所以不改数据、不起服务。库经 [`crate::readonly`] 读，旧版正在写也读得到已提交的内容；有程序独占着它就拒绝
 //! （`V3_BUSY`），让 setup 稍后重来。
 //!
-//! - `N` 里服务会打开的发布物：已应用的迁移都是这个构建认得的（[`crate::check_applied`]），不是更新的 3.x 写的；
-//! - 只有没转换过的 2.x 数据（[`Startup::LegacyOnly`]）时拒绝（`LEGACY_DATA_ONLY`）：这个版本不带转换（ATM-D-806）。
-//!
+//! 查的是 `N` 里服务会打开的发布物：已应用的迁移都是这个构建认得的（[`crate::check_applied`]），不是更新的版本写的。
 //! 结论里的 `startup` 是 [`crate::publication::decide`] 此刻的判定，报告给 setup 看。
 
 use std::path::Path;
@@ -44,7 +42,6 @@ fn fail(code: &'static str, scope: &'static str, detail: impl Into<String>) -> F
 fn startup_name(s: &Startup) -> &'static str {
     match s {
         Startup::FreshInstall => "FRESH_INSTALL",
-        Startup::LegacyOnly { .. } => "LEGACY_ONLY",
         Startup::Restart { .. } => "RESTART",
         Startup::FinishPublishing { .. } => "FINISH_PUBLISHING",
         Startup::Damaged { .. } => "DAMAGED",
@@ -52,21 +49,16 @@ fn startup_name(s: &Startup) -> &'static str {
     }
 }
 
-/// `n` 是新根 `N`，`legacy` 是旧根 `L`。
-pub fn run(n: &Path, legacy: &Path) -> Result<Report, Failure> {
+/// `n` 是数据根 `N`。
+pub fn run(n: &Path) -> Result<Report, Failure> {
     let layout = Layout::new(n);
-    // 读不了 `L` 就当它在：不能当成没有数据。
-    let legacy_exists = crate::publication::legacy_present(legacy).unwrap_or(true);
-    let startup = decide(&layout, legacy_exists);
+    let startup = decide(&layout);
     // 判定读不出 `N` 时按损坏放行、不查迁移（升级后由恢复页处理）。可读不出若只是有程序独占着，库并没有坏，
     // 不能就此跳过迁移检查：拒绝，让 setup 稍后重来。
     if let Startup::Damaged { reason, .. } = &startup
         && reason.starts_with(crate::publication::BUSY)
     {
         return Err(fail("V3_BUSY", "v3", reason.clone()));
-    }
-    if let Startup::LegacyOnly { reason } = &startup {
-        return Err(fail("LEGACY_DATA_ONLY", "legacy", reason.clone()));
     }
     let mut databases = Vec::new();
 

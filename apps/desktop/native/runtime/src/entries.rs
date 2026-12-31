@@ -60,8 +60,6 @@ pub struct Desk {
 
 pub struct Publish<'a> {
     pub layout: &'a Layout,
-    /// 旧根 `L`：只读（转换时还在运行的 2.x 派单会话，日志在它的 `dispatch\logs\` 里）。
-    pub legacy: &'a std::path::Path,
     pub version: &'a str,
     /// 发布物的 generation（`M.generation`），给 `/api/v1/system/status`。
     pub generation: &'a str,
@@ -348,7 +346,7 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
     }
     // 9. 手机同步与 Claude 派单（W7e）：后台起，慢了不耽误入口；起好之前界面拿到的是 503 STARTING。
     if let Some(m) = p.mobile {
-        entries.mobile = Some(start_mobile(m, &entries.svc, p.layout, p.legacy, p.version));
+        entries.mobile = Some(start_mobile(m, &entries.svc, p.layout, p.version));
         // 评审派单（ATM-T-1286）：默认关着，打开之后才会拉起评审方。
         if let Some(resolve) = &m.resolve_reviewer {
             let reviews = atm_dispatch::review_dispatch::ReviewDispatcher::new(
@@ -384,18 +382,15 @@ fn start_mobile(
     m: &Mobile,
     svc: &Arc<Service>,
     layout: &Layout,
-    legacy: &Path,
     version: &str,
 ) -> Arc<atm_dispatch::mobile::Features> {
     use atm_dispatch::mobile::{self, MakeSync, SyncSettings};
     use atm_dispatch::process::Native;
     let features = mobile::Features::new(m.feature_wait);
-    // 从 2.x 转换来的数据根：转换把 `sync\` 与非运行中会话的 `dispatch\logs\` 复制到了库旁边，当时运行中的会话写在旧根。
     let data = layout.data();
     let dispatch = atm_dispatch::Options {
         service: svc.clone(),
         logs: data.join("dispatch").join("logs"),
-        legacy_logs: Some(legacy.join("dispatch").join("logs")),
         resolve_claude: m.resolve_claude.clone(),
         spawner: Arc::new(Native),
         probe: Arc::new(Native),

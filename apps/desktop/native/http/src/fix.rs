@@ -1213,6 +1213,23 @@ fn g_project_not_found(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Opt
             why: format!("没有这个项目，最像的是 {code}"),
         });
     }
+    // begin 是按目录认项目的：写错的、想新建的，去掉 project 都走得通。
+    if ctx.tool.name == "atm_begin" && ctx.args.contains_key("cwd") {
+        return Some(Fix::Call {
+            call: original(ctx, |m| {
+                m.remove("project");
+            }),
+            why: format!(
+                "{}：不带 project，按 cwd 认{}",
+                e.message,
+                if ctx.args.get("allow_project_create") == Some(&json!(true)) {
+                    "；还没有就按目录名新建"
+                } else {
+                    ""
+                }
+            ),
+        });
+    }
     Some(add_param(ctx, "project", &e.message))
 }
 
@@ -1520,7 +1537,6 @@ pub static GENERATORS: &[(ErrorCode, Gen)] = {
         (C::PROJECT_RESTORE_REQUEST_NOT_FOUND, g_reread),
         (C::PROJECT_UPDATE_DRAFT_NOT_FOUND, g_reread),
         (C::PROJECT_UPDATE_NOT_FOUND, g_reread),
-        (C::ATOMIC_BEGIN_REQUIRES_EXISTING_PROJECT, g_reread),
         // 幂等、恢复、目标
         (C::IDEMPOTENCY_CONFLICT, g_idempotency),
         (C::OPERATION_UNDONE_BY_RESTORE, g_restored),

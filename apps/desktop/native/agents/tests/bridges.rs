@@ -159,8 +159,8 @@ fn bridges_are_found_natively_by_the_atm_mcp_image_and_their_owner() {
         appdata: home.join("AppData").join("Roaming"),
         localappdata: home.join("AppData").join("Local"),
         path: None,
-        legacy_root: l.clone(),
-        // `L\current\resources\atm-mcp.exe` 在：桥命令就是它（3.0 的映像），不是 2.x 的 atm-core。
+        docs_root: l.clone(),
+        // `L\current\resources\atm-mcp.exe` 在：桥命令就是它。
         launch: atm_agents::env::launch_for(&l, Path::new(r"C:\nowhere\atm-mcp.exe")),
         cli: Arc::new(NoCli),
         home,
@@ -172,7 +172,6 @@ fn bridges_are_found_natively_by_the_atm_mcp_image_and_their_owner() {
         Gate {
             manage_configs: false,
         },
-        Vec::new(),
     );
     let user = Principal::trusted_ui(UiSurface::WebView {
         generation: 1,

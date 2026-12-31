@@ -98,8 +98,9 @@ export function OverviewPage({
   const recentBusinessEvents = ((data.recentEvents ?? []) as Record<string, unknown>[]).filter(
     (event) => !isSystemTimelineEvent(event),
   );
+  // 归档的项目不计数、不提醒。
   const projects = projectOrder.apply(
-    data.projects.filter((project) => project.lifecycle !== "TRASHED"),
+    data.projects.filter((project) => project.lifecycle === "ACTIVE"),
   );
   const quickTasks = ((quickQuery.data ?? []) as any[]).filter(
     (task) => !["DONE", "CANCELLED", "PROMOTED"].includes(task.status),
@@ -134,21 +135,17 @@ export function OverviewPage({
   for (const project of projects) {
     const open = () => onProject(project.code);
     const overdue = Number(project.overdue_count ?? 0);
-    const staleClaims = Number(project.stale_claim_count ?? 0);
-    const unowned = Number(project.unowned_count ?? 0);
+    const unattended = Number(project.unowned_count ?? 0) + Number(project.stale_claim_count ?? 0);
     if (overdue) attention.push({ text: t.attention.overdue(project.name, overdue), open });
-    if (staleClaims)
-      attention.push({ text: t.attention.staleClaims(project.name, staleClaims), open });
-    if (unowned) attention.push({ text: t.attention.unowned(project.name, unowned), open });
-    if (project.lifecycle === "MIGRATION_FAILED")
-      attention.push({ text: t.attention.migrationFailed(project.name), open });
+    if (unattended)
+      attention.push({ text: t.attention.unattended(project.name, unattended), open });
   }
   return (
     <>
       <PageHead title={t.title} description={needsYouHeadline(needsYou, active, i18n.t)} />
       <section className="atm-stat-band" aria-label={t.stats.aria}>
         <span>
-          <b>{projects.filter((project) => project.lifecycle === "ACTIVE").length}</b>
+          <b>{projects.length}</b>
           {t.stats.activeProjects}
         </span>
         <span>

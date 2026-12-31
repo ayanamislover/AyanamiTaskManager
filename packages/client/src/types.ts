@@ -107,8 +107,8 @@ export type OverviewProject = Record<string, unknown> & {
   waiting_agent_count: number | null;
   overdue_count: number | null;
   stale_claim_count: number | null;
-  /** 停在进行中却没人领的任务（3.x 起有；2.x 没有这一项）。 */
-  unowned_count?: number | null;
+  /** 停在进行中却没人领的任务。 */
+  unowned_count: number | null;
   active_agent_count: number | null;
   last_activity_at: string | null;
   last_project_update_at: string | null;
@@ -166,10 +166,10 @@ export type ReconciliationResult = {
     } | null;
     suggestedAction: string;
     evidencePaths: string[];
-    /** 3.x 起有：处置时的 expected_version，以及「干没干完」的线索。 */
-    version?: number;
-    hasEvidence?: boolean;
-    reportedProgress?: number | null;
-    lastProgress?: string | null;
+    /** 处置时的 expected_version，以及「干没干完」的线索。 */
+    version: number;
+    hasEvidence: boolean;
+    reportedProgress: number | null;
+    lastProgress: string | null;
   }>;
 };

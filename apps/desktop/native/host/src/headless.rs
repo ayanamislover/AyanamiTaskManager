@@ -1,9 +1,5 @@
-//! `--cli`, `--doctor`, `--mcp-stdio` and the Electron-as-node legacy command: run the
-//! matching entry with inherited stdio and pass its exit code through (§3.1). `--cli` and
-//! `--doctor` go to atm.exe (W6a: the host no longer carries a CLI, 06 §6); `--mcp-stdio`
-//! and the legacy form go to the native shim atm-mcp.exe (W6d: no Node bridge in 3.0), which
-//! finds the service through `N\runtime\daemon.json` and wakes the desktop itself. These
-//! entries only ever carry the Agent credential from daemon.json.
+//! `--cli` and `--doctor`: run atm.exe (06 §6, W6a: the host itself carries no CLI) with
+//! inherited stdio and pass its exit code through (§3.1).
 
 use std::fs::OpenOptions;
 use std::process::{Command, Stdio};
@@ -13,9 +9,8 @@ use windows_sys::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
 };
 
-use crate::args::Headless;
 use crate::child_env::scrub_environment;
-use crate::paths::{Entry, Layout};
+use crate::paths::Layout;
 
 /// A GUI-subsystem exe started from a terminal has no std handles; attach to the parent
 /// console and hand the child explicit console handles so output is not lost.
@@ -44,22 +39,18 @@ fn entry_flags(attached: bool) -> u32 {
     if attached { 0 } else { CREATE_NO_WINDOW }
 }
 
-fn run_entry(entry: &Entry, layout: &Layout, extra: &[String], console: bool) -> i32 {
-    let mut command = Command::new(&entry.exe);
-    command.args(&entry.args).args(extra);
+pub fn run(layout: &Layout, args: &[String]) -> i32 {
+    let mut command = Command::new(&layout.cli);
+    command.args(args);
     scrub_environment(&mut command);
-    for (key, value) in &entry.env {
-        command.env(key, value);
-    }
-    command.env("ATM_DATA_DIR", &layout.data_dir);
-    let attached = console
-        && match console_stdio() {
-            Some((input, output, error)) => {
-                command.stdin(input).stdout(output).stderr(error);
-                true
-            }
-            None => false,
-        };
+    command.env("ATM_DATA_DIR", &layout.docs_root);
+    let attached = match console_stdio() {
+        Some((input, output, error)) => {
+            command.stdin(input).stdout(output).stderr(error);
+            true
+        }
+        None => false,
+    };
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(entry_flags(attached));
@@ -67,24 +58,8 @@ fn run_entry(entry: &Entry, layout: &Layout, extra: &[String], console: bool) ->
     match command.status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
-            eprintln!("ATM_ENTRY_FAILED: {}: {error}", entry.exe.display());
+            eprintln!("ATM_ENTRY_FAILED: {}: {error}", layout.cli.display());
             1
-        }
-    }
-}
-
-pub fn run(layout: &Layout, mode: &Headless) -> i32 {
-    match mode {
-        Headless::Cli(args) => run_entry(&layout.cli, layout, args, true),
-        Headless::McpStdio(args) => {
-            // The shim looks for daemon.json under the 3.x root: tell it which one this host
-            // uses (an `ATM3_DATA_DIR` override reached the host, not necessarily the shim).
-            let mut entry = layout.mcp_stdio.clone();
-            entry.env.push((
-                "ATM3_DATA_DIR".into(),
-                layout.v3_root.to_string_lossy().into_owned(),
-            ));
-            run_entry(&entry, layout, args, false)
         }
     }
 }

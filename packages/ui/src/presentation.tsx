@@ -18,23 +18,9 @@ export function priorityLabel(value: string, i18n: I18n = defaultI18n): string {
   return (i18n.t.status.priority as Record<string, string>)[value] ?? value;
 }
 
-export function progressSourceLabel(value: string, i18n: I18n = defaultI18n): string {
-  return (i18n.t.status.progressSource as Record<string, string>)[value] ?? value;
-}
-
-/** 兼容旧调用点（T-1234 换成上面的函数）：中文目录的普通对象。 */
-export const statusLabels: Record<string, string> = {
-  ...defaultI18n.t.status.workItem,
-  ...defaultI18n.t.status.other,
-};
-export const priorityLabels: Record<string, string> = { ...defaultI18n.t.status.priority };
-export const progressSourceLabels: Record<string, string> = {
-  ...defaultI18n.t.status.progressSource,
-};
-
 export function statusClass(status: string): string {
   if (["DONE", "ACTIVE", "ON_TRACK", "ONLINE"].includes(status)) return "success";
-  if (["BLOCKED", "OFF_TRACK", "MIGRATION_FAILED"].includes(status)) return "danger";
+  if (["BLOCKED", "OFF_TRACK"].includes(status)) return "danger";
   if (["WAITING_USER", "WAITING_AGENT", "AT_RISK"].includes(status)) return "warning";
   if (["IN_PROGRESS", "CLAIMED", "READY", "VERIFYING"].includes(status)) return "primary";
   return "";
@@ -43,6 +29,12 @@ export function statusClass(status: string): string {
 export function Status({ value }: { value: string }) {
   const i18n = useI18n();
   return <span className={`atm-badge ${statusClass(value)}`}>{statusLabel(value, i18n)}</span>;
+}
+
+/** 文件大小：不到 1 MB 的用 KB。 */
+export function fileSize(bytes: number): string {
+  const kb = bytes / 1024;
+  return kb < 1024 ? `${kb.toFixed(1)} KB` : `${(kb / 1024).toFixed(1)} MB`;
 }
 
 /** 备份种类（`store::backup` 的 kind）的叫法；不认识的照原文显示。 */

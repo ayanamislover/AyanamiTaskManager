@@ -5,8 +5,8 @@ import type { SamplesOf } from "../../src/i18n/types.js";
 export const samples: SamplesOf<typeof zh> = {
   backup: {
     rowTitle: [
-      [true, "DAILY", "4.0"],
-      [false, "MANUAL", "2.0"],
+      [true, "DAILY", "4.0 KB"],
+      [false, "MANUAL", "2.0 KB"],
     ],
   },
   projectData: {
@@ -14,7 +14,7 @@ export const samples: SamplesOf<typeof zh> = {
       done: [["C:/Users/me/exports/ATM.aytproj"]],
     },
     packages: {
-      packageSub: [["Dec 8, 14:05", "4.0"]],
+      packageSub: [["Dec 8, 14:05", "4.0 KB"]],
       summary: [
         ["ATM", "Task manager", 1, 1],
         ["ATM", "Task manager", 12, 3],
@@ -30,11 +30,6 @@ export const samples: SamplesOf<typeof zh> = {
       ],
       warning: [["The file has no headings."]],
     },
-  },
-  legacyData: {
-    convert: [["9.9.9"]],
-    stepInstall: [["9.9.9"]],
-    stepOpen: [["9.9.9"]],
   },
   damaged: {
     listFailed: [["io: Access is denied."]],

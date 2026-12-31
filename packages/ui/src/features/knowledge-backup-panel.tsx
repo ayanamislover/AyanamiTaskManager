@@ -5,7 +5,7 @@ import { useDialogs } from "../components/atm-dialogs.js";
 import { Empty, ErrorState, LoadingRows, MutationErrorAlert } from "../components/async-state.js";
 import type { Notify } from "../contracts.js";
 import { useI18n } from "../i18n/index.js";
-import { backupKindLabel, formatTime } from "../presentation.js";
+import { backupKindLabel, fileSize, formatTime } from "../presentation.js";
 
 export function KnowledgeBackupPanel({
   client,
@@ -32,17 +32,15 @@ export function KnowledgeBackupPanel({
     },
   });
   const restore = useMutation({
-    // 只恢复知识库：3.0 的备份是整库的，要指明范围（2.0 忽略这个请求体）。
+    // 只恢复知识库：备份是整库的，要指明范围。
     mutationFn: (id: string) => client.backups.restore(id, { scope: "KNOWLEDGE" }),
     onSuccess: async () => {
       await queryClient.invalidateQueries();
       notify(t.restored);
     },
   });
-  // 2.0 的知识库备份是 KNOWLEDGE；3.0 的备份是整库的（STORE），知识库在里面，按知识库范围恢复（peer W5 r2）。
-  const knowledgeBackups = (backups.data ?? []).filter(
-    (backup) => backup.scope === "KNOWLEDGE" || backup.scope === "STORE",
-  );
+  // 备份是整库的，知识库在里面，按知识库范围恢复（peer W5 r2）。
+  const knowledgeBackups = backups.data ?? [];
   return (
     <section className="atm-panel" data-testid="knowledge-backup-panel">
       <MutationErrorAlert errors={[create.error, restore.error]} />
@@ -75,7 +73,7 @@ export function KnowledgeBackupPanel({
                     {shared.rowTitle(
                       backup.scope === "STORE",
                       backupKindLabel(backup.reason ?? backup.kind, i18n),
-                      (Number(backup.sizeBytes ?? 0) / 1024).toFixed(1),
+                      fileSize(Number(backup.sizeBytes ?? 0)),
                     )}
                   </div>
                   <div className="atm-row-sub">

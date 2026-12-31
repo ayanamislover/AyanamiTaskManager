@@ -33,7 +33,6 @@ import {
 } from "./candidate-binaries.js";
 import { budgetReportProblems } from "./budget-verdicts.js";
 import { powerLossReportProblems, type PowerLossReport } from "./power-loss-report.js";
-import { isV3 } from "./version-sites.js";
 
 type Artifact = ReleaseArtifactIdentity;
 type Verification = {
@@ -124,9 +123,6 @@ function bundledSqliteCrate(): string {
   return `libsqlite3-sys ${match[1]}`;
 }
 
-// 3.x 的升级与保活都按主版本认 3.x（install-state `is_v3`）：2.x 号的候选装上去会被当成 2.x。
-if (!isV3(packageJson.version)) throw new Error(`RELEASE_VERSION_NOT_V3: ${packageJson.version}`);
-
 const output = join(root, "output");
 const verification = await readJson<Verification>(join(output, "release-verification.json"));
 if (!verification.passed) throw new Error("RELEASE_VERIFICATION_FAILED");
@@ -155,7 +151,7 @@ if (
 }
 const source = await verifyReleaseSource(root, verification.fingerprint);
 const e2e = await readJson<{ stats: Record<string, number> }>(join(output, "e2e", "results.json"));
-// 2.x 的 benchmark（测的是 Node 服务）不在 3.0 的链上：原生的内存、冷启动与 Agent 负载由 budget 量。
+// 内存、冷启动与 Agent 负载由 budget 量。
 type DrillReport = BoundReports["drill"] & { passed: boolean; total: number; failed: number };
 type BudgetReport = BoundReports["budget"] & {
   completedAt?: string;

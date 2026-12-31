@@ -1,13 +1,11 @@
-//! Discovery of the running service through `runtime/daemon.json` under the 3.0 data
+//! Discovery of the running service through `runtime/daemon.json` under the data
 //! root (`ATM3_DATA_DIR`, else `%LOCALAPPDATA%\AyanamiTaskManager3`, on macOS
-//! `~/Library/Application Support/AyanamiTaskManager3`). The 2.x root is never consulted:
-//! a 3.0 bridge talking to a 2.x daemon would speak the wrong surface.
+//! `~/Library/Application Support/AyanamiTaskManager3`).
 //!
 //! The error categories decide what the caller does next: `DescriptorInvalid` fails the
 //! request at once, everything else means "not up yet" and is waited out (with one wake
-//! attempt) — unless `runtime/legacy-data.json` says there is only 2.x data, which this
-//! version cannot convert (ATM-D-806), or `runtime/damaged.json` says the database has to be
-//! restored from a backup first (W8h): no amount of waiting fixes either.
+//! attempt) — unless `runtime/damaged.json` says the database has to be restored from a
+//! backup first (W8h): no amount of waiting fixes that.
 
 use serde_json::Value;
 use std::path::PathBuf;
@@ -28,7 +26,7 @@ pub enum RuntimeError {
     NotReady,
 }
 
-/// The 3.0 data root `N`, resolved exactly like setup and the host
+/// The data root `N`, resolved exactly like setup and the host
 /// (`atm_install_state::v3_root`): an empty override falls through.
 pub fn data_directory() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("ATM3_DATA_DIR").filter(|v| !v.is_empty()) {
@@ -41,36 +39,6 @@ pub fn data_directory() -> Option<PathBuf> {
         .filter(|home| home.is_absolute())?
         .join("Library/Application Support");
     Some(base.join("AyanamiTaskManager3"))
-}
-
-/// `N/runtime/legacy-data.json` says this computer only has 2.x data: the host serves nothing
-/// until the user has converted it with the last version that can. Returns the reason to report.
-/// A file that exists but cannot be read or parsed still counts, like the store's own reading of
-/// it: a broken file must not turn into "keep waiting".
-pub fn legacy_data() -> Option<String> {
-    let path = data_directory()?.join("runtime").join("legacy-data.json");
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(_) => return Some("the legacy data record cannot be read".to_owned()),
-    };
-    let value: Option<Value> = serde_json::from_slice(&bytes).ok();
-    Some(
-        value
-            .as_ref()
-            .and_then(|v| v.get("reason"))
-            .and_then(Value::as_str)
-            .unwrap_or("the legacy data record is corrupt")
-            .to_owned(),
-    )
-}
-
-/// What the Agent is told (and passes on to the user). The version is the store's
-/// `LAST_CONVERTING_VERSION`; this crate does not link the store.
-pub fn legacy_data_message(reason: &str) -> String {
-    format!(
-        "ATM_LEGACY_DATA: 这台电脑上只有 2.x 的数据（{reason}），这个版本不能转换它：请用户先安装 ATM 3.5.0 打开一次完成转换，再升级。旧数据没有改动"
-    )
 }
 
 /// What a caller waiting for the service reports about `runtime/damaged.json`, once it has

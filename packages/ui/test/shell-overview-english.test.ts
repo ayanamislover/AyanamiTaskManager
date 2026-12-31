@@ -156,8 +156,7 @@ describe("第 1 批英文渲染", () => {
     expect(markup).toContain("Tasks in progress");
     expect(markup).toContain("seq 42");
     expect(markup).toContain("AyanamiTaskManager: 3 items are overdue");
-    expect(markup).toContain("AyanamiTaskManager: 1 stale agent claim");
-    expect(markup).toContain("AyanamiTaskManager: 2 in-progress tasks are unattended");
+    expect(markup).toContain("AyanamiTaskManager: 3 in-progress tasks are unattended");
     // 没发过项目更新不是要用户处理的事，不进提醒。
     expect(markup).not.toContain("no project update published yet");
     expect(markup).toContain("codex asked to restore AyanamiTaskManager from the Trash");

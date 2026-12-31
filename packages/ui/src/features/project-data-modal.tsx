@@ -8,7 +8,7 @@ import type { PresenceRootProps } from "../components/presence.js";
 import type { Notify } from "../contracts.js";
 import { useDialogAccessibility } from "../hooks/use-dialog-accessibility.js";
 import { useI18n, type Catalog } from "../i18n/index.js";
-import { backupKindLabel, formatTime } from "../presentation.js";
+import { backupKindLabel, fileSize, formatTime } from "../presentation.js";
 
 /**
  * 导入预览的警告（ADR-018 第 4 节）：界面应答的 `warningCodes` 与 `warnings` 一一对应，按码取目录；
@@ -59,7 +59,7 @@ export function ProjectDataModal({
     },
   });
   const restore = useMutation({
-    // 只恢复这个项目：3.0 的备份是整库的，要指明范围（2.0 忽略这个请求体）。
+    // 只恢复这个项目：备份是整库的，要指明范围。
     mutationFn: (id: string) => client.backups.restore(id, { scope: "PROJECT", project }),
     onSuccess: async () => {
       await queryClient.invalidateQueries();
@@ -106,7 +106,7 @@ export function ProjectDataModal({
     title: String(item.name),
     sub: t.packages.packageSub(
       formatTime(String(item.modifiedAt ?? ""), i18n),
-      (Number(item.sizeBytes ?? 0) / 1024).toFixed(1),
+      fileSize(Number(item.sizeBytes ?? 0)),
     ),
   }));
   const previewImport = useMutation({
@@ -186,7 +186,7 @@ export function ProjectDataModal({
                           {shared.rowTitle(
                             backup.scope === "STORE",
                             backupKindLabel(backup.reason ?? backup.kind, i18n),
-                            (Number(backup.sizeBytes) / 1024).toFixed(1),
+                            fileSize(Number(backup.sizeBytes)),
                           )}
                         </div>
                         <div className="atm-row-sub">

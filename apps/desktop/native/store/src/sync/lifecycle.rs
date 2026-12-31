@@ -94,11 +94,10 @@ pub fn sites_used(tx: &Transaction<'_>) -> rusqlite::Result<u32> {
 }
 
 /// 只属于一个空间的记账：换空间时清掉（`tests/sync_rejoin.rs` 核对每张同步表都归了类）。
-pub const OF_ONE_SPACE: [&str; 15] = [
+pub const OF_ONE_SPACE: [&str; 14] = [
     "sync_projects",
     "sync_scope",
     "sync_dirty",
-    "sync_touch",
     "sync_known",
     "sync_outbox",
     "sync_inbox",
@@ -244,12 +243,7 @@ pub fn publish_existing(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
     let mut st = state::take(&hooks);
     st.republish.insert(project_id.to_owned());
     state::put(&hooks, st);
-    let mut n = tx.execute(
-        "INSERT INTO sync_dirty (project_id, unit_type, unit_id)
-         SELECT project_id, 'rel', substr(unit_key, 5) FROM sync_heads
-          WHERE project_id = ?1 AND substr(unit_key, 1, 4) = 'rel|'",
-        [project_id],
-    )?;
+    let mut n = 0;
     for u in UNITS {
         let r = |e: &str| e.replace("{r}", "r");
         // 事件带着自己的 ID，那台已经有的会跳过；别的电脑写的（载荷里有 `site`）由它自己发。
@@ -278,6 +272,13 @@ pub fn publish_existing(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
             [project_id],
         )?;
     }
+    // 行已经没了的只剩墓碑。放在最后：大项目要拆成几条记录，搁置得和第一次发布时一样排在任务、检查项的后面。
+    n += tx.execute(
+        "INSERT INTO sync_dirty (project_id, unit_type, unit_id)
+         SELECT project_id, substr(unit_key, 1, 3), substr(unit_key, 5) FROM sync_heads
+          WHERE project_id = ?1 AND substr(unit_key, 1, 4) IN ('rel|', 'shf|')",
+        [project_id],
+    )?;
     Ok(n)
 }
 
@@ -290,11 +291,18 @@ pub fn outside_edits(conn: &Connection) -> rusqlite::Result<bool> {
 /// （`run_write` 的 settle）就按**当前行**把它们作为普通的本机修改发出。每一轮同步先做这一步；应用收到的记录时
 /// 碰上了也先做它（[`super::apply::Outcome::OutsideEdit`]）：远端改过同一单元时照常合并，较旧的那一版进
 /// `sync_conflicts`。没有这种行就什么都不写，返回 `false`。
+///
+/// 搁置按行上记的时间发：迁移 0013 补发的是以前搁置的（恢复了升级前的备份也会再补一次），不能盖掉那之后的决定。
 pub fn adopt(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
     let last: Option<i64> = tx.query_row("SELECT max(rowid) FROM sync_dirty", [], |r| r.get(0))?;
     let Some(last) = last else {
         return Ok(false);
     };
+    let hooks =
+        sync_hooks::of(tx).ok_or_else(|| internal("SYNC_NO_HOOKS", "收走需要注册了钩子的连接"))?;
+    let mut st = state::take(&hooks);
+    st.adopted = true;
+    state::put(&hooks, st);
     tx.execute(
         "INSERT INTO sync_dirty (project_id, unit_type, unit_id)
          SELECT project_id, unit_type, unit_id FROM sync_dirty

@@ -69,7 +69,7 @@ pub fn world_with(
     let dir = test_root().join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let store = open_store(&dir);
+    let store = open_store(&dir, Config::default().write_budget);
     let projects: Vec<(String, String, bool)> = projects
         .iter()
         .map(|(i, c, o)| (i.to_string(), c.to_string(), *o))
@@ -117,11 +117,12 @@ pub fn world_with(
     }
 }
 
-fn open_store(dir: &std::path::Path) -> Store {
+fn open_store(dir: &std::path::Path, write_budget: Duration) -> Store {
     Store::open(
         &dir.join("atm.sqlite"),
         Config {
             idle_checkpoint: Duration::from_secs(3600),
+            write_budget,
             ..Config::default()
         },
     )
@@ -218,7 +219,24 @@ impl World {
             }
         }
         std::fs::copy(backup, dir.join("atm.sqlite")).unwrap();
-        let service = Arc::new(Service::new(open_store(&dir)));
+        let service = Service::new(open_store(&dir, Config::default().write_budget));
+        let service = Arc::new(service);
+        World {
+            dir,
+            service,
+            relay,
+        }
+    }
+
+    /// 重新打开服务，平常的写入只给这么长时间：慢电脑。用着旧服务的部件要先丢掉。
+    pub fn slow(self, write_budget: Duration) -> World {
+        let World {
+            dir,
+            service,
+            relay,
+        } = self;
+        drop(service);
+        let service = Arc::new(Service::new(open_store(&dir, write_budget)));
         World {
             dir,
             service,
@@ -236,8 +254,12 @@ impl World {
     }
 
     /// 整库恢复到 [`Self::whole_backup`] 的那一份，重新打开服务。被换下来的是此刻的库，恢复从里面取要保留的账本与编号。
-    pub fn recover(self, (layout, id): &(Layout, String)) -> World {
+    /// `damaged`：被换下来的库已经读不出了，什么都取不到。
+    pub fn recover(self, (layout, id): &(Layout, String), damaged: bool) -> World {
         std::fs::copy(self.backup(), layout.database()).unwrap();
+        if damaged {
+            std::fs::write(layout.database(), b"not a database").unwrap();
+        }
         let o = RecoverOptions {
             at: T0,
             pin_until: T0,

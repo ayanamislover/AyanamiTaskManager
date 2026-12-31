@@ -365,9 +365,9 @@ fn l111_search_cursors_bind_the_catalog() {
     );
 }
 
-/// L-112：恢复之后的旧游标 SCOPE_RESTORED；2.x 的 k1 游标 FORMAT_RETIRED。
+/// L-112：恢复之后的旧游标 SCOPE_RESTORED；不认识的 INVALID_OR_TAMPERED。
 #[test]
-fn l112_restores_and_old_formats_invalidate_cursors() {
+fn l112_restores_and_unknown_formats_invalidate_cursors() {
     let w = world("kr-l112");
     let body = "长".repeat(3000);
     let a = w.put(content("restore", "恢复", &body));
@@ -424,7 +424,7 @@ fn l112_restores_and_old_formats_invalidate_cursors() {
             ..KnowledgeSearchRequest::default()
         },
     ));
-    assert_eq!(e.details["reason"], "FORMAT_RETIRED");
+    assert_eq!(e.details["reason"], "INVALID_OR_TAMPERED");
 }
 
 // ---------- L-113 ----------

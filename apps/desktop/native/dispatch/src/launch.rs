@@ -229,8 +229,6 @@ pub fn crt_quote(arg: &str) -> String {
 /// 把「claude 路径 + 参数」变成可直接起的命令，不经 shell（2.x `launchCommand`）：
 /// - `.cmd` / `.bat`（npm 装法）：`cmd.exe /d /s /c "<整行>"`，每个参数都过 [`cmd_quote`]；
 /// - 其余（官方安装器的 `claude.exe`）：直接起，参数按 C 运行库规则加引号。
-///
-/// 2.x 还认 `.js` / `.mjs`（用当前 Node 跑，给它的假 claude 用）；3.0 没有 Node，不再支持。
 pub fn launch_command(
     claude: &Path,
     args: &[String],

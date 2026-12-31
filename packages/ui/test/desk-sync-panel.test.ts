@@ -313,6 +313,13 @@ describe("多台电脑面板", () => {
     );
   });
 
+  it("收到了却写不进本机：亮出错灯并说有几批，不当成一切正常", () => {
+    const stuck = connected({ last: { ...okRound, failed: 3 } });
+    expect(deskLamp(stuck, zh).state).toBe("error");
+    expect(render(stuck)).toContain("收到的修改有 3 批写不进这台电脑");
+    expect(deskRoundProblem(connected({ last: okRound }), zh)).toBeNull();
+  });
+
   it("云端用量到上限的 80%：一句提示，说明放进 info 提示；没到、没给上限、旧宿主都不提示", () => {
     const cloud = (documents: number, maxDocuments: number | null, bytes = 0, maxBytes = null) => ({
       cloud: { documents, bytes, maxDocuments, maxBytes },

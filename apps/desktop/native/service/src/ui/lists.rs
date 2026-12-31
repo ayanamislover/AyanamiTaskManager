@@ -231,7 +231,7 @@ impl Service {
     }
 
     /// `GET /backups`（#22 的界面形状）：2.0 `BackupView` 的裸数组。3.0 的备份是整库的（方案 §4），
-    /// `scope` 是 `STORE`，按范围恢复由恢复入口选；「3.0 / 2.x 备份」两栏的新界面在 W6。
+    /// `scope` 是 `STORE`，按范围恢复由恢复入口选。
     pub fn ui_backups(&self, principal: &Principal) -> Result<Value, DomainError> {
         let v = self.list_backups(principal, 100)?;
         let rows = v["backups"].as_array().cloned().unwrap_or_default();

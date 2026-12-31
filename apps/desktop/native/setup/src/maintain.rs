@@ -4,13 +4,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use atm_install_state::{Outcome, Transaction, TxnKind, TxnState, UndoProgress};
+use atm_install_state::{Outcome, Transaction, TxnKind, TxnState};
 
 use crate::env::{self, Env};
 use crate::fsx::{self, LinkState};
 use crate::snapshot::{LinkSnapshot, ShortcutSnapshot, Snapshot};
 use crate::txn::Setup;
-use crate::{legacy, log, procs, quiesce, register, registry, shortcut, store};
+use crate::{log, package, procs, quiesce, register, registry, shortcut, store};
 
 fn io(error: std::io::Error) -> String {
     error.to_string()
@@ -46,21 +46,8 @@ pub fn repair(setup: &mut Setup) -> Result<(), String> {
         if txn.kind == TxnKind::Uninstall && !txn.is_terminal() {
             return Err(crate::i18n::REPAIR_UNINSTALLING.get().into());
         }
-        if txn.outcome == Some(Outcome::RecoveryFailed) {
-            if txn.state == TxnState::Done {
-                // The first implementation closed a failed recovery as DONE: convert it
-                // back into the step it failed in, or leave it standing (Codex r2 P2-6).
-                let snapshot_loads = crate::snapshot::load(&setup.env, &txn.id).is_ok();
-                let Some((state, undo)) = resumable_failure(&txn, snapshot_loads) else {
-                    return Err(manual_repair(&setup.env, &txn));
-                };
-                say!(
-                    "repair: converting the old RECOVERY_FAILED record of {} into {state:?} (undo {undo:?})",
-                    txn.id
-                );
-                txn.state = state;
-                txn.undo = Some(undo);
-            }
+        // Without the step it failed in there is nothing to retry: the barrier below says so.
+        if txn.outcome == Some(Outcome::RecoveryFailed) && txn.state != TxnState::Done {
             say!(
                 "repair: retrying the recovery of {} at {:?} (undo {:?})",
                 txn.id,
@@ -94,7 +81,7 @@ pub fn repair(setup: &mut Setup) -> Result<(), String> {
         .map_err(io)?
         .ok_or(crate::i18n::REPAIR_NOT_INSTALLED.get())?;
     let app = setup.env.app_dir(&pointer.current);
-    if !legacy::is_new_style_dir(&app) {
+    if !package::is_version_dir(&app) {
         return Err(crate::i18n::repair_version_missing(&pointer.current));
     }
     for (from, relative) in env::stable_sources(&app) {
@@ -102,65 +89,24 @@ pub fn repair(setup: &mut Setup) -> Result<(), String> {
             .map_err(|error| format!("{relative}: {error}"))?;
     }
     fsx::retarget_junction(&setup.env.current_link(), &setup.env.install_root).map_err(io)?;
+    // What COMMIT had left over (`commitPending`) is finished here too: a first install still owes its desktop shortcut.
+    let pending = (setup.store.load(&setup.env).map_err(io)?).filter(|txn| txn.commit_pending);
+    let first = pending.as_ref().is_some_and(|txn| txn.from.is_none());
     // No transaction: an existing entry keeps its name, a missing one follows the language.
     let repair = register::chosen_repair_name(&setup.env, None);
     register::commit(
         &setup.env,
         &pointer.current,
         &live(&setup.env)?,
-        false,
+        first,
         repair,
     )?;
+    if let Some(mut txn) = pending {
+        txn.commit_pending = false;
+        setup.store.save(&txn).map_err(io)?;
+    }
     say!("repair: {} consistent", pointer.current);
     Ok(())
-}
-
-/// A RECOVERY_FAILED record of the first implementation: state DONE, but `undo` still says
-/// which step failed and toward which outcome. Returns the state and progress the current
-/// recovery dispatch resumes from — or `None` when the record does not say enough to resume
-/// safely (no undo progress, no complete snapshot), in which case it must stay as it is.
-fn resumable_failure(txn: &Transaction, snapshot_loads: bool) -> Option<(TxnState, UndoProgress)> {
-    let undo = txn.undo?;
-    if txn.state != TxnState::Done
-        || txn.outcome != Some(Outcome::RecoveryFailed)
-        || !txn.snapshot_complete
-        || !snapshot_loads
-    {
-        return None;
-    }
-    match txn.kind {
-        TxnKind::Install | TxnKind::Activate => {
-            let target_ok = matches!(undo.target, Outcome::Aborted | Outcome::RolledBack);
-            (target_ok && (1..=3).contains(&undo.step)).then_some((TxnState::Undo, undo))
-        }
-        _ => None,
-    }
-}
-
-/// What a person has to do when an old failed record cannot be resumed. The record stays:
-/// declaring the install consistent without the undo having run would be a guess.
-fn manual_repair(env: &Env, txn: &Transaction) -> String {
-    use crate::i18n::{
-        MANUAL_NEXT_LEGACY, MANUAL_NEXT_UNINSTALL, MANUAL_NO_SNAPSHOT, MANUAL_NO_STEP,
-    };
-    let missing = if txn.undo.is_none() {
-        MANUAL_NO_STEP
-    } else {
-        MANUAL_NO_SNAPSHOT
-    };
-    let next = if legacy::detect(&env.install_root).is_some() {
-        MANUAL_NEXT_LEGACY
-    } else {
-        MANUAL_NEXT_UNINSTALL
-    };
-    crate::i18n::manual_repair(
-        txn.from.as_deref().unwrap_or("(none)"),
-        &txn.to,
-        &txn.id,
-        missing.get(),
-        next.get(),
-        &env.state_dir().join("setup.log").display().to_string(),
-    )
 }
 
 fn launcher_running_from(env: &Env) -> bool {
@@ -176,7 +122,7 @@ fn launcher_running_from(env: &Env) -> bool {
 pub fn uninstall(env: &Env, quiet: bool, force: bool) -> Result<(), String> {
     if !quiet
         && !log::confirm(&crate::i18n::confirm_uninstall(
-            &env.data_dir.display().to_string(),
+            &env.v3_root.display().to_string(),
         ))
     {
         return Err("UNINSTALL_CANCELLED".into());
@@ -197,9 +143,6 @@ pub fn uninstall(env: &Env, quiet: bool, force: bool) -> Result<(), String> {
                 && let Err(error) = setup.recover()
             {
                 say!("uninstall: unfinished transaction not recovered ({error}); removing anyway");
-            }
-            if legacy::detect(&env.install_root).is_some() {
-                return Err(crate::i18n::UNINSTALL_LEGACY.get().into());
             }
             let from = setup
                 .store
@@ -270,7 +213,7 @@ fn remove_shared_names(env: &Env) {
 /// that moment no start resolves a version — then the files. Returns what is still in use.
 fn remove_install(setup: &Setup) -> Result<Vec<PathBuf>, String> {
     let env = &setup.env;
-    quiesce::stop_new_style(env, true, Duration::from_secs(30))?;
+    quiesce::stop_service(env, true, Duration::from_secs(30))?;
     register::remove_entries(env)?;
     if let LinkState::Link(target) = fsx::link_state(&env.current_link())
         && fsx::same_path(&target, &env.install_root)
@@ -376,23 +319,24 @@ fn spawn_hidden_cmd(command: &str) -> std::io::Result<std::process::Child> {
 }
 
 pub fn status(env: &Env) -> serde_json::Value {
-    let pointer = atm_install_state::read_pointer(&env.install_root)
-        .ok()
-        .flatten();
-    let journal = atm_install_state::read_journal(&env.install_root)
-        .ok()
-        .flatten();
-    let service = quiesce::service(env)
-        .map(|(proc, legacy)| serde_json::json!({ "pid": proc.pid, "legacy": legacy }));
+    use atm_install_state::{read_journal, read_pointer};
+    let pointer = read_pointer(&env.install_root);
+    let journal = read_journal(&env.install_root);
+    let unreadable = [pointer.as_ref().err(), journal.as_ref().err()]
+        .into_iter()
+        .flatten()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
     serde_json::json!({
         "installRoot": env.install_root,
-        "dataDir": env.data_dir,
+        "docsRoot": env.docs_root,
+        "dataRoot": env.v3_root,
         "sandbox": env.sandbox,
-        "pointer": pointer,
-        "journal": journal,
-        "legacy": legacy::detect(&env.install_root),
+        "pointer": pointer.ok().flatten(),
+        "journal": journal.ok().flatten(),
+        "unreadable": unreadable,
         "current": format!("{:?}", fsx::link_state(&env.current_link())),
-        "service": service,
+        "service": quiesce::service(env).map(|proc| serde_json::json!({ "pid": proc.pid })),
         "lockHeld": atm_install_state::lock_held(&env.install_root),
     })
 }
@@ -413,7 +357,7 @@ mod tests {
         let dir = std::path::absolute(dir).unwrap();
         Env {
             install_root: dir.join("install"),
-            data_dir: dir.join("data"),
+            docs_root: dir.join("docs"),
             v3_root: dir.join("v3-data"),
             start_menu_dir: dir.join("start-menu"),
             desktop_dir: dir.join("desktop"),
@@ -429,56 +373,11 @@ mod tests {
         let _ = fs::remove_dir_all(env.install_root.parent().unwrap());
     }
 
-    /// The first implementation's RECOVERY_FAILED: closed as DONE, undo progress kept.
-    fn old_failure(kind: TxnKind, undo: Option<UndoProgress>) -> Transaction {
-        let mut txn = Transaction::new("t-old".into(), Some("3.0.0".into()), "3.0.1".into(), kind);
-        txn.snapshot_complete = true;
-        txn.undo = undo;
-        txn.state = TxnState::Done;
-        txn.outcome = Some(Outcome::RecoveryFailed);
-        txn
-    }
-
-    fn progress(target: Outcome, step: u8) -> Option<UndoProgress> {
-        Some(UndoProgress { target, step })
-    }
-
+    /// A failed undo whose record does not say where it failed is never closed as COMMITTED, and
+    /// neither is a record this setup cannot read.
     #[test]
-    fn old_failure_records_resume_where_they_failed_or_not_at_all() {
-        let undo = old_failure(TxnKind::Install, progress(Outcome::RolledBack, 2));
-        assert_eq!(
-            resumable_failure(&undo, true),
-            Some((TxnState::Undo, progress(Outcome::RolledBack, 2).unwrap()))
-        );
-        let restart = old_failure(TxnKind::Activate, progress(Outcome::RolledBack, 3));
-        assert_eq!(
-            resumable_failure(&restart, true).map(|(state, undo)| (state, undo.step)),
-            Some((TxnState::Undo, 3))
-        );
-        // Not enough to resume: the record stays as it is.
-        assert_eq!(resumable_failure(&undo, false), None, "snapshot missing");
-        let mut incomplete = undo.clone();
-        incomplete.snapshot_complete = false;
-        assert_eq!(resumable_failure(&incomplete, true), None);
-        let silent = old_failure(TxnKind::Install, None);
-        assert_eq!(resumable_failure(&silent, true), None, "no undo progress");
-        let odd = old_failure(TxnKind::Install, progress(Outcome::Committed, 2));
-        assert_eq!(resumable_failure(&odd, true), None, "odd target");
-        let beyond = old_failure(TxnKind::Install, progress(Outcome::RolledBack, 4));
-        assert_eq!(resumable_failure(&beyond, true), None, "odd step");
-        let uninstall = old_failure(TxnKind::Uninstall, progress(Outcome::Aborted, 1));
-        assert_eq!(resumable_failure(&uninstall, true), None);
-        // The current format keeps its state: not this conversion's business.
-        let mut current = undo.clone();
-        current.state = TxnState::Undo;
-        assert_eq!(resumable_failure(&current, true), None);
-    }
-
-    /// Codex r2 P2-6: an old failed record that cannot be resumed is never closed as
-    /// COMMITTED.
-    #[test]
-    fn repair_keeps_an_unresumable_old_failure_and_says_so() {
-        let env = scratch_env("repair-old-failure");
+    fn repair_never_reports_success_over_a_record_it_cannot_resume() {
+        let env = scratch_env("repair-barrier");
         fs::create_dir_all(env.state_dir()).unwrap();
         let journal = env.state_dir().join(JOURNAL);
         fsx::write_json_atomic(
@@ -489,13 +388,29 @@ mod tests {
             },
         )
         .unwrap();
-        // With undo progress but no snapshot, and without any undo progress at all.
-        for record in [
-            old_failure(TxnKind::Install, progress(Outcome::RolledBack, 2)),
-            old_failure(TxnKind::Activate, None),
+        let mut failed = Transaction::new(
+            "t-old".into(),
+            Some("3.0.0".into()),
+            "3.0.1".into(),
+            TxnKind::Install,
+        );
+        failed.state = TxnState::Done;
+        failed.outcome = Some(Outcome::RecoveryFailed);
+        let mut unknown = serde_json::to_value(&failed).unwrap();
+        unknown["state"] = "FROM_LATER".into();
+        for (record, code, detail) in [
+            (
+                serde_json::to_vec(&failed).unwrap(),
+                "REPAIR_BARRIER_REMAINS:",
+                "t-old",
+            ),
+            (
+                serde_json::to_vec(&unknown).unwrap(),
+                "STATE_UNREADABLE:",
+                "FROM_LATER",
+            ),
         ] {
-            fsx::write_json_atomic(&journal, &record).unwrap();
-            let before = fs::read(&journal).unwrap();
+            fs::write(&journal, &record).unwrap();
             let mut setup = Setup::open(
                 env.clone(),
                 crate::txn::Options {
@@ -505,11 +420,16 @@ mod tests {
             )
             .unwrap();
             let error = repair(&mut setup).expect_err("repair must not report success");
-            assert!(error.starts_with("REPAIR_MANUAL_REQUIRED"), "{error}");
-            assert!(error.contains("t-old"), "{error}");
+            assert!(error.starts_with(code) && error.contains(detail), "{error}");
             drop(setup);
-            assert_eq!(fs::read(&journal).unwrap(), before, "record left untouched");
+            assert_eq!(fs::read(&journal).unwrap(), record, "record left untouched");
         }
+        let seen = status(&env);
+        assert!(seen["journal"].is_null());
+        assert!(
+            seen["unreadable"].to_string().contains("FROM_LATER"),
+            "{seen}"
+        );
         cleanup(&env);
     }
 

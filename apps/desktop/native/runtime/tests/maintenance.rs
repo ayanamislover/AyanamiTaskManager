@@ -20,7 +20,7 @@ fn the_entries_run_maintenance_only_when_asked() {
         let d = dir(name);
         let n = d.join("N");
         let events = Events::default();
-        let mut opts = options(&n, &d.join("L-missing"), &events);
+        let mut opts = options(&n, &events);
         opts.maintenance = asked;
         let s = atm_runtime::start(&opts).unwrap();
         drop(opts);

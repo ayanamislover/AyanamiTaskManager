@@ -27,7 +27,7 @@
 //! 写线程空闲满 `idle_checkpoint` 时自己做 TRUNCATE（有读者或正在进行的 PASSIVE 挡着就下次再试）；
 //! 关闭时先停 checkpoint 线程，再做最后一次 TRUNCATE。
 
-use crate::{StoreError, check_applied, configure, migrate};
+use crate::{StoreError, check_applied, configure, migrate, set_up, sync_hooks};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -379,7 +379,7 @@ impl Store {
         let path_given = path;
         let path = &*crate::pin::for_sqlite(&real);
         let conn = Connection::open(path)?;
-        configure(&conn)?;
+        set_up(&conn)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         // checkpoint 时机由写线程决定，不让提交顺手做。
         conn.pragma_update(None, "wal_autocheckpoint", 0)?;
@@ -390,6 +390,7 @@ impl Store {
         } else {
             check_applied(&conn)?;
         }
+        sync_hooks::install(&conn)?;
         let budget = Budget::install(&conn)?;
 
         let mut readers = Vec::with_capacity(config.readers);

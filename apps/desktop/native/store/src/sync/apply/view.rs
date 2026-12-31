@@ -177,6 +177,12 @@ impl<'c> View<'c> {
         Ok(v)
     }
 
+    /// 这一条记录改没改这个单元。原样重发的、重读一遍的都没改。
+    pub fn has_changed(&self, code: &str, id: &Value) -> rusqlite::Result<bool> {
+        let key = unit_key(code, id).map_err(protocol)?;
+        Ok(self.changed_keys.contains(&key))
+    }
+
     fn mark(&mut self, key: &str, code: &str, id: &Value) {
         if self.changed_keys.insert(key.to_owned()) {
             self.changed.push(Changed {

@@ -2,7 +2,7 @@
 //! `<安装根>\AyanamiTaskManager.exe --ensure-running`（稳定的根启动器，不随版本目录变）。这里是 setup、根启动器与宿主
 //! 共用的部分：任务定义、熔断、「用户主动退出」的标记，以及这一次要不要拉起的判定（纯函数，事实由调用方读）。
 //!
-//! 状态都在 3.x 的数据根 `N\runtime`，跨进程保存：
+//! 状态都在数据根 `N\runtime`，跨进程保存：
 //! - `keepalive.json`：熔断。30 分钟内异常退出 3 次就不再自动拉起，直到用户自己启动一次（宿主复位并用通知说明）。
 //! - `user-quit.json`：用户在托盘点了「完全退出」。只在那一次登录里有效（记登录 SID）：下次登录或用户自己
 //!   启动就失效。setup 发的退出（升级时的 QUIESCE）、会话结束都不写它。
@@ -128,7 +128,7 @@ pub struct Registration {
     /// 任务在、指向这个安装的根启动器：只有这时才有「崩溃后自动恢复」。
     pub registered: bool,
     pub at: String,
-    /// 没注册的原因：注册失败的原文，或「当前版本不是 3.x」。
+    /// 没注册的原因：注册失败的原文，或撤销之后说明为什么没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -338,8 +338,8 @@ pub fn last_exit(n: &Path) -> LastExit {
 pub enum Decision {
     /// 安装事务没结束（屏障在）：不拉起，也不跑恢复、不弹窗——那是用户或 setup 的事。
     InstallBusy,
-    /// 没装（没有指针），或装着的不是 3.x（2.x 不认这个入口；Electron 1.x）。
-    NotOurs,
+    /// 没装（没有指针），或 `app.json` 指着的宿主不在。
+    NotInstalled,
     /// 已经在跑。
     Running,
     /// 用户这次登录里主动退出过。
@@ -354,8 +354,8 @@ pub enum Decision {
 #[derive(Clone, Debug)]
 pub struct Facts {
     pub install_busy: bool,
-    /// `app.json.current` 是 3.x，且那个版本的宿主文件在。
-    pub current_v3: bool,
+    /// `app.json` 指着的那个版本的宿主文件在。
+    pub installed: bool,
     pub running: bool,
     pub user_quit: bool,
     pub last_exit: LastExit,
@@ -366,8 +366,8 @@ pub fn decide(facts: &Facts, breaker: &mut Breaker, now_ms: u64) -> Decision {
     if facts.install_busy {
         return Decision::InstallBusy;
     }
-    if !facts.current_v3 {
-        return Decision::NotOurs;
+    if !facts.installed {
+        return Decision::NotInstalled;
     }
     if facts.running {
         return Decision::Running;
@@ -587,7 +587,7 @@ mod tests {
     fn facts() -> Facts {
         Facts {
             install_busy: false,
-            current_v3: true,
+            installed: true,
             running: false,
             user_quit: false,
             last_exit: LastExit::Abnormal {
@@ -605,9 +605,9 @@ mod tests {
         f.running = true;
         assert_eq!(decide(&f, &mut b, T), Decision::InstallBusy);
         f.install_busy = false;
-        f.current_v3 = false;
-        assert_eq!(decide(&f, &mut b, T), Decision::NotOurs);
-        f.current_v3 = true;
+        f.installed = false;
+        assert_eq!(decide(&f, &mut b, T), Decision::NotInstalled);
+        f.installed = true;
         assert_eq!(decide(&f, &mut b, T), Decision::Running);
         f.running = false;
         f.user_quit = true;

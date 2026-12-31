@@ -8,6 +8,7 @@
 use crate::Store;
 use crate::backup::{
     AttachmentsGuard, BackupError, BackupsRoot, attachments_lock, create_backup_locked,
+    prune_backup,
 };
 use crate::restore::refuse_pending_swaps;
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -427,7 +428,8 @@ const PURGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Make a whole-database backup under `backups_root`, stage the project's external attachments,
 /// delete live database rows, then finish the external cleanup. Without the backup nothing is
-/// deleted. No other backup or unrelated source directory is removed.
+/// deleted, and a deletion that does not happen leaves no backup behind. No other backup or
+/// unrelated source directory is removed.
 pub fn purge_project(
     store: &Store,
     backups_root: &Path,
@@ -447,14 +449,47 @@ pub fn purge_project(
     let plan = plan(store, id, code, expected_version)?;
     // Under the same attachments lock, so the backup still holds this project's attachments.
     let mut backups = BackupsRoot::pin(backups_root).map_err(PurgeError::Backup)?;
-    create_backup_locked(store, &mut backups, &mut guard, "PRE_TRASH", at)
+    let made = create_backup_locked(store, &mut backups, &mut guard, "PRE_TRASH", at)
         .map_err(PurgeError::Backup)?;
+    drop(backups);
+    let outcome = purge_backed_up(store, &mut guard, &plan, code, expected_version);
+    drop(guard);
+    // Not deleted after all: take this backup away again. Kept, every failed try would push an
+    // earlier deletion's backup out of the few the retention policy keeps.
+    if outcome.is_err() && still_there(store, id) {
+        let _ = prune_backup(store, backups_root, &made.id, at);
+    }
+    outcome
+}
+
+fn still_there(store: &Store, id: &str) -> bool {
+    let id = id.to_owned();
+    store
+        .read(move |tx| {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
+                [&id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// The deletion itself, once its backup exists.
+fn purge_backed_up(
+    store: &Store,
+    guard: &mut AttachmentsGuard,
+    plan: &Plan,
+    code: &str,
+    expected_version: i64,
+) -> Result<PurgeOutcome, PurgeError> {
+    let id = plan.id.as_str();
     let stage = guard.ensure(&[STAGING]).map_err(storage)?;
     let journal = journal_path(&stage, id);
     if present(&journal)? || present(&stage.join(id))? {
         return Err(storage("an earlier purge is still pending"));
     }
-    write_journal(&stage, &plan)?;
+    write_journal(&stage, plan)?;
     let live = guard.artifacts().join(id);
     if present(&live)? {
         let root = guard
@@ -478,7 +513,7 @@ pub fn purge_project(
         Ok(()) => {
             // Committed: from here on every failure is "deleted, cleanup pending", never a
             // rolled-back deletion. Only this project's own leftovers are reported.
-            let settled = finish_pending_locked(store, &mut guard)
+            let settled = finish_pending_locked(store, guard)
                 .map_err(|e| PurgeError::CleanupPending(e.to_string()))?;
             if let Some((_, reason)) = settled.pending.iter().find(|(p, _)| p == id) {
                 return Err(PurgeError::CleanupPending(reason.clone()));
@@ -495,7 +530,7 @@ pub fn purge_project(
             };
             // Nothing was deleted, but the attachments were staged. If they cannot be put back
             // now, say so instead of reporting only the refusal; startup puts them back.
-            match finish_pending_locked(store, &mut guard) {
+            match finish_pending_locked(store, guard) {
                 Ok(_) => Err(refused),
                 Err(restore) => Err(storage(format!(
                     "{refused}; staged attachments are put back at the next start: {restore}"

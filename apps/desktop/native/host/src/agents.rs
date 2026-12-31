@@ -39,10 +39,10 @@ pub fn gate(layout: &Layout, env: &AgentEnv) -> bool {
     decide(
         layout.packaged,
         || {
-            crate::child_env::product_default_data_root(&layout.data_dir)
+            crate::child_env::product_default_data_root(&layout.docs_root)
                 && defaults_match(
                     Roots {
-                        l: &layout.data_dir,
+                        l: &layout.docs_root,
                         n: &layout.v3_root,
                         localappdata: &env.localappdata,
                         appdata: &env.appdata,
@@ -127,9 +127,9 @@ fn decide(
 
 /// 本进程的 Agent 环境。烟测里宿主留着真实的用户目录（WebView2 要它），Agent 配置在合成的家目录里。
 pub(crate) fn agent_env(layout: &Layout) -> AgentEnv {
-    let shim = crate::paths::mcp_entry(&layout.app_dir, layout.packaged).exe;
+    let shim = crate::paths::mcp_entry(&layout.app_dir, layout.packaged);
     #[allow(unused_mut)]
-    let mut env = AgentEnv::from_process(&layout.data_dir, &shim);
+    let mut env = AgentEnv::from_process(&layout.docs_root, &shim);
     // 只换家目录不够：Claude Desktop 的配置在 APPDATA / LOCALAPPDATA，`claude` 命令行按 PATH 找到的是真的那个，
     // 会去改真实的 `~/.claude.json`。所以三样一起落进合成的家目录，PATH 不用。
     #[cfg(feature = "smoke")]
@@ -148,22 +148,7 @@ pub fn build(layout: &Layout, svc: Arc<Service>) -> Arc<Agents> {
     let gate = Gate {
         manage_configs: gate(layout, &env),
     };
-    // 仍握着 2.x 配置的会话：链接下的宿主入口（`--mcp-stdio` / mcp-stdio.cjs），与这一份宿主本身。
-    let extra = vec![
-        layout
-            .data_dir
-            .join("current")
-            .join("AyanamiTaskManager.exe")
-            .to_string_lossy()
-            .into_owned(),
-        layout.host_exe.to_string_lossy().into_owned(),
-    ];
-    Arc::new(Agents::new(
-        env,
-        Arc::new(ServiceSettings(svc)),
-        gate,
-        extra,
-    ))
+    Arc::new(Agents::new(env, Arc::new(ServiceSettings(svc)), gate))
 }
 
 /// 安装包里的 Agent 文档：`<app>\resources` 下的 Guide、`docs\` 与 `integrations\skills\`（package-native

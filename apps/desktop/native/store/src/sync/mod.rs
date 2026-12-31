@@ -183,8 +183,34 @@ fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     )
 }
 
+/// 标脏，并定下它的版本时间（[`state::TxState::at`]）。
+fn mark_at(
+    conn: &Connection,
+    project_id: &str,
+    unit_type: &str,
+    id: &Value,
+    at: atm_sync_protocol::desk::ids::Hlc,
+) -> rusqlite::Result<()> {
+    let hooks = sync_hooks::of(conn)
+        .ok_or_else(|| internal("SYNC_NO_HOOKS", "mark_at 需要注册了钩子的连接"))?;
+    let key = atm_sync_protocol::desk::units::unit_key(unit_type, id).map_err(protocol)?;
+    let mut st = state::take(&hooks);
+    st.at.insert((project_id.to_owned(), key), at);
+    state::put(&hooks, st);
+    conn.execute(
+        "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES (?1, ?2, ?3)",
+        rusqlite::params![
+            project_id,
+            unit_type,
+            atm_sync_protocol::jcs::to_string(id).map_err(protocol)?
+        ],
+    )?;
+    Ok(())
+}
+
 /// 把一个单元记成本事务必须发出，即使值没变（§6.1.2「被 touch」；ADR §2.5：评审 CHANGES_REQUESTED 时原样重写
-/// 父检查项）。范围没在捕获时什么都不做。`id` 是单元身份（§2.7）。
+/// 父检查项；交接时任务不再搁置，本机没有搁置行也要说，另一台可能正搁置着）。范围没在捕获时什么都不做。`id` 是
+/// 单元身份（§2.7）。
 pub fn touch(
     conn: &Connection,
     project_id: &str,
@@ -196,10 +222,12 @@ pub fn touch(
     let Some(hooks) = sync_hooks::of(conn) else {
         return Err(internal("SYNC_NO_HOOKS", "touch 需要注册了钩子的连接"));
     };
-    let Some(row) = units::read_row(conn, unit, project_id, id, None)? else {
-        return Ok(());
+    let scope = match units::read_row(conn, unit, project_id, id, None)? {
+        Some(row) => row.scope,
+        None if unit.delete => units::static_scope(unit),
+        None => return Ok(()),
     };
-    if !units::scope_open(conn, project_id, &row.scope)? {
+    if !units::scope_open(conn, project_id, &scope)? {
         return Ok(());
     }
     let key = atm_sync_protocol::desk::units::unit_key(unit.code, id).map_err(protocol)?;

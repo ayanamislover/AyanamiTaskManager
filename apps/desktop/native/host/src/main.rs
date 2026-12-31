@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! AyanamiTaskManager desktop host: a WebView2 window, the tray and the ATM 3 service in this
-//! same process (W5a: `atm-runtime` is linked, no Node core). Replaces the Electron main process.
+//! same process (W5a: `atm-runtime` is linked).
 
 mod agents;
 mod agents_call;
@@ -101,8 +101,8 @@ fn relaunch_through(launcher: &Path, argv: &[String], headless: bool) -> i32 {
     }
 }
 
-/// GUI starts explain in a message box; headless entries (CLI, MCP stdio) and hosts setup
-/// started on stderr — a box nobody sees would hang an Agent's tool call.
+/// GUI starts explain in a message box; the CLI and hosts setup
+/// started on stderr — a box nobody sees would hang whoever waits for them.
 fn refuse(unattended: bool, text: &str) {
     if unattended {
         eprintln!("ATM_INSTALL_STATE: {text}");
@@ -112,7 +112,7 @@ fn refuse(unattended: bool, text: &str) {
 }
 
 /// `atm-setup --recover --quiet`, like the root launcher's barrier: setup must not put up its own
-/// box. A headless entry (an Agent's MCP stdio, the CLI) would wait on a modal nobody sees, and a
+/// box. The CLI would wait on a modal nobody sees, and a
 /// GUI start gets this host's own message (`refuse`) when recovery does not finish — setup's
 /// details stay in `state\setup.log`.
 fn run_recovery(install_root: &Path, app_dir: &Path) -> bool {
@@ -129,12 +129,12 @@ fn run_recovery(install_root: &Path, app_dir: &Path) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// §3.0 admission for installed layouts. Returns the exit code to stop with, if any.
-/// §3.0 admission, for every physical entry — the headless ones too: a cached
-/// `app-<old>\AyanamiTaskManager.exe --mcp-stdio` lands on the current version, and waits
-/// out (or is refused by) an unfinished transaction like a GUI start.
+/// §3.0 admission, for every physical entry — the CLI too: a cached
+/// `app-<old>\AyanamiTaskManager.exe --cli` lands on the current version, and waits
+/// out (or is refused by) an unfinished transaction like a GUI start. Returns the exit code to stop
+/// with, if any.
 fn admit(layout: &paths::Layout, parsed: &args::Args, argv: &[String]) -> Result<Context, i32> {
-    let headless = parsed.headless.is_some();
+    let headless = parsed.cli.is_some();
     let intent = match (&parsed.txn_start, &parsed.health_probe) {
         (Some(txn), _) => LaunchIntent::TxnStart(txn.clone()),
         (None, Some(txn)) => LaunchIntent::Probe(txn.clone()),
@@ -264,19 +264,13 @@ fn keepalive_user_started(v3_root: &Path, lifecycle: &lifecycle::Lifecycle) {
 fn real_main() -> i32 {
     let scrubbed = scrub_own_environment();
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let electron_as_node =
-        std::env::var_os("ELECTRON_RUN_AS_NODE").is_some_and(|value| value == "1");
-    let parsed = match args::parse(&argv, electron_as_node) {
+    let parsed = match args::parse(&argv) {
         Ok(parsed) => parsed,
         Err(error) => {
             eprintln!("{error}");
             return 2;
         }
     };
-    // Old Squirrel Update.exe may still call these during migration; nothing to do.
-    if parsed.squirrel_event.is_some() {
-        return 0;
-    }
     let layout = match paths::resolve() {
         Ok(layout) => layout,
         Err(error) => {
@@ -308,10 +302,10 @@ fn real_main() -> i32 {
         Ok(context) => context,
         Err(code) => return code,
     };
-    if let Some(mode) = &parsed.headless {
-        return headless::run(&layout, mode);
+    if let Some(args) = &parsed.cli {
+        return headless::run(&layout, args);
     }
-    let Some(primary) = single_instance::acquire(&layout.data_dir) else {
+    let Some(primary) = single_instance::acquire(&layout.docs_root) else {
         let command = if parsed.agent_wake || parsed.background {
             single_instance::Command::Wake
         } else {
@@ -323,7 +317,7 @@ fn real_main() -> i32 {
         } else {
             parsed.smoke_command.clone().unwrap_or(command)
         };
-        single_instance::send(&layout.data_dir, &command, Duration::from_secs(5));
+        single_instance::send(&layout.docs_root, &command, Duration::from_secs(5));
         return 0;
     };
     // ADR-018 第 2 节：首次运行在启动 runtime 之前写下偏好文件（含 hadData），之后解析一次界面语言。

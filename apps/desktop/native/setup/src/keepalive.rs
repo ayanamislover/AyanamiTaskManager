@@ -1,7 +1,6 @@
 //! The "AyanamiTaskManager 保活" scheduled task (B1, plan §5): COMMIT (and repair) registers
-//! it for a 3.x version and removes it for anything else, an undo or the way back to Electron
-//! puts back what SNAPSHOT saw, and uninstall removes it — only ever a task that runs this
-//! install's root launcher.
+//! it, an undo puts back what SNAPSHOT saw, and uninstall removes it — only ever a task that
+//! runs this install's root launcher.
 //!
 //! The scheduler is injected: a release build talks to the Windows Task Scheduler (COM); a
 //! drill build (sandbox) and the unit tests use a folder, so they never register a real task.
@@ -67,7 +66,7 @@ pub fn scheduler(env: &Env) -> Box<dyn Scheduler> {
 }
 
 /// What SNAPSHOT saw, put back by an undo. `Unknown`: a snapshot from before the task
-/// existed, or one whose read failed — the restore then follows the version it goes back to.
+/// existed, or one whose read failed — the restore then registers it if a version comes back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", content = "xml", rename_all = "camelCase")]
 pub enum Kept {
@@ -82,7 +81,7 @@ pub fn snapshot(env: &Env) -> Kept {
         Ok(Some(xml)) => Kept::Present(xml),
         Ok(None) => Kept::Absent,
         Err(error) => {
-            say!("keepalive: {error}; an undo will follow the version it restores");
+            say!("keepalive: {error}; an undo will register it again if it restores a version");
             Kept::Unknown
         }
     }
@@ -141,39 +140,25 @@ fn record(env: &Env, registered: Result<bool, String>, reason: &str) {
     }
 }
 
-/// COMMIT (and repair): register for a 3.x version — pointing at this install's root
-/// launcher — and remove this install's task for anything else (2.x does not know
-/// `--ensure-running`). Never fails the COMMIT: the outcome goes to
-/// `state\keepalive-task.json`, so nothing claims an automatic recovery that is not there.
-pub fn settle(env: &Env, version: &str) {
-    let s = scheduler(env);
-    if startup::is_v3(version) {
-        let xml = keepalive::task_xml(
-            &env.launcher(),
-            current_user().as_deref(),
-            &trigger_start(crate::store::now_ms()),
-        );
-        let put = s.put(TASK_NAME, &xml);
-        if put.is_ok() {
-            say!("keepalive: task registered for {version}");
-        }
-        record(env, put.map(|()| true), "");
-    } else {
-        let deleted = delete_ours(env, s.as_ref());
-        if let Ok(true) = deleted {
-            say!("keepalive: task removed, {version} is not a 3.x version");
-        }
-        record(
-            env,
-            deleted.map(|_| false),
-            &format!("{version} is not a 3.x version"),
-        );
+/// COMMIT (and repair): register the task, pointing at this install's root launcher. Never
+/// fails the COMMIT: the outcome goes to `state\keepalive-task.json`, so nothing claims an
+/// automatic recovery that is not there.
+pub fn settle(env: &Env) {
+    let xml = keepalive::task_xml(
+        &env.launcher(),
+        current_user().as_deref(),
+        &trigger_start(crate::store::now_ms()),
+    );
+    let put = scheduler(env).put(TASK_NAME, &xml);
+    if put.is_ok() {
+        say!("keepalive: task registered");
     }
+    record(env, put.map(|()| true), "");
 }
 
-/// An undo: put back what SNAPSHOT saw. `back_to` is the version the
-/// pointer returns to (`None`: nothing was installed before).
-pub fn restore(env: &Env, kept: &Kept, back_to: Option<&str>) -> Result<(), String> {
+/// An undo: put back what SNAPSHOT saw. `installed`: the pointer returns to a version (not:
+/// nothing was installed before).
+pub fn restore(env: &Env, kept: &Kept, installed: bool) -> Result<(), String> {
     let s = scheduler(env);
     match kept {
         Kept::Present(xml) => {
@@ -184,18 +169,11 @@ pub fn restore(env: &Env, kept: &Kept, back_to: Option<&str>) -> Result<(), Stri
                 "the restored task runs another install's launcher",
             );
         }
-        Kept::Absent => {
+        Kept::Unknown if installed => settle(env),
+        Kept::Absent | Kept::Unknown => {
             delete_ours(env, s.as_ref())?;
             record(env, Ok(false), "there was no task before");
         }
-        Kept::Unknown => match back_to {
-            // `legacy:1.x` is not 3.x either.
-            Some(version) if startup::is_v3(version) => settle(env, version),
-            _ => {
-                delete_ours(env, s.as_ref())?;
-                record(env, Ok(false), "not a 3.x version");
-            }
-        },
     }
     Ok(())
 }
@@ -292,7 +270,7 @@ mod tests {
         let dir = std::path::absolute(dir).unwrap();
         Env {
             install_root: dir.join("install"),
-            data_dir: dir.join("data"),
+            docs_root: dir.join("docs"),
             v3_root: dir.join("v3-data"),
             start_menu_dir: dir.join("start-menu"),
             desktop_dir: dir.join("desktop"),
@@ -321,62 +299,52 @@ mod tests {
         )
     }
 
-    /// COMMIT：3.x 注册（指向这个安装的根启动器），记下「已注册」；2.x 删掉自己的任务、记下没有自动恢复的原因。
+    /// COMMIT：注册（指向这个安装的根启动器），记下「已注册」；更新之后还在。
     #[test]
-    fn commit_registers_for_3x_and_removes_for_2x() {
+    fn commit_registers_the_task() {
         let env = env("commit");
-        settle(&env, "3.0.0");
+        settle(&env);
         let xml = task(&env).expect("registered");
         assert!(keepalive::runs_launcher(&xml, &env.launcher()));
         assert_eq!(registered(&env), Some(true));
-        settle(&env, "3.0.1");
+        settle(&env);
         assert!(task(&env).is_some(), "an update keeps it");
-        settle(&env, "2.0.0");
-        assert_eq!(task(&env), None, "2.x does not know --ensure-running");
-        let record = keepalive::read_registration(&env.install_root).unwrap();
-        assert!(!record.registered);
-        assert!(record.reason.unwrap().contains("2.0.0"));
     }
 
-    /// 别的安装的同名任务：回滚到 2.x、卸载都不删它。
+    /// 别的安装的同名任务：撤销、卸载都不删它。
     #[test]
     fn another_installs_task_is_never_removed() {
         let env = env("foreign");
         scheduler(&env).put(TASK_NAME, &foreign(&env)).unwrap();
-        settle(&env, "2.0.0");
-        assert_eq!(task(&env), Some(foreign(&env)));
         remove(&env).unwrap();
         assert_eq!(task(&env), Some(foreign(&env)));
-        restore(&env, &Kept::Absent, Some("2.0.0")).unwrap();
+        restore(&env, &Kept::Absent, true).unwrap();
         assert_eq!(task(&env), Some(foreign(&env)));
     }
 
-    /// 撤销按快照放回：之前有就放回原样，之前没有就删掉；快照不知道（旧快照、读失败）就看回到的版本。
+    /// 撤销按快照放回：之前有就放回原样，之前没有就删掉；快照不知道（旧快照、读失败）时，回到某个版本就注册。
     #[test]
     fn an_undo_puts_back_what_the_snapshot_saw() {
         let env = env("restore");
         assert_eq!(snapshot(&env), Kept::Absent);
-        settle(&env, "3.0.0");
+        settle(&env);
         let before = snapshot(&env);
         let Kept::Present(xml) = &before else {
             panic!("{before:?}")
         };
         // 3.0.0 → 3.0.1 撤销：任务原样回来。
         scheduler(&env).delete(TASK_NAME).unwrap();
-        restore(&env, &before, Some("3.0.0")).unwrap();
+        restore(&env, &before, true).unwrap();
         assert_eq!(task(&env).as_deref(), Some(xml.as_str()));
         assert_eq!(registered(&env), Some(true));
         // 首装撤销（之前没有任务）：删掉。
-        restore(&env, &Kept::Absent, None).unwrap();
+        restore(&env, &Kept::Absent, false).unwrap();
         assert_eq!(task(&env), None);
         assert_eq!(registered(&env), Some(false));
-        // 旧快照：回到 3.x 就注册，回到 2.x / Electron / 什么都没有就删。
-        restore(&env, &Kept::Unknown, Some("3.0.0")).unwrap();
+        // 旧快照：回到某个版本就注册，什么都没装过就删。
+        restore(&env, &Kept::Unknown, true).unwrap();
         assert!(task(&env).is_some());
-        restore(&env, &Kept::Unknown, Some("legacy:1.9.0")).unwrap();
-        assert_eq!(task(&env), None);
-        settle(&env, "3.0.0");
-        restore(&env, &Kept::Unknown, None).unwrap();
+        restore(&env, &Kept::Unknown, false).unwrap();
         assert_eq!(task(&env), None);
     }
 
@@ -400,7 +368,7 @@ mod tests {
     #[test]
     fn uninstall_removes_the_task_and_can_run_again() {
         let env = env("uninstall");
-        settle(&env, "3.0.0");
+        settle(&env);
         remove(&env).unwrap();
         assert_eq!(task(&env), None);
         remove(&env).unwrap();

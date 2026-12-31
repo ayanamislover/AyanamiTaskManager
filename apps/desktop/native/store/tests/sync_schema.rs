@@ -162,9 +162,9 @@ fn a_remote_session_is_read_only_outside_the_applier_while_its_project_syncs() {
 
 // ---------- 触发器与清单一致（守卫②的 schema 侧） ----------
 
-/// 库里的同步触发器：名字 → (表, SQL)。没有代码再读的 `sync_touch_*` 不算。
+/// 库里的同步触发器：名字 → (表, SQL)。
 fn trigger_sql(c: &Connection) -> BTreeMap<String, (String, String)> {
-    c.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sync\\_%' ESCAPE '\\' AND name NOT LIKE 'sync\\_touch\\_%' ESCAPE '\\'")
+    c.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sync\\_%' ESCAPE '\\'")
         .unwrap()
         .query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))
         .unwrap()
@@ -276,8 +276,8 @@ fn every_replicated_column_is_watched_and_no_other_column_is() {
             "{} delete trigger",
             u.code
         );
-        // L 与 M 单元：监听列就是复制列（kb 的镜像另行组成，监听头表的两列）。
-        if matches!(u.merge, Merge::L | Merge::M) && u.code != "kb" {
+        // L 与 M 单元：监听列就是复制列（kb 的镜像另行组成，监听头表的两列；rel 另外监听自己的身份）。
+        if matches!(u.merge, Merge::L | Merge::M) && !["kb", "rel"].contains(&u.code) {
             assert_eq!(
                 u.columns, u.watch,
                 "{} watches exactly its replicated columns",
@@ -412,6 +412,25 @@ fn captured_writes_mark_their_units_and_only_real_changes_count() {
     )
     .unwrap();
     assert!(dirty(&c).is_empty());
+    // 关系原地改端点：旧的一条、新的一条都标；只改时间的标一条。
+    c.execute_batch("PRAGMA foreign_keys = OFF; UPDATE work_item_relations SET target_id = 'W9' WHERE source_id = 'W1'")
+        .unwrap();
+    let rel = |to: &str| {
+        (
+            "P1".into(),
+            "rel".into(),
+            format!("[\"W1\",\"{to}\",\"BLOCKS\"]"),
+        )
+    };
+    assert_eq!(dirty(&c), vec![rel("W2"), rel("W9")]);
+    clear(&c);
+    c.execute_batch("UPDATE work_item_relations SET target_id = 'W2', created_at = 'later' WHERE source_id = 'W1'")
+        .unwrap();
+    clear(&c);
+    c.execute_batch("UPDATE work_item_relations SET created_at = 'latest' WHERE source_id = 'W1'; PRAGMA foreign_keys = ON;")
+        .unwrap();
+    assert_eq!(dirty(&c), vec![rel("W2")]);
+    clear(&c);
     // 关系删除：OLD 生成 json_array 身份。
     c.execute("DELETE FROM work_item_relations WHERE source_id = 'W1'", [])
         .unwrap();
@@ -736,6 +755,68 @@ fn dump(c: &Connection, v1_columns: &BTreeMap<&str, Vec<String>>) -> Vec<String>
     out
 }
 
+/// 3.10.2 上已经在同步、又搁置过任务的库：升得上来，搁置留着标脏，等下一轮发给另一台（4.0 整栈评审 R1-1）。
+#[test]
+fn a_synced_project_with_shelved_tasks_upgrades() {
+    let d = dir("upgrade-shelf");
+    let path = v1_database(&d);
+    let c = Connection::open(&path).unwrap();
+    for m in &MIGRATIONS[1..11] {
+        c.execute_batch(m.sql).unwrap();
+        c.execute(
+            "INSERT INTO schema_migrations VALUES (?1, ?2, ?3, ?4)",
+            params![m.version, m.name, m.sha256(), T],
+        )
+        .unwrap();
+    }
+    c.execute_batch(
+        "INSERT INTO sync_scope VALUES ('P1', 'base');
+         INSERT INTO work_item_shelf (project_id, work_item_id, state, source, at)
+           VALUES ('P1', 'W1', 'SHELVED', 'AUTO', 'x'), ('P1', 'W2', 'KEPT', 'USER', 'x');",
+    )
+    .unwrap();
+    drop(c);
+    atm_store::backup_before_migration(&path, &d.join("backups"), T)
+        .unwrap()
+        .expect("backed up");
+    let open = || atm_store::Store::open(&path, atm_store::Config::default()).unwrap();
+    drop(open());
+    let store = open();
+    let waiting: Vec<(String, String)> = store
+        .read(|tx| {
+            tx.prepare("SELECT unit_type, unit_id FROM sync_dirty ORDER BY rowid")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .unwrap();
+    assert_eq!(
+        waiting,
+        [
+            ("shf".to_string(), "\"W1\"".to_string()),
+            ("shf".to_string(), "\"W2\"".to_string())
+        ]
+    );
+}
+
+/// 后一条迁移失败：前一条也不留下。安装器随后退回旧版，旧版不认识的迁移一条都没有，才打得开（评审 R1-1）。
+#[test]
+fn a_failed_migration_leaves_the_database_as_it_was() {
+    let d = dir("upgrade-fails");
+    let path = v1_database(&d);
+    // 最后一条迁移要建的触发器已经在了。
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TRIGGER sync_shf_ai AFTER INSERT ON agents BEGIN SELECT 1; END;")
+        .unwrap();
+    assert!(atm_store::Store::open(&path, atm_store::Config::default()).is_err());
+    let c = Connection::open(&path).unwrap();
+    let applied: i64 = c
+        .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(applied, 1);
+    assert!(table_columns(&c, "sync_scope").is_empty());
+}
+
 #[test]
 fn upgrading_from_v1_backs_up_first_and_changes_no_existing_value() {
     let d = dir("upgrade");
@@ -943,6 +1024,11 @@ const SPEC_SECTION_4: &[(&str, &str, &[&str])] = &[
         ],
     ),
     ("rel", "work_item_relations", &["created_at"]),
+    (
+        "shf",
+        "work_item_shelf",
+        &["work_item_id", "state", "source", "at", "until"],
+    ),
     (
         "blk",
         "blockers",

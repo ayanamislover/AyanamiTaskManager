@@ -3,7 +3,7 @@ export type AtmBaseErrorDetails = Readonly<Record<string, unknown>>;
 const policy = (httpStatus: number, retryable = false) => ({ httpStatus, retryable }) as const;
 
 /**
- * 2.x 的策略表（ADR-018 第 1 条：108 项，状态码与可重试照旧，`domain/tests/errors.rs` 逐项对照）。不往这里加码；
+ * 2.x 的策略表（ADR-018 第 1 条：107 项，状态码与可重试照旧，`domain/tests/errors.rs` 逐项对照）。不往这里加码；
  * 3.x 新增的领域码放在下面各自的表里，再合进 {@link ERROR_POLICIES}。
  */
 export const LEGACY_ERROR_POLICIES = Object.freeze({
@@ -15,7 +15,6 @@ export const LEGACY_ERROR_POLICIES = Object.freeze({
   AGENT_SKILLS_MISSING: policy(500, true),
   AGENT_SKILL_MISSING: policy(500, true),
   AGENT_SKILL_MODIFIED_REQUIRES_REPAIR: policy(409),
-  ATOMIC_BEGIN_REQUIRES_EXISTING_PROJECT: policy(422),
   BACKUP_FILE_MISSING: policy(422),
   BACKUP_HASH_MISMATCH: policy(422),
   BACKUP_INTEGRITY_FAILED: policy(422),

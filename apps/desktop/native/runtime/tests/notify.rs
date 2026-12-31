@@ -17,7 +17,7 @@ fn the_entries_run_the_observer_and_stop_it_on_withdrawal() {
     let events = Events::default();
     let (tx, rx) = channel();
     let tx = Mutex::new(tx);
-    let mut opts = options(&n, &d.join("L-missing"), &events);
+    let mut opts = options(&n, &events);
     opts.notify = Some(Arc::new(move |o| {
         let _ = tx.lock().unwrap().send(o);
     }));

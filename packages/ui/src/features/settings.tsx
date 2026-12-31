@@ -91,7 +91,7 @@ export function SettingsPage({
   useEffect(() => {
     if (!settings.data) return;
     const backup = settings.data.find((entry) => entry.key === "backup.policy")?.value as any;
-    // 3.0 只有 notification.mode 一个开关（03 C-06）：2.x 的开关键在转换时已并入。
+    // 只有 notification.mode 一个开关（03 C-06）。
     const notification = settings.data.find((entry) => entry.key === "notification.mode")?.value;
     if (backup) {
       setDailyEnabled(backup.enabled !== false);

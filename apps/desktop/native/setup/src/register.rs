@@ -189,7 +189,7 @@ pub fn commit(
         &app_shortcut(env, toast.clone()),
     )?;
     // The desktop shortcut is the user's choice: rewrite it if it was there, create it only
-    // on a first install (as Squirrel did), never resurrect one the user deleted.
+    // on a first install, never resurrect one the user deleted.
     if desktop.is_some() || first_install {
         shortcut::write(&env.desktop_shortcut(), &app_shortcut(env, toast))?;
     }
@@ -206,7 +206,7 @@ pub fn commit(
             &RawValue::string(&format!("{} {arguments}", quoted(&env.launcher()))),
         )?;
     }
-    crate::keepalive::settle(env, version);
+    crate::keepalive::settle(env);
     Ok(())
 }
 
@@ -288,7 +288,7 @@ mod tests {
     fn only_this_installs_exact_entry_points_are_ours() {
         let env = Env {
             install_root: PathBuf::from(r"C:\Users\u\AppData\Local\AyanamiTaskManagerDesktop"),
-            data_dir: PathBuf::from(r"C:\Users\u\AppData\Local\AyanamiTaskManager"),
+            docs_root: PathBuf::from(r"C:\Users\u\AppData\Local\AyanamiTaskManager"),
             v3_root: PathBuf::from(r"C:\Users\u\AppData\Local\AyanamiTaskManager3"),
             start_menu_dir: PathBuf::new(),
             desktop_dir: PathBuf::new(),
@@ -329,7 +329,7 @@ mod tests {
         let dir = std::path::absolute(dir).unwrap();
         Env {
             install_root: dir.join("install"),
-            data_dir: dir.join("data"),
+            docs_root: dir.join("docs"),
             v3_root: dir.join("v3-data"),
             start_menu_dir: dir.join("start-menu"),
             desktop_dir: dir.join("desktop"),

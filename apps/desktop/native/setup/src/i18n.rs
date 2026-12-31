@@ -47,13 +47,25 @@ pub fn install_failed(error: &str) -> String {
     }
 }
 
-pub fn roots_overlap(data_dir: &str, install_root: &str) -> String {
+/// 安装记录（事务日志、`app.json`）读不出来：坏了，或者是别的版本写的、这个版本不认识。
+pub fn state_unreadable(error: &str) -> String {
     match current() {
         Lang::ZhCn => format!(
-            "DATA_DIR_OVERLAPS_INSTALL_ROOT: 数据目录 {data_dir} 与安装目录 {install_root} 互相包含；请先把数据目录移到别处"
+            "STATE_UNREADABLE: 安装记录读不出来（{error}）。它可能是别的版本的安装程序写的：请用最后一次安装时的那个安装程序修复。没有改动任何文件"
         ),
         Lang::En => format!(
-            "DATA_DIR_OVERLAPS_INSTALL_ROOT: the data folder {data_dir} and the install folder {install_root} contain one another. Move the data folder somewhere else first"
+            "STATE_UNREADABLE: the install record can't be read ({error}). Another version's installer may have written it: repair with the installer you used last. Nothing was changed"
+        ),
+    }
+}
+
+pub fn roots_overlap(root: &str, install_root: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!(
+            "DATA_DIR_OVERLAPS_INSTALL_ROOT: 目录 {root} 与安装目录 {install_root} 互相包含；请先把它移到别处"
+        ),
+        Lang::En => format!(
+            "DATA_DIR_OVERLAPS_INSTALL_ROOT: the folder {root} and the install folder {install_root} contain one another. Move it somewhere else first"
         ),
     }
 }
@@ -92,55 +104,14 @@ pub fn repair_version_missing(version: &str) -> String {
     }
 }
 
-pub const MANUAL_NO_STEP: Text = Text::new(
-    "没有记录失败在哪一步",
-    "it doesn't record which step failed",
-);
-pub const MANUAL_NO_SNAPSHOT: Text = Text::new(
-    "撤销所需的快照不完整或已丢失",
-    "the snapshot the undo needs is incomplete or missing",
-);
-pub const MANUAL_NEXT_LEGACY: Text = Text::new(
-    "安装目录里同时有旧版（Electron）文件，卸载也会拒绝处理：请保持安装目录原样，按日志里最后失败的那一步人工核对后再处理。",
-    "The install folder also holds old (Electron) files, so uninstall would refuse too. Leave the install folder as it is and check it by hand against the last failed step in the log.",
-);
-pub const MANUAL_NEXT_UNINSTALL: Text = Text::new(
-    "请从系统「应用」里卸载 AyanamiTaskManager（任务数据会保留），再重新运行安装包。",
-    "Uninstall AyanamiTaskManager from Settings > Apps (your task data is kept), then run the installer again.",
-);
-
-/// `missing` 与 `next` 是上面的 `MANUAL_*` 之一（同一种语言）。
-pub fn manual_repair(
-    from: &str,
-    to: &str,
-    txn: &str,
-    missing: &str,
-    next: &str,
-    log: &str,
-) -> String {
+pub fn confirm_uninstall(data_root: &str) -> String {
     match current() {
-        Lang::ZhCn => format!(
-            "REPAIR_MANUAL_REQUIRED: 上一次撤销失败的记录（{from} → {to}，事务 {txn}）来自旧版安装器，{missing}，无法确定安装处于什么状态，因此没有自动修复，也没有把它标记为完成。{next}详情见 {log}"
-        ),
-        Lang::En => format!(
-            "REPAIR_MANUAL_REQUIRED: the record of the last failed undo ({from} → {to}, transaction {txn}) comes from an older installer and {missing}, so the state of the install can't be determined. It was not repaired automatically and not marked as finished. {next} Details: {log}"
-        ),
-    }
-}
-
-pub fn confirm_uninstall(data_dir: &str) -> String {
-    match current() {
-        Lang::ZhCn => format!("卸载 AyanamiTaskManager？\n\n你的任务数据会保留在：\n{data_dir}"),
+        Lang::ZhCn => format!("卸载 AyanamiTaskManager？\n\n你的任务数据会保留在：\n{data_root}"),
         Lang::En => {
-            format!("Uninstall AyanamiTaskManager?\n\nYour task data stays in:\n{data_dir}")
+            format!("Uninstall AyanamiTaskManager?\n\nYour task data stays in:\n{data_root}")
         }
     }
 }
-
-pub const UNINSTALL_LEGACY: Text = Text::new(
-    "UNINSTALL_LEGACY: 这是旧版（Electron）安装，请用系统「应用」里的卸载",
-    "UNINSTALL_LEGACY: this is an old (Electron) install. Uninstall it from Settings > Apps",
-);
 
 pub fn uninstall_incomplete(count: usize, first: &str) -> String {
     match current() {
@@ -164,52 +135,6 @@ pub const UNINSTALL_IN_PROGRESS: Text = Text::new(
     "UNINSTALL_IN_PROGRESS: 卸载没有完成，请从系统「应用」里再卸载一次",
     "UNINSTALL_IN_PROGRESS: uninstall didn't finish. Uninstall it again from Settings > Apps",
 );
-
-/// `installed` 是装着的旧版本号，`converting` 是最后一个带 2.x 转换的版本。
-pub fn older_install(installed: &str, converting: &str) -> String {
-    match current() {
-        Lang::ZhCn => format!(
-            "OLDER_INSTALL: 这台电脑上装的是 ATM {installed}，这个版本不能直接升级它：请先安装 ATM {converting}，打开一次完成数据转换，再安装这个版本。没有改动任何文件"
-        ),
-        Lang::En => format!(
-            "OLDER_INSTALL: ATM {installed} is installed here, and this version can't upgrade it directly. Install ATM {converting} first, open it once to convert your data, then install this version. Nothing was changed"
-        ),
-    }
-}
-
-pub fn older_unfinished(converting: &str) -> String {
-    match current() {
-        Lang::ZhCn => format!(
-            "OLDER_INSTALL_UNFINISHED: 上一次从 3.0 之前的版本升级（或退回去）没有完成：请先用 ATM {converting} 的安装程序修复或重新安装，再安装这个版本。没有改动任何文件"
-        ),
-        Lang::En => format!(
-            "OLDER_INSTALL_UNFINISHED: an upgrade from (or a return to) a version before 3.0 didn't finish. Repair or reinstall with the ATM {converting} installer first, then install this version. Nothing was changed"
-        ),
-    }
-}
-
-pub fn rollback_to_older(previous: &str) -> String {
-    match current() {
-        Lang::ZhCn => format!(
-            "ROLLBACK_TO_OLDER: 上一个版本是 ATM {previous}，这个版本不支持退回 3.0 之前。没有改动任何文件"
-        ),
-        Lang::En => format!(
-            "ROLLBACK_TO_OLDER: the previous version is ATM {previous}, and this version can't go back to anything before 3.0. Nothing was changed"
-        ),
-    }
-}
-
-/// 没有装 ATM、但留着没转换过的 2.x 数据：PROBE 拒绝，版本没有切换。
-pub fn legacy_data_only(converting: &str) -> String {
-    match current() {
-        Lang::ZhCn => format!(
-            "LEGACY_DATA_ONLY: 这台电脑上只有 2.x 的数据，这个版本不能转换它：请先安装 ATM {converting}，打开一次完成数据转换，再安装这个版本。旧数据没有改动"
-        ),
-        Lang::En => format!(
-            "LEGACY_DATA_ONLY: this computer only has 2.x data, which this version can't convert. Install ATM {converting} first, open it once to convert your data, then install this version. The old data is untouched"
-        ),
-    }
-}
 
 /// 修复入口快捷方式的说明：跟随快捷方式自己的名字（中文名配中文说明），不跟随这次运行的语言。
 pub const REPAIR_SHORTCUT_DESCRIPTION: Text = Text::new(
@@ -254,26 +179,15 @@ mod tests {
                     installed("3.3.0"),
                     already_installed("3.3.0"),
                     install_failed("SEAL_FAILED"),
+                    state_unreadable("invalid install.json"),
                     roots_overlap(r"C:\d", r"C:\d\i"),
                     repair_barrier("t1", "Seal", "None"),
                     repair_version_missing("3.3.0"),
-                    manual_repair(
-                        "2.0.0",
-                        "2.0.1",
-                        "t1",
-                        MANUAL_NO_STEP.get(),
-                        MANUAL_NEXT_UNINSTALL.get(),
-                        r"C:\i\state\setup.log",
-                    ),
                     confirm_uninstall(r"C:\d"),
                     uninstall_incomplete(1, r"C:\i\a.exe"),
                     uninstall_incomplete(3, r"C:\i\a.exe"),
                     recovery_failed_run_repair("ATM Repair"),
                     unfinished_not_undone("ATM Repair"),
-                    older_install("2.0.0", "3.5.0"),
-                    older_unfinished("3.5.0"),
-                    rollback_to_older("2.0.0"),
-                    legacy_data_only("3.5.0"),
                 ]
             }));
         }
@@ -307,10 +221,7 @@ mod tests {
                     (repair_version_missing("1"), "REPAIR_VERSION_MISSING:"),
                     (uninstall_incomplete(1, "f"), "UNINSTALL_INCOMPLETE:"),
                     (unfinished_not_undone("e"), "RECOVERY_FAILED:"),
-                    (older_install("2.0.0", "3.5.0"), "OLDER_INSTALL:"),
-                    (older_unfinished("3.5.0"), "OLDER_INSTALL_UNFINISHED:"),
-                    (rollback_to_older("2.0.0"), "ROLLBACK_TO_OLDER:"),
-                    (legacy_data_only("3.5.0"), "LEGACY_DATA_ONLY:"),
+                    (state_unreadable("e"), "STATE_UNREADABLE:"),
                 ] {
                     assert!(text.starts_with(code), "{text}");
                 }

@@ -25,6 +25,7 @@ export const samples: SamplesOf<typeof zh> = {
       [3, 12],
     ],
   },
+  notWritten: [[3]],
   roundFailed: [["The relay didn't respond."]],
   cloudNearFull: [[80], [99]],
   projects: {

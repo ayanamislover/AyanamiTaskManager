@@ -54,8 +54,6 @@ catalog! {
     AGENT_SKILLS_MISSING => 500, true, None;
     AGENT_SKILL_MISSING => 500, true, None;
     AGENT_SKILL_MODIFIED_REQUIRES_REPAIR => 409, false, AskUser;
-    // 10 R11 A3 起不再产生，只为 2.x 兼容说明保留。
-    ATOMIC_BEGIN_REQUIRES_EXISTING_PROJECT => 422, false, Call;
     BACKUP_FILE_MISSING => 422, false, AskUser;
     BACKUP_HASH_MISMATCH => 422, false, AskUser;
     BACKUP_INTEGRITY_FAILED => 422, false, AskUser;

@@ -1,7 +1,7 @@
 //! op_id 精确回查（02 §4.6，S-069）：ACK 的 `details_cursor` 就是这个查询。
 //!
 //! 按 op_id（可加 session）在本项目里收集回执、记录、进度、项目摘要与事件，全空 → `OPERATION_NOT_FOUND`。
-//! session 过滤用回执所属的 session（作者、SESSION 命名空间或 2.x 的 actor_session_id），与 ACK 一致（C-05）。
+//! session 过滤用回执所属的 session（作者、SESSION 命名空间或 actor_session_id），与 ACK 一致（C-05）。
 
 use super::ack::entities;
 use super::views::{self, PROGRESS_COLS, PROGRESS_FROM, PROJECT_UPDATE_COLS, parse_json};
@@ -35,7 +35,7 @@ pub(crate) fn trace(
                SELECT receipt_id, operation, receipt_json, created_at,
                       COALESCE(author_session, CASE WHEN ns_kind = 'SESSION' THEN ns_id END, actor_session_id) AS owner
                FROM idempotency_receipts
-               WHERE scope_kind = 'PROJECT' AND scope_id = ?1 AND (op_id = ?2 OR legacy_op_id = ?2))
+               WHERE scope_kind = 'PROJECT' AND scope_id = ?1 AND op_id = ?2)
              WHERE ?3 IS NULL OR owner = ?3
              ORDER BY created_at, receipt_id",
         )

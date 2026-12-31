@@ -385,25 +385,11 @@ fn progress_and_records_are_written_in_their_own_sessions() {
 }
 
 #[test]
-fn backups_list_both_kinds_and_import_previews() {
+fn backups_are_listed_and_import_previews() {
     let w = world("cli-backups");
-    w.svc
-        .store()
-        .write(|tx| {
-            tx.execute_batch(
-                "INSERT INTO legacy_backups (id, source, scope, project_id, legacy_path, importable, created_at)
-                 VALUES ('cat-1', 'CATALOG', 'KNOWLEDGE', NULL, 'L:/backups/cat-1', 'AS_KNOWLEDGE', '2026-09-01T00:00:00.000Z')",
-            )
-        })
-        .unwrap();
     let list = w.ok(&["backup", "list", "--project", &w.project]);
     assert_eq!(list["backups"], json!([]), "{list}");
-    assert_eq!(list["legacyBackups"][0]["id"], "cat-1", "{list}");
-    let human = w.atm(&["backup", "list"]);
-    assert_eq!(
-        human.stdout,
-        "3.0 整库备份：\n没有记录。\n2.x 备份（这个版本不能恢复或导入）：\ncat-1  KNOWLEDGE  2026-09-01T00:00:00.000Z\n"
-    );
+    assert_eq!(w.atm(&["backup", "list"]).stdout, "没有记录。\n");
 
     std::fs::write(w.root.join("agenttask.md"), "# 计划\n\n- [ ] 第一步\n").unwrap();
     let preview = w.ok(&[

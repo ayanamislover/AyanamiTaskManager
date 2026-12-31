@@ -100,7 +100,6 @@
 | `AGENT_RULE_MODIFIED_REQUIRES_REPAIR` | 409 |  | `ask_user` |
 | `AGENT_RULE_NEEDS_EXPLICIT_UPDATE` | 409 |  | `ask_user` |
 | `AGENT_SKILL_MODIFIED_REQUIRES_REPAIR` | 409 |  | `ask_user` |
-| `ATOMIC_BEGIN_REQUIRES_EXISTING_PROJECT` | 422 |  | `call` |
 | `BACKUP_FILE_MISSING` | 422 |  | `ask_user` |
 | `BACKUP_HASH_MISMATCH` | 422 |  | `ask_user` |
 | `BACKUP_INTEGRITY_FAILED` | 422 |  | `ask_user` |

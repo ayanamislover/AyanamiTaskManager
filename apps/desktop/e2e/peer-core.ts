@@ -31,7 +31,7 @@ export async function peerCore(name: string, port: number): Promise<PeerCore> {
       child = spawn(
         resolve("apps/desktop/native/target/debug/atm-core-e2e.exe"),
         [
-          ...["--n", join(root, "v3"), "--legacy", join(root, "legacy")],
+          ...["--n", join(root, "v3")],
           ...["--port", String(port), "--origin", "http://127.0.0.1:9999"],
           ...["--user-token", token, "--name", name],
         ],

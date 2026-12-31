@@ -224,7 +224,7 @@ fn a_verified_backup_keeps_reading_what_was_verified() {
         "2026-10-10T12:00:00Z",
     )
     .unwrap();
-    let vb = verify_backup(&store, &info.id).unwrap();
+    let vb = verify_backup(&store, &alias.join("backups"), &info.id).unwrap();
     // 别处放一份同名、内容不同的「备份」，把 alias 指过去。
     let fake = other_shelf.join("backups").join(&info.id);
     fs::create_dir_all(&fake).unwrap();

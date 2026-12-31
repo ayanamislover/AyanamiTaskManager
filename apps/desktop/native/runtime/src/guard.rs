@@ -1,9 +1,9 @@
 //! 开发二进制的真实根守卫（W4i peer r1 P1-01）：开发二进制不碰真实数据。
 //!
-//! 受保护的根固定列出，不因环境变量的覆盖而取消：2.x 与 3.x 的默认数据根、默认安装根，以及
+//! 受保护的根固定列出，不因环境变量的覆盖而取消：默认数据根、共享的 Agent 文档的目录、默认安装根，以及
 //! `ATM_DATA_DIR`、`AYANAMI_TASK_DATA_DIR`、`ATM3_DATA_DIR` 指向的根（它们指向的同样是真实数据）。
 //! 比较的是真实位置：最近一个存在的祖先经 `canonicalize` 解开 junction、符号链接、`\\?\` 扩展前缀与短名，
-//! 再接上还不存在的部分。任一方向的包含都算重叠。给出的几个根彼此也不能重叠：N 落在 L 里，写 N 就动了源数据。
+//! 再接上还不存在的部分。任一方向的包含都算重叠。给出的几个根彼此也不能重叠。
 //! 根里已有的树也不能有链接（[`refuse_links`]）：根是安全的位置，写入却可以经根内的 junction 离开它。
 
 use std::path::{Component, Path, PathBuf};
@@ -17,9 +17,12 @@ pub fn protected_roots() -> Vec<(String, PathBuf)> {
     };
     let mut roots = Vec::new();
     if let Ok(local) = atm_install_state::app_data() {
-        roots.push(("the 2.x data root".into(), local.join("AyanamiTaskManager")));
         roots.push((
-            "the 3.x data root".into(),
+            "the shared documents root".into(),
+            local.join("AyanamiTaskManager"),
+        ));
+        roots.push((
+            "the data root".into(),
             local.join(atm_install_state::startup::V3_DIR_NAME),
         ));
         roots.push((

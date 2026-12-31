@@ -2,8 +2,7 @@
 //!
 //! 2.0 起 PowerShell 与 typeperf 采样；3.0 用一次 Toolhelp32 快照拿进程树，再逐个读映像路径、创建时刻和
 //! `PrivateUsage`（只数私有页，共享页不加和）。判据：映像与某个桥命令是同一个文件，并且直接父进程是 `codex` 或
-//! `claude`；采样之间退出的、父进程认不出的一律不计。2.x 的宿主入口（`AyanamiTaskManager.exe --mcp-stdio`）后面
-//! 挂着 `atm-core`，那一串按固定两层汇总，到 `atm-core` 为止。
+//! `claude`；采样之间退出的、父进程认不出的一律不计。
 //!
 //! 「同一个文件」：路径按字面规范化后相同（[`key`]），或者文件名相同、文件身份（卷号 + 文件号，打开时跟进链接）
 //! 也相同。后一条是为了 `L\current` 这个目录链接（W8 关口 peer r14 P2-02）：桥命令写的是
@@ -23,8 +22,6 @@ pub struct Proc {
     pub started_ms: Option<i64>,
     pub private_bytes: Option<u64>,
 }
-
-const HOST_CHAIN: [&str; 2] = ["ayanamitaskmanager", "atm-core"];
 
 fn stem(name: &str) -> String {
     let lower = name.trim().to_ascii_lowercase();
@@ -186,73 +183,25 @@ pub fn file_id(_path: &str) -> Option<FileId> {
     None
 }
 
-/// 一个桥命令：路径键，与它现在指向的文件的身份（查不到就只按路径比）。
-struct Wanted {
-    key: String,
-    id: Option<FileId>,
-}
-
-fn chain_private_bytes(root: u32, procs: &[Proc]) -> u64 {
-    let mut total = 0;
-    let mut parents = vec![root];
-    for depth in 0..HOST_CHAIN.len() {
-        if parents.is_empty() {
-            break;
-        }
-        let allowed = &HOST_CHAIN[depth..];
-        let level: Vec<&Proc> = procs
-            .iter()
-            .filter(|p| allowed.contains(&stem(&p.name).as_str()) && parents.contains(&p.parent))
-            .collect();
-        total += level
-            .iter()
-            .map(|p| p.private_bytes.unwrap_or(0))
-            .sum::<u64>();
-        parents = level
-            .iter()
-            .filter(|p| stem(&p.name) != HOST_CHAIN[HOST_CHAIN.len() - 1])
-            .map(|p| p.pid)
-            .collect();
-    }
-    total
-}
-
 fn iso(ms: i64) -> String {
     atm_domain::time::Timestamp::from_millis(ms).to_string()
 }
 
-/// 从一份快照算出 2.0 `McpBridgeObservation` 的形状。同一路径只算一次。`id_of` 读文件身份（[`file_id`]；
-/// 用例给假的）：只对与某个桥命令同名、路径却不同的映像才查。
+/// 从一份快照算出 2.0 `McpBridgeObservation` 的形状。`id_of` 读文件身份（[`file_id`]；用例给假的），查不到就只按
+/// 路径比：只对与桥命令同名、路径却不同的映像才查。
 pub fn observe_from(
     procs: &[Proc],
-    commands: &[String],
+    command: &str,
     now_ms: i64,
     id_of: &dyn Fn(&str) -> Option<FileId>,
 ) -> Value {
-    let mut wanted: Vec<Wanted> = Vec::new();
-    for c in commands {
-        let k = key(c);
-        if !wanted.iter().any(|w| w.key == k) {
-            wanted.push(Wanted {
-                id: id_of(c),
-                key: k,
-            });
-        }
-    }
+    let (wanted, wanted_id) = (key(command), id_of(command));
     let is_bridge = |path: &str| {
         let k = key(path);
-        let same_name: Vec<&Wanted> = wanted
-            .iter()
-            .filter(|w| file_name(&w.key) == file_name(&k))
-            .collect();
-        if same_name.iter().any(|w| w.key == k) {
-            return true;
-        }
-        if !same_name.iter().any(|w| w.id.is_some()) {
-            return false;
-        }
-        let id = id_of(path);
-        id.is_some() && same_name.iter().any(|w| w.id == id)
+        k == wanted
+            || (file_name(&k) == file_name(&wanted)
+                && wanted_id.is_some()
+                && id_of(path) == wanted_id)
     };
     let mut bridges = Vec::new();
     let mut total: u64 = 0;
@@ -270,20 +219,13 @@ pub fn observe_from(
         if !supported_owner(&owner.name) {
             continue;
         }
-        let host = stem(&p.name) == HOST_CHAIN[0];
-        let bytes = private
-            + if host {
-                chain_private_bytes(p.pid, procs)
-            } else {
-                0
-            };
-        total += bytes;
+        total += private;
         bridges.push(json!({
             "pid": p.pid,
             "ownerPid": owner.pid,
             "ownerName": owner.name,
             "startedAt": iso(started),
-            "privateBytes": bytes,
+            "privateBytes": private,
         }));
     }
     json!({
@@ -384,12 +326,12 @@ pub fn snapshot() -> Vec<Proc> {
     Vec::new()
 }
 
-/// 观测这些桥命令（3.0 的 shim，以及仍握着旧配置的 2.x 宿主入口）。
-pub fn observe(commands: &[String]) -> Value {
+/// 观测这个桥命令。
+pub fn observe(command: &str) -> Value {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    observe_from(&snapshot(), commands, now, &file_id)
+    observe_from(&snapshot(), command, now, &file_id)
 }
 
 #[cfg(test)]
@@ -423,7 +365,7 @@ mod tests {
             p(22, 99, "atm-mcp", Some(shim), 300),
             p(23, 10, "atm-mcp", Some(r"C:\other\atm-mcp.exe"), 400),
         ];
-        let v = observe_from(&procs, &[shim.to_uppercase()], 0, &no_id);
+        let v = observe_from(&procs, &shim.to_uppercase(), 0, &no_id);
         assert_eq!(v["totalPrivateBytes"], 100);
         assert_eq!(v["bridges"].as_array().unwrap().len(), 1);
         assert_eq!(v["bridges"][0]["ownerName"], "codex");
@@ -444,7 +386,7 @@ mod tests {
             "C:/L/current/resources/atm-mcp.exe",
             r"c:\l\CURRENT\x\y\..\..\resources\atm-mcp.exe",
         ] {
-            let v = observe_from(&procs, &[command.to_string()], 0, &no_id);
+            let v = observe_from(&procs, command, 0, &no_id);
             assert_eq!(v["totalPrivateBytes"], 100, "{command}");
         }
         // Both sides go through the same key: an image path written another way matches too.
@@ -458,7 +400,7 @@ mod tests {
                 100,
             ),
         ];
-        let v = observe_from(&other_image, &[image.to_string()], 0, &no_id);
+        let v = observe_from(&other_image, image, 0, &no_id);
         assert_eq!(v["totalPrivateBytes"], 100);
         // Another file is still another file, however it is written.
         for command in [
@@ -466,7 +408,7 @@ mod tests {
             r"C:\L\current\atm-mcp.exe\..\resources\x.exe",
             r"\\server\L\current\resources\atm-mcp.exe",
         ] {
-            let v = observe_from(&procs, &[command.to_string()], 0, &no_id);
+            let v = observe_from(&procs, command, 0, &no_id);
             assert_eq!(v["totalPrivateBytes"], 0, "{command}");
         }
         assert_eq!(key(r"\\server\share\.\a\..\b"), r"\\server\share\b");
@@ -499,12 +441,12 @@ mod tests {
                 p(20, 10, "atm-mcp", Some(image), 100),
             ]
         };
-        let command = [r"\\server\share\..\other\atm-mcp.exe".to_string()];
-        let v = observe_from(&procs(r"\\server\other\atm-mcp.exe"), &command, 0, &no_id);
+        let command = r"\\server\share\..\other\atm-mcp.exe";
+        let v = observe_from(&procs(r"\\server\other\atm-mcp.exe"), command, 0, &no_id);
         assert_eq!(v["totalPrivateBytes"], 0, "another share is another file");
         let v = observe_from(
             &procs(r"\\server\share\other\atm-mcp.exe"),
-            &command,
+            command,
             0,
             &no_id,
         );
@@ -550,15 +492,15 @@ mod tests {
                 let k = key(path);
                 Some((7, u64::from(k != key(image) && k != key(command))))
             };
-            let v = observe_from(&procs, &[command.to_string()], 0, &same);
+            let v = observe_from(&procs, command, 0, &same);
             assert_eq!(v["totalPrivateBytes"], 100, "same file: {command}");
             let other = |path: &str| Some((7, u64::from(key(path) != key(image))));
-            let v = observe_from(&procs, &[command.to_string()], 0, &other);
+            let v = observe_from(&procs, command, 0, &other);
             assert_eq!(v["totalPrivateBytes"], 0, "another file: {command}");
         }
         // 名字不同的，身份相同也不算（同名才查身份）。
         let same = |_: &str| Some((7, 0));
-        let v = observe_from(&procs, &["C:renamed.exe".to_string()], 0, &same);
+        let v = observe_from(&procs, "C:renamed.exe", 0, &same);
         assert_eq!(v["totalPrivateBytes"], 0);
     }
 
@@ -594,7 +536,7 @@ mod tests {
             p(20, 10, "atm-mcp", Some(image), 100),
         ];
         for command in [r"C:\synthetic\atm-mcp.exe.", r"C:\synthetic\atm-mcp.exe  "] {
-            let v = observe_from(&procs, &[command.to_string()], 0, &no_id);
+            let v = observe_from(&procs, command, 0, &no_id);
             assert_eq!(v["totalPrivateBytes"], 100, "same file: {command}");
         }
         for command in [
@@ -603,7 +545,7 @@ mod tests {
             r"C:\synthetic\atm-mcp.ex.",
             r"C:\synthetic.x\atm-mcp.exe",
         ] {
-            let v = observe_from(&procs, &[command.to_string()], 0, &no_id);
+            let v = observe_from(&procs, command, 0, &no_id);
             assert_eq!(v["totalPrivateBytes"], 0, "another file: {command}");
         }
     }
@@ -612,7 +554,7 @@ mod tests {
     /// 同名、文件身份相同就是同一个；从旧版本目录起的、只是身份碰巧相同但名字不同的，都不算。
     #[test]
     fn a_command_through_a_directory_link_is_the_file_it_points_to() {
-        let command = [r"C:\L\current\resources\atm-mcp.exe".to_string()];
+        let command = r"C:\L\current\resources\atm-mcp.exe";
         let ids = |path: &str| match key(path).as_str() {
             r"c:\l\current\resources\atm-mcp.exe" | r"c:\l\app-3.0.1\resources\atm-mcp.exe" => {
                 Some((7, 1))
@@ -639,32 +581,11 @@ mod tests {
             ),
             p(22, 10, "renamed", Some(r"C:\elsewhere\renamed.exe"), 400),
         ];
-        let v = observe_from(&procs, &command, 0, &ids);
+        let v = observe_from(&procs, command, 0, &ids);
         assert_eq!(v["totalPrivateBytes"], 100, "{v}");
         assert_eq!(v["bridges"][0]["pid"], 20, "{v}");
         // 查不到身份（链接不在）时只按路径比：物理目录里的不算。
-        let v = observe_from(&procs, &command, 0, &no_id);
+        let v = observe_from(&procs, command, 0, &no_id);
         assert_eq!(v["totalPrivateBytes"], 0, "{v}");
-    }
-
-    #[test]
-    fn a_2x_host_entry_sums_its_fixed_chain() {
-        let host = r"C:\L\current\AyanamiTaskManager.exe";
-        let procs = vec![
-            p(10, 1, "claude", None, 1),
-            p(20, 10, "AyanamiTaskManager", Some(host), 10),
-            p(
-                30,
-                20,
-                "AyanamiTaskManager",
-                Some(r"C:\L\app-2\AyanamiTaskManager.exe"),
-                20,
-            ),
-            p(40, 30, "atm-core", None, 40),
-            // atm-core 下面被唤醒的桌面不算。
-            p(50, 40, "AyanamiTaskManager", None, 1000),
-        ];
-        let v = observe_from(&procs, &[host.into()], 0, &no_id);
-        assert_eq!(v["totalPrivateBytes"], 70);
     }
 }

@@ -294,7 +294,7 @@ fn admit(principal: &Principal, req: &WriteRequest) -> Result<Option<Ns>, Domain
         )
         .detail("operation", req.operation));
     }
-    // 3.0 的 ACTOR 命名空间。Agent 的加 `AGENT:` 前缀，与 User 的 `USER`、转换来的 2.x 常量互不相交。
+    // ACTOR 命名空间。Agent 的加 `AGENT:` 前缀，与 User 的 `USER` 互不相交。
     let id = match kind {
         PrincipalKind::User => "USER".to_owned(),
         PrincipalKind::System => "SYSTEM".to_owned(),

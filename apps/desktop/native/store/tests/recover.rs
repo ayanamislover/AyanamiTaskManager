@@ -75,11 +75,12 @@ fn world(name: &str) -> World {
     let backup = create_backup(&store, &layout.root.join("backups"), "MANUAL", T1)
         .unwrap()
         .id;
-    // 本机钥匙（不在备份里）与运行留下的临时目录。
-    let vault = layout.data().join("vault");
-    std::fs::create_dir_all(vault.join("runs")).unwrap();
-    std::fs::write(vault.join("runs").join("left"), "x").unwrap();
-    std::fs::write(vault.join("keyring.dpapi"), "sealed keys").unwrap();
+    // 这台电脑自己的，不在备份里。
+    for file in OWN {
+        let path = layout.data().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, file).unwrap();
+    }
     // 备份点之后：撤销了密钥库授权；又处理了一条手机命令、收了一个派单请求、游标前进，附件也变了。
     store
         .write(|tx| {
@@ -140,14 +141,20 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
-/// 恢复后本机钥匙还在，备份之后撤销的项目授权不会回来（密钥库规格 §13）。
-fn keys_stay_and_access_does_not_return(data: &Path, c: &Connection) {
-    let vault = data.join("vault");
-    assert_eq!(
-        std::fs::read_to_string(vault.join("keyring.dpapi")).unwrap(),
-        "sealed keys"
-    );
-    assert!(!vault.join("runs").exists());
+/// `data\` 里不进备份的：密钥库的钥匙、多台电脑同步的凭据、当主机时的中继库（连同它的 `-wal`）、派单日志。
+const OWN: [&str; 5] = [
+    "vault/keyring.dpapi",
+    "sync/secrets.dpapi.json",
+    "sync/lan-relay.sqlite",
+    "sync/lan-relay.sqlite-wal",
+    "dispatch/logs/run.jsonl",
+];
+
+/// 恢复后这台电脑自己的那些还在原处，备份之后撤销的项目授权不会回来（密钥库规格 §13）。
+fn own_files_stay_and_access_does_not_return(data: &Path, c: &Connection) {
+    for file in OWN {
+        assert_eq!(std::fs::read_to_string(data.join(file)).unwrap(), file);
+    }
     assert_eq!(
         strings(
             c,
@@ -166,16 +173,13 @@ fn a_readable_store_is_recovered_with_its_ledgers() {
     let before = tree(&w.layout.data());
     let r = recover::recover(&w.layout, &w.backup, options()).unwrap();
     assert!(!r.ledgers_lost);
-    // 原来的整代（库、-wal 与附件）原样进了隔离区。-shm 是共享内存索引，只读打开也会改写，不算数据。
+    // 换下来的库（连同 -wal）与附件原样进了隔离区。-shm 是共享内存索引，只读打开也会改写，不算数据。
     let data_files = |t: BTreeMap<String, Vec<u8>>| -> BTreeMap<String, Vec<u8>> {
         t.into_iter()
-            .filter(|(k, _)| !k.ends_with("-shm"))
+            .filter(|(k, _)| !k.ends_with("-shm") && !OWN.contains(&&*k.replace('\\', "/")))
             .collect()
     };
-    assert_eq!(
-        data_files(tree(&r.quarantine.join("data"))),
-        data_files(before)
-    );
+    assert!(data_files(tree(&r.quarantine.join("data"))) == data_files(before));
     let data = w.layout.data();
     assert_eq!(
         std::fs::read_to_string(data.join("artifacts/PA/a.txt")).unwrap(),
@@ -187,7 +191,7 @@ fn a_readable_store_is_recovered_with_its_ledgers() {
     assert!(w.layout.runtime().join(recover::MARKER).is_file());
 
     let c = open(&w.layout);
-    keys_stay_and_access_does_not_return(&data, &c);
+    own_files_stay_and_access_does_not_return(&data, &c);
     // 账本：已处理的命令与派单请求取并集，游标保留当前的，水位取较新的。
     assert_eq!(
         strings(&c, "SELECT command_id FROM sync_processed ORDER BY ord"),
@@ -218,10 +222,7 @@ fn a_readable_store_is_recovered_with_its_ledgers() {
     drop(c);
 
     // 启动判定照常发布（同一 generation），服务收尾一次。
-    assert!(matches!(
-        cv::decide(&w.layout, false),
-        Startup::Published(_)
-    ));
+    assert!(matches!(cv::decide(&w.layout), Startup::Published(_)));
     let store = Store::open(&w.layout.database(), Config::default()).unwrap();
     assert_eq!(
         recover::settle(&store, &w.layout, "2026-10-04T00:00:00.000Z").unwrap(),
@@ -276,6 +277,67 @@ fn a_readable_store_is_recovered_with_its_ledgers() {
     assert_eq!((events_again, project_gen_again), (1, project_gen));
 }
 
+/// 项目和事件都多的库，恢复之后的第一次启动也要在写入时限之内：外键顺序反了，每个项目都要把全部事件扫一遍，
+/// 真实的库上要 5 秒，超过时限，ATM 就起不来（ATM-T-1393）。
+#[test]
+fn the_first_start_after_a_recovery_does_not_scan_the_feed_for_every_project() {
+    let w = world("many");
+    let fill = |db: &Path| {
+        Connection::open(db)
+            .unwrap()
+            .execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+                   INSERT INTO projects (id, code, name, lifecycle, health, meta_version, scope_gen, epoch, created_at, updated_at)
+                     SELECT 'X' || i, 'X' || i, 'x', 'ACTIVE', 'ON_TRACK', 0, 1, 'E', 't', 't' FROM n;
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000)
+                   INSERT INTO global_feed (global_seq, type, aggregate_id, actor, payload_json, created_at)
+                     SELECT 1000 + i, 'x', 'x', 'x', '{}', 't' FROM n;",
+            )
+            .unwrap();
+    };
+    recover::recover(&w.layout, &w.backup, options()).unwrap();
+    fill(&w.layout.database());
+    let config = Config {
+        write_budget: std::time::Duration::from_millis(250),
+        ..Config::default()
+    };
+    let store = Store::open(&w.layout.database(), config).unwrap();
+    assert_eq!(
+        recover::settle(&store, &w.layout, T2).unwrap(),
+        Some(w.backup)
+    );
+}
+
+/// 上次异常退出留下没回滚的日志：库是好的，账本照样带过来，编号也不跳（4.0 整栈评审 R1-9）。
+#[test]
+fn a_store_that_only_needs_a_rollback_is_not_taken_for_a_corrupt_one() {
+    let w = world("hot-journal");
+    let db = w.layout.database();
+    let side = w.layout.root.join("side.sqlite");
+    let c = Connection::open(&db).unwrap();
+    c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")
+        .unwrap();
+    drop(c);
+    std::fs::copy(&db, &side).unwrap();
+    let c = Connection::open(&side).unwrap();
+    c.execute_batch(
+        "PRAGMA cache_size = 1; BEGIN IMMEDIATE; UPDATE app_meta SET generation = 'NOT-COMMITTED';
+         CREATE TABLE unfinished(x);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+           INSERT INTO unfinished SELECT printf('%500d', i) FROM n;",
+    )
+    .unwrap();
+    std::fs::copy(&side, &db).unwrap();
+    std::fs::copy(
+        w.layout.root.join("side.sqlite-journal"),
+        format!("{}-journal", db.display()),
+    )
+    .unwrap();
+    drop(c);
+    let r = recover::recover(&w.layout, &w.backup, options()).unwrap();
+    assert!(!r.ledgers_lost);
+}
+
 #[test]
 fn a_corrupt_store_is_recovered_and_the_ledgers_are_marked_lost() {
     let w = world("corrupt");
@@ -298,7 +360,7 @@ fn a_corrupt_store_is_recovered_and_the_ledgers_are_marked_lost() {
         "the corrupt generation is kept as it was"
     );
     let c = open(&w.layout);
-    keys_stay_and_access_does_not_return(&w.layout.data(), &c);
+    own_files_stay_and_access_does_not_return(&w.layout.data(), &c);
     assert_eq!(
         strings(&c, "SELECT command_id FROM sync_processed ORDER BY ord"),
         ["cmd-1"]
@@ -367,23 +429,6 @@ fn unusable_backups_are_listed_with_the_reason_and_refused_without_changes() {
         Err(RecoverError::NoSuchBackup(_))
     ));
     assert_eq!(tree(&w.layout.root), before, "a refused recovery changed N");
-
-    // 发布换了一代：同一份备份属于另一份账本，所以不能用。
-    let ManifestState::Present(mut m) = cv::read_manifest(&w.layout) else {
-        panic!("no manifest")
-    };
-    m.generation = "01J0000000000000000OTHERGEN".into();
-    cv::write_manifest(&w.layout, &m).unwrap();
-    std::fs::remove_file(w.layout.authority()).unwrap();
-    let list = recover::candidates(&w.layout).unwrap();
-    let good = list.iter().find(|c| c.id == w.backup).unwrap();
-    assert!(
-        good.problem
-            .as_deref()
-            .unwrap()
-            .contains("belongs to generation"),
-        "{good:?}"
-    );
 }
 
 /// Finder 打开附件目录会写进 `.DS_Store`：不进备份，也不让备份好的那份对不上清单。
@@ -403,7 +448,7 @@ fn finder_files_among_the_attachments_do_not_spoil_a_backup() {
     let copied = tree(&kept);
     assert_eq!(copied.len(), 2, "{copied:?}");
     litter(&kept);
-    atm_store::backup::verify_backup(&store, &info.id).unwrap();
+    atm_store::backup::verify_backup(&store, &w.layout.root.join("backups"), &info.id).unwrap();
     drop(store);
     let listed = recover::candidates(&w.layout).unwrap();
     assert!(listed.iter().all(|c| c.problem.is_none()), "{listed:?}");
@@ -469,91 +514,69 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// 清单损坏或缺失：按权威记录里的这一代恢复，换进来之后重写清单；中断在任何一步都续得完。权威记录也认不出这一代时
-/// 拒绝，什么都不改。
+/// 清单缺失、损坏、停在半路、记着另一代，权威记录在不在、对不对：都不挡恢复。用哪份备份是用户点名的，恢复到它自己的
+/// 那一代，换进来之后清单按库重写，原来的那份留在隔离区；中断在任何一步都续得完。
 #[test]
-fn a_store_with_a_broken_manifest_is_recovered_by_its_authority_record() {
-    for broken in [Some(&b"{half"[..]), None] {
-        for step in [None, Some(Step::Staged), Some(Step::Quarantined)] {
-            let name = format!("manifest-{}-{step:?}", broken.is_some());
+fn the_state_of_the_manifest_never_stands_in_the_way() {
+    fn edit(layout: &Layout, change: impl FnOnce(&mut cv::Manifest)) {
+        let ManifestState::Present(mut m) = cv::read_manifest(layout) else {
+            panic!("no manifest")
+        };
+        change(&mut m);
+        cv::write_manifest(layout, &m).unwrap();
+    }
+    type Break = fn(&Layout);
+    let broken: [(&str, Break); 5] = [
+        ("missing", |l| {
+            std::fs::remove_file(l.manifest()).unwrap();
+        }),
+        ("corrupt", |l| {
+            std::fs::write(l.manifest(), b"{half").unwrap();
+            std::fs::remove_file(l.authority()).unwrap();
+        }),
+        ("unfinished", |l| {
+            edit(l, |m| m.phase = cv::Phase::Publishing);
+        }),
+        ("another", |l| {
+            edit(l, |m| m.generation = "01J0000000000000000OTHERGEN".into());
+        }),
+        ("another-alone", |l| {
+            edit(l, |m| m.generation = "01J0000000000000000OTHERGEN".into());
+            std::fs::remove_file(l.authority()).unwrap();
+        }),
+    ];
+    for (case, break_it) in broken {
+        // 库读不出：清单与权威记录都帮不上忙，正是要离线恢复的时候。
+        for (readable, step) in [
+            (true, None),
+            (false, None),
+            (false, Some(Step::Staged)),
+            (false, Some(Step::Quarantined)),
+        ] {
+            let name = format!("manifest-{case}-{readable}-{step:?}");
             let w = world(&name);
-            match broken {
-                Some(bytes) => std::fs::write(w.layout.manifest(), bytes).unwrap(),
-                None => std::fs::remove_file(w.layout.manifest()).unwrap(),
+            break_it(&w.layout);
+            if !readable {
+                std::fs::write(w.layout.database(), b"not a database").unwrap();
             }
+            let wrong = std::fs::read(w.layout.manifest()).ok();
+            let listed = recover::candidates(&w.layout).unwrap();
+            assert!(listed.iter().all(|c| c.problem.is_none()), "{listed:?}");
             if let Some(step) = step {
                 recover::recover_with(&w.layout, &w.backup, options(), &mut |s| s != step)
                     .unwrap_err();
-                assert!(!matches!(
-                    cv::read_manifest(&w.layout),
-                    ManifestState::Present(_)
-                ));
             }
             let r = recover::recover(&w.layout, &w.backup, options()).unwrap();
-            assert!(!r.ledgers_lost, "{name}: the store itself was readable");
+            assert_eq!(r.ledgers_lost, !readable, "{name}");
             assert_eq!(
-                std::fs::read(r.quarantine.join("conversion.json"))
-                    .ok()
-                    .as_deref(),
-                broken,
+                std::fs::read(r.quarantine.join("conversion.json")).ok(),
+                wrong,
                 "{name}"
             );
-            for legacy in [false, true] {
-                match cv::decide(&w.layout, legacy) {
-                    Startup::Published(m) => assert_eq!(m.generation, GEN, "{name}"),
-                    other => panic!("{name}: {other:?}"),
-                }
+            match cv::decide(&w.layout) {
+                Startup::Published(m) => assert_eq!(m.generation, GEN, "{name}"),
+                other => panic!("{name}: {other:?}"),
             }
-        }
-    }
-
-    let w = world("manifest-and-authority");
-    std::fs::write(w.layout.manifest(), b"{half").unwrap();
-    std::fs::remove_file(w.layout.authority()).unwrap();
-    let before = tree(&w.layout.root);
-    assert!(matches!(
-        recover::recover(&w.layout, &w.backup, options()),
-        Err(RecoverError::NotPublished(_))
-    ));
-    assert!(tree(&w.layout.root) == before);
-}
-
-/// 清单读得出、记的却是另一代，权威记录与库都是原来那一代：错的是清单。按库的这一代选备份，换进来之后改对清单，
-/// 其余字段留着；中断在任何一步都续得完（评审 r2 R2-2）。
-#[test]
-fn a_manifest_of_another_generation_does_not_hide_the_right_backup() {
-    for step in [None, Some(Step::Staged), Some(Step::Quarantined)] {
-        let w = world(&format!("wrong-manifest-{step:?}"));
-        let ManifestState::Present(mut m) = cv::read_manifest(&w.layout) else {
-            panic!("no manifest")
-        };
-        m.generation = "01J0000000000000000OTHERGEN".into();
-        m.source_root = Some(r"C:\old".into());
-        cv::write_manifest(&w.layout, &m).unwrap();
-        let wrong = std::fs::read(w.layout.manifest()).unwrap();
-        let list = recover::candidates(&w.layout).unwrap();
-        assert!(list.iter().all(|c| c.problem.is_none()), "{list:?}");
-        if let Some(step) = step {
-            recover::recover_with(&w.layout, &w.backup, options(), &mut |s| s != step).unwrap_err();
-            let list = recover::candidates(&w.layout).unwrap();
-            assert!(
-                list.iter().all(|c| c.problem.is_none()),
-                "{step:?} {list:?}"
-            );
-        }
-        let r = recover::recover(&w.layout, &w.backup, options()).unwrap();
-        assert_eq!(
-            std::fs::read(r.quarantine.join("conversion.json")).unwrap(),
-            wrong
-        );
-        match cv::decide(&w.layout, true) {
-            Startup::Published(m) => {
-                assert_eq!(
-                    (m.generation.as_str(), m.source_root.as_deref()),
-                    (GEN, Some(r"C:\old"))
-                );
-            }
-            other => panic!("{step:?}: {other:?}"),
         }
     }
 }
@@ -605,30 +628,6 @@ fn the_damaged_state_round_trips_and_a_broken_file_still_counts() {
     }
     cv::clear_damaged(&layout).unwrap();
     assert_eq!(cv::read_damaged(&layout), None);
-}
-
-/// ATM-D-806：`runtime\legacy-data.json` 的读写，规则与损坏状态相同：再记保留最早的时间；文件在却读不出或内容不对
-/// 仍算有；删掉之后才是没有。两份记录互不影响。
-#[test]
-fn the_legacy_data_record_round_trips_and_a_broken_file_still_counts() {
-    let layout = Layout::new(dir("legacy-data-state"));
-    assert_eq!(cv::read_legacy_data(&layout), None);
-    cv::clear_legacy_data(&layout).unwrap();
-    let first = cv::enter_legacy_data(&layout, "not converted", T0).unwrap();
-    assert_eq!(cv::read_legacy_data(&layout), Some(first));
-    let again = cv::enter_legacy_data(&layout, "stopped at IMPORT", T1).unwrap();
-    assert_eq!(
-        (again.since.as_str(), again.reason.as_str()),
-        (T0, "stopped at IMPORT")
-    );
-    for broken in [&b"{not json"[..], b"[]", b""] {
-        std::fs::write(layout.runtime().join(cv::LEGACY_DATA), broken).unwrap();
-        assert!(cv::read_legacy_data(&layout).is_some());
-    }
-    cv::enter_damaged(&layout, GEN, "x", T0, None).unwrap();
-    cv::clear_legacy_data(&layout).unwrap();
-    assert_eq!(cv::read_legacy_data(&layout), None);
-    assert!(cv::read_damaged(&layout).is_some());
 }
 
 /// W8 关口 peer r11 P2-01d：atm-mcp 的用例读同一批字节（`atm_damaged_state::corpus`），

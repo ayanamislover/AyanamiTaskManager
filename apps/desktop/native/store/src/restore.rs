@@ -121,7 +121,7 @@ pub fn restore_project(
     crate::backup::sweep_withdrawn_locked(store, &mut backups);
     // 一轮清扫有上限（W8g）：选中的那份不论轮没轮到，都先单独放回。
     crate::backup::reinstate_locked(store, &mut backups, backup_id);
-    let vb = verify_backup(store, backup_id)?;
+    let vb = verify_backup(store, opts.backups_root, backup_id)?;
     require_project(store, &vb, project_id)?;
     refuse_synced(store, project_id)?;
     // 本程序之前的 schema 写的备份：先迁移一份副本，从副本恢复（备份本身不动）。
@@ -182,7 +182,7 @@ pub fn restore_knowledge(
     crate::backup::sweep_withdrawn_locked(store, &mut backups);
     // 一轮清扫有上限（W8g）：选中的那份不论轮没轮到，都先单独放回。
     crate::backup::reinstate_locked(store, &mut backups, backup_id);
-    let vb = verify_backup(store, backup_id)?;
+    let vb = verify_backup(store, opts.backups_root, backup_id)?;
     refuse_synced(store, "")?;
     let side = side_reader(&vb.source_db())?;
     let present: bool =

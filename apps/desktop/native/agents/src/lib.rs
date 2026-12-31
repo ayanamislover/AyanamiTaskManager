@@ -1,15 +1,12 @@
 //! ATM 3 的 Agent 接入（06 §4 #241–247、§5；03 P-016；W6d）：四种客户端的 MCP 配置、全局规则块、Skills、
 //! memory profile 的事务化切换、Agent 文档的安装、桥进程观测，以及启动时的修复作业 `agents.repair`。
 //!
-//! 行为照 2.0（`packages/agent-config`、`apps/desktop/src/main-agent-integrations.ts` 等），写出的文件逐字节一致；
-//! 3.0 的变化：
-//! - 只写 `core` 与 `memory` 两个档位（10 R1 P2-1：actions 并入 core，`/mcp/actions` 只是别名）。修复器把残留的
-//!   `-actions` 条目、无 profile 的旧单入口、`mcp-stdio.cjs` / `--mcp-stdio` 的旧启动方式统一改成
-//!   `<L>\current\resources\atm-mcp.exe --profile <p>`；
-//! - Skill 的备份不再放进 skills 根（2.0 放在里面，Agent 会把 `atm-plan.bak-…` 当成又一个 Skill 加载），
-//!   改放在旁边的 `.atm-skill-backups\`，每个 Skill 只留最近几份；修复时把 2.0 留在 skills 根里的旧备份挪过去；
-//! - 切换 memory profile 失败时按切换前的**原文**回滚（2.0 是按旧档位集用新启动方式重写）；
-//! - 桥进程用原生进程枚举观测，不起 PowerShell / typeperf。
+//! - 只写 `core` 与 `memory` 两个档位（10 R1 P2-1：actions 并入 core，`/mcp/actions` 只是别名），启动方式是
+//!   `<文档目录>\current\resources\atm-mcp.exe --profile <p>`；
+//! - Skill 的备份不放进 skills 根（Agent 会把 `atm-plan.bak-…` 当成又一个 Skill 加载），放在旁边的
+//!   `.atm-skill-backups\`，每个 Skill 只留最近几份；
+//! - 切换 memory profile 失败时按切换前的**原文**回滚；
+//! - 桥进程用原生进程枚举观测。
 //!
 //! 本 crate 不碰服务：设置的读写由调用方经 [`Settings`] 给出；不读写令牌以外的任何运行时状态，令牌只出现在
 //! `getMcpConfigs` 给界面的那份 HTTP 配置里，不进日志。
@@ -63,12 +60,11 @@ impl Client {
     }
 }
 
-/// MCP 档位。`Actions` 只在读旧配置时出现（3.0 不再写）。
+/// MCP 档位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Profile {
     Core,
     Memory,
-    Actions,
 }
 
 impl Profile {
@@ -76,7 +72,6 @@ impl Profile {
         match self {
             Profile::Core => "core",
             Profile::Memory => "memory",
-            Profile::Actions => "actions",
         }
     }
 
@@ -84,25 +79,22 @@ impl Profile {
         match self {
             Profile::Core => names::CORE,
             Profile::Memory => names::MEMORY,
-            Profile::Actions => names::ACTIONS,
         }
     }
 }
 
 /// 受管的 MCP server 名（2.0 `MCP_SERVER_NAMES`）。
 pub mod names {
-    pub const LEGACY: &str = "ayanami-task-manager";
     pub const CORE: &str = "ayanami-task-manager-core";
     pub const MEMORY: &str = "ayanami-task-manager-memory";
-    pub const ACTIONS: &str = "ayanami-task-manager-actions";
-    pub const ALL: [&str; 4] = [LEGACY, CORE, MEMORY, ACTIONS];
+    pub const ALL: [&str; 2] = [CORE, MEMORY];
 
     pub fn managed(name: &str) -> bool {
         ALL.contains(&name)
     }
 }
 
-/// 3.0 写的档位：memory 开着是 core + memory，关着只有 core。
+/// 写进配置的档位：memory 开着是 core + memory，关着只有 core。
 pub fn enabled_profiles(memory: bool) -> Vec<Profile> {
     if memory {
         vec![Profile::Core, Profile::Memory]
@@ -111,7 +103,7 @@ pub fn enabled_profiles(memory: bool) -> Vec<Profile> {
     }
 }
 
-/// 一个 MCP 启动方式。`env` 有序（写出时按 key 排序；3.0 的 shim 不需要环境变量，总是空）。
+/// 一个 MCP 启动方式。`env` 有序（写出时按 key 排序；shim 不需要环境变量，总是空）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
     pub command: String,

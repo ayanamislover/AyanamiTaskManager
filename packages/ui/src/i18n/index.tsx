@@ -124,7 +124,3 @@ export function useI18n(): I18nContextValue {
 export function useT(): Catalog {
   return useContext(I18nContext).t;
 }
-
-export function useFormat(): Format {
-  return useContext(I18nContext).format;
-}

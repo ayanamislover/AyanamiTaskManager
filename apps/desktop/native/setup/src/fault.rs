@@ -3,14 +3,12 @@
 //! `ATM_SETUP_DIE_AFTER=<STATE>[:<undo step>]` exits the process right after that state is
 //! persisted, as if setup had been killed there; `ATM_SETUP_DIE_AFTER=SPAWNED:<STATE>` right
 //! after a START / ROLLBACK_START host was spawned and recorded, `PRIMARY:<STATE>` once that
-//! host is the primary instance but holds no lease yet, `LEASED:<STATE>` once its core holds
+//! host is the primary instance but holds no lease yet, `LEASED:<STATE>` once it holds
 //! the lease but before setup has checked the witness. `ATM_SETUP_FAIL_AT=<STATE>`
 //! makes that step report failure, `ATM_SETUP_FAIL_UNDO=<step>` an undo step (both tries).
 //! `ATM_SETUP_PAUSE_UNLOCKED=<dir>` holds a finishing
 //! uninstall right after it released the install lock (writes `<dir>\paused`, waits for
-//! `<dir>\resume`), so a drill can run another setup in that gap.
-//! `ATM_SETUP_WAIT_SECS=<first>,<stall>,<cap>` shortens the START wait budget (07 §8) so a
-//! drill can see which rule ends a wait without waiting hours. Release builds compile all
+//! `<dir>\resume`), so a drill can run another setup in that gap. Release builds compile all
 //! of them to nothing.
 //!
 //! The variables are taken out of the environment at startup ([`capture`]): they are meant
@@ -21,12 +19,11 @@
 use atm_install_state::TxnState;
 
 #[cfg(feature = "drill")]
-const VARIABLES: [&str; 5] = [
+const VARIABLES: [&str; 4] = [
     "ATM_SETUP_DIE_AFTER",
     "ATM_SETUP_FAIL_AT",
     "ATM_SETUP_FAIL_UNDO",
     "ATM_SETUP_PAUSE_UNLOCKED",
-    "ATM_SETUP_WAIT_SECS",
 ];
 
 #[cfg(feature = "drill")]
@@ -92,36 +89,9 @@ pub fn fail_at(_state: TxnState) -> bool {
     false
 }
 
-/// The START wait budget: 07 §8's defaults, or the drill's `ATM_SETUP_WAIT_SECS`.
-#[cfg(feature = "drill")]
-pub fn wait_policy() -> atm_install_state::startup::WaitPolicy {
-    use std::time::Duration;
-    let default = atm_install_state::startup::WaitPolicy::default();
-    let Some(secs) = var("ATM_SETUP_WAIT_SECS") else {
-        return default;
-    };
-    let parts: Vec<u64> = secs
-        .split(',')
-        .filter_map(|s| s.trim().parse().ok())
-        .collect();
-    match parts.as_slice() {
-        [first, stall, cap] => atm_install_state::startup::WaitPolicy {
-            first_progress: Duration::from_secs(*first),
-            stall: Duration::from_secs(*stall),
-            cap: Duration::from_secs(*cap),
-        },
-        _ => default,
-    }
-}
-
-#[cfg(not(feature = "drill"))]
-pub fn wait_policy() -> atm_install_state::startup::WaitPolicy {
-    atm_install_state::startup::WaitPolicy::default()
-}
-
 /// Where a START / ROLLBACK_START host can be when setup dies: `SPAWNED` right after it was
 /// spawned and recorded; `PRIMARY` once it holds the single-instance lock (admitted with its
-/// `--txn-start`) but before any lease; `LEASED` once its core holds the lease, before setup
+/// `--txn-start`) but before any lease; `LEASED` once it holds the lease, before setup
 /// has seen the witness. The log line says what was actually observed, so a drill can tell
 /// a point that was missed from one that was hit.
 #[cfg(feature = "drill")]
@@ -141,19 +111,10 @@ pub fn after_spawn(
     else {
         return;
     };
-    let lease = || {
-        env.service_lease()
-            .is_some_and(|(pid, layout)| match layout {
-                crate::runtime::Layout::Single => pid == host.pid,
-                crate::runtime::Layout::HostAndCore => {
-                    crate::procs::parent_of(pid) == Some(host.pid)
-                }
-            })
-    };
+    let lease = || env.lease_holder() == Some(host.pid);
     let primary = || {
-        crate::quiesce::host_records(env)
-            .iter()
-            .any(|record| record.pid == host.pid)
+        atm_install_state::ipc::read_host_record(&env.v3_root)
+            .is_some_and(|record| record.pid == host.pid)
     };
     let deadline = Instant::now() + Duration::from_secs(30);
     let reached = loop {

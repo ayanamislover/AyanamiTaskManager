@@ -42,17 +42,6 @@ describe("项目任务单字段排序", () => {
     ]);
   });
 
-  it("旧任务缺少 localNo 时从任务键末尾解析编号", () => {
-    const legacy = [
-      { id: "older", key: "ATM-T-0007" },
-      { id: "newer", key: "ATM-T-0012" },
-    ];
-    expect(sortProjectTasks(legacy, DEFAULT_PROJECT_TASK_SORT).map((task) => task.id)).toEqual([
-      "newer",
-      "older",
-    ]);
-  });
-
   it("首次点击默认降序，再次点击同字段切换为升序", () => {
     const descending = toggleProjectTaskSort(null, "priority");
     expect(descending).toEqual({ field: "priority", direction: "desc" });
@@ -106,17 +95,5 @@ describe("项目任务单字段排序", () => {
     expect(
       sortProjectTasks(synced, { field: "task", direction: "asc" }).map((task) => task.id),
     ).toEqual(["home-2", "home-suffix", "suffix", "full-id"]);
-  });
-
-  it("缺少 localNo 时只从原来的写法解析，带 `~` 的任务键不解析、按 -1 排", () => {
-    const legacy = [
-      { id: "plain", key: "ATM-T-0012" },
-      { id: "suffix", key: "ATM-T-0099~123456" },
-      { id: "full-id", key: "ATM~01JFZ8M2Q4G7R5T6Y8V9W0X1Y2" },
-      { id: "older", key: "ATM-T-0003" },
-    ];
-    expect(
-      sortProjectTasks(legacy, { field: "task", direction: "asc" }).map((task) => task.id),
-    ).toEqual(["suffix", "full-id", "older", "plain"]);
   });
 });

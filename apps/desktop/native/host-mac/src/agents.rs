@@ -25,7 +25,6 @@ pub fn build(layout: &Layout, svc: Arc<Service>) -> Arc<Agents> {
         Gate {
             manage_configs: unattended(),
         },
-        Vec::new(),
     ))
 }
 

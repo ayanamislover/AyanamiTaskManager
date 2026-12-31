@@ -224,6 +224,15 @@ describe("Overview feature", () => {
           name: "CALM",
           last_project_update_at: "2026-08-28T00:00:00.000Z",
         },
+        // 归档的不催，也不算进首屏的数。
+        {
+          ...project(),
+          code: "PAST",
+          name: "PAST",
+          lifecycle: "ARCHIVED",
+          unowned_count: 7,
+          active_count: 90,
+        },
       ],
       quick: { blocked: 0 },
       recentEvents: [],
@@ -243,6 +252,8 @@ describe("Overview feature", () => {
     );
     expect(markup).toContain("AyanamiTaskManager 有 3 个进行中的任务没人在做");
     expect(markup).not.toContain("CALM 有");
+    expect(markup).not.toContain("PAST");
+    expect(markup).not.toMatch(/<b>9\d<\/b>/u);
   });
 
   it("备份提醒看服务端给出的最近一次备份结果：失败后又成功过就不再提醒", () => {

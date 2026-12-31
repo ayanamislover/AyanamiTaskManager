@@ -2010,21 +2010,14 @@ fn s069_c05_q05_ack_and_trace() {
 
 // ================= 游标格式 =================
 
-/// 00 02 Q-01：2.x 的游标一律 FORMAT_RETIRED；A3：按范围恢复之后旧游标 SCOPE_RESTORED。S-070：项目隔离。
+/// 不认识的游标 INVALID_OR_TAMPERED；A3：按范围恢复之后旧游标 SCOPE_RESTORED。S-070：项目隔离。
 #[test]
-fn q01_retired_cursors_and_generations() {
+fn unknown_cursors_and_generations() {
     let w = world("rd-cursor-formats");
     for i in 0..3 {
         w.task(&format!("任务{i}"));
     }
-    for old in [
-        "b3.x.0.0.0..sig",
-        "tl1.e30.sig",
-        "rl1.e30.sig",
-        "sl1.e30.sig",
-        "s1.e30.sig",
-        "f2.e30.sig",
-    ] {
+    for old in ["tl1.e30.sig", "s2.e30.sig", "x"] {
         let e = task_list(
             &w,
             TaskListRequest {
@@ -2035,7 +2028,7 @@ fn q01_retired_cursors_and_generations() {
         .unwrap_err();
         assert_eq!(
             (e.code, e.details["reason"].clone()),
-            (ErrorCode::INVALID_CURSOR, json!("FORMAT_RETIRED")),
+            (ErrorCode::INVALID_CURSOR, json!("INVALID_OR_TAMPERED")),
             "{old}"
         );
     }
@@ -2046,7 +2039,7 @@ fn q01_retired_cursors_and_generations() {
             ..BriefRequest::default()
         },
     );
-    assert_eq!(e.details["reason"], "FORMAT_RETIRED");
+    assert_eq!(e.details["reason"], "INVALID_OR_TAMPERED");
     let page = task_list(
         &w,
         TaskListRequest {

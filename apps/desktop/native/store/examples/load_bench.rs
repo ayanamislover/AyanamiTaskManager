@@ -701,7 +701,7 @@ fn backup(sh: Arc<Shared>) -> Vec<Lat> {
                 out.push(("backup", start, t.elapsed().as_micros() as u64));
                 // 恢复前要做的完整校验（文件 sha、manifest、附件、quick_check、迁移、时间线）也算进备份窗口。
                 let v = Instant::now();
-                if let Err(e) = verify_backup(&sh.store, &info.id) {
+                if let Err(e) = verify_backup(&sh.store, &root, &info.id) {
                     sh.err(
                         "backup.verify",
                         &format!("{e:?}").chars().take(80).collect::<String>(),

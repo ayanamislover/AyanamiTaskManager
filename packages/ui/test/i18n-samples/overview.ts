@@ -9,15 +9,10 @@ export const samples: SamplesOf<typeof zh> = {
       ["ATM", 1],
       ["ATM", 3],
     ],
-    staleClaims: [
+    unattended: [
       ["ATM", 1],
       ["ATM", 2],
     ],
-    unowned: [
-      ["ATM", 1],
-      ["ATM", 2],
-    ],
-    migrationFailed: [["ATM"]],
     restoreRequest: [["codex", "ATM"]],
   },
   quick: { completeAria: [["Write notes"]] },

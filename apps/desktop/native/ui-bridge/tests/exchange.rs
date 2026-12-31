@@ -3,7 +3,7 @@
 //! - 导出只有 User，写进 `N\exports`；格式不认识时 400 / 422。
 //! - 列表只列 `N\exports` 里的 `.aytproj`；预览只读，什么都不写。
 //! - 导入：项目包成为新项目（代码被占用时 409 带建议代码，代码按规则校验并转大写）；来源只能按文件名点名，
-//!   路径、未知来源一律拒绝，包括 2.x 的导出目录与备份（ATM-D-806）；2.x 导出的包说明去哪里导。
+//!   路径、未知来源一律拒绝。
 //!   Agent 不能导出、不能导入。
 
 mod support;
@@ -142,8 +142,7 @@ fn a_project_exports_and_imports_back_as_a_new_project() {
         json!({"kind": "PACKAGE", "origin": "EXPORTS", "name": format!("../exports/{name}")}),
         json!({"kind": "PACKAGE", "origin": "EXPORTS", "name": "x.json"}),
         json!({"kind": "PACKAGE", "origin": "ELSEWHERE", "name": name}),
-        json!({"kind": "PACKAGE", "origin": "LEGACY_EXPORTS", "name": name}),
-        json!({"kind": "LEGACY_BACKUP", "id": "LB-1"}),
+        json!({"kind": "BACKUP", "id": "LB-1"}),
         json!({"kind": "PATH", "path": path.to_string_lossy()}),
     ] {
         for route in ["preview", "apply"] {
@@ -216,51 +215,4 @@ fn a_project_exports_and_imports_back_as_a_new_project() {
         codes.contains(&"ALPHA-COPY".to_string()) && codes.contains(&"ALPHA".to_string()),
         "{codes:?}"
     );
-}
-
-/// 2.x 导出的包放进了导出目录：预览与导入都说清要用哪个版本转。
-#[test]
-fn a_package_exported_by_2x_names_the_version_that_reads_it() {
-    let w = world("exchange-from-2x");
-    let exports = w.dir.join("exports");
-    fs::create_dir_all(&exports).unwrap();
-    let mut zip = zip::ZipWriter::new(fs::File::create(exports.join("old.aytproj")).unwrap());
-    let db = b"2.x project database";
-    for (name, body) in [
-        ("project.sqlite", db.to_vec()),
-        (
-            "manifest.json",
-            json!({
-                "format": "ayanami-task-project", "formatVersion": 1, "applicationVersion": "2.0.0",
-                "project": {"id": "P-LEG", "code": "LEG", "name": "Legacy"},
-                "schemaVersion": 18, "createdAt": T0, "snapshotSha256": sha(db),
-            })
-            .to_string()
-            .into_bytes(),
-        ),
-        (
-            "SHA256SUMS.txt",
-            format!("{}  project.sqlite\n", sha(db)).into_bytes(),
-        ),
-    ] {
-        zip.start_file(name, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        std::io::Write::write_all(&mut zip, &body).unwrap();
-    }
-    zip.finish().unwrap();
-    for route in ["preview", "apply"] {
-        let refused = w.call(
-            "POST",
-            &format!("/api/v1/imports/packages/{route}"),
-            Some(json!({"source": package_source("old.aytproj")})),
-        );
-        error(&refused, 422, "BACKUP_MANIFEST_MISMATCH");
-        let body = refused.body.to_string();
-        assert!(
-            body.contains("PACKAGE_FROM_2X")
-                && body.contains(atm_store::publication::LAST_CONVERTING_VERSION),
-            "{body}"
-        );
-    }
-    assert!(w.get("/api/v1/projects").as_array().unwrap().is_empty());
 }

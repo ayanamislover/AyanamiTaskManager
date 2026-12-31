@@ -57,15 +57,9 @@ export function compareVersions(left: string, right: string): number {
   return 0;
 }
 
-/** Squirrel 时代投递的 RELEASES 与 nupkg：与 `squirrel_name` 同一规则。 */
-function squirrelName(name: string): boolean {
-  return name === "RELEASES" || /^[A-Za-z0-9][A-Za-z0-9._+-]*\.nupkg$/u.test(name);
-}
-
 /**
- * 装好 `installedVersion` 之后可以清掉的投递：不高于它的原生包与清单，以及 Squirrel 时代
- * 留下的 RELEASES / *.nupkg。判据与宿主的 `scan_feed` 的 consumed 是同一份（只看单层普通文件，
- * 名字不合模式的一律不碰），两边对「什么算用完了」不会各说各的。
+ * 装好 `installedVersion` 之后可以清掉的投递：不高于它的包与清单。判据与宿主的 `scan_feed` 的 consumed 是
+ * 同一份（只看单层普通文件，名字不合模式的一律不碰），两边对「什么算用完了」不会各说各的。
  */
 export function consumedFeedFiles(feed: string, installedVersion: string): string[] {
   let entries;
@@ -78,10 +72,6 @@ export function consumedFeedFiles(feed: string, installedVersion: string): strin
   for (const entry of entries) {
     if (!entry.isFile()) continue;
     const name = entry.name;
-    if (squirrelName(name)) {
-      consumed.push(name);
-      continue;
-    }
     const version = /^atm-(.+)-win-x64\.(?:json|zip)$/u.exec(name)?.[1];
     if (version === undefined || !versionValid(version)) continue;
     if (compareVersions(version, installedVersion) <= 0) consumed.push(name);

@@ -1,6 +1,6 @@
 //! `doctor --offline`（06 §6、03 §2.5）：不依赖服务、不发任何请求、不构造 Principal，只读文件。
 //!
-//! 读的东西：转换清单 `conversion.json`、启动状态 `runtime\legacy-data.json`、服务描述 `runtime\daemon.json`
+//! 读的东西：发布清单 `conversion.json`、启动状态 `runtime\damaged.json`、服务描述 `runtime\daemon.json`
 //! （只看 pid 是否活着，令牌与端口不输出）、整库 `data\atm.sqlite`（只读打开：`app_meta` 的版本与 generation、
 //! 项目数、`PRAGMA quick_check`），以及备份目录里的文件数。`app_meta.cursor_key` 是游标密钥，不读。
 //! 另外报崩溃后的自动恢复（`keepalive`）：安装根 `state\keepalive-task.json` 的登记、`runtime\keepalive.json`
@@ -11,7 +11,7 @@
 
 use crate::discover::{self, Unavailable};
 use crate::i18n;
-use atm_store::publication::{LAST_CONVERTING_VERSION, Layout, ManifestState, read_manifest};
+use atm_store::publication::{Layout, ManifestState, read_manifest};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ pub fn doctor(root: &Path) -> Report {
         }
         ManifestState::Present(m) => {
             if m.phase.as_str() != "PUBLISHED" {
-                problems.push(i18n::doctor_conversion_unfinished(m.phase.as_str()));
+                problems.push(i18n::doctor_publication_unfinished(m.phase.as_str()));
             }
             json!({
                 "state": "PRESENT",
@@ -49,11 +49,6 @@ pub fn doctor(root: &Path) -> Report {
             })
         }
     };
-
-    let legacy = discover::legacy_data(root).map(|s| {
-        problems.push(i18n::legacy_data(LAST_CONVERTING_VERSION, &s.reason));
-        json!({ "since": s.since, "reason": s.reason })
-    });
 
     let damaged = discover::damaged(root).map(|d| {
         problems.push(i18n::doctor_damaged(&d.reason));
@@ -94,7 +89,6 @@ pub fn doctor(root: &Path) -> Report {
             "healthy": healthy,
             "problems": problems.clone(),
             "conversion": conversion,
-            "legacy_data": legacy,
             "damaged": damaged,
             "service": service,
             "database": database,
@@ -195,16 +189,10 @@ fn hot_journal(db: &Path) -> bool {
 }
 
 fn read_database(conn: &Connection) -> rusqlite::Result<Value> {
-    let (schema_version, generation, converted_from) = conn.query_row(
-        "SELECT schema_version, generation, converted_from FROM app_meta WHERE singleton = 1",
+    let (schema_version, generation) = conn.query_row(
+        "SELECT schema_version, generation FROM app_meta WHERE singleton = 1",
         [],
-        |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-            ))
-        },
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
     )?;
     let projects: i64 = conn.query_row("SELECT count(*) FROM projects", [], |r| r.get(0))?;
     let check: Vec<String> = conn
@@ -214,7 +202,6 @@ fn read_database(conn: &Connection) -> rusqlite::Result<Value> {
     Ok(json!({
         "schema_version": schema_version,
         "generation": generation,
-        "converted": converted_from.is_some(),
         "projects": projects,
         "quick_check": check.join("; "),
     }))

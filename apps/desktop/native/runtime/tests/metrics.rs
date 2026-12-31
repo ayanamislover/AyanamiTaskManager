@@ -11,7 +11,7 @@ fn the_entries_register_metrics_capture_only_when_asked() {
         let d = dir(name);
         let n = d.join("N");
         let events = Events::default();
-        let mut opts = options(&n, &d.join("L-missing"), &events);
+        let mut opts = options(&n, &events);
         opts.metrics_capture = asked;
         let s = atm_runtime::start(&opts).unwrap();
         drop(opts);

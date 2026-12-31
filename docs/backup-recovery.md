@@ -16,10 +16,11 @@
 
 - `MANUAL`：用户手动创建；
 - `DAILY` / `WEEKLY`：自动维护；
-- `PRE_TRASH`：永久删除项目之前，备份做不成就不删（旧版本在归档、移入垃圾箱之前做的 `PRE_ARCHIVE`、`PRE_TRASH` 照常保留在列表里）；
-- `PRE_RESTORE`：恢复覆盖当前数据之前。
+- `PRE_TRASH`：永久删除项目之前，备份做不成就不删，没删成就撤掉这份备份（旧版本在归档、移入垃圾箱之前做的 `PRE_ARCHIVE`、`PRE_TRASH` 照常保留在列表里）；
+- `PRE_RESTORE`：恢复覆盖当前数据之前；
+- `PRE_MIGRATION`：新版本第一次启动、要改数据库结构之前，做不成就不升级。升级后要退回旧版本：退出 ATM，把 `%LOCALAPPDATA%\AyanamiTaskManager3\data\` 里的 `atm.sqlite`、`atm.sqlite-wal`、`atm.sqlite-shm` 挪走，把这份备份里的 `atm.sqlite` 复制进去，再运行旧版本的 `atm-setup.exe`。先装旧版本不行，它不认识新的数据库结构，会停在安装前的检查；提示上次安装没有完成时，换回库文件之后先运行开始菜单里的「ATM 修复」。升级之后的修改不在这份备份里，密钥库给各项目的授权也回到当时，先在「密钥库」里核对一遍再让 Agent 用。
 
-导出 `.aytproj` 不再先建备份。2.x 留下的备份只读登记、在列表里单独列出，不受 3.0 保留策略管理，也不能恢复或导入；要用它们，见[排障指南](troubleshooting.md#只有-2x-的数据)。
+导出 `.aytproj` 不建备份。
 
 自动维护在当天（UTC 日期）还没有日备份时做一份，最近一份周备份满 7 天（或没有）时做一份。保留策略按备份类型分组，每种只留最新的若干份：默认日备份 2 份、周备份 2 份，其余每种（手动、`PRE_*`）各 2 份，可在设置中调整。**新建一份后，同一种里超出的最旧备份会连同目录一起删除**——手动备份也不例外，所以「新建备份」本身就是一次「留哪几份」的决定。恢复时选中的备份会固定 30 天，固定期内的备份不删。
 
@@ -39,9 +40,9 @@
 与 `conversion.json`、`authority.json`；`exports\` 按需保留，`quarantine\`、`superseded\` 里是隔离或封存的旧数据，需要时一并保留。
 `runtime\`、`logs\`、`staging\`、`webview\` 不需要备份。
 
-需要保留 2.x 的旧数据时，一并备份 `%LOCALAPPDATA%\AyanamiTaskManager`。备份工具必须启用“跳过重解析点/目录链接”，并明确排除
+`%LOCALAPPDATA%\AyanamiTaskManager` 里是随安装包重新分发的 Guide、docs、skills，不需要备份。要一并备份时，备份工具必须启用“跳过重解析点/目录链接”，并明确排除
 其中的 `current\`：它是指向安装根（`%LOCALAPPDATA%\AyanamiTaskManagerDesktop`）的 junction，不属于
-用户数据，跟随它会把整套程序文件重复计入备份。该目录里随安装包重新分发的 Guide、docs、skills 也不是恢复任务状态所必需的内容。
+用户数据，跟随它会把整套程序文件重复计入备份。
 
 不要手工把旧 `current\` 复制到新设备。
 
@@ -56,7 +57,7 @@
 
 Agent 与 Session 属于身份与审计，不随项目恢复回退；恢复后旧的读游标失效，需要重新读取。只接受同一时间线的备份，来自整库恢复之前的备份会被拒绝。按范围恢复同样只能由用户在界面操作，CLI 的 `backup restore` 在本地拒绝。
 
-服务起不来、窗口提示数据库读不出时，用离线整库恢复：从托盘退出 ATM，运行窗口里给出的 `recover --offline` 命令（可先加 `--list` 查看每份备份的问题），输入备份 ID 确认。当前数据整体移入 `%LOCALAPPDATA%\AyanamiTaskManager3\quarantine\`，不删除；备份之后的写入不会保留。完整步骤见[排障指南](troubleshooting.md#数据库读不出)。
+服务起不来、窗口提示数据库读不出时，用离线整库恢复：从托盘退出 ATM，运行窗口里给出的 `recover --offline` 命令（可先加 `--list` 查看每份备份的问题），输入备份 ID 确认。换掉的是库和附件，原来的移入 `%LOCALAPPDATA%\AyanamiTaskManager3\quarantine\`，不删除；密钥库的钥匙、多台电脑同步的连接（包括当主机时的数据）留在这台，不用重新配对（备份做在上一次重新配对之前的除外）。备份之后的写入不会保留，开着同步的项目会从另一台补回来。当前的库还读得出时，编号接着它往下取；读不出就跳过 1000 个（例如 `ATM-T-1390` 之后是 `ATM-T-2391`），免得和提交信息里、另一台电脑上已经用过的编号撞上。完整步骤见[排障指南](troubleshooting.md#数据库读不出)。
 
 恢复后应检查项目目标、任务数、最近事件序列和 `--cli doctor`。不要在应用仍运行时手工复制 WAL/SHM 文件替换数据库。
 

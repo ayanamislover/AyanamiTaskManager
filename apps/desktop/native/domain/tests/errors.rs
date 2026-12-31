@@ -37,7 +37,7 @@ fn legacy_policies() -> Vec<(String, u16, bool)> {
     ts_policies("LEGACY_ERROR_POLICIES")
 }
 
-/// ADR-020 §7.4（ADR-018 附注）：密钥库的领域码连同策略进了 TS 目录，与 Rust 目录逐项一致；2.x 的 108 项
+/// ADR-020 §7.4（ADR-018 附注）：密钥库的领域码连同策略进了 TS 目录，与 Rust 目录逐项一致；2.x 的 107 项
 /// （上一条）不受影响。反过来，Rust 目录里每个 `VAULT_*` / `SECRET_*` 与 `PROJECT_PATH_UNBOUND` 都在这张表里。
 #[test]
 fn vault_codes_are_typed_in_the_client_catalog_with_the_same_policy() {
@@ -75,7 +75,7 @@ fn every_2x_code_keeps_its_http_status_and_retryability() {
     let legacy = legacy_policies();
     assert_eq!(
         legacy.len(),
-        108,
+        107,
         "2.x catalog size changed; re-check the mapping"
     );
     for (code, http, retryable) in legacy {

@@ -17,10 +17,8 @@ const VERIFIABLE = new Set(["IN_PROGRESS", "WAITING_AGENT", "WAITING_USER"]);
 /**
  * ATM-T-1193：对账列表上能一键做的处置。只给没人在做的两类（无主、停滞）和可以收口的父任务；
  * 在线但领取过期的可能还有 Agent 在干，可能已完成的要人先看产物——这两类只能点开任务再定。
- * 没有版本号（2.x 的响应）就不给按钮：处置要带 expected_version，猜不得。
  */
 export function reconcileDispositions(item: ReconcileItem, t: Catalog): ReconcileDisposition[] {
-  if (typeof item.version !== "number") return [];
   const label = t.reconcile.actions;
   switch (item.classification) {
     case "UNOWNED":

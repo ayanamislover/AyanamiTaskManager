@@ -330,22 +330,20 @@ async function waitForPackagedAgentProfiles(): Promise<Record<WrittenProfile, Re
     if (!existsSync(codexConfigPath) || !existsSync(claudeConfigPath)) return null;
     const kimi = JSON.parse(await readFile(kimiConfigPath, "utf8")) as Record<string, any>;
     const kimiServers = (kimi.mcpServers ?? {}) as Record<string, Record<string, unknown>>;
-    if (!kimiServers["ayanami-task-manager-core"]) return null;
+    if (!kimiServers["ayanami-task-manager-memory"]) return null;
     const codex = await readFile(codexConfigPath, "utf8");
     const claude = JSON.parse(await readFile(claudeConfigPath, "utf8")) as Record<string, any>;
     const servers = claude.mcpServers as Record<string, unknown> | undefined;
     const core = servers?.["ayanami-task-manager-core"];
     const memory = servers?.["ayanami-task-manager-memory"];
-    // 修复要把种下的旧 actions 档位一起去掉（3.0 只写 core + memory；atm_task_patch 已在 core 里）。
-    if (!core || !memory || servers?.["ayanami-task-manager-actions"]) return null;
+    if (!core || !memory) return null;
 
     check(
-      "打包应用迁移 Codex 旧单入口及子表",
-      !codex.includes('mcp_servers."ayanami-task-manager"') &&
-        !codex.includes("LEGACY_ENV_MUST_DISAPPEAR") &&
+      "打包应用修好 Codex 的过期配置：启动方式换掉，多出来的子表去掉",
+      !codex.includes("stale.exe") &&
+        !codex.includes("STALE_ENV_MUST_DISAPPEAR") &&
         codex.includes('mcp_servers."ayanami-task-manager-core"') &&
-        codex.includes('mcp_servers."ayanami-task-manager-memory"') &&
-        !codex.includes('mcp_servers."ayanami-task-manager-actions"'),
+        codex.includes('mcp_servers."ayanami-task-manager-memory"'),
       codex,
     );
     // Kimi 的两个档位要和 Claude 那边写下的启动方式完全一致（同一个 atm-mcp、同一组参数与环境），
@@ -358,12 +356,10 @@ async function waitForPackagedAgentProfiles(): Promise<Record<WrittenProfile, Re
       return pick(left) === pick(right);
     };
     check(
-      "打包应用迁移 Kimi Code：core / memory 写明 stdio 且启动方式与 Claude 一致，旧单入口与 actions 删除，保留无关 server 与顶层键",
+      "打包应用修好 Kimi Code：core / memory 写明 stdio 且启动方式与 Claude 一致，保留无关 server 与顶层键",
       kimi.theme === "keep-top-level" &&
         JSON.stringify(kimiServers.other) ===
           JSON.stringify({ transport: "stdio", command: "keep.exe", args: [] }) &&
-        !kimiServers["ayanami-task-manager"] &&
-        !kimiServers["ayanami-task-manager-actions"] &&
         (["core", "memory"] as const).every((profile) => {
           const entry = kimiServers[`ayanami-task-manager-${profile}`];
           return (
@@ -374,8 +370,8 @@ async function waitForPackagedAgentProfiles(): Promise<Record<WrittenProfile, Re
       JSON.stringify(kimi),
     );
     check(
-      "打包应用迁移 Claude Desktop（旧单入口与 actions 删除）且保留无关 server",
-      Boolean(servers?.other) && !servers?.["ayanami-task-manager"],
+      "打包应用修好 Claude Desktop 的过期配置且保留无关 server",
+      Boolean(servers?.other) && !JSON.stringify(servers).includes("stale.exe"),
       JSON.stringify(servers),
     );
     return {
@@ -388,7 +384,7 @@ async function waitForPackagedAgentProfiles(): Promise<Record<WrittenProfile, Re
 function installedProfileLaunch(profile: McpProfile): RecordedMcpLaunch {
   if (!recordedAgentProfiles) throw new Error("打包 Agent 配置尚未读回");
   if (profile !== "actions") return recordedAgentProfiles[profile];
-  // 还没更新的旧配置写的是同一个 shim 加 --profile actions：3.0 把它当 core 的别名接着服务。
+  // `--profile actions` 是 core 的别名。
   const core = recordedAgentProfiles.core;
   return { ...core, args: ["--profile", "actions"] };
 }
@@ -422,8 +418,8 @@ async function stopApp(app: RunningApp): Promise<void> {
  * MCP 客户端盯的是它直接拉起的那个进程：那个进程一退，客户端就判定 server 挂了，
  * 哪怕响应已经从继承的管道回来过。
  *
- * 1.0.11 把 command 改成 Squirrel 的启动壳（路径不带版本号，看着更对），而那是给
- * GUI 用的 launcher：拉起真实 exe 之后自己就退出。实测 +5542ms 退出、code 0。
+ * 1.0.11 把 command 改成安装根的启动器（路径不带版本号，看着更对），而那是给
+ * GUI 用的：拉起真实 exe 之后自己就退出。实测 +5542ms 退出、code 0。
  * 当时验了握手、没验寿命，于是得到「测着是通的、用起来是断的」——用户那边每开一次
  * 会话报一次错。
  *
@@ -698,10 +694,7 @@ async function createThroughPackagedMcp(
   title: string,
   opId: string,
 ): Promise<{ session: string; created: Record<string, unknown> }> {
-  // 直接用应用写进 Agent 配置的那一份，不再自己拼。原先这里拼的是
-  // dirname(executable)/resources/mcp-stdio.cjs——于是烟测证明的是「桥能跑」，
-  // 从来没证明过「配置里写的那条路径能跑」。配置钉在 app-1.0.3 上一路留到 1.0.10，
-  // 每一轮烟测都是绿的。
+  // 直接用应用写进 Agent 配置的那一份，不自己拼：要证明的是「配置里写的那条路径能跑」。
   const launch = installedProfileLaunch("core");
   const transport = new StdioClientTransport({
     command: launch.command,
@@ -1091,7 +1084,7 @@ await writeFile(
   `${JSON.stringify({
     theme: "keep-top-level",
     mcpServers: {
-      "ayanami-task-manager": { transport: "stdio", command: "legacy.exe", args: [] },
+      "ayanami-task-manager-core": { transport: "stdio", command: "stale.exe", args: [] },
       other: { transport: "stdio", command: "keep.exe", args: [] },
     },
   })}\n`,
@@ -1100,10 +1093,10 @@ await writeFile(
 await writeFile(
   codexConfigPath,
   [
-    '[mcp_servers."ayanami-task-manager"]',
-    'command = "legacy.exe"',
-    '[mcp_servers."ayanami-task-manager".env]',
-    'LEGACY_ENV_MUST_DISAPPEAR = "1"',
+    '[mcp_servers."ayanami-task-manager-core"]',
+    'command = "stale.exe"',
+    '[mcp_servers."ayanami-task-manager-core".env]',
+    'STALE_ENV_MUST_DISAPPEAR = "1"',
     "[mcp_servers.other]",
     'command = "keep.exe"',
     "",
@@ -1114,8 +1107,7 @@ await writeFile(
   claudeConfigPath,
   `${JSON.stringify({
     mcpServers: {
-      "ayanami-task-manager": { command: "legacy.exe", args: [] },
-      "ayanami-task-manager-actions": { command: "legacy.exe", args: ["--profile", "actions"] },
+      "ayanami-task-manager-core": { command: "stale.exe", args: [] },
       other: { command: "keep.exe", args: [] },
     },
   })}\n`,
@@ -1319,14 +1311,6 @@ try {
     JSON.stringify(listed.body).slice(0, 300),
   );
 
-  // 3.x 没有 Node：Agent 配置走原生 shim（下面核对），数据根里不再装 Node 桥接脚本。
-  const bridgePaths = [join(dataDir, "mcp-stdio.cjs"), join(v3Dir, "mcp-stdio.cjs")];
-  check(
-    "数据根里没有 Node 桥接脚本",
-    bridgePaths.every((path) => !existsSync(path)),
-    bridgePaths.join(", "),
-  );
-
   // 写进 Agent 配置的 command 不能带版本号：客户端在会话开始时把配置读进内存，之后盘上
   // 怎么改都影响不到它。安装态走数据根下由 atm-setup 维护的 current 链接；便携版没有安装
   // 事务，配置就指向便携目录本身——便携目录不随版本换名，同样不认版本。
@@ -1350,8 +1334,7 @@ try {
       launchPath,
     );
   }
-  // 包里带着原生 shim，配置就必须指向它。回落到宿主的 --mcp-stdio 也能连通，下面的 MCP
-  // 用例照样全绿——所以只能在这里按路径与参数钉死，否则 shim 没生效也看不出来。
+  // 包里带着原生 shim，配置就必须指向它。
   check("MCP 启动路径是原生 shim", launchPath === expectedShim, launchPath);
   for (const [profile, launch] of Object.entries(recordedAgentProfiles)) {
     check(`${profile} 配置使用版本无关启动路径`, launch.command === launchPath, launch.command);

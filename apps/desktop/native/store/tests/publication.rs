@@ -16,43 +16,41 @@ fn dir(name: &str) -> PathBuf {
 }
 
 /// 发布物改名之后、写完 PUBLISHED 之前被杀：`A` 还没写、或已经写了。下次启动认出发布物就是这一代，补写完成；
-/// 库原样不动。旁边有没有 2.x 的旧根都一样。
+/// 库原样不动。
 #[test]
 fn a_publication_killed_before_published_is_written_is_finished() {
     for authority_written in [false, true] {
-        for legacy in [false, true] {
-            let layout = Layout::new(dir(&format!("finish-{authority_written}-{legacy}")));
-            let done = cv::fresh_install(&layout, G, T).unwrap();
-            if !authority_written {
-                std::fs::remove_file(layout.authority()).unwrap();
-            }
-            cv::write_manifest(
-                &layout,
-                &cv::Manifest {
-                    phase: cv::Phase::Publishing,
-                    published_at: None,
-                    ..done
-                },
-            )
-            .unwrap();
-            let database = std::fs::read(layout.database()).unwrap();
-            assert_eq!(
-                cv::decide(&layout, legacy),
-                Startup::FinishPublishing {
-                    generation: G.into()
-                }
-            );
-            cv::finish_publishing(&layout, G, T).unwrap();
-            let ManifestState::Present(m) = cv::read_manifest(&layout) else {
-                panic!("no manifest");
-            };
-            assert_eq!(cv::decide(&layout, legacy), Startup::Published(m));
-            assert!(
-                matches!(cv::read_authority(&layout), AuthorityState::Present(a)
-                    if a.authority == "v3" && a.generation.as_deref() == Some(G))
-            );
-            assert_eq!(std::fs::read(layout.database()).unwrap(), database);
+        let layout = Layout::new(dir(&format!("finish-{authority_written}")));
+        let done = cv::fresh_install(&layout, G, T).unwrap();
+        if !authority_written {
+            std::fs::remove_file(layout.authority()).unwrap();
         }
+        cv::write_manifest(
+            &layout,
+            &cv::Manifest {
+                phase: cv::Phase::Publishing,
+                published_at: None,
+                ..done
+            },
+        )
+        .unwrap();
+        let database = std::fs::read(layout.database()).unwrap();
+        assert_eq!(
+            cv::decide(&layout),
+            Startup::FinishPublishing {
+                generation: G.into()
+            }
+        );
+        cv::finish_publishing(&layout, G, T).unwrap();
+        let ManifestState::Present(m) = cv::read_manifest(&layout) else {
+            panic!("no manifest");
+        };
+        assert_eq!(cv::decide(&layout), Startup::Published(m));
+        assert!(
+            matches!(cv::read_authority(&layout), AuthorityState::Present(a)
+                    if a.authority == "v3" && a.generation.as_deref() == Some(G))
+        );
+        assert_eq!(std::fs::read(layout.database()).unwrap(), database);
     }
 }
 
@@ -100,42 +98,26 @@ fn what_a_conversion_recorded_survives_a_rewrite() {
     assert_eq!(got, want);
 }
 
-/// `source_root` 缺了或不是字符串：不当成没做完的全新安装，暂存里的半成品不丢。
+/// 只有 `source_root` 明写着 null 的才是没做完的全新安装，丢弃重做。3.5.0 及更早转换到一半的（记着来源）、来源缺了或
+/// 读不懂的，按全新安装另起一代：那份暂存留着。
 #[test]
-fn an_attempt_whose_source_is_unknown_is_not_thrown_away() {
-    let layout = Layout::new(dir("no-source"));
+fn an_attempt_with_another_source_is_not_thrown_away() {
+    let layout = Layout::new(dir("other-source"));
     cv::fresh_install(&layout, G, T).unwrap();
     std::fs::remove_dir_all(layout.data()).unwrap();
     std::fs::create_dir_all(layout.staging(G)).unwrap();
-    for (source, restart) in [("null", true), ("7", false), ("", false)] {
-        let source = match source {
-            "" => String::new(),
-            v => format!(r#","source_root":{v}"#),
-        };
-        let manifest = format!(r#"{{"generation":"{G}","phase":"IMPORT"{source}}}"#);
-        std::fs::write(layout.manifest(), manifest).unwrap();
-        let startup = cv::decide(&layout, false);
-        assert_eq!(
-            matches!(startup, Startup::Restart { .. }),
-            restart,
-            "{source}: {startup:?}"
-        );
-    }
-}
-
-/// 2.x 没有 Mac 版：Finder 打开过旧根、留下 `.DS_Store`，不等于有 2.x 的数据。
-#[test]
-#[cfg(not(windows))]
-fn a_root_finder_has_opened_is_not_2x_data() {
-    let d = dir("finder");
-    let legacy = d.join("L");
-    std::fs::create_dir_all(&legacy).unwrap();
-    for name in ["ATM_AGENT_GUIDE.md", ".DS_Store"] {
-        std::fs::write(legacy.join(name), "x").unwrap();
-    }
-    let present = cv::legacy_present(&legacy).unwrap();
+    let manifest = |source: &str| {
+        let text = format!(r#"{{"generation":"{G}","phase":"IMPORT"{source}}}"#);
+        std::fs::write(layout.manifest(), text).unwrap();
+        cv::decide(&layout)
+    };
     assert_eq!(
-        cv::decide(&Layout::new(d.join("N")), present),
-        Startup::FreshInstall
+        manifest(r#","source_root":null"#),
+        Startup::Restart {
+            generation: G.into()
+        }
     );
+    for source in [r#","source_root":"C:/old""#, r#","source_root":7"#, ""] {
+        assert_eq!(manifest(source), Startup::FreshInstall, "{source}");
+    }
 }

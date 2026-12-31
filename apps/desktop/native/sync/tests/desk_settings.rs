@@ -198,6 +198,57 @@ fn an_outside_edit_goes_out_in_the_next_round() {
     assert_eq!(da.sync_now(&user()).unwrap().uploaded, 0);
 }
 
+/// 库外把依赖边原地改到另一个任务上：另一台上旧的那条没了、新的那条有了，两台能开工的任务一样。
+#[test]
+fn an_outside_edit_that_moves_a_dependency_reaches_the_other_computer() {
+    let relay = MemoryRelay::new(false);
+    let (a, b, first) = paired("desk-settings-dependency", &relay);
+    let (second, third) = (a.seed_task("PA", "第二个"), a.seed_task("PA", "第三个"));
+    let target = Target::new("PA", None, "op-depends");
+    let mut item = PatchItem::new(&second, Operation::Edit)
+        .version(a.task("PA", &second)["version"].as_i64().unwrap());
+    item.edit.depends_on = Some(vec![first.clone()]);
+    a.service
+        .patch_work_items(&user(), &target, vec![item])
+        .unwrap();
+    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
+    let edges = |w: &World| -> Vec<(String, String)> {
+        w.service
+            .store()
+            .read(|tx| {
+                tx.prepare(
+                    "SELECT s.title, t.title FROM work_item_relations r
+                       JOIN work_items s ON s.project_id = r.project_id AND s.id = r.source_id
+                       JOIN work_items t ON t.project_id = r.project_id AND t.id = r.target_id
+                      WHERE r.relation_type = 'BLOCKS' ORDER BY 1, 2",
+                )?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()
+            })
+            .unwrap()
+    };
+    da.sync_now(&user()).unwrap();
+    db.sync_now(&user()).unwrap();
+    assert_eq!(edges(&b), [("原来的标题".into(), "第二个".into())]);
+
+    rusqlite::Connection::open(a.dir.join("atm.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "UPDATE work_item_relations SET target_id = (SELECT id FROM work_items WHERE title = '第三个')",
+        )
+        .unwrap();
+    assert_eq!(da.status(&user()).unwrap()["pendingUpload"], 1);
+    da.sync_now(&user()).unwrap();
+    db.sync_now(&user()).unwrap();
+    for w in [&a, &b] {
+        assert_eq!(
+            edges(w),
+            [("原来的标题".into(), "第三个".into())],
+            "{third}"
+        );
+    }
+}
+
 /// 一轮正跑着（第一个请求还没答）时库外改了标题，这一轮又拉到另一台对同一个任务的修改：应用之前先收走，两边最终都是
 /// 较新的库外那一版，另一台的那一版进冲突记录。
 #[test]
@@ -318,16 +369,21 @@ fn writing_while_the_lost_records_are_only_half_back_loses_nothing() {
 }
 
 /// 整库恢复之后、第一轮之前又写了东西：不会撞上本机恢复之前已经传上去的那些位置（`DESK_STREAM_TAKEN`），新建的任务也
-/// 不会拿到备份之后已经用过的编号。备份之后的任务补回来，恢复之后写的到另一台。
+/// 不会拿到备份之后已经用过的编号，原来的库读不出时也一样。备份之后的任务补回来，恢复之后写的到另一台。
 #[test]
 fn a_write_between_a_whole_store_recovery_and_the_first_round_loses_nothing() {
+    recovered_first_computer(false);
+    recovered_first_computer(true);
+}
+
+fn recovered_first_computer(damaged: bool) {
     let relay = MemoryRelay::new(false);
-    let (a, b, key) = paired("desk-settings-recover", &relay);
+    let (a, b, key) = paired(&format!("desk-settings-recover-{damaged}"), &relay);
     let backup = a.whole_backup();
     let later = a.seed_task("PA", "备份之后建的任务");
     manual(&a, &relay, "台式机").sync_now(&user()).unwrap();
 
-    let a = a.recover(&backup);
+    let a = a.recover(&backup, damaged);
     assert_eq!(a.task_keys("PA"), std::slice::from_ref(&key));
     retitle(&a, &key, "恢复之后改的标题");
     let fresh = a.seed_task("PA", "恢复之后建的任务");
@@ -347,13 +403,18 @@ fn a_write_between_a_whole_store_recovery_and_the_first_round_loses_nothing() {
 /// 加入的那一台在自己建第一个任务之前做过备份：恢复之后再建，不会拿到已经用过的编号。
 #[test]
 fn a_recovered_second_computer_does_not_reuse_its_first_number() {
+    recovered_second_computer(false);
+    recovered_second_computer(true);
+}
+
+fn recovered_second_computer(damaged: bool) {
     let relay = MemoryRelay::new(false);
-    let (a, b, _) = paired("desk-settings-recover-b", &relay);
+    let (a, b, _) = paired(&format!("desk-settings-recover-b-{damaged}"), &relay);
     let backup = b.whole_backup();
     let first = b.seed_task("PA", "笔记本的第一个");
     manual(&b, &relay, "笔记本").sync_now(&user()).unwrap();
 
-    let b = b.recover(&backup);
+    let b = b.recover(&backup, damaged);
     let next = b.seed_task("PA", "恢复之后的第一个");
     assert_ne!(next, first);
     let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
@@ -383,6 +444,54 @@ fn a_record_that_cannot_be_applied_is_counted_as_waiting() {
     assert_eq!((r.applied, r.failed), (0, 1), "{r:?}");
     assert_eq!(r.staged, 1);
     assert_eq!(da.status(&user()).unwrap()["staged"], 1);
+}
+
+/// 恢复到换空间之前的备份：库里是旧空间，本机的密钥是新空间的。不能拿新密钥接着用旧空间的账，要说清楚。
+#[test]
+fn a_backup_from_an_earlier_space_does_not_sync_with_the_keys_of_the_new_one() {
+    let relay = MemoryRelay::new(false);
+    let a = world("desk-settings-old-space", &[("PA", "PA", true)]);
+    let d = manual(&a, &relay, "台式机");
+    d.enable(&user(), RELAY_URL, TOKEN, None).unwrap();
+    let backup = a.backup();
+    d.leave(&user()).unwrap();
+    d.enable(&user(), RELAY_URL, TOKEN, None).unwrap();
+    drop(d);
+    let a = a.restore(&backup);
+    let status = manual(&a, &relay, "台式机").status(&user()).unwrap();
+    assert_eq!(status["problem"]["code"], "DESK_CREDENTIALS_MISSING");
+    assert_eq!(status["enabled"], false);
+}
+
+/// 大项目一段就有几千条，慢电脑平常的写入时限写不完它：照样要落得了库，不能每轮都从头再来。
+#[test]
+fn a_big_project_reaches_a_slow_computer() {
+    let relay = MemoryRelay::new(false);
+    let (a, b, _) = paired("desk-settings-big", &relay);
+    rusqlite::Connection::open(a.dir.join("atm.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+             INSERT INTO work_items (project_id, id, local_no, objective_id, type, title, status, priority, created_at, updated_at)
+             SELECT project_id, printf('01KZZZZZZZZZZZZZZZZZ%06d', i), local_no + i, objective_id, type, title || i, status, priority, created_at, updated_at
+               FROM work_items, n WHERE project_id = 'PA'",
+        )
+        .unwrap();
+    manual(&a, &relay, "台式机").sync_now(&user()).unwrap();
+
+    let b = b.slow(Duration::from_millis(200));
+    let d = manual(&b, &relay, "笔记本");
+    // 别的小写入偶尔也会超过这么短的时限，那一轮重来就好。
+    let last = (0..5)
+        .map(|_| d.sync_now(&user()))
+        .find(|r| matches!(r, Ok(r) if (r.staged, r.failed) == (0, 0)));
+    assert!(last.is_some(), "{:?}", d.status(&user()));
+    let count = "SELECT count(*) FROM work_items WHERE project_id = 'PA'";
+    let there = b
+        .service
+        .store()
+        .read(move |tx| tx.query_row(count, [], |r| r.get::<_, i64>(0)));
+    assert_eq!(there.unwrap(), 3001);
 }
 
 // ---------- 评审 min-WI11-r1 ----------

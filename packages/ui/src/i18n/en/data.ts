@@ -15,7 +15,7 @@ function withDiagnostic(lead: string, detail: string) {
 
 export const data: Messages<typeof zh> = {
   backup: {
-    rowTitle: (store, reason, kb) => `${store ? "Full backup · " : ""}${reason} · ${kb} KB`,
+    rowTitle: (store, reason, size) => `${store ? "Full backup · " : ""}${reason} · ${size}`,
     verified: "Verified",
     unverified: "Not verified",
     create: "Back up now",
@@ -61,7 +61,7 @@ export const data: Messages<typeof zh> = {
     packages: {
       title: "Import project package",
       hint: ".aytproj files in the exports folder are imported as new projects. Existing projects are not affected.",
-      packageSub: (time, kb) => `${time} · ${kb} KB`,
+      packageSub: (time, size) => `${time} · ${size}`,
       preview: "Preview",
       emptyTitle: "No project packages to import",
       emptyText:
@@ -94,24 +94,10 @@ export const data: Messages<typeof zh> = {
       warning: (text) => `Note: ${text}`,
     },
   },
-  legacyData: {
-    title: "The 2.x data needs converting first",
-    description:
-      "This computer only has 2.x data, which this version can't convert. The old data is untouched. Agents can't connect until it's converted.",
-    convert: (version) => `Convert with ATM ${version}`,
-    stepInstall: (version) =>
-      `Download the ATM ${version} installer and run it. It closes this ATM first.`,
-    stepOpen: (version) =>
-      `Open ATM ${version} and wait for the conversion to finish and your projects to appear.`,
-    stepUpgrade: "Install this version again.",
-    copyLabel: "Download link",
-    copy: "Copy download link",
-    dataDir: "Old data folder",
-  },
   damaged: {
     title: "The database can't be read and needs restoring from a backup",
     description:
-      "ATM couldn't open the 3.0 database this time. To avoid losing data, ATM didn't touch it or create an empty one. Agents can't connect until it's restored.",
+      "ATM couldn't open the database this time. To avoid losing data, ATM didn't touch it or create an empty one. Agents can't connect until it's restored.",
     restore: "Restore from backup",
     stepQuit:
       'Choose "Quit" from the tray menu to close ATM. ATM can\'t be running during the restore.',

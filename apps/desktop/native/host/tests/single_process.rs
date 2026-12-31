@@ -1,11 +1,7 @@
 //! W5a：宿主与服务是同一个进程。
 //!
-//! - 静态守卫（W8a 起扩到整个 `src/`）：宿主的代码里没有任何 Node 入口——不监管 Node core（`core_process`、
-//!   `Core::spawn`、`layout.core`、host-control 帧），不认 2.x 的打包布局（`atm-core.exe`、`core.mjs`、`cli.mjs`、
-//!   `mcp-stdio.cjs`），不再替 Node 做 `--dpapi` / `--process-identity`。注释里提到这些不算。
-//! - 真实进程：在合成的 LOCALAPPDATA 下后台启动开发版宿主。服务在宿主进程里开起来（`/health` 答的就是宿主的 pid），
-//!   宿主没有任何子进程，旧根 `L` 一个文件也没写；QUIT 之后入口撤干净、进程退出码 0。
-//! - 旧版没静止（`L\runtime\daemon.lock` 的持有者还活着）时不开任何入口，持有者走了之后再开。
+//! 真实进程：在合成的 LOCALAPPDATA 下后台启动开发版宿主。服务在宿主进程里开起来（`/health` 答的就是宿主的 pid），
+//! 宿主没有任何子进程，共享目录 `L` 一个文件也没写；QUIT 之后入口撤干净、进程退出码 0。
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -22,102 +18,6 @@ const HOST: &str = env!("CARGO_BIN_EXE_AyanamiTaskManager");
 fn source(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
-}
-
-fn sources() -> Vec<(String, String)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("list {}: {e}", dir.display()))
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-        .map(|p| {
-            let text =
-                std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
-            (p.file_name().unwrap().to_string_lossy().into_owned(), text)
-        })
-        .collect();
-    out.sort();
-    out
-}
-
-/// 产品代码：去掉文件末尾的 `#[cfg(test)] mod tests`（用例里会造 2.x 的布局当反例）和 `//` 注释（含文档注释）。
-fn code(text: &str) -> String {
-    let product = text
-        .find("#[cfg(test)]\nmod tests")
-        .map_or(text, |at| &text[..at]);
-    product
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// 代码里出现的 Node 入口痕迹。
-fn node_references(text: &str) -> Vec<&'static str> {
-    const FORBIDDEN: [&str; 13] = [
-        "core_process",
-        "Core::spawn",
-        "CoreEvent",
-        "layout.core",
-        "core-stderr",
-        "host-control",
-        "CORE_EXIT_REJECTED",
-        "atm-core.exe",
-        "core.mjs",
-        "cli.mjs",
-        "mcp-stdio.cjs",
-        "--dpapi",
-        "--process-identity",
-    ];
-    let code = code(text);
-    FORBIDDEN
-        .into_iter()
-        .filter(|needle| code.contains(needle))
-        .collect()
-}
-
-#[test]
-fn the_host_has_no_node_entry_left() {
-    let files = sources();
-    assert!(files.iter().any(|(name, _)| name == "app.rs"), "{files:?}");
-    // 唯一的例外：旧 Agent 配置里的命令行 `AyanamiTaskManager.exe <L>\mcp-stdio.cjs`（ELECTRON_RUN_AS_NODE=1）
-    // 要认出来、转给原生 shim（args.rs，从不运行那个脚本）。
-    const ALLOWED: [(&str, &str); 1] = [("args.rs", "mcp-stdio.cjs")];
-    for (name, text) in &files {
-        let found: Vec<_> = node_references(text)
-            .into_iter()
-            .filter(|needle| !ALLOWED.contains(&(name.as_str(), *needle)))
-            .collect();
-        assert!(found.is_empty(), "{name} still references {found:?}");
-    }
-    // 阳性对照：守卫认得出 W4 时的监管写法、W7 时的打包布局与两个辅助入口；只在注释里提到不算。
-    let w4 = "use crate::core_process::{CORE_EXIT_REJECTED, Core, CoreEvent, Launch, Spawn};\n\
-              match Core::spawn(&self.layout.core, &self.layout.data_dir, spawn) {}";
-    assert_eq!(
-        node_references(w4),
-        [
-            "core_process",
-            "Core::spawn",
-            "CoreEvent",
-            "layout.core",
-            "CORE_EXIT_REJECTED"
-        ]
-    );
-    let w7 = "let packaged_core = app_dir.join(\"runtime\").join(\"core.mjs\");\n\
-              let node = app_dir.join(\"runtime\").join(\"atm-core.exe\");\n\
-              pub const FLAG: &str = \"--dpapi\";\n\
-              pub const FLAG: &str = \"--process-identity\";";
-    assert_eq!(
-        node_references(w7),
-        ["atm-core.exe", "core.mjs", "--dpapi", "--process-identity"]
-    );
-    assert!(
-        node_references("/// 2.x 的 runtime\\core.mjs 与 atm-core.exe\nlet x = 1; // --dpapi")
-            .is_empty()
-    );
-    let with_tests =
-        "let a = \"cli.mjs\";\n#[cfg(test)]\nmod tests {\n    let b = \"core.mjs\";\n}";
-    assert_eq!(node_references(with_tests), ["cli.mjs"]);
 }
 
 struct Sandbox {
@@ -137,7 +37,7 @@ impl Sandbox {
         self.root.join("local")
     }
     /// 没有覆盖时宿主用的两个根，都在合成的 LOCALAPPDATA 里。
-    fn legacy(&self) -> PathBuf {
+    fn docs(&self) -> PathBuf {
         self.local().join("AyanamiTaskManager")
     }
     fn n(&self) -> PathBuf {
@@ -255,11 +155,7 @@ fn a_child_older_than_its_parent_belongs_to_an_earlier_owner_of_the_pid() {
 
 fn quit_and_wait(sandbox: &Sandbox, Running(child): &mut Running) -> Option<i32> {
     assert!(
-        ipc::send(
-            &sandbox.legacy(),
-            &ipc::Command::Quit,
-            Duration::from_secs(5)
-        ),
+        ipc::send(&sandbox.docs(), &ipc::Command::Quit, Duration::from_secs(5)),
         "QUIT reaches the host over the pipe named after L"
     );
     let status = wait_for(Duration::from_secs(40), || child.try_wait().ok().flatten());
@@ -311,19 +207,19 @@ fn the_service_runs_inside_the_host_process() {
     );
     assert_eq!(answer["instanceId"], started["instanceId"]);
 
-    // 单进程：没有 Node core、没有 atm-core.exe，也没有别的子进程（后台启动不建 WebView2）。
+    // 单进程：没有任何子进程（后台启动不建 WebView2）。
     let snapshot = procs::snapshot();
     let children = children_in(&snapshot, pid);
     assert!(children.is_empty(), "the host has children: {children:?}");
 
-    // host.json 与宿主日志在 N；旧根 L 一个文件也没写。
+    // host.json 与宿主日志在 N；共享目录 L 一个文件也没写。
     let record = ipc::read_host_record(&sandbox.n()).expect("N\\runtime\\host.json");
     assert_eq!(record.pid, pid);
     assert!(sandbox.n().join("logs").join("host.log").is_file());
     assert!(
-        files_under(&sandbox.legacy()).is_empty(),
+        files_under(&sandbox.docs()).is_empty(),
         "the host wrote into L: {:?}",
-        files_under(&sandbox.legacy())
+        files_under(&sandbox.docs())
     );
 
     let code = quit_and_wait(&sandbox, &mut child);
@@ -457,84 +353,32 @@ fn a_second_instance_hands_its_command_over_and_leaves() {
     assert!(descriptor(&sandbox.n()).is_none());
 }
 
+/// 旁边有 2.x 的数据：照常全新安装、开放入口，2.x 的数据逐字节不变。
 #[test]
-fn no_entry_opens_while_the_legacy_service_holds_its_lease() {
-    let sandbox = Sandbox::new("legacy");
-    // 2.x 服务的 lease：持有者就是本测试进程（pid 与创建时间都对得上，2.x 的锁没有 layout 字段）。
-    let me = atm_install_state::procs::find(std::process::id()).unwrap();
-    let ticks = atm_install_state::procs::filetime_to_dotnet_ticks(me.created);
-    let runtime = sandbox.legacy().join("runtime");
-    std::fs::create_dir_all(&runtime).unwrap();
-    let lock = runtime.join("daemon.lock");
-    std::fs::write(
-        &lock,
-        format!(
-            r#"{{"pid":{},"processIdentity":{{"createdAtTicks":"{ticks}"}}}}"#,
-            me.pid
-        ),
-    )
-    .unwrap();
+fn data_of_2x_beside_it_is_a_fresh_install_and_stays_as_it_is() {
+    let sandbox = Sandbox::new("beside-2x");
+    let old = [
+        "registry/registry.sqlite",
+        "projects/P1/project.sqlite",
+        "runtime/daemon.lock",
+    ]
+    .map(|file| sandbox.docs().join(file));
+    for path in &old {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"2.x data").unwrap();
+    }
 
     let mut child = sandbox.start();
-    let waited = wait_for(Duration::from_secs(20), || {
-        std::fs::read_to_string(sandbox.n().join("logs").join("host.log"))
-            .ok()
-            .filter(|log| log.contains("WAIT_LEGACY_QUIESCE"))
-    });
-    assert!(
-        waited.is_some(),
-        "the host reports that it waits for the 2.x service"
-    );
-    assert!(
-        descriptor(&sandbox.n()).is_none(),
-        "no entry while 2.x holds its lease"
-    );
-    assert!(
-        !sandbox.n().join("runtime").join("daemon.lock").exists(),
-        "no 3.x lease either"
-    );
-
-    // 2.x 退出（lease 放掉）：宿主下一次检查时开起来。这个旧根没有数据，连它一起移走，走全新安装。
-    std::fs::remove_dir_all(sandbox.legacy()).unwrap();
     let started = wait_for(Duration::from_secs(60), || descriptor(&sandbox.n()));
-    assert!(
-        started.is_some(),
-        "the service opens once the 2.x service is gone:\n{}",
-        sandbox.host_log()
-    );
+    assert!(started.is_some(), "{}", sandbox.host_log());
+    assert!(sandbox.n().join("data").join("atm.sqlite").is_file());
     assert_eq!(quit_and_wait(&sandbox, &mut child), Some(0));
-}
-
-/// 只有 2.x 的数据（ATM-D-806）：宿主停下、写下给桥与 CLI 看的原因，不开入口、不建库，旧数据一个字节不动。
-#[test]
-fn only_2x_data_stops_the_service_and_leaves_the_old_root_alone() {
-    let sandbox = Sandbox::new("legacy-data");
-    let registry = sandbox.legacy().join("registry").join("registry.sqlite");
-    std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
-    std::fs::write(&registry, b"2.x data").unwrap();
-
-    let mut child = sandbox.start();
-    let notice = sandbox.n().join("runtime").join("legacy-data.json");
-    assert!(
-        wait_for(Duration::from_secs(60), || notice.is_file().then_some(())).is_some(),
-        "{}",
-        sandbox.host_log()
-    );
-    assert!(
-        wait_for(Duration::from_secs(10), || sandbox
-            .host_log()
-            .contains("LEGACY_DATA_ONLY")
-            .then_some(()))
-        .is_some(),
-        "{}",
-        sandbox.host_log()
-    );
-    assert!(descriptor(&sandbox.n()).is_none(), "no entry");
-    assert!(!sandbox.n().join("data").exists(), "no empty database");
-    assert_eq!(quit_and_wait(&sandbox, &mut child), Some(0));
-    assert_eq!(
-        files_under(&sandbox.legacy()),
-        std::slice::from_ref(&registry)
-    );
-    assert_eq!(std::fs::read(&registry).unwrap(), b"2.x data");
+    let mut files = files_under(&sandbox.docs());
+    files.sort();
+    let mut kept = old.to_vec();
+    kept.sort();
+    assert_eq!(files, kept);
+    for path in &old {
+        assert_eq!(std::fs::read(path).unwrap(), b"2.x data");
+    }
 }

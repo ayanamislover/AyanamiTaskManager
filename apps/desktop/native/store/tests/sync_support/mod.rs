@@ -43,6 +43,7 @@ pub fn seed(c: &Connection, id: &str, code: &str, g: i64) {
          INSERT INTO work_items (project_id, id, local_no, objective_id, parent_id, type, title, status, priority, created_at, updated_at)
            VALUES ('{id}', 'W3', 3, 'OBJ', 'W1', 'REVIEW', 'r', 'BACKLOG', 'NORMAL', '{T}', '{T}');
          INSERT INTO work_item_relations (project_id, source_id, target_id, relation_type, created_at) VALUES ('{id}', 'W1', 'W2', 'BLOCKS', '{T}');
+         INSERT INTO work_item_shelf (project_id, work_item_id, state, source, at, until) VALUES ('{id}', 'W3', 'SHELVED', 'USER', '{T}', '2027-01-02');
          INSERT INTO checklist_items (project_id, id, work_item_id, title, kind, status, weight, created_at, updated_at)
            VALUES ('{id}', 'CK1', 'W1', 'c', 'ACCEPTANCE', 'TODO', 1.5, '{T}', '{T}');
          INSERT INTO blockers (project_id, id, local_no, work_item_id, severity, title, status, actor, created_at, updated_at)

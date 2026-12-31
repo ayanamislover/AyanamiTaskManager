@@ -10,24 +10,26 @@ import {
   formatDuration,
   formatTime,
   integrationState,
-  priorityLabels,
-  progressSourceLabels,
+  priorityLabel,
   sidebarProjectHint,
   statusClass,
-  statusLabels,
+  statusLabel,
 } from "../src/presentation.js";
 
 describe("UI presentation", () => {
-  it("保持状态、优先级与进度来源文案", () => {
-    expect(statusLabels).toMatchObject({ DONE: "已完成", ACTIVE: "活动", SUBAGENT: "子 Agent" });
-    expect(priorityLabels).toEqual({ LOW: "低", NORMAL: "普通", HIGH: "高", CRITICAL: "紧急" });
-    expect(progressSourceLabels).toEqual({
-      NONE: "尚无进度",
-      CHECKLIST: "检查项计算",
-      CHILDREN: "子任务汇总",
-      REPORTED: "人工报告",
-      STATUS: "状态计算",
-    });
+  it("保持状态与优先级文案", () => {
+    expect(["DONE", "ACTIVE", "SUBAGENT", "CUSTOM"].map((s) => statusLabel(s))).toEqual([
+      "已完成",
+      "活动",
+      "子 Agent",
+      "CUSTOM",
+    ]);
+    expect(["LOW", "NORMAL", "HIGH", "CRITICAL"].map((p) => priorityLabel(p))).toEqual([
+      "低",
+      "普通",
+      "高",
+      "紧急",
+    ]);
     expect(statusClass("DONE")).toBe("success");
     expect(statusClass("BLOCKED")).toBe("danger");
     expect(statusClass("WAITING_USER")).toBe("warning");

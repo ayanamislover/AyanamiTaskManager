@@ -12,7 +12,6 @@ import { LanguageNoticeBanner } from "./shell/language-banner.js";
 import { useProjectOrder } from "./project-order.js";
 import { ServiceStatus } from "./shell/service-status.js";
 import { CommandPalette } from "./features/command-palette.js";
-import { LegacyDataPage } from "./features/legacy-data.js";
 import { DamagedDatabasePage } from "./features/damaged-database.js";
 import { TaskDrawer } from "./features/task-drawer.js";
 import { useHasVault } from "./features/vault-parts.js";
@@ -32,7 +31,7 @@ import { useI18n } from "./i18n/index.js";
 import { copyAndNotify } from "./features/mobile-sync-support.js";
 
 /**
- * 宿主里服务的状态（07 §7）：停下等用户时（只有 2.x 的数据、库读不出），内容区换成说明页。
+ * 宿主里服务的状态（07 §7）：库读不出、停下等用户恢复时，内容区换成说明页。
  * 回到「在服务」时让所有读重新来一遍：停下期间失败的读不能留在界面上。浏览器预览没有桌面桥，永远是 null。
  */
 function useDataSource(desktop: DesktopBridge | undefined) {
@@ -51,7 +50,7 @@ function useDataSource(desktop: DesktopBridge | undefined) {
       unsubscribe?.();
     };
   }, [desktop]);
-  const blocking = source?.state === "LEGACY_DATA" || source?.state === "DAMAGED";
+  const blocking = source?.state === "DAMAGED";
   const [wasBlocking, setWasBlocking] = useState(false);
   useEffect(() => {
     if (blocking) setWasBlocking(true);
@@ -116,8 +115,6 @@ function App({
       content={
         dataSource?.state === "DAMAGED" ? (
           <DamagedDatabasePage source={dataSource} copy={copyForUser} />
-        ) : dataSource?.state === "LEGACY_DATA" ? (
-          <LegacyDataPage source={dataSource} copy={copyForUser} />
         ) : (
           <AppRouter
             client={client}

@@ -123,18 +123,18 @@ pub struct AgentEnv {
     pub localappdata: PathBuf,
     /// 找 `claude` 用的 PATH。
     pub path: Option<OsString>,
-    /// 2.x 根 `L`：Agent 文档与 Skills 的来源（00 §5 #6：留在 `L`，由运行中的版本维护），`current` 链接也在这里。
-    pub legacy_root: PathBuf,
+    /// 共享的 Agent 文档目录（00 §5 #6）：指南、文档与 Skills 的来源，由运行中的版本维护；`current` 链接也在这里。
+    pub docs_root: PathBuf,
     /// 写进配置的启动方式（不带 `--profile`），见 [`launch_for`]。
     pub launch: Launch,
     pub cli: Arc<dyn Cli>,
 }
 
-/// 3.0 的启动方式：`<L>\current\resources\atm-mcp.exe`（安装事务维护的目录链接，路径不随版本变，客户端拿着
+/// 桥的启动方式：`<文档目录>\current\resources\atm-mcp.exe`（安装事务维护的目录链接，路径不随版本变，客户端拿着
 /// 多久以前的配置都能起来）；链接还没建（开发构建）时用正在运行的这份安装里的 shim。
-/// 不再回落到宿主的 `--mcp-stdio`（3.0 没有 Node 桥）。macOS 没有这个链接：升级就地换掉 `.app`，里面的路径本来就不变。
-pub fn launch_for(legacy_root: &Path, installed_shim: &Path) -> Launch {
-    let linked = legacy_root.join("current").join("resources").join(SHIM);
+/// macOS 没有这个链接：升级就地换掉 `.app`，里面的路径本来就不变。
+pub fn launch_for(docs_root: &Path, installed_shim: &Path) -> Launch {
+    let linked = docs_root.join("current").join("resources").join(SHIM);
     let command = if linked.exists() {
         linked
     } else {
@@ -146,7 +146,7 @@ pub fn launch_for(legacy_root: &Path, installed_shim: &Path) -> Launch {
 impl AgentEnv {
     /// 按本进程的环境：`USERPROFILE`、`APPDATA`、`LOCALAPPDATA`、`PATH`；macOS 上是家目录与它下面的
     /// `Library/Application Support`。
-    pub fn from_process(legacy_root: &Path, installed_shim: &Path) -> AgentEnv {
+    pub fn from_process(docs_root: &Path, installed_shim: &Path) -> AgentEnv {
         #[cfg(windows)]
         let (home, appdata, localappdata) = {
             let var = |k: &str| {
@@ -173,8 +173,8 @@ impl AgentEnv {
             appdata,
             localappdata,
             path: std::env::var_os("PATH"),
-            launch: launch_for(legacy_root, installed_shim),
-            legacy_root: legacy_root.to_path_buf(),
+            launch: launch_for(docs_root, installed_shim),
+            docs_root: docs_root.to_path_buf(),
             home,
             cli: Arc::new(ProcessCli),
         }
@@ -210,9 +210,9 @@ impl AgentEnv {
     pub fn kimi_skills(&self) -> PathBuf {
         self.kimi_dir().join("skills")
     }
-    /// Skills 的来源：`<L>\skills`（Agent 文档安装维护）。
+    /// Skills 的来源：`<文档目录>\skills`（Agent 文档安装维护）。
     pub fn skills_source(&self) -> PathBuf {
-        self.legacy_root.join("skills")
+        self.docs_root.join("skills")
     }
 
     /// Claude Desktop 的配置：经典安装与 MSIX 容器里父目录已存在的那些（MSIX 在前，按名字排序）；一个都没有时

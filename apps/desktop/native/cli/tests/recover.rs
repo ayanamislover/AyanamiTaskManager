@@ -277,13 +277,13 @@ fn recover_is_refused_while_anything_holds_the_admission() {
     assert_eq!(project_name(&f.root), "备份时的名字");
     let _ = std::fs::remove_dir_all(&install);
 
-    // 3. 宿主在跑：同一个 2.x 根 L 起名的单实例互斥。放在最后：这个进程拿到的互斥要到进程结束才放掉。
+    // 3. 宿主在跑：同一个共享目录 L 起名的单实例互斥。放在最后：这个进程拿到的互斥要到进程结束才放掉。
     #[cfg(windows)]
     {
         let f = fixture("cli-recover-host");
         let before = tree(&f.root);
-        let legacy = f.root.join("localappdata").join("AyanamiTaskManager");
-        let _host = atm_install_state::ipc::acquire(&legacy).expect("take the host mutex");
+        let docs_root = f.root.join("localappdata").join("AyanamiTaskManager");
+        let _host = atm_install_state::ipc::acquire(&docs_root).expect("take the host mutex");
         let run = atm_with(&f.root, &args, &[TEST_MODE]);
         assert_eq!(run.code, 5, "{}{}", run.stdout, run.stderr);
         assert_eq!(run.json()["error"]["code"], "ATM_ADMISSION_CONFLICT");

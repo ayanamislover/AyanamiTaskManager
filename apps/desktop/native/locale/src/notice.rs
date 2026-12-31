@@ -41,21 +41,15 @@ pub fn first_run(n: &Path, had_data: impl FnOnce() -> bool) -> io::Result<FirstR
     }
 }
 
-/// `pending` 的条件：生效语言来自系统且是英文，并且有过数据或数据是从 2.x 转换来的。
+/// `pending` 的条件：生效语言来自系统且是英文，并且有过数据。
 /// `hadData` 缺失（文件被手工改过）按有过数据处理。
-pub fn eligible(resolved: Resolved, had_data: Option<bool>, converted: bool) -> bool {
-    resolved.source == Source::System
-        && resolved.lang == Lang::En
-        && (had_data.unwrap_or(true) || converted)
+pub fn eligible(resolved: Resolved, had_data: Option<bool>) -> bool {
+    resolved.source == Source::System && resolved.lang == Lang::En && had_data.unwrap_or(true)
 }
 
-/// 第二步：第一次进入 `Serving` 时。`converted` 是当前清单的 `source_root` 不为空（只有 2.x 转换会写它）。
+/// 第二步：第一次进入 `Serving` 时。
 /// 返回定下来的（或早已定下的）记录；偏好文件不在或读不懂时返回 `None`，什么都不写。
-pub fn settle_notice(
-    n: &Path,
-    resolved: Resolved,
-    converted: bool,
-) -> io::Result<Option<LanguageNotice>> {
+pub fn settle_notice(n: &Path, resolved: Resolved) -> io::Result<Option<LanguageNotice>> {
     let PrefsRead::Present(mut prefs) = read_prefs(n) else {
         return Ok(None);
     };
@@ -64,7 +58,7 @@ pub fn settle_notice(
         // 已经定过，或文件里没有这一项（用户在文件读不懂时选过语言，重写的文件不带它）：不改。
         other => return Ok(other),
     }
-    let notice = if eligible(resolved, prefs.had_data(), converted) {
+    let notice = if eligible(resolved, prefs.had_data()) {
         LanguageNotice::Pending
     } else {
         LanguageNotice::None
@@ -143,7 +137,7 @@ mod tests {
         let n = scratch("corrupt");
         std::fs::write(n.join(PREFERENCES_FILE), "{ not json").unwrap();
         assert_eq!(first_run(&n, || true).unwrap(), FirstRun::Unreadable);
-        assert_eq!(settle_notice(&n, SYSTEM_EN, true).unwrap(), None);
+        assert_eq!(settle_notice(&n, SYSTEM_EN).unwrap(), None);
         assert_eq!(acknowledge_notice(&n).unwrap(), None);
         assert_eq!(
             std::fs::read_to_string(n.join(PREFERENCES_FILE)).unwrap(),
@@ -166,13 +160,12 @@ mod tests {
             source: Source::Preference,
             ..SYSTEM_EN
         };
-        assert!(eligible(SYSTEM_EN, Some(true), false));
-        assert!(eligible(SYSTEM_EN, Some(false), true), "converted from 2.x");
-        assert!(eligible(SYSTEM_EN, None, false), "unknown counts as data");
-        assert!(!eligible(SYSTEM_EN, Some(false), false), "a fresh install");
-        assert!(!eligible(zh, Some(true), true), "a Chinese system");
-        assert!(!eligible(pinned, Some(true), true), "ATM_LANG pinned");
-        assert!(!eligible(chosen, Some(true), true), "an explicit choice");
+        assert!(eligible(SYSTEM_EN, Some(true)));
+        assert!(eligible(SYSTEM_EN, None), "unknown counts as data");
+        assert!(!eligible(SYSTEM_EN, Some(false)), "a fresh install");
+        assert!(!eligible(zh, Some(true)), "a Chinese system");
+        assert!(!eligible(pinned, Some(true)), "ATM_LANG pinned");
+        assert!(!eligible(chosen, Some(true)), "an explicit choice");
     }
 
     #[test]
@@ -185,7 +178,7 @@ mod tests {
             "nothing decided before serving"
         );
         assert_eq!(
-            settle_notice(&n, SYSTEM_EN, false).unwrap(),
+            settle_notice(&n, SYSTEM_EN).unwrap(),
             Some(LanguageNotice::Pending)
         );
         // 再次进入 Serving（重启）不改：处理之前一直是 pending。
@@ -194,12 +187,12 @@ mod tests {
             ..SYSTEM_EN
         };
         assert_eq!(
-            settle_notice(&n, zh, false).unwrap(),
+            settle_notice(&n, zh).unwrap(),
             Some(LanguageNotice::Pending)
         );
         assert_eq!(acknowledge_notice(&n).unwrap(), Some(LanguageNotice::Done));
         assert_eq!(
-            settle_notice(&n, SYSTEM_EN, true).unwrap(),
+            settle_notice(&n, SYSTEM_EN).unwrap(),
             Some(LanguageNotice::Done)
         );
         // 偏好与 hadData 原样保留。
@@ -217,7 +210,7 @@ mod tests {
         let n = scratch("fresh");
         first_run(&n, || false).unwrap();
         assert_eq!(
-            settle_notice(&n, SYSTEM_EN, false).unwrap(),
+            settle_notice(&n, SYSTEM_EN).unwrap(),
             Some(LanguageNotice::None)
         );
         assert_eq!(current_notice(&n), Some(LanguageNotice::None));
