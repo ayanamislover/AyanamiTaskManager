@@ -1254,16 +1254,12 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
                 .detail("op_id", op.as_str())
                 .detail("restored_generation", generation));
             }
-            Verdict::Conflict { reason, .. } => {
-                let mut e = DomainError::new(
+            Verdict::Conflict { .. } => {
+                return Err(DomainError::new(
                     ErrorCode::IDEMPOTENCY_CONFLICT,
                     "这个 op_id 已经用于另一个不同的 begin：重试原请求请原样重发，新请求换一个新的 op_id",
                 )
-                .detail("op_id", op.as_str());
-                if let Some(code) = reason.code() {
-                    e = e.detail("reason", code);
-                }
-                return Err(e);
+                .detail("op_id", op.as_str()));
             }
         }
     }

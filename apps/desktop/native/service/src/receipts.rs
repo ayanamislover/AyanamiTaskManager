@@ -103,7 +103,6 @@ impl Ns {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub receipt_id: i64,
-    pub ns_kind: Option<String>,
     pub ns_id: Option<String>,
     pub operation: String,
     pub fingerprint: String,
@@ -175,18 +174,17 @@ pub enum Verdict {
 }
 
 /// 2.x 转换来的行没有可比的指纹：有几种 operation 的旧指纹与现在的恰好相同，也不算同一个请求。
-const COLUMNS: &str = "receipt_id, ns_kind, ns_id, operation,
+const COLUMNS: &str = "receipt_id, ns_id, operation,
     CASE fp_family WHEN 'canon-v2' THEN fingerprint ELSE '' END, receipt_json, tombstoned_by_gen";
 
 fn row(r: &rusqlite::Row<'_>, via: Option<&str>, exact: bool) -> rusqlite::Result<Candidate> {
     Ok(Candidate {
         receipt_id: r.get(0)?,
-        ns_kind: r.get(1)?,
-        ns_id: r.get(2)?,
-        operation: r.get(3)?,
-        fingerprint: r.get(4)?,
-        receipt_json: r.get(5)?,
-        tombstoned_by_gen: r.get(6)?,
+        ns_id: r.get(1)?,
+        operation: r.get(2)?,
+        fingerprint: r.get(3)?,
+        receipt_json: r.get(4)?,
+        tombstoned_by_gen: r.get(5)?,
         via_session: via.map(str::to_owned),
         exact,
     })
