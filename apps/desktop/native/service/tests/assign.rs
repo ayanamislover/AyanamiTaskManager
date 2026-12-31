@@ -4,6 +4,8 @@
 mod support;
 
 use atm_domain::error::ErrorCode;
+use atm_domain::evidence::{Evidence, EvidenceKind};
+use atm_domain::gate::ChecklistStatus;
 use atm_domain::work::Operation;
 use atm_service::memory::ProgressRequest;
 use atm_service::read::{BriefRequest, ReconcileRequest, TaskListRequest};
@@ -11,7 +13,8 @@ use atm_service::session::{BeginRequest, EndRequest, Outcome, ProjectSelector};
 use atm_service::sites;
 use atm_service::ui::WorkItemFilter;
 use atm_service::work::{
-    AssignRequest, Carried, CreateItem, GitFacts, PatchItem, ReplyRequest, ShelveRequest,
+    AssignRequest, Carried, ChecklistBatch, ChecklistChange, ChecklistRef, CompleteChecklist,
+    CreateItem, GitFacts, NewChecklist, PatchItem, ReplyRequest, ShelveRequest,
 };
 use atm_service::write::Written;
 use atm_store::sync::apply::{self, Ctx, Incoming};
@@ -698,6 +701,22 @@ fn end(w: &World, session: &str) -> Written {
     end_saying(w, session, "先到这", &[])
 }
 
+/// 收工，领取放不放由调用方定。
+fn leave(w: &World, session: &str, outcome: Outcome, release_claims: bool) {
+    let req = EndRequest {
+        outcome,
+        summary: "先到这".into(),
+        next: vec!["接着做".into()],
+        release_claims,
+        retirement_reason: (outcome == Outcome::Retired).then(|| "CONTEXT_COMPACTED".into()),
+        git: None,
+        code: None,
+    };
+    w.svc
+        .end_session(&agent(), &w.target(Some(session)), req)
+        .unwrap();
+}
+
 fn end_saying(w: &World, session: &str, summary: &str, next: &[&str]) -> Written {
     w.svc
         .end_session(
@@ -987,7 +1006,7 @@ fn a_task_handed_over_comes_off_the_shelf_of_the_other_computer() {
 /// 进度才算接着做了（4.0 整栈评审第 3 轮 R3-1）。
 #[test]
 fn a_note_on_a_subtask_leaves_its_shelved_parent_alone() {
-    for how in ["shelve", "end", "work"] {
+    for how in ["shelve", "end", "keep", "retire", "work"] {
         let p2 = pair(&format!("as-parent-{how}"));
         let s = begin(&p2.a, "claude");
         let parent = p2.a.task("整条线");
@@ -1016,6 +1035,8 @@ fn a_note_on_a_subtask_leaves_its_shelved_parent_alone() {
         match how {
             "shelve" => shelve(&child, Some(&s), Some("等发版")),
             "end" => drop(end(&p2.a, &s)),
+            "keep" => leave(&p2.a, &s, Outcome::Paused, false),
+            "retire" => leave(&p2.a, &s, Outcome::Retired, false),
             _ => say(&p2.a, &s, &child, "接着做了一段"),
         }
         p2.sync();
@@ -1029,6 +1050,71 @@ fn a_note_on_a_subtask_leaves_its_shelved_parent_alone() {
                 i64::from(how != "work"),
                 "{how}"
             );
+        }
+    }
+}
+
+/// 上层在另一台搁置了，这边还不知道、动了下面的任务：和一台电脑上一样，记进度、勾检查项、用户回复都把上层带回来，做完、
+/// 收工不会（4.0 整栈评审第 4 轮 R4-1，与随机对照里找到的几条）。
+#[test]
+fn work_on_a_subtask_brings_back_a_parent_shelved_on_the_other_computer() {
+    let table = [
+        (0, "progress", 0),
+        (26, "ticks the checklist", 0),
+        (13, "user replies", 0),
+        (14, "complete with a note", 1),
+        (15, "complete, ticking its checklist", 1),
+        (30, "ends, begins again", 1),
+        (31, "ends keeping its claims, begins again", 1),
+    ];
+    for (what, name, stays) in table {
+        let p2 = pair(&format!("as-above-{what}"));
+        let mut s = begin(&p2.a, "claude");
+        let parent = p2.a.task("整条线");
+        let child = CreateItem {
+            parent_key: Some(parent.clone()),
+            checklist: vec![
+                NewChecklist {
+                    title: "一项".into(),
+                    evidence_required: false,
+                    weight: None,
+                };
+                usize::from(matches!(what, 15 | 26))
+            ],
+            ..item("在做的")
+        };
+        // 还有一个没做的，免得做完唯一的子任务把上层也收掉。
+        let other = CreateItem {
+            parent_key: Some(parent.clone()),
+            ..item("还没做的")
+        };
+        let made =
+            p2.a.create_as(&agent(), Some(&s), vec![child, other])
+                .unwrap();
+        let mut keys = vec![made.result["items"][0]["key"].as_str().unwrap().to_owned()];
+        patch(&p2.a, &s, p(&keys[0], Operation::Start));
+        p2.sync();
+        let req = ShelveRequest {
+            task_key: parent.clone(),
+            shelve: true,
+            until: Some("2099-01-01".into()),
+            note: None,
+        };
+        p2.b.svc
+            .shelve_work_item(&user(), &p2.b.target(None), req)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let step = usize::from(what == 31);
+        let did = act(&p2.a, &mut s, "claude", &mut keys, (step, 0, what)).unwrap();
+        assert_eq!(did, name);
+        p2.sync();
+        p2.sync();
+        for w in [&p2.a, &p2.b] {
+            let id = w.col(&parent, "id").to_string().replace('"', "'");
+            let left = w.count(&format!(
+                "SELECT count(*) FROM work_item_shelf WHERE state = 'SHELVED' AND until = '2099-01-01' AND work_item_id = {id}"
+            ));
+            assert_eq!(left, stays, "{name}");
         }
     }
 }
@@ -1721,15 +1807,15 @@ fn the_first_computer_creates_as_before() {
     }
 }
 
-/// 一步操作：哪台（一台电脑上就是哪个会话）、动哪个任务、做什么。
+/// 一步操作：哪台（一台电脑上就是哪个会话）、动 `keys` 里哪个任务、做什么。
 fn act(
     w: &World,
     session: &mut String,
     agent_id: &str,
-    key: &str,
-    step: usize,
-    what: u64,
+    keys: &mut Vec<String>,
+    (step, which, what): (usize, usize, u64),
 ) -> Result<&'static str, atm_domain::error::DomainError> {
+    let key = &keys[which].clone();
     let by = |item: PatchItem| w.patch_as(&agent(), Some(session.as_str()), vec![item]);
     let said = |operation: Operation| PatchItem {
         note: Some(format!("说明 {step}")),
@@ -1796,9 +1882,25 @@ fn act(
             )?;
             "user replies"
         }
-        14 | 15 => {
+        14 => {
             by(said(Operation::Complete))?;
             "complete with a note"
+        }
+        15 => {
+            let id = w.col(key, "id").to_string().replace('"', "'");
+            let items = w.count(&format!(
+                "SELECT count(*) FROM checklist_items WHERE work_item_id = {id}"
+            ));
+            let ticks = (1..=usize::try_from(items).unwrap()).map(|n| CompleteChecklist {
+                item: ChecklistRef::Index(n),
+                status: ChecklistStatus::Done,
+                evidence: None,
+            });
+            by(PatchItem {
+                checklist: Some(ticks.collect()),
+                ..p(key, Operation::Complete)
+            })?;
+            "complete, ticking its checklist"
         }
         16 => {
             by(p(key, Operation::Reopen).version(w.version(key)))?;
@@ -1814,16 +1916,94 @@ fn act(
             by(p(key, Operation::Cancel).version(w.version(key)))?;
             "cancel"
         }
+        19 => {
+            let item = CreateItem {
+                parent_key: Some(key.clone()),
+                ..item(&format!("新任务 {step}"))
+            };
+            let made = w.create_as(&agent(), Some(session), vec![item])?;
+            keys.push(made.result["items"][0]["key"].as_str().unwrap().into());
+            "create a child"
+        }
+        20 => {
+            let mut item = p(key, Operation::Edit).version(w.version(key));
+            item.edit.parent_key = Some((which != 3).then(|| keys[3].clone()));
+            by(item)?;
+            "move under another"
+        }
+        21 => {
+            by(p(key, Operation::Claim))?;
+            "claim"
+        }
+        22 => {
+            by(said(Operation::Verify))?;
+            "verify with a note"
+        }
+        23 => {
+            by(wait(key, Operation::WaitAgent, "等另一个任务"))?;
+            "wait_agent"
+        }
+        24 => {
+            by(p(key, Operation::Ready))?;
+            "ready"
+        }
+        25 => {
+            let mut said = ProgressRequest::task(key, format!("进度 {step}"));
+            said.percent = Some(f64::from(u32::try_from(step).unwrap()) * 5.0);
+            said.evidence = vec![Evidence::Item {
+                kind: EvidenceKind::TestResult,
+                value: "测试过了".into(),
+                note: None,
+            }];
+            w.svc
+                .add_progress(&agent(), &w.target(Some(session)), said)?;
+            "progress with a number"
+        }
+        26 | 27 => {
+            let id = w.scalar(&format!(
+                "SELECT coalesce(max(id), '') FROM checklist_items WHERE work_item_id = '{}'",
+                w.col(key, "id").as_str().unwrap()
+            ));
+            let done = w.scalar(
+                &format!(
+                    "SELECT count(*) FROM checklist_items WHERE id = {id} AND status = 'DONE'"
+                )
+                .replace('"', "'"),
+            );
+            let status = if done == 1 {
+                ChecklistStatus::Todo
+            } else {
+                ChecklistStatus::Done
+            };
+            let req = ChecklistBatch {
+                task_key: key.clone(),
+                expected_version: Some(w.version(key)),
+                items: vec![ChecklistChange {
+                    checklist_id: id.as_str().unwrap().into(),
+                    status,
+                    evidence: None,
+                }],
+                note: None,
+            };
+            w.svc
+                .update_checklist_batch(&agent(), &w.target(Some(session)), req)?;
+            "ticks the checklist"
+        }
         _ => {
-            end(w, session);
+            let keeps = step % 2 == 1;
+            leave(w, session, Outcome::Paused, !keeps);
             *session = begin(w, agent_id);
-            "end and begin"
+            if keeps {
+                "ends keeping its claims, begins again"
+            } else {
+                "ends, begins again"
+            }
         }
     })
 }
 
-/// 同一串操作，在两台连着的电脑上轮流做、和在一台电脑上做，每一步之后搁置着的任务都一样。规则在触发器、服务层和同步的
-/// 应用器三处，靠这一条对齐，不靠一种情况一条用例。
+/// 同一串操作，在两台连着的电脑上轮流做、和在一台电脑上做，搁置着的任务都一样：一半的局每步都同步，另一半时断时连，
+/// 每次连上之后比。规则在触发器、服务层和同步的应用器三处，靠这一条对齐，不靠一种情况一条用例。
 #[test]
 fn shelving_on_two_computers_behaves_like_on_one() {
     let runs = std::env::var("ATM_SHELF_RUNS").map_or(6, |n| n.parse().unwrap());
@@ -1836,12 +2016,12 @@ fn shelving_on_two_computers_behaves_like_on_one() {
     };
     let shelf = |w: &World| {
         w.scalar(
-            "SELECT json_group_array(json_array(w.local_no, s.source, s.until)) FROM work_item_shelf s
+            "SELECT json_group_array(json_array(w.title, s.source, s.until)) FROM work_item_shelf s
                JOIN work_items w ON w.project_id = s.project_id AND w.id = s.work_item_id WHERE s.state = 'SHELVED'",
         )
     };
     let status = |w: &World| {
-        w.scalar("SELECT json_group_array(status) FROM (SELECT status FROM work_items ORDER BY local_no)")
+        w.scalar("SELECT json_group_array(title || status) FROM (SELECT title, status FROM work_items ORDER BY title)")
     };
     let sorted = |v: Value| {
         let mut rows: Vec<String> = serde_json::from_str::<Vec<Value>>(v.as_str().unwrap())
@@ -1858,31 +2038,38 @@ fn shelving_on_two_computers_behaves_like_on_one() {
         let one = world("shelf-one");
         let grow = |w: &World| -> Vec<String> {
             let mut keys: Vec<String> = Vec::new();
-            for parent in [None, Some(0), Some(0), Some(1)] {
+            for (i, parent) in [None, Some(0), Some(0), Some(1)].into_iter().enumerate() {
                 let item = CreateItem {
                     parent_key: parent.map(|i: usize| keys[i].clone()),
-                    ..item("任务")
+                    checklist: vec![
+                        NewChecklist {
+                            title: "一项".into(),
+                            evidence_required: false,
+                            weight: None,
+                        };
+                        usize::from(i >= 2)
+                    ],
+                    ..item(&format!("任务 {i}"))
                 };
                 let r = w.create_as(&agent(), Some("S1"), vec![item]).unwrap();
                 keys.push(r.result["items"][0]["key"].as_str().unwrap().to_owned());
             }
             keys
         };
-        let keys = grow(&two.a);
-        assert_eq!(grow(&one), keys);
+        let (mut keys, mut own) = (grow(&two.a), grow(&one));
         two.sync();
         let who = ["claude", "codex"];
         let mut here = [begin(&two.a, who[0]), begin(&two.b, who[1])];
         let mut alone = [begin(&one, who[0]), begin(&one, who[1])];
         two.sync();
         let mut story = Vec::new();
-        for step in 0..16 {
+        for step in 0..18 {
             std::thread::sleep(std::time::Duration::from_millis(3));
-            let (me, key, what) = (
-                usize::from(roll(2) == 1),
-                &keys[usize::try_from(roll(4)).unwrap()],
-                roll(20),
-            );
+            let me = usize::from(roll(2) == 1);
+            let which = usize::try_from(roll(own.len() as u64)).unwrap();
+            let what = roll(30);
+            // 只在建项目的那台建任务，两边的 key 才一样。
+            let me = if what == 19 { 0 } else { me };
             // 搁置跳过在线会话正领着的任务，回复按提问的会话在不在线放回去；另一台的会话在不在线这台看不见，它领着东西时
             // 不比这两样。
             let other = &alone[1 - me];
@@ -1893,15 +2080,24 @@ fn shelving_on_two_computers_behaves_like_on_one() {
             {
                 continue;
             }
+            // 做什么取决于看得见什么的（整条线里有哪些、哪些做完了、搁置着没有）先连上再做，不然两边本来就不该一样。
+            let depends = matches!(what, 7 | 14 | 15 | 18..=20);
+            if depends {
+                two.sync();
+                two.sync();
+            }
             let w = if me == 0 { &two.a } else { &two.b };
-            let there = act(w, &mut here[me], who[me], key, step, what);
-            let single = act(&one, &mut alone[me], who[me], key, step, what);
-            two.sync();
-            two.sync();
+            let there = act(w, &mut here[me], who[me], &mut keys, (step, which, what));
+            let single = act(&one, &mut alone[me], who[me], &mut own, (step, which, what));
+            let connected = run % 2 == 0 || depends || roll(3) == 0;
+            if connected {
+                two.sync();
+                two.sync();
+            }
             match (&there, &single) {
                 (Ok(name), Ok(_)) => {
                     done += 1;
-                    story.push(format!("{step}: {me} {name} {key}"));
+                    story.push(format!("{step}: {me} {name} #{which}"));
                 }
                 (Err(_), Err(_)) => {
                     refused += 1;
@@ -1913,13 +2109,16 @@ fn shelving_on_two_computers_behaves_like_on_one() {
                     break;
                 }
             }
-            let want = sorted(shelf(&one));
-            for (name, w) in [("A", &two.a), ("B", &two.b)] {
-                assert_eq!(sorted(shelf(w)), want, "run {run}, {name}: {story:#?}");
+            if !connected {
+                continue;
             }
             // 没看过的回复只留在收到的那台，另一台会照样收掉做完的上层：状态不同了，之后就没得比。
             if status(&two.a) != status(&one) {
                 break;
+            }
+            let want = sorted(shelf(&one));
+            for (name, w) in [("A", &two.a), ("B", &two.b)] {
+                assert_eq!(sorted(shelf(w)), want, "run {run}, {name}: {story:#?}");
             }
         }
     }
