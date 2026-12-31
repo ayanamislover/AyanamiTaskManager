@@ -658,6 +658,16 @@ fn u3_guesses_succeed_directly_or_after_one_fix() {
         .iter()
         .map(|v| v.as_str().unwrap().to_owned())
         .collect();
+    // 新目录里先想好了项目代码：照 fix 不带 project 再来一次，就按目录建好。
+    let cwd = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("fix-u3-new");
+    let _ = std::fs::remove_dir_all(&cwd);
+    std::fs::create_dir_all(&cwd).unwrap();
+    let begun = guess(
+        &w,
+        "atm_begin",
+        json!({"agent_id": "claude-code", "cwd": cwd, "project": "NOPE", "allow_project_create": true}),
+    );
+    assert_eq!(begun["project_created"], json!(true), "{begun}");
     // 参数名猜法：key、content、details、work_item_key；枚举大小写。
     guess(&w, "atm_task_get", json!({"project": w.project, "key": a}));
     // 展示上限猜大了：fix.call 是夹到上限的同一调用。

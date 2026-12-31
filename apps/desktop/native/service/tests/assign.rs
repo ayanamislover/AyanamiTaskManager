@@ -363,6 +363,17 @@ fn an_unstarted_task_only_gets_the_owner() {
     assert!(on_b["next"].to_string().contains(&newer));
     assert_eq!(on_b["assigned"][0]["note"], "在那台上装了工具链");
     assert_eq!(on_b["ready"], 3);
+    // 前置没做完的不算能开工。
+    p2.b.create_as(
+        &agent(),
+        Some(&sb),
+        vec![atm_service::work::CreateItem {
+            depends_on: vec![newer],
+            ..item("要等更新的")
+        }],
+    )
+    .unwrap();
+    assert_eq!(brief(&p2.b, &sb)["ready"], 3);
 }
 
 /// 从窗口交往往不写说明：沿用最后写的那条进度，不拿套话盖住它。开工前、开工后看到的都是原话。
@@ -673,8 +684,9 @@ fn another_agent_takes_over_ahead_of_its_own_old_tasks() {
         let sb = begin(&p2.b, who);
         let b = brief(&p2.b, &sb);
         assert_eq!(b["next"][0], k.as_str(), "{who} {b}");
-        assert_eq!(b["stale"][0]["key"], k.as_str(), "{who} {b}");
         assert_eq!(b["assigned"][0]["key"], k.as_str(), "{who} {b}");
+        // 交来的只在 `assigned` 里，`stale` 留给旧账。
+        assert_eq!(listed(&b, &k), ["next"], "{who} {b}");
     }
     let sx = begin(&p2.b, "codex");
     patch(&p2.b, &sx, p(&k, Operation::Start));

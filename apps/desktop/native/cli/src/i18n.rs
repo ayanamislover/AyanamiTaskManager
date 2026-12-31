@@ -741,17 +741,28 @@ pub const KEEPALIVE_USER_QUIT: Text = Text::new(
     ),
 );
 
+const RESTORE_HINT: Text = Text::new(
+    "。退出 ATM 后用 atm recover --offline --list 看有哪些备份可用",
+    ". Quit ATM, then run atm recover --offline --list to see the usable backups",
+);
+
 pub fn doctor_quick_check_failed(result: &str) -> String {
     match current() {
-        Lang::ZhCn => format!("整库完整性检查没有通过：{result}"),
-        Lang::En => format!("The database integrity check failed: {result}"),
+        Lang::ZhCn => format!("整库完整性检查没有通过：{result}{}", RESTORE_HINT.get()),
+        Lang::En => format!(
+            "The database integrity check failed: {result}{}",
+            RESTORE_HINT.get()
+        ),
     }
 }
 
 pub fn doctor_database_unopenable(error: &str) -> String {
     match current() {
-        Lang::ZhCn => format!("整库打不开：{error}"),
-        Lang::En => format!("The database can't be opened: {error}"),
+        Lang::ZhCn => format!("整库打不开：{error}{}", RESTORE_HINT.get()),
+        Lang::En => format!(
+            "The database can't be opened: {error}{}",
+            RESTORE_HINT.get()
+        ),
     }
 }
 
