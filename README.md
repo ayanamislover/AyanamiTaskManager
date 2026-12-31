@@ -2,12 +2,13 @@
   <img src="./logo.png" width="128" alt="AyanamiTaskManager logo" />
   <h1>绫波任务管理器</h1>
   <p><strong>让 Codex、Claude、Kimi 与每一次开发 Session，共享同一份可信项目事实。</strong></p>
-  <p>Local-first tasks, handoffs and shared knowledge for AI agents on Windows.</p>
+  <p>Local-first tasks, handoffs and shared knowledge for AI agents on Windows and Mac.</p>
 
   <p>
     <a href="https://github.com/ayanamislover/AyanamiTaskManager/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ayanamislover/AyanamiTaskManager?style=flat-square&label=stable&color=7c5ce7" /></a>
     <a href="https://github.com/ayanamislover/AyanamiTaskManager/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ayanamislover/AyanamiTaskManager/actions/workflows/ci.yml/badge.svg?branch=main" /></a>
     <img alt="Windows" src="https://img.shields.io/badge/Windows-10%20%2F%2011-2d2838?style=flat-square" />
+    <img alt="macOS" src="https://img.shields.io/badge/macOS-13%2B-2d2838?style=flat-square" />
     <a href="./LICENSE"><img alt="AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-7c5ce7?style=flat-square" /></a>
   </p>
 
