@@ -75,11 +75,12 @@ fn world(name: &str) -> World {
     let backup = create_backup(&store, &layout.root.join("backups"), "MANUAL", T1)
         .unwrap()
         .id;
-    // 本机钥匙（不在备份里）与运行留下的临时目录。
-    let vault = layout.data().join("vault");
-    std::fs::create_dir_all(vault.join("runs")).unwrap();
-    std::fs::write(vault.join("runs").join("left"), "x").unwrap();
-    std::fs::write(vault.join("keyring.dpapi"), "sealed keys").unwrap();
+    // 这台电脑自己的，不在备份里。
+    for file in OWN {
+        let path = layout.data().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, file).unwrap();
+    }
     // 备份点之后：撤销了密钥库授权；又处理了一条手机命令、收了一个派单请求、游标前进，附件也变了。
     store
         .write(|tx| {
@@ -140,14 +141,20 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
-/// 恢复后本机钥匙还在，备份之后撤销的项目授权不会回来（密钥库规格 §13）。
-fn keys_stay_and_access_does_not_return(data: &Path, c: &Connection) {
-    let vault = data.join("vault");
-    assert_eq!(
-        std::fs::read_to_string(vault.join("keyring.dpapi")).unwrap(),
-        "sealed keys"
-    );
-    assert!(!vault.join("runs").exists());
+/// `data\` 里不进备份的：密钥库的钥匙、多台电脑同步的凭据、当主机时的中继库（连同它的 `-wal`）、派单日志。
+const OWN: [&str; 5] = [
+    "vault/keyring.dpapi",
+    "sync/secrets.dpapi.json",
+    "sync/lan-relay.sqlite",
+    "sync/lan-relay.sqlite-wal",
+    "dispatch/logs/run.jsonl",
+];
+
+/// 恢复后这台电脑自己的那些还在原处，备份之后撤销的项目授权不会回来（密钥库规格 §13）。
+fn own_files_stay_and_access_does_not_return(data: &Path, c: &Connection) {
+    for file in OWN {
+        assert_eq!(std::fs::read_to_string(data.join(file)).unwrap(), file);
+    }
     assert_eq!(
         strings(
             c,
@@ -166,16 +173,13 @@ fn a_readable_store_is_recovered_with_its_ledgers() {
     let before = tree(&w.layout.data());
     let r = recover::recover(&w.layout, &w.backup, options()).unwrap();
     assert!(!r.ledgers_lost);
-    // 原来的整代（库、-wal 与附件）原样进了隔离区。-shm 是共享内存索引，只读打开也会改写，不算数据。
+    // 换下来的库（连同 -wal）与附件原样进了隔离区。-shm 是共享内存索引，只读打开也会改写，不算数据。
     let data_files = |t: BTreeMap<String, Vec<u8>>| -> BTreeMap<String, Vec<u8>> {
         t.into_iter()
-            .filter(|(k, _)| !k.ends_with("-shm"))
+            .filter(|(k, _)| !k.ends_with("-shm") && !OWN.contains(&&*k.replace('\\', "/")))
             .collect()
     };
-    assert_eq!(
-        data_files(tree(&r.quarantine.join("data"))),
-        data_files(before)
-    );
+    assert!(data_files(tree(&r.quarantine.join("data"))) == data_files(before));
     let data = w.layout.data();
     assert_eq!(
         std::fs::read_to_string(data.join("artifacts/PA/a.txt")).unwrap(),
@@ -187,7 +191,7 @@ fn a_readable_store_is_recovered_with_its_ledgers() {
     assert!(w.layout.runtime().join(recover::MARKER).is_file());
 
     let c = open(&w.layout);
-    keys_stay_and_access_does_not_return(&data, &c);
+    own_files_stay_and_access_does_not_return(&data, &c);
     // 账本：已处理的命令与派单请求取并集，游标保留当前的，水位取较新的。
     assert_eq!(
         strings(&c, "SELECT command_id FROM sync_processed ORDER BY ord"),
@@ -298,7 +302,7 @@ fn a_corrupt_store_is_recovered_and_the_ledgers_are_marked_lost() {
         "the corrupt generation is kept as it was"
     );
     let c = open(&w.layout);
-    keys_stay_and_access_does_not_return(&w.layout.data(), &c);
+    own_files_stay_and_access_does_not_return(&w.layout.data(), &c);
     assert_eq!(
         strings(&c, "SELECT command_id FROM sync_processed ORDER BY ord"),
         ["cmd-1"]

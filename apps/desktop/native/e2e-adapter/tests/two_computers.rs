@@ -90,6 +90,14 @@ impl Computer {
         self.user("GET", "/api/v1/desk/status", None)
     }
 
+    /// 做一份整库备份，返回它的 id。
+    fn backup(&self) -> String {
+        let (status, body) =
+            request(self.port, "POST", "/api/v1/backups", Some(json!({}))).unwrap();
+        assert_eq!(status, 201, "{body}");
+        body["id"].as_str().unwrap().to_owned()
+    }
+
     /// 「待上传」为 0：写下的都已经在另一台的磁盘上了，可以关机。
     fn wait_uploaded(&self) {
         wait(&format!("{} has uploaded", self.name), || {
@@ -192,8 +200,8 @@ fn terminal(cwd: &Path, command: &str) {
     );
 }
 
-fn dir() -> PathBuf {
-    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("two-computers");
+fn dir(name: &str) -> PathBuf {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -201,7 +209,7 @@ fn dir() -> PathBuf {
 
 #[test]
 fn a_task_started_on_the_pc_is_finished_on_the_mac_while_the_pc_is_off() {
-    let d = dir();
+    let d = dir("two-computers");
     let mut pc = Computer::new(&d, "PC");
     let mac = Computer::new(&d, "Mac mini");
 
@@ -388,4 +396,55 @@ fn a_task_started_on_the_pc_is_finished_on_the_mac_while_the_pc_is_off() {
         assert_eq!(git(place, &["ls-files"]), "new.txt\n");
         assert!(place.join(".ayanami-task/project.json").exists());
     }
+}
+
+/// 当主机的那台库坏了，从备份恢复：不用重新配对。备份之后的任务从另一台补回来，两边之后写的照样互通，编号不重。
+#[test]
+fn a_host_recovered_from_a_backup_goes_on_with_the_other_computer() {
+    let d = dir("recovered-host");
+    let pc = Computer::new(&d, "PC");
+    let mut mac = Computer::new(&d, "Mac mini");
+    let create = |on: &Computer, title: &str| {
+        let src = d.join(format!("{} src", on.name)).join("shop");
+        std::fs::create_dir_all(&src).unwrap();
+        let mut agent = on.agent("claude-code");
+        let mut args = json!({ "cwd": src, "allow_project_create": true });
+        if on.name == "Mac mini" {
+            args["project"] = json!("SHOP");
+        }
+        let begun = ok(&mut agent, "atm_begin", args);
+        let items = json!([{ "title": title }]);
+        let args = json!({ "session": begun["session"], "items": items });
+        let made = ok(&mut agent, "atm_task_create", args);
+        made["refs"]["1"].as_str().unwrap().to_owned()
+    };
+    let first = create(&pc, "一");
+    let hosted = mac.user("POST", "/api/v1/desk/host", Some(json!({})));
+    pc.user(
+        "POST",
+        "/api/v1/desk/connect",
+        Some(json!({ "address": format!("127.0.0.1:{}", hosted["port"]), "code": hosted["code"] })),
+    );
+    wait("the Mac has the task", || mac.task(&first).is_some());
+    let backup = mac.backup();
+    let lost = create(&mac, "备份之后");
+    wait("the PC has the later task", || pc.task(&lost).is_some());
+
+    mac.power_off();
+    let layout = atm_store::publication::Layout::new(&mac.root);
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(layout.data().join(format!("atm.sqlite{suffix}")));
+    }
+    std::fs::write(layout.database(), b"not a database").unwrap();
+    let at = "2026-12-31T00:00:00.000Z";
+    let options = atm_store::recover::RecoverOptions { at, pin_until: at };
+    atm_store::recover::recover(&layout, &backup, options).unwrap();
+    mac.power_on();
+
+    let fresh = create(&mac, "恢复之后");
+    assert!(![&first, &lost].contains(&&fresh), "{fresh}");
+    wait("the lost task is back on the Mac", || {
+        mac.task(&lost).is_some()
+    });
+    wait("the PC has the new task", || pc.task(&fresh).is_some());
 }

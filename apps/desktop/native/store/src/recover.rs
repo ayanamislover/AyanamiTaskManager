@@ -14,8 +14,8 @@
 //!    同步游标置空（走游标救援）。
 //! 5. 在暂存的库上收尾：换新 `instance_epoch`（所有游标失效）、电脑间同步换一条新的流、编号接着当前库往下取（当前库读不了
 //!    就整段跳过 [`NUMBER_GAP`] 个）、合并账本、把选中的备份登记并固定（A4）。
-//! 6. 当前的 `N\data\`（库、`-wal`、`-shm`、附件，整代）移进 `N\quarantine\<generation>-<时刻>-recover\data\`，
-//!    暂存的 `data\` 换进来。两步都按「目标已在就跳过」写，续做是幂等的。
+//! 6. 当前的 `N\data\` 移进 `N\quarantine\<generation>-<时刻>-recover\data\`，暂存的 `data\` 换进来，再把不属于备份的那些
+//!    （密钥库钥匙、同步凭据、中继库、派单日志）挪回来（[`carry_over`]）。每一步都按「目标已在就跳过」写，续做是幂等的。
 //! 7. 写下标记 `N\runtime\recovered.json`，删意图与暂存目录。服务下次启动时看到标记（[`settle`]）：给每个项目和知识库
 //!    推进 scope generation，追加一条 `database.recovered` 全局事件，然后删标记。
 //!
@@ -446,7 +446,6 @@ pub fn recover_with(
         }
         write_intent(layout, &intent)?;
         stage(&checked, &staging)?;
-        keep_vault_keys(&data, &staging.join("data"))?;
         let ledgers = harvest(&layout.database(), &checked.generation);
         intent.ledgers_lost = ledgers.is_none();
         write_intent(layout, &intent)?;
@@ -470,6 +469,9 @@ pub fn recover_with(
     }
     if !data.exists() {
         fs::rename(staging.join("data"), &data)?;
+    }
+    if quarantine.join("data").exists() {
+        carry_over(&quarantine.join("data"), &data)?;
     }
     let _ = fs::remove_dir_all(&staging);
     let generation = own_generation(layout).ok_or_else(|| {
@@ -511,19 +513,14 @@ fn stage(c: &Checked, staging: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 本机的密钥库钥匙（`data/vault/` 下的文件）不在备份里，跟着这台电脑走：复制进恢复后的数据目录，备份里的条目才解得开
-/// （钥匙文件保留全部旧版本）。子目录是运行留下的临时目录，不带。
-fn keep_vault_keys(data: &Path, staged: &Path) -> Result<()> {
-    let from = data.join("vault");
-    if !from.is_dir() {
-        return Ok(());
-    }
-    let to = staged.join("vault");
-    fs::create_dir_all(&to)?;
-    for entry in fs::read_dir(&from)? {
-        let entry = entry?;
-        if entry.file_type()?.is_file() {
-            fs::copy(entry.path(), to.join(entry.file_name()))?;
+/// 备份里只有库和附件，换掉的也只是这两样。`data\` 里其余的都是这台电脑自己的，挪回来接着用：密钥库的钥匙（没有它，备份里的
+/// 条目解不开）、多台电脑同步的凭据、当主机时的中继库、派单日志。
+fn carry_over(old: &Path, data: &Path) -> Result<()> {
+    for entry in fs::read_dir(old)? {
+        let name = entry?.file_name();
+        let text = name.to_string_lossy();
+        if text != ARTIFACTS_DIR && !text.starts_with(DB_FILE) && !data.join(&name).exists() {
+            fs::rename(old.join(&name), data.join(&name))?;
         }
     }
     Ok(())
