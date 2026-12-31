@@ -755,11 +755,12 @@ type Fingerprint = (
 );
 
 fn fingerprint(w: &World) -> Fingerprint {
+    // `sync_touch` 不算：没有代码再读它，触发器遇到第一次写入就自己加一行。
     let counts = w
         .store
         .read(|tx| {
             let names: Vec<String> = tx
-                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%fts%' ORDER BY name")?
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%fts%' AND name <> 'sync_touch' ORDER BY name")?
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             names
@@ -2328,22 +2329,6 @@ fn a_synced_project_or_knowledge_base_cannot_be_restored_by_scope() {
         })
         .unwrap();
     restore_project(&w.store, &b, "PB", &opts(&w)).unwrap();
-    // 知识库还在捕获：恢复写的行留下的外部修改证据（`sync_touch`）在提交前收回，不暂停（评审 R7-P1-03）。
-    let paused = w.store.read(|tx| atm_store::sync::paused(tx)).unwrap();
-    assert!(!paused, "a restore is ATM's own write");
-    // 原有的外部证据（外部工具改过库）不被恢复顺手收走（评审 R8-P2-02）。
-    rusqlite::Connection::open(w.store.path())
-        .unwrap()
-        .execute(
-            "INSERT INTO settings (key, value_json, updated_at) VALUES ('external', '1', ?1)",
-            [T1],
-        )
-        .unwrap();
-    restore_project(&w.store, &b, "PB", &opts(&w)).unwrap();
-    let left: i64 = i(&w, "SELECT count(*) FROM sync_touch", &[]);
-    assert_eq!(left, 1, "the external evidence stays");
-    let paused = w.store.read(|tx| atm_store::sync::paused(tx)).unwrap();
-    assert!(paused);
     restore_project(&w.store, &b, "PA", &opts(&w)).unwrap();
     let n: i64 = i(&w, "SELECT count(*) FROM sync_outbox", &[]);
     assert_eq!(n, 0, "a restore is never captured");

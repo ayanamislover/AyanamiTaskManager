@@ -6,7 +6,7 @@
 //!   上一次删不掉的残留由下一次导出清掉（规格只承诺尽力清理，这三种情形各一条）。
 //! - 整库备份：`vault_*` 随库进备份（值是密文）；`<数据目录>/vault/` 下的 keyring 不在备份目录里。
 //! - 按范围恢复：项目表清单与知识恢复都不含 `vault_`（静态断言）。
-//! - ADR-019 账本捕获：触发器生成器的表清单不含 `vault_`（静态断言）。
+//! - ADR-019 账本捕获：同步的单元清单不含 `vault_`（静态断言）。
 //! - 项目永久删除：有活动运行时拒绝；授权、申请、目录已清的运行删除，目录未清的运行保留；条目不动。
 
 use atm_store::package::{self, ExportOptions, Format, NOT_PACKAGED, PACKAGED_TABLES, STAGING_DIR};
@@ -347,7 +347,6 @@ fn scoped_restore_and_ledger_capture_never_name_a_vault_table() {
     for t in atm_store::sync_schema::SYNC_PROJECT_TABLES {
         assert!(!t.starts_with("vault_"), "{t}");
     }
-    assert!(!atm_store::sync_schema::triggers_sql().contains("vault_"));
     // 项目包的两张清单同样不含（包里只有迁移建出来的空表）。
     for t in PACKAGED_TABLES {
         assert!(!t.starts_with("vault_"), "{t}");

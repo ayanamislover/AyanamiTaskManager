@@ -131,7 +131,7 @@ fn sync(
     act(&*c).map(Reply::ok).map_err(svc)
 }
 
-/// 多台电脑同步（#116–122、#145–147，`atm_sync::desk_admin`）：入口自己的错误按 `public_error` 给码与本地文案（不含中继原文
+/// 多台电脑同步（#116–121、#145–147，`atm_sync::desk_admin`）：入口自己的错误按 `public_error` 给码与本地文案（不含中继原文
 /// 与密钥）；能力不够这类服务错误照服务错误回。宿主没有起这个功能时与手机同步一样回 404，界面安静地说不可用。
 fn desk(
     ui: &Ui,
@@ -895,7 +895,6 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
             Ok(atm_sync::desk_admin::round_value(&Ok(round)))
         }),
         121 => desk(ui, |d| d.pairing_code(p, None)),
-        122 => desk(ui, |d| d.resume(p)),
         145 => desk(ui, |d| d.host(p, None)),
         146 => {
             let (address, code) = (i.need_str("address")?, i.need_str("code")?);

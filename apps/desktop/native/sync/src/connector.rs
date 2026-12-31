@@ -104,7 +104,6 @@ pub struct ConnectorOptions<C: Cipher = Dpapi> {
     pub dispatch: Option<Arc<dyn DispatchPort>>,
     pub transport: Arc<dyn Transport>,
     pub log: Option<Arc<dyn Log>>,
-    pub now: Option<Clock>,
     /// 默认设备名，缺省取主机名。
     pub device_name: Option<String>,
     pub timings: Timings,
@@ -905,7 +904,7 @@ impl<C: Cipher + Send + Sync + 'static> Connector<C> {
                 inner: raw,
                 owner: me.clone(),
             }),
-            now: options.now.unwrap_or_else(|| Arc::new(now_ms)),
+            now: Arc::new(now_ms),
             sleep: options.sleep,
             app_version: options.app_version,
             timings: options.timings,

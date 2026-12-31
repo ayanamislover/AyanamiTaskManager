@@ -1,10 +1,9 @@
 //! 机器空间连接器（WI-07 最小，ATM-D-796）：同一个进程里两台电脑——两个隔离的库与服务，各自加入同一个机器空间
-//! （不同 site），项目 PA 在同步——加一个内存中继。A 的修改经中继到 B、B 接着改再回到 A；出站暂停时不上传；重复
-//! 拉取什么都不变；上传成功但没来得及记下时，下一轮认下云端已有的批；云端满时报错提示。
+//! （不同 site），项目 PA 在同步——加一个内存中继。A 的修改经中继到 B、B 接着改再回到 A；重复拉取什么都
+//! 不变；上传成功但没来得及记下时，下一轮认下云端已有的批；云端满时报错提示。
 
 mod support;
 
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use atm_domain::work::Operation;
@@ -111,26 +110,6 @@ fn state(w: &World) -> Vec<String> {
         .unwrap()
 }
 
-fn puts(relay: &MemoryRelay) -> usize {
-    relay
-        .state()
-        .requests
-        .iter()
-        .filter(|r| r.method == "PUT")
-        .count()
-}
-
-/// 别的连接提交一次外部改库（留下标脏）：同步出站从此暂停（ATM-D-794）。
-fn pause(db: &Path) {
-    rusqlite::Connection::open(db)
-        .unwrap()
-        .execute(
-            "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PA', 'wic', '\"X\"')",
-            [],
-        )
-        .unwrap();
-}
-
 /// 主路径：A 建任务并开工 → 上传 → B 拉取应用，能看到任务，进度与搜索都对 → B 完成 → A 拿到。
 #[test]
 fn a_task_started_on_one_computer_is_finished_on_the_other() {
@@ -142,7 +121,7 @@ fn a_task_started_on_one_computer_is_finished_on_the_other() {
     patch(&a, &key, Operation::Start);
 
     let r = ca.sync_now().unwrap();
-    assert!(r.uploaded >= 2 && !r.paused, "{r:?}");
+    assert!(r.uploaded >= 2, "{r:?}");
     assert_eq!(
         scalar(
             &a,
@@ -212,26 +191,6 @@ fn pulling_again_changes_nothing_and_a_lost_upload_mark_is_recovered() {
     let r = fresh.sync_now().unwrap();
     assert_eq!((r.received, r.applied), (0, 0));
     assert_eq!(state(&b), before);
-}
-
-/// 出站整体暂停（库里有未经 ATM 的直接修改）：本轮一个写请求都不发，暂停期间的新任务不出去；拉取照常。
-#[test]
-fn nothing_is_uploaded_while_outbound_is_paused() {
-    let relay = MemoryRelay::new(false);
-    let a = machine("desk-paused-a", 1);
-    let b = machine("desk-paused-b", 2);
-    let (ca, cb) = (connector(&a, &relay, FAST), connector(&b, &relay, FAST));
-    a.seed_task("PA", "暂停之前的任务");
-    ca.sync_now().unwrap();
-    pause(&a.dir.join("atm.sqlite"));
-    a.seed_task("PA", "暂停期间的任务");
-    let sent = puts(&relay);
-    let r = ca.sync_now().unwrap();
-    assert!(r.paused && r.uploaded == 0, "{r:?}");
-    assert_eq!(puts(&relay), sent, "not a single write request");
-    cb.sync_now().unwrap();
-    assert_eq!(found(&b, "暂停之前").len(), 1);
-    assert!(found(&b, "暂停期间").is_empty());
 }
 
 /// 云端满了（507）：本轮报错并给出提示，发件表留着；腾出空间后下一轮照常传上去。

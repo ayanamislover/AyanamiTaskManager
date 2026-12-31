@@ -188,11 +188,10 @@ describe("交出去之后到了没有", () => {
       enabled: true,
       link: "lan",
       hosting: false,
-      paused: false,
       problem: null,
       pendingUpload: 0,
       vault: null,
-      last: { ok: true, uploaded: 1, received: 0, applied: 0, staged: 0, failed: 0, paused: false },
+      last: { ok: true, uploaded: 1, received: 0, applied: 0, staged: 0, failed: 0 },
       peers: [{ site: 0, name: "Mac mini", lastSeen: new Date().toISOString() }],
       ...overrides,
     }) as DeskStatus;

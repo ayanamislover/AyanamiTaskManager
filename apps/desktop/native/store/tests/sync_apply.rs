@@ -94,12 +94,7 @@ fn a_project_written_on_one_machine_appears_on_another() {
     let mut b = machine("full-b", 2);
     populate(&mut a);
     let r = sync(&a, &mut b);
-    assert_eq!(
-        (r.applied, r.staged, r.paused),
-        (1, 0, false),
-        "{:?}",
-        inbox(&b)
-    );
+    assert_eq!((r.applied, r.staged), (1, 0), "{:?}", inbox(&b));
     for (table, cols) in compared() {
         assert_eq!(rows(&a, table, &cols), rows(&b, table, &cols), "{table}");
     }
@@ -140,10 +135,9 @@ fn a_project_written_on_one_machine_appears_on_another() {
         ),
         1
     );
-    // 应用不产生本机写入：B 的发件表是空的，没有标脏，没有外部修改证据，出站不暂停。
+    // 应用不产生本机写入：B 的发件表是空的，没有标脏。
     assert_eq!(count(&b, "SELECT count(*) FROM sync_outbox"), 0);
     assert_eq!(count(&b, "SELECT count(*) FROM sync_dirty"), 0);
-    assert!(!atm_store::sync::paused(&b).unwrap());
     // 吸收了 HLC：B 之后写同一单元，新版本一定比 A 的新。
     let a_hlc: String = a
         .query_row("SELECT hlc FROM sync_space", [], |r| r.get(0))
@@ -509,53 +503,202 @@ fn a_tombstone_for_anything_but_a_relation_is_rejected_on_receive() {
 }
 
 #[test]
-fn a_marked_row_that_disappeared_is_an_internal_error_not_a_tombstone() {
-    // WI-03 交接：只有关系边会被硬删；别的 L 单元标了脏、行却不在，flush 报内部错误。
+fn a_marked_row_that_disappeared_sends_nothing() {
+    // 只有关系边会被硬删、发墓碑；别的 L 单元标了脏、行却不在，跳过它，写入照常提交。
     let mut a = machine("row-missing", 1);
     small_writes(&mut a);
-    let tx = a.transaction().unwrap();
-    tx.execute("UPDATE work_items SET title = 'x' WHERE id = 'W2'", [])
-        .unwrap();
-    tx.execute_batch("PRAGMA defer_foreign_keys = ON; DELETE FROM work_items WHERE id = 'W2';")
-        .unwrap();
-    let e = atm_store::sync::flush(&tx).unwrap_err();
-    assert_eq!(
-        atm_store::sync::internal_reason(&e),
-        Some("SYNC_ROW_MISSING")
+    let n = sent(&a).len();
+    write(
+        &mut a,
+        "UPDATE work_items SET title = 'x' WHERE id = 'W2'; DELETE FROM work_items WHERE id = 'W2';",
     );
+    assert_eq!(sent(&a).len(), n);
+    assert_eq!(count(&a, "SELECT count(*) FROM sync_dirty"), 0);
 }
 
+/// 外部工具（没有钩子的连接）直接改库。
+fn outside(c: &Connection, sql: &str) {
+    let raw = Connection::open(c.path().unwrap()).unwrap();
+    raw.execute_batch(sql).unwrap();
+}
+
+/// 一轮同步的第一步：收走已经提交、还没发出的标脏。
+fn adopt(c: &mut Connection) -> bool {
+    let tx = c.transaction().unwrap();
+    let any = atm_store::sync::lifecycle::adopt(&tx).unwrap();
+    atm_store::sync::flush(&tx).unwrap();
+    tx.commit().unwrap();
+    any
+}
+
+/// 直接改库留下的标脏一次收完：同一单元标过两次只发一次，行已经删掉的、项目不认识的跳过，两台电脑收敛到相同。
 #[test]
-fn applying_while_outbound_is_paused_leaves_everything_in_the_inbox() {
-    let mut a = machine("paused-a", 1);
-    let mut b = machine("paused-b", 2);
+fn marks_left_by_outside_edits_are_collected_in_one_go() {
+    let mut a = machine("adopt-a", 1);
+    let mut b = machine("adopt-b", 2);
     small_writes(&mut a);
-    // B 上有一次未经 ATM 的直接修改（没有钩子的连接）：出站整体暂停，应用也不进行（不覆盖本机未发布的修改）。
-    let raw = Connection::open(apply_support::dir("paused-b-raw").join("x.sqlite")).unwrap();
-    drop(raw);
-    let path: String = b
-        .query_row("PRAGMA database_list", [], |r| r.get(2))
-        .unwrap();
-    let outside = Connection::open(&path).unwrap();
-    outside
-        .execute(
-            "UPDATE projects SET description = 'by hand' WHERE id = 'P1'",
-            [],
-        )
-        .unwrap();
-    drop(outside);
-    assert!(atm_store::sync::paused(&b).unwrap());
-    let r = sync(&a, &mut b);
-    assert!(r.paused);
-    assert_eq!(r.applied, 0);
+    sync(&a, &mut b);
+    let n = sent(&a).len();
+    outside(
+        &a,
+        &format!(
+            "UPDATE work_items SET title = 'draft' WHERE id = 'W1';
+             UPDATE work_items SET title = 'by hand' WHERE id = 'W1';
+             {}; DELETE FROM work_items WHERE id = 'W3';
+             INSERT INTO sync_dirty VALUES ('GONE', 'wic', '\"W1\"');",
+            task_sql("W3", 3)
+        ),
+    );
+    assert!(adopt(&mut a));
+    assert_eq!(count(&a, "SELECT count(*) FROM sync_dirty"), 0);
+    let out = sent(&a);
+    assert_eq!((out.len(), out[n].1.rec.ops.len()), (n + 1, 1));
+    sync(&a, &mut b);
     assert_eq!(
         count(
             &b,
-            "SELECT count(*) FROM sync_inbox WHERE state = 'RECEIVED'"
+            "SELECT count(*) FROM work_items WHERE title = 'by hand'"
         ),
-        5
+        1
     );
-    assert_eq!(count(&b, "SELECT count(*) FROM work_items"), 0);
+    assert_eq!(heads(&a), heads(&b));
+    for (table, cols) in compared() {
+        assert_eq!(rows(&a, table, &cols), rows(&b, table, &cols), "{table}");
+    }
+    assert!(!adopt(&mut a), "nothing is left");
+    assert_eq!(sent(&a).len(), n + 1);
+}
+
+/// 外部新建的任务，下一轮同步之前先被 ATM 开工：状态那一组带上还没发过的内容那一组，另一台收得到完整的任务。
+#[test]
+fn a_task_inserted_from_outside_and_then_started_reaches_the_other_machine() {
+    let mut a = machine("outside-task-a", 1);
+    let mut b = machine("outside-task-b", 2);
+    small_writes(&mut a);
+    sync(&a, &mut b);
+    outside(&a, &task_sql("W3", 3));
+    write(
+        &mut a,
+        &format!(
+            "UPDATE work_items SET status = 'IN_PROGRESS', ever_claimed_at = '{T}' WHERE id = 'W3'"
+        ),
+    );
+    assert!(adopt(&mut a));
+    let r = sync(&a, &mut b);
+    assert_eq!(r.staged, 0, "{:?}", inbox(&b));
+    assert_eq!(heads(&a), heads(&b));
+    for (table, cols) in compared() {
+        assert_eq!(rows(&a, table, &cols), rows(&b, table, &cols), "{table}");
+    }
+}
+
+/// 收到了、还没应用时，外部工具改了同一个任务的另一组字段：先收走再应用，两边的修改都在。
+#[test]
+fn an_outside_edit_between_receiving_and_applying_is_kept() {
+    let mut a = machine("outside-late-a", 1);
+    let mut b = machine("outside-late-b", 2);
+    small_writes(&mut a);
+    sync(&a, &mut b);
+    write(
+        &mut b,
+        "UPDATE work_items SET status = 'DONE' WHERE id = 'W1'",
+    );
+    outside(
+        &a,
+        "UPDATE work_items SET title = 'by hand' WHERE id = 'W1'",
+    );
+    let (stream, inc) = sent(&b).pop().unwrap();
+    let q = inc.rec.q;
+    let tx = a.transaction().unwrap();
+    apply::receive(&tx, P, &stream, &inc, &ctx()).unwrap();
+    let out = apply::try_apply(&tx, P, &stream, q, &ctx()).unwrap();
+    assert_eq!(out, Outcome::OutsideEdit);
+    tx.commit().unwrap();
+    let r = apply::apply_ready(&mut a, &ctx()).unwrap();
+    assert_eq!((r.applied, r.staged), (1, 0));
+    sync(&a, &mut b);
+    for c in [&a, &b] {
+        assert_eq!(
+            rows(c, "work_items", "id, title, status")[0],
+            r#"["W1","by hand","DONE"]"#
+        );
+    }
+    assert_eq!(heads(&a), heads(&b));
+}
+
+/// 一批太大要拆成几条记录：每个任务都挂在同一个目标下，上级又都比它晚建。拆在哪里都不会让前后两条互相等。
+#[test]
+fn a_batch_split_into_several_records_arrives_whole() {
+    let mut a = machine("split-a", 1);
+    let mut b = machine("split-b", 2);
+    let desc = "d".repeat(150 * 1024);
+    let tasks: String = (0..60)
+        .map(|n| {
+            let parent = if n < 59 {
+                format!("'N{:02}'", n + 1)
+            } else {
+                "NULL".into()
+            };
+            format!(
+                "INSERT INTO work_items (project_id, id, local_no, objective_id, parent_id, type, title, description, status, priority, created_at, updated_at)
+                   VALUES ('{P}', 'N{n:02}', {}, 'OBJ', {parent}, 'TASK', 't', '{desc}', 'BACKLOG', 'NORMAL', '{T}', '{T}');",
+                n + 1
+            )
+        })
+        .collect();
+    write(
+        &mut a,
+        &format!(
+            "PRAGMA defer_foreign_keys = ON;
+             INSERT INTO objectives (project_id, id, local_no, title, status, created_at, updated_at)
+               VALUES ('{P}', 'OBJ', 1, 'o', 'ACTIVE', '{T}', '{T}');
+             {tasks}"
+        ),
+    );
+    assert!(sent(&a).len() >= 3);
+    let r = sync(&a, &mut b);
+    assert_eq!(r.staged, 0, "{:?}", inbox(&b));
+    assert_eq!(heads(&a), heads(&b));
+}
+
+/// 外部留下的两个会话：S8 建了任务，S9 开了工。下一轮同步之前 S9 在 ATM 里做完它：各条记录都带齐自己要的会话，
+/// 不会两条互相等。
+#[test]
+fn a_task_finished_by_a_session_not_sent_yet_reaches_the_other_machine() {
+    let mut a = machine("outside-session-a", 1);
+    let mut b = machine("outside-session-b", 2);
+    small_writes(&mut a);
+    write(
+        &mut a,
+        &format!(
+            "INSERT INTO agents (project_id, id, display_name, client_kind, created_at, updated_at) VALUES ('{P}', 'claude', 'Claude', 'cli', '{T}', '{T}')"
+        ),
+    );
+    sync(&a, &mut b);
+    outside(
+        &a,
+        &format!(
+            "INSERT INTO agent_sessions (project_id, id, agent_id, role, work_state, connection_state, started_at, updated_at)
+               VALUES ('{P}', 'S8', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '{T}', '{T}'),
+                      ('{P}', 'S9', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '{T}', '{T}');
+             {};
+             UPDATE work_items SET created_by_session_id = 'S8', status = 'IN_PROGRESS', ever_claimed_at = '{T}' WHERE id = 'W3';
+             UPDATE agent_sessions SET work_state = 'BUSY', current_work_item_id = 'W3' WHERE id = 'S9';",
+            task_sql("W3", 3)
+        ),
+    );
+    write(
+        &mut a,
+        "UPDATE work_items SET status = 'DONE' WHERE id = 'W3';
+         UPDATE agent_sessions SET work_state = 'IDLE', current_work_item_id = NULL WHERE id = 'S9';",
+    );
+    assert!(adopt(&mut a));
+    let r = sync(&a, &mut b);
+    assert_eq!(r.staged, 0, "{:?}", inbox(&b));
+    assert_eq!(heads(&a), heads(&b));
+    for (table, cols) in compared() {
+        assert_eq!(rows(&a, table, &cols), rows(&b, table, &cols), "{table}");
+    }
 }
 
 #[test]
@@ -566,7 +709,7 @@ fn knowledge_entries_keep_the_origin_id_and_append_revisions() {
         &mut a,
         "INSERT INTO knowledge_entries (id, slug, head_revision, version) VALUES ('K1', 'errors', 1, 1);
          INSERT INTO knowledge_revisions (entry_id, revision, revision_id, snapshot)
-           VALUES ('K1', 1, 'KR1', '{\"id\":\"K1\",\"revision\":1,\"revisionId\":\"KR1\",\"title\":\"T\",\"bodyMarkdown\":\"a\"}');",
+           VALUES ('K1', 1, 'KR1', CAST('{\"id\":\"K1\",\"revision\":1,\"revisionId\":\"KR1\",\"title\":\"T\",\"bodyMarkdown\":\"a\"}' AS BLOB));",
     );
     write(
         &mut a,
@@ -575,17 +718,17 @@ fn knowledge_entries_keep_the_origin_id_and_append_revisions() {
          UPDATE knowledge_entries SET head_revision = 2, version = 2 WHERE id = 'K1';",
     );
     // 知识库的记录在项目 ""。
-    let all: Vec<(String, Incoming)> = sent(&a);
-    {
+    let pass = |from: &Connection, to: &mut Connection| {
         let ctx = ctx();
-        let tx = b.transaction().unwrap();
-        for (s, inc) in &all {
+        let tx = to.transaction().unwrap();
+        for (s, inc) in &sent(from) {
             apply::receive(&tx, "", s, inc, &ctx).unwrap();
         }
         tx.commit().unwrap();
-        let r = apply::apply_ready(&mut b, &ctx).unwrap();
-        assert_eq!(r.applied, 2, "{:?}", inbox(&b));
-    }
+        let r = apply::apply_ready(to, &ctx).unwrap();
+        (r.applied, r.staged)
+    };
+    assert_eq!(pass(&a, &mut b), (2, 0), "{:?}", inbox(&b));
     let (id, head): (String, i64) = b
         .query_row(
             "SELECT id, head_revision FROM knowledge_entries WHERE slug = 'errors'",
@@ -606,6 +749,15 @@ fn knowledge_entries_keep_the_origin_id_and_append_revisions() {
         (snap["title"].as_str(), snap["id"].as_str()),
         (Some("T2"), Some("K1"))
     );
+
+    // 改了再传回来：那边第一版是外部工具写的，存成 BLOB。
+    write(
+        &mut b,
+        "INSERT INTO knowledge_revisions (entry_id, revision, revision_id, snapshot)
+           VALUES ('K1', 3, 'KR3', '{\"id\":\"K1\",\"revision\":3,\"revisionId\":\"KR3\",\"title\":\"T3\",\"bodyMarkdown\":\"c\"}');
+         UPDATE knowledge_entries SET head_revision = 3, version = 3 WHERE id = 'K1';",
+    );
+    assert_eq!(pass(&b, &mut a), (1, 0), "{:?}", inbox(&a));
 }
 
 #[test]

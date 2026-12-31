@@ -2,10 +2,12 @@
 //! 用户决定 ATM-D-796）。线上格式在 `atm_sync_protocol::desk`（WI-06），应用在 `atm_store::sync::apply`（WI-04）。
 //!
 //! ```text
-//! sync_now()   一轮：补齐（`desk_scope`）→ 上传 → 拉取 → 应用。轮询线程与手动入口共用一把锁，同一时刻只有一轮
-//!   上传       出站整体暂停（ATM-D-794，`outbound::desk_paused`）→ 本轮不上传。否则逐项目、逐流取 PENDING 的
-//!              发件记录：先写记录引用的外置块 `o/<stream>/<q>-<k>`，再按 q 组批写 `b/<stream>/<q0>`（都是 CAS 0
-//!              的不可变对象，§6.10）。写成功，或 409 且解密后与本机逐字节相同（上次写成了、没来得及记）→ UPLOADED
+//! sync_now()   一轮：收走 → 补齐（`desk_scope`）→ 上传 → 拉取 → 应用。轮询线程与手动入口共用一把锁，同一时刻只有一轮
+//!   收走       外部工具直接改库留下的标脏，作为普通的本机修改写进发件表（`lifecycle::adopt`）。排在第一个请求之前：
+//!              另一台不在时它们也算待上传。应用时碰上新的也先收走
+//!   上传       逐项目、逐流取 PENDING 的发件记录：先写记录引用的外置块 `o/<stream>/<q>-<k>`，再按 q 组批写
+//!              `b/<stream>/<q0>`（都是 CAS 0 的不可变对象，§6.10）。写成功，或 409 且解密后与本机逐字节相同（上次写成了、
+//!              没来得及记）→ UPLOADED
 //!   拉取       逐个在同步的项目列 `b/`，跳过水位以内的批；读批与外置块，交给 `apply::receive`。本机自己的流也看：平时
 //!              水位就是本机写到的 `q`，一条不读；库退回去过（恢复备份、断电丢了最后几次写入）时把丢的那几条补回来，
 //!              本机之后的写入改用一条新的流
@@ -20,7 +22,7 @@
 //! 局域网直连（ADR-021）用同一套：客户端在内存里留着键表，每轮开头一个请求取新增的键（[`RelayClient::refresh`]），
 //! 列表都就地回答，没有变化的一轮就是这一个请求。
 //!
-//! 对中继的写只经 `crate::outbound`（出站暂停的唯一出口，`tests/guards.rs` 守着），这里只读。
+//! 对中继的写只经 `crate::outbound`，这里只读。
 //!
 //! 没有实现（ATM-D-796）：检查点与回收（§6.8、§6.9；只读批，不做覆盖判断）、批合并成段、
 //! 流退休、满额自动清理（§6.11：云端满时本轮报 `DESK_QUOTA_FULL`）、410 与每日核对、变更流增量读（现在每轮列一次
@@ -35,7 +37,7 @@ use std::time::Duration;
 
 use atm_service::write::Service;
 use atm_store::sync::apply::{self, Ctx, Incoming, Outcome};
-use atm_store::sync::outbox;
+use atm_store::sync::{lifecycle, outbox};
 use atm_sync_protocol::desk::DeskKeys;
 use atm_sync_protocol::desk::envelope::{self, Kind};
 use atm_sync_protocol::desk::ids::{Inc, StreamId};
@@ -50,7 +52,7 @@ use rusqlite::OptionalExtension;
 use serde_json::Value;
 
 use crate::errors::Failure;
-use crate::outbound::{self, DeskPut};
+use crate::outbound;
 use crate::relay::{Document, RelayClient, RelayError, RelayErrorCode, Usage};
 use crate::transport::Cancel;
 
@@ -89,8 +91,6 @@ pub struct Round {
     pub staged: usize,
     /// 本轮应用时出了内部错误的条数（留在收件表，下一轮再试）。
     pub failed: usize,
-    /// 出站整体暂停（ATM-D-794）：本轮没有上传。
-    pub paused: bool,
     /// 密钥库这一轮（ATM-D-797）。不进 `round_value`：设置页从状态里读计数。
     pub vault: crate::desk_vault::VaultRound,
     /// 随任务带过去的代码这一轮（ADR-021 第 4 节）。同样不进 `round_value`。
@@ -101,13 +101,10 @@ pub struct Round {
 pub const QUOTA_FULL: &str = "云端存储已满，本机的修改暂时传不上去：请在中继上清理旧数据或扩容，然后再同步（自动清理尚未实现）";
 
 /// 409 且内容不同时给人看的话（换化身重编推迟，ATM-D-796）。
-pub const STREAM_TAKEN: &str =
-    "传出去过的同步记录与本机的对不上（可能恢复过备份，或复制过数据目录）：先退出同步，再重新连接";
+pub const STREAM_TAKEN: &str = "传出去过的同步记录与本机的对不上（可能断电丢了最后几次写入，或复制过数据目录）：先退出同步，再重新连接";
 
 /// 写一个不可变对象的结果。
 enum Put {
-    /// 出站暂停中，一个请求都没发。
-    Paused,
     /// 写好了，或云端这个键上已经是同样的内容。
     Done,
     /// 云端这个键上已有别的内容（明文）。
@@ -419,6 +416,7 @@ impl Inner {
 
     fn round(&self, seen: &mut HashMap<String, u64>) -> Result<Round, Failure> {
         let mut r = Round::default();
+        self.adopt()?;
         self.client.refresh(&space_prefix(&self.space_id)?)?;
         self.read_names()?;
         // 先补齐在同步的项目与云端清单（评审 min-r1 R1-3、R1-4）。
@@ -430,18 +428,15 @@ impl Inner {
             &self.manifests,
         )?;
         (r.subscribed, r.skipped) = (settled.subscribed.len(), settled.skipped.len());
-        (r.uploaded, r.paused) = self.upload(seen)?;
-        r.paused |= settled.paused;
+        r.uploaded = self.upload(seen)?;
         r.received = self.pull(seen)?;
-        let (applied, failed, paused, touched) = self.apply()?;
+        let (applied, failed, touched) = self.apply()?;
         (r.applied, r.failed) = (applied, failed);
-        r.paused |= paused;
         // 项目已经落库：先通知，再做密钥库。密钥库那一步失败（网络、中继）不能吞掉这些通知——已应用的事务下一轮
         // 不会再进待应用队列（评审 R1-6）。
         self.notify(&settled.subscribed, &touched)?;
         r.vault = self.vault()?;
-        r.paused |= r.vault.paused;
-        if !r.paused && !self.client.is_lan() {
+        if !self.client.is_lan() {
             self.refresh_usage();
         }
         r.staged = self
@@ -449,7 +444,7 @@ impl Inner {
             .store()
             .read(|tx| {
                 tx.query_row(
-                    "SELECT count(*) FROM sync_inbox WHERE state = 'STAGED'",
+                    "SELECT count(*) FROM sync_inbox WHERE state <> 'APPLIED'",
                     [],
                     |r| r.get::<_, i64>(0),
                 )
@@ -457,6 +452,22 @@ impl Inner {
             .map_err(local)? as usize;
         r.code = self.code()?;
         Ok(r)
+    }
+
+    /// 收走外部工具直接改库留下的标脏（[`lifecycle::adopt`]）。积得多时要写一阵，预算给足；没有就只是一次小的读。
+    fn adopt(&self) -> Result<(), Failure> {
+        let store = self.service.store();
+        let waiting: bool = store
+            .read(|tx| lifecycle::outside_edits(tx))
+            .map_err(local)?;
+        if waiting {
+            store
+                .submit_with(Duration::from_secs(120), lifecycle::adopt)
+                .map_err(local)?
+                .wait()
+                .map_err(local)?;
+        }
+        Ok(())
     }
 
     /// 随任务带过去的代码这一轮。本机不在空间里（正在退出）时什么都不做。
@@ -565,24 +576,20 @@ impl Inner {
     /// 写一个不可变对象（CAS 0）。
     fn put_object(&self, key: &str, plain: &[u8]) -> Result<Put, Failure> {
         let sealed = envelope::seal(&self.keys, key, plain, Kind::Immutable)?;
-        match outbound::desk_object(&self.service, &self.client, &sealed)? {
-            DeskPut::Paused => Ok(Put::Paused),
-            DeskPut::Written => Ok(Put::Done),
-            DeskPut::Exists => match self.read_object(key)? {
-                Some(theirs) if theirs == plain => Ok(Put::Done),
-                Some(theirs) => Ok(Put::Other(theirs)),
-                None => Err(SyncError::new(SyncErrorCode::ObjectIncomplete).into()),
-            },
+        if outbound::desk_object(&self.client, &sealed)? {
+            return Ok(Put::Done);
+        }
+        match self.read_object(key)? {
+            Some(theirs) if theirs == plain => Ok(Put::Done),
+            Some(theirs) => Ok(Put::Other(theirs)),
+            None => Err(SyncError::new(SyncErrorCode::ObjectIncomplete).into()),
         }
     }
 
     // ---------- 上传 ----------
 
-    /// 返回 `(标成 UPLOADED 的条数, 是否因暂停停下)`。
-    fn upload(&self, seen: &mut HashMap<String, u64>) -> Result<(usize, bool), Failure> {
-        if outbound::desk_paused(&self.service)? {
-            return Ok((0, true));
-        }
+    /// 返回标成 UPLOADED 的条数。
+    fn upload(&self, seen: &mut HashMap<String, u64>) -> Result<usize, Failure> {
         type Pending = BTreeMap<(String, String), Vec<String>>;
         let pending: Pending = self
             .service
@@ -604,12 +611,9 @@ impl Inner {
             .map_err(local)?;
         let mut uploaded = 0;
         for ((project, stream), rows) in pending {
-            match self.upload_stream(&project, &stream, &rows, seen)? {
-                (n, false) => uploaded += n,
-                (n, true) => return Ok((uploaded + n, true)),
-            }
+            uploaded += self.upload_stream(&project, &stream, &rows, seen)?;
         }
-        Ok((uploaded, false))
+        Ok(uploaded)
     }
 
     fn upload_stream(
@@ -618,7 +622,7 @@ impl Inner {
         stream: &str,
         rows: &[String],
         seen: &mut HashMap<String, u64>,
-    ) -> Result<(usize, bool), Failure> {
+    ) -> Result<usize, Failure> {
         let s = StreamId::parse(stream)?;
         let scope = self.scope(project)?;
         let mut pending: Vec<TxRecord> = Vec::with_capacity(rows.len());
@@ -629,7 +633,6 @@ impl Inner {
                     u32::try_from(k).map_err(|_| SyncError::new(SyncErrorCode::ObjectTooLarge))?;
                 let key = record_block_key(&self.space_id, &scope, s, rec.q, k)?;
                 match self.put_object(&key, b)? {
-                    Put::Paused => return Ok((0, true)),
                     Put::Done => {}
                     Put::Other(_) => {
                         return Err(Failure::command("DESK_STREAM_TAKEN", STREAM_TAKEN));
@@ -646,7 +649,6 @@ impl Inner {
                 .ok_or_else(|| SyncError::new(SyncErrorCode::SchemaInvalid))?;
             let key = batch_key(&self.space_id, &scope, s, first)?;
             let to = match self.put_object(&key, &bytes)? {
-                Put::Paused => return Ok((uploaded, true)),
                 Put::Done => log.to,
                 Put::Other(theirs) => self.already_there(s, first, &pending, &theirs)?,
             };
@@ -655,7 +657,7 @@ impl Inner {
             pending.retain(|r| r.q > to);
             seen.insert(key, to);
         }
-        Ok((uploaded, false))
+        Ok(uploaded)
     }
 
     /// 409 且内容不同：上一次把批写成了、没来得及标 UPLOADED，之后又有新记录，这次组的批更长。云端那一批只要
@@ -910,9 +912,9 @@ impl Inner {
 
     // ---------- 应用 ----------
 
-    /// 返回 `(应用了几条, 内部错误几条, 是否因暂停停下)`。
-    /// `(应用的条数, 出内部错误的条数, 是否因暂停停下, 应用过的项目 ID)`。
-    fn apply(&self) -> Result<(usize, usize, bool, BTreeSet<String>), Failure> {
+    /// `(应用的条数, 出内部错误的条数, 应用过的项目 ID)`。这时从外部改的先收走再应用，与远端改同一单元的那一版照常
+    /// 合并，不会被它盖掉。
+    fn apply(&self) -> Result<(usize, usize, BTreeSet<String>), Failure> {
         let store = self.service.store();
         let (mut applied, mut broken) = (0, HashSet::new());
         let mut touched = BTreeSet::new();
@@ -930,15 +932,20 @@ impl Inner {
                         progressed = true;
                         touched.insert(p);
                     }
-                    Ok(Outcome::Paused) => return Ok((applied, broken.len(), true, touched)),
                     Ok(Outcome::Staged(_) | Outcome::Skipped) => {}
+                    // 从头再来，不接着往下：后面的先应用了，事件就倒了过来，先交接的那份说明会盖过后交接的。
+                    Ok(Outcome::OutsideEdit) => {
+                        self.adopt()?;
+                        progressed = true;
+                        break;
+                    }
                     Err(_) => {
                         broken.insert((p, s, q));
                     }
                 }
             }
             if !progressed {
-                return Ok((applied, broken.len(), false, touched));
+                return Ok((applied, broken.len(), touched));
             }
         }
     }

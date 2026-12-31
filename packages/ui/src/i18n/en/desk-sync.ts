@@ -13,7 +13,6 @@ export const deskSync: Messages<typeof zh> = {
     away: "Other computer offline",
     connecting: "Connecting",
     error: "Error",
-    paused: "Paused",
   },
   hostWithout: "This ATM host doesn't have computer sync.",
   loadFailed: "Couldn't read the sync status, so it can't be shown or changed.",
@@ -69,8 +68,6 @@ export const deskSync: Messages<typeof zh> = {
     syncing: "Syncing",
     pairing: "Get pairing code",
     leave: "Leave sync",
-    resume: "Resume sync",
-    resuming: "Resuming",
   },
   facts: {
     machine: "This computer",
@@ -121,9 +118,6 @@ export const deskSync: Messages<typeof zh> = {
     "This computer is in a sync space, but its sync key is missing, so it can't sync",
   credentialsMissingTip:
     "Usually a full backup taken while sync was on was restored without its key file. Leave sync, then connect again; local data stays as it is.",
-  paused: "The database was changed outside ATM, so uploads are paused",
-  pausedTip:
-    '"Resume sync" sends what this computer has now as new changes. Where the other computer changed the same thing, the newer version wins and the other is kept in the conflict records.',
   projects: {
     title: "Synced projects",
     empty: "No projects are syncing yet",
@@ -176,7 +170,6 @@ export const deskSync: Messages<typeof zh> = {
     joined: "Joined sync",
     left: "Left sync",
     synced: "Sync finished",
-    resumed: "Sync resumed",
   },
   copyFailed: (message) => `Couldn't copy: ${message}`,
 };

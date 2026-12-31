@@ -443,8 +443,8 @@ pub const ROUTES: &[Route] = &[
         "/api/v1/backups/:id/import-project",
         UStar(Cap(C::BackupRestoreScope)),
     ),
-    // 多台电脑同步的设置页入口（ADR-019 WI-11 最小，`atm_sync::desk_admin`）：七条都只有 User，Agent HTTP 上一律是
-    // 403 拒绝桩（状态也是，评审 min-WI11-r1 R1-8）。能力与手机同步共用（开启、加入、退出、立即同步、继续同步是
+    // 多台电脑同步的设置页入口（ADR-019 WI-11 最小，`atm_sync::desk_admin`）：六条都只有 User，Agent HTTP 上一律是
+    // 403 拒绝桩（状态也是，评审 min-WI11-r1 R1-8）。能力与手机同步共用（开启、加入、退出、立即同步是
     // `sync.configure`）。
     r(116, "GET", "/api/v1/desk/status", UStar(Cap(C::SyncStatus))),
     r(
@@ -477,12 +477,7 @@ pub const ROUTES: &[Route] = &[
         "/api/v1/desk/pairing",
         UStar(Cap(C::SyncPairingCreate)),
     ),
-    r(
-        122,
-        "POST",
-        "/api/v1/desk/resume",
-        UStar(Cap(C::SyncConfigure)),
-    ),
+    r(122, "POST", "/api/v1/desk/resume", Gone),
     // 加密密钥库的用户路由（ADR-020 §7.4；规格 §8.3；WI-02）：只经 ui-bridge 的 User，Agent HTTP 上一律拒绝桩
     // （读路由也是）。§8.3 的其余用户路由（显示、复制、导入导出、授权、申请、确认）随各自的 WI 接上，在那之前
     // 由 `/api/v1/vault/` 的前缀兜底拒绝（[`crate::vault_routes::fallback_denial`]）。

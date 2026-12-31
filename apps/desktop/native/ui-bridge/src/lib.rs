@@ -71,7 +71,7 @@ pub struct Ui {
     pub(crate) started_at: String,
     /// 手机同步与 Claude 派单（W7e，#88–96）。`None`：这个宿主没有启用（2.0 的独立 daemon 也是这样）。
     pub(crate) mobile: Option<Arc<atm_dispatch::mobile::Features>>,
-    /// 多台电脑同步的管理入口（#116–122）。`None`：这个宿主没有起（界面按「功能不可用」安静处理）。
+    /// 多台电脑同步的管理入口（#116–121、#145–147）。`None`：这个宿主没有起（界面按「功能不可用」安静处理）。
     pub(crate) desk: Option<Arc<atm_sync::desk_admin::DeskAdmin>>,
     /// 评审派单（ATM-T-1286，#133–134）。`None`：这个宿主没有启用。
     pub(crate) reviews: Option<atm_dispatch::review_dispatch::ReviewDispatcher>,

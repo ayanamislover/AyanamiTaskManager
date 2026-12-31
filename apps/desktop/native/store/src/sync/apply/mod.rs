@@ -4,7 +4,6 @@
 //! receive(stream, rec, blocks)   已覆盖或已应用 → 跳过；读到的外置块就地拼回（h 校验）；进 sync_inbox（RECEIVED）；推进已接收水位
 //! apply_ready()                  按 (hlc, stream, q) 逐条 try_apply，直到一轮没有任何事务被应用
 //! try_apply(stream, q)           一个写事务：
-//!   出站暂停中（库里有外部修改，WI-03）→ 不应用，留在收件表（保守：不让远端覆盖本机未发布的修改）
 //!   route（§6.10）→ SKIP_COVERED | STAGED(MISSING_BLOCK) | 去掉已拥有的缺失项
 //!   LEVEL → BASELINE → FK          只读判断（check）
 //!   合并进叠加视图（§6.3、§6.4 冲突）→ INCOMPLETE → 规划物化 → NUMBER   仍然只读（view、rows）
@@ -80,10 +79,11 @@ impl Stage {
 pub enum Outcome {
     Applied,
     Staged(Stage),
-    /// 出站整体暂停中（WI-03）：没有应用，收件表不变。
-    Paused,
     /// 收件表里没有、已经应用过，或已被覆盖（标 APPLIED，不重放）。
     Skipped,
+    /// 外部工具刚提交的修改还没收走，什么都没做：先收走（[`super::lifecycle::adopt`]）再来。不然它会被远端的这一版
+    /// 盖掉，也留不下冲突记录。
+    OutsideEdit,
 }
 
 /// 读到的一条事务记录与它的外置块明文（下标 = 记录内块序号 `k`；`None` = 404）。读取失败（分片不全、解密失败、
@@ -99,7 +99,6 @@ pub struct Report {
     pub applied: usize,
     pub renumbered: usize,
     pub staged: usize,
-    pub paused: bool,
 }
 
 /// ISO 时间串 → Unix 毫秒（解析不了时 `None`）。
@@ -390,8 +389,7 @@ fn stage(
     Ok(Outcome::Staged(why))
 }
 
-/// 应用收件表里的一条事务（§6.2 `try_apply`）。在一个写事务里调用；调用方提交前 flush（`run_write` 会做），
-/// 好收回本连接写业务表时留下的外部修改证据（`sync_touch`）。
+/// 应用收件表里的一条事务（§6.2 `try_apply`）。在一个写事务里调用；调用方提交前 flush（`run_write` 会做）。
 pub fn try_apply(
     tx: &Transaction<'_>,
     project: &str,
@@ -410,8 +408,8 @@ pub fn try_apply(
         return Ok(Outcome::Skipped);
     };
     let _ = state;
-    if super::paused(tx)? {
-        return Ok(Outcome::Paused);
+    if super::lifecycle::outside_edits(tx)? {
+        return Ok(Outcome::OutsideEdit);
     }
     let site = StreamId::parse(stream).map_err(protocol)?.site;
     let rec = TxRecord::parse(
@@ -507,7 +505,6 @@ pub fn try_apply(
 
 /// §6.2 `apply_ready`：逐条重试，直到一轮没有任何事务被应用。每条一个写事务。编号相撞一律稳定暂存（自动改号
 /// 暂不启用，[`number::AUTO_RENUMBER`]；启用时本机是 owner 就另开一个本机写事务改号，§6.7.2，然后再重试）。
-/// 出站暂停时立即停下（[`Report::paused`]）。
 ///
 /// 给连接器（WI-07）与测试用的驱动：连接要注册过钩子（`atm_store::open` 打开的读写连接）。
 pub fn apply_ready(conn: &mut Connection, ctx: &Ctx) -> rusqlite::Result<Report> {
@@ -524,10 +521,6 @@ pub fn apply_ready(conn: &mut Connection, ctx: &Ctx) -> rusqlite::Result<Report>
                     report.applied += 1;
                     progressed = true;
                 }
-                Outcome::Paused => {
-                    report.paused = true;
-                    return Ok(report);
-                }
                 Outcome::Staged(Stage::Number) if number::AUTO_RENUMBER => {
                     let tx = conn.transaction()?;
                     let done = number::renumber(&tx, &p, &s, q)?;
@@ -537,6 +530,15 @@ pub fn apply_ready(conn: &mut Connection, ctx: &Ctx) -> rusqlite::Result<Report>
                         report.renumbered += 1;
                         progressed = true;
                     }
+                }
+                // 从头再来，不接着往下：各条按先后应用。
+                Outcome::OutsideEdit => {
+                    let tx = conn.transaction()?;
+                    super::lifecycle::adopt(&tx)?;
+                    crate::sync::settle(&tx)?;
+                    tx.commit()?;
+                    progressed = true;
+                    break;
                 }
                 _ => {}
             }

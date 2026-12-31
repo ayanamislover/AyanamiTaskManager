@@ -303,9 +303,7 @@ pub const PATIENT_WAIT_TOTAL: Duration = Duration::from_secs(10);
 
 /// 自带有界 429 等待重试的中继句柄（评审 vault-sync R3-1）：读（含列表翻页）、写、删都只经这里的四个方法，
 /// 共用同一份等待额度。拿到它的一方（密钥库这一步）碰不到底下的 [`RelayClient`]，所以不会有「某个方向没接重试」。
-///
-/// 写与删的 `still` 在每次等完、重发之前问一次（出站暂停之类）：返回 `false` 就不重发，把这次限流交出去。重发的是
-/// 同一个请求（同样的键、同样的 CAS 修订号与内容），版本条件不因等待而放宽。
+/// 重发的是同一个请求（同样的键、同样的 CAS 修订号与内容），版本条件不因等待而放宽。
 pub struct Patient<'a> {
     client: &'a RelayClient,
     waited: std::cell::Cell<Duration>,
@@ -337,22 +335,18 @@ impl<'a> Patient<'a> {
         true
     }
 
-    fn retry<T>(
-        &self,
-        still: impl Fn() -> bool,
-        mut send: impl FnMut() -> Result<T, RelayError>,
-    ) -> Result<T, RelayError> {
+    fn retry<T>(&self, mut send: impl FnMut() -> Result<T, RelayError>) -> Result<T, RelayError> {
         let mut tries = 0;
         loop {
             match send() {
-                Err(e) if self.backoff(&e, tries) && still() => tries += 1,
+                Err(e) if self.backoff(&e, tries) => tries += 1,
                 other => return other,
             }
         }
     }
 
     pub fn get_document(&self, key: &str) -> Result<Option<Document>, RelayError> {
-        self.retry(|| true, || self.client.get_document(key, None))
+        self.retry(|| self.client.get_document(key, None))
     }
 
     /// 列表的每一页各自重试；已经读到的页不重读。
@@ -366,22 +360,12 @@ impl<'a> Patient<'a> {
         key: &str,
         expected_revision: f64,
         data: &Value,
-        still: impl Fn() -> bool,
     ) -> Result<Document, RelayError> {
-        self.retry(still, || {
-            self.client.put_document(key, expected_revision, data)
-        })
+        self.retry(|| self.client.put_document(key, expected_revision, data))
     }
 
-    pub fn delete_document(
-        &self,
-        key: &str,
-        expected_revision: f64,
-        still: impl Fn() -> bool,
-    ) -> Result<bool, RelayError> {
-        self.retry(still, || {
-            self.client.delete_document(key, expected_revision)
-        })
+    pub fn delete_document(&self, key: &str, expected_revision: f64) -> Result<bool, RelayError> {
+        self.retry(|| self.client.delete_document(key, expected_revision))
     }
 }
 

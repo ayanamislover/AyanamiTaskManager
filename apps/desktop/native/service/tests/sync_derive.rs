@@ -166,7 +166,7 @@ fn derived_data_on_the_receiving_machine_matches_the_sender_in_any_arrival_order
     assert!(records.len() >= 5, "{}", records.len());
 
     let r = deliver(&forward, &records);
-    assert_eq!((r.staged, r.paused), (0, false), "{r:?}");
+    assert_eq!(r.staged, 0, "{r:?}");
     let mut backwards: Vec<_> = records.iter().rev().cloned().collect();
     // 倒序到达：建父任务的第一个事务最后到，在它之前到的、引用它的事务先因外键暂存，它到了再一起应用。
     let first = backwards.split_off(backwards.len() - 1);
@@ -619,7 +619,7 @@ fn the_applier_still_updates_a_session_from_the_other_computer() {
         .unwrap();
     let r = deliver(&b, &sent(&a, a0));
     assert_eq!(r.staged, 0, "{r:?}");
-    assert!(!r.paused && r.applied > 0, "{r:?}");
+    assert!(r.applied > 0, "{r:?}");
     assert_ne!(b.session("S1", "closed_at"), serde_json::Value::Null);
     assert_eq!(b.session("S1", "connection_state"), "CLOSED");
 }

@@ -11,8 +11,6 @@
 //! leave()                       停轮询 → 删范围、项目 LEFT、空间 PAUSED → 删本机的机器空间密钥。本机数据原样保留
 //! sync_now() / status()         立即同步一轮 / 状态（不含任何秘密；ACTIVE 却没有密钥时报 DESK_CREDENTIALS_MISSING）
 //! enable_with_saved_relay(名字)  设置页的开启：中继地址与 token 复用「手机同步」保存的那一份（WI-11 最小）
-//! resume()                      设置页的「继续同步」：解除出站整体暂停（ATM-D-794），按当前内容发布暂停期间的本机修改，
-//!                                重叠的修改按合并规则取较新、另一版进冲突记录
 //! start() / stop()              宿主：开着同步就起轮询；退出时停
 //! ```
 //!
@@ -51,12 +49,10 @@ use serde_json::{Value, json};
 use crate::config::{DEFAULT_APP_ID, default_device_name, hostname};
 use crate::desk::{Changed, DeskConnector, DeskOptions, Round, read_doc};
 use crate::errors::Failure;
-use crate::outbound;
 use crate::relay::{ClientError, RelayClient, RelayClientOptions};
 use crate::secrets::{
     Dpapi, DpapiSecretStore, SecretName, decode_space_secret, encode_space_secret,
 };
-use crate::snapshot::reader;
 use crate::time::{iso, now_ms};
 use crate::transport::{Cancel, Transport};
 
@@ -346,35 +342,6 @@ impl Desk {
         self.enable(principal, &relay_url, &token, name)
     }
 
-    /// 「继续同步」：解除出站整体暂停（ATM-D-794），把暂停期间积下的本机修改按当前内容作为新修改发出，再立即同步
-    /// 一轮（`atm_store::sync::lifecycle::release_paused`）。与另一台电脑重叠的修改交给现有的合并规则：取较新的
-    /// 那一版，另一版进 `sync_conflicts`（ATM-D-796「冲突罕见，按已实现的取较新加冲突记录即可」；第 3 轮评审后重新
-    /// 评估，取代之前的预拉取与恢复）。
-    ///
-    /// 本机在空间里却读不出同步密钥时直接拒绝（`DESK_CREDENTIALS_MISSING`），暂停原样保留（评审 R2-3）。已经退出的
-    /// 只清掉暂停记录。
-    pub fn resume(&self, principal: &Principal) -> Result<Value, Failure> {
-        capability::require(principal, Capability::SyncConfigure)?;
-        let _admin = lock(&self.admin);
-        let connector = match self.active()? {
-            Some(c) => Some(self.connector(&c)?),
-            None => None,
-        };
-        let member = connector.is_some();
-        let republished = self
-            .o
-            .service
-            .store()
-            .write(move |tx| lifecycle::release_paused(tx, member))
-            .map_err(local)?;
-        let round = connector.map(|c| c.sync_now());
-        Ok(json!({
-            "republished": republished,
-            "paused": self.o.service.sync_paused(&reader())?,
-            "round": round.as_ref().map(round_value),
-        }))
-    }
-
     /// 重新取一份配对码（旧的过期了）。
     pub fn pairing_code(
         &self,
@@ -558,7 +525,7 @@ impl Desk {
         self.connector(&c)?.sync_now()
     }
 
-    /// 状态：是否开着、空间与机器号、各项目、待上传与暂存的条数、出站是否暂停、最近一轮；连的是哪一种（`link`：`lan` /
+    /// 状态：是否开着、空间与机器号、各项目、待上传与暂存的条数、最近一轮；连的是哪一种（`link`：`lan` /
     /// `relay`）、主机的地址与端口、别的电脑叫什么、最近一次什么时候在；`skipped` 是没接上的项目与知识库。不含任何秘密。
     pub fn status(&self, principal: &Principal) -> Result<Value, Failure> {
         capability::require(principal, Capability::SyncStatus)?;
@@ -586,12 +553,13 @@ impl Desk {
                     })?
                     .collect::<rusqlite::Result<Vec<Value>>>()?;
                 let count = |sql: &str| tx.query_row(sql, [], |r| r.get::<_, i64>(0));
-                // 主机不在时补齐不跑，新建的项目进不了发件表：一个算一处，免得看着像都传完了。
+                // 主机不在时补齐不跑，新建的项目进不了发件表：一个算一处，免得看着像都传完了。外部工具刚改的、下一轮才
+                // 收走的，合起来算一处。
                 let untracked = if me.is_some() {
                     count(&format!(
                         "SELECT count(*) FROM projects WHERE {}",
                         crate::desk_scope::UNTRACKED
-                    ))?
+                    ))? + i64::from(lifecycle::outside_edits(tx)?)
                 } else {
                     0
                 };
@@ -607,7 +575,7 @@ impl Desk {
                 Ok::<_, rusqlite::Error>((
                     projects,
                     untracked + count("SELECT count(*) FROM sync_outbox WHERE state = 'PENDING'")?,
-                    count("SELECT count(*) FROM sync_inbox WHERE state = 'STAGED'")?,
+                    count("SELECT count(*) FROM sync_inbox WHERE state <> 'APPLIED'")?,
                     atm_service::sites::names(tx)?,
                     skipped,
                 ))
@@ -642,7 +610,6 @@ impl Desk {
             "skipped": skipped,
             "pendingUpload": pending,
             "staged": staged,
-            "paused": self.o.service.sync_paused(&reader())?,
             "polling": lock(&self.connector).is_some(),
             "last": last.map(|r| round_value(&r)),
             "lastAt": last_at,
@@ -846,7 +813,7 @@ impl Desk {
         Err(fail("DESK_ROSTER_BUSY", "云端的机器名册一直在变：稍后再试"))
     }
 
-    /// 写名册（CAS）；修订号对不上是 `false`。
+    /// 写名册（CAS，`revision` 为 0 是新建）；修订号对不上（被别人改过）是 `false`，调用方重读再试。
     fn write_roster(
         &self,
         client: &RelayClient,
@@ -857,7 +824,11 @@ impl Desk {
     ) -> Result<bool, Failure> {
         let key = roster_key(space_id)?;
         let sealed = envelope::seal(keys, &key, &roster.to_plaintext()?, Kind::Mutable)?;
-        outbound::desk_roster(client, &sealed, revision)
+        match client.put_document(&sealed.head.key, revision, &sealed.head.data) {
+            Ok(_) => Ok(true),
+            Err(e) if e.status == 409 => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// 本机在同步的项目代码。
@@ -911,7 +882,6 @@ pub fn round_value(r: &Result<Round, Failure>) -> Value {
             "applied": r.applied,
             "staged": r.staged,
             "failed": r.failed,
-            "paused": r.paused,
         }),
         Err(e) => {
             let (_, code, message) = public_error(e);

@@ -118,7 +118,6 @@ pub const UI_ROUTES: &[UiRoute] = &[
     r(119, "POST", "/api/v1/desk/leave"),
     r(120, "POST", "/api/v1/desk/sync"),
     r(121, "POST", "/api/v1/desk/pairing"),
-    r(122, "POST", "/api/v1/desk/resume"),
     // 加密密钥库的用户路由（ADR-020 §7.4；规格 §8.3；WI-02）。
     r(123, "GET", "/api/v1/vault/status"),
     r(124, "GET", "/api/v1/vault/items"),

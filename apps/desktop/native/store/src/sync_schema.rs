@@ -1,14 +1,15 @@
-//! 机器空间同步的单元清单与捕获触发器生成器（ADR-019，规格 `docs/multi-device-sync.md` §3.3、§4；WI-02）。
+//! 机器空间同步的单元清单（ADR-019，规格 `docs/multi-device-sync.md` §3.3、§4；WI-02）。
 //!
 //! [`UNITS`] 是规格 §4 逐列清单里「有业务表」的那些单元，外加 §3.3 的事件 `$ev`；`ack`、`ali` 没有业务表，
-//! 不挂触发器。迁移 `NNNN_multi_device_sync.sql` 里的触发器由 [`triggers_sql`] 生成，**禁止手写**：
-//! `tests/sync_schema.rs` 逐字节比对迁移里 `-- BEGIN GENERATED` 与 `-- END GENERATED` 之间的文本，
-//! 并在打开的库上逐个核对触发器监听的列与这里的复制列一致（规格 §3.3 守卫②的 schema 侧）。
-//! 需要重新生成时跑 `cargo run -p atm-store --example gen_sync_triggers`；已发布的迁移文本不能改，
-//! 清单以后有变化要另写一个新迁移。
+//! 不挂触发器。捕获触发器建在迁移 `NNNN_multi_device_sync.sql` 里，`tests/sync_schema.rs` 在打开的库上逐个核对
+//! 它们监听的列与这里的复制列一致（规格 §3.3 守卫②的 schema 侧）。已发布的迁移文本不能改，清单有变化要另写
+//! 一个新迁移。
 //!
-//! 触发器只在 `sync_scope` 有对应行、且 `sync_applying` 为空时往 `sync_dirty` 插一行。从未开启同步的库里
+//! 捕获触发器只在 `sync_scope` 有对应行、且 `sync_applying` 为空时往 `sync_dirty` 插一行。从未开启同步的库里
 //! `sync_scope` 永远为空，所以触发器什么都不写，现有行为不变。
+//!
+//! 迁移还建了 `sync_touch` 表与各表的 `sync_touch_*` 触发器，没有代码再读它们：表里最多一行，删掉它们要多一次
+//! 迁移，旧版程序就打不开库了，所以留着。
 
 /// 合并方式（§4「合并」）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +35,7 @@ pub struct Unit {
     pub columns: &'static [&'static str],
     /// `AFTER UPDATE OF` 监听的列；空 = 只有 `AFTER INSERT`。
     pub watch: &'static [&'static str],
-    /// 是否另生成 `AFTER DELETE`（只有 `rel`，§4「唯一会被硬删的表」）。
+    /// 是否另有 `AFTER DELETE`（只有 `rel`，§4「唯一会被硬删的表」）。
     pub delete: bool,
     /// 项目表达式，`{r}` 换成 `NEW` / `OLD`。
     pub project: &'static str,
@@ -342,76 +343,8 @@ pub const NUMBERED: &[(&str, &str)] = &[
     ("rsn", "review_submission"),
 ];
 
-/// 触发器名里的单元部分（`$ev` 不能进标识符）。
-fn ident(code: &str) -> &str {
-    code.strip_prefix('$').unwrap_or(code)
-}
-
-fn on(template: &str, row: &str) -> String {
-    template.replace("{r}", row)
-}
-
-/// 公共条件：不在应用中，且该项目的该范围正在捕获（§3.3）。
-fn common(u: &Unit, row: &str) -> String {
-    format!(
-        "NOT EXISTS (SELECT 1 FROM sync_applying)\n  AND EXISTS (SELECT 1 FROM sync_scope s WHERE s.project_id = {} AND s.scope = {})",
-        on(u.project, row),
-        on(u.scope, row)
-    )
-}
-
-fn body(u: &Unit, row: &str) -> String {
-    format!(
-        "BEGIN INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ({}, '{}', {}); END;",
-        on(u.project, row),
-        u.code,
-        on(u.identity, row)
-    )
-}
-
-/// 一个单元的全部触发器（INSERT，有监听列时 UPDATE，`delete` 时 DELETE）。
-fn unit_triggers(u: &Unit, out: &mut String) {
-    let name = ident(u.code);
-    out.push_str(&format!(
-        "CREATE TRIGGER sync_{name}_ai AFTER INSERT ON {}\nWHEN {}\n{}\n",
-        u.table,
-        common(u, "NEW"),
-        body(u, "NEW")
-    ));
-    if !u.watch.is_empty() {
-        let changed: Vec<String> = u
-            .watch
-            .iter()
-            .map(|c| format!("OLD.{c} IS NOT NEW.{c}"))
-            .collect();
-        out.push_str(&format!(
-            "CREATE TRIGGER sync_{name}_au AFTER UPDATE OF {} ON {}\nWHEN ({})\n  AND {}\n{}\n",
-            u.watch.join(", "),
-            u.table,
-            changed.join(" OR "),
-            common(u, "NEW"),
-            body(u, "NEW")
-        ));
-    }
-    if u.delete {
-        out.push_str(&format!(
-            "CREATE TRIGGER sync_{name}_ad AFTER DELETE ON {}\nWHEN {}\n{}\n",
-            u.table,
-            common(u, "OLD"),
-            body(u, "OLD")
-        ));
-    }
-}
-
-/// 知识库同步打开时拒绝改 slug（§3.3「slug 守卫」）。服务层先检查并给友好的 `fix`，这是最后一道。
-const SLUG_GUARD: &str = "CREATE TRIGGER sync_kb_slug_bu BEFORE UPDATE OF slug ON knowledge_entries
-WHEN OLD.slug IS NOT NEW.slug
-  AND NOT EXISTS (SELECT 1 FROM sync_applying)
-  AND EXISTS (SELECT 1 FROM sync_scope s WHERE s.project_id = '' AND s.scope = 'kb')
-BEGIN SELECT RAISE(ABORT, 'SLUG_SYNCED'); END;
-";
-
-/// slug 守卫抛出的消息，服务层据此翻译成 `VALIDATION_ERROR`（`reason: "SLUG_SYNCED"`）。
+/// slug 守卫（§3.3，触发器 `sync_kb_slug_bu`：知识库同步打开时拒绝改 slug）抛出的消息，服务层据此翻译成
+/// `VALIDATION_ERROR`（`reason: "SLUG_SYNCED"`）。
 pub const SLUG_SYNCED: &str = "SLUG_SYNCED";
 
 /// 远端会话守卫（多台电脑同步评审 min-r3 R3-1、R3-3）抛出的消息。服务层在通用的错误转换里
@@ -440,123 +373,6 @@ WHEN OLD.origin_site IS NOT NULL
   AND EXISTS (SELECT 1 FROM sync_scope s WHERE s.project_id = OLD.project_id)
 BEGIN SELECT RAISE(ABORT, 'SYNC_REMOTE_SESSION'); END;
 ";
-
-/// 迁移里生成段的起止标记。
-pub const GENERATED_BEGIN: &str =
-    "-- BEGIN GENERATED: sync capture triggers (atm_store::sync_schema; do not edit by hand)\n";
-pub const GENERATED_END: &str = "-- END GENERATED\n";
-
-/// 外部修改的证据（WI-03 评审 R7-P1-03）覆盖的表：库里除同步机制自身的表（`sync_*`）与全文索引（FTS 虚表与它的
-/// 影子表，虚表上不能建触发器；它们由下面的表派生）以外的**每一张**表。只要有任何范围在捕获，这些表的任何
-/// 插入、任何列的更新、任何删除，都往 `sync_touch` 留一行（表里已有一行就不再加）。本连接留下的那一行由
-/// flush 收回（[`crate::sync`]）；别的连接——外部工具、手工 SQL——留下的留在表里，出站整体暂停
-/// （`sync::paused`）。
-///
-/// 为什么按表而不是按复制列：ATM 发出的内容（发件表的镜像与事件、手机快照、回执）会读很多不复制的列和表
-/// （进度正文、编号计数、派单状态、幂等回执里存的结果、Quick……），逐列证明覆盖做不完。整表覆盖时，任何读取
-/// 读到的值要么来自这里的表（改了就有证据），要么来自同步机制自身（外部改同步元数据不在支持范围）。
-/// `tests/sync_schema.rs` 守着：库里每张表要么在这里，要么是 `sync_*` 或全文索引。
-pub const WATCHED: &[&str] = &[
-    "app_meta",
-    "scope_generations",
-    "restore_guard",
-    "projects",
-    "project_paths",
-    "quick_tasks",
-    "quick_task_updates",
-    "saved_views",
-    "settings",
-    "import_history",
-    "project_restore_requests",
-    "global_feed",
-    "knowledge_meta",
-    "knowledge_entries",
-    "knowledge_revisions",
-    "counters",
-    "objectives",
-    "milestones",
-    "work_items",
-    "work_item_relations",
-    "checklist_items",
-    "progress_updates",
-    "project_updates",
-    "blockers",
-    "records",
-    "artifacts",
-    "agents",
-    "agent_sessions",
-    "handoffs",
-    "events",
-    "review_requests",
-    "review_submissions",
-    "engineering_project_metrics",
-    "engineering_work_item_metrics",
-    "idempotency_receipts",
-    "search_docs",
-    "dispatch_config",
-    "dispatch_meta",
-    "dispatch_runs",
-    "dispatch_requests",
-    "backups",
-    "legacy_backups",
-];
-
-/// 建同步表的迁移之后才加的表，同样整表覆盖：证据触发器随建表的那次迁移一起建（已发布的迁移文本不能改）。
-pub const WATCHED_LATER: &[&str] = &["work_item_shelf", "work_item_replies"];
-
-/// [`WATCHED_LATER`] 里一张表的证据触发器；`tests/sync_schema.rs` 核对它们逐字出现在建表的迁移里。
-pub fn later_triggers_sql(table: &str) -> String {
-    let mut out = String::new();
-    touch_triggers(table, &mut out);
-    out
-}
-
-/// 本机专用、不进外部修改证据的表（密钥库 `vault_*`）：永远不进同步捕获（不是复制单元，没有证据触发器），也不会被
-/// 读进项目的同步或手机出站。逐表列出，不按前缀放行：`tests/sync_schema.rs` 守着它们不在 [`WATCHED`] 与 [`UNITS`]
-/// 里，出站读取路径（`sync/src`、`store/src/sync`、`service/src/ui`、`service/src/read`）里不出现 `vault_` 与这里的
-/// 表名——唯一的例外是密钥库上云的桥 `sync/src/desk_vault.rs`（ATM-D-797）：它只经密钥库服务拿 VK 密文，同样不出现
-/// 这里的表名。
-pub const LOCAL_ONLY: &[&str] = crate::vault_schema::VAULT_TABLES;
-
-/// 一张表的证据触发器（插入、任何列的更新、删除）。
-fn touch_triggers(table: &str, out: &mut String) {
-    for (suffix, event) in [("ai", "INSERT"), ("au", "UPDATE"), ("ad", "DELETE")] {
-        out.push_str(&format!(
-            "CREATE TRIGGER sync_touch_{table}_{suffix} AFTER {event} ON {table}
-WHEN EXISTS (SELECT 1 FROM sync_scope) AND NOT EXISTS (SELECT 1 FROM sync_touch)
-BEGIN INSERT INTO sync_touch (tbl) VALUES ('{table}'); END;
-"
-        ));
-    }
-}
-
-/// 全部捕获触发器、外部修改的证据触发器与 slug 守卫的 SQL（不含起止标记）。
-pub fn triggers_sql() -> String {
-    let mut out = String::new();
-    for u in UNITS {
-        unit_triggers(u, &mut out);
-    }
-    for t in WATCHED {
-        touch_triggers(t, &mut out);
-    }
-    out.push_str(SLUG_GUARD);
-    out
-}
-
-/// 迁移文本里生成段的内容（不含标记）；没有完整的一对标记时为 `None`。
-pub fn generated_section(migration: &str) -> Option<&str> {
-    let start = migration.find(GENERATED_BEGIN)? + GENERATED_BEGIN.len();
-    let len = migration[start..].find(GENERATED_END)?;
-    Some(&migration[start..start + len])
-}
-
-/// 内置的多机同步迁移文本。
-pub fn migration_sql() -> &'static str {
-    crate::MIGRATIONS
-        .iter()
-        .find(|m| m.name == MIGRATION_NAME)
-        .map_or("", |m| m.sql)
-}
 
 /// 多机同步新表里带 `project_id` 列的那些（§3.1）：都是本机在机器空间里的同步状态，不是项目的工作数据。
 /// - 按范围恢复：不碰（N7：已同步的范围拒绝按范围恢复，WI-09；从未同步的项目这些表里没有它的行）。

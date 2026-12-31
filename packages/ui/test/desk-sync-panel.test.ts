@@ -42,7 +42,6 @@ const okRound: DeskRound = {
   applied: 5,
   staged: 0,
   failed: 0,
-  paused: false,
 };
 
 function deskStatus(overrides: Partial<DeskStatus> = {}): DeskStatus {
@@ -63,7 +62,6 @@ function deskStatus(overrides: Partial<DeskStatus> = {}): DeskStatus {
     projects: [],
     pendingUpload: 0,
     staged: 0,
-    paused: false,
     polling: false,
     last: null,
     lastAt: null,
@@ -282,14 +280,6 @@ describe("多台电脑面板", () => {
     expect(markup).toMatch(/<h3>同步中的项目<\/h3><span class="atm-badge">1<\/span>/u);
   });
 
-  it("出站整体暂停：警示色的灯，一句说明带 info 提示，「继续同步」按钮", () => {
-    const markup = render(enabled({ paused: true }));
-    expect(markup).toMatch(/data-state="paused"[^>]*>已暂停</u);
-    expect(markup).toContain("检测到库被外部修改，已暂停上传");
-    expect(markup).toContain(`title="${zh.t.deskSync.pausedTip}"`);
-    expect(buttons(markup)[0]).toBe("继续同步");
-  });
-
   it("凭据缺失：明确提示，只给「退出同步」，不显示开启与加入", () => {
     const markup = render(
       deskStatus({
@@ -393,7 +383,6 @@ describe("多台电脑面板", () => {
       connected({ last: OFFLINE, peers: [] }),
       hosting(),
       hosting({ skipped: [{ code: "RELAY", reason: "SAME_CODE_OTHER_ID" }] }),
-      enabled({ paused: true }),
       enabled({ cloud: { documents: 4500, bytes: 0, maxDocuments: 5000, maxBytes: null } }),
       enabled({ last: { ok: false, code: "DESK_QUOTA_FULL", error: "满了" } }),
       deskStatus({ state: "ACTIVE", problem: { code: "DESK_CREDENTIALS_MISSING", message: "缺" } }),
@@ -415,11 +404,10 @@ describe("多台电脑面板", () => {
 });
 
 describe("多台电脑的纯逻辑", () => {
-  it("状态灯：问题 > 未开启 > 暂停 > 还没同步过 > 对方在不在 > 最近一轮的结果", () => {
+  it("状态灯：问题 > 未开启 > 还没同步过 > 对方在不在 > 最近一轮的结果", () => {
     expect(deskLamp(enabled({ problem: { code: "X", message: "" } }), zh).state).toBe("error");
     expect(deskLamp(deskStatus(), zh).state).toBe("off");
     expect(deskLamp(deskStatus({ hosting: true }), zh).label).toBe("等待连接");
-    expect(deskLamp(enabled({ paused: true }), zh).state).toBe("paused");
     expect(deskLamp(enabled({ last: null }), zh).state).toBe("connecting");
     expect(deskLamp(enabled(), zh).state).toBe("ok");
     expect(deskLamp(enabled({ last: { ok: false, code: "X", error: "" } }), zh).state).toBe(
@@ -449,7 +437,6 @@ describe("多台电脑的纯逻辑", () => {
     for (const unsure of [
       deskStatus(),
       connected({ last: null }),
-      connected({ paused: true }),
       connected({ problem: { code: "X", message: "" } }),
       connected({ last: { ok: false, code: "DESK_CODE_INVALID", error: "" } }),
       hosting(),

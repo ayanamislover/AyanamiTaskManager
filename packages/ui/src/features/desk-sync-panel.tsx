@@ -137,12 +137,6 @@ export function DeskSyncPanel({
       if (last?.ok === false && last.code === errorInfo(failed.error).code) return;
       throw failed.error;
     });
-  const resume = () =>
-    run("resume", async () => {
-      await client.resumeDesk();
-      await refresh();
-      notify(t.notify.resumed);
-    });
   const leave = async () => {
     const texts = waiting ? t.confirmStop : t.confirmLeave;
     const confirmed = await dialogs.confirm({
@@ -212,18 +206,6 @@ export function DeskSyncPanel({
           </div>
         ) : data ? (
           <div className="atm-form">
-            {data.paused ? (
-              <DeskNotice text={t.paused} tip={t.pausedTip} tone="warning">
-                <button
-                  className="atm-button"
-                  type="button"
-                  disabled={pending !== null}
-                  onClick={() => void resume()}
-                >
-                  {pending === "resume" ? t.actions.resuming : t.actions.resume}
-                </button>
-              </DeskNotice>
-            ) : null}
             {data.problem ? (
               <DeskNotice text={i18n.errorText(data.problem)} tone="warning" />
             ) : null}

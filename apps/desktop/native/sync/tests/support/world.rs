@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use atm_domain::principal::{Principal, UiSurface};
 use atm_service::write::Service;
+use atm_store::publication::{Layout, fresh_install};
+use atm_store::recover::{RecoverOptions, recover};
 use atm_store::{Config, Store};
 use atm_sync::connector::{Connector, ConnectorOptions, Timings};
 use atm_sync::dispatch::{DispatchPort, DispatchRun, DispatchSummary, EnqueueInput};
@@ -152,8 +154,6 @@ pub struct Opts {
     pub sleep: Option<Sleeper>,
     /// 用连接器自己的等待（停下时打断），不注入 `sleep`。
     pub real_sleep: bool,
-    /// 连接器的时钟（默认真实时间）。
-    pub now: Option<atm_sync::host::Clock>,
 }
 
 impl Default for Opts {
@@ -164,7 +164,6 @@ impl Default for Opts {
             timings: fast(),
             sleep: None,
             real_sleep: false,
-            now: None,
         }
     }
 }
@@ -182,7 +181,6 @@ impl World {
             dispatch: o.dispatch,
             transport: o.transport.unwrap_or_else(|| Arc::new(self.relay.clone())),
             log: None,
-            now: o.now,
             device_name: Some("测试电脑".into()),
             timings: o.timings,
             sleep: if o.real_sleep {
@@ -225,6 +223,26 @@ impl World {
             service,
             relay,
         }
+    }
+
+    /// 此刻的整库备份，放在一个装好的数据根里，好照用户恢复整库的那条路换回来（[`Self::recover`]）。
+    pub fn whole_backup(&self) -> (Layout, String) {
+        let layout = Layout::new(self.dir.join("install"));
+        fresh_install(&layout, "G", T0).unwrap();
+        let backups = layout.root.join("backups");
+        let made = atm_store::backup::create_backup(self.service.store(), &backups, "MANUAL", T0);
+        (layout, made.unwrap().id)
+    }
+
+    /// 整库恢复到 [`Self::whole_backup`] 的那一份，重新打开服务。被换下来的是此刻的库，恢复从里面取要保留的账本与编号。
+    pub fn recover(self, (layout, id): &(Layout, String)) -> World {
+        std::fs::copy(self.backup(), layout.database()).unwrap();
+        let o = RecoverOptions {
+            at: T0,
+            pin_until: T0,
+        };
+        recover(layout, id, o).unwrap();
+        self.restore(&layout.database())
     }
 
     /// 任务键，按 ATM 的界面顺序。
@@ -373,23 +391,14 @@ pub type Recorded = Result<DispatchRun, (String, String)>;
 #[derive(Default)]
 pub struct FakeDispatch {
     pub reject: Option<(String, String)>,
-    /// 派单执行中途要做的事（模拟执行期间别的连接提交了外部改库）。
-    pub during: Option<Box<dyn Fn() + Send + Sync>>,
-    /// 以 requestId 为键的请求账本（同真实派单器：记过的再来只回放，不再调用、不再执行 `during`）。
+    /// 以 requestId 为键的请求账本（同真实派单器：记过的再来只回放，不再调用）。
     pub ledger: Mutex<std::collections::HashMap<String, Recorded>>,
-    /// 快照读派单状态时要做的事（模拟读的那一刻别的连接提交了外部改库，派单器的状态由它算出）。
-    pub on_lookup: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
-    /// head 读派单摘要时要做的事（同上，在 head 构建的那一刻）。
-    pub on_summary: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     pub calls: Mutex<Vec<DispatchCall>>,
     pub runs: Mutex<std::collections::HashMap<String, DispatchRun>>,
 }
 
 impl DispatchPort for FakeDispatch {
     fn summary(&self) -> DispatchSummary {
-        if let Some(hook) = self.on_summary.lock().unwrap().take() {
-            hook();
-        }
         DispatchSummary {
             enabled: self.reject.is_none(),
             mode: "auto".into(),
@@ -397,9 +406,6 @@ impl DispatchPort for FakeDispatch {
         }
     }
     fn run_for_task(&self, project: &str, key: &str) -> Option<DispatchRun> {
-        if let Some(hook) = self.on_lookup.lock().unwrap().take() {
-            hook();
-        }
         self.runs
             .lock()
             .unwrap()
@@ -439,9 +445,6 @@ impl FakeDispatch {
             .phone()
             .map(|(s, d, c)| (s.to_owned(), d.to_owned(), c.to_owned()));
         self.calls.lock().unwrap().push((input.clone(), phone));
-        if let Some(during) = &self.during {
-            during();
-        }
         if let Some((code, message)) = &self.reject {
             return Err(Failure::Dispatch {
                 code: code.clone(),
@@ -464,24 +467,6 @@ impl FakeDispatch {
 }
 
 /// 中继上这个空间里键名片段（`/cmd/`、`/ack/`）的请求：方法与键。
-/// 电脑一侧发给中继的写与删（第 `since` 个请求之后）：除手机自己写的命令、手机自己的设备文档以外的 PUT，以及
-/// 全部 DELETE。同步出站暂停时它必须为空（用户决定 ATM-D-794）。
-pub fn host_changes(relay: &MemoryRelay, since: usize) -> Vec<(String, String)> {
-    relay.state().requests[since..]
-        .iter()
-        .filter_map(|r| {
-            let key = r.key.clone()?;
-            let phone = key.contains("/cmd/") || key.contains("/dev/m-");
-            ((r.method == "PUT" && !phone) || r.method == "DELETE")
-                .then(|| (r.method.to_owned(), key))
-        })
-        .collect()
-}
-
-pub fn request_count(relay: &MemoryRelay) -> usize {
-    relay.state().requests.len()
-}
-
 pub fn requests_for(relay: &MemoryRelay, fragment: &str) -> Vec<(String, String)> {
     relay
         .state()
