@@ -26,6 +26,7 @@ pub const UNIT_TYPES: &[(&str, Merge, bool)] = &[
     ("wia", Merge::M, false),
     ("ck", Merge::L, false),
     ("rel", Merge::L, false),
+    ("shf", Merge::L, false),
     ("blk", Merge::L, true),
     ("pu", Merge::A, false),
     ("rr", Merge::A, false),

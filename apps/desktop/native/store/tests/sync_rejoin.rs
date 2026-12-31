@@ -63,6 +63,11 @@ fn l(o: &Op) -> (String, Option<String>, bool) {
 #[test]
 fn publishing_again_keeps_the_version_of_everything_that_did_not_change() {
     let mut c = world("rejoin-publish");
+    write(
+        &mut c,
+        "INSERT INTO work_item_shelf (project_id, work_item_id, state, source, at)
+         VALUES ('P1', 'W2', 'SHELVED', 'USER', 'x')",
+    );
     assert!(!enter(&mut c, "0123456789abcdef01234567", 0));
     let first = ops(&c);
     // 在空间里又改过一次：W2 的头版本带着 base。
@@ -74,7 +79,8 @@ fn publishing_again_keeps_the_version_of_everything_that_did_not_change() {
     write(
         &mut c,
         "UPDATE work_items SET title = 't2', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = 'W1';
-         DELETE FROM work_item_relations WHERE project_id = 'P1';",
+         DELETE FROM work_item_relations WHERE project_id = 'P1';
+         DELETE FROM work_item_shelf WHERE project_id = 'P1' AND work_item_id = 'W3';",
     );
     let sent = count(&c, "SELECT count(*) FROM sync_outbox");
     let hlc: String = c
@@ -118,6 +124,10 @@ fn publishing_again_keeps_the_version_of_everything_that_did_not_change() {
         .map(|o| l(o).2)
         .collect();
     assert_eq!(dead, [true, false], "P1's edge is gone, P2's is not");
+    // 搁置也一样：拿回来的以墓碑发出，还搁着的按原来的版本。
+    assert!(p1(&again, "shf", "W3").2);
+    let (r, _, gone) = p1(&again, "shf", "W2");
+    assert!(!gone && r == p1(&first, "shf", "W2").0);
     // 之后的普通修改照常带 base。
     write(&mut c, "UPDATE work_items SET title = 'v' WHERE id = 'W3'");
     assert!(

@@ -963,6 +963,11 @@ const SPEC_SECTION_4: &[(&str, &str, &[&str])] = &[
     ),
     ("rel", "work_item_relations", &["created_at"]),
     (
+        "shf",
+        "work_item_shelf",
+        &["work_item_id", "state", "source", "at", "until"],
+    ),
+    (
         "blk",
         "blockers",
         &[

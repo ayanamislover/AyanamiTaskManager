@@ -8,6 +8,7 @@
 //! | `agent_sessions` | `ses`（必需）与 `sesx`（有就取）；不复制的 NOT NULL 列按 §4「会话」补 |
 //! | `review_requests` / `review_submissions` | 生效请求、生效提交（[`super::review`]） |
 //! | 知识条目 | `kb`：新建条目（ID 优先 `origin_id`）或追加修订（§4「知识」） |
+//! | `shf` | `work_item_shelf`；对方的动静把它带回来时怎么办见 [`super::shelf`] |
 //! | `ack`、`ali` | `sync_conflict_acks`、`sync_aliases` |
 //! | 其余 | 一个单元一行 |
 
@@ -17,6 +18,7 @@ use serde_json::{Map, Value, json};
 
 use super::super::units;
 use super::review::{self, Group};
+use super::shelf;
 use super::view::View;
 use crate::search::index_knowledge_entry;
 
@@ -51,6 +53,8 @@ pub(super) enum Write {
         mirror: Map<String, Value>,
         head: bool,
     },
+    /// 搁置：任务与那一行；没有行就是拿回来了。
+    Shelf(String, Option<Map<String, Value>>),
     Ack(String),
     Alias(String, String, Map<String, Value>),
 }
@@ -218,6 +222,9 @@ pub(super) fn plan(view: &View<'_>, site: Option<u16>) -> rusqlite::Result<Plan>
                     });
                 }
             }
+            "shf" => plan
+                .writes
+                .push(Write::Shelf(id.clone(), view.mirror("shf", &c.id)?)),
             "ack" => plan.writes.push(Write::Ack(id.clone())),
             "ali" => {
                 if let Some((_, row)) = view.fact(&c.key)? {
@@ -546,6 +553,7 @@ pub(super) fn execute(tx: &Transaction<'_>, project: &str, plan: &Plan) -> rusql
             }
             Write::Review(g) => review::execute(tx, project, g)?,
             Write::Knowledge { slug, mirror, head } => knowledge(tx, slug, mirror, *head)?,
+            Write::Shelf(task, row) => shelf::put(tx, project, task, row.as_ref())?,
             Write::Ack(id) => {
                 tx.execute(
                     "INSERT OR IGNORE INTO sync_conflict_acks (project_id, conflict_id) VALUES (?1, ?2)",

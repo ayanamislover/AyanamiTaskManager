@@ -23,6 +23,7 @@ mod events;
 mod number;
 mod review;
 mod rows;
+mod shelf;
 mod view;
 
 use atm_sync_protocol::desk::blob;
@@ -180,14 +181,14 @@ fn resolve(mut rec: TxRecord, blocks: &[Option<Vec<u8>>]) -> rusqlite::Result<Tx
     Ok(rec)
 }
 
-/// 只有关系边会被硬删（§4）：别的 L 单元的墓碑是协议违例，整条记录拒收（`SYNC_RECORD_INVALID`）。
+/// 只有关系边与搁置会被硬删（§4）：别的 L 单元的墓碑是协议违例，整条记录拒收（`SYNC_RECORD_INVALID`）。
 fn validate(rec: &TxRecord) -> rusqlite::Result<()> {
     for op in &rec.ops {
         if let OpKind::L {
             body: Body::Deleted,
             ..
         } = op.kind
-            && op.t != "rel"
+            && !units::deletable(&op.t)
         {
             return Err(internal("SYNC_RECORD_INVALID", format!("{} 的墓碑", op.t)));
         }
@@ -497,9 +498,16 @@ pub fn try_apply(
         })
         .collect();
     super::run_projector(tx, &touched)?;
+    let woken = shelf::settle(&view, &rec.ops)?;
     mark(tx, project, stream, q, None, ctx)?;
     advance_applied(tx, project, stream, q)?;
     guard.release()?;
+    for task in woken {
+        tx.execute(
+            "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES (?1, 'shf', json_quote(?2))",
+            [project, &task],
+        )?;
+    }
     Ok(Outcome::Applied)
 }
 

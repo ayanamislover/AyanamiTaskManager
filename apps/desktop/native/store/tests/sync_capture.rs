@@ -364,6 +364,7 @@ fn every_unit_mirror_is_exactly_its_replicated_columns() {
         ("P1", "wis", json!("W1")),
         ("P1", "ck", json!("CK1")),
         ("P1", "rel", json!(["W1", "W2", "BLOCKS"])),
+        ("P1", "shf", json!("W3")),
         ("P1", "blk", json!("B1")),
         ("P1", "rrn", json!("RR1")),
         ("P1", "rsn", json!("RS1")),

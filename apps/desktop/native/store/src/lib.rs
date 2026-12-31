@@ -111,7 +111,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "relation_edits",
         sql: include_str!("../migrations/0012_relation_edits.sql"),
     },
+    // 搁置随项目同步。
+    Migration {
+        version: 13,
+        name: "shelf_sync",
+        sql: include_str!("../migrations/0013_shelf_sync.sql"),
+    },
 ];
+
+/// 整条线这么多天没动过就自动搁置。
+pub const AUTO_SHELVE_DAYS: i64 = 30;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Migration {

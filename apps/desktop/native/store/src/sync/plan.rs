@@ -433,8 +433,8 @@ impl<'c> Planner<'c> {
             None => (None, false),
         };
         let mirror = row.map(|r| r.mirror);
-        // 墓碑只有关系边有（§4）：别的 L 单元标了脏、行却被外部工具删掉了，没有内容可发。
-        if mirror.is_none() && unit.code != "rel" {
+        // 墓碑只有关系边与搁置有（§4）：别的 L 单元标了脏、行却被外部工具删掉了，没有内容可发。
+        if mirror.is_none() && !unit.delete {
             return Ok(None);
         }
         let mv = mirror.clone().map(Value::Object);

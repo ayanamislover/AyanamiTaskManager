@@ -245,8 +245,8 @@ pub fn publish_existing(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
     state::put(&hooks, st);
     let mut n = tx.execute(
         "INSERT INTO sync_dirty (project_id, unit_type, unit_id)
-         SELECT project_id, 'rel', substr(unit_key, 5) FROM sync_heads
-          WHERE project_id = ?1 AND substr(unit_key, 1, 4) = 'rel|'",
+         SELECT project_id, substr(unit_key, 1, 3), substr(unit_key, 5) FROM sync_heads
+          WHERE project_id = ?1 AND substr(unit_key, 1, 4) IN ('rel|', 'shf|')",
         [project_id],
     )?;
     for u in UNITS {

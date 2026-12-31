@@ -33,7 +33,7 @@ pub struct Unit {
     /// `AFTER UPDATE OF` 监听的列；空 = 只有 `AFTER INSERT`。`rel` 的身份就是它的内容，端点原地改掉等于删一条、加一条，
     /// 所以连身份列一起监听，新旧两条都标（迁移 0012）。
     pub watch: &'static [&'static str],
-    /// 是否另有 `AFTER DELETE`（只有 `rel`，§4「唯一会被硬删的表」）。
+    /// 是否另有 `AFTER DELETE`：行会被硬删，删除作为墓碑发出（`rel`、`shf`）；别的单元没有墓碑。
     pub delete: bool,
     /// 项目表达式，`{r}` 换成 `NEW` / `OLD`。
     pub project: &'static str,
@@ -141,6 +141,8 @@ const CK: &[&str] = &[
     "evidence_json",
     "created_at",
 ];
+/// `shf`：搁置（迁移 0009、0011）。
+const SHF: &[&str] = &["work_item_id", "state", "source", "at", "until"];
 const BLK: &[&str] = &[
     "local_no",
     "work_item_id",
@@ -294,6 +296,11 @@ pub const UNITS: &[Unit] = &[
             ],
             BASE,
         )
+    },
+    Unit {
+        identity: "json_quote({r}.work_item_id)",
+        delete: true,
+        ..unit("shf", "work_item_shelf", Merge::L, SHF, SHF, BASE)
     },
     unit("blk", "blockers", Merge::L, BLK, BLK, BASE),
     unit("pu", "progress_updates", Merge::A, PU, &[], BASE),

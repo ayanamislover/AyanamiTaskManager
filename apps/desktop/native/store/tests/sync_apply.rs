@@ -29,6 +29,7 @@ fn populate(a: &mut Connection) {
              INSERT INTO work_items (project_id, id, local_no, objective_id, parent_id, type, title, status, priority, created_at, updated_at)
                VALUES ('{P}', 'W3', 3, 'OBJ', 'W1', 'REVIEW', 'r', 'BACKLOG', 'NORMAL', '{T}', '{T}');
              INSERT INTO work_item_relations (project_id, source_id, target_id, relation_type, created_at) VALUES ('{P}', 'W1', 'W2', 'BLOCKS', '{T}');
+             INSERT INTO work_item_shelf (project_id, work_item_id, state, source, at) VALUES ('{P}', 'W3', 'SHELVED', 'AUTO', '{T}');
              INSERT INTO checklist_items (project_id, id, work_item_id, title, kind, status, weight, created_at, updated_at)
                VALUES ('{P}', 'CK1', 'W1', 'c', 'ACCEPTANCE', 'TODO', 1.5, '{T}', '{T}');
              INSERT INTO blockers (project_id, id, local_no, work_item_id, severity, title, status, actor, created_at, updated_at)
@@ -77,7 +78,7 @@ fn compared() -> Vec<(&'static str, String)> {
     }
     out.into_iter()
         .map(|(t, mut cols)| {
-            if t != "work_item_relations" && !cols.contains(&"id") {
+            if !["work_item_relations", "work_item_shelf"].contains(&t) && !cols.contains(&"id") {
                 cols.insert(0, "id");
             }
             if t == "work_item_relations" {
