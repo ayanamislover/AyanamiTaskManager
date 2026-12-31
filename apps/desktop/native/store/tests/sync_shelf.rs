@@ -203,3 +203,102 @@ fn shelved_tasks_arrive_shelved_on_a_new_computer() {
     assert_eq!(count(&b, SHELVED), 1);
     assert_eq!(count(&b, "SELECT count(*) FROM sync_dirty"), 0);
 }
+
+/// 两台随意地干活、搁置、拿回来、程序自动搁置，时断时连。都连上之后两边一样，而且是后来的那次：
+/// 自动搁置只算在那台当时知道的最后一件事之后。
+#[test]
+fn whatever_the_order_both_computers_end_on_the_latest_of_shelving_and_working() {
+    let runs = std::env::var("ATM_SHELF_RUNS").map_or(20, |n| n.parse().unwrap());
+    let mut dice = 0x2026_1231u64;
+    let mut roll = |n: u64| {
+        dice ^= dice << 13;
+        dice ^= dice >> 7;
+        dice ^= dice << 17;
+        dice % n
+    };
+    for run in 0..runs {
+        let (a, b) = pair("shelf-any");
+        let mut pcs = [a, b];
+        // 每台知道的事：(先后, 搁置到哪天；没搁置是空串)。
+        let mut known: [Vec<(f64, String)>; 2] =
+            [vec![(0.0, String::new())], vec![(0.0, String::new())]];
+        let mut story = Vec::new();
+        for step in 1..=14 {
+            let me = usize::from(roll(2) == 1);
+            let latest = known[me].iter().map(|e| e.0).fold(0.0, f64::max);
+            let day = format!("2027-01-{step:02}");
+            let now = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let c = &mut pcs[me];
+            let what = match roll(6) {
+                0 => {
+                    work(c, &format!("P{step}"));
+                    known[me].push((f64::from(step), String::new()));
+                    "works"
+                }
+                1 => {
+                    write(
+                        c,
+                        &format!(
+                            "INSERT OR REPLACE INTO work_item_shelf VALUES ('P1', 'W1', 'SHELVED', 'USER', {now}, '{day}')"
+                        ),
+                    );
+                    known[me].push((f64::from(step), day));
+                    "shelves"
+                }
+                2 => {
+                    write(
+                        c,
+                        &format!(
+                            "INSERT OR REPLACE INTO work_item_shelf VALUES ('P1', 'W1', 'KEPT', 'USER', {now}, NULL)"
+                        ),
+                    );
+                    known[me].push((f64::from(step), String::new()));
+                    "brings back"
+                }
+                3 if count(c, "SELECT count(*) FROM work_item_shelf") == 0 => {
+                    write(
+                        c,
+                        &format!(
+                            "INSERT INTO work_item_shelf VALUES ('P1', 'W1', 'SHELVED', 'AUTO', {now}, '{day}')"
+                        ),
+                    );
+                    known[me].push((latest + 0.001, day));
+                    "auto-shelves"
+                }
+                _ => {
+                    let [a, b] = &mut pcs;
+                    let (from, to) = if me == 0 { (a, b) } else { (b, a) };
+                    sync(from, to);
+                    let told = known[me].clone();
+                    known[1 - me].extend(told);
+                    "sends"
+                }
+            };
+            story.push(format!("{step}: {me} {what}"));
+        }
+        let [a, b] = &mut pcs;
+        settle(a, b);
+        let end = known
+            .concat()
+            .into_iter()
+            .max_by(|x, y| x.0.total_cmp(&y.0))
+            .unwrap()
+            .1;
+        for (name, c) in [("0", &*a), ("1", &*b)] {
+            let got: String = c
+                .query_row(
+                    "SELECT coalesce(max(until), '') FROM work_item_shelf WHERE state = 'SHELVED'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(got, end, "run {run}, computer {name}: {story:#?}");
+            assert_eq!(count(c, "SELECT count(*) FROM sync_dirty"), 0);
+        }
+        assert_eq!(
+            apply_support::heads(a).get("shf|\"W1\""),
+            apply_support::heads(b).get("shf|\"W1\"")
+        );
+    }
+}
