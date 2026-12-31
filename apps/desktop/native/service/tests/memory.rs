@@ -6,13 +6,11 @@ mod support;
 use atm_domain::error::ErrorCode;
 use atm_domain::evidence::{Evidence, EvidenceKind};
 use atm_domain::work::Operation;
-use atm_service::fp::{self, JsValue};
 use atm_service::memory::{
     Completed, FeedbackRequest, ProgressRequest, ProgressScope, RecordRequest, SUMMARY_MAX, bucket,
 };
 use atm_service::work::Target;
 use atm_service::write::Written;
-use rusqlite::params;
 use serde_json::{Value, json};
 use support::*;
 
@@ -474,9 +472,9 @@ fn s085_project_progress() {
     );
 }
 
-/// S-031、S-032 + 02 §3.3：同 op_id 同请求重放；不同请求冲突；2.x kernel-v1 的旧回执也能重放。
+/// S-031、S-032：同 op_id 同请求重放；不同请求冲突。
 #[test]
-fn s031_s032_progress_idempotency_and_v1_receipts() {
+fn s031_s032_progress_idempotency() {
     let w = world("mm-idem");
     let k = w.started("一");
     let t = Target::new("PA", Some("S1"), "pg-1");
@@ -500,38 +498,6 @@ fn s031_s032_progress_idempotency_and_v1_receipts() {
             },
         )
     });
-    // 2.x 的回执：kernel-v1 形状（taskKey、summary、completed、next、evidence、percent）。
-    let legacy = JsValue::from_json(&json!({
-        "taskKey": k, "summary": "旧的", "completed": [], "next": [], "evidence": [], "percent": 20.0,
-    }));
-    let fingerprint = fp::kernel_v1(&legacy).unwrap();
-    w.svc
-        .store()
-        .write(move |tx| {
-            tx.execute(
-                "INSERT INTO idempotency_receipts (scope_kind, scope_id, ns_kind, ns_id, op_id, legacy_key, legacy_class,
-                     actor_session_id, operation, fp_v, fp_family, fingerprint, receipt_json, scope_generation, created_at)
-                 VALUES ('PROJECT', 'PA', 'SESSION', 'S1', 'pg-old', 'S1:pg-old', 'AGENT', 'S1', 'work.progress', 1,
-                         'kernel-v1', ?1, '{\"sequence\":7}', 1, ?2)",
-                params![fingerprint, T0],
-            )
-        })
-        .map_err(|e| format!("{e:?}"))
-        .unwrap();
-    let old = Target::new("PA", Some("S1"), "pg-old");
-    let r = w
-        .svc
-        .add_progress(
-            &agent(),
-            &old,
-            ProgressRequest {
-                percent: Some(20.0),
-                ..ProgressRequest::task(&k, "旧的")
-            },
-        )
-        .unwrap();
-    assert!(r.replayed);
-    assert_eq!(r.result["sequence"], 7);
 }
 
 // ================= 记录 =================

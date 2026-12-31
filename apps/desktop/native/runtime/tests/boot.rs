@@ -227,7 +227,6 @@ fn a_fresh_install_killed_before_the_rename_is_installed_afresh() {
     assert!(descriptor(&n).is_some());
     // 2. 来源仍是新装，不是 2.x 转换。
     assert_eq!(m.source_root, None, "a fresh install has no 2.x source");
-    assert!(m.source_files.is_empty() && m.business_digest.is_empty());
     let a = authority(&n);
     assert_eq!((a.authority.as_str(), a.by.as_str()), ("v3", "publish"));
     assert_eq!(a.generation.as_deref(), Some(s.generation()));
@@ -461,7 +460,6 @@ fn damage_manifest(layout: &Layout, case: &str) {
             let m = cv::Manifest {
                 phase: cv::Phase::Import,
                 published_at: None,
-                publication_digest: None,
                 ..published_manifest(&layout.root)
             };
             cv::write_manifest(layout, &m).unwrap();

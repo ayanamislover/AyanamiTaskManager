@@ -16,10 +16,9 @@ use super::planning::{
     MilestoneRequest, ObjectiveRequest, create_milestone, create_objective, validate_milestone,
     validate_objective,
 };
-use crate::fp::JsValue;
 use crate::memory::{RecordRequest, import_record};
 use crate::read::codec::utf16_prefix;
-use crate::write::{Family, FpInput, Service, Written, internal};
+use crate::write::{FpInput, Service, Written, internal};
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::Principal;
@@ -502,12 +501,7 @@ impl Service {
             .detail("actual_sha256", plan.sha256.as_str()));
         }
         let (sha, name) = (plan.sha256.clone(), plan.source_name.clone());
-        let fingerprint: FpInput = Box::new(move |_, family, _| match family {
-            Family::CanonV2 => Some(JsValue::from_json(
-                &json!({ "sha256": sha, "sourceName": name }),
-            )),
-            Family::KernelV1 | Family::KnowledgeV1 => None,
-        });
+        let fingerprint: FpInput = Box::new(move |_| json!({ "sha256": sha, "sourceName": name }));
         self.write(
             principal,
             target.request(Capability::ImportApply, IMPORT_OPERATION, fingerprint),

@@ -8,8 +8,7 @@
 use super::Target;
 use super::core::{SessionEffect, Work, db, event_error, invalid_argument};
 use super::patch::{check_date, check_note, claim_not_owned, lineage_holds, op_note};
-use crate::fp::JsValue;
-use crate::write::{Family, FpInput, Service, Written, read_error, write_error};
+use crate::write::{FpInput, Service, Written, read_error, write_error};
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::ownership;
@@ -296,9 +295,7 @@ impl Service {
         if let Some(until) = &req.until {
             fp["until"] = json!(until);
         }
-        let fingerprint: FpInput = Box::new(move |_, family, _| {
-            matches!(family, Family::CanonV2).then(|| JsValue::from_json(&fp))
-        });
+        let fingerprint: FpInput = Box::new(move |_| fp);
         self.write(
             principal,
             target.request(Capability::WorkPatch, SHELVE_OPERATION, fingerprint),

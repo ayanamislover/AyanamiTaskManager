@@ -86,8 +86,7 @@ fn text<'a>(payload: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
 }
 
 fn js_number(v: &Value) -> Option<String> {
-    let n = v.as_f64().filter(|f| f.is_finite())?;
-    Some(atm_store::jsjson::number_to_string(n))
+    atm_sync_protocol::jcs::format_f64(v.as_f64()?).ok()
 }
 
 fn percent(v: Option<&Value>) -> Option<String> {

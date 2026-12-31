@@ -17,17 +17,13 @@
 //! - `N\quarantine\`：离线恢复换下来的旧库；之前的 3.x 也把对不上清单的库移到这里；
 //! - `N\runtime\service.lock`：准入的 lease。
 
-use crate::jsjson::{self, Value};
 use atm_install_state::is_path_name;
-use std::collections::BTreeMap;
+use serde_json::{Map, Value, json};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
 /// 最后一个带 2.x 转换的版本：只有 2.x 数据时，先用它转换一次再升级。
 pub const LAST_CONVERTING_VERSION: &str = "3.5.0";
-
-/// 全新安装写进 `M.converter_version` 的值（这个字段现在只为格式不变）。
-const CONVERTER_VERSION: &str = "atm-store-legacy/1";
 
 // ---------------------------------------------------------------- 布局
 
@@ -117,23 +113,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     atm_install_state::durable::write_atomic(path, bytes)
 }
 
-fn is_sha256_hex(d: &str) -> bool {
-    d.len() == 64
-        && d.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 // ---------------------------------------------------------------- 清单 M
-
-/// 转换时枚举到的一个 2.x 源文件（只为原样保留已有的 `M`）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceFile {
-    pub rel: String,
-    pub size: u64,
-    /// 修改时间，Unix 毫秒。只用于排读取顺序，不参与判定（07 §6）。
-    pub mtime_ms: i64,
-    pub sha256: String,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -170,165 +150,53 @@ impl Phase {
     }
 }
 
-/// `N\conversion.json`（07 §1）。
+/// `N\conversion.json`（07 §1）。只认前几项；`rest` 是之前的 3.x 要求有的其余字段，原样留着，回退时它们还要读。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
-    pub converter_version: String,
-    /// `L`；全新安装（S1）时为 `None`。
-    pub source_root: Option<String>,
-    pub source_files: Vec<SourceFile>,
-    pub business_digest: BTreeMap<String, String>,
-    /// 用户点名舍弃的不可转换项目（`ConvertOptions::accept_unconvertible`）。§6 重算 business_digest' 时照样传，
-    /// 否则同一个源会因为这些项目转换失败而得出 UNKNOWN。
-    pub accepted_unconvertible: Vec<String>,
     pub generation: String,
     pub phase: Phase,
-    /// `report.json` 的 sha256。
-    pub verify_digest: Option<String>,
-    /// 发布时库之外的文件集合的摘要。现在没有读者，只为格式不变：[`EMPTY_PUBLICATION`]，或转换过的数据根原来的值。
-    pub publication_digest: Option<String>,
-    /// 转换时刻：落定与 `updated_at` 都用它，§6 重算 business_digest 也要用同一个。
-    pub started_at: String,
+    /// 从哪个 2.x 的旧根转换来的；全新安装时为 `None`。
+    pub source_root: Option<String>,
     pub published_at: Option<String>,
-    /// FAILED 的原因（不含正文与密钥）。
+    /// 之前的版本转换失败的原因。
     pub failure: Option<String>,
+    pub rest: Map<String, Value>,
 }
 
-fn s(v: &str) -> Value {
-    Value::String(v.to_string())
+fn write_json(v: Value) -> String {
+    atm_sync_protocol::jcs::to_string(&v).expect("a JSON value has no NaN or infinity")
 }
 
-fn opt(v: &Option<String>) -> Value {
-    v.as_deref().map_or(Value::Null, s)
-}
-
-fn field<'v>(v: &'v Value, key: &str) -> Option<&'v Value> {
-    match v {
-        Value::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
-        _ => None,
-    }
-}
-
-fn text(v: &Value, key: &str) -> Option<String> {
-    match field(v, key) {
-        Some(Value::String(x)) => Some(x.clone()),
-        _ => None,
-    }
-}
-
-fn opt_text(v: &Value, key: &str) -> Option<Option<String>> {
-    match field(v, key) {
-        Some(Value::String(x)) => Some(Some(x.clone())),
-        Some(Value::Null) => Some(None),
-        _ => None,
-    }
+fn text(v: &Value) -> Option<String> {
+    v.as_str().map(str::to_owned)
 }
 
 impl Manifest {
     pub fn to_json(&self) -> String {
-        let files = self
-            .source_files
-            .iter()
-            .map(|f| {
-                Value::Object(vec![
-                    ("rel".into(), s(&f.rel)),
-                    ("size".into(), Value::Number(f.size as f64)),
-                    ("mtime".into(), Value::Number(f.mtime_ms as f64)),
-                    ("sha256".into(), s(&f.sha256)),
-                ])
-            })
-            .collect();
-        let digest = self
-            .business_digest
-            .iter()
-            .map(|(k, v)| (k.clone(), s(v)))
-            .collect();
-        jsjson::jcs(&Value::Object(vec![
-            ("schema".into(), Value::Number(1.0)),
-            ("converter_version".into(), s(&self.converter_version)),
-            ("source_root".into(), opt(&self.source_root)),
-            ("source_files".into(), Value::Array(files)),
-            ("business_digest".into(), Value::Object(digest)),
-            (
-                "accepted_unconvertible".into(),
-                Value::Array(self.accepted_unconvertible.iter().map(|p| s(p)).collect()),
-            ),
-            ("generation".into(), s(&self.generation)),
-            ("phase".into(), s(self.phase.as_str())),
-            ("verify_digest".into(), opt(&self.verify_digest)),
-            ("publication_digest".into(), opt(&self.publication_digest)),
-            ("started_at".into(), s(&self.started_at)),
-            ("published_at".into(), opt(&self.published_at)),
-            ("failure".into(), opt(&self.failure)),
-        ]))
+        let mut m = self.rest.clone();
+        m.insert("generation".into(), json!(self.generation));
+        m.insert("phase".into(), json!(self.phase.as_str()));
+        m.insert("source_root".into(), json!(self.source_root));
+        m.insert("published_at".into(), json!(self.published_at));
+        m.insert("failure".into(), json!(self.failure));
+        write_json(Value::Object(m))
     }
 
-    /// 形状不对就是损坏（`None`），不猜缺省值。
+    /// 认不出是哪一代、停在哪一步，就是损坏（`None`）。
     pub fn parse(text_: &str) -> Option<Manifest> {
-        let v = jsjson::parse_value(text_).ok().flatten()?;
-        if !matches!(field(&v, "schema"), Some(Value::Number(n)) if *n == 1.0) {
-            return None;
-        }
-        let mut source_files = Vec::new();
-        match field(&v, "source_files")? {
-            Value::Array(items) => {
-                for f in items {
-                    let num = |k: &str| match field(f, k) {
-                        Some(Value::Number(n)) if n.fract() == 0.0 => Some(*n),
-                        _ => None,
-                    };
-                    source_files.push(SourceFile {
-                        rel: text(f, "rel")?,
-                        size: num("size")? as u64,
-                        mtime_ms: num("mtime")? as i64,
-                        sha256: text(f, "sha256")?,
-                    });
-                }
-            }
-            _ => return None,
-        }
-        let business_digest = match field(&v, "business_digest")? {
-            Value::Object(entries) => entries
-                .iter()
-                .map(|(k, x)| match x {
-                    Value::String(d) => Some((k.clone(), d.clone())),
-                    _ => None,
-                })
-                .collect::<Option<_>>()?,
+        let mut rest = match serde_json::from_str(text_).ok()? {
+            Value::Object(m) => m,
             _ => return None,
         };
-        let accepted_unconvertible = match field(&v, "accepted_unconvertible")? {
-            Value::Array(items) => items
-                .iter()
-                .map(|x| match x {
-                    Value::String(p) => Some(p.clone()),
-                    _ => None,
-                })
-                .collect::<Option<_>>()?,
-            _ => return None,
-        };
-        // 摘要只收 64 位小写十六进制；PUBLISHING 与 PUBLISHED 必须有（之前的 3.x 也这样要求）。
-        let publication_digest = opt_text(&v, "publication_digest")?;
-        let phase = Phase::parse(&text(&v, "phase")?)?;
-        match &publication_digest {
-            Some(d) if !is_sha256_hex(d) => return None,
-            None if matches!(phase, Phase::Publishing | Phase::Published) => return None,
-            _ => {}
-        }
+        let mut take = |k: &str| rest.remove(k).and_then(|v| text(&v));
         Some(Manifest {
-            converter_version: text(&v, "converter_version")?,
-            source_root: opt_text(&v, "source_root")?,
-            source_files,
-            business_digest,
-            accepted_unconvertible,
             // generation 拼进 `N\staging\<g>`：不是单独一层就按损坏处理（W4i peer r3 P1-01）。
-            generation: text(&v, "generation").filter(|g| is_path_name(g))?,
-            phase,
-            verify_digest: opt_text(&v, "verify_digest")?,
-            publication_digest,
-            started_at: text(&v, "started_at")?,
-            published_at: opt_text(&v, "published_at")?,
-            failure: opt_text(&v, "failure")?,
+            generation: take("generation").filter(|g| is_path_name(g))?,
+            phase: Phase::parse(&take("phase")?)?,
+            source_root: take("source_root"),
+            published_at: take("published_at"),
+            failure: take("failure"),
+            rest,
         })
     }
 }
@@ -366,59 +234,27 @@ pub struct Authority {
     /// `v3` 或 `legacy`。
     pub authority: String,
     pub by: String,
-    pub txn: Option<String>,
     pub at: String,
     /// 这条记录绑定的 generation（B3：与 `M.generation` 对不上就按冲突处理）。
     pub generation: Option<String>,
-    /// 用户选「沿用 3.0」时接受的 business_digest'（07 §7，W3e）。只有完整摘要能被接受：
-    /// 比较是 UNKNOWN 时没有东西可绑，那次选择只放行当次，下一次比较仍是 UNKNOWN 就再冲突（07 §6）。
-    pub accepted_source_digest: Option<BTreeMap<String, String>>,
 }
 
 impl Authority {
+    /// `txn` 之前的 3.x 要求有。
     pub fn to_json(&self) -> String {
-        let accepted = self
-            .accepted_source_digest
-            .as_ref()
-            .map_or(Value::Null, |d| {
-                Value::Object(d.iter().map(|(k, v)| (k.clone(), s(v))).collect())
-            });
-        jsjson::jcs(&Value::Object(vec![
-            ("authority".into(), s(&self.authority)),
-            ("by".into(), s(&self.by)),
-            ("txn".into(), opt(&self.txn)),
-            ("at".into(), s(&self.at)),
-            ("generation".into(), opt(&self.generation)),
-            ("accepted_source_digest".into(), accepted),
-        ]))
+        write_json(json!({
+            "authority": self.authority, "by": self.by, "txn": null, "at": self.at,
+            "generation": self.generation,
+        }))
     }
 
     pub fn parse(text_: &str) -> Option<Authority> {
-        let v = jsjson::parse_value(text_).ok().flatten()?;
-        let authority = text(&v, "authority")?;
-        if authority != "v3" && authority != "legacy" {
-            return None;
-        }
-        let accepted = match field(&v, "accepted_source_digest") {
-            None | Some(Value::Null) => None,
-            Some(Value::Object(entries)) => Some(
-                entries
-                    .iter()
-                    .map(|(k, x)| match x {
-                        Value::String(d) => Some((k.clone(), d.clone())),
-                        _ => None,
-                    })
-                    .collect::<Option<_>>()?,
-            ),
-            Some(_) => return None,
-        };
+        let v: Value = serde_json::from_str(text_).ok()?;
         Some(Authority {
-            authority,
-            by: text(&v, "by")?,
-            txn: opt_text(&v, "txn")?,
-            at: text(&v, "at")?,
-            generation: opt_text(&v, "generation")?,
-            accepted_source_digest: accepted,
+            authority: text(&v["authority"]).filter(|a| a == "v3" || a == "legacy")?,
+            by: text(&v["by"])?,
+            at: text(&v["at"])?,
+            generation: text(&v["generation"]),
         })
     }
 }
@@ -719,25 +555,27 @@ fn path_name(name: &str) -> Result<&str> {
     }
 }
 
-/// 库之外没有任何文件时的 [`Manifest::publication_digest`]（`sha256("ATM-PUBLICATION-1")`）。之前的 3.x 续做没完成的全新安装时
+/// 库之外没有任何文件时的 `publication_digest`（`sha256("ATM-PUBLICATION-1")`）。之前的 3.x 续做没完成的全新安装时
 /// 还会比它。
 const EMPTY_PUBLICATION: &str = "0b46ac3f7cce7f0d06d1652dd5b766af33e6cc7f7b0c10e2e2ec84134db9dd6f";
 
 /// 这个版本自己写的清单；`phase` 是 PUBLISHING，[`publish`] 改成 PUBLISHED。
 fn new_manifest(generation: &str, at: &str) -> Manifest {
+    let rest = json!({
+        "schema": 1, "converter_version": "atm-store-legacy/1", "source_files": [], "business_digest": {},
+        "accepted_unconvertible": [], "verify_digest": null, "publication_digest": EMPTY_PUBLICATION,
+        "started_at": at,
+    });
     Manifest {
-        converter_version: CONVERTER_VERSION.to_string(),
-        source_root: None,
-        source_files: Vec::new(),
-        business_digest: BTreeMap::new(),
-        accepted_unconvertible: Vec::new(),
         generation: generation.to_string(),
         phase: Phase::Publishing,
-        verify_digest: None,
-        publication_digest: Some(EMPTY_PUBLICATION.to_string()),
-        started_at: at.to_string(),
+        source_root: None,
         published_at: None,
         failure: None,
+        rest: match rest {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        },
     }
 }
 
@@ -751,10 +589,8 @@ fn publish(layout: &Layout, m: &mut Manifest, at: &str) -> std::io::Result<()> {
         &Authority {
             authority: "v3".into(),
             by: "publish".into(),
-            txn: None,
             at: at.to_string(),
             generation: Some(m.generation.clone()),
-            accepted_source_digest: None,
         },
     )?;
     m.phase = Phase::Published;
@@ -767,17 +603,12 @@ fn publish(layout: &Layout, m: &mut Manifest, at: &str) -> std::io::Result<()> {
 /// 按 `N\data\` 里的库（它记着 `generation`）写 PUBLISHED 的 `M` 与 `A`。`M` 缺失、损坏、停在半路或记着另一代时用；离线恢复换进备份
 /// 之后也用。还读得出的 `M` 留着转换来源：回退到还会比较 2.x 的版本时要用。
 pub fn finish_publishing(layout: &Layout, generation: &str, at: &str) -> std::io::Result<()> {
-    let mut m = match read_manifest(layout) {
-        ManifestState::Present(m) => Manifest {
-            generation: generation.to_string(),
-            publication_digest: m
-                .publication_digest
-                .or_else(|| Some(EMPTY_PUBLICATION.to_string())),
-            failure: None,
-            ..m
-        },
-        _ => new_manifest(generation, at),
-    };
+    let mut m = new_manifest(generation, at);
+    if let ManifestState::Present(old) = read_manifest(layout) {
+        m.source_root = old.source_root;
+        m.rest
+            .extend(old.rest.into_iter().filter(|(_, v)| !v.is_null()));
+    }
     publish(layout, &mut m, at)
 }
 
@@ -831,17 +662,14 @@ pub struct LegacyData {
 
 impl LegacyData {
     pub fn to_json(&self) -> String {
-        jsjson::jcs(&Value::Object(vec![
-            ("since".into(), s(&self.since)),
-            ("reason".into(), s(&self.reason)),
-        ]))
+        write_json(json!({ "since": self.since, "reason": self.reason }))
     }
 
     pub fn parse(text_: &str) -> Option<LegacyData> {
-        let v = jsjson::parse_value(text_).ok().flatten()?;
+        let v: Value = serde_json::from_str(text_).ok()?;
         Some(LegacyData {
-            since: text(&v, "since")?,
-            reason: text(&v, "reason")?,
+            since: text(&v["since"])?,
+            reason: text(&v["reason"])?,
         })
     }
 }

@@ -6,14 +6,14 @@
 //! - **超时扫描**：System 的周期作业（C-08），有客户端身份时看进程存活（R11 P1-3）。
 //! - **git 上下文**：探测（IO）在服务之外，这里只按 S-022 写入。
 
-use crate::fp::{self, JsValue};
+use crate::fp;
 use crate::ops::Target as Branch;
-use crate::receipts::{self, CallKey, Candidate, NewReceipt, Rebuilt, ReceiptScope, Verdict};
+use crate::receipts::{self, CallKey, NewReceipt, ReceiptScope, Verdict};
 use crate::work::Target;
 use crate::work::core::{NewProgress, Work};
 use crate::work::shelf::SHELVED_SQL;
 use crate::write::{
-    Author, Family, FpInput, Rebind, Service, SessionRef, WriteCtx, WriteRequest, Written, internal,
+    FpInput, Rebind, Service, SessionRef, WriteCtx, WriteRequest, Written, internal,
 };
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{Committed, DomainError, ErrorCode};
@@ -111,7 +111,7 @@ pub struct BeginRequest {
     pub git_branch: Option<String>,
     pub git_head: Option<String>,
     pub git: Option<GitContext>,
-    /// None：调用方没给（按 `auto` 执行；与 2.x 旧回执比较时按 2.x 的缺省值 false 重建，R11 A3）。
+    /// None：调用方没给（按 `auto` 执行）。
     pub resume: Option<Resume>,
     /// R11 A1 优先级 1：显式接回这个 session（outcome `CURRENT`）。与 `predecessor_session_id` 互斥。
     pub session: Option<String>,
@@ -271,81 +271,29 @@ fn nullable(v: Option<&str>) -> Value {
     v.map_or(Value::Null, |s| Value::String(js_trim(s).to_owned()))
 }
 
-/// canon-v2：全部业务字段（不含 git 探测、客户端身份等定位与环境信息，A3）。
-/// kernel-v1：02 §3.4 的 `session.recover-or-begin` 形状，全部键都在；省略的 resume 按 2.x 缺省值 false 重建。
-fn begin_fp(b: &Begin, family: Family) -> Option<JsValue> {
+/// 全部业务字段（不含 git 探测、客户端身份等定位与环境信息，A3）。
+fn begin_fp(b: &Begin) -> String {
     let r = &b.req;
-    let v = match family {
-        Family::CanonV2 => json!({
-            "project": r.selector.code.as_deref().map(keys::normalize),
-            "cwd": nullable(r.cwd.as_deref()),
-            "title": nullable(r.title.as_deref()),
-            "mode": r.mode.as_deref().map_or("auto".to_owned(), |m| js_trim(m).to_lowercase()),
-            "agent_id": b.agent,
-            "display_name": b.display,
-            "client_kind": b.client_kind,
-            "parent_session_id": nullable(r.parent_session_id.as_deref()),
-            "thread_id": nullable(r.thread_id.as_deref()),
-            "role": b.role,
-            "git_branch": nullable(r.git_branch.as_deref()),
-            "git_head": nullable(r.git_head.as_deref()),
-            "resume": b.resume().as_str(),
-            "session": nullable(r.session.as_deref()),
-            "predecessor_session_id": nullable(r.predecessor_session_id.as_deref()),
-            "signals": r.signals,
-            "allow_project_create": r.allow_project_create,
-            "creation_reason": nullable(r.creation_reason.as_deref()),
-        }),
-        Family::KernelV1 => {
-            // 显式 session 在 2.x 的 DTO 里无法表达，显式 auto 也没有对应值：与旧行不可比（R11 A3 可比性检查）。
-            if r.session.is_some() {
-                return None;
-            }
-            let resume = match r.resume {
-                Some(Resume::Auto) => return None,
-                Some(Resume::Yes) => true,
-                Some(Resume::No) | None => false,
-            };
-            json!({
-                "projectCode": nullable(r.selector.code.as_deref()),
-                "cwd": nullable(r.cwd.as_deref()),
-                "title": nullable(r.title.as_deref()),
-                "mode": r.mode.as_deref().map_or("auto".to_owned(), |m| js_trim(m).to_owned()),
-                "agentId": b.agent,
-                "displayName": b.display,
-                "clientKind": b.client_kind,
-                "parentSessionId": nullable(r.parent_session_id.as_deref()),
-                "threadId": nullable(r.thread_id.as_deref()),
-                "role": b.role,
-                "gitBranch": nullable(r.git_branch.as_deref()),
-                "gitHead": nullable(r.git_head.as_deref()),
-                "resume": resume,
-                "predecessorSessionId": nullable(r.predecessor_session_id.as_deref()),
-                "signals": r.signals,
-                "allowProjectCreate": r.allow_project_create,
-                "creationReason": nullable(r.creation_reason.as_deref()),
-            })
-        }
-        Family::KnowledgeV1 => return None,
-    };
-    Some(JsValue::from_json(&v))
-}
-
-fn rebuilt(b: &Begin, c: &Candidate) -> Rebuilt {
-    let Some(family) = Family::parse(&c.fp_family) else {
-        return Rebuilt::NotComparable;
-    };
-    let Some(input) = begin_fp(b, family) else {
-        return Rebuilt::NotComparable;
-    };
-    match family {
-        Family::KernelV1 => match fp::kernel_v1(&input) {
-            Ok(f) => Rebuilt::Fingerprint(f),
-            Err(e) => Rebuilt::Unsupported(e.key),
-        },
-        Family::CanonV2 => Rebuilt::Fingerprint(fp::canon_v2(&input)),
-        Family::KnowledgeV1 => Rebuilt::NotComparable,
-    }
+    fp::canon_v2(&json!({
+        "project": r.selector.code.as_deref().map(keys::normalize),
+        "cwd": nullable(r.cwd.as_deref()),
+        "title": nullable(r.title.as_deref()),
+        "mode": r.mode.as_deref().map_or("auto".to_owned(), |m| js_trim(m).to_lowercase()),
+        "agent_id": b.agent,
+        "display_name": b.display,
+        "client_kind": b.client_kind,
+        "parent_session_id": nullable(r.parent_session_id.as_deref()),
+        "thread_id": nullable(r.thread_id.as_deref()),
+        "role": b.role,
+        "git_branch": nullable(r.git_branch.as_deref()),
+        "git_head": nullable(r.git_head.as_deref()),
+        "resume": b.resume().as_str(),
+        "session": nullable(r.session.as_deref()),
+        "predecessor_session_id": nullable(r.predecessor_session_id.as_deref()),
+        "signals": r.signals,
+        "allow_project_create": r.allow_project_create,
+        "creation_reason": nullable(r.creation_reason.as_deref()),
+    }))
 }
 
 // ---------- 项目定位 ----------
@@ -1281,11 +1229,7 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
     }
     let scope = ReceiptScope::project(project.id.clone());
     if let Some(op) = &b.op_id {
-        let legacy_key = format!("session-begin:{op}");
-        let rebuild = |c: &Candidate| rebuilt(b, c);
-        match receipts::find_call(tx, &call, op, Some((&scope, legacy_key.as_str())), &rebuild)
-            .map_err(db)?
-        {
+        match receipts::find_call(tx, &call, op, &begin_fp(b)).map_err(db)? {
             Verdict::New => {}
             Verdict::Replay(c) => {
                 let mut result: Value = serde_json::from_str(&c.receipt_json).map_err(db_json)?;
@@ -1446,27 +1390,24 @@ fn begin_tx(tx: &Transaction<'_>, b: &Begin) -> Result<BeginOutcome, DomainError
         }
     }
     let receipt_id = match &b.op_id {
-        Some(op) => {
-            let input = begin_fp(b, Family::CanonV2).ok_or_else(|| internal("canon-v2 begin"))?;
-            receipts::insert(
-                tx,
-                &NewReceipt {
-                    scope: &scope,
-                    ns: None,
-                    call: Some(&call),
-                    op_id: op,
-                    operation: BEGIN_OPERATION,
-                    fingerprint: &fp::canon_v2(&input),
-                    receipt_json: &result.to_string(),
-                    author_agent: Some(&b.agent),
-                    author_session: Some(&session_id),
-                    actor_session_id: None,
-                    scope_generation: generation,
-                    created_at: &at_iso,
-                },
-            )
-            .map_err(db)?
-        }
+        Some(op) => receipts::insert(
+            tx,
+            &NewReceipt {
+                scope: &scope,
+                ns: None,
+                call: Some(&call),
+                op_id: op,
+                operation: BEGIN_OPERATION,
+                fingerprint: &begin_fp(b),
+                receipt_json: &result.to_string(),
+                author_agent: Some(&b.agent),
+                author_session: Some(&session_id),
+                actor_session_id: None,
+                scope_generation: generation,
+                created_at: &at_iso,
+            },
+        )
+        .map_err(db)?,
         None => 0,
     };
     Ok(BeginOutcome::Written(Written {
@@ -1581,8 +1522,7 @@ fn unmatched(
     at: &str,
 ) -> Result<Unmatched, DomainError> {
     if let Some(op) = &b.op_id {
-        let rebuild = |c: &Candidate| rebuilt(b, c);
-        match receipts::find_call(tx, call, op, None, &rebuild).map_err(db)? {
+        match receipts::find_call(tx, call, op, &begin_fp(b)).map_err(db)? {
             Verdict::New => {}
             Verdict::Replay(c) => {
                 return Ok(Unmatched::Done(Written {
@@ -1629,28 +1569,24 @@ fn unmatched(
         let result =
             json!({ "scope": "quick", "quick": quick, "session": null, "outcome": "QUICK" });
         let receipt_id = match &b.op_id {
-            Some(op) => {
-                let input =
-                    begin_fp(b, Family::CanonV2).ok_or_else(|| internal("canon-v2 begin"))?;
-                receipts::insert(
-                    tx,
-                    &NewReceipt {
-                        scope: &ReceiptScope::global(),
-                        ns: None,
-                        call: Some(call),
-                        op_id: op,
-                        operation: BEGIN_OPERATION,
-                        fingerprint: &fp::canon_v2(&input),
-                        receipt_json: &result.to_string(),
-                        author_agent: Some(&b.agent),
-                        author_session: None,
-                        actor_session_id: None,
-                        scope_generation: None,
-                        created_at: at,
-                    },
-                )
-                .map_err(db)?
-            }
+            Some(op) => receipts::insert(
+                tx,
+                &NewReceipt {
+                    scope: &ReceiptScope::global(),
+                    ns: None,
+                    call: Some(call),
+                    op_id: op,
+                    operation: BEGIN_OPERATION,
+                    fingerprint: &begin_fp(b),
+                    receipt_json: &result.to_string(),
+                    author_agent: Some(&b.agent),
+                    author_session: None,
+                    actor_session_id: None,
+                    scope_generation: None,
+                    created_at: at,
+                },
+            )
+            .map_err(db)?,
             None => 0,
         };
         return Ok(Unmatched::Done(Written {
@@ -1783,30 +1719,15 @@ pub struct EndRequest {
     pub code: Option<crate::work::GitFacts>,
 }
 
-fn end_fp(r: &EndRequest, family: Family) -> Option<JsValue> {
+fn end_fp(r: &EndRequest) -> Value {
     let next: Vec<Value> = r.next.iter().map(|n| json!(js_trim(n))).collect();
-    let v = match family {
-        Family::CanonV2 => json!({
-            "outcome": r.outcome.as_str(),
-            "summary": js_trim(&r.summary),
-            "next": next,
-            "release_claims": r.release_claims,
-            "retirement_reason": nullable(r.retirement_reason.as_deref()),
-        }),
-        Family::KernelV1 => {
-            let mut m = Map::new();
-            m.insert("outcome".into(), json!(r.outcome.as_str()));
-            m.insert("summary".into(), json!(js_trim(&r.summary)));
-            m.insert("next".into(), Value::Array(next));
-            m.insert("releaseClaims".into(), json!(r.release_claims));
-            if let Some(reason) = &r.retirement_reason {
-                m.insert("retirementReason".into(), json!(js_trim(reason)));
-            }
-            Value::Object(m)
-        }
-        Family::KnowledgeV1 => return None,
-    };
-    Some(JsValue::from_json(&v))
+    json!({
+        "outcome": r.outcome.as_str(),
+        "summary": js_trim(&r.summary),
+        "next": next,
+        "release_claims": r.release_claims,
+        "retirement_reason": nullable(r.retirement_reason.as_deref()),
+    })
 }
 
 fn validate_end(r: &EndRequest) -> Result<(), DomainError> {
@@ -2451,7 +2372,7 @@ impl Service {
         validate_end(&req)?;
         let group = principal.client_group().map(str::to_owned);
         let fp_req = req.clone();
-        let fingerprint: FpInput = Box::new(move |_, family, _: &Author| end_fp(&fp_req, family));
+        let fingerprint: FpInput = Box::new(move |_| end_fp(&fp_req));
         let written = self.write(
             principal,
             WriteRequest {
@@ -2466,8 +2387,6 @@ impl Service {
                 actor: None,
                 expected_generation: target.expected_generation,
                 fingerprint,
-                compat_v1: None,
-                replay_guard: None,
                 prepare: None,
                 rebind: Rebind::ExistingOnly,
             },
@@ -2501,12 +2420,8 @@ impl Service {
     ) -> Result<Written, DomainError> {
         let sid = session.to_owned();
         let fp_sid = sid.clone();
-        let fingerprint: FpInput = Box::new(move |_, family, _: &Author| match family {
-            Family::CanonV2 => Some(JsValue::from_json(
-                &json!({ "session_id": fp_sid, "release_claims": release_claims }),
-            )),
-            _ => None,
-        });
+        let fingerprint: FpInput =
+            Box::new(move |_| json!({ "session_id": fp_sid, "release_claims": release_claims }));
         self.write(
             principal,
             WriteRequest {
@@ -2518,8 +2433,6 @@ impl Service {
                 actor: None,
                 expected_generation: target.expected_generation,
                 fingerprint,
-                compat_v1: None,
-                replay_guard: None,
                 prepare: None,
                 rebind: Rebind::ExistingOnly,
             },

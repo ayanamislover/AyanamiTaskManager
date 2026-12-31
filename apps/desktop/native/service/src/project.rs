@@ -10,9 +10,9 @@
 
 use std::path::Path;
 
-use crate::fp::{self, JsValue};
-use crate::receipts::{self, CallKey, Candidate, NewReceipt, Rebuilt, ReceiptScope, Verdict};
-use crate::write::{Family, FpInput, Rebind, Service, WriteCtx, WriteRequest, Written, internal};
+use crate::fp;
+use crate::receipts::{self, CallKey, NewReceipt, ReceiptScope, Verdict};
+use crate::write::{FpInput, Rebind, Service, WriteCtx, WriteRequest, Written, internal};
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::Committed;
 use atm_domain::error::{DomainError, ErrorCode};
@@ -630,8 +630,8 @@ pub(crate) fn create_tx(
     })
 }
 
-fn create_fp(s: &NewProjectSpec) -> JsValue {
-    JsValue::from_json(&json!({
+fn create_fp(s: &NewProjectSpec) -> Value {
+    json!({
         "name": s.name,
         "code": s.code,
         "description": s.description,
@@ -639,7 +639,7 @@ fn create_fp(s: &NewProjectSpec) -> JsValue {
         "coordination_mode": s.coordination_mode,
         "creation_reason": s.creation_reason,
         "signals": s.signals,
-    }))
+    })
 }
 
 /// 调用索引的主体（10 A3 的 principal 映射）：Agent 取 session 的 agent_id，没有 session 取自报的 actor，
@@ -1112,13 +1112,9 @@ impl Service {
                     principal_id: id.clone(),
                     operation: CREATE_OPERATION.to_owned(),
                 };
-                let input = create_fp(&s);
+                let fingerprint = fp::canon_v2(&create_fp(&s));
                 if let Some(op) = &op_id {
-                    let rebuild = |c: &Candidate| match Family::parse(&c.fp_family) {
-                        Some(Family::CanonV2) => Rebuilt::Fingerprint(fp::canon_v2(&input)),
-                        _ => Rebuilt::NotComparable,
-                    };
-                    match receipts::find_call(tx, &call, op, None, &rebuild).map_err(db)? {
+                    match receipts::find_call(tx, &call, op, &fingerprint).map_err(db)? {
                         Verdict::New => {}
                         Verdict::Replay(c) => {
                             return Ok(Written {
@@ -1155,7 +1151,7 @@ impl Service {
                             call: Some(&call),
                             op_id: op,
                             operation: CREATE_OPERATION,
-                            fingerprint: &fp::canon_v2(&input),
+                            fingerprint: &fingerprint,
                             receipt_json: &result.to_string(),
                             author_agent: (kind == "AGENT").then_some(id.as_str()),
                             author_session: None,
@@ -1199,8 +1195,6 @@ impl Service {
                 actor: None,
                 expected_generation: None,
                 fingerprint: fixed_fp(json!({ "name": name })),
-                compat_v1: None,
-                replay_guard: None,
                 prepare: None,
                 rebind: Rebind::Create,
             },
@@ -1264,8 +1258,6 @@ impl Service {
                 actor: None,
                 expected_generation: None,
                 fingerprint: fixed_fp(fp_value),
-                compat_v1: None,
-                replay_guard: None,
                 prepare: None,
                 rebind: Rebind::Create,
             },
@@ -1353,8 +1345,6 @@ impl Service {
                 actor: None,
                 expected_generation: None,
                 fingerprint: fixed_fp(json!({ "project": target_id })),
-                compat_v1: None,
-                replay_guard: None,
                 prepare: None,
                 rebind: Rebind::Create,
             },
@@ -1416,8 +1406,6 @@ impl Service {
                 actor: None,
                 expected_generation: None,
                 fingerprint: fixed_fp(json!({ "request_id": request_id, "decision": decision })),
-                compat_v1: None,
-                replay_guard: None,
                 prepare: None,
                 rebind: Rebind::Create,
             },
@@ -1529,12 +1517,9 @@ impl Service {
     }
 }
 
-/// 落点固定、只有 canon-v2 的 User 写入的指纹。
+/// 不用查库就能写出的指纹输入。
 pub(crate) fn fixed_fp(value: Value) -> FpInput {
-    Box::new(move |_, family, _| match family {
-        Family::CanonV2 => Some(JsValue::from_json(&value)),
-        _ => None,
-    })
+    Box::new(move |_| value)
 }
 
 #[cfg(test)]

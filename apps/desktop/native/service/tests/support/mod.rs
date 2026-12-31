@@ -4,7 +4,6 @@
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::{Principal, UiSurface};
 use atm_domain::work::{Operation, Status};
-use atm_service::fp::{self, JsValue};
 use atm_service::work::{CreateItem, EditFields, ExpectedFields, NewChecklist, PatchItem, Target};
 use atm_service::write::{Service, Written};
 use atm_store::{Config, Store};
