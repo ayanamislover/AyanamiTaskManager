@@ -87,12 +87,6 @@ impl Dir {
         self.id
     }
 
-    /// `path`（跟随链接）现在就是这个目录。
-    #[cfg(not(windows))]
-    pub(crate) fn is(&self, path: &Path) -> bool {
-        std::fs::metadata(path).is_ok_and(|meta| imp::identity(&meta) == self.id)
-    }
-
     /// 测试用：让守卫的身份核对对不上，等于「钉住之后这个名字被换成了别的目录」。
     #[cfg(test)]
     pub(crate) fn forge_identity(&mut self) {
@@ -451,7 +445,7 @@ mod imp {
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
 
-    pub(super) fn identity(meta: &Metadata) -> (u32, u64) {
+    fn identity(meta: &Metadata) -> (u32, u64) {
         // 设备号本来就是 32 位。
         (meta.dev() as u32, meta.ino())
     }

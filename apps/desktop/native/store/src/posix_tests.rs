@@ -5,7 +5,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use crate::backup::{attachments_lock, create_backup, verify_backup};
+use crate::backup::{BackupError, attachments_lock, create_backup};
 use crate::chain::{ChainError, Pinned, pin_inside};
 use crate::{Config, Store, pin};
 
@@ -42,68 +42,24 @@ fn give_it_an_identity(store: &Store) {
         .unwrap();
 }
 
-/// 数据根下的位置换算到它的真实位置，不管写法经过哪条链接、中间有没有 `..`；别处的原样返回。
+/// 备份根是指向数据目录的链接：拒绝，不把备份写进它正在备份的目录。
 #[test]
-fn a_place_under_the_data_root_is_recognised_however_it_is_spelled() {
-    let b = base("rebase");
-    let (store, real, alias) = through_a_link(&b);
-    fs::create_dir_all(real.join("exports")).unwrap();
-    let second = b.join("second");
-    symlink(&real, &second).unwrap();
-    let to = |p: PathBuf| store.rebase(&p).unwrap();
-    let want = real.join("backups");
-    assert_eq!(to(alias.join("backups")), want);
-    assert_eq!(to(real.join("backups")), want);
-    assert_eq!(to(second.join("backups")), want);
-    // `..` 留给系统解：前一段若是链接，按字面消去会落到别处。
-    let dotted = to(alias.join("exports").join("..").join("backups"));
-    assert_eq!(dotted, real.join("exports/../backups"));
-    assert_eq!(
-        to(alias.join("backups").join(".creating").join("x")),
-        want.join(".creating/x")
-    );
-    assert_eq!(to(alias.clone()), real);
-    for outside in [
-        b.join("real").join("N2"),
-        b.join("elsewhere"),
-        b.join("real"),
-    ] {
-        assert_eq!(to(outside.clone()), outside);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let shouted = PathBuf::from(real.display().to_string().to_uppercase());
-        // 不分大小写的卷上是同一个目录；分大小写的卷上不存在，原样返回。
-        let same = shouted.is_dir();
-        let given = shouted.join("backups");
-        assert_eq!(to(given.clone()), if same { want } else { given });
-    }
-    assert!(store.rebase(Path::new("")).is_err());
-    drop(store);
-    fs::remove_dir_all(&b).unwrap();
-}
-
-/// 打开之后，数据根以上的链接换了方向：备份仍写进打开时的那个数据根，别处一个字节都不变。
-#[test]
-fn a_backup_stays_in_the_root_that_was_opened() {
-    let b = base("backup");
-    let (store, real, alias) = through_a_link(&b);
+fn backups_linked_to_the_data_directory_are_refused() {
+    let b = base("backups-into-data");
+    let data = b.join("data");
+    fs::create_dir_all(&data).unwrap();
+    let store = Store::open(&data.join("atm.sqlite"), Config::default()).unwrap();
     give_it_an_identity(&store);
-    let foreign = b.join("foreign");
-    fs::create_dir_all(foreign.join("N")).unwrap();
-    let link = alias.parent().unwrap();
-    fs::remove_file(link).unwrap();
-    symlink(&foreign, link).unwrap();
-    let info = create_backup(
+    symlink(&data, b.join("backups")).unwrap();
+    let e = create_backup(
         &store,
-        &alias.join("backups"),
+        &b.join("backups"),
         "MANUAL",
         "2026-12-30T00:00:00.000Z",
     )
-    .unwrap();
-    assert!(real.join("backups").join(&info.id).is_dir());
-    assert_eq!(fs::read_dir(foreign.join("N")).unwrap().count(), 0);
-    verify_backup(&store, &info.id).unwrap();
+    .unwrap_err();
+    assert!(matches!(e, BackupError::LinkedPath(_)), "{e:?}");
+    assert!(!data.join(".creating").exists() && !data.join(".withdrawn").exists());
     drop(store);
     fs::remove_dir_all(&b).unwrap();
 }
@@ -206,7 +162,7 @@ fn a_directory_has_one_identity_and_a_name_is_never_reused() {
         assert!(pin::create(&outer, OsStr::new(name)).is_err(), "{name:?}");
     }
     let fresh = pin::create(&outer, OsStr::new("fresh")).unwrap();
-    assert!(fresh.is(&b.join("fresh")) && !fresh.is(&a) && !fresh.is(&b.join("missing")));
+    assert_eq!(fresh.id(), id(&b.join("fresh")));
     fs::remove_dir_all(&b).unwrap();
 }
 

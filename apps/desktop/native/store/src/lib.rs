@@ -17,11 +17,6 @@ pub mod events;
 pub mod jsjson;
 #[cfg(all(test, windows))]
 mod late_links;
-#[cfg(windows)]
-mod location;
-#[cfg(not(windows))]
-#[path = "location_posix.rs"]
-mod location;
 pub mod numbering;
 pub mod package;
 pub mod paths;

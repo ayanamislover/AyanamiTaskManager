@@ -87,8 +87,6 @@ impl Pinned {
             std::io::ErrorKind::NotADirectory => ChainError::NotADirectory(root.to_path_buf()),
             _ => ChainError::Io(e),
         })?;
-        // UNC 写法落在本机的卷上：拒绝（`location::refuse_loopback`）。
-        crate::location::refuse_loopback(root, top.id().0).map_err(ChainError::Io)?;
         Ok(Self {
             root: top.path().to_path_buf(),
             literal: root.to_path_buf(),
