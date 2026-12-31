@@ -1022,7 +1022,9 @@ impl Service {
             &code,
             expected_version,
         );
-        self.prune_after("PRE_TRASH", &at);
+        if matches!(outcome, Ok(_) | Err(PurgeError::CleanupPending(_))) {
+            self.prune_after("PRE_TRASH", &at);
+        }
         let outcome = outcome.map_err(|e| match e {
             PurgeError::NotFound => DomainError::new(ErrorCode::PROJECT_NOT_FOUND, "项目不存在"),
             PurgeError::NotTrashed => DomainError::new(

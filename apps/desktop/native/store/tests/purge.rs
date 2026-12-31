@@ -367,6 +367,42 @@ fn a_backup_that_cannot_be_made_stops_the_deletion() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// The project changed while the backup ran: the deletion itself checks again, and everything is as it was.
+#[test]
+fn a_project_that_changes_during_the_backup_is_not_deleted() {
+    let (store, root, _) = file_world();
+    let artifact = root.join("artifacts").join("OLD");
+    fs::create_dir_all(&artifact).unwrap();
+    fs::write(artifact.join("keep.txt"), "content").unwrap();
+    store
+        .write(|tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER changed AFTER INSERT ON backups
+                 BEGIN UPDATE projects SET version = version + 1 WHERE id = 'OLD'; END;",
+            )
+        })
+        .unwrap();
+    assert!(matches!(
+        purge_project(&store, "OLD", "OLD", 0),
+        Err(PurgeError::VersionChanged)
+    ));
+    assert!(artifact.join("keep.txt").exists());
+    let staging = root.join("artifacts").join(".purge-staging");
+    assert!(fs::read_dir(staging).is_ok_and(|mut d| d.next().is_none()));
+    let (projects, backups): (i64, i64) = store
+        .read(|tx| {
+            tx.query_row(
+                "SELECT (SELECT count(*) FROM projects WHERE id = 'OLD'), (SELECT count(*) FROM backups)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!((projects, backups), (1, 1));
+    drop(store);
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// 永久删除有自己的时长预算：上千个任务的项目删起来要好几秒，用普通写入的 2 秒预算就永远删不掉（ATM-T-1323）。
 #[test]
 fn a_deletion_is_not_held_to_the_budget_of_an_ordinary_write() {
