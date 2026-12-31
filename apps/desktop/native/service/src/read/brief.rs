@@ -550,7 +550,7 @@ fn snapshot(
         None => None,
     };
     // U-1：冷启动的 Agent 要回答「还有几个没做完」、按标题找到要做的任务，原来只能再调一次 task_list。
-    // 计数加上 ready（现在能开工的，next 从里面取）与 open（未终态），next 里的任务另给标题（nextTitles，key → 标题）。
+    // 计数加上 ready（现在能领取的 READY 任务，next 里还有能接着做的和刚交来的）与 open（未终态），next 里的任务另给标题（nextTitles，key → 标题）。
     // 搁置着的不算在里面，另给一个数（ATM-T-1336）。
     let counts: (i64, i64, i64, i64, i64, i64, i64) = tx
         .query_row(

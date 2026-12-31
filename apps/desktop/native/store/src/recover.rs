@@ -550,7 +550,11 @@ fn harvest(db: &Path, generation: &str) -> Option<Ledgers> {
     if !db.is_file() {
         return None;
     }
-    let c = side_reader(db).ok()?;
+    // 上次异常退出留下的回滚日志先回滚再读：那不是坏库。
+    crate::readonly::read(db, |c| harvest_from(c, generation)).ok()?
+}
+
+fn harvest_from(c: &Connection, generation: &str) -> Option<Ledgers> {
     let check: String = c.query_row("PRAGMA quick_check", [], |r| r.get(0)).ok()?;
     if check != "ok" {
         return None;

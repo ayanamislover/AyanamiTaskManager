@@ -277,6 +277,36 @@ fn a_readable_store_is_recovered_with_its_ledgers() {
     assert_eq!((events_again, project_gen_again), (1, project_gen));
 }
 
+/// 上次异常退出留下没回滚的日志：库是好的，账本照样带过来，编号也不跳（4.0 整栈评审 R1-9）。
+#[test]
+fn a_store_that_only_needs_a_rollback_is_not_taken_for_a_corrupt_one() {
+    let w = world("hot-journal");
+    let db = w.layout.database();
+    let side = w.layout.root.join("side.sqlite");
+    let c = Connection::open(&db).unwrap();
+    c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")
+        .unwrap();
+    drop(c);
+    std::fs::copy(&db, &side).unwrap();
+    let c = Connection::open(&side).unwrap();
+    c.execute_batch(
+        "PRAGMA cache_size = 1; BEGIN IMMEDIATE; UPDATE app_meta SET generation = 'NOT-COMMITTED';
+         CREATE TABLE unfinished(x);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+           INSERT INTO unfinished SELECT printf('%500d', i) FROM n;",
+    )
+    .unwrap();
+    std::fs::copy(&side, &db).unwrap();
+    std::fs::copy(
+        w.layout.root.join("side.sqlite-journal"),
+        format!("{}-journal", db.display()),
+    )
+    .unwrap();
+    drop(c);
+    let r = recover::recover(&w.layout, &w.backup, options()).unwrap();
+    assert!(!r.ledgers_lost);
+}
+
 #[test]
 fn a_corrupt_store_is_recovered_and_the_ledgers_are_marked_lost() {
     let w = world("corrupt");

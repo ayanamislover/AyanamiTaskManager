@@ -71,11 +71,11 @@ fn fail(headless: bool, text: &str, code: i32) -> i32 {
     code
 }
 
-/// `app.json` 指着的宿主 `app-<current>\AyanamiTaskManager.exe`（文件在不在由调用方看）；没有 `app.json`、
-/// 或读不出来是 `None`。
-fn pointed(root: &Path) -> Option<PathBuf> {
-    let pointer = atm_install_state::read_pointer(root).ok()??;
-    Some(atm_install_state::app_dir_for(root, &pointer.current).join("AyanamiTaskManager.exe"))
+/// `app.json` 指着的宿主 `app-<current>\AyanamiTaskManager.exe`（文件在不在由调用方看）；没有 `app.json` 是 `None`。
+fn pointed(root: &Path) -> Result<Option<PathBuf>, atm_install_state::StateError> {
+    Ok(atm_install_state::read_pointer(root)?.map(|pointer| {
+        atm_install_state::app_dir_for(root, &pointer.current).join("AyanamiTaskManager.exe")
+    }))
 }
 
 fn setup_candidates(root: &Path) -> Vec<PathBuf> {
@@ -208,7 +208,7 @@ fn ensure_running(root: &Path) -> i32 {
             Ok(None) => false,
             Err(_) => true,
         };
-    let host = pointed(root).filter(|host| host.is_file());
+    let host = pointed(root).ok().flatten().filter(|host| host.is_file());
     let facts = Facts {
         install_busy,
         installed: host.is_some(),
@@ -267,18 +267,28 @@ fn real_main() -> i32 {
     if let Err(code) = barrier(&root, headless) {
         return code;
     }
-    let Some(mut host) = pointed(&root) else {
-        return fail(
-            headless,
-            &i18n::no_installed_version(repair_entry_label()),
-            3,
-        );
+    let mut host = match pointed(&root) {
+        Ok(Some(host)) => host,
+        Ok(None) => {
+            return fail(
+                headless,
+                &i18n::no_installed_version(repair_entry_label()),
+                3,
+            );
+        }
+        Err(error) => {
+            return fail(
+                headless,
+                &i18n::state_unreadable(&error.to_string(), repair_entry_label()),
+                3,
+            );
+        }
     };
     if !host.is_file() {
         run_setup(&root, &["--recover", "--quiet"], true);
         // The recovery may have moved the pointer.
         host = match pointed(&root) {
-            Some(host) if host.is_file() => host,
+            Ok(Some(host)) if host.is_file() => host,
             _ => {
                 return fail(headless, &i18n::files_incomplete(repair_entry_label()), 3);
             }
@@ -332,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pointer_names_the_host_and_an_unreadable_one_names_none() {
+    fn the_pointer_names_the_host_and_an_unreadable_one_is_not_a_missing_one() {
         let root = std::path::absolute(
             std::env::var_os("CARGO_TARGET_DIR")
                 .map(PathBuf::from)
@@ -343,16 +353,16 @@ mod tests {
         .join("pointed");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        assert_eq!(pointed(&root), None);
+        assert_eq!(pointed(&root).unwrap(), None);
         let pointer = root.join(atm_install_state::APP_POINTER);
         std::fs::write(&pointer, r#"{"current":"3.0.0"}"#).unwrap();
         assert_eq!(
-            pointed(&root),
+            pointed(&root).unwrap(),
             Some(atm_install_state::app_dir_for(&root, "3.0.0").join("AyanamiTaskManager.exe"))
         );
         for damaged in [r#"{"current":"legacy:1.4.0"}"#, "{nope"] {
             std::fs::write(&pointer, damaged).unwrap();
-            assert_eq!(pointed(&root), None, "{damaged}");
+            assert!(pointed(&root).is_err(), "{damaged}");
         }
         let _ = std::fs::remove_dir_all(&root);
     }

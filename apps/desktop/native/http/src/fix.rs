@@ -1220,8 +1220,13 @@ fn g_project_not_found(e: &DomainError, ctx: &Ctx<'_>, _: Option<&Value>) -> Opt
                 m.remove("project");
             }),
             why: format!(
-                "{}：不带 project，按 cwd 认；还没有就按目录名新建",
-                e.message
+                "{}：不带 project，按 cwd 认{}",
+                e.message,
+                if ctx.args.get("allow_project_create") == Some(&json!(true)) {
+                    "；还没有就按目录名新建"
+                } else {
+                    ""
+                }
             ),
         });
     }

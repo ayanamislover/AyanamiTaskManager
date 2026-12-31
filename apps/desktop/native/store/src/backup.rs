@@ -600,6 +600,7 @@ impl Withdrawal {
 /// 只动 `root`（现在这个数据根的备份目录）里的那一份，不看登记的路径：数据目录是从别处复制来的话，登记的路径还指着
 /// 原来那一份的备份（ATM-T-1388）。
 pub fn prune_backup(store: &Store, root: &Path, id: &str, now: &str) -> Result<Withdrawal> {
+    one_level(id)?;
     let _lock = attachments_lock(store, "prune_backup")?;
     let mut backups = BackupsRoot::pin(root)?;
     sweep_withdrawn_locked(store, &mut backups);
@@ -789,6 +790,14 @@ fn first_entries(dir: &Path, limit: usize, swept: &mut Swept) -> Vec<(String, Pa
     out
 }
 
+/// 登记的编号要拼进路径，后面还有递归删除：只认单独一层的名字。
+fn one_level(id: &str) -> Result<()> {
+    match atm_install_state::is_path_name(id) {
+        true => Ok(()),
+        false => Err(BackupError::Corrupt(format!("{id:?} is not a backup id"))),
+    }
+}
+
 /// 恢复选中的那份如果还在隔离区、又仍登记着，先放回备份根（不受一轮清扫的上限影响：恢复要的就是它）。
 pub(crate) fn reinstate_locked(store: &Store, backups: &mut BackupsRoot, id: &str) {
     if !atm_install_state::is_path_name(id) {
@@ -956,6 +965,7 @@ impl VerifiedBackup {
 /// 逐项核对 `backups_root`（现在这个数据根的备份目录）里一个已登记的备份。任一项不符都拒绝，不做部分恢复。登记的路径
 /// 不看：数据目录搬过家的话，它指着原来的地方（与 [`prune_backup`] 同一条规则）。
 pub fn verify_backup(store: &Store, backups_root: &Path, id: &str) -> Result<VerifiedBackup> {
+    one_level(id)?;
     let key = id.to_string();
     let row: Option<(String, i64, Option<String>, String)> = store.read(move |tx| {
         tx.query_row(

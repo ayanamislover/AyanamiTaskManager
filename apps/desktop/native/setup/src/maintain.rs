@@ -98,6 +98,13 @@ pub fn repair(setup: &mut Setup) -> Result<(), String> {
         false,
         repair,
     )?;
+    // What COMMIT had left over is done now; otherwise the launcher repairs on every start.
+    if let Some(mut txn) = setup.store.load(&setup.env).map_err(io)?
+        && txn.commit_pending
+    {
+        txn.commit_pending = false;
+        setup.store.save(&txn).map_err(io)?;
+    }
     say!("repair: {} consistent", pointer.current);
     Ok(())
 }

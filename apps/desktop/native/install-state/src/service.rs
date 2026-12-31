@@ -87,17 +87,6 @@ fn endpoint_port(endpoint: &str) -> Option<u16> {
         .ok()
 }
 
-pub fn port_open(endpoint: &str) -> bool {
-    let Some(port) = endpoint_port(endpoint) else {
-        return false;
-    };
-    TcpStream::connect_timeout(
-        &SocketAddr::from(([127, 0, 0, 1], port)),
-        Duration::from_secs(2),
-    )
-    .is_ok()
-}
-
 /// The pid owning the IPv4 listening socket on `127.0.0.1:port` (or `0.0.0.0:port`).
 pub fn port_owner(port: u16) -> Option<u32> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{
