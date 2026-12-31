@@ -1142,6 +1142,7 @@ fn shelving_a_parent_leaves_what_the_other_computer_is_working_on() {
     for (case, busy_until) in [
         ("connected", None),
         ("apart", None),
+        ("apart, and moved to another plan on A", None),
         ("its session is gone", Some(PARENT)),
         ("itself", Some(PARENT)),
         ("already aside", Some(ASIDE)),
@@ -1177,7 +1178,12 @@ fn shelving_a_parent_leaves_what_the_other_computer_is_working_on() {
         if case == "already aside" {
             shelve(&p2.a, &busy, ASIDE);
         }
-        if case != "apart" {
+        if case.contains("moved") {
+            let mut item = p(&busy, Operation::Edit).version(p2.a.version(&busy));
+            item.edit.parent_key = Some(Some(p2.a.task("另一个计划")));
+            patch(&p2.a, &s, item);
+        }
+        if !case.starts_with("apart") {
             p2.sync();
             lease_ran_out(&p2.b, &busy);
         }

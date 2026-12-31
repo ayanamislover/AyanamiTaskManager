@@ -11,7 +11,7 @@
 //! 搁置一个任务时，下面有在线会话正领着的不跟着。会话在不在线只有它那台知道，所以由那台在收到搁置时留下来（[`busy`]）。
 
 use atm_sync_protocol::desk::ids::{Hlc, Rev};
-use atm_sync_protocol::desk::record::{Body, OpKind, Row, TxRecord};
+use atm_sync_protocol::desk::record::{OpKind, Row, TxRecord};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -43,14 +43,53 @@ pub(super) fn put(
     Ok(())
 }
 
+/// 这台上的会话正在做、却跟着上层一起搁置了的：任务，那次搁置的版本时间，这台上原来的搁置行。
+type Busy = (String, Hlc, Option<Map<String, Value>>);
+
+/// 落库之前调用。直接搁置的是哪一个看事件，它自己不算；程序自己搁置的，事件说的是整个项目。重新发布的历史不带事件，照
+/// 对方的。
+pub(super) fn busy(view: &View<'_>, rec: &TxRecord) -> rusqlite::Result<Vec<Busy>> {
+    let Some(event) = rec.ev.iter().find(|e| e["type"] == "work.shelved") else {
+        return Ok(Vec::new());
+    };
+    let mut held = view.conn.prepare_cached(
+        "SELECT CASE WHEN h.state IS NOT NULL
+                THEN json_object('state', h.state, 'source', h.source, 'at', h.at, 'until', h.until) END
+           FROM work_items w
+           JOIN agent_sessions s ON s.project_id = w.project_id AND s.id = w.claimed_by_session_id
+             AND s.connection_state = 'ONLINE' AND s.origin_site IS NULL
+           LEFT JOIN work_item_shelf h ON h.project_id = w.project_id AND h.work_item_id = w.id
+          WHERE w.project_id = ?1 AND w.id = ?2",
+    )?;
+    let mut busy = Vec::new();
+    for op in rec.ops.iter().filter(|o| o.t == "shf") {
+        let (OpKind::L { r, .. }, Some(task)) = (&op.kind, op.id.as_str()) else {
+            continue;
+        };
+        let row: Option<Option<String>> = held
+            .query_row([view.project.as_str(), task], |r| r.get(0))
+            .optional()?;
+        if let Some(row) = row
+            && event["aggregate_id"] != op.id
+        {
+            let row = row
+                .map(|row| serde_json::from_str(&row))
+                .transpose()
+                .map_err(|e| super::super::internal("SYNC_STATE", format!("shf|{task}：{e}")))?;
+            busy.push((task.to_owned(), r.hlc, row));
+        }
+    }
+    Ok(busy)
+}
+
 /// 落库之后调用（还拿着 `sync_applying`）：被触发器删掉的，该留的放回去；返回真该回来的任务与那次动静的时间，由调用方
-/// 标脏告诉另一台。这台正在做的（[`busy`]）照收到之前的样子（`before`）放回去，同样告诉另一台。
+/// 标脏告诉另一台。`busy` 照原来的样子放回去，同样告诉另一台。
 ///
 /// 和搁置在同一笔里过来的动静，对方搁置时都知道：照对方的，留着。
 pub(super) fn settle(
     view: &View<'_>,
     rec: &TxRecord,
-    before: &Before,
+    busy: Vec<Busy>,
 ) -> rusqlite::Result<Vec<(String, Hlc)>> {
     let moved = moved(view, rec)?;
     for task in &moved.unseen {
@@ -83,90 +122,11 @@ pub(super) fn settle(
             }
         }
     }
-    for (task, shelved) in busy(view, rec)? {
-        let row = before.get(&task).and_then(Option::as_ref);
-        put(view.conn, &view.project, &task, row)?;
+    for (task, shelved, row) in busy {
+        put(view.conn, &view.project, &task, row.as_ref())?;
         woken.push((task, Hlc(shelved.0 + 1)));
     }
     Ok(woken)
-}
-
-/// 收到之前这台上的搁置行。
-type Before = HashMap<String, Option<Map<String, Value>>>;
-
-/// 这一笔搁置的各个任务，与写的那台搁置的时刻（行上的 `at`）、版本时间。
-fn shelved(rec: &TxRecord) -> HashMap<&str, (&Value, Hlc)> {
-    let mut all = HashMap::new();
-    for op in &rec.ops {
-        if let (
-            OpKind::L {
-                r,
-                body: Body::Mirror(m),
-                ..
-            },
-            "shf",
-            Some(task),
-        ) = (&op.kind, op.t.as_str(), op.id.as_str())
-            && m.get("state").is_some_and(|s| s == "SHELVED")
-        {
-            all.insert(task, (m.get("at").unwrap_or(&Value::Null), r.hlc));
-        }
-    }
-    all
-}
-
-/// 落库之前调用：这一笔要搁置的，记下它们现在的样子，给 [`busy`] 放回去用。
-pub(super) fn before(view: &View<'_>, rec: &TxRecord) -> rusqlite::Result<Before> {
-    let mut rows = view.conn.prepare_cached(
-        "SELECT json_object('state', state, 'source', source, 'at', at, 'until', until)
-           FROM work_item_shelf WHERE project_id = ?1 AND work_item_id = ?2",
-    )?;
-    let mut all = Before::new();
-    for task in shelved(rec).into_keys() {
-        let row: Option<String> = rows
-            .query_row([view.project.as_str(), task], |r| r.get(0))
-            .optional()?;
-        let row = row
-            .map(|row| serde_json::from_str(&row))
-            .transpose()
-            .map_err(|e| super::super::internal("SYNC_STATE", format!("shf|{task}：{e}")))?;
-        all.insert(task.to_owned(), row);
-    }
-    Ok(all)
-}
-
-/// 跟着上层一起搁置（上层也在这一笔里，时刻相同）、领着它的会话却在这台上在线的，与搁置的版本时间。直接搁置它自己的不算。
-/// 落库之后看：领取可能也在这一笔里放掉了。
-fn busy(view: &View<'_>, rec: &TxRecord) -> rusqlite::Result<Vec<(String, Hlc)>> {
-    let all = shelved(rec);
-    let mut held = view.conn.prepare_cached(
-        "SELECT EXISTS (SELECT 1 FROM work_items w
-           JOIN agent_sessions s ON s.project_id = w.project_id AND s.id = w.claimed_by_session_id
-          WHERE w.project_id = ?1 AND w.id = ?2 AND s.connection_state = 'ONLINE' AND s.origin_site IS NULL)",
-    )?;
-    let mut busy = Vec::new();
-    for (task, (at, hlc)) in &all {
-        let along = |up: &String| all.get(up.as_str()).is_some_and(|(a, _)| a == at);
-        if held.query_row([view.project.as_str(), task], |r| r.get(0))?
-            && above(view, task)?.iter().any(along)
-        {
-            busy.push(((*task).to_owned(), *hlc));
-        }
-    }
-    Ok(busy)
-}
-
-/// 它上面各层。已经结束的任务不往上算。
-fn above(view: &View<'_>, task: &str) -> rusqlite::Result<Vec<String>> {
-    view.conn
-        .prepare_cached(
-            "WITH RECURSIVE up(id) AS (
-               SELECT parent_id FROM work_items WHERE project_id = ?1 AND id = ?2 AND status NOT IN ('DONE', 'CANCELLED')
-               UNION SELECT w.parent_id FROM up JOIN work_items w ON w.project_id = ?1 AND w.id = up.id)
-             SELECT id FROM up WHERE id IS NOT NULL",
-        )?
-        .query_map([view.project.as_str(), task], |r| r.get(0))?
-        .collect()
 }
 
 /// 一笔里的动静。
@@ -181,6 +141,15 @@ struct Moved {
 /// 一句说明只算它自己。已经结束的任务不往上算：做完、取消一个子任务，上层不因此回来。
 fn moved(view: &View<'_>, rec: &TxRecord) -> rusqlite::Result<Moved> {
     let project = view.project.as_str();
+    let mut line = view.conn.prepare_cached(
+        "WITH RECURSIVE up(id) AS (
+           SELECT parent_id FROM work_items WHERE project_id = ?1 AND id = ?2 AND status NOT IN ('DONE', 'CANCELLED')
+           UNION SELECT w.parent_id FROM up JOIN work_items w ON w.project_id = ?1 AND w.id = up.id)
+         SELECT id FROM up WHERE id IS NOT NULL",
+    )?;
+    let mut above = |task: &str| -> rusqlite::Result<Vec<String>> {
+        line.query_map([project, task], |r| r.get(0))?.collect()
+    };
     let mut ticked = view.conn.prepare_cached(
         "SELECT work_item_id FROM checklist_items WHERE project_id = ?1 AND id = ?2",
     )?;
@@ -191,13 +160,13 @@ fn moved(view: &View<'_>, rec: &TxRecord) -> rusqlite::Result<Moved> {
         match (&op.kind, op.t.as_str()) {
             (OpKind::L { r, .. }, "wic" | "wis") => {
                 seen.push((id.to_owned(), r.hlc));
-                seen.extend(above(view, id)?.into_iter().map(|t| (t, r.hlc)));
+                seen.extend(above(id)?.into_iter().map(|t| (t, r.hlc)));
             }
             (OpKind::L { r, .. }, "ck") if view.has_changed("ck", &op.id)? => {
                 let task: Option<String> =
                     ticked.query_row([project, id], |r| r.get(0)).optional()?;
                 if let Some(task) = task {
-                    unseen.extend(above(view, &task)?.into_iter().map(|t| (t, r.hlc)));
+                    unseen.extend(above(&task)?.into_iter().map(|t| (t, r.hlc)));
                     unseen.push((task, r.hlc));
                 }
             }
@@ -215,7 +184,7 @@ fn moved(view: &View<'_>, rec: &TxRecord) -> rusqlite::Result<Moved> {
         }
     }
     for task in worked(rec) {
-        unseen.extend(above(view, task)?.into_iter().map(|t| (t, rec.hlc)));
+        unseen.extend(above(task)?.into_iter().map(|t| (t, rec.hlc)));
         unseen.push((task.to_owned(), rec.hlc));
     }
     let mut at: HashMap<String, Hlc> = HashMap::new();

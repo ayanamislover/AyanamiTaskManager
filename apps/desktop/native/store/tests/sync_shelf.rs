@@ -335,42 +335,34 @@ fn stays_shelved_when_published(items: usize, parts: i64) {
     }
 }
 
-/// 跟着上层一起搁置的子任务，这台有在线会话正在做的留着。看的是落库之后还在不在做：退出期间先放掉领取、再搁置的，重新
-/// 发布时合成一笔过来，已经没人在做，照样搁置。
+/// 重新发布的搁置不带事件，看不出直接搁置的是哪一个：照对方的，这台有会话正在做的也一样，那边再写一笔就回来。
 #[test]
-fn a_claim_let_go_in_the_same_record_no_longer_keeps_a_subtask_off_the_shelf() {
-    for (name, let_go, kept) in [
-        ("held", "", 1),
-        (
-            "let-go",
-            "UPDATE work_items SET claimed_by_session_id = NULL WHERE id = 'W2';",
-            0,
-        ),
-    ] {
-        let (mut a, mut b) = pair(&format!("shelf-{name}"));
-        write(
-            &mut a,
-            "INSERT INTO agents (project_id, id, display_name, client_kind, created_at, updated_at)
-               VALUES ('P1', 'claude', 'Claude', 'cli', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');
-             INSERT INTO agent_sessions (project_id, id, agent_id, role, work_state, connection_state, started_at, updated_at)
-               VALUES ('P1', 'SA', 'claude', 'PRIMARY', 'WORKING', 'ONLINE', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');
-             INSERT INTO work_items (project_id, id, local_no, objective_id, parent_id, type, title, status, priority, claimed_by_session_id, created_at, updated_at)
-               VALUES ('P1', 'W2', 2, 'O1', 'W1', 'TASK', 'u', 'IN_PROGRESS', 'NORMAL', 'SA', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');",
-        );
-        settle(&mut a, &mut b);
-        write(
-            &mut b,
-            &format!(
-                "{let_go}
-                 INSERT INTO work_item_shelf (project_id, work_item_id, state, source, at)
-                   SELECT 'P1', id, 'SHELVED', 'USER', '2026-12-10T00:00:00.000Z' FROM work_items"
-            ),
-        );
-        settle(&mut a, &mut b);
-        for c in [&a, &b] {
-            let left = "SELECT count(*) FROM work_item_shelf WHERE state = 'SHELVED'";
-            assert_eq!(count(c, left), 2 - kept, "{name}");
-        }
+fn shelving_that_arrives_without_its_event_is_taken_as_it_is() {
+    let (mut a, mut b) = pair("shelf-no-event");
+    write(
+        &mut a,
+        "INSERT INTO agents (project_id, id, display_name, client_kind, created_at, updated_at)
+           VALUES ('P1', 'claude', 'Claude', 'cli', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');
+         INSERT INTO agent_sessions (project_id, id, agent_id, role, work_state, connection_state, started_at, updated_at)
+           VALUES ('P1', 'SA', 'claude', 'PRIMARY', 'WORKING', 'ONLINE', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');
+         INSERT INTO work_items (project_id, id, local_no, objective_id, parent_id, type, title, status, priority, claimed_by_session_id, created_at, updated_at)
+           VALUES ('P1', 'W2', 2, 'O1', 'W1', 'TASK', 'u', 'IN_PROGRESS', 'NORMAL', 'SA', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');",
+    );
+    settle(&mut a, &mut b);
+    write(
+        &mut b,
+        "INSERT INTO work_item_shelf (project_id, work_item_id, state, source, at)
+           SELECT 'P1', id, 'SHELVED', 'USER', '2026-12-10T00:00:00.000Z' FROM work_items",
+    );
+    settle(&mut a, &mut b);
+    for c in [&a, &b] {
+        let left = "SELECT count(*) FROM work_item_shelf WHERE state = 'SHELVED'";
+        assert_eq!(count(c, left), 2);
+    }
+    progress(&mut a, "PB", "W2", Some(WORKED));
+    settle(&mut a, &mut b);
+    for c in [&a, &b] {
+        assert_eq!(count(c, "SELECT count(*) FROM work_item_shelf"), 0);
     }
 }
 
