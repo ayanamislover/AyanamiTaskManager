@@ -278,8 +278,10 @@ test("搁到选好的那天：键盘和鼠标都能选，抽屉、搁置页都�
   const label = ((await confirm.textContent()) ?? "").replace("搁置到 ", "");
   await confirm.click();
   await expect(drawer(page).getByText(`搁置到 ${label}`)).toBeVisible();
-  const now = new Date();
-  const until = new Date(Date.UTC(now.getFullYear(), now.getMonth() + 1, 15));
+  // 最早能选明天，日历就从明天那个月打开：月底那天点一次「下个月」已经是下下个月。
+  const first = new Date();
+  first.setDate(first.getDate() + 1);
+  const until = new Date(Date.UTC(first.getFullYear(), first.getMonth() + 1, 15));
   expect((await view(A.code, key)).shelvedUntil).toBe(until.toISOString().slice(0, 10));
 
   await open(page, "#shelf", "dark");
