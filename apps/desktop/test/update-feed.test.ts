@@ -72,11 +72,9 @@ describe("本地更新源", () => {
         "atm-9.0.1-win-x64.zip",
       ].sort(),
     );
-    expect(readdirSync(feed).sort()).toEqual([
-      "atm-9.0.2-win-x64.json",
-      "atm-9.0.2-win-x64.zip",
-      "notes.txt",
-    ]);
+    // 别的程序（杀毒、备份）会在这里短暂放自己的 `.tmp`，不算。
+    const left = readdirSync(feed).filter((name) => !name.endsWith(".tmp"));
+    expect(left.sort()).toEqual(["atm-9.0.2-win-x64.json", "atm-9.0.2-win-x64.zip", "notes.txt"]);
     // 剩下的正是宿主会当成待装候选的那个版本，再扫一遍没有可清的。
     expect(consumedFeedFiles(feed, "9.0.1")).toEqual([]);
     // 幂等。
