@@ -224,10 +224,29 @@ fn a_shelved_row_without_its_task_does_not_hold_the_project_back() {
     );
 }
 
-/// 连上之前就搁置着的：发布时任务算刚发的、搁置算当初的时间，同一笔里过来，不能当成「搁置之后又动了」。
+/// 把项目整个发一遍：第一次连上，或退出之后再来。返回拆成了几条。
+fn publish(a: &mut Connection) -> i64 {
+    let tx = a.transaction().unwrap();
+    atm_store::sync::lifecycle::publish_existing(&tx, "P1").unwrap();
+    atm_store::sync::flush(&tx).unwrap();
+    tx.commit().unwrap();
+    count(
+        a,
+        "SELECT json_extract(tx_json, '$.parts') FROM sync_outbox ORDER BY seq DESC LIMIT 1",
+    )
+}
+
+/// 连上之前就搁置着的：发布时任务和检查项算刚发的、搁置算当初的时间，同一笔里过来，不能当成「搁置之后又动了」。
+/// 大项目的一笔要拆成几条，检查项落在搁置后面的那条里也一样；退出之后再来，原样重发也一样。
 #[test]
 fn tasks_shelved_before_connecting_stay_shelved() {
-    let mut a = machine("shelf-early-a", 0);
+    for (items, parts) in [(1, 1), (1200, 2)] {
+        stays_shelved_when_published(items, parts);
+    }
+}
+
+fn stays_shelved_when_published(items: usize, parts: i64) {
+    let mut a = machine(&format!("shelf-early-a{parts}"), 0);
     write(
         &mut a,
         "DELETE FROM sync_scope;
@@ -236,17 +255,27 @@ fn tasks_shelved_before_connecting_stay_shelved() {
          INSERT INTO work_items (project_id, id, local_no, objective_id, type, title, status, priority, created_at, updated_at)
            VALUES ('P1', 'W1', 1, 'O1', 'TASK', 't', 'IN_PROGRESS', 'NORMAL', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');",
     );
+    write(
+        &mut a,
+        &format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {items})
+             INSERT INTO checklist_items (project_id, id, work_item_id, title, kind, status, created_at, updated_at)
+               SELECT 'P1', 'C' || i, 'W1', printf('%.4000c', 'x'), 'ACCEPTANCE', 'TODO', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z' FROM n"
+        ),
+    );
     work(&mut a, "PA");
     shelve(&mut a, "USER");
-    let tx = a.transaction().unwrap();
-    tx.execute("INSERT INTO sync_scope VALUES ('P1', 'base')", [])
-        .unwrap();
-    atm_store::sync::lifecycle::publish_existing(&tx, "P1").unwrap();
-    atm_store::sync::flush(&tx).unwrap();
-    tx.commit().unwrap();
-    let mut b = machine("shelf-early-b", 1);
+    write(&mut a, "INSERT INTO sync_scope VALUES ('P1', 'base')");
+    assert_eq!(publish(&mut a), parts);
+    let mut b = machine(&format!("shelf-early-b{parts}"), 1);
     settle(&mut a, &mut b);
-    assert_eq!(shelved(&a, &b), (1, 1));
+    assert_eq!(shelved(&a, &b), (1, 1), "{parts}");
+    let shelf = |c: &Connection| apply_support::heads(c)["shf|\"W1\""].clone();
+    let before = shelf(&b);
+    assert_eq!(publish(&mut a), parts);
+    settle(&mut a, &mut b);
+    assert_eq!(shelved(&a, &b), (1, 1), "{parts}, again");
+    assert_eq!((shelf(&a), shelf(&b)), (before.clone(), before));
 }
 
 /// 第一次连上：任务、进展、搁置一起过来，先后怎么排都还是搁置着的，也不往回发东西。

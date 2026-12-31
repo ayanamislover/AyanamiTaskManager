@@ -1054,12 +1054,14 @@ fn a_note_on_a_subtask_leaves_its_shelved_parent_alone() {
     }
 }
 
-/// 上层在另一台搁置了，这边还不知道、动了下面的任务：和一台电脑上一样，记进度、勾检查项、用户回复都把上层带回来，做完、
+/// 上层在另一台搁置了，这边还不知道、动了下面的任务：和一台电脑上一样，记进度、再开工、勾检查项、用户回复都把上层带回来，做完、
 /// 收工不会（4.0 整栈评审第 4 轮 R4-1，与随机对照里找到的几条）。
 #[test]
 fn work_on_a_subtask_brings_back_a_parent_shelved_on_the_other_computer() {
     let table = [
         (0, "progress", 0),
+        (8, "start", 0),
+        (21, "claim", 0),
         (26, "ticks the checklist", 0),
         (13, "user replies", 0),
         (14, "complete with a note", 1),

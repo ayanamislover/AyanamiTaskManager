@@ -498,7 +498,7 @@ pub fn try_apply(
         })
         .collect();
     super::run_projector(tx, &touched)?;
-    let woken = shelf::settle(&view, &rec)?;
+    let woken = shelf::settle(&view, stream, &rec)?;
     mark(tx, project, stream, q, None, ctx)?;
     advance_applied(tx, project, stream, q)?;
     guard.release()?;
