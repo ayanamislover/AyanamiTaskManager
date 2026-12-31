@@ -1,8 +1,9 @@
 //! `--health-probe --txn <id>` (de-electron §6 step 4; 3.0: 方案 §6 PROBE): can this staged version run on
-//! this machine and this data? Setup runs it while the old version keeps serving, so it is read-only end to
-//! end: no window, tray, pipe or lease, no service, and nothing written under either data root —
-//! not even logs. The data check runs in this process (`atm_store::probe`, W8a: there is no Node core to
-//! ask). The only output is the report in `<installRoot>\state\health\probe-<txn>.json` and the exit code.
+//! this machine and this data? Setup runs it while the old version keeps serving, so it changes nothing:
+//! no window, tray, pipe or lease, no service, and no data or logs written under either data root
+//! (`atm_store::readonly` says what SQLite itself may leave beside the database). The data check runs in
+//! this process (`atm_store::probe`, W8a: there is no Node core to ask). The only output is the report in
+//! `<installRoot>\state\health\probe-<txn>.json` and the exit code.
 
 use std::path::Path;
 
@@ -63,13 +64,7 @@ fn report(
 
 pub fn run(layout: &Layout, install_root: &Path, version: &str, txn: &str) -> i32 {
     let webview = webview2_version();
-    // 副本放在安装根的 health 下（探测不许写 `N`、`L`），读完即删。
-    let scratch = install_root
-        .join(atm_install_state::STATE_DIR)
-        .join("health")
-        .join(format!("probe-read-{txn}"));
-    let data = atm_store::probe::run(&layout.v3_root, &layout.data_dir, &scratch);
-    let _ = std::fs::remove_dir_all(&scratch);
+    let data = atm_store::probe::run(&layout.v3_root, &layout.data_dir);
     let report = report(txn, version, &webview, &data);
     let ok = report["ok"] == Value::Bool(true);
     match crate::health::probe_report(install_root, txn, &report) {

@@ -366,7 +366,6 @@ dependencies = [
  "atm-install-state",
  "atm-sync-model",
  "atm-sync-protocol",
- "libc",
  "rusqlite",
  "serde_json",
  "sha2",

@@ -1,8 +1,8 @@
 //! 安装探测（W8a，方案 §6 PROBE）：新版能不能打开这台机器上的数据，全程只读。
 //!
 //! `N` 用全新安装发布的空库；`L` 只看它在不在，用几个占位的文件。
-//! 每条都核对：探测前后两个根里的文件（路径、大小、修改时间、内容）一个不差，没有多出 `-shm` 之类的文件，
-//! 放副本的暂存目录读完即删。
+//! 每条都核对：探测前后两个根里的文件（路径、大小、修改时间、内容）一个不差。例外只有库旁边的 `-shm` 与空的 `-wal`：
+//! SQLite 每次打开 WAL 库都会用到它们。
 
 use atm_store::probe::{Checked, Failure, run};
 use atm_store::publication::{self as cv, Layout};
@@ -49,32 +49,29 @@ fn files(roots: &[&Path]) -> BTreeMap<PathBuf, (u64, SystemTime, String)> {
             };
             for e in entries {
                 let e = e.unwrap();
-                // 库旁边会冒出别的程序的临时文件（实测有 `ATM.SQLITE-SHM.tmp`，随建随删）：不属于探测，不记。
-                // 列出后又消失的同理。
-                if e.file_name()
-                    .to_string_lossy()
-                    .to_ascii_uppercase()
-                    .ends_with("-SHM.TMP")
-                {
+                // `-shm` 不是数据；别的程序还会在它旁边随建随删 `ATM.SQLITE-SHM.tmp`。
+                let name = e.file_name().to_string_lossy().to_ascii_uppercase();
+                if name.ends_with("-SHM") || name.ends_with("-SHM.TMP") {
                     continue;
                 }
                 let Ok(meta) = e.metadata() else {
                     continue;
                 };
+                if name.ends_with("-WAL") && meta.len() == 0 {
+                    continue;
+                }
                 if meta.is_dir() {
-                    // 目录也记（只记在不在）：在 `N` 里建暂存目录会连带建出 `N\runtime`，文件看不出来。
+                    // 目录也记（只记在不在）：在 `N` 里多建一个目录，只看文件看不出来。
                     // 不比目录的修改时间：NTFS 目录索引里的时间是延迟更新的，读到的可能是旧值。
                     out.insert(e.path(), (0, SystemTime::UNIX_EPOCH, "dir".into()));
                     stack.push(e.path());
                 } else {
                     use sha2::Digest;
-                    // 开着写事务的连接独占着 `-shm` 上的写锁字节，别人读不了那里（ERROR_LOCK_VIOLATION）：只比大小与时间。
                     let sha = match fs::read(e.path()) {
                         Ok(bytes) => sha2::Sha256::digest(bytes)
                             .iter()
                             .map(|b| format!("{b:02x}"))
                             .collect(),
-                        Err(err) if err.raw_os_error() == Some(33) => "locked".into(),
                         Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
                         Err(err) => panic!("{}: {err}", e.path().display()),
                     };
@@ -86,13 +83,11 @@ fn files(roots: &[&Path]) -> BTreeMap<PathBuf, (u64, SystemTime, String)> {
     out
 }
 
-/// 探测一次，并核对它什么都没写、暂存目录没留下东西。
+/// 探测一次，并核对它没有改数据。
 fn probe(n: &Path, l: &Path) -> Result<atm_store::probe::Report, Failure> {
-    let scratch = n.parent().unwrap().join("probe-scratch");
     let before = files(&[n, l]);
-    let result = run(n, l, &scratch);
+    let result = run(n, l);
     assert_eq!(files(&[n, l]), before, "the probe wrote something");
-    assert!(!scratch.exists(), "the probe left its copies behind");
     result
 }
 
@@ -145,9 +140,9 @@ fn leave_in_wal_mode(db: &Path) {
 
 const FUTURE_V3: &str = "INSERT INTO schema_migrations (version, name, sha256, applied_at) VALUES (9999, 'future', 'ab', '2026-10-11T00:00:00.000Z')";
 
-/// W8 关口 peer r1 P1-01：只读连接遇到 WAL 库会建 `-shm`、空的 `-wal`。探测按 `immutable` 读正常关掉的 WAL 库。
+/// 服务正常关掉的库：主文件留在 WAL 模式。
 #[test]
-fn a_published_store_left_in_wal_mode_is_read_without_creating_sidecars() {
+fn a_published_store_left_in_wal_mode_is_read() {
     let d = dir("wal-mode-closed");
     let (n, l) = (d.join("n"), d.join("l"));
     let layout = Layout::new(&n);
@@ -158,10 +153,10 @@ fn a_published_store_left_in_wal_mode_is_read_without_creating_sidecars() {
     assert_eq!(scopes(&r.databases), ["v3"]);
 }
 
-/// 服务被杀、`-wal` 里有已提交的帧（有没有 `-shm` 都试）：探测在副本上读到这些帧，源文件一个字节不动。
+/// 服务被杀、`-wal` 里有已提交的帧（有没有 `-shm` 都试）：探测读到这些帧，库与 `-wal` 一个字节不动。
 /// 帧里登记了一条这个构建不认得的迁移：读到了才会拒绝，所以这也证明读的不是过时的主文件。
 #[test]
-fn a_published_store_killed_with_frames_in_its_wal_is_read_from_a_copy() {
+fn a_published_store_killed_with_frames_in_its_wal_is_read() {
     for keep_shm in [false, true] {
         let d = dir(&format!("wal-frames-shm-{keep_shm}"));
         let (n, l) = (d.join("n"), d.join("l"));
@@ -174,7 +169,7 @@ fn a_published_store_killed_with_frames_in_its_wal_is_read_from_a_copy() {
     }
 }
 
-/// 空的（冷的）`-journal` 不是热日志：照样按 `immutable` 读，什么都不动。
+/// 空的（冷的）`-journal` 不是没回滚的日志：什么都不动。
 #[test]
 fn a_cold_journal_beside_a_published_store_is_ignored() {
     let d = dir("cold-journal");
@@ -381,10 +376,9 @@ fn a_published_store_must_carry_only_migrations_this_build_knows() {
     assert!(e.detail.contains("differs"), "{e:?}");
 }
 
-/// 上次写到一半被杀、`N` 的库旁留着热回滚日志：探测不许替它回滚（那是写 `N`），在副本上回滚了再读，
-/// 读到的是被杀前已提交的状态；源库与日志原样留给新版启动时回滚（W8 关口）。
+/// 上次写到一半被杀、`N` 的库旁留着没回滚的日志：SQLite 照常回滚，探测读到的是被杀前已提交的状态。
 #[test]
-fn a_published_store_with_an_unrolled_journal_is_left_as_it_is() {
+fn a_published_store_with_an_unrolled_journal_is_rolled_back_and_read() {
     let d = dir("hot-journal");
     let (n, l) = (d.join("n"), d.join("l"));
     let layout = Layout::new(&n);
@@ -413,46 +407,64 @@ fn a_published_store_with_an_unrolled_journal_is_left_as_it_is() {
     .unwrap();
     drop(c);
 
-    let r = probe(&n, &l).unwrap();
+    // 库里的 generation 与清单对得上才是 PUBLISHED。
+    let r = run(&n, &l).unwrap();
     assert_eq!(r.startup, "PUBLISHED");
-    assert!(PathBuf::from(format!("{}-journal", db.display())).exists());
+    assert!(!with_suffix(&db, "-journal").exists());
+    probe(&n, &l).unwrap();
 }
 
-/// W8 关口 peer r2：旧版一直占着写锁（写事务开着不提交），探测冻结不了库，就拒绝（`*_BUSY`），让 setup 稍后重来。
-/// `N` 不按损坏放行（那会跳过迁移检查），也不读冻结不了的内容。等待期限是 `detached::PATIENCE`。
-/// 写者与读者在同一个进程里，只有 Windows 的字节锁能让它们互相挡住；探测也只有 Windows 的安装器用。
+/// 库坏了：按损坏放行（升级后由恢复页处理），坏掉的字节与 `-wal` 原样留着。
 #[test]
-#[cfg(windows)]
-fn a_database_that_is_written_without_pause_is_refused_as_busy() {
-    let d = dir("busy-v3");
+fn a_damaged_store_is_reported_and_kept_as_it_is() {
+    let d = dir("damaged");
+    let (n, l) = (d.join("n"), d.join("l"));
+    let layout = Layout::new(&n);
+    cv::fresh_install(&layout, G, AT).unwrap();
+    kill_with_frames(&layout.database(), FUTURE_V3, false);
+    let wal = with_suffix(&layout.database(), "-wal");
+    for damaged in [layout.database(), wal] {
+        let mut bytes = fs::read(&damaged).unwrap();
+        let end = bytes.len().min(4096);
+        bytes[..end].iter_mut().for_each(|b| *b ^= 0x5a);
+        fs::write(&damaged, bytes).unwrap();
+    }
+    let r = probe(&n, &l).unwrap();
+    assert_eq!(r.startup, "DAMAGED");
+    assert!(r.databases.is_empty());
+}
+
+/// 旧版正写到一半（写事务开着）：探测不等它，读到的是已提交的内容，它接着写也不受影响。
+#[test]
+fn a_write_in_progress_does_not_stop_the_probe() {
+    let d = dir("writing");
     let (n, l) = (d.join("n"), d.join("l"));
     let layout = Layout::new(&n);
     cv::fresh_install(&layout, G, AT).unwrap();
     let writer = Connection::open(layout.database()).unwrap();
     writer
-        .execute_batch(
-            "PRAGMA journal_mode = WAL; BEGIN IMMEDIATE; UPDATE app_meta SET instance_epoch = 'busy';",
-        )
+        .execute_batch(&format!(
+            "PRAGMA journal_mode = WAL; PRAGMA cache_size = 1; BEGIN IMMEDIATE; {FUTURE_V3};"
+        ))
         .unwrap();
-    let e = probe(&n, &l).unwrap_err();
-    assert_eq!((e.code, e.scope), ("V3_BUSY", "v3"), "{e:?}");
-    writer.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(probe(&n, &l).unwrap().startup, "PUBLISHED");
-    drop(writer);
+    assert_eq!(run(&n, &l).unwrap().startup, "PUBLISHED");
+    writer.execute_batch("COMMIT").unwrap();
+    assert_eq!(run(&n, &l).unwrap_err().code, "V3_SCHEMA_UNKNOWN");
 }
 
-/// 探测的副本放在调用方给的暂存目录（安装根下），不放 `N` 里：判定若用 runtime 自己的 `N\runtime\detached-read\`，
-/// 读完会连同新建的上级一起拿掉，前后快照看不出它写过 `N`。这里让 `N\runtime` 被一个文件占着、在 `N` 里建不出目录：
-/// 探测照样读到 `-wal` 里那条不认得的迁移、拒绝；在 `N` 里放副本的话读不出，会按损坏放行。
+/// 有程序独占着库、等不到：拒绝，让 setup 稍后重来。不按损坏放行，那会跳过迁移检查。
 #[test]
-fn the_probe_keeps_its_copies_out_of_n() {
-    let d = dir("scratch-outside-n");
+fn a_store_held_by_another_program_is_refused_as_busy() {
+    let d = dir("held");
     let (n, l) = (d.join("n"), d.join("l"));
     let layout = Layout::new(&n);
     cv::fresh_install(&layout, G, AT).unwrap();
-    kill_with_frames(&layout.database(), FUTURE_V3, false);
-    let _ = fs::remove_dir_all(layout.runtime());
-    fs::write(layout.runtime(), b"not a directory").unwrap();
-    let e = probe(&n, &l).unwrap_err();
-    assert_eq!((e.code, e.scope), ("V3_SCHEMA_UNKNOWN", "v3"), "{e:?}");
+    let holder = Connection::open(layout.database()).unwrap();
+    holder
+        .execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE;")
+        .unwrap();
+    let e = run(&n, &l).unwrap_err();
+    assert_eq!((e.code, e.scope), ("V3_BUSY", "v3"), "{e:?}");
+    holder.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(probe(&n, &l).unwrap().startup, "PUBLISHED");
 }
