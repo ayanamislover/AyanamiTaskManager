@@ -312,7 +312,7 @@ fn file_cleanup_removes_only_owned_marker_and_attachments_but_keeps_backup() {
     );
     let made = made(&store);
     assert_eq!(made.len(), 1);
-    let before = verify_backup(&store, &made[0]).unwrap();
+    let before = verify_backup(&store, &backup_root, &made[0]).unwrap();
     let kept: String = Connection::open(before.source_db())
         .unwrap()
         .query_row("SELECT code FROM projects WHERE id = 'OLD'", [], |r| {
@@ -399,7 +399,13 @@ fn a_project_that_changes_during_the_backup_is_not_deleted() {
             )
         })
         .unwrap();
-    assert_eq!((projects, backups), (1, 1));
+    // The backup of a deletion that did not happen is gone again, folder and all.
+    assert_eq!((projects, backups), (1, 0));
+    let left: Vec<_> = fs::read_dir(root.join("backups"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
     drop(store);
     fs::remove_dir_all(root).unwrap();
 }

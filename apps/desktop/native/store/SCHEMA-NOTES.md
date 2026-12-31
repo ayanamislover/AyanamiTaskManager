@@ -54,7 +54,7 @@
 
 - `migrations/0002_multi_device_sync.sql`：规格 §3.1 的 `sync_*` 表、§3.2 的四个可空列（`home_site`、`assigned_site`、`origin_site`、`parent_checklist_digest`），以及 §3.3 的捕获触发器。只加不改，已有行的值不变（`tests/sync_schema.rs` 逐列比对升级前后）。
 - 捕获触发器监听的列与 `src/sync_schema.rs` 的单元清单一致，用例在打开的库上逐个核对。迁移一旦发布就不能再改，清单变化要另写新迁移。
-- `sync_touch` 表与 `sync_touch_*` 触发器没有代码再读，表里最多一行；删掉它们要多一次迁移，旧版程序就打不开库了，所以留着。
+- `sync_touch` 表与 `sync_touch_*` 触发器由迁移 0012 去掉了：没有代码再读。
 - 宿主启动时先调 `backup_before_migration`：已有数据的库要套用新迁移，就先做一份 `PRE_MIGRATION` 整库备份（在旧 schema 上做），做不成不迁移。库比程序新时 `check_applied` 拒绝打开（拒绝降级），什么都不写。
 - 旧 schema 的整库备份与项目包（迁移集合是内置迁移的真前缀，`schema_fit` 为 `Older`）：先迁移一份副本再恢复或导入——按范围恢复与「从整库备份导入一个项目」在暂存里迁移副本，项目包迁移解出来的暂存库，离线整库恢复迁移暂存的库；备份与包本身不动。比本程序新、文本不同的仍然拒绝（`tests/previous_schema.rs`、`tests/package.rs`、`tests/recover.rs`）。
 - 带 `project_id` 的同步表列在 `sync_schema::SYNC_PROJECT_TABLES`：按范围恢复不碰、不进项目包、永久删除项目时一起删。

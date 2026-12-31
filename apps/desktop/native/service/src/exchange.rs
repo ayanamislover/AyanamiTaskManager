@@ -151,8 +151,8 @@ impl Service {
         backup_id: &str,
     ) -> Result<Value, DomainError> {
         capability::require(principal, Capability::BackupRestoreScope)?;
-        let backup =
-            verify_backup(self.store(), backup_id).map_err(crate::backups::backup_error)?;
+        let backup = verify_backup(self.store(), &self.backups_dir()?, backup_id)
+            .map_err(crate::backups::backup_error)?;
         let side = side_reader(&backup.source_db()).map_err(crate::backups::backup_error)?;
         let rows: Vec<(String, String, String)> = side
             .prepare("SELECT id,code,name FROM projects ORDER BY code LIMIT 201")
@@ -222,8 +222,8 @@ impl Service {
     ) -> Result<Value, DomainError> {
         capability::require(principal, Capability::BackupRestoreScope)?;
         capability::require(principal, Capability::ImportApply)?;
-        let backup =
-            verify_backup(self.store(), backup_id).map_err(crate::backups::backup_error)?;
+        let backup = verify_backup(self.store(), &self.backups_dir()?, backup_id)
+            .map_err(crate::backups::backup_error)?;
         let key = source_project_id.to_owned();
         let present: bool = self
             .store()

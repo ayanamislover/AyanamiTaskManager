@@ -953,20 +953,21 @@ impl VerifiedBackup {
     }
 }
 
-/// 逐项核对一个已登记的备份。任一项不符都拒绝，不做部分恢复。
-pub fn verify_backup(store: &Store, id: &str) -> Result<VerifiedBackup> {
+/// 逐项核对 `backups_root`（现在这个数据根的备份目录）里一个已登记的备份。任一项不符都拒绝，不做部分恢复。登记的路径
+/// 不看：数据目录搬过家的话，它指着原来的地方（与 [`prune_backup`] 同一条规则）。
+pub fn verify_backup(store: &Store, backups_root: &Path, id: &str) -> Result<VerifiedBackup> {
     let key = id.to_string();
-    let row: Option<(String, String, i64, Option<String>, String)> = store.read(move |tx| {
+    let row: Option<(String, i64, Option<String>, String)> = store.read(move |tx| {
         tx.query_row(
-            "SELECT path, sha256, size_bytes, attachments_manifest_sha256, created_at FROM backups WHERE id = ?1",
+            "SELECT sha256, size_bytes, attachments_manifest_sha256, created_at FROM backups WHERE id = ?1",
             [&key],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
     })?;
-    let (dir, sha, size, attachments_sha, created_at) =
+    let (sha, size, attachments_sha, created_at) =
         row.ok_or_else(|| BackupError::NotFound(id.to_string()))?;
-    let dir = PathBuf::from(dir);
+    let dir = backups_root.join(id);
     let db = dir.join(DB_FILE);
     if !db.is_file() {
         return Err(BackupError::Corrupt(format!("{} is missing", db.display())));

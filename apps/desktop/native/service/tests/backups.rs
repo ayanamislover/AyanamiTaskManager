@@ -529,7 +529,7 @@ fn a_creation_marker_never_removes_a_registered_backup() {
         atm_store::backup::Swept::default()
     );
     assert!(!root.join(".creating").exists());
-    atm_store::backup::verify_backup(w.svc.store(), &id).unwrap();
+    atm_store::backup::verify_backup(w.svc.store(), &root, &id).unwrap();
     assert_eq!(
         w.scalar(&format!(
             "SELECT pinned_until IS NOT NULL FROM backups WHERE id = '{id}'"

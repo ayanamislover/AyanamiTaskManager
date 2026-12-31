@@ -94,11 +94,10 @@ pub fn sites_used(tx: &Transaction<'_>) -> rusqlite::Result<u32> {
 }
 
 /// 只属于一个空间的记账：换空间时清掉（`tests/sync_rejoin.rs` 核对每张同步表都归了类）。
-pub const OF_ONE_SPACE: [&str; 15] = [
+pub const OF_ONE_SPACE: [&str; 14] = [
     "sync_projects",
     "sync_scope",
     "sync_dirty",
-    "sync_touch",
     "sync_known",
     "sync_outbox",
     "sync_inbox",

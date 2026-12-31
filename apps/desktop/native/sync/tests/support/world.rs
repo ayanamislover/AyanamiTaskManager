@@ -236,8 +236,12 @@ impl World {
     }
 
     /// 整库恢复到 [`Self::whole_backup`] 的那一份，重新打开服务。被换下来的是此刻的库，恢复从里面取要保留的账本与编号。
-    pub fn recover(self, (layout, id): &(Layout, String)) -> World {
+    /// `damaged`：被换下来的库已经读不出了，什么都取不到。
+    pub fn recover(self, (layout, id): &(Layout, String), damaged: bool) -> World {
         std::fs::copy(self.backup(), layout.database()).unwrap();
+        if damaged {
+            std::fs::write(layout.database(), b"not a database").unwrap();
+        }
         let o = RecoverOptions {
             at: T0,
             pin_until: T0,

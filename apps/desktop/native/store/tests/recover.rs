@@ -367,23 +367,6 @@ fn unusable_backups_are_listed_with_the_reason_and_refused_without_changes() {
         Err(RecoverError::NoSuchBackup(_))
     ));
     assert_eq!(tree(&w.layout.root), before, "a refused recovery changed N");
-
-    // 发布换了一代：同一份备份属于另一份账本，所以不能用。
-    let ManifestState::Present(mut m) = cv::read_manifest(&w.layout) else {
-        panic!("no manifest")
-    };
-    m.generation = "01J0000000000000000OTHERGEN".into();
-    cv::write_manifest(&w.layout, &m).unwrap();
-    std::fs::remove_file(w.layout.authority()).unwrap();
-    let list = recover::candidates(&w.layout).unwrap();
-    let good = list.iter().find(|c| c.id == w.backup).unwrap();
-    assert!(
-        good.problem
-            .as_deref()
-            .unwrap()
-            .contains("belongs to generation"),
-        "{good:?}"
-    );
 }
 
 /// Finder 打开附件目录会写进 `.DS_Store`：不进备份，也不让备份好的那份对不上清单。
@@ -403,7 +386,7 @@ fn finder_files_among_the_attachments_do_not_spoil_a_backup() {
     let copied = tree(&kept);
     assert_eq!(copied.len(), 2, "{copied:?}");
     litter(&kept);
-    atm_store::backup::verify_backup(&store, &info.id).unwrap();
+    atm_store::backup::verify_backup(&store, &w.layout.root.join("backups"), &info.id).unwrap();
     drop(store);
     let listed = recover::candidates(&w.layout).unwrap();
     assert!(listed.iter().all(|c| c.problem.is_none()), "{listed:?}");
@@ -469,91 +452,69 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// 清单损坏或缺失：按权威记录里的这一代恢复，换进来之后重写清单；中断在任何一步都续得完。权威记录也认不出这一代时
-/// 拒绝，什么都不改。
+/// 清单缺失、损坏、停在半路、记着另一代，权威记录在不在、对不对：都不挡恢复。用哪份备份是用户点名的，恢复到它自己的
+/// 那一代，换进来之后清单按库重写，原来的那份留在隔离区；中断在任何一步都续得完。
 #[test]
-fn a_store_with_a_broken_manifest_is_recovered_by_its_authority_record() {
-    for broken in [Some(&b"{half"[..]), None] {
-        for step in [None, Some(Step::Staged), Some(Step::Quarantined)] {
-            let name = format!("manifest-{}-{step:?}", broken.is_some());
+fn the_state_of_the_manifest_never_stands_in_the_way() {
+    fn edit(layout: &Layout, change: impl FnOnce(&mut cv::Manifest)) {
+        let ManifestState::Present(mut m) = cv::read_manifest(layout) else {
+            panic!("no manifest")
+        };
+        change(&mut m);
+        cv::write_manifest(layout, &m).unwrap();
+    }
+    type Break = fn(&Layout);
+    let broken: [(&str, Break); 5] = [
+        ("missing", |l| {
+            std::fs::remove_file(l.manifest()).unwrap();
+        }),
+        ("corrupt", |l| {
+            std::fs::write(l.manifest(), b"{half").unwrap();
+            std::fs::remove_file(l.authority()).unwrap();
+        }),
+        ("unfinished", |l| {
+            edit(l, |m| m.phase = cv::Phase::Publishing);
+        }),
+        ("another", |l| {
+            edit(l, |m| m.generation = "01J0000000000000000OTHERGEN".into());
+        }),
+        ("another-alone", |l| {
+            edit(l, |m| m.generation = "01J0000000000000000OTHERGEN".into());
+            std::fs::remove_file(l.authority()).unwrap();
+        }),
+    ];
+    for (case, break_it) in broken {
+        // 库读不出：清单与权威记录都帮不上忙，正是要离线恢复的时候。
+        for (readable, step) in [
+            (true, None),
+            (false, None),
+            (false, Some(Step::Staged)),
+            (false, Some(Step::Quarantined)),
+        ] {
+            let name = format!("manifest-{case}-{readable}-{step:?}");
             let w = world(&name);
-            match broken {
-                Some(bytes) => std::fs::write(w.layout.manifest(), bytes).unwrap(),
-                None => std::fs::remove_file(w.layout.manifest()).unwrap(),
+            break_it(&w.layout);
+            if !readable {
+                std::fs::write(w.layout.database(), b"not a database").unwrap();
             }
+            let wrong = std::fs::read(w.layout.manifest()).ok();
+            let listed = recover::candidates(&w.layout).unwrap();
+            assert!(listed.iter().all(|c| c.problem.is_none()), "{listed:?}");
             if let Some(step) = step {
                 recover::recover_with(&w.layout, &w.backup, options(), &mut |s| s != step)
                     .unwrap_err();
-                assert!(!matches!(
-                    cv::read_manifest(&w.layout),
-                    ManifestState::Present(_)
-                ));
             }
             let r = recover::recover(&w.layout, &w.backup, options()).unwrap();
-            assert!(!r.ledgers_lost, "{name}: the store itself was readable");
+            assert_eq!(r.ledgers_lost, !readable, "{name}");
             assert_eq!(
-                std::fs::read(r.quarantine.join("conversion.json"))
-                    .ok()
-                    .as_deref(),
-                broken,
+                std::fs::read(r.quarantine.join("conversion.json")).ok(),
+                wrong,
                 "{name}"
             );
-            for legacy in [false, true] {
-                match cv::decide(&w.layout, legacy) {
-                    Startup::Published(m) => assert_eq!(m.generation, GEN, "{name}"),
-                    other => panic!("{name}: {other:?}"),
-                }
+            match cv::decide(&w.layout, false) {
+                Startup::Published(m) => assert_eq!(m.generation, GEN, "{name}"),
+                other => panic!("{name}: {other:?}"),
             }
-        }
-    }
-
-    let w = world("manifest-and-authority");
-    std::fs::write(w.layout.manifest(), b"{half").unwrap();
-    std::fs::remove_file(w.layout.authority()).unwrap();
-    let before = tree(&w.layout.root);
-    assert!(matches!(
-        recover::recover(&w.layout, &w.backup, options()),
-        Err(RecoverError::NotPublished(_))
-    ));
-    assert!(tree(&w.layout.root) == before);
-}
-
-/// 清单读得出、记的却是另一代，权威记录与库都是原来那一代：错的是清单。按库的这一代选备份，换进来之后改对清单，
-/// 其余字段留着；中断在任何一步都续得完（评审 r2 R2-2）。
-#[test]
-fn a_manifest_of_another_generation_does_not_hide_the_right_backup() {
-    for step in [None, Some(Step::Staged), Some(Step::Quarantined)] {
-        let w = world(&format!("wrong-manifest-{step:?}"));
-        let ManifestState::Present(mut m) = cv::read_manifest(&w.layout) else {
-            panic!("no manifest")
-        };
-        m.generation = "01J0000000000000000OTHERGEN".into();
-        m.source_root = Some(r"C:\old".into());
-        cv::write_manifest(&w.layout, &m).unwrap();
-        let wrong = std::fs::read(w.layout.manifest()).unwrap();
-        let list = recover::candidates(&w.layout).unwrap();
-        assert!(list.iter().all(|c| c.problem.is_none()), "{list:?}");
-        if let Some(step) = step {
-            recover::recover_with(&w.layout, &w.backup, options(), &mut |s| s != step).unwrap_err();
-            let list = recover::candidates(&w.layout).unwrap();
-            assert!(
-                list.iter().all(|c| c.problem.is_none()),
-                "{step:?} {list:?}"
-            );
-        }
-        let r = recover::recover(&w.layout, &w.backup, options()).unwrap();
-        assert_eq!(
-            std::fs::read(r.quarantine.join("conversion.json")).unwrap(),
-            wrong
-        );
-        match cv::decide(&w.layout, true) {
-            Startup::Published(m) => {
-                assert_eq!(
-                    (m.generation.as_str(), m.source_root.as_deref()),
-                    (GEN, Some(r"C:\old"))
-                );
-            }
-            other => panic!("{step:?}: {other:?}"),
         }
     }
 }

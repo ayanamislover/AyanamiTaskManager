@@ -162,9 +162,9 @@ fn a_remote_session_is_read_only_outside_the_applier_while_its_project_syncs() {
 
 // ---------- 触发器与清单一致（守卫②的 schema 侧） ----------
 
-/// 库里的同步触发器：名字 → (表, SQL)。没有代码再读的 `sync_touch_*` 不算。
+/// 库里的同步触发器：名字 → (表, SQL)。
 fn trigger_sql(c: &Connection) -> BTreeMap<String, (String, String)> {
-    c.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sync\\_%' ESCAPE '\\' AND name NOT LIKE 'sync\\_touch\\_%' ESCAPE '\\'")
+    c.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sync\\_%' ESCAPE '\\'")
         .unwrap()
         .query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))
         .unwrap()
@@ -276,8 +276,8 @@ fn every_replicated_column_is_watched_and_no_other_column_is() {
             "{} delete trigger",
             u.code
         );
-        // L 与 M 单元：监听列就是复制列（kb 的镜像另行组成，监听头表的两列）。
-        if matches!(u.merge, Merge::L | Merge::M) && u.code != "kb" {
+        // L 与 M 单元：监听列就是复制列（kb 的镜像另行组成，监听头表的两列；rel 另外监听自己的身份）。
+        if matches!(u.merge, Merge::L | Merge::M) && !["kb", "rel"].contains(&u.code) {
             assert_eq!(
                 u.columns, u.watch,
                 "{} watches exactly its replicated columns",
@@ -412,6 +412,25 @@ fn captured_writes_mark_their_units_and_only_real_changes_count() {
     )
     .unwrap();
     assert!(dirty(&c).is_empty());
+    // 关系原地改端点：旧的一条、新的一条都标；只改时间的标一条。
+    c.execute_batch("PRAGMA foreign_keys = OFF; UPDATE work_item_relations SET target_id = 'W9' WHERE source_id = 'W1'")
+        .unwrap();
+    let rel = |to: &str| {
+        (
+            "P1".into(),
+            "rel".into(),
+            format!("[\"W1\",\"{to}\",\"BLOCKS\"]"),
+        )
+    };
+    assert_eq!(dirty(&c), vec![rel("W2"), rel("W9")]);
+    clear(&c);
+    c.execute_batch("UPDATE work_item_relations SET target_id = 'W2', created_at = 'later' WHERE source_id = 'W1'")
+        .unwrap();
+    clear(&c);
+    c.execute_batch("UPDATE work_item_relations SET created_at = 'latest' WHERE source_id = 'W1'; PRAGMA foreign_keys = ON;")
+        .unwrap();
+    assert_eq!(dirty(&c), vec![rel("W2")]);
+    clear(&c);
     // 关系删除：OLD 生成 json_array 身份。
     c.execute("DELETE FROM work_item_relations WHERE source_id = 'W1'", [])
         .unwrap();

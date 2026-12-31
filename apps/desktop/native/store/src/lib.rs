@@ -105,6 +105,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "work_item_shelf_until",
         sql: include_str!("../migrations/0011_work_item_shelf_until.sql"),
     },
+    // 依赖边原地改动也标脏；去掉没人读的 sync_touch。
+    Migration {
+        version: 12,
+        name: "relation_edits",
+        sql: include_str!("../migrations/0012_relation_edits.sql"),
+    },
 ];
 
 #[derive(Clone, Copy, Debug)]

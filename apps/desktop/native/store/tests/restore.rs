@@ -311,7 +311,7 @@ fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// 备份里登记的附件路径，以及其中一个文件的内容。
 fn backed_up(w: &World, id: &str, file: &str) -> (Vec<String>, String) {
-    let vb = verify_backup(&w.store, id).unwrap();
+    let vb = verify_backup(&w.store, &w.backups, id).unwrap();
     let paths = vb.attachments.iter().map(|f| f.path.clone()).collect();
     let body = fs::read_to_string(vb.artifacts_dir().join(file)).unwrap();
     (paths, body)
@@ -659,7 +659,7 @@ fn a_project_restore_rewinds_work_but_not_numbers_identity_or_other_scopes() {
         .as_deref(),
         Some("PRE_RESTORE")
     );
-    verify_backup(&w.store, &out.pre_restore_backup_id).unwrap();
+    verify_backup(&w.store, &w.backups, &out.pre_restore_backup_id).unwrap();
     assert!(s(&w, "SELECT pinned_until FROM backups WHERE id = ?1", &[&b]).is_some());
     healthy(&w);
 }
@@ -755,12 +755,11 @@ type Fingerprint = (
 );
 
 fn fingerprint(w: &World) -> Fingerprint {
-    // `sync_touch` 不算：没有代码再读它，触发器遇到第一次写入就自己加一行。
     let counts = w
         .store
         .read(|tx| {
             let names: Vec<String> = tx
-                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%fts%' AND name <> 'sync_touch' ORDER BY name")?
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%fts%' ORDER BY name")?
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             names
@@ -930,10 +929,10 @@ fn backups_are_verified_before_use() {
     let fresh = |w: &World| create_backup(&w.store, &w.backups, "MANUAL", T1).unwrap();
 
     assert!(matches!(
-        verify_backup(&w.store, "NOPE"),
+        verify_backup(&w.store, &w.backups, "NOPE"),
         Err(BackupError::NotFound(_))
     ));
-    verify_backup(&w.store, &fresh(&w).id).unwrap();
+    verify_backup(&w.store, &w.backups, &fresh(&w).id).unwrap();
 
     let b = fresh(&w);
     // 大小不变、库也不坏：改写文件头的 application_id（偏移 68），只有哈希能发现。
@@ -942,7 +941,10 @@ fn backups_are_verified_before_use() {
     bytes[68] ^= 0x5a;
     fs::write(&db, &bytes).unwrap();
     assert!(
-        matches!(verify_backup(&w.store, &b.id), Err(BackupError::Corrupt(_))),
+        matches!(
+            verify_backup(&w.store, &w.backups, &b.id),
+            Err(BackupError::Corrupt(_))
+        ),
         "database file changed"
     );
 
@@ -953,14 +955,20 @@ fn backups_are_verified_before_use() {
         .replace(&b.sha256, &"0".repeat(64));
     fs::write(&m, text).unwrap();
     assert!(
-        matches!(verify_backup(&w.store, &b.id), Err(BackupError::Corrupt(_))),
+        matches!(
+            verify_backup(&w.store, &w.backups, &b.id),
+            Err(BackupError::Corrupt(_))
+        ),
         "manifest changed"
     );
 
     let b = fresh(&w);
     fs::write(b.dir.join("artifacts").join("PA").join("a.txt"), "tampered").unwrap();
     assert!(
-        matches!(verify_backup(&w.store, &b.id), Err(BackupError::Corrupt(_))),
+        matches!(
+            verify_backup(&w.store, &w.backups, &b.id),
+            Err(BackupError::Corrupt(_))
+        ),
         "attachment changed"
     );
 
@@ -972,7 +980,10 @@ fn backups_are_verified_before_use() {
         .replace(&b.attachments_sha256, &"1".repeat(64));
     fs::write(&m, text).unwrap();
     assert!(
-        matches!(verify_backup(&w.store, &b.id), Err(BackupError::Corrupt(_))),
+        matches!(
+            verify_backup(&w.store, &w.backups, &b.id),
+            Err(BackupError::Corrupt(_))
+        ),
         "manifest attachment digest changed"
     );
 
@@ -988,7 +999,10 @@ fn backups_are_verified_before_use() {
         })
         .unwrap();
     assert!(
-        matches!(verify_backup(&w.store, &b.id), Err(BackupError::Corrupt(_))),
+        matches!(
+            verify_backup(&w.store, &w.backups, &b.id),
+            Err(BackupError::Corrupt(_))
+        ),
         "catalog attachment digest changed"
     );
 
@@ -998,7 +1012,7 @@ fn backups_are_verified_before_use() {
         .unwrap();
     assert!(
         matches!(
-            verify_backup(&w.store, &b.id),
+            verify_backup(&w.store, &w.backups, &b.id),
             Err(BackupError::TimelineMismatch(_))
         ),
         "after a whole restore"
@@ -1017,7 +1031,7 @@ fn backups_are_verified_before_use() {
         })
         .unwrap();
     assert!(matches!(
-        verify_backup(&w.store, &b.id),
+        verify_backup(&w.store, &w.backups, &b.id),
         Err(BackupError::SchemaMismatch)
     ));
     w.store
@@ -1141,7 +1155,7 @@ fn a_backup_with_damaged_pages_is_refused_even_when_its_hash_was_recorded() {
             )
         })
         .unwrap();
-    let e = verify_backup(&w.store, &b.id).unwrap_err();
+    let e = verify_backup(&w.store, &w.backups, &b.id).unwrap_err();
     assert!(
         matches!(&e, BackupError::Corrupt(m) if m.starts_with("quick_check")),
         "{e:?}"
@@ -1501,7 +1515,7 @@ fn a_backup_waits_for_an_attachment_write_in_progress() {
     gate_tx.send(()).unwrap();
     writer.join().unwrap();
     let id = backer.join().unwrap();
-    let vb = verify_backup(&w.store, &id).unwrap();
+    let vb = verify_backup(&w.store, &w.backups, &id).unwrap();
     assert_eq!(
         read_pair(&vb.artifacts_dir().join("PA")).unwrap(),
         ("v3".to_string(), "v3".to_string())
@@ -1874,7 +1888,7 @@ fn withdrawal_only_removes_unused_backups_and_sweeps_leftovers() {
         prune_backup(&w.store, &w.backups, &used.id, T2).unwrap(),
         Withdrawal::Kept("RESTORE_REFERENCE")
     );
-    verify_backup(&w.store, &used.id).unwrap();
+    verify_backup(&w.store, &w.backups, &used.id).unwrap();
     assert_eq!(dirs(), rows());
 
     // 隔离区：登记着的放回原处，没登记的删掉，清完隔离区本身也不留。
@@ -1887,7 +1901,7 @@ fn withdrawal_only_removes_unused_backups_and_sweeps_leftovers() {
     assert!(sweep_withdrawn(&w.store, &w.backups).unwrap().clean());
     assert_eq!(withdrawn_pending(&w.backups), (0, PendingCount::Exact));
     assert!(!quarantine.exists());
-    verify_backup(&w.store, &parked.id).unwrap();
+    verify_backup(&w.store, &w.backups, &parked.id).unwrap();
     assert_eq!(dirs(), rows());
     assert_eq!(
         prune_backup(&w.store, &w.backups, &unused.id, T2).unwrap(),
@@ -1895,9 +1909,9 @@ fn withdrawal_only_removes_unused_backups_and_sweeps_leftovers() {
     );
 }
 
-/// ATM-T-1388：复制出来的数据目录里，登记的路径还指着原来那份数据目录的备份。修剪只动自己备份目录里的那一份。
+/// ATM-T-1388：复制出来的数据目录里，登记的路径还指着原来那份数据目录的备份。核对、恢复与修剪都只用自己备份目录里的那一份。
 #[test]
-fn pruning_in_a_copied_data_directory_leaves_the_original_backups_alone() {
+fn a_copied_data_directory_uses_its_own_backups() {
     let w = world("prune-copied");
     let backup = create_backup(&w.store, &w.backups, "MANUAL", T1).unwrap();
     let copy = w.backups.with_file_name("copy");
@@ -1916,16 +1930,23 @@ fn pruning_in_a_copied_data_directory_leaves_the_original_backups_alone() {
         prune_backup(&store, &backups, &backup.id, T2).unwrap(),
         Withdrawal::Kept(_)
     ));
-    // 复制过来了：删的是自己的那一份。
+    assert!(matches!(
+        verify_backup(&store, &backups, &backup.id),
+        Err(BackupError::Corrupt(_))
+    ));
+    // 复制过来了：核对与删除都是自己的那一份，原来的那份在不在都一样。
     let own = backups.join(&backup.id);
-    fs::create_dir_all(&own).unwrap();
-    fs::write(own.join("atm.sqlite"), b"copy").unwrap();
+    copy_dir(&backup.dir, &own);
+    let away = w.backups.with_file_name("away");
+    fs::rename(&w.backups, &away).unwrap();
+    verify_backup(&store, &backups, &backup.id).unwrap();
+    fs::rename(&away, &w.backups).unwrap();
     assert_eq!(
         prune_backup(&store, &backups, &backup.id, T2).unwrap(),
         Withdrawal::Withdrawn
     );
     assert!(!own.exists());
-    verify_backup(&w.store, &backup.id).unwrap();
+    verify_backup(&w.store, &w.backups, &backup.id).unwrap();
 }
 
 /// W4 关口 P2-W4A-02：撤回的「目录隔离 → 删登记行 → 删不成就放回」与清理时的放回，都按共享的持久化契约落盘
@@ -2027,7 +2048,7 @@ fn withdrawal_moves_go_through_the_shared_contract() {
             flags: MOVEFILE_WRITE_THROUGH,
         }]
     );
-    verify_backup(&w.store, &busy.id).unwrap();
+    verify_backup(&w.store, &w.backups, &busy.id).unwrap();
 }
 
 /// W4 关口第二轮评审建议纳入的组合（codex 的独立补验）：撤回先落盘移走、登记行在；DELETE 报错（触发器），
@@ -2106,7 +2127,7 @@ fn a_delete_error_with_a_failed_put_back_is_recovered_by_the_sweep() {
             flags: MOVEFILE_WRITE_THROUGH
         }]
     );
-    verify_backup(&w.store, &backup.id).unwrap();
+    verify_backup(&w.store, &w.backups, &backup.id).unwrap();
 }
 
 /// peer W6 r3 P1-01，备份根一侧（同一类问题）：备份根里的隔离区或「正在创建」是 junction 时，创建、撤回、清扫
@@ -2173,7 +2194,7 @@ fn linked_layers_in_the_backups_root_are_refused_before_any_removal() {
         fs::remove_dir(&link).unwrap(); // 只删链接本身
         assert_eq!(files(&outside), before, "{layer}");
     }
-    verify_backup(&w.store, &first.id).unwrap();
+    verify_backup(&w.store, &w.backups, &first.id).unwrap();
 
     // 备份根以上的链接：整个数据根搬了地方，照常创建、撤回；登记的是经由链接的路径。
     let alias = w
@@ -2186,7 +2207,7 @@ fn linked_layers_in_the_backups_root_are_refused_before_any_removal() {
     let via = alias.join("backups");
     let second = create_backup(&w.store, &via, "MANUAL", T2).unwrap();
     assert_eq!(second.dir, via.join(&second.id));
-    verify_backup(&w.store, &second.id).unwrap();
+    verify_backup(&w.store, &w.backups, &second.id).unwrap();
     assert_eq!(
         prune_backup(&w.store, &via, &second.id, T2).unwrap(),
         Withdrawal::Withdrawn
@@ -2285,7 +2306,7 @@ fn a_sweep_round_is_bounded_and_the_chosen_backup_is_reinstated_anyway() {
     let round = sweep_withdrawn(&w.store, &w.backups).unwrap();
     assert_eq!((round.left, round.more), (0, false), "{round:?}");
     assert_eq!(withdrawn_pending(&w.backups), (0, PendingCount::Exact));
-    verify_backup(&w.store, &b.id).unwrap();
+    verify_backup(&w.store, &w.backups, &b.id).unwrap();
 
     // 一轮正好碰上预算：多出来的那些标 more，下一轮接着清。
     for i in 0..(SWEEP_MAX_ENTRIES + 1) {

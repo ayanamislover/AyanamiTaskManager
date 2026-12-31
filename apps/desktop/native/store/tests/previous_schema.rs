@@ -173,7 +173,7 @@ fn backup_untouched(w: &World, before: &[u8]) {
 #[test]
 fn a_project_is_restored_from_a_previous_schema_backup() {
     let w = world("project");
-    let vb = verify_backup(&w.store, &w.backup).unwrap();
+    let vb = verify_backup(&w.store, &w.dir.join("backups"), &w.backup).unwrap();
     assert!(vb.upgrade, "the backup is from the previous schema");
     let bytes = fs::read(w.dir.join("backups").join(&w.backup).join("atm.sqlite")).unwrap();
     restore_project(&w.store, &w.backup, "PA", &opts(&w)).unwrap();
@@ -211,7 +211,7 @@ fn the_knowledge_base_is_restored_from_a_previous_schema_backup() {
 #[test]
 fn a_project_in_a_previous_schema_backup_imports_as_a_new_project() {
     let w = world("import");
-    let vb = verify_backup(&w.store, &w.backup).unwrap();
+    let vb = verify_backup(&w.store, &w.dir.join("backups"), &w.backup).unwrap();
     let got = package::import_project(
         &w.store,
         ImportSource::WholeBackupProject {
@@ -281,7 +281,7 @@ fn a_newer_schema_backup_is_still_refused() {
         })
         .unwrap();
     assert!(matches!(
-        verify_backup(&w.store, &w.backup),
+        verify_backup(&w.store, &w.dir.join("backups"), &w.backup),
         Err(BackupError::SchemaMismatch)
     ));
     assert!(matches!(
