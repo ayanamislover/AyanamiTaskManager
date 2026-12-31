@@ -446,6 +446,23 @@ fn a_record_that_cannot_be_applied_is_counted_as_waiting() {
     assert_eq!(da.status(&user()).unwrap()["staged"], 1);
 }
 
+/// 恢复到换空间之前的备份：库里是旧空间，本机的密钥是新空间的。不能拿新密钥接着用旧空间的账，要说清楚。
+#[test]
+fn a_backup_from_an_earlier_space_does_not_sync_with_the_keys_of_the_new_one() {
+    let relay = MemoryRelay::new(false);
+    let a = world("desk-settings-old-space", &[("PA", "PA", true)]);
+    let d = manual(&a, &relay, "台式机");
+    d.enable(&user(), RELAY_URL, TOKEN, None).unwrap();
+    let backup = a.backup();
+    d.leave(&user()).unwrap();
+    d.enable(&user(), RELAY_URL, TOKEN, None).unwrap();
+    drop(d);
+    let a = a.restore(&backup);
+    let status = manual(&a, &relay, "台式机").status(&user()).unwrap();
+    assert_eq!(status["problem"]["code"], "DESK_CREDENTIALS_MISSING");
+    assert_eq!(status["enabled"], false);
+}
+
 /// 大项目一段就有几千条，慢电脑平常的写入时限写不完它：照样要落得了库，不能每轮都从头再来。
 #[test]
 fn a_big_project_reaches_a_slow_computer() {

@@ -224,15 +224,20 @@ impl Desk {
     }
 
     /// 开着同步：本机在空间里（ACTIVE）且密钥读得出来。ACTIVE 却读不出密钥（例如恢复了一份开着同步的整库备份，
-    /// 密钥文件没跟着回来）报 `DESK_CREDENTIALS_MISSING`，不当作没开（评审 min-r1 R1-7；恢复路径归以后的重新加入）。
+    /// 密钥文件没跟着回来，或密钥是后来那个空间的）报 `DESK_CREDENTIALS_MISSING`，不当作没开（评审 min-r1 R1-7；恢复路径
+    /// 归以后的重新加入）。
     pub(crate) fn active(&self) -> Result<Option<Creds>, Failure> {
         match self.membership()? {
-            Some((_, _, state)) if state == "ACTIVE" => self.creds().map(Some).ok_or_else(|| {
-                fail(
-                    "DESK_CREDENTIALS_MISSING",
-                    "这台电脑在同步空间里，但本机找不到同步密钥（可能恢复过整库备份）：暂时无法同步",
-                )
-            }),
+            Some((space, _, state)) if state == "ACTIVE" => self
+                .creds()
+                .filter(|c| c.space_id == space)
+                .map(Some)
+                .ok_or_else(|| {
+                    fail(
+                        "DESK_CREDENTIALS_MISSING",
+                        "这台电脑在同步空间里，但本机找不到同步密钥（可能恢复过整库备份）：暂时无法同步",
+                    )
+                }),
             _ => Ok(None),
         }
     }

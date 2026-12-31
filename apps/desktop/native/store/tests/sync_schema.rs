@@ -755,6 +755,49 @@ fn dump(c: &Connection, v1_columns: &BTreeMap<&str, Vec<String>>) -> Vec<String>
     out
 }
 
+/// 3.10.2 上已经在同步、又搁置过任务的库：升得上来，搁置留着标脏，等下一轮发给另一台（4.0 整栈评审 R1-1）。
+#[test]
+fn a_synced_project_with_shelved_tasks_upgrades() {
+    let d = dir("upgrade-shelf");
+    let path = v1_database(&d);
+    let c = Connection::open(&path).unwrap();
+    for m in &MIGRATIONS[1..11] {
+        c.execute_batch(m.sql).unwrap();
+        c.execute(
+            "INSERT INTO schema_migrations VALUES (?1, ?2, ?3, ?4)",
+            params![m.version, m.name, m.sha256(), T],
+        )
+        .unwrap();
+    }
+    c.execute_batch(
+        "INSERT INTO sync_scope VALUES ('P1', 'base');
+         INSERT INTO work_item_shelf (project_id, work_item_id, state, source, at)
+           VALUES ('P1', 'W1', 'SHELVED', 'AUTO', 'x'), ('P1', 'W2', 'KEPT', 'USER', 'x');",
+    )
+    .unwrap();
+    drop(c);
+    atm_store::backup_before_migration(&path, &d.join("backups"), T)
+        .unwrap()
+        .expect("backed up");
+    let open = || atm_store::Store::open(&path, atm_store::Config::default()).unwrap();
+    drop(open());
+    let store = open();
+    let waiting: Vec<(String, String)> = store
+        .read(|tx| {
+            tx.prepare("SELECT unit_type, unit_id FROM sync_dirty ORDER BY rowid")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .unwrap();
+    assert_eq!(
+        waiting,
+        [
+            ("shf".to_string(), "\"W1\"".to_string()),
+            ("shf".to_string(), "\"W2\"".to_string())
+        ]
+    );
+}
+
 #[test]
 fn upgrading_from_v1_backs_up_first_and_changes_no_existing_value() {
     let d = dir("upgrade");

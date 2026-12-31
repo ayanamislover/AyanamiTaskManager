@@ -117,6 +117,24 @@ fn news_from_after_the_shelving_brings_the_task_back() {
     }
 }
 
+/// 按项目恢复到建任务之前，搁置会留下而任务没了：带着它发布，不能让整个项目在另一台落不了库。
+#[test]
+fn a_shelved_row_without_its_task_does_not_hold_the_project_back() {
+    let mut a = first("shelf-orphan-a");
+    write(
+        &mut a,
+        "INSERT INTO work_item_shelf (project_id, work_item_id, state, source, at) VALUES ('P1', 'GONE', 'SHELVED', 'USER', 'x');
+         UPDATE work_items SET title = 'after' WHERE id = 'W1';",
+    );
+    let mut b = machine("shelf-orphan-b", 1);
+    let report = sync(&a, &mut b);
+    assert_eq!(report.staged, 0, "{:?}", apply_support::inbox(&b));
+    assert_eq!(
+        count(&b, "SELECT count(*) FROM work_items WHERE title = 'after'"),
+        1
+    );
+}
+
 /// 第一次连上：任务、进展、搁置一起过来，先后怎么排都还是搁置着的，也不往回发东西。
 #[test]
 fn shelved_tasks_arrive_shelved_on_a_new_computer() {
