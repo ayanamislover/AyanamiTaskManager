@@ -10,7 +10,7 @@
 //! - 项目永久删除：有活动运行时拒绝；授权、申请、目录已清的运行删除，目录未清的运行保留；条目不动。
 
 use atm_store::package::{self, ExportOptions, Format, NOT_PACKAGED, PACKAGED_TABLES, STAGING_DIR};
-use atm_store::purge::{PurgeError, purge_project};
+use atm_store::purge::{PurgeError, PurgeOutcome};
 use atm_store::restore::{PROJECT_TABLES, PROJECT_TABLES_HANDLED_ELSEWHERE};
 use atm_store::vault_schema::{VAULT_PROJECT_TABLES, VAULT_TABLES};
 use atm_store::{Config, Store};
@@ -377,6 +377,11 @@ fn scoped_restore_and_ledger_capture_never_name_a_vault_table() {
     assert_eq!(with_project, listed);
 }
 
+fn purge(w: &World) -> Result<PurgeOutcome, PurgeError> {
+    let backups = w.root.join("backups");
+    atm_store::purge::purge_project(&w.store, &backups, T0, "PA", "ALPHA", 0)
+}
+
 fn read_ids(w: &World, sql: &str) -> Vec<String> {
     let sql = sql.to_owned();
     w.store
@@ -391,7 +396,7 @@ fn read_ids(w: &World, sql: &str) -> Vec<String> {
 #[test]
 fn purging_a_project_removes_its_grants_and_settled_runs_only() {
     let w = world("purge");
-    purge_project(&w.store, "PA", "ALPHA", 0).unwrap();
+    purge(&w).unwrap();
     assert_eq!(
         read_ids(&w, "SELECT id FROM vault_grants ORDER BY id"),
         vec!["G2"]
@@ -431,10 +436,7 @@ fn an_active_vault_run_blocks_the_purge_and_changes_nothing() {
             })
             .unwrap();
         assert!(
-            matches!(
-                purge_project(&w.store, "PA", "ALPHA", 0),
-                Err(PurgeError::ActiveVaultRun)
-            ),
+            matches!(purge(&w), Err(PurgeError::ActiveVaultRun)),
             "{state}"
         );
         assert_eq!(

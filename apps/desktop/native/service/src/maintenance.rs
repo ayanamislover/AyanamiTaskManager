@@ -8,7 +8,7 @@
 //! - 收尾做一次 `PRAGMA optimize`（`store.maintain`）。
 //!
 //! `backup.policy.enabled = false` 时整轮跳过（2.x 一样，连修剪也不做）。手动备份不在这里：它只能由 User
-//! 发起（P-005）。手动备份、生命周期迁移前的 PRE_ARCHIVE / PRE_TRASH、恢复前的 PRE_RESTORE 做完都立刻
+//! 发起（P-005）。手动备份、永久删除前的 PRE_TRASH、恢复前的 PRE_RESTORE 做完都立刻
 //! 按策略修剪同一种（[`Service::prune_after`]，2.x 的 `#createBackup` 也是这样）。
 
 use crate::write::{Service, internal};
@@ -16,10 +16,9 @@ use atm_domain::capability::{self, Capability};
 use atm_domain::error::DomainError;
 use atm_domain::principal::Principal;
 use atm_domain::time::Timestamp;
-use atm_store::backup::{BackupInfo, Withdrawal, create_backup, prune_backup, sweep_withdrawn};
+use atm_store::backup::{Withdrawal, create_backup, prune_backup, sweep_withdrawn};
 use atm_store::events as store_events;
 use serde_json::{Value, json};
-use std::path::PathBuf;
 
 const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
@@ -45,18 +44,6 @@ impl MaintenanceReport {
             "keptBackups": self.kept,
             "errors": self.errors,
         })
-    }
-}
-
-fn info(row: (String, String, String, String, i64, Option<String>, String)) -> BackupInfo {
-    BackupInfo {
-        id: row.0,
-        kind: row.1,
-        dir: PathBuf::from(row.2),
-        sha256: row.3,
-        size_bytes: u64::try_from(row.4).unwrap_or(0),
-        attachments_sha256: row.5.unwrap_or_default(),
-        created_at: row.6,
     }
 }
 
@@ -169,24 +156,16 @@ impl Service {
         now: &str,
         errors: &mut Vec<String>,
     ) -> (usize, usize) {
+        let Some(root) = self.backups_root.clone() else {
+            return (0, 0);
+        };
         let only = only.map(str::to_owned);
-        type Row = (String, String, String, String, i64, Option<String>, String);
-        let rows: Vec<Row> = match self.store().read(move |tx| {
+        let rows: Vec<(String, String)> = match self.store().read(move |tx| {
             tx.prepare(
-                "SELECT id, kind, path, sha256, size_bytes, attachments_manifest_sha256, created_at
+                "SELECT id, kind
                  FROM backups WHERE (?1 IS NULL OR kind = ?1) ORDER BY kind, created_at DESC, id DESC",
             )?
-            .query_map([only], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                ))
-            })?
+            .query_map([only], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()
         }) {
             Ok(rows) => rows,
@@ -197,18 +176,18 @@ impl Service {
         };
         let (mut pruned, mut kept) = (0, 0);
         let mut seen: Option<(String, usize)> = None;
-        for row in rows {
+        for (id, kind) in rows {
             let index = match &mut seen {
-                Some((kind, n)) if *kind == row.1 => {
+                Some((seen, n)) if *seen == kind => {
                     *n += 1;
                     *n
                 }
                 _ => {
-                    seen = Some((row.1.clone(), 0));
+                    seen = Some((kind.clone(), 0));
                     0
                 }
             };
-            let keep = match row.1.as_str() {
+            let keep = match kind.as_str() {
                 "DAILY" => policy.daily_keep,
                 "WEEKLY" => policy.weekly_keep,
                 _ => policy.other_keep,
@@ -216,18 +195,17 @@ impl Service {
             if (index as i64) < keep {
                 continue;
             }
-            let backup = info(row);
-            match prune_backup(self.store(), &backup, now) {
+            match prune_backup(self.store(), &root, &id, now) {
                 Ok(Withdrawal::Withdrawn | Withdrawal::CleanupPending) => pruned += 1,
                 Ok(outcome @ Withdrawal::Kept(_)) => {
                     kept += 1;
-                    self.note_withdrawal(&backup.id, outcome);
+                    self.note_withdrawal(&id, outcome);
                 }
                 Ok(outcome @ Withdrawal::Failed(_)) => {
-                    errors.push(format!("PRUNE {}: failed", backup.id));
-                    self.note_withdrawal(&backup.id, outcome);
+                    errors.push(format!("PRUNE {}: failed", id));
+                    self.note_withdrawal(&id, outcome);
                 }
-                Err(e) => errors.push(format!("PRUNE {}: {e}", backup.id)),
+                Err(e) => errors.push(format!("PRUNE {}: {e}", id)),
             }
         }
         (pruned, kept)

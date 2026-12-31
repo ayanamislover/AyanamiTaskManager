@@ -72,7 +72,7 @@ export const projects = {
     purgeAria: (name: string) => `永久删除项目 ${name}`,
     purgeTitle: (name: string) => `永久删除 ${name}`,
     purgeLabel: (code: string) =>
-      `输入项目代码 ${code} 确认。任务、记录和目录关联会被永久删除，旧整库备份保留。`,
+      `输入项目代码 ${code} 确认。任务、记录和目录关联会被永久删除；删除前先做一份整库备份。`,
     restored: (code: string) => `已从垃圾箱恢复 ${code}`,
     purged: (code: string) => `已永久删除 ${code}`,
     approved: (code: string, requestedBy: string) =>

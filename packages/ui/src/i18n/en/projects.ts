@@ -82,7 +82,7 @@ export const projects: Messages<typeof zh> = {
     purgeAria: (name) => `Permanently delete project ${name}`,
     purgeTitle: (name) => `Permanently delete ${name}`,
     purgeLabel: (code) =>
-      `Type the project code ${code} to confirm. Tasks, records, and folder links are deleted for good; existing full backups are kept.`,
+      `Type the project code ${code} to confirm. Tasks, records, and folder links are deleted for good. A full backup is made first.`,
     restored: (code) => `Restored ${code} from the Trash`,
     purged: (code) => `Permanently deleted ${code}`,
     approved: (code, requestedBy) =>

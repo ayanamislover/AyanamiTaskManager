@@ -9,7 +9,7 @@ use atm_service::backups::RestoreScope;
 use atm_service::project::{CreateProjectRequest, PathInfo, Transition};
 use atm_service::session::{BeginRequest, EndRequest, Outcome, ProjectSelector};
 use atm_service::work::{PublishRequest, Target};
-use atm_service::write::{Service, Written};
+use atm_service::write::Written;
 use atm_store::paths::path_key;
 use serde_json::{Value, json};
 use support::*;
@@ -109,6 +109,7 @@ fn permanent_delete_is_user_only_confirmed_and_releases_code_and_path() {
         before
     );
     assert!(marker_dir.join("project.json").exists());
+    assert_eq!(w.count("SELECT count(*) FROM backups"), 0);
 
     // A 2.x backup of this project stays in the read-only catalog for the User only (ATM-D-712).
     w.exec(
@@ -137,6 +138,16 @@ fn permanent_delete_is_user_only_confirmed_and_releases_code_and_path() {
 
     let result = w.svc.purge_project(&user(), "TRS", "TRS", 0).unwrap();
     assert_eq!(result["deleted"], true);
+    // 删之前先做了一份整库备份，能从里面把它找回来。
+    let backup = w.scalar("SELECT id FROM backups WHERE kind = 'PRE_TRASH'");
+    let found = w
+        .svc
+        .backup_deleted_projects(&user(), backup.as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        (&found["projects"][0]["id"], &found["projects"][0]["code"]),
+        (&json!("PT"), &json!("TRS"))
+    );
     assert_eq!(legacy_ids(&agent()), ["CATALOG:backups/registry.sqlite"]);
     assert_eq!(legacy_ids(&user()).len(), 2);
     assert_eq!(w.count("SELECT count(*) FROM projects WHERE id='PT'"), 0);
@@ -493,17 +504,12 @@ fn l010_attach_path() {
 
 // ================= L-002 / L-006 / L-007：生命周期 =================
 
-/// L-002：归档前先做 PRE_ARCHIVE 备份；version+1、事件 actor USER；已经在目标上的不做备份、幂等返回。
+/// L-002：version+1、事件 actor USER；已经在目标上的幂等返回。能撤回，所以不做备份。
 #[test]
 fn l002_archive_and_unarchive() {
     let w = world("pj-archive");
     let r = w.set("ATM", Transition::Archive).unwrap();
     assert_eq!(r.result["changed"], true);
-    let backup = r.result["backupId"].as_str().unwrap().to_owned();
-    assert_eq!(
-        w.scalar(&format!("SELECT kind FROM backups WHERE id = '{backup}'")),
-        "PRE_ARCHIVE"
-    );
     assert_eq!(w.lifecycle("ATM"), "ARCHIVED");
     assert_eq!(r.result["project"]["version"], 1);
     assert_eq!(
@@ -515,14 +521,8 @@ fn l002_archive_and_unarchive() {
         1
     );
     let again = w.set("ATM", Transition::Archive).unwrap();
-    assert_eq!(
-        (
-            again.result["changed"].clone(),
-            again.result["backupId"].clone()
-        ),
-        (json!(false), Value::Null)
-    );
-    assert_eq!(w.count("SELECT count(*) FROM backups"), 1);
+    assert_eq!(again.result["changed"], false);
+    assert_eq!(w.count("SELECT count(*) FROM backups"), 0);
     // ARCHIVED 保持可写（L-008）：Agent 照样建任务。
     w.task("归档后照样写");
     let r = w.set("ATM", Transition::Unarchive).unwrap();
@@ -537,8 +537,7 @@ fn l002_archive_and_unarchive() {
     );
 }
 
-/// L-002 反例：Agent 调用一律 403 且零写入；从 TRASHED 归档是 PROJECT_LIFECYCLE_CONFLICT（不是 2.x 的 503）；
-/// 备份失败时生命周期不变。
+/// L-002 反例：Agent 调用一律 403 且零写入；从 TRASHED 归档是 PROJECT_LIFECYCLE_CONFLICT（不是 2.x 的 503）。
 #[test]
 fn l002_refusals() {
     let w = world("pj-lifecycle-refused");
@@ -564,19 +563,25 @@ fn l002_refusals() {
     w.refused(ErrorCode::PROJECT_LIFECYCLE_CONFLICT, || {
         w.set("ARC", Transition::Untrash)
     });
-    // 备份目录是个文件：备份做不成，生命周期不变，没有备份行，也没有事件。
+}
+
+/// 备份目录是个文件：删除前的备份做不成，项目原样留在垃圾箱里，界面拿得到原因。
+#[test]
+fn a_permanent_delete_without_a_backup_deletes_nothing() {
     let blocker = test_root().join("pj-backup-root-is-a-file");
     std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
     std::fs::write(&blocker, b"not a directory").unwrap();
-    let broken = world_full("pj-lifecycle-broken", None, Some(blocker));
-    let e = broken.refused(ErrorCode::INTERNAL_ERROR, || {
-        broken.set("ATM", Transition::Archive)
-    });
-    assert_eq!(e.details["backup_kind"], "PRE_ARCHIVE");
-    assert_eq!(broken.lifecycle("ATM"), "ACTIVE");
+    let w = world_full("pj-purge-broken", None, Some(blocker));
+    w.lifecycle_projects();
+    let before = w.snapshot();
+    let e = w.svc.purge_project(&user(), "TRS", "TRS", 0).unwrap_err();
+    assert_eq!(w.snapshot(), before);
+    assert_eq!(e.reason, Some("PURGE_BACKUP_FAILED"));
+    assert!(e.message.contains("项目没有删除"), "{}", e.message);
+    assert_eq!(w.lifecycle("TRS"), "TRASHED");
 }
 
-/// L-007 + L-006：进垃圾箱前 PRE_TRASH；内容一行不删；untrash 结掉挂着的 PENDING 并恢复原样。
+/// L-007 + L-006：进垃圾箱内容一行不删；untrash 结掉挂着的 PENDING 并恢复原样。
 #[test]
 fn l006_l007_trash_and_untrash() {
     let w = world("pj-trash");
@@ -585,14 +590,7 @@ fn l006_l007_trash_and_untrash() {
     let rows = |snap: &Vec<(String, Vec<String>)>, table: &str| {
         snap.iter().find(|(n, _)| n == table).unwrap().1.len()
     };
-    let r = w.set("ATM", Transition::Trash).unwrap();
-    assert_eq!(
-        w.scalar(&format!(
-            "SELECT kind FROM backups WHERE id = '{}'",
-            r.result["backupId"].as_str().unwrap()
-        )),
-        "PRE_TRASH"
-    );
+    w.set("ATM", Transition::Trash).unwrap();
     assert_eq!(w.lifecycle("ATM"), "TRASHED");
     let after = w.snapshot();
     for table in [
@@ -604,12 +602,12 @@ fn l006_l007_trash_and_untrash() {
     ] {
         assert_eq!(rows(&before, table), rows(&after, table), "{table}");
     }
-    // 再 trash：幂等，不再备份。
+    // 再 trash：幂等。
     assert_eq!(
         w.set("ATM", Transition::Trash).unwrap().result["changed"],
         false
     );
-    assert_eq!(w.count("SELECT count(*) FROM backups"), 1);
+    assert_eq!(w.count("SELECT count(*) FROM backups"), 0);
     // Agent begin 撞上 → 登记恢复请求；User 直接 untrash → 请求 APPROVED。
     w.svc
         .begin(
@@ -1098,21 +1096,10 @@ fn l004_one_pending_restore_request_per_project() {
     );
 }
 
-fn backup_dirs(w: &World) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(w.dir.join("backups"))
-        .map(|d| {
-            d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort();
-    names
-}
-
-/// peer W2 r1 P1-02：PRE_* 备份不早于幂等裁决。状态已经变过之后原样重发旧的 archive / trash 是重放，
-/// 拿已用于 unarchive / untrash 的 op_id 调 archive / trash 是冲突——两者整库与备份目录都零变化。
+/// 状态已经变过之后原样重发旧的 archive / trash 是重放，拿已用于 unarchive / untrash 的 op_id 调 archive / trash 是
+/// 冲突——两者整库零变化。
 #[test]
-fn l002_lifecycle_replays_and_conflicts_make_no_backups() {
+fn l002_lifecycle_replays_and_conflicts_change_nothing() {
     let w = world("pj-lifecycle-replay");
     for (forward, back) in [
         (Transition::Archive, Transition::Unarchive),
@@ -1120,296 +1107,65 @@ fn l002_lifecycle_replays_and_conflicts_make_no_backups() {
     ] {
         let (f, b) = (w.next_op(), w.next_op());
         let first = w.svc.set_lifecycle(&user(), "ATM", forward, &f).unwrap();
-        assert!(first.result["backupId"].is_string());
         w.svc.set_lifecycle(&user(), "ATM", back, &b).unwrap();
         assert_eq!(w.lifecycle("ATM"), "ACTIVE");
-        let (db, files) = (w.snapshot(), backup_dirs(&w));
+        let db = w.snapshot();
         let again = w.svc.set_lifecycle(&user(), "ATM", forward, &f).unwrap();
         assert!(again.replayed);
         assert_eq!(again.result, first.result);
-        assert_eq!((w.snapshot(), backup_dirs(&w)), (db.clone(), files.clone()));
+        assert_eq!(w.snapshot(), db);
         w.refused(ErrorCode::IDEMPOTENCY_CONFLICT, || {
             w.svc.set_lifecycle(&user(), "ATM", forward, &b)
         });
-        assert_eq!(backup_dirs(&w), files);
     }
-    assert_eq!(w.count("SELECT count(*) FROM backups"), 2);
 }
 
-/// 同一 World，换上「备份做完后先让别人改一下项目」的钩子（只在第一次备份后改）。返回做了几次备份。
-fn racing(
-    name: &str,
-    sql: &'static str,
-) -> (World, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    let World { svc, op, dir } = world(name);
-    let db = dir.join("atm.sqlite");
-    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let seen = calls.clone();
-    let hook = move || {
-        if seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-            let c = rusqlite::Connection::open(&db).unwrap();
-            c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
-            c.execute_batch(sql).unwrap();
-        }
-    };
-    let w = World {
-        svc: svc.with_backup_hook(std::sync::Arc::new(hook)),
-        op,
-        dir,
-    };
-    (w, calls)
-}
-
-/// peer W2 r1 P1-02：备份做完、迁移提交之前被并发迁移抢先。项目版本变了 → 撤回旧备份、按新状态重做一份；
-/// 抢先者已经把项目归档了 → 这次没有迁移，备份撤回，行与目录都不留。
+/// 两个线程同时用同一个 op_id 归档：一个迁移、一个重放，结果相同。
 #[test]
-fn l002_a_backup_overtaken_by_another_writer_is_withdrawn() {
-    let (w, backups) = racing(
-        "pj-lifecycle-race-version",
-        "UPDATE projects SET version = version + 1 WHERE id = 'PA'",
-    );
-    let r = w.set("ATM", Transition::Archive).unwrap();
-    // 备份做了两次：第一份基于旧版本，撤回；第二份基于抢先之后的状态，留下。
-    assert_eq!(backups.load(std::sync::atomic::Ordering::SeqCst), 2);
-    let id = r.result["backupId"].as_str().unwrap().to_owned();
-    assert_eq!(backup_dirs(&w), vec![id.clone()]);
-    assert_eq!(w.scalar("SELECT group_concat(id) FROM backups"), json!(id));
-    assert_eq!(r.result["project"]["version"], 2);
-
-    let (w, backups) = racing(
-        "pj-lifecycle-race-done",
-        "UPDATE projects SET lifecycle = 'ARCHIVED', version = version + 1 WHERE id = 'PA'",
-    );
-    let r = w.set("ATM", Transition::Archive).unwrap();
-    assert_eq!(
-        (r.result["changed"].clone(), r.result["backupId"].clone()),
-        (json!(false), Value::Null)
-    );
-    assert_eq!(w.count("SELECT count(*) FROM backups"), 0);
-    assert!(backup_dirs(&w).is_empty());
-    assert_eq!(backups.load(std::sync::atomic::Ordering::SeqCst), 1);
-}
-
-/// peer W2 r1 P1-02：两个线程同时用同一个 op_id 归档——一个迁移、一个重放，只留一份备份。
-#[test]
-fn l002_concurrent_archives_keep_one_backup() {
+fn l002_concurrent_archives_happen_once() {
     let w = world("pj-lifecycle-concurrent");
-    let results: Vec<Written> = std::thread::scope(|s| {
-        let a = s.spawn(|| {
-            w.svc
-                .set_lifecycle(&user(), "ATM", Transition::Archive, "same")
-                .unwrap()
-        });
-        let b = s.spawn(|| {
-            w.svc
-                .set_lifecycle(&user(), "ATM", Transition::Archive, "same")
-                .unwrap()
-        });
-        vec![a.join().unwrap(), b.join().unwrap()]
-    });
-    assert_eq!(results[0].result, results[1].result);
-    assert_eq!(results.iter().filter(|r| r.replayed).count(), 1);
-    assert_eq!(w.count("SELECT count(*) FROM backups"), 1);
-    assert_eq!(backup_dirs(&w).len(), 1);
-}
-
-/// 钩子经弱引用拿到同一个 Service：模拟两趟之间同一进程里的另一个调用（恢复、同 op 归档）。只在第一次备份后触发。
-fn hooked(
-    name: &str,
-    hook: impl Fn(&Service, &std::path::Path) + Send + Sync + 'static,
-) -> (std::sync::Arc<Service>, std::path::PathBuf) {
-    let World { svc, dir, .. } = world(name);
-    let (d, once) = (dir.clone(), std::sync::atomic::AtomicBool::new(true));
-    let svc = std::sync::Arc::new_cyclic(|weak: &std::sync::Weak<Service>| {
-        let weak = weak.clone();
-        svc.with_backup_hook(std::sync::Arc::new(move || {
-            if once.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                hook(&weak.upgrade().unwrap(), &d);
-            }
-        }))
-    });
-    (svc, dir)
-}
-
-fn query(svc: &Service, sql: &str) -> Value {
-    let sql = sql.to_owned();
-    let v: rusqlite::types::Value = svc
-        .store()
-        .read(move |tx| tx.query_row(&sql, [], |r| r.get(0)))
-        .unwrap();
-    match v {
-        rusqlite::types::Value::Integer(n) => json!(n),
-        rusqlite::types::Value::Text(t) => json!(t),
-        _ => Value::Null,
-    }
-}
-
-fn dirs_in(dir: &std::path::Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir.join("backups"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    names
-}
-
-fn rows_in(svc: &Service) -> Vec<String> {
-    let mut ids: Vec<String> = svc
-        .store()
-        .read(|tx| {
-            tx.prepare("SELECT id FROM backups")?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()
-        })
-        .unwrap();
-    ids.sort();
-    ids
-}
-
-/// peer W2 r2 P1-01：PRE_ARCHIVE 做完、第二趟之前项目被恢复。第二趟带着进来时的世代，报 SCOPE_RESTORED，
-/// 不采纳恢复后的世代继续迁移：项目仍是 ACTIVE，这个 op 没有回执、没有事件，没用上的 PRE_ARCHIVE 撤回。
-#[test]
-fn l002_a_restore_between_passes_is_scope_restored() {
-    let (svc, dir) = hooked("pj-lifecycle-restored", |other, _| {
-        let id = other.create_manual_backup(&user()).unwrap()["id"]
-            .as_str()
+    let archive = || {
+        w.svc
+            .set_lifecycle(&user(), "ATM", Transition::Archive, "same")
             .unwrap()
-            .to_owned();
-        other
-            .restore_scope(&user(), &id, RestoreScope::Project("ATM".into()))
-            .unwrap();
+    };
+    let (a, b) = std::thread::scope(|s| {
+        let (a, b) = (s.spawn(archive), s.spawn(archive));
+        (a.join().unwrap(), b.join().unwrap())
     });
-    let before = query(&svc, "SELECT scope_gen FROM projects WHERE id = 'PA'");
-    let e = svc
-        .set_lifecycle(&user(), "ATM", Transition::Archive, "old-queue")
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::SCOPE_RESTORED, "{e:?}");
-    assert_eq!(e.details["expected_generation"], before);
-    assert_eq!(
-        e.details["current_generation"],
-        query(&svc, "SELECT scope_gen FROM projects WHERE id = 'PA'")
-    );
-    assert_ne!(e.details["current_generation"], before);
-    assert_eq!(
-        query(&svc, "SELECT lifecycle FROM projects WHERE id = 'PA'"),
-        "ACTIVE"
-    );
-    for sql in [
-        "SELECT count(*) FROM idempotency_receipts WHERE op_id = 'old-queue'",
-        "SELECT count(*) FROM events WHERE op_id = 'old-queue'",
-        "SELECT count(*) FROM events WHERE type = 'project.archived'",
-        "SELECT count(*) FROM backups WHERE kind = 'PRE_ARCHIVE'",
-    ] {
-        assert_eq!(query(&svc, sql), 0, "{sql}");
-    }
-    assert_eq!(dirs_in(&dir), rows_in(&svc));
+    assert_eq!(a.result, b.result);
+    assert_eq!([a.replayed, b.replayed].iter().filter(|r| **r).count(), 1);
+    assert_eq!(a.result["project"]["version"], 1);
 }
 
-/// 对照：恢复也挡不住已经提交的同一个 op 的裁决。两趟之间同 op 的归档先成功，再恢复到它之后的备份
-/// （回执仍有效）→ 第二趟重放；恢复到它之前的备份（回执成了墓碑）→ OPERATION_UNDONE_BY_RESTORE。
+/// 归档之后项目被恢复过，再重发同一个 op：恢复到归档之后的备份，回执仍有效，是重放；恢复到归档之前的，回执成了墓碑，
+/// 报 OPERATION_UNDONE_BY_RESTORE。
 #[test]
-fn l002_replay_and_undone_outrank_the_generation_barrier() {
-    for (after, code) in [
-        (true, None),
-        (false, Some(ErrorCode::OPERATION_UNDONE_BY_RESTORE)),
-    ] {
-        let (svc, dir) = hooked("pj-lifecycle-restored-replay", move |other, _| {
-            let early = other.create_manual_backup(&user()).unwrap();
-            other
+fn l002_a_replay_after_a_restore_depends_on_what_was_restored() {
+    for after in [true, false] {
+        let w = world("pj-lifecycle-restored-replay");
+        let backup = || w.svc.create_manual_backup(&user()).unwrap()["id"].clone();
+        let archive = || {
+            w.svc
                 .set_lifecycle(&user(), "ATM", Transition::Archive, "same-op")
-                .unwrap();
-            let late = other.create_manual_backup(&user()).unwrap();
-            let pick = if after { late } else { early };
-            other
-                .restore_scope(
-                    &user(),
-                    pick["id"].as_str().unwrap(),
-                    RestoreScope::Project("ATM".into()),
-                )
-                .unwrap();
-        });
-        let r = svc.set_lifecycle(&user(), "ATM", Transition::Archive, "same-op");
-        match code {
-            None => assert!(r.unwrap().replayed),
-            Some(code) => assert_eq!(r.unwrap_err().code, code),
+        };
+        let early = backup();
+        archive().unwrap();
+        let pick = if after { backup() } else { early };
+        w.svc
+            .restore_scope(
+                &user(),
+                pick.as_str().unwrap(),
+                RestoreScope::Project("ATM".into()),
+            )
+            .unwrap();
+        let r = archive();
+        if after {
+            assert!(r.unwrap().replayed);
+        } else {
+            assert_eq!(r.unwrap_err().code, ErrorCode::OPERATION_UNDONE_BY_RESTORE);
         }
-        assert_eq!(dirs_in(&dir), rows_in(&svc));
     }
-}
-
-/// peer W2 r2 P1-02 反例 A：两趟之间别人选中这份 PRE_ARCHIVE 恢复了（固定、被恢复引用）。
-/// 这次迁移没用上它，也不能删：登记行、目录、恢复引用都在。
-#[test]
-fn l002_withdrawal_keeps_a_backup_a_restore_selected() {
-    let picked = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    let seen = picked.clone();
-    let (svc, dir) = hooked("pj-lifecycle-withdraw-pinned", move |other, _| {
-        let id = other.list_backups(&user(), 200).unwrap()["backups"][0]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        other
-            .restore_scope(&user(), &id, RestoreScope::Project("ATM".into()))
-            .unwrap();
-        *seen.lock().unwrap() = id;
-    });
-    let e = svc
-        .set_lifecycle(&user(), "ATM", Transition::Archive, "pin-race")
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::SCOPE_RESTORED);
-    let id = picked.lock().unwrap().clone();
-    assert_eq!(
-        query(
-            &svc,
-            &format!("SELECT kind FROM backups WHERE id = '{id}' AND pinned_until IS NOT NULL")
-        ),
-        "PRE_ARCHIVE"
-    );
-    assert_eq!(
-        query(
-            &svc,
-            &format!("SELECT count(*) FROM scope_generations WHERE backup_id = '{id}'")
-        ),
-        1
-    );
-    assert!(dir.join("backups").join(&id).join("atm.sqlite").exists());
-    assert_eq!(dirs_in(&dir), rows_in(&svc));
-    let list = svc.list_backups(&user(), 200).unwrap();
-    assert_eq!(list["withdrawals"]["recent"][0]["id"], json!(id));
-    assert_eq!(list["withdrawals"]["recent"][0]["outcome"], "KEPT");
-    assert_eq!(list["withdrawals"]["recent"][0]["reason"], "PINNED");
-}
-
-/// peer W2 r2 P1-02 反例 B：要撤回的备份文件被占用（Windows 不共享打开）。目录挪不动就整份保留，
-/// 不能先删登记行再留下没登记的残留目录；外层照常重放。
-#[cfg(windows)]
-#[test]
-fn l002_withdrawal_that_cannot_move_files_keeps_the_backup_registered() {
-    use std::os::windows::fs::OpenOptionsExt;
-    let held = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let hold = held.clone();
-    let (svc, dir) = hooked("pj-lifecycle-withdraw-locked", move |other, dir| {
-        let id = rows_in(other).pop().unwrap();
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(dir.join("backups").join(id).join("atm.sqlite"))
-            .unwrap();
-        *hold.lock().unwrap() = Some(file);
-        other
-            .set_lifecycle(&user(), "ATM", Transition::Archive, "same-op")
-            .unwrap();
-    });
-    let r = svc
-        .set_lifecycle(&user(), "ATM", Transition::Archive, "same-op")
-        .unwrap();
-    assert!(r.replayed);
-    drop(held.lock().unwrap().take());
-    assert_eq!(rows_in(&svc).len(), 2);
-    assert_eq!(dirs_in(&dir), rows_in(&svc));
-    let list = svc.list_backups(&user(), 200).unwrap();
-    assert_eq!(list["withdrawals"]["recent"][0]["reason"], "FILES_IN_USE");
-    assert_eq!(list["withdrawals"]["cleanupPending"], 0);
 }
 
 /// Peer r2 R2-1 / R2-2: purging a project removes the GLOBAL receipts and global events of the quick

@@ -886,15 +886,6 @@ impl Transition {
         }
     }
 
-    /// 迁移前要做的备份（L-002）。
-    fn backup(self) -> Option<&'static str> {
-        match self {
-            Transition::Archive => Some("PRE_ARCHIVE"),
-            Transition::Trash => Some("PRE_TRASH"),
-            _ => None,
-        }
-    }
-
     /// 从 `from` 出发的目标：`Ok(None)` 是已经在目标上（幂等），`Err` 是不允许的迁移。
     fn target(self, from: &str) -> Result<Option<&'static str>, &'static str> {
         match (self, from) {
@@ -912,12 +903,6 @@ impl Transition {
         }
     }
 }
-
-/// 生命周期动作要求先做备份时的内部标记（值是做备份前的项目版本）；只在 [`Service::set_lifecycle`]
-/// 内部流转，不出服务。
-const NEEDS_BACKUP: &str = "__needs_backup";
-/// 备份期间项目版本一直在变时最多重做几次。
-const LIFECYCLE_ATTEMPTS: usize = 4;
 
 fn lifecycle_event(target: &str) -> &'static str {
     match target {
@@ -1005,7 +990,8 @@ fn apply_lifecycle(
 impl Service {
     /// User-only permanent removal of a TRASHED project. Confirmation is exact, not normalized:
     /// typing another project's code, or confirming a stale version, never starts file staging.
-    /// Old whole-database backups remain unchanged for explicit User recovery.
+    /// A whole-database backup comes first; without it nothing is deleted. Older backups stay for
+    /// explicit User recovery, within the retention policy.
     pub fn purge_project(
         &self,
         principal: &Principal,
@@ -1027,8 +1013,17 @@ impl Service {
             return Err(invalid("confirmCode", "请完整输入项目代码以确认永久删除")
                 .reason("PURGE_CONFIRM_MISMATCH"));
         }
-        let outcome = atm_store::purge::purge_project(self.store(), &id, &code, expected_version)
-            .map_err(|e| match e {
+        let at = now_iso();
+        let outcome = atm_store::purge::purge_project(
+            self.store(),
+            &self.backups_dir()?,
+            &at,
+            &id,
+            &code,
+            expected_version,
+        );
+        self.prune_after("PRE_TRASH", &at);
+        let outcome = outcome.map_err(|e| match e {
             PurgeError::NotFound => DomainError::new(ErrorCode::PROJECT_NOT_FOUND, "项目不存在"),
             PurgeError::NotTrashed => DomainError::new(
                 ErrorCode::PROJECT_LIFECYCLE_CONFLICT,
@@ -1059,6 +1054,11 @@ impl Service {
                 "这个项目还在多台电脑同步中，不能永久删除。要删除，先在两台电脑上都退出多台电脑同步，删完再重新连接",
             )
             .reason("PURGE_DESK_SYNCED"),
+            PurgeError::Backup(e) => {
+                let mut e = crate::backups::backup_error(e);
+                e.message = format!("删除前的备份没有做成，项目没有删除：{}", e.message);
+                e.reason("PURGE_BACKUP_FAILED")
+            }
             PurgeError::CleanupPending(message) => DomainError::new(
                 ErrorCode::INTERNAL_ERROR,
                 format!("项目已删除，文件清理会在启动时重试：{message}"),
@@ -1070,7 +1070,7 @@ impl Service {
         Ok(json!({ "deleted": true, "id": outcome.id, "code": outcome.code }))
     }
 
-    /// 换备份目录（生命周期迁移前的 PRE_* 备份写在这里）。
+    /// 换备份目录。
     pub fn with_backups_root(mut self, root: PathBuf) -> Self {
         self.backups_root = Some(root);
         self
@@ -1331,17 +1331,6 @@ impl Service {
     }
 
     /// 归档、取消归档、进垃圾箱、从垃圾箱恢复（User；04 L-002、L-006、L-007）。
-    ///
-    /// PRE_* 备份是文件 IO，不能放进写事务；但它也不能早于幂等裁决（peer W2 r1 P1-02）。所以分两趟：
-    /// 第一趟不带备份走完整条流水线——重放、冲突、已经在目标上的请求在这里就有结果，不碰备份；
-    /// 只有判定为新操作、而且真要迁移时，动作以 [`NEEDS_BACKUP`] 失败（整个事务回滚，零写入）。
-    /// 这时做备份，再带着它写第二趟。第二趟里项目版本变了（并发迁移抢先）就重做备份；第二趟以重放、
-    /// 冲突、没迁移或失败告终时，这份备份不属于任何迁移，撤回（见 [`Service::withdraw_backup`]）。
-    /// 备份失败生命周期不变。
-    ///
-    /// 世代只在进来时读一次，每一趟都带着它（W2 peer r2 P1-01）：两趟之间项目被恢复过，第二趟报
-    /// SCOPE_RESTORED，不能因为「版本变了重做一趟」就悄悄采纳恢复后的世代、把旧请求迁移到新数据上。
-    /// 重放、撤销、冲突的裁决在世代检查之前，照旧优先。
     pub fn set_lifecycle(
         &self,
         principal: &Principal,
@@ -1351,88 +1340,6 @@ impl Service {
     ) -> Result<Written, DomainError> {
         capability::require(principal, transition.capability())?;
         let target_id = self.project_scope(project)?;
-        let scope = ReceiptScope::project(target_id.clone());
-        let enqueued = self
-            .store()
-            .read(|tx| crate::write::generation(tx, &scope))
-            .map_err(crate::write::read_error)?;
-        let mut backup: Option<(atm_store::backup::BackupInfo, i64)> = None;
-        for _ in 0..LIFECYCLE_ATTEMPTS {
-            let pre = backup.as_ref().map(|(b, v)| (b.id.clone(), *v));
-            match self.lifecycle_write(principal, &target_id, transition, op_id, enqueued, pre) {
-                Err(e) if e.details.contains_key(NEEDS_BACKUP) => {
-                    if let Some((stale, _)) = backup.take() {
-                        self.withdraw_backup(&stale);
-                    }
-                    let version = e.details[NEEDS_BACKUP].as_i64().unwrap_or_default();
-                    let kind = transition
-                        .backup()
-                        .ok_or_else(|| internal("迁移不需要备份"))?;
-                    backup = Some((self.pre_backup(kind)?, version));
-                    if let Some(hook) = &self.backup_hook {
-                        hook();
-                    }
-                }
-                other => {
-                    if let Some((b, _)) = backup.take() {
-                        let used = matches!(&other, Ok(w) if !w.replayed && w.result["backupId"] == b.id.as_str());
-                        if used {
-                            self.prune_after(&b.kind, &now_iso());
-                        } else {
-                            self.withdraw_backup(&b);
-                        }
-                    }
-                    return other;
-                }
-            }
-        }
-        if let Some((b, _)) = backup.take() {
-            self.withdraw_backup(&b);
-        }
-        Err(DomainError::new(
-            ErrorCode::STORE_BUSY,
-            "项目生命周期在备份期间反复被改动，这次没有迁移；稍后重试",
-        )
-        .detail("committed", false))
-    }
-
-    fn pre_backup(&self, kind: &'static str) -> Result<atm_store::backup::BackupInfo, DomainError> {
-        let root = self
-            .backups_root
-            .clone()
-            .ok_or_else(|| internal("没有配置备份目录：生命周期迁移前的备份做不了"))?;
-        atm_store::backup::create_backup(self.store(), &root, kind, &now_iso()).map_err(|e| {
-            DomainError::new(
-                ErrorCode::INTERNAL_ERROR,
-                format!("{kind} 备份失败，项目生命周期没有改变：{e}"),
-            )
-            .detail("backup_kind", kind)
-        })
-    }
-
-    /// 撤回一份这次迁移没用上的备份（W2 peer r2 P1-02）。
-    ///
-    /// 「这次没用上」不等于「谁都没用上」：两趟之间它可能已被别人选中恢复、固定。存储层在附件锁下
-    /// 有条件地删除——固定的、被恢复引用的、文件被占用的都原样保留（登记与目录都完整，归保留策略管）；
-    /// 目录先挪进隔离区再删行，删不掉的留在隔离区，下次备份或撤回时清理，`list_backups` 报告其数目。
-    /// 结果不改变已有结论的请求（迁移、重放、冲突），也不中止还没开始的迁移，所以这里只记诊断。
-    fn withdraw_backup(&self, b: &atm_store::backup::BackupInfo) {
-        let outcome = atm_store::backup::discard_backup(self.store(), b)
-            .unwrap_or_else(|e| atm_store::backup::Withdrawal::Failed(e.to_string()));
-        self.note_withdrawal(&b.id, outcome);
-    }
-
-    /// 一趟生命周期写入。`pre` 是已经做好的备份与做备份前读到的项目版本。
-    fn lifecycle_write(
-        &self,
-        principal: &Principal,
-        target_id: &str,
-        transition: Transition,
-        op_id: &str,
-        enqueued: Option<i64>,
-        pre: Option<(String, i64)>,
-    ) -> Result<Written, DomainError> {
-        let target_id = target_id.to_owned();
         self.write(
             principal,
             WriteRequest {
@@ -1442,7 +1349,7 @@ impl Service {
                 scope: ReceiptScope::project(target_id.clone()),
                 session: None,
                 actor: None,
-                expected_generation: enqueued,
+                expected_generation: None,
                 fingerprint: fixed_fp(json!({ "project": target_id })),
                 compat_v1: None,
                 replay_guard: None,
@@ -1457,15 +1364,6 @@ impl Service {
                         .detail("lifecycle", p.lifecycle.as_str())
                         .detail("operation", transition.operation())
                 })?;
-                let backup = match (target, transition.backup(), &pre) {
-                    (Some(_), Some(_), Some((id, version))) if *version == p.version => {
-                        Some(id.clone())
-                    }
-                    (Some(_), Some(_), _) => {
-                        return Err(internal("迁移前要先做备份").detail(NEEDS_BACKUP, p.version));
-                    }
-                    _ => None,
-                };
                 let (changed, request) = match target {
                     Some(t) => (true, apply_lifecycle(tx, &p, t, &ctx.actor.id, &at)?),
                     None => (false, None),
@@ -1474,7 +1372,6 @@ impl Service {
                 Ok(json!({
                     "project": project_view(&p),
                     "changed": changed,
-                    "backupId": backup,
                     "restoreRequest": request,
                 }))
             },

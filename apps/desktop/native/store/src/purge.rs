@@ -2,10 +2,13 @@
 //!
 //! This is deliberately a transaction helper, not a public deletion operation. The caller must
 //! enforce User-only confirmation, serialize with backup/attachment operations, and finish the
-//! external marker/attachment cleanup. Old whole-database backups are never touched here.
+//! external marker/attachment cleanup. A whole-database backup is made first; older ones are never
+//! touched here.
 
 use crate::Store;
-use crate::backup::{AttachmentsGuard, attachments_lock};
+use crate::backup::{
+    AttachmentsGuard, BackupError, BackupsRoot, attachments_lock, create_backup_locked,
+};
 use crate::restore::refuse_pending_swaps;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -14,7 +17,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
-const STAGING: &str = ".purge-staging";
+pub(crate) const STAGING: &str = ".purge-staging";
 
 #[derive(Debug)]
 pub enum PurgeError {
@@ -29,6 +32,8 @@ pub enum PurgeError {
     /// 项目还在多台电脑同步里（[`crate::sync::is_synced`]）：删了它，别的电脑还会把它同步回来，
     /// 这台的同步记账也跟着没了（评审 min-r2 R2-2）。
     DeskSynced,
+    /// The backup that precedes every deletion could not be made. Nothing was deleted.
+    Backup(BackupError),
     Storage(String),
     /// The SQL commit succeeded. Startup will retry the remaining file cleanup before exposing
     /// the service. A caller must never describe this as a rolled-back deletion.
@@ -54,6 +59,7 @@ impl std::fmt::Display for PurgeError {
                 f,
                 "leave multi-computer sync before permanently deleting a project that is still syncing"
             ),
+            Self::Backup(e) => write!(f, "backup before the deletion failed: {e}"),
             Self::Storage(e) => write!(f, "project deletion storage error: {e}"),
             Self::CleanupPending(e) => write!(f, "project was deleted; cleanup pending: {e}"),
         }
@@ -78,8 +84,6 @@ struct Plan {
     current_runs: Vec<String>,
 }
 
-type ProjectRow = (String, String, i64, Vec<String>, Vec<String>);
-
 fn plain_name(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none()
@@ -93,45 +97,83 @@ fn present(path: &Path) -> Result<bool, PurgeError> {
     }
 }
 
-fn plan(store: &Store, id: &str, code: &str, version: i64) -> Result<Plan, PurgeError> {
-    let key = id.to_owned();
-    let row = store
-        .read(move |tx| -> rusqlite::Result<Option<ProjectRow>> {
-            let p: Option<(String, String, i64)> = tx
-                .query_row(
-                    "SELECT code,lifecycle,version FROM projects WHERE id = ?1",
-                    [&key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?;
-            let Some((actual_code, lifecycle, actual_version)) = p else {
-                return Ok(None);
-            };
-            let paths = tx
-                .prepare("SELECT canonical_path FROM project_paths WHERE project_id = ?1 ORDER BY canonical_path")?
-                .query_map([&key], |r| r.get(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let current_runs = tx
-                .prepare("SELECT run FROM dispatch_runs WHERE project_code = ?1 AND log_root = 'CURRENT' ORDER BY run")?
-                .query_map([&actual_code], |r| r.get(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(Some((actual_code, lifecycle, actual_version, paths, current_runs)))
-        })
+/// Everything that forbids the deletion. Checked before the backup, and again in the transaction
+/// that deletes the rows.
+fn refuse(tx: &Transaction<'_>, id: &str, code: &str, version: i64) -> Result<(), PurgeError> {
+    let (actual_code, lifecycle, actual_version): (String, String, i64) = tx
+        .query_row(
+            "SELECT code, lifecycle, version FROM projects WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
         .map_err(storage)?
         .ok_or(PurgeError::NotFound)?;
-    if row.0 != code || row.2 != version {
+    if actual_code != code || actual_version != version {
         return Err(PurgeError::VersionChanged);
     }
-    if row.1 != "TRASHED" {
+    if lifecycle != "TRASHED" {
         return Err(PurgeError::NotTrashed);
     }
-    if !row.4.iter().all(|run| plain_name(run)) {
+    let sync_enabled: Option<i64> = tx
+        .query_row(
+            "SELECT enabled FROM sync_state WHERE singleton = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(storage)?;
+    if sync_enabled == Some(1) {
+        return Err(PurgeError::SyncEnabled);
+    }
+    if crate::sync::is_synced(tx, id).map_err(storage)? {
+        return Err(PurgeError::DeskSynced);
+    }
+    let active_run: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM dispatch_runs WHERE project_code = ?1 AND state IN ('queued','running'))",
+            [code],
+            |r| r.get(0),
+        )
+        .map_err(storage)?;
+    if active_run {
+        return Err(PurgeError::ActiveDispatch);
+    }
+    if active_vault_run(tx, id).map_err(storage)? {
+        return Err(PurgeError::ActiveVaultRun);
+    }
+    Ok(())
+}
+
+fn plan(store: &Store, id: &str, code: &str, version: i64) -> Result<Plan, PurgeError> {
+    let (key, code) = (id.to_owned(), code.to_owned());
+    let (paths, current_runs) = store
+        .read(move |tx| {
+            refuse(tx, &key, &code, version)?;
+            let texts = |sql: &str, arg: &str| -> rusqlite::Result<Vec<String>> {
+                tx.prepare(sql)?.query_map([arg], |r| r.get(0))?.collect()
+            };
+            let paths = texts(
+                "SELECT canonical_path FROM project_paths WHERE project_id = ?1 ORDER BY canonical_path",
+                &key,
+            );
+            let runs = texts(
+                "SELECT run FROM dispatch_runs WHERE project_code = ?1 AND log_root = 'CURRENT' ORDER BY run",
+                &code,
+            );
+            Ok((paths.map_err(storage)?, runs.map_err(storage)?))
+        })
+        .map_err(|e| match e {
+            crate::ReadError::Rejected(e) => e,
+            other => storage(other),
+        })?;
+    if !current_runs.iter().all(|run| plain_name(run)) {
         return Err(storage("project has an unsafe historical dispatch id"));
     }
     Ok(Plan {
         id: id.to_owned(),
-        paths: row.3,
-        current_runs: row.4,
+        paths,
+        current_runs,
     })
 }
 
@@ -383,10 +425,13 @@ fn reparse(meta: &fs::Metadata) -> bool {
 /// 永久删除的时长预算，与导入一致。默认的 2 秒只够几百个任务：上千个任务的项目实测要 5～7 秒，会永远删不掉。
 const PURGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Stage the project's external attachments, delete live database rows, then finish the external
-/// cleanup. No whole-database backup or unrelated source directory is removed.
+/// Make a whole-database backup under `backups_root`, stage the project's external attachments,
+/// delete live database rows, then finish the external cleanup. Without the backup nothing is
+/// deleted. No other backup or unrelated source directory is removed.
 pub fn purge_project(
     store: &Store,
+    backups_root: &Path,
+    at: &str,
     id: &str,
     code: &str,
     expected_version: i64,
@@ -400,6 +445,10 @@ pub fn purge_project(
     // neither block this deletion nor become its result.
     finish_pending_locked(store, &mut guard)?;
     let plan = plan(store, id, code, expected_version)?;
+    // Under the same attachments lock, so the backup still holds this project's attachments.
+    let mut backups = BackupsRoot::pin(backups_root).map_err(PurgeError::Backup)?;
+    create_backup_locked(store, &mut backups, &mut guard, "PRE_TRASH", at)
+        .map_err(PurgeError::Backup)?;
     let stage = guard.ensure(&[STAGING]).map_err(storage)?;
     let journal = journal_path(&stage, id);
     if present(&journal)? || present(&stage.join(id))? {
@@ -420,38 +469,11 @@ pub fn purge_project(
     let (id_owned, code_owned) = (id.to_owned(), code.to_owned());
     let result = store
         .submit_with(PURGE_BUDGET, move |tx| -> Result<(), PurgeError> {
-        let row: Option<(String, String, i64)> = tx
-            .query_row("SELECT code,lifecycle,version FROM projects WHERE id=?1", [&id_owned], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
-            .optional()
-            .map_err(storage)?;
-        let (actual_code, lifecycle, actual_version) = row.ok_or(PurgeError::NotFound)?;
-        if actual_code != code_owned || actual_version != expected_version {
-            return Err(PurgeError::VersionChanged);
-        }
-        if lifecycle != "TRASHED" {
-            return Err(PurgeError::NotTrashed);
-        }
-        let sync_enabled: Option<i64> = tx.query_row("SELECT enabled FROM sync_state WHERE singleton = 1", [], |r| r.get(0)).optional().map_err(storage)?;
-        if sync_enabled == Some(1) {
-            return Err(PurgeError::SyncEnabled);
-        }
-        if crate::sync::is_synced(tx, &id_owned).map_err(storage)? {
-            return Err(PurgeError::DeskSynced);
-        }
-        let active_run: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM dispatch_runs WHERE project_code = ?1 AND state IN ('queued','running'))",
-            [&actual_code], |r| r.get(0),
-        ).map_err(storage)?;
-        if active_run {
-            return Err(PurgeError::ActiveDispatch);
-        }
-        if active_vault_run(tx, &id_owned).map_err(storage)? {
-            return Err(PurgeError::ActiveVaultRun);
-        }
-        delete_live_rows(tx, &id_owned).map_err(storage)?;
-        Ok(())
-    })
-    .and_then(|ticket| ticket.wait());
+            refuse(tx, &id_owned, &code_owned, expected_version)?;
+            delete_live_rows(tx, &id_owned).map_err(storage)?;
+            Ok(())
+        })
+        .and_then(|ticket| ticket.wait());
     match result {
         Ok(()) => {
             // Committed: from here on every failure is "deleted, cleanup pending", never a

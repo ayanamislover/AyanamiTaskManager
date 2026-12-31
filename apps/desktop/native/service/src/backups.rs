@@ -116,7 +116,7 @@ fn info_view(b: &BackupInfo) -> Value {
 }
 
 impl Service {
-    fn backups_dir(&self) -> Result<std::path::PathBuf, DomainError> {
+    pub(crate) fn backups_dir(&self) -> Result<std::path::PathBuf, DomainError> {
         self.backups_root
             .clone()
             .ok_or_else(|| internal("没有配置备份目录"))

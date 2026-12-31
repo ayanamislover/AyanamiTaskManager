@@ -408,9 +408,9 @@ pub fn attachment_lock_waiters(db_path: &Path) -> Vec<&'static str> {
         .collect()
 }
 
-/// 附件根目录下恢复用的内部目录（暂存、换下来的旧版本），不属于任何项目，不进备份。
+/// 附件根目录下的内部目录：恢复用的（暂存、换下来的旧版本）、已经删掉的项目等着清理的附件。不属于任何项目，不进备份。
 pub(crate) fn is_internal(rel: &str) -> bool {
-    rel.starts_with(".restore-")
+    rel.starts_with(".restore-") || rel.starts_with(crate::purge::STAGING)
 }
 
 /// 做一个整库备份并登记。`kind` 取 `backups.kind` 的取值之一。
@@ -425,7 +425,7 @@ pub fn create_backup(store: &Store, root: &Path, kind: &str, at: &str) -> Result
     create_backup_locked(store, &mut backups, &mut lock, kind, at)
 }
 
-/// 已持有 [`attachments_lock`] 时用（按范围恢复里的 PRE_RESTORE）。有已提交、未换入的附件就拒绝。
+/// 已持有 [`attachments_lock`] 时用（按范围恢复里的 PRE_RESTORE、永久删除里的 PRE_TRASH）。有已提交、未换入的附件就拒绝。
 pub(crate) fn create_backup_locked(
     store: &Store,
     backups: &mut BackupsRoot,
@@ -584,7 +584,7 @@ pub enum Withdrawal {
     /// 原样保留，登记与目录都完整：`PINNED`（已固定）、`RESTORE_REFERENCE`（有恢复记着它）、
     /// `FILES_IN_USE`（目录挪不动）、`NOT_REGISTERED`（登记行已经不在，不碰目录）。
     Kept(&'static str),
-    /// 登记行已删，目录留在隔离区，下次 [`create_backup`] / [`discard_backup`] 时清理。
+    /// 登记行已删，目录留在隔离区，下次 [`create_backup`] / [`prune_backup`] 时清理。
     CleanupPending,
     /// 存储出错，状态见隔离区（下次清理会按登记行把目录放回或删掉）。
     Failed(String),
@@ -601,43 +601,28 @@ impl Withdrawal {
     }
 }
 
-/// 撤回一份调用方自己刚做、自己没用上的备份（服务层生命周期迁移在并发里被抢先时）。
+/// 按保留策略删掉一份备份（W5h，job `maintenance` 与每次做完备份之后）。固定还没到期（`pinned_until > now`）的、被
+/// 恢复引用着的保留。
 ///
-/// 「自己没用上」不等于「谁都没用上」：两趟之间它可能已被别人选中恢复。所以：
 /// - 持附件锁，与按范围恢复（选中、校验、固定都在锁里）和备份串行；
-/// - 只删没固定、没有恢复引用的，条件写在 DELETE 本身里，不靠事先查一次；
+/// - 条件写在 DELETE 本身里，不靠事先查一次；
 /// - 目录先改名进隔离区再删行：改名挪不动（文件被占用）就整份保留；删行没删成就改名放回；
 ///   删行之后目录删不掉，登记已无、目录在隔离区，下次清理（[`sweep_withdrawn`]）。
 ///
 /// 任何时刻都不会出现「目录在备份根下却没有登记」或「登记着却缺一半文件」。
-pub fn discard_backup(store: &Store, info: &BackupInfo) -> Result<Withdrawal> {
-    withdraw(store, info, None)
-}
-
-/// 按保留策略修剪一份备份（W5h，job `maintenance` 与手动备份之后）。与 [`discard_backup`] 同一套撤回，
-/// 只是固定到 `now` 之前（已过期）的不再挡着；固定还没到期的、被恢复引用着的照样保留。
-pub fn prune_backup(store: &Store, info: &BackupInfo, now: &str) -> Result<Withdrawal> {
-    withdraw(store, info, Some(now))
-}
-
-/// `now` 为 `None`：任何固定都挡着（撤回自己刚做的备份）；给了 `now`：只有 `pinned_until > now` 才挡着。
-fn withdraw(store: &Store, info: &BackupInfo, now: Option<&str>) -> Result<Withdrawal> {
-    let _lock = attachments_lock(store, "discard_backup")?;
-    let (Some(root), Some(name)) = (info.dir.parent(), info.dir.file_name()) else {
-        return Err(BackupError::Corrupt(format!(
-            "backup dir has no parent: {}",
-            info.dir.display()
-        )));
-    };
+///
+/// 只动 `root`（现在这个数据根的备份目录）里的那一份，不看登记的路径：数据目录是从别处复制来的话，登记的路径还指着
+/// 原来那一份的备份（ATM-T-1388）。
+pub fn prune_backup(store: &Store, root: &Path, id: &str, now: &str) -> Result<Withdrawal> {
+    let _lock = attachments_lock(store, "prune_backup")?;
     let mut backups = BackupsRoot::pin(root)?;
     sweep_withdrawn_locked(store, &mut backups);
-    // 登记的是字面路径；挪、删都走真实位置。
-    let dir = backups.real(None).join(name);
-    let key = info.id.clone();
-    let at = now.map(str::to_owned);
+    // 挪、删都走真实位置。
+    let dir = backups.real(None).join(id);
+    let (key, at) = (id.to_owned(), now.to_owned());
     let state: Option<String> = store.read(move |tx| {
         tx.query_row(
-            "SELECT CASE WHEN b.pinned_until IS NOT NULL AND (?2 IS NULL OR b.pinned_until > ?2) THEN 'PINNED'
+            "SELECT CASE WHEN b.pinned_until > ?2 THEN 'PINNED'
                          WHEN EXISTS (SELECT 1 FROM scope_generations g WHERE g.backup_id = b.id) THEN 'RESTORE_REFERENCE'
                          ELSE '' END
              FROM backups b WHERE b.id = ?1",
@@ -653,7 +638,7 @@ fn withdraw(store: &Store, info: &BackupInfo, now: Option<&str>) -> Result<Withd
         _ => {}
     }
     let quarantine = backups.ensure(Some(WITHDRAWN_DIR))?;
-    let parked = quarantine.join(&info.id);
+    let parked = quarantine.join(id);
     // 目录先隔离、再删登记行、删不成再放回：三步都按共享的持久化契约落盘（W4 关口 P2-W4A-02）。
     // 占着就留到下次（KEPT），不等。
     if durable::rename_once(&dir, &parked, false).is_err() {
@@ -661,12 +646,11 @@ fn withdraw(store: &Store, info: &BackupInfo, now: Option<&str>) -> Result<Withd
         let _ = fs::remove_dir(&quarantine);
         return Ok(Withdrawal::Kept("FILES_IN_USE"));
     }
-    let key = info.id.clone();
-    let at = now.map(str::to_owned);
+    let (key, at) = (id.to_owned(), now.to_owned());
     let deleted = store.write(move |tx| {
         tx.execute(
             "DELETE FROM backups WHERE id = ?1
-               AND (pinned_until IS NULL OR (?2 IS NOT NULL AND pinned_until <= ?2))
+               AND (pinned_until IS NULL OR pinned_until <= ?2)
                AND NOT EXISTS (SELECT 1 FROM scope_generations WHERE backup_id = ?1)",
             params![key, at],
         )
