@@ -1,3 +1,4 @@
+import { fileSize } from "../src/presentation.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
@@ -238,6 +239,7 @@ describe("Knowledge feature", () => {
     expect(markup).toContain('data-testid="knowledge-backup-panel"');
     expect(markup).toContain("知识库备份");
     expect(markup).toContain("手动备份 · 2.0 KB");
+    expect(fileSize(241_655_808)).toBe("230.5 MB");
     expect(markup).toContain("恢复");
     const backupSource = readFileSync(
       join(process.cwd(), "packages", "ui", "src", "features", "knowledge-backup-panel.tsx"),

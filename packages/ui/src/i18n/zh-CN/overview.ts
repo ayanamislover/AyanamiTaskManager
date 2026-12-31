@@ -16,7 +16,6 @@ export const overview = {
     /** 下面几条的第一个参数都是项目名。 */
     overdue: (project: string, count: number) => `${project} 有 ${count} 项超期`,
     unattended: (project: string, count: number) => `${project} 有 ${count} 个进行中的任务没人在做`,
-    migrationFailed: (project: string) => `${project} 数据库迁移失败`,
     restoreRequest: (requestedBy: string, project: string) =>
       `${requestedBy} 请求恢复垃圾箱里的 ${project}，请在项目 → 垃圾箱授权或拒绝`,
     backupFailed: "最近一次自动备份失败，请在设置与数据工具中检查",

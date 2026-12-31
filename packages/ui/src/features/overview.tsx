@@ -98,8 +98,9 @@ export function OverviewPage({
   const recentBusinessEvents = ((data.recentEvents ?? []) as Record<string, unknown>[]).filter(
     (event) => !isSystemTimelineEvent(event),
   );
+  // 归档的项目不计数、不提醒。
   const projects = projectOrder.apply(
-    data.projects.filter((project) => project.lifecycle !== "TRASHED"),
+    data.projects.filter((project) => project.lifecycle === "ACTIVE"),
   );
   const quickTasks = ((quickQuery.data ?? []) as any[]).filter(
     (task) => !["DONE", "CANCELLED", "PROMOTED"].includes(task.status),
@@ -138,15 +139,13 @@ export function OverviewPage({
     if (overdue) attention.push({ text: t.attention.overdue(project.name, overdue), open });
     if (unattended)
       attention.push({ text: t.attention.unattended(project.name, unattended), open });
-    if (project.lifecycle === "MIGRATION_FAILED")
-      attention.push({ text: t.attention.migrationFailed(project.name), open });
   }
   return (
     <>
       <PageHead title={t.title} description={needsYouHeadline(needsYou, active, i18n.t)} />
       <section className="atm-stat-band" aria-label={t.stats.aria}>
         <span>
-          <b>{projects.filter((project) => project.lifecycle === "ACTIVE").length}</b>
+          <b>{projects.length}</b>
           {t.stats.activeProjects}
         </span>
         <span>

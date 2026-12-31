@@ -15,7 +15,7 @@ function withDiagnostic(lead: string, detail: string) {
 
 export const data: Messages<typeof zh> = {
   backup: {
-    rowTitle: (store, reason, kb) => `${store ? "Full backup · " : ""}${reason} · ${kb} KB`,
+    rowTitle: (store, reason, size) => `${store ? "Full backup · " : ""}${reason} · ${size}`,
     verified: "Verified",
     unverified: "Not verified",
     create: "Back up now",
@@ -61,7 +61,7 @@ export const data: Messages<typeof zh> = {
     packages: {
       title: "Import project package",
       hint: ".aytproj files in the exports folder are imported as new projects. Existing projects are not affected.",
-      packageSub: (time, kb) => `${time} · ${kb} KB`,
+      packageSub: (time, size) => `${time} · ${size}`,
       preview: "Preview",
       emptyTitle: "No project packages to import",
       emptyText:

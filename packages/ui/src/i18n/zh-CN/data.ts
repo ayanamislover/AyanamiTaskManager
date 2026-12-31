@@ -5,8 +5,8 @@ export const data = {
   /** 备份列表里共用的说法（知识库备份、项目备份）。 */
   backup: {
     /** 一行备份的标题：整库备份带前缀；`reason` 是备份登记里的原文。 */
-    rowTitle: (store: boolean, reason: string, kb: string) =>
-      `${store ? "整库备份 · " : ""}${reason} · ${kb} KB`,
+    rowTitle: (store: boolean, reason: string, size: string) =>
+      `${store ? "整库备份 · " : ""}${reason} · ${size}`,
     verified: "已验证",
     unverified: "未验证",
     create: "立即备份",
@@ -51,7 +51,7 @@ export const data = {
     packages: {
       title: "导入项目包",
       hint: "导出目录里的 .aytproj 会导入为新项目，现有项目不受影响。",
-      packageSub: (time: string, kb: string) => `${time} · ${kb} KB`,
+      packageSub: (time: string, size: string) => `${time} · ${size}`,
       preview: "预览",
       emptyTitle: "没有可导入的项目包",
       emptyText: "导出的 .aytproj 放在数据目录的 exports 文件夹里，会显示在这里。",

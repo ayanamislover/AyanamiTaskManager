@@ -50,6 +50,7 @@ export const status: Messages<typeof zh> = {
     PRE_RESTORE: "Backup before restore",
     PRE_ARCHIVE: "Backup before archiving",
     PRE_TRASH: "Backup before deleting",
+    PRE_MIGRATION: "Backup before upgrading",
   },
   sessionWork: { PLANNING: "Planning", WORKING: "Working", WAITING: "Waiting", IDLE: "Idle" },
   integration: {

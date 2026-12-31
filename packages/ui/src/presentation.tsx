@@ -34,7 +34,7 @@ export const progressSourceLabels: Record<string, string> = {
 
 export function statusClass(status: string): string {
   if (["DONE", "ACTIVE", "ON_TRACK", "ONLINE"].includes(status)) return "success";
-  if (["BLOCKED", "OFF_TRACK", "MIGRATION_FAILED"].includes(status)) return "danger";
+  if (["BLOCKED", "OFF_TRACK"].includes(status)) return "danger";
   if (["WAITING_USER", "WAITING_AGENT", "AT_RISK"].includes(status)) return "warning";
   if (["IN_PROGRESS", "CLAIMED", "READY", "VERIFYING"].includes(status)) return "primary";
   return "";
@@ -43,6 +43,12 @@ export function statusClass(status: string): string {
 export function Status({ value }: { value: string }) {
   const i18n = useI18n();
   return <span className={`atm-badge ${statusClass(value)}`}>{statusLabel(value, i18n)}</span>;
+}
+
+/** 文件大小：不到 1 MB 的用 KB。 */
+export function fileSize(bytes: number): string {
+  const kb = bytes / 1024;
+  return kb < 1024 ? `${kb.toFixed(1)} KB` : `${(kb / 1024).toFixed(1)} MB`;
 }
 
 /** 备份种类（`store::backup` 的 kind）的叫法；不认识的照原文显示。 */

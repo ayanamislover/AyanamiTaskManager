@@ -20,7 +20,6 @@ export const overview: Messages<typeof zh> = {
       `${project}: ${plural(count, { one: "# item is", other: "# items are" })} overdue`,
     unattended: (project, count) =>
       `${project}: ${plural(count, { one: "# in-progress task is", other: "# in-progress tasks are" })} unattended`,
-    migrationFailed: (project) => `${project}: database migration failed`,
     restoreRequest: (requestedBy, project) =>
       `${requestedBy} asked to restore ${project} from the Trash. Approve or reject it in Projects → Trash`,
     backupFailed: "The last automatic backup failed. Check it in Settings and data tools",
