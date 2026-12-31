@@ -724,11 +724,17 @@ async function scenarioKeepalive(pkg: Packages): Promise<void> {
 
   process.stdout.write(`[${currentScenario}] repair rebuilds a lost task\n`);
   rmSync(join(sandbox.dir, "scheduler", `${KEEPALIVE_TASK}.xml`), { force: true });
+  // 上次提交时注册没做完：修复做完就清掉，不然启动器每次都再修一遍。
+  writeFileSync(
+    join(sandbox.install, "state", "install.json"),
+    JSON.stringify({ ...sandbox.journal(), commitPending: true }),
+  );
   check(
     "ATM 修复 exit 0",
     runSetup(sandbox, join(sandbox.install, "atm-setup.exe"), ["--repair", "--quiet"]) === 0,
     sandbox.log(4),
   );
+  check("nothing is left to register", !sandbox.journal()?.commitPending, sandbox.journal());
   keepaliveOn(sandbox, "after the repair: ");
 
   process.stdout.write(
