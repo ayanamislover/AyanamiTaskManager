@@ -12,7 +12,7 @@
 use crate::Store;
 use crate::events::ulid;
 use atm_install_state::durable;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Read;
@@ -198,18 +198,7 @@ pub struct BackupInfo {
 
 /// 只读的旁路连接：备份与校验用，不进读连接池，也不受读事务时长上限约束。
 pub fn side_reader(path: &Path) -> Result<Connection> {
-    let c = Connection::open_with_flags(
-        crate::pin::for_sqlite(path),
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_URI,
-    )?;
-    c.busy_timeout(std::time::Duration::from_secs(5))?;
-    crate::harden(&c).map_err(|e| match e {
-        crate::StoreError::Sqlite(e) => BackupError::Sqlite(e),
-        other => BackupError::Corrupt(other.to_string()),
-    })?;
-    Ok(c)
+    Ok(crate::readonly::open(path)?)
 }
 
 /// 附件目录的协调锁：整库备份、按范围恢复、附件收尾与附件访问共用（W1 peer r1 P1-05）。
@@ -1117,7 +1106,7 @@ pub(crate) fn migrate_in_place(db: &Path) -> Result<()> {
         crate::StoreError::Io(m) => BackupError::Io(std::io::Error::other(m)),
     };
     let conn = Connection::open(db)?;
-    crate::harden(&conn).map_err(store_error)?;
+    crate::harden(&conn)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     crate::migrate(&conn).map_err(store_error)?;
     drop(conn);

@@ -19,7 +19,6 @@
 
 use crate::jsjson::{self, Value};
 use atm_install_state::is_path_name;
-use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -541,35 +540,25 @@ pub fn had_data(layout: &Layout) -> bool {
     manifest || published
 }
 
-/// [`Startup::Damaged`] 的原因以它开头：库没坏，是别的程序一直在写、冻结不了。安装探测据此拒绝，而不是放行。
+/// [`Startup::Damaged`] 的原因以它开头：库没坏，是有程序独占着它。安装探测据此拒绝，而不是放行。
 pub const BUSY: &str = "the database is busy";
 
-/// 库内的 `app_meta.generation`；读不出时说明原因（[`Startup::Damaged`] 带给用户）。
-///
-/// 判定不写 `N` 的库与它旁边的任何文件（[`crate::detached`]）：安装探测在旧版还在服务时也用它；坏库在 S5′ 要
-/// 原样留给用户恢复，读写连接关闭时的 checkpoint 会改掉它的字节（W8 关口 peer r1 P1-01 / P1-02）。
-///
-/// 读的是 SQLite 正常打开时会看到的已提交状态：`-wal` 有帧就连同它一起读（在副本上），热日志先在副本上回滚。
-/// 不单读主文件：generation 发布后虽然不再改，主文件里那一页却可能坏了而 `-wal` 里的是好的，单读主文件会把
-/// 可读的错值当成这一代（W8 关口 peer r2 P1-01）。热日志本身留给服务正常打开时回滚。
-/// 别的程序一直在写、冻结不了（[`crate::detached::Error::Busy`]）也算读不出：不是这一代的证据。
-fn read_published_generation(
-    layout: &Layout,
-    scratch: &Path,
-) -> std::result::Result<String, String> {
+/// 库内的 `app_meta.generation`，按已提交的状态读（[`crate::readonly`]）；读不出时说明原因（[`Startup::Damaged`]
+/// 带给用户），坏库原样留给用户恢复。
+fn read_published_generation(layout: &Layout) -> std::result::Result<String, String> {
     let db = layout.database();
     if !db.is_file() {
         return Err("the database is missing".into());
     }
-    let query = |c: &Connection| {
+    let generation = crate::readonly::read(&db, |c| {
         c.query_row("SELECT generation FROM app_meta", [], |r| {
             r.get::<_, String>(0)
         })
-    };
-    let generation = crate::detached::read(&db, scratch, query).map_err(|e| match e {
-        crate::detached::Error::Open(e) => format!("the database cannot be opened: {e}"),
-        crate::detached::Error::Busy(e) => format!("{BUSY}: {e}"),
-        crate::detached::Error::Read(e) => format!("the database cannot be read: {e}"),
+    })
+    .and_then(|generation| generation)
+    .map_err(|e| match crate::readonly::is_busy(&e) {
+        true => format!("{BUSY}: {e}"),
+        false => format!("the database cannot be read: {e}"),
     })?;
     // 它会写进清单、拼进路径：不是单独一层就当库坏了（W4i peer r3 P1-01）。
     if !is_path_name(&generation) {
@@ -638,22 +627,11 @@ fn shared_agent_asset(name: &str) -> bool {
 }
 
 /// 07 §4。`legacy_exists` 是 `L` 在不在（[`legacy_present`]）。
-///
-/// 不写发布物（[`read_published_generation`]）；要在副本上读时，副本放在 `N\runtime\detached-read\`。
 pub fn decide(layout: &Layout, legacy_exists: bool) -> Startup {
-    decide_reading(
-        layout,
-        legacy_exists,
-        &layout.runtime().join("detached-read"),
-    )
-}
-
-/// 同 [`decide`]，副本放在 `scratch`：安装探测连 `N\runtime` 也不许写，副本放在安装根。
-pub fn decide_reading(layout: &Layout, legacy_exists: bool, scratch: &Path) -> Startup {
     let manifest = read_manifest(layout);
     let published = matches!(&manifest, ManifestState::Present(m) if m.phase == Phase::Published);
     if published || publication_exists(layout) {
-        return match read_published_generation(layout, scratch) {
+        return match read_published_generation(layout) {
             // 回退到 2.x 时记下「以 2.x 为准」：之后的写入都在 2.x 里，不能悄悄改用转换时的旧数据。
             Ok(_) if legacy_exists && legacy_is_authority(layout) => Startup::LegacyOnly {
                 reason: "2.x was the version in use after a rollback".into(),
@@ -727,7 +705,7 @@ pub(crate) fn authority_generation(layout: &Layout) -> Option<String> {
 
 /// 发布的库自己记着的那一代；读不出是 `None`。
 pub(crate) fn own_generation(layout: &Layout) -> Option<String> {
-    read_published_generation(layout, &layout.runtime().join("detached-read")).ok()
+    read_published_generation(layout).ok()
 }
 
 // ---------------------------------------------------------------- 发布

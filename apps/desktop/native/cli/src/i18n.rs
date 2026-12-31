@@ -748,16 +748,10 @@ pub fn doctor_quick_check_failed(result: &str) -> String {
     }
 }
 
-pub fn doctor_database_unopenable(error: &str, interrupted: bool) -> String {
-    match (current(), interrupted) {
-        (Lang::ZhCn, true) => {
-            format!("整库打不开：{error}（库旁有上次写入中断留下的回滚日志，读的是回滚之后的副本）")
-        }
-        (Lang::ZhCn, false) => format!("整库打不开：{error}"),
-        (Lang::En, true) => format!(
-            "The database can't be opened: {error} (an interrupted write left a rollback journal next to it; the rolled-back copy was read)"
-        ),
-        (Lang::En, false) => format!("The database can't be opened: {error}"),
+pub fn doctor_database_unopenable(error: &str) -> String {
+    match current() {
+        Lang::ZhCn => format!("整库打不开：{error}"),
+        Lang::En => format!("The database can't be opened: {error}"),
     }
 }
 
@@ -941,8 +935,7 @@ mod tests {
                     doctor_conversion_unfinished("IMPORT"),
                     doctor_damaged("PUBLISHED_UNREADABLE"),
                     doctor_quick_check_failed("\"*** page 2\""),
-                    doctor_database_unopenable("locked", true),
-                    doctor_database_unopenable("locked", false),
+                    doctor_database_unopenable("locked"),
                     recover_no_data_root("ATM_DATA_DIRECTORY_UNAVAILABLE"),
                     recover_admission_failed("Io"),
                     recover_record_unreadable("io"),

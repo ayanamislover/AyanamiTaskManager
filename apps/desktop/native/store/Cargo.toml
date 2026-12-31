@@ -23,22 +23,14 @@ atm-install-state = { path = "../install-state" }
 # `runtime\damaged.json` 的格式，与 atm-mcp 共用同一份读法（W8 关口 peer r11 P2-01d）。
 atm-damaged-state = { path = "../damaged-state" }
 
-# 冻结源库：按 SQLite 的锁协议在库文件与 `-shm` 上加字节锁；暂存目录绑在句柄上（`NtCreateFile` 相对新建、按句柄删除）（`detached`）。
+# 备份文件的就地压缩（`compact`）。
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
-  "Wdk_Foundation",
-  "Wdk_Storage_FileSystem",
   "Win32_Foundation",
-  "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_IO",
   "Win32_System_Ioctl",
-  "Win32_System_Threading",
 ] }
-
-# 冻结源库的字节锁（`detached`）。
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 
 [dev-dependencies]
 # 多台电脑同步的参考模型（WI-04）：应用器与模型的随机比对（`tests/sync_apply_model.rs`）。

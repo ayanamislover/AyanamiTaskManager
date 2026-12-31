@@ -97,10 +97,10 @@ const UNHOOKED: &[(&str, &str, bool, &str)] = &[
         "迁移前探测是否需要备份：只读 schema_migrations",
     ),
     (
-        "store/src/detached.rs",
-        "read_patiently",
+        "store/src/readonly.rs",
+        "connect",
         false,
-        "读冻结源库的一份私有拷贝（只读用途，写模式只为让 SQLite 能处理拷贝里的 -wal）",
+        "只读；写模式只为让 SQLite 回滚上次没写完的日志",
     ),
 ];
 

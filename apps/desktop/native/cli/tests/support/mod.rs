@@ -224,7 +224,8 @@ impl Mock {
     }
 }
 
-/// 数据根下每个文件的相对路径与内容（比对「零副作用」用）。
+/// 数据根下每个文件的相对路径与内容（比对「没有改数据」用）。库旁边的 `atm.sqlite-shm` 与空的
+/// `atm.sqlite-wal` 不是数据：SQLite 每次打开 WAL 库都会用到它们。
 pub fn tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     let mut out = std::collections::BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
@@ -241,27 +242,15 @@ pub fn tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
                     .into_owned();
                 // 被别的进程锁住的文件（服务的准入锁）读不了：记一个占位值，名字照样比对。
                 let bytes = std::fs::read(&path).unwrap_or_else(|_| b"<locked>".to_vec());
+                let name = path.file_name().unwrap();
+                if name == "atm.sqlite-shm" || (name == "atm.sqlite-wal" && bytes.is_empty()) {
+                    continue;
+                }
                 out.insert(rel, bytes);
             }
         }
     }
     out
-}
-
-/// 等 [`tree`] 稳定下来再返回：连续两次一样、没有读不了的文件（最多 5 s，之后照样返回最后一次）。
-/// 只用在没有服务锁着文件的根上，拍「之前」的快照。
-pub fn settled_tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let mut last = tree(root);
-    loop {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        let now = tree(root);
-        let locked = now.values().any(|v| v.as_slice() == b"<locked>");
-        if (now == last && !locked) || std::time::Instant::now() >= deadline {
-            return now;
-        }
-        last = now;
-    }
 }
 
 /// 两棵 [`tree`] 不同的地方：多出、少了、内容变了的文件，各自的字节数或 `<locked>`。

@@ -6,11 +6,8 @@
 //! 另外报崩溃后的自动恢复（`keepalive`）：安装根 `state\keepalive-task.json` 的登记、`runtime\keepalive.json`
 //! 的熔断、`runtime\user-quit.json` 的用户退出标记。
 //!
-//! 只读的意思是不改任何文件，也不取服务的准入锁（取了会让同时启动的服务以为另一个实例在跑）。
-//! 整库经 [`atm_store::detached`] 读：没有 `-wal` 帧、没有热回滚日志时按 `immutable` 读源文件；否则（服务在跑、
-//! 上次没正常退出、上次写到一半被杀）把库与 `-wal`、热日志复制到 `%TEMP%\atm-doctor-read\` 下读副本，读完即删。
-//! 只读连接对 WAL 库并不只读，会建、改 `-shm`（W8 关口 peer r1 P1-01）。服务在跑时照样能用：诊断挂住的服务正需要它。
-//! 热回滚日志如实报出（`interrupted_write`），读的是 SQLite 在副本上回滚之后的状态；它不算问题，正常启动时服务会回滚。
+//! 不取服务的准入锁（取了会让同时启动的服务以为另一个实例在跑）。整库经 [`atm_store::readonly`] 读，服务在跑时照样能用：
+//! 诊断挂住的服务正需要它。上次写到一半被杀的（`interrupted_write`）如实报出，不算问题：读的时候 SQLite 就回滚了它。
 
 use crate::discover::{self, Unavailable};
 use crate::i18n;
@@ -160,19 +157,14 @@ fn database(path: &Path, problems: &mut Vec<String>) -> Value {
         path.file_name().unwrap_or_default().to_string_lossy()
     ));
     let wal_bytes = std::fs::metadata(&wal).ok().map(|m| m.len());
-    let interrupted = atm_store::detached::hot_journal(path);
+    let interrupted = hot_journal(path);
     let mut out = json!({
         "exists": true,
         "size_bytes": meta.len(),
         "wal_bytes": wal_bytes,
         "interrupted_write": interrupted,
     });
-    let scratch = std::env::temp_dir().join("atm-doctor-read");
-    let read = atm_store::detached::read(path, &scratch, read_database).map_err(|e| match e {
-        atm_store::detached::Error::Open(e) | atm_store::detached::Error::Busy(e) => e,
-        atm_store::detached::Error::Read(e) => e.to_string(),
-    });
-    match read {
+    match atm_store::readonly::read(path, read_database).and_then(|facts| facts) {
         Ok(facts) => {
             if facts["quick_check"] != "ok" {
                 problems.push(i18n::doctor_quick_check_failed(
@@ -184,16 +176,25 @@ fn database(path: &Path, problems: &mut Vec<String>) -> Value {
             }
         }
         Err(e) => {
-            problems.push(i18n::doctor_database_unopenable(&e, interrupted));
+            let e = e.to_string();
+            problems.push(i18n::doctor_database_unopenable(&e));
             out["error"] = json!(e);
         }
     }
     out
 }
 
+/// 上次写到一半被杀留下的回滚日志：`-journal` 以日志头的魔数开头（SQLite 文件格式 §4.1）。空的、头被清零的是提交后留下的。
+fn hot_journal(db: &Path) -> bool {
+    use std::io::Read;
+    let mut journal = db.as_os_str().to_owned();
+    journal.push("-journal");
+    let mut head = [0u8; 8];
+    std::fs::File::open(journal).is_ok_and(|mut f| f.read_exact(&mut head).is_ok())
+        && head == [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]
+}
+
 fn read_database(conn: &Connection) -> rusqlite::Result<Value> {
-    conn.busy_timeout(std::time::Duration::from_secs(2))?;
-    conn.pragma_update(None, "query_only", true)?;
     let (schema_version, generation, converted_from) = conn.query_row(
         "SELECT schema_version, generation, converted_from FROM app_meta WHERE singleton = 1",
         [],
