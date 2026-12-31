@@ -55,6 +55,7 @@ fn world(name: &str) -> World {
                    (1, 'PROJECT', 'PA', 'CREATED', 'EA', '{T0}'), (2, 'KNOWLEDGE', 'KDB', 'CREATED', 'EK', '{T0}');
                  INSERT INTO projects (id, code, name, lifecycle, health, meta_version, scope_gen, epoch, created_at, updated_at)
                    VALUES ('PA', 'ATM', '任务管理', 'ACTIVE', 'ON_TRACK', 0, 1, 'EA', '{T0}', '{T0}');
+                 INSERT INTO counters (project_id, name, next_value) VALUES ('PA', 'work_item', 5);
                  INSERT INTO knowledge_meta (singleton, database_id, generation, sequence, scope_gen) VALUES (1, 'KDB', 'KG', 0, 2);
                  INSERT INTO sync_state (singleton, v, enabled, app_id, device_id, device_name, cursor, updated_at)
                    VALUES (1, 1, 1, 'app', 'dev', '电脑', 'C-before', '{T0}');
@@ -373,6 +374,32 @@ fn a_corrupt_store_is_recovered_and_the_ledgers_are_marked_lost() {
         "the sync cursor is reset for the cursor rescue"
     );
     assert_eq!(strings(&c, "SELECT lost_before FROM dispatch_meta"), [T2]);
+}
+
+/// 库两次读不出、两次都用同一份备份恢复：第二次不会把第一次之后发过的编号再发一遍。一次恢复做到一半再续做，只算一次。
+#[test]
+fn recovering_twice_from_the_same_backup_does_not_reuse_numbers() {
+    for step in [None, Some(Step::Staged), Some(Step::Quarantined)] {
+        let w = world(&format!("twice-{step:?}"));
+        let recovered = |at: &str| -> i64 {
+            std::fs::write(w.layout.database(), b"not a database").unwrap();
+            let o = RecoverOptions { at, ..options() };
+            if let Some(step) = step {
+                recover::recover_with(&w.layout, &w.backup, o, &mut |s| s != step).unwrap_err();
+            }
+            let r = recover::recover(&w.layout, &w.backup, o).unwrap();
+            let next: i64 = open(&w.layout)
+                .query_row("SELECT next_value FROM counters", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(r.skipped, next - 5);
+            next
+        };
+        assert_eq!(
+            [recovered(T2), recovered(PIN)],
+            [5 + recover::NUMBER_GAP, 5 + 2 * recover::NUMBER_GAP],
+            "{step:?}"
+        );
+    }
 }
 
 #[test]

@@ -152,11 +152,17 @@ pub fn flush(conn: &Connection) -> rusqlite::Result<Flushed> {
     let marks = hooks.take_marks();
     let mut st = state::take(&hooks);
     let out = capture::run(conn, &mut st, &marks);
-    state::put(&hooks, st);
+    // 写到一半被中断（超时）时 SQLite 已经把整个事务滚掉、钩子状态也清了：再记什么都会留给下一个事务。
+    let gone = conn.is_autocommit();
+    if !gone {
+        state::put(&hooks, st);
+    }
     let touched = match out {
         Ok(touched) => touched,
         Err(e) => {
-            hooks.failed();
+            if !gone {
+                hooks.failed();
+            }
             return Err(e);
         }
     };
@@ -164,7 +170,9 @@ pub fn flush(conn: &Connection) -> rusqlite::Result<Flushed> {
     match project(&hooks, conn, &touched) {
         Ok(changed) => Ok(Flushed { changed }),
         Err(e) => {
-            hooks.failed();
+            if !conn.is_autocommit() {
+                hooks.failed();
+            }
             Err(e)
         }
     }
