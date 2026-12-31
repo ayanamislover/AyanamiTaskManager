@@ -9,10 +9,7 @@ use std::time::Duration;
 use atm_sync::dispatch::DispatchPort;
 use atm_sync_protocol::keys::command_key;
 use serde_json::{Value, json};
-use support::world::{
-    FakeDispatch, Opts, connect, host_changes, phone_for, request_count, requests_for, user,
-    wait_for, world,
-};
+use support::world::{FakeDispatch, Opts, connect, phone_for, requests_for, user, wait_for, world};
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
@@ -426,6 +423,39 @@ fn a_failed_ack_write_is_retried_without_a_second_task() {
     c.stop();
 }
 
+/// 建任务并派单都做完了，回执一直写不进去，其间项目被归档：重做时照当初的结果回执，不按归档后的状态判成失败，派单
+/// 也不做第二次（评审 WI-03 R8-P1-01）。
+#[test]
+fn a_command_that_ran_keeps_its_result_when_the_project_is_archived_before_the_ack() {
+    let w = world("cmd-ackfail-archive", &[("PA", "ALPHA", true)]);
+    let dispatch = Arc::new(FakeDispatch::default());
+    let c = w.connector_with(Opts {
+        dispatch: Some(dispatch.clone() as Arc<dyn DispatchPort>),
+        ..Default::default()
+    });
+    let pairing = connect(&c, &w.relay);
+    let phone = phone_for(&w.relay, &pairing);
+    w.relay
+        .state()
+        .faults
+        .extend((0..50).map(|_| ("PUT", "/ack/".into(), 503, "INTERNAL".into())));
+    let id = phone.send(json!({ "type": "task.create", "body": { "project": "ALPHA", "title": "建并派", "dispatch": true } }));
+    support::world::wait_for(|| !dispatch.calls.lock().unwrap().is_empty(), "派过单");
+    rusqlite::Connection::open(w.dir.join("atm.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE projects SET lifecycle = 'ARCHIVED' WHERE id = 'PA'",
+            [],
+        )
+        .unwrap();
+    w.relay.state().faults.clear();
+    let ack = phone.await_ack(&id);
+    c.stop();
+    assert_eq!(ack["ok"], true, "{ack}");
+    assert_eq!(ack["result"]["dispatch"]["run"], "run-1", "{ack}");
+    assert_eq!(dispatch.calls.lock().unwrap().len(), 1, "dispatched once");
+}
+
 /// 没有目标的项目，回执第一次写失败：第一次在建任务的事务里补建了规划根，重做时请求不能因此变样
 /// （目标不进请求），拿回的是同一个任务，不是 IDEMPOTENCY_CONFLICT（W7 r1 P1-01）。
 #[test]
@@ -635,95 +665,4 @@ fn a_phone_cannot_do_anything_but_create_and_dispatch() {
     assert_eq!(phone.await_ack(&ok)["ok"], true);
     assert_eq!(w.task_keys("ALPHA").len(), 2);
     c.stop();
-}
-
-/// 评审 WI-03 R7-P1-01，用户决定 ATM-D-794：库里有未经 ATM 的直接修改时同步出站整体暂停。手机发来的命令一条都
-/// 不处理、不消费：不执行（哪个项目都一样），不写回执，不删命令，不记已处理，电脑对中继一个写、删请求都不发。
-/// 解除（TODO(WI-11) 的出口）之后照常处理，每条命令执行一次。
-#[test]
-fn commands_while_sync_is_paused_stay_on_the_relay_until_released() {
-    let w = world("cmd-paused", &[("PA", "ALPHA", true), ("PB", "BETA", true)]);
-    let key = w.seed_task("ALPHA", "已有任务");
-    let dispatch = Arc::new(FakeDispatch::default());
-    let c = w.connector_with(Opts {
-        dispatch: Some(dispatch.clone() as Arc<dyn DispatchPort>),
-        ..Opts::default()
-    });
-    let pairing = connect(&c, &w.relay);
-    let phone = phone_for(&w.relay, &pairing);
-    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
-    raw.execute(
-        "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PA', 'wic', '\"X\"')",
-        [],
-    )
-    .unwrap();
-    let (alpha, beta) = (w.task_keys("ALPHA"), w.task_keys("BETA"));
-    let since = request_count(&w.relay);
-    let ids: Vec<String> = [
-        json!({ "type": "task.create", "body": { "project": "ALPHA", "title": "解除后才建" } }),
-        json!({ "type": "task.dispatch", "body": { "project": "ALPHA", "key": key } }),
-        json!({ "type": "task.create", "body": { "project": "BETA", "title": "也是解除后" } }),
-    ]
-    .into_iter()
-    .map(|input| phone.send(input))
-    .collect();
-    // 三条命令都已经到了待处理里，再同步一次（处理待处理命令）。
-    wait_for(
-        || c.status(&user()).unwrap()["pendingCommands"] == json!(3),
-        "三条命令进了待处理",
-    );
-    c.sync_now();
-    assert_eq!(
-        host_changes(&w.relay, since),
-        Vec::<(String, String)>::new()
-    );
-    for id in &ids {
-        assert!(
-            phone.store.read_ack(id).unwrap().is_none(),
-            "no ack for {id}"
-        );
-        let cmd = command_key(&phone.space_id, id).unwrap();
-        assert!(w.relay.state().docs.contains_key(&cmd), "{id} stays");
-        assert!(!c.config().processed.contains(id));
-    }
-    assert_eq!(
-        (w.task_keys("ALPHA"), w.task_keys("BETA")),
-        (alpha.clone(), beta.clone()),
-        "nothing created"
-    );
-    assert!(
-        dispatch.calls.lock().unwrap().is_empty(),
-        "nothing dispatched"
-    );
-    // 解除之后照常，每条命令执行一次。
-    raw.execute("DELETE FROM sync_dirty", []).unwrap();
-    c.sync_now();
-    for id in &ids {
-        assert_eq!(phone.await_ack(id)["ok"], json!(true), "{id}");
-    }
-    assert_eq!(w.task_keys("ALPHA").len(), alpha.len() + 1);
-    assert_eq!(w.task_keys("BETA").len(), beta.len() + 1);
-    assert_eq!(dispatch.calls.lock().unwrap().len(), 1);
-    c.stop();
-}
-
-/// 同上：暂停时连本机在场也不报。停下连接器（会写 `offline`）之后，电脑对中继一个写、删请求都没有。
-#[test]
-fn a_paused_store_does_not_report_presence() {
-    let w = world("cmd-paused-presence", &[("PA", "ALPHA", true)]);
-    let c = w.connector();
-    let _pairing = connect(&c, &w.relay);
-    let raw = rusqlite::Connection::open(w.dir.join("atm.sqlite")).unwrap();
-    raw.execute(
-        "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PA', 'wic', '\"X\"')",
-        [],
-    )
-    .unwrap();
-    let since = request_count(&w.relay);
-    c.sync_now();
-    c.stop();
-    assert_eq!(
-        host_changes(&w.relay, since),
-        Vec::<(String, String)>::new()
-    );
 }

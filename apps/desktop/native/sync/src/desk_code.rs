@@ -18,7 +18,7 @@ use atm_sync_protocol::desk::limits::OBJECT_MAX_PLAINTEXT;
 
 use crate::desk::read_doc_by;
 use crate::errors::Failure;
-use crate::outbound::{self, DeskPut, Sent};
+use crate::outbound;
 use crate::relay::Patient;
 
 /// 连别处的中继时一轮最多这么多个写请求，与密钥库同一个道理（`crate::desk_vault`）。局域网的主机不限流，一轮传完。
@@ -157,14 +157,12 @@ fn list(c: &Ctx<'_>) -> Result<Listed, Failure> {
 
 fn remove(c: &Ctx<'_>, docs: &[(String, f64)]) -> Result<(), Failure> {
     for (key, revision) in docs {
-        if outbound::desk_remove(c.service, c.relay, key, *revision)? == Sent::Paused {
-            break;
-        }
+        outbound::desk_remove(c.relay, key, *revision)?;
     }
     Ok(())
 }
 
-/// 从后往前写，第 0 段最后。额度用完、出站暂停时返回 `false`，下一轮接着写（确定的封装，写过的跳过）。
+/// 从后往前写，第 0 段最后。额度用完时返回 `false`，下一轮接着写（确定的封装，写过的跳过）。
 fn send(
     c: &Ctx<'_>,
     m: &Mail,
@@ -174,9 +172,8 @@ fn send(
 ) -> Result<bool, Failure> {
     for (i, part) in blob.chunks(OBJECT_MAX_PLAINTEXT).enumerate().rev() {
         let sealed = envelope::seal_deterministic(c.keys, &m.key(c, i)?, part, DocKind::Immutable)?;
-        match outbound::desk_object_missing(c.service, c.relay, &sealed, there, budget)? {
-            None | Some(DeskPut::Paused) => return Ok(false),
-            Some(DeskPut::Written | DeskPut::Exists) => {}
+        if !outbound::desk_object_missing(c.relay, &sealed, there, budget)? {
+            return Ok(false);
         }
     }
     Ok(true)

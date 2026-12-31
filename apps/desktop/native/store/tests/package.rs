@@ -1744,7 +1744,4 @@ fn exporting_a_synced_project_and_importing_it_leave_the_sync_log_alone() {
     )
     .unwrap();
     assert_eq!(scoped, 0);
-    // 导入写的行留下的外部修改证据（`sync_touch`）在提交前收回：不是外部修改，不暂停（评审 R7-P1-03）。
-    let paused = w.store.read(|tx| atm_store::sync::paused(tx)).unwrap();
-    assert!(!paused, "the import is ATM's own write");
 }

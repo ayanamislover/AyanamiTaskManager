@@ -9,10 +9,9 @@
 //! ⑤ 存回执；⑥ 提交                  run_write 提交前再 settle 一次；commit_hook 兜底「忘了 flush」
 //! ```
 //!
-//! 没注册钩子的连接（外部工具、手工 SQL）写入时触发器也会标脏，但 flush 只认 update_hook 记下的本连接的行，
-//! 外部的标脏不发出（ADR §2.1「直接改库」不同步），留在表里由 [`withheld`] 列出。库里有这种标脏时出站整体暂停
-//! （[`paused`]，用户决定 ATM-D-794）：本机之后的写入照常成功，但所有项目、知识库什么都不发，手机同步也停
-//! （`atm_sync::outbound`）。
+//! 没注册钩子的连接（外部工具、手工 SQL）写入时触发器照样标脏，只是没有 flush：已经提交的 `sync_dirty` 行就是
+//! 「改过、还没发出」。每一轮同步先把它们收归自己的事务（[`lifecycle::adopt`]），按当前行作为普通修改发出。flush
+//! 只认 update_hook 记下的本连接的行，所以 ATM 的写入只发自己改的，不受外部那些行的数量与内容影响。
 //!
 //! 从未开启同步的库：`sync_scope` 是空的，触发器不写 `sync_dirty`，没有连接碰过同步记账；进程里也没有别的连接
 //! 在用同步记账时，[`flush`] / [`settle`] 只做一次原子读就返回，提交钩子也只做一次原子读：不进入捕获 SQL、锁和
@@ -134,19 +133,15 @@ pub fn flush(conn: &Connection) -> rusqlite::Result<Flushed> {
     if !sync_hooks::any_engaged() {
         return Ok(Flushed::default());
     }
+    // 没有钩子的连接认不出哪些标脏是自己的：不落账，留给下一轮同步收走（[`lifecycle::adopt`]）。
     let Some(hooks) = sync_hooks::of(conn) else {
-        return flush_unhooked(conn);
+        return Ok(Flushed::default());
     };
     if hooks.has_failed() {
         return Err(internal(
             "SYNC_FLUSH_FAILED",
             "本事务的一次 flush 已经失败，只能回滚",
         ));
-    }
-    // 本连接留下的外部修改证据（`sync_touch`）收回：那是 ATM 自己的写入（评审 R7-P1-03）。
-    let touches = hooks.take_touches();
-    if !touches.is_empty() {
-        delete_rowids(conn, "sync_touch", &touches)?;
     }
     if !hooks.is_dirty() {
         return Ok(Flushed::default());
@@ -178,150 +173,6 @@ pub fn flush(conn: &Connection) -> rusqlite::Result<Flushed> {
 /// 读返回视图之前调用（§6.1.1）：`sync_dirty` 有本事务未落账的行就 flush，否则什么都不做。
 pub fn settle(conn: &Connection) -> rusqlite::Result<Flushed> {
     flush(conn)
-}
-
-/// 没有注册钩子的连接（维护连接、外部工具）：认不出哪些标脏是自己的，什么都不落账（ADR §2.1「直接改库」
-/// 不同步）。它留下的标脏见 [`withheld`]。
-fn flush_unhooked(_conn: &Connection) -> rusqlite::Result<Flushed> {
-    Ok(Flushed::default())
-}
-
-/// 暂停中的内容：`sync_dirty` 里不属于本连接本事务、还没落账的行，加上 `sync_touch` 里别的连接留下的外部修改
-/// 证据（列为 `("", "$touch", 表名)`）。来源：
-///
-/// - 没注册钩子的连接（外部工具、手工 SQL）在同步范围打开时改了复制列。ADR §2.1：这类修改不同步。
-/// - 同样的连接改了 `sync_schema::WATCHED` 里任何表的任何列（不只复制列，评审 R7-P1-03），或者 ATM 自己不经
-///   flush 的出口改了这些表（没被收回，宁可错停）。这类只有表名，WI-11 只能让用户确认后清掉，无从恢复。
-/// - 暂停期间本机经 ATM 写过的单元（含事件）。ATM 的输出可能取自任何一行（镜像整行、事件载荷里没改的标题、
-///   摘要草稿汇总别的任务、Quick 晋升带上别的项目的会话作者、提炼进知识库的记录正文……），无法逐个证明没带上
-///   外部修改，所以本机写入照常成功，但什么都不发，每个写过的单元留一行标脏在这里。
-///
-/// 只要还有一行，出站就整体暂停（[`paused`]）。暂停不改原始状态：`sync_heads`、`sync_acts`、`sync_rows`、
-/// `sync_known`、流水位都停在上一次发出时。
-///
-/// TODO(WI-11)：设置页列出这些单元，让用户二选一，在一个经 flush 的写事务里做完并删掉**全部**行（一次处理
-/// 全部，不按项目分批：只剩一行也仍然整体暂停）：
-/// - 「发布这些本机修改」：按当前行重新捕获列出的单元（与它们的闭包、新行的各组），事件按原样发出。
-/// - 「丢弃、按云端恢复」：按单元类型恢复——L 有头版本的按头版本改回、没有头的（本机新行）删掉或保留为本机数据
-///   需由 WI-11 定；M 按 `sync_acts` 改回；A 已有事实的不动、未发布的新事实删掉或保留同上；`$ev` 没有恢复基线，
-///   只能保留为本机历史。恢复写入本身不能再被当成外部修改。
-/// - 解除与手机出口：解除只能在宿主进程里做（CLI、MCP 桥经宿主 HTTP 写入，不是独立写者）。做之前先停下手机
-///   连接器的出站（等在途的发布、命令处理结束），解除事务提交后让派单器等由库内容派生的内存状态失效，再恢复
-///   出站并强制全量重发。这样「读内容时还没解除、发出时已经解除」的在途输出不会存在（`atm_sync::outbound`
-///   只在发出前查一次 [`paused`]，不另设解除计数）。
-///
-/// 返回 `(project_id, unit_type, unit_id)`，按第一次标脏的顺序，同一单元只列一次。
-pub fn withheld(conn: &Connection) -> rusqlite::Result<Vec<(String, String, String)>> {
-    if !has_table(conn, "sync_dirty")? {
-        return Ok(Vec::new());
-    }
-    let own: std::collections::HashSet<i64> = sync_hooks::of(conn)
-        .map(|h| h.marks().into_iter().collect())
-        .unwrap_or_default();
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    let mut st = conn
-        .prepare("SELECT rowid, project_id, unit_type, unit_id FROM sync_dirty ORDER BY rowid")?;
-    let rows = st.query_map([], |r| {
-        Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
-    })?;
-    for row in rows {
-        let (rowid, key): (i64, (String, String, String)) = row?;
-        if !own.contains(&rowid) && seen.insert(key.clone()) {
-            out.push(key);
-        }
-    }
-    if has_table(conn, "sync_touch")? {
-        let own: std::collections::HashSet<i64> = sync_hooks::of(conn)
-            .map(|h| h.touches().into_iter().collect())
-            .unwrap_or_default();
-        let mut st =
-            conn.prepare("SELECT rowid, json_quote(tbl) FROM sync_touch ORDER BY rowid")?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-        for row in rows {
-            let (rowid, table) = row?;
-            let key = (String::new(), "$touch".to_owned(), table);
-            if !own.contains(&rowid) && seen.insert(key.clone()) {
-                out.push(key);
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// 出站是否整体暂停：`sync_dirty` 里有不属于本连接本事务的行，或 `sync_touch` 里有别的连接留下的外部修改证据
-/// （见 [`withheld`]）。从读连接上看，两张表里的每一行都是。从未开启多机捕获的库两张表永远为空（或者还不存在），
-/// 返回 `false`。
-pub fn paused(conn: &Connection) -> rusqlite::Result<bool> {
-    if !has_table(conn, "sync_dirty")? {
-        return Ok(false);
-    }
-    let own: std::collections::HashSet<i64> = sync_hooks::of(conn)
-        .map(|h| h.marks().into_iter().collect())
-        .unwrap_or_default();
-    let mut st = conn.prepare("SELECT rowid FROM sync_dirty")?;
-    let rows = st.query_map([], |r| r.get::<_, i64>(0))?;
-    for row in rows {
-        if !own.contains(&row?) {
-            return Ok(true);
-        }
-    }
-    touched(conn)
-}
-
-fn delete_rowids(conn: &Connection, table: &str, rowids: &[i64]) -> rusqlite::Result<()> {
-    for chunk in rowids.chunks(500) {
-        let list = chunk
-            .iter()
-            .map(i64::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        conn.execute(&format!("DELETE FROM {table} WHERE rowid IN ({list})"), [])?;
-    }
-    Ok(())
-}
-
-/// 没有钩子的 ATM 自己的连接（整库恢复的收尾）用：写之前记下 `sync_touch` 有没有行（`Some(最大 rowid)`），
-/// 写完用 [`drop_touch_after`] 删掉这期间多出来的那一行。表里本来有行时触发器不会再加，什么都不删。
-///
-/// 只能用在当前事务独占的库上（整库恢复的暂存库，换入之前）：写之前与删之间不能有别的连接提交，否则会把别人
-/// 留下的证据当成自己的删掉。不是并发维护的通用清理接口（评审 R8）。
-pub(crate) fn touch_mark(conn: &Connection) -> rusqlite::Result<Option<i64>> {
-    if !has_table(conn, "sync_touch")? {
-        return Ok(None);
-    }
-    conn.query_row("SELECT max(rowid) FROM sync_touch", [], |r| r.get(0))
-}
-
-/// 见 [`touch_mark`]。
-pub(crate) fn drop_touch_after(conn: &Connection, mark: Option<i64>) -> rusqlite::Result<()> {
-    if !has_table(conn, "sync_touch")? {
-        return Ok(());
-    }
-    conn.execute(
-        "DELETE FROM sync_touch WHERE rowid > ?1",
-        [mark.unwrap_or(0)],
-    )?;
-    Ok(())
-}
-
-/// 库里有没有别的连接留下的外部修改证据（`sync_touch`，评审 R7-P1-03）。本连接的已在 flush 时收回；从读连接上看
-/// 表里每一行都是。
-pub(crate) fn touched(conn: &Connection) -> rusqlite::Result<bool> {
-    if !has_table(conn, "sync_touch")? {
-        return Ok(false);
-    }
-    let own: std::collections::HashSet<i64> = sync_hooks::of(conn)
-        .map(|h| h.touches().into_iter().collect())
-        .unwrap_or_default();
-    let mut st = conn.prepare("SELECT rowid FROM sync_touch")?;
-    let rows = st.query_map([], |r| r.get::<_, i64>(0))?;
-    for row in rows {
-        if !own.contains(&row?) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {

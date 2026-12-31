@@ -432,7 +432,7 @@ fn a_project_with_the_same_code_on_both_is_reported_and_joins_once_the_local_one
     // 移入垃圾箱（测试世界没有备份目录，走不了生命周期入口，直接改库），再永久删除。
     rusqlite::Connection::open(mac.dir.join("atm.sqlite"))
         .unwrap()
-        .execute_batch("UPDATE projects SET lifecycle = 'TRASHED'; DELETE FROM sync_dirty; DELETE FROM sync_touch;")
+        .execute("UPDATE projects SET lifecycle = 'TRASHED'", [])
         .unwrap();
     m.sync_now(&user()).unwrap();
     assert_eq!(skipped(&m)[0]["code"], "PA", "the code is still taken");
@@ -879,9 +879,9 @@ fn an_older_database_catches_up_after_leaving_and_connecting_again() {
     an_older_database_catches_up("lan-older-again", true);
 }
 
-/// 补回来的记录收下了、还没应用时（这里是出站暂停）本机又写了东西：两边的都在，补回来的不会被当成早就有了。
+/// 整库备份里带着一处还没发出的外部修改。恢复之后的第一轮把它发出去，也把备份之后的补回来；之后的写入照常。
 #[test]
-fn what_is_still_to_be_applied_survives_new_writes() {
+fn a_recovered_backup_with_an_unsent_outside_edit_catches_up() {
     let (mac, pc) = (
         world("lan-older-busy-mac", &[]),
         world("lan-older-busy-pc", &[("PA", "PA", true)]),
@@ -892,25 +892,22 @@ fn what_is_still_to_be_applied_survives_new_writes() {
     );
     let first = pc.seed_task("PA", "1");
     pair(&mac, &m, &p);
-    let backup = pc.backup();
+    rusqlite::Connection::open(pc.dir.join("atm.sqlite"))
+        .unwrap()
+        .execute("UPDATE work_items SET title = '1 从外部改过'", [])
+        .unwrap();
+    let backup = pc.whole_backup();
     pc.seed_task("PA", "2");
     p.sync_now(&user()).unwrap();
     drop(p);
-    let pc = pc.restore(&backup);
-    rusqlite::Connection::open(pc.dir.join("atm.sqlite"))
-        .unwrap()
-        .execute(
-            "INSERT INTO sync_dirty (project_id, unit_type, unit_id)
-             SELECT 'PA', 'wic', json_quote(id) FROM work_items",
-            [],
-        )
-        .unwrap();
+    let pc = pc.recover(&backup);
+    assert_eq!(scalar(&pc, "SELECT count(*) FROM sync_dirty"), 1);
     let p = desk(&pc, "台式机", &Wire::new());
     let r = p.sync_now(&user()).unwrap();
-    assert!(r.paused && r.received > 0 && r.applied == 0, "{r:?}");
+    assert_eq!((r.uploaded, r.staged, r.failed), (1, 0, 0), "{r:?}");
+    assert_eq!(titles(&pc, "PA"), ["1 从外部改过", "2"]);
     retitle(&pc, "PA", &first, "1 改过");
-    p.resume(&user()).unwrap();
-    for d in [&m, &p] {
+    for d in [&p, &m, &p] {
         let r = d.sync_now(&user()).unwrap();
         assert_eq!((r.staged, r.failed), (0, 0), "{r:?}");
     }

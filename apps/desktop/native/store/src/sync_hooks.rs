@@ -3,7 +3,6 @@
 //! ```text
 //! conn_flag: 只属于这个连接
 //! update_hook(op, db, table, rowid):   table == "sync_dirty" && op == INSERT → conn_flag = true，记下 rowid
-//!                                      table == "sync_touch" && op == INSERT → 记下 rowid（不置 conn_flag）
 //! rollback_hook():                     conn_flag = false；清空本事务的 TxState
 //! commit_hook() -> bool:               conn_flag 为真（或本事务 flush 失败过）→ 清掉状态并否决提交
 //!                                      否则清空 TxState，放行
@@ -18,9 +17,8 @@
 //! 不会出现「业务行已提交、发件表里没有」的状态。从未开启同步的库里触发器从不写 `sync_dirty`，钩子永远放行。
 //!
 //! **标脏的归属**（WI-03 评审 R1-P1-01）：触发器在库里，没有注册钩子的连接（外部工具、手工 SQL）写复制列时
-//! 照样往 `sync_dirty` 插行，而 ADR §2.1 规定这类修改不同步。所以 flush 只认本连接本事务插入的行：
-//! update_hook 记下每一行的 rowid（[`ConnHooks::take_marks`]），别的行不读、不删，留在表里作为「有未经 ATM 的
-//! 直接修改」的证据（[`crate::sync::withheld`]）。
+//! 照样往 `sync_dirty` 插行。flush 只认本连接本事务插入的行：update_hook 记下每一行的 rowid
+//! （[`ConnHooks::take_marks`]），别的行不读、不删，由下一轮同步收走（[`crate::sync::lifecycle::adopt`]）。
 //!
 //! 钩子里不执行任何 SQL。`TxState`（§6.1.2 的本事务状态：ltx、hlc、base、ops…）属于 WI-03 的 flush，
 //! 这里只提供一个按连接存放、在提交与回滚时清空的槽位（[`ConnHooks::with_tx_state`]）。
@@ -63,9 +61,6 @@ pub struct ConnHooks {
     state: AtomicU8,
     /// 本事务里本连接插进 `sync_dirty` 的 rowid（按插入顺序）。
     marks: Mutex<Vec<i64>>,
-    /// 本事务里本连接插进 `sync_touch` 的 rowid（外部修改的证据触发器，`sync_schema::WATCHED`）。flush 收回它们；
-    /// 没收回就提交的（不经 flush 的出口）留在表里，按外部修改处理：出站暂停，宁可错停（评审 R7-P1-03）。
-    touches: Mutex<Vec<i64>>,
     tx_state: Mutex<TxSlot>,
     projector: Mutex<Option<crate::sync::Projector>>,
 }
@@ -107,24 +102,9 @@ impl ConnHooks {
         }
     }
 
-    /// 本事务里本连接插进 `sync_dirty`、还没取走的 rowid。
-    pub fn marks(&self) -> Vec<i64> {
-        lock(&self.marks).clone()
-    }
-
     /// 取走本事务里本连接插进 `sync_dirty` 的 rowid（flush 用；取走后清空）。
     pub fn take_marks(&self) -> Vec<i64> {
         std::mem::take(&mut *lock(&self.marks))
-    }
-
-    /// 本事务里本连接插进 `sync_touch`、还没收回的 rowid。
-    pub fn touches(&self) -> Vec<i64> {
-        lock(&self.touches).clone()
-    }
-
-    /// 取走本事务里本连接插进 `sync_touch` 的 rowid（flush 收回用）。
-    pub fn take_touches(&self) -> Vec<i64> {
-        std::mem::take(&mut *lock(&self.touches))
     }
 
     /// 本事务的状态槽：第一次访问时按 `T::default()` 建，提交或回滚时清空。槽里已经是别的类型时也重建。
@@ -164,7 +144,6 @@ impl ConnHooks {
             ENGAGED_CONNS.fetch_sub(1, Ordering::SeqCst);
             *lock(&self.tx_state) = None;
             lock(&self.marks).clear();
-            lock(&self.touches).clear();
         }
     }
 
@@ -172,9 +151,6 @@ impl ConnHooks {
         if action == Action::SQLITE_INSERT && table == "sync_dirty" {
             self.engage(DIRTY);
             lock(&self.marks).push(rowid);
-        } else if action == Action::SQLITE_INSERT && table == "sync_touch" {
-            self.engage(0);
-            lock(&self.touches).push(rowid);
         }
     }
 

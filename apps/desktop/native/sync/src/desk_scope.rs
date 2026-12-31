@@ -7,7 +7,6 @@
 //! 「可以由我发布」。
 //!
 //! ```text
-//! 出站整体暂停（ATM-D-794）→ 一个请求都不发，什么都不改，恢复后由下一轮补齐
 //! 列云端的项目清单（一次 list，只读没见过或变了的清单）
 //! 一个写事务：
 //!   云端有、本机没有记账的项目  本机没有同 ID 的项目 → 按同 ID、同代码建出并订阅
@@ -43,7 +42,7 @@ use serde_json::Value;
 
 use crate::desk::read_doc;
 use crate::errors::Failure;
-use crate::outbound::{self, DeskPut};
+use crate::outbound;
 use crate::relay::RelayClient;
 
 /// 跳过一个项目的原因：本机加入之前就有同 ID 的项目，两边都不动。
@@ -68,7 +67,6 @@ pub struct Reconciled {
     pub skipped: Vec<(String, &'static str)>,
     /// 本轮补写了清单的项目代码。
     pub published: Vec<String>,
-    pub paused: bool,
 }
 
 fn local<E: std::fmt::Debug>(e: E) -> Failure {
@@ -140,12 +138,6 @@ fn reconcile_with(
     read: &Manifests,
     joining: bool,
 ) -> Result<Reconciled, Failure> {
-    if outbound::desk_paused(service)? {
-        return Ok(Reconciled {
-            paused: true,
-            ..Reconciled::default()
-        });
-    }
     let cloud = manifests(client, keys, space_id, read)?;
     let hashes: BTreeMap<String, String> = service
         .store()
@@ -191,10 +183,7 @@ fn reconcile_with(
         let home = home
             .and_then(|h| u16::try_from(h).ok())
             .ok_or_else(|| local("项目没有原机器号"))?;
-        if !publish_manifest(service, client, keys, space_id, &id, &code, &p, home)? {
-            out.paused = true;
-            return Ok(out);
-        }
+        publish_manifest(client, keys, space_id, &id, &code, &p, home)?;
         out.published.push(code);
     }
     Ok(out)
@@ -355,10 +344,8 @@ fn manifests(
     Ok(out)
 }
 
-/// 写代码占位与项目清单（CAS 0，经出站出口；409 当作已经在了）。返回 `false` 表示暂停中、没写。
-#[allow(clippy::too_many_arguments)]
+/// 写代码占位与项目清单（CAS 0；409 当作已经在了）。
 fn publish_manifest(
-    service: &Service,
     client: &RelayClient,
     keys: &DeskKeys,
     space_id: &str,
@@ -366,7 +353,7 @@ fn publish_manifest(
     code: &str,
     p_hash: &str,
     home: u16,
-) -> Result<bool, Failure> {
+) -> Result<(), Failure> {
     let code_doc = CodeDoc {
         project: id.to_owned(),
         code: code.to_owned(),
@@ -391,9 +378,7 @@ fn publish_manifest(
     ];
     for (key, plain) in docs {
         let sealed = envelope::seal(keys, &key, &plain, Kind::Mutable)?;
-        if outbound::desk_object(service, client, &sealed)? == DeskPut::Paused {
-            return Ok(false);
-        }
+        outbound::desk_object(client, &sealed)?;
     }
-    Ok(true)
+    Ok(())
 }

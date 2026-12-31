@@ -94,12 +94,7 @@ fn a_project_written_on_one_machine_appears_on_another() {
     let mut b = machine("full-b", 2);
     populate(&mut a);
     let r = sync(&a, &mut b);
-    assert_eq!(
-        (r.applied, r.staged, r.paused),
-        (1, 0, false),
-        "{:?}",
-        inbox(&b)
-    );
+    assert_eq!((r.applied, r.staged), (1, 0), "{:?}", inbox(&b));
     for (table, cols) in compared() {
         assert_eq!(rows(&a, table, &cols), rows(&b, table, &cols), "{table}");
     }
@@ -140,10 +135,9 @@ fn a_project_written_on_one_machine_appears_on_another() {
         ),
         1
     );
-    // 应用不产生本机写入：B 的发件表是空的，没有标脏，没有外部修改证据，出站不暂停。
+    // 应用不产生本机写入：B 的发件表是空的，没有标脏。
     assert_eq!(count(&b, "SELECT count(*) FROM sync_outbox"), 0);
     assert_eq!(count(&b, "SELECT count(*) FROM sync_dirty"), 0);
-    assert!(!atm_store::sync::paused(&b).unwrap());
     // 吸收了 HLC：B 之后写同一单元，新版本一定比 A 的新。
     let a_hlc: String = a
         .query_row("SELECT hlc FROM sync_space", [], |r| r.get(0))
@@ -509,53 +503,133 @@ fn a_tombstone_for_anything_but_a_relation_is_rejected_on_receive() {
 }
 
 #[test]
-fn a_marked_row_that_disappeared_is_an_internal_error_not_a_tombstone() {
-    // WI-03 交接：只有关系边会被硬删；别的 L 单元标了脏、行却不在，flush 报内部错误。
+fn a_marked_row_that_disappeared_sends_nothing() {
+    // 只有关系边会被硬删、发墓碑；别的 L 单元标了脏、行却不在，跳过它，写入照常提交。
     let mut a = machine("row-missing", 1);
     small_writes(&mut a);
-    let tx = a.transaction().unwrap();
-    tx.execute("UPDATE work_items SET title = 'x' WHERE id = 'W2'", [])
-        .unwrap();
-    tx.execute_batch("PRAGMA defer_foreign_keys = ON; DELETE FROM work_items WHERE id = 'W2';")
-        .unwrap();
-    let e = atm_store::sync::flush(&tx).unwrap_err();
-    assert_eq!(
-        atm_store::sync::internal_reason(&e),
-        Some("SYNC_ROW_MISSING")
+    let n = sent(&a).len();
+    write(
+        &mut a,
+        "UPDATE work_items SET title = 'x' WHERE id = 'W2'; DELETE FROM work_items WHERE id = 'W2';",
     );
+    assert_eq!(sent(&a).len(), n);
+    assert_eq!(count(&a, "SELECT count(*) FROM sync_dirty"), 0);
 }
 
+/// 外部工具（没有钩子的连接）直接改库。
+fn outside(c: &Connection, sql: &str) {
+    let raw = Connection::open(c.path().unwrap()).unwrap();
+    raw.execute_batch(sql).unwrap();
+}
+
+/// 一轮同步的第一步：收走已经提交、还没发出的标脏。
+fn adopt(c: &mut Connection) -> bool {
+    let tx = c.transaction().unwrap();
+    let any = atm_store::sync::lifecycle::adopt(&tx).unwrap();
+    atm_store::sync::flush(&tx).unwrap();
+    tx.commit().unwrap();
+    any
+}
+
+/// 直接改库留下的标脏一次收完：同一单元标过两次只发一次，行已经删掉的、项目不认识的跳过，两台电脑收敛到相同。
 #[test]
-fn applying_while_outbound_is_paused_leaves_everything_in_the_inbox() {
-    let mut a = machine("paused-a", 1);
-    let mut b = machine("paused-b", 2);
+fn marks_left_by_outside_edits_are_collected_in_one_go() {
+    let mut a = machine("adopt-a", 1);
+    let mut b = machine("adopt-b", 2);
     small_writes(&mut a);
-    // B 上有一次未经 ATM 的直接修改（没有钩子的连接）：出站整体暂停，应用也不进行（不覆盖本机未发布的修改）。
-    let raw = Connection::open(apply_support::dir("paused-b-raw").join("x.sqlite")).unwrap();
-    drop(raw);
-    let path: String = b
-        .query_row("PRAGMA database_list", [], |r| r.get(2))
-        .unwrap();
-    let outside = Connection::open(&path).unwrap();
-    outside
-        .execute(
-            "UPDATE projects SET description = 'by hand' WHERE id = 'P1'",
-            [],
-        )
-        .unwrap();
-    drop(outside);
-    assert!(atm_store::sync::paused(&b).unwrap());
-    let r = sync(&a, &mut b);
-    assert!(r.paused);
-    assert_eq!(r.applied, 0);
+    sync(&a, &mut b);
+    let n = sent(&a).len();
+    outside(
+        &a,
+        &format!(
+            "UPDATE work_items SET title = 'draft' WHERE id = 'W1';
+             UPDATE work_items SET title = 'by hand' WHERE id = 'W1';
+             {}; DELETE FROM work_items WHERE id = 'W3';
+             INSERT INTO sync_dirty VALUES ('GONE', 'wic', '\"W1\"');",
+            task_sql("W3", 3)
+        ),
+    );
+    assert!(adopt(&mut a));
+    assert_eq!(count(&a, "SELECT count(*) FROM sync_dirty"), 0);
+    let out = sent(&a);
+    assert_eq!((out.len(), out[n].1.rec.ops.len()), (n + 1, 1));
+    sync(&a, &mut b);
     assert_eq!(
         count(
             &b,
-            "SELECT count(*) FROM sync_inbox WHERE state = 'RECEIVED'"
+            "SELECT count(*) FROM work_items WHERE title = 'by hand'"
         ),
-        5
+        1
     );
-    assert_eq!(count(&b, "SELECT count(*) FROM work_items"), 0);
+    assert_eq!(heads(&a), heads(&b));
+    for (table, cols) in compared() {
+        assert_eq!(rows(&a, table, &cols), rows(&b, table, &cols), "{table}");
+    }
+    assert!(!adopt(&mut a), "nothing is left");
+    assert_eq!(sent(&a).len(), n + 1);
+}
+
+/// 外部新建的任务，下一轮同步之前先被 ATM 开工：状态那一组带上还没发过的内容那一组，另一台收得到完整的任务。
+#[test]
+fn a_task_inserted_from_outside_and_then_started_reaches_the_other_machine() {
+    let mut a = machine("outside-task-a", 1);
+    let mut b = machine("outside-task-b", 2);
+    small_writes(&mut a);
+    sync(&a, &mut b);
+    outside(&a, &task_sql("W3", 3));
+    write(
+        &mut a,
+        &format!(
+            "UPDATE work_items SET status = 'IN_PROGRESS', ever_claimed_at = '{T}' WHERE id = 'W3'"
+        ),
+    );
+    assert!(adopt(&mut a));
+    let r = sync(&a, &mut b);
+    assert_eq!(r.staged, 0, "{:?}", inbox(&b));
+    assert_eq!(heads(&a), heads(&b));
+    for (table, cols) in compared() {
+        assert_eq!(rows(&a, table, &cols), rows(&b, table, &cols), "{table}");
+    }
+}
+
+/// 外部留下的两个会话：S8 建了任务，S9 开了工。下一轮同步之前 S9 在 ATM 里做完它：各条记录都带齐自己要的会话，
+/// 不会两条互相等。
+#[test]
+fn a_task_finished_by_a_session_not_sent_yet_reaches_the_other_machine() {
+    let mut a = machine("outside-session-a", 1);
+    let mut b = machine("outside-session-b", 2);
+    small_writes(&mut a);
+    write(
+        &mut a,
+        &format!(
+            "INSERT INTO agents (project_id, id, display_name, client_kind, created_at, updated_at) VALUES ('{P}', 'claude', 'Claude', 'cli', '{T}', '{T}')"
+        ),
+    );
+    sync(&a, &mut b);
+    outside(
+        &a,
+        &format!(
+            "INSERT INTO agent_sessions (project_id, id, agent_id, role, work_state, connection_state, started_at, updated_at)
+               VALUES ('{P}', 'S8', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '{T}', '{T}'),
+                      ('{P}', 'S9', 'claude', 'PRIMARY', 'IDLE', 'ONLINE', '{T}', '{T}');
+             {};
+             UPDATE work_items SET created_by_session_id = 'S8', status = 'IN_PROGRESS', ever_claimed_at = '{T}' WHERE id = 'W3';
+             UPDATE agent_sessions SET work_state = 'BUSY', current_work_item_id = 'W3' WHERE id = 'S9';",
+            task_sql("W3", 3)
+        ),
+    );
+    write(
+        &mut a,
+        "UPDATE work_items SET status = 'DONE' WHERE id = 'W3';
+         UPDATE agent_sessions SET work_state = 'IDLE', current_work_item_id = NULL WHERE id = 'S9';",
+    );
+    assert!(adopt(&mut a));
+    let r = sync(&a, &mut b);
+    assert_eq!(r.staged, 0, "{:?}", inbox(&b));
+    assert_eq!(heads(&a), heads(&b));
+    for (table, cols) in compared() {
+        assert_eq!(rows(&a, table, &cols), rows(&b, table, &cols), "{table}");
+    }
 }
 
 #[test]

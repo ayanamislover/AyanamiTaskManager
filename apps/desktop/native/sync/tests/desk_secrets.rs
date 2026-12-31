@@ -309,7 +309,7 @@ fn error_text_never_carries_the_code_or_the_keys() {
 /// 副作用之前）。
 #[test]
 fn every_desk_entry_checks_the_capability_first() {
-    for (file, at_least) in [("desk_admin.rs", 8), ("desk_lan.rs", 3)] {
+    for (file, at_least) in [("desk_admin.rs", 7), ("desk_lan.rs", 3)] {
         let source =
             std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(file))
                 .unwrap();

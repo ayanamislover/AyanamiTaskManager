@@ -7,6 +7,7 @@
 //! create_project  订阅的项目本机没有：用同 ID、同代码建出项目行（名称等由随后到达的 prj 单元带来）
 //! subscribe       sync_projects ACTIVE、项目的 home_site、sync_scope（项目开 base / records / sessions，知识库开 kb）
 //! publish_existing  把项目（或知识库）现有的全部条目标脏，本事务提交前的 flush 把它们作为初始事务写进发件表
+//! adopt           收走已经提交、还没发出的标脏（外部工具直接改库留下的），本事务提交前的 flush 照常发出
 //! leave           删 sync_scope（之后的本机写入不再捕获）、项目 LEFT、空间 PAUSED；本机数据原样保留
 //! ```
 //!
@@ -208,7 +209,6 @@ pub fn subscribe(
     home: Option<u16>,
 ) -> rusqlite::Result<()> {
     if !project_id.is_empty() {
-        // 先改 home_site、后开范围：范围打开以后改项目行会留下外部修改的证据。
         tx.execute(
             "UPDATE projects SET home_site = ?2 WHERE id = ?1 AND home_site IS NULL",
             params![project_id, home],
@@ -281,39 +281,22 @@ pub fn publish_existing(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
     Ok(n)
 }
 
-/// 解除出站整体暂停（用户决定 ATM-D-794；WI-11 最小的「继续同步」，只做「发布这些本机修改」一种）。
-///
-/// 暂停时留下的标脏（[`super::withheld`]）全部收归本事务：先删掉，再按单元各插一行，update_hook 把这些行记成本连接
-/// 本事务的，提交前的 flush（`run_write` 的 settle）按**当前行**重新捕获它们（含引用闭包），事件按原样发出。
-/// 与另一台电脑重叠的修改不特殊处理：这次发出的是一次普通的本机修改，合并时取较新的那一版，另一版进
-/// `sync_conflicts`（ATM-D-796）。
-/// `sync_touch` 里只有表名的证据无从逐行恢复，一并删掉：受影响的行要等下一次被改时才会再发（WI-11 的取舍）。
-///
-/// `republish` 为假（本机不在空间里，例如退出之后）时只清掉，不重新捕获：范围已经关了，捕获没有去处。
-/// 范围已经关掉的项目（`sync_scope` 里没有）的单元同样只清不发。返回重新标脏的单元数。
-///
-/// 推迟（ATM-D-796）：「丢弃、按云端恢复」、列出单元让用户逐个看、手机连接器在解除后的强制全量重发。
-pub fn release_paused(tx: &Transaction<'_>, republish: bool) -> rusqlite::Result<usize> {
-    let units: Vec<(String, String, String)> = if republish {
-        tx.prepare(
-            "SELECT project_id, unit_type, unit_id FROM sync_dirty d
-              WHERE EXISTS (SELECT 1 FROM sync_scope s WHERE s.project_id = d.project_id)
-              GROUP BY project_id, unit_type, unit_id ORDER BY min(rowid)",
-        )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?
-    } else {
-        Vec::new()
+/// 收走全部已经提交、还没发出的标脏：每个单元重新插一行，update_hook 把它记成本连接本事务的，提交前的 flush
+/// （`run_write` 的 settle）就按**当前行**把它们作为普通的本机修改发出。每一轮同步先做这一步，应用收到的记录之前
+/// 再做一次：远端改过同一单元时照常合并，较旧的那一版进 `sync_conflicts`。没有这种行就什么都不写，返回 `false`。
+pub fn adopt(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
+    let last: Option<i64> = tx.query_row("SELECT max(rowid) FROM sync_dirty", [], |r| r.get(0))?;
+    let Some(last) = last else {
+        return Ok(false);
     };
-    tx.execute("DELETE FROM sync_dirty", [])?;
-    tx.execute("DELETE FROM sync_touch", [])?;
-    for (project, unit, id) in &units {
-        tx.execute(
-            "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES (?1, ?2, ?3)",
-            params![project, unit, id],
-        )?;
-    }
-    Ok(units.len())
+    tx.execute(
+        "INSERT INTO sync_dirty (project_id, unit_type, unit_id)
+         SELECT project_id, unit_type, unit_id FROM sync_dirty
+          GROUP BY project_id, unit_type, unit_id ORDER BY min(rowid)",
+        [],
+    )?;
+    tx.execute("DELETE FROM sync_dirty WHERE rowid <= ?1", [last])?;
+    Ok(true)
 }
 
 /// 退出：删掉全部范围（之后的本机写入不再捕获），在同步的项目标 LEFT，空间标 PAUSED。本机业务数据、原始状态、

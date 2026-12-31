@@ -1,7 +1,7 @@
 //! 密钥库经电脑同步通道上云（用户决定 ATM-D-797 的最小实现；密钥库规格 `docs/secrets-vault.md` §12）。
 //!
-//! 复用机器空间的一切：同一个中继、同一个空间、同一套信封 v2（空间密钥加密）、同一个出站暂停闸门、同一轮
-//! `sync_now`；开启与加入时自动进入（本机在空间里、状态 ACTIVE，密钥库就在同步）。不经项目的事务流：
+//! 复用机器空间的一切：同一个中继、同一个空间、同一套信封 v2（空间密钥加密）、同一轮 `sync_now`；
+//! 开启与加入时自动进入（本机在空间里、状态 ACTIVE，密钥库就在同步）。不经项目的事务流：
 //! `sync_outbox`、`sync_heads`、收件表与事件里都没有密钥库的任何东西。每个条目版本是一个不可变对象：
 //!
 //! ```text
@@ -15,8 +15,8 @@
 //! 补齐   本机还没进同步的条目（开启、加入之前就有的）分配 vrev、标待传
 //! 拉取   列 <D>/v/：每个 V 取最大的 vrev，比本机新的读下来交给服务层（VK 解开、LK 加密落库；取较新，本机还没
 //!        传上去的那一版进历史 RECONCILE）。同名占用、条目数已满、读不懂的先放着，本机的密钥库再有改动时重试
-//! 上传   出站暂停 → 不传。否则逐个待传条目：服务层用 LK 解开、用 VK 重新加密 → 写对象（CAS 0）→ 标已传
-//! 回收   出站没暂停时，本机已有最新版的条目，删掉云端的旧版本与比本机版本旧、只写了一半的版本
+//! 上传   逐个待传条目：服务层用 LK 解开、用 VK 重新加密 → 写对象（CAS 0）→ 标已传
+//! 回收   本机已有最新版的条目，删掉云端的旧版本与比本机版本旧、只写了一半的版本
 //! ```
 //!
 //! 封装是确定的（内层 nonce 与外层 IV 都由位置与内容派生，见密钥库规格 §12）：一个版本传到一半被限流或断网，下一轮
@@ -41,7 +41,7 @@ use serde_json::{Value, json};
 
 use crate::desk::read_doc_by;
 use crate::errors::Failure;
-use crate::outbound::{self, DeskPut, Sent};
+use crate::outbound;
 use crate::relay::{Document, DocumentMeta, Patient, RelayError, RelayErrorCode};
 
 /// 文档格式版本。
@@ -60,7 +60,6 @@ pub struct VaultRound {
     /// 云端较新、这次没能落库（同名占用、条目数已满）的条目数。
     pub held: usize,
     pub pruned: usize,
-    pub paused: bool,
     /// 中继限流，或这一轮的写请求额度用完了：上传或回收停在半路，下一轮接着做（确定封装，已写的分片不重写）。
     pub limited: bool,
 }
@@ -218,24 +217,18 @@ pub fn round(c: &Ctx<'_>, held: &mut Held, progress: &mut Progress) -> Result<Va
         }
         Err(e) => return Err(e),
     }
-    if outbound::desk_paused(c.service)? {
-        r.paused = true;
-        return Ok(r);
-    }
     match upload(c, &vk, &listed.present) {
-        Ok((n, paused, more)) => (r.uploaded, r.paused, r.limited) = (n, paused, more),
+        Ok(n) => (r.uploaded, r.limited) = n,
         Err(e) if limited(&e) => {
             r.limited = true;
             return Ok(r);
         }
         Err(e) => return Err(e),
     }
-    if !r.paused {
-        match prune(c, &listed) {
-            Ok(n) => r.pruned = n,
-            Err(e) if limited(&e) => r.limited = true,
-            Err(e) => return Err(e),
-        }
+    match prune(c, &listed) {
+        Ok(n) => r.pruned = n,
+        Err(e) if limited(&e) => r.limited = true,
+        Err(e) => return Err(e),
     }
     Ok(r)
 }
@@ -318,12 +311,8 @@ fn pull(
 }
 
 /// 逐个待传条目写对象（确定封装：同一个版本重传时分片键不变，`present` 里已有的不再写）。返回
-/// `(传上去的条数, 是否因暂停停下, 是否因额度用完停下)`。
-fn upload(
-    c: &Ctx<'_>,
-    vk: &[u8; 32],
-    present: &HashSet<String>,
-) -> Result<(usize, bool, bool), Failure> {
+/// `(传上去的条数, 是否因额度用完停下)`。
+fn upload(c: &Ctx<'_>, vk: &[u8; 32], present: &HashSet<String>) -> Result<(usize, bool), Failure> {
     let mut uploaded = 0;
     let mut budget = UPLOAD_PUTS_PER_ROUND;
     for (id, vrev) in c.service.vault_cloud_pending()? {
@@ -333,17 +322,14 @@ fn upload(
         let key = vault_item_key(c.space_id, &c.keys.vault_item_hash(&id), &vrev)?;
         let plain = encode(&id, &vrev, c.from, out.as_ref());
         let sealed = envelope::seal_deterministic(c.keys, &key, &plain, DocKind::Immutable)?;
-        match outbound::desk_object_missing(c.service, c.relay, &sealed, present, &mut budget)? {
-            None => return Ok((uploaded, false, true)),
-            Some(DeskPut::Paused) => return Ok((uploaded, true, false)),
-            // 409：同一个 vrev 只有本机写，云端已经有就是上一次写成了、没来得及记。
-            Some(DeskPut::Written | DeskPut::Exists) => {
-                c.service.vault_cloud_uploaded(&id, &vrev)?;
-                uploaded += 1;
-            }
+        // 云端已经有也算传上去了：同一个 vrev 只有本机写，那就是上一次写成了、没来得及记。
+        if !outbound::desk_object_missing(c.relay, &sealed, present, &mut budget)? {
+            return Ok((uploaded, true));
         }
+        c.service.vault_cloud_uploaded(&id, &vrev)?;
+        uploaded += 1;
     }
-    Ok((uploaded, false, false))
+    Ok((uploaded, false))
 }
 
 /// 一个 V 的全部版本：`vrev → [(键, 修订号)]`（分片也在，回收时一起删）。
@@ -427,9 +413,7 @@ fn prune(c: &Ctx<'_>, listed: &Listing) -> Result<usize, Failure> {
     let mut pruned = 0;
     for keys in doomed {
         for (key, revision) in keys {
-            if outbound::desk_remove(c.service, c.relay, key, *revision)? == Sent::Paused {
-                return Ok(pruned);
-            }
+            outbound::desk_remove(c.relay, key, *revision)?;
         }
         pruned += 1;
     }

@@ -2312,28 +2312,7 @@ fn over_a_relay_with_limits_it_takes_a_few_rounds() {
     let s = begin(&pc, &dir);
     patch(&pc, &s, &key, Operation::Start);
     hand(&pc, &s, &key, MAC);
-    // 出站暂停（别的程序动过库）：不写也不删，仍是待上传。
-    let db = pc.dir.join("atm.sqlite");
-    let raw = |sql: &str| {
-        rusqlite::Connection::open(&db)
-            .unwrap()
-            .execute(sql, [])
-            .unwrap()
-    };
-    p.sync_now(&user()).unwrap();
-    let uploaded = relay.keys().iter().filter(|k| k.contains("/h/")).count();
-    assert!(uploaded > 0);
-    raw("INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PA', 'wic', '\"X\"')");
-    let r = p.sync_now(&user()).unwrap();
-    assert_eq!(
-        relay.keys().iter().filter(|k| k.contains("/h/")).count(),
-        uploaded
-    );
-    assert!(r.paused, "{r:?}");
-    assert_eq!(pending(&p), 1);
-    raw("DELETE FROM sync_dirty");
-
-    let mut rounds = 1;
+    let mut rounds = 0;
     while pending(&p) > 0 {
         // 还没送完的，那台不去碰。
         assert_eq!(m.sync_now(&user()).unwrap().code.received, 0);

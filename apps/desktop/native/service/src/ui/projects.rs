@@ -125,16 +125,6 @@ impl Service {
         }))
     }
 
-    /// 同步出站是否整体暂停（用户决定 ATM-D-794）：库里有外部直接改库留下的、或暂停期间留下的标脏
-    /// （`atm_store::sync::paused`）。手机同步的唯一出口（`atm_sync::outbound`）在每次发出前查它。从未开启多机捕获
-    /// 的库永远为 `false`。
-    pub fn sync_paused(&self, principal: &Principal) -> Result<bool, DomainError> {
-        capability::require(principal, Capability::ProjectRead)?;
-        self.store()
-            .read(|tx| atm_store::sync::paused(tx).map_err(db))
-            .map_err(dom_read_error)
-    }
-
     /// 一个项目的界面形状（写入回执、`GET /projects/:code`）。按代码或 id 找，不看生命周期。
     pub fn ui_project(&self, principal: &Principal, project: &str) -> Result<Value, DomainError> {
         capability::require(principal, Capability::ProjectRead)?;

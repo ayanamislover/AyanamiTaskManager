@@ -1,4 +1,4 @@
-//! 设置页「多台电脑」的界面路由（#116–122，ADR-019 WI-11 最小；#145–147 局域网直连，ADR-021）：
+//! 设置页「多台电脑」的界面路由（#116–121，ADR-019 WI-11 最小；#145–147 局域网直连，ADR-021）：
 //!
 //! - 宿主没有起这个功能：都是 404 `DESK_UNAVAILABLE`（子码 `NOT_ENABLED`），界面安静地说不可用；
 //! - 起了：状态给界面要的字段；入口自己的错误回 `DESK_*` / 协议层的码（不是 500），文字是本地文案；
@@ -60,14 +60,13 @@ fn call(
     )
 }
 
-const ROUTES: [(&str, &str); 10] = [
+const ROUTES: [(&str, &str); 9] = [
     ("GET", "/api/v1/desk/status"),
     ("POST", "/api/v1/desk/enable"),
     ("POST", "/api/v1/desk/join"),
     ("POST", "/api/v1/desk/leave"),
     ("POST", "/api/v1/desk/sync"),
     ("POST", "/api/v1/desk/pairing"),
-    ("POST", "/api/v1/desk/resume"),
     ("POST", "/api/v1/desk/host"),
     ("POST", "/api/v1/desk/connect"),
     ("POST", "/api/v1/desk/address"),
@@ -99,7 +98,6 @@ fn the_routes_reach_the_admin_and_answer_with_desk_codes() {
         ("enabled", json!(false)),
         ("relayReady", json!(false)),
         ("name", json!("书房电脑")),
-        ("paused", json!(false)),
         ("pendingUpload", json!(0)),
         ("staged", json!(0)),
         ("lastAt", Value::Null),
@@ -154,9 +152,6 @@ fn the_routes_reach_the_admin_and_answer_with_desk_codes() {
     ] {
         expect("POST", target, Some(json!({})), "DESK_NOT_ENABLED", 409);
     }
-    let resumed = call(&ui, &user(), "POST", "/api/v1/desk/resume", Some(json!({})));
-    assert_eq!(resumed.status, 200, "{}", resumed.body);
-    assert_eq!(resumed.body["republished"], 0);
 }
 
 /// 局域网直连：缺参数、码不对、地址不对、没连着时改地址，各回各的码；托管返回要抄的三样，停止托管就是退出。

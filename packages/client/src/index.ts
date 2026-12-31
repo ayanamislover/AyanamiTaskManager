@@ -85,7 +85,6 @@ export class AyanamiClient {
   readonly leaveDesk = this.#desk.leaveDesk;
   readonly syncDeskNow = this.#desk.syncDeskNow;
   readonly createDeskPairing = this.#desk.createDeskPairing;
-  readonly resumeDesk = this.#desk.resumeDesk;
   readonly hostDesk = this.#desk.hostDesk;
   readonly connectDesk = this.#desk.connectDesk;
   readonly setDeskAddress = this.#desk.setDeskAddress;

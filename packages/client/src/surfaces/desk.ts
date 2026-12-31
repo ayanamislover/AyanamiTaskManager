@@ -15,7 +15,6 @@ export type DeskRound =
       applied: number;
       staged: number;
       failed: number;
-      paused: boolean;
     }
   | { ok: false; code: string; error: string };
 
@@ -40,8 +39,6 @@ export type DeskStatus = {
   pendingUpload: number;
   /** 收到了、还没能用上的修改（含编号相撞）。 */
   staged: number;
-  /** 出站整体暂停（库被外部修改过）。 */
-  paused: boolean;
   polling: boolean;
   last: DeskRound | null;
   lastAt: string | null;
@@ -94,16 +91,6 @@ export type DeskJoinResult = {
   round: DeskRound;
 };
 
-/**
- * 「继续同步」：暂停期间积下的 `republished` 个本机修改按当前内容作为新修改发出。与另一台电脑重叠的修改按较新的为准，
- * 另一版进冲突记录（同步的合并规则，ATM-D-796）。
- */
-export type DeskResumeResult = {
-  republished: number;
-  paused: boolean;
-  round: DeskRound | null;
-};
-
 export function createDeskSurface(request: ClientRequest) {
   return {
     getDeskStatus: () => request<DeskStatus>("GET", "/api/v1/desk/status"),
@@ -128,6 +115,5 @@ export function createDeskSurface(request: ClientRequest) {
     /** 主机的地址变了：连得上才生效。 */
     setDeskAddress: (address: string) =>
       request<{ address: string; round: DeskRound }>("POST", "/api/v1/desk/address", { address }),
-    resumeDesk: () => request<DeskResumeResult>("POST", "/api/v1/desk/resume", {}),
   };
 }

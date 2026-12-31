@@ -12,7 +12,7 @@ use serde_json::{Map, Number, Value};
 use super::internal;
 use crate::sync_schema::{Merge, NUMBERED, UNITS, Unit};
 
-/// 没有业务表的 A 单元（§4 `ack`、`ali`，WI-04）：不挂触发器（不在 [`UNITS`] 里，生成的迁移不变）。本机写入方
+/// 没有业务表的 A 单元（§4 `ack`、`ali`，WI-04）：不挂触发器（不在 [`UNITS`] 里）。本机写入方
 /// 先写它们的同步表（`sync_conflict_acks`、`sync_aliases`），再自己往 `sync_dirty` 插一行标脏
 /// （[`super::apply::ack_conflict`]、改号），flush 照常从同步表读当前值、发出事实。
 pub const VIRTUAL: &[Unit] = &[
@@ -114,10 +114,14 @@ pub const REFS: &[(&str, Ref, &str)] = &[
     ("pup", Ref::Col("session_id"), "ses"),
 ];
 
-/// 补发某个单元时必须一起补发的同行单元（§4：新建行需要两组；编号单元与事实同事务）。
+/// 发出某个单元时，同一行里从没发过、必须一起发出的单元（§4：新建行需要两组；编号单元与事实同事务）。
+/// 外部工具建的任务、会话可能先被 ATM 改状态，所以 `wis`、`wia` 也带上 `wic`，`sesx` 带上 `ses`：不然内容那一组落在
+/// 另一条记录里，两条互相等，另一台永远收不齐。
 pub fn companions(code: &str) -> &'static [&'static str] {
     match code {
         "wic" => &["wis"],
+        "wis" | "wia" => &["wic"],
+        "sesx" => &["ses"],
         "rr" => &["rrn"],
         "rs" => &["rsn"],
         _ => &[],
@@ -144,21 +148,21 @@ pub fn references(
         .collect()
 }
 
-fn sql_value(v: ValueRef<'_>, what: &str) -> rusqlite::Result<Value> {
+/// `what` 说的是哪一行的哪一列，只在报错时算：外部写进来的坏值得由人去改，要找得到它。
+fn sql_value(v: ValueRef<'_>, what: impl Fn() -> String) -> rusqlite::Result<Value> {
+    let bad = |why: &str| internal("SYNC_MIRROR_VALUE", format!("{} {why}", what()));
     Ok(match v {
         ValueRef::Null => Value::Null,
         ValueRef::Integer(i) => Value::from(i),
         ValueRef::Real(f) => Number::from_f64(f)
             .map(Value::Number)
-            .ok_or_else(|| internal("SYNC_MIRROR_VALUE", format!("{what} 不是有限数")))?,
-        ValueRef::Text(t) => Value::String(
+            .ok_or_else(|| bad("不是有限数"))?,
+        // 外部工具写的文本可能存成 BLOB（sqlite3 的 `readfile`）。
+        ValueRef::Text(t) | ValueRef::Blob(t) => Value::String(
             std::str::from_utf8(t)
-                .map_err(|_| internal("SYNC_MIRROR_VALUE", format!("{what} 不是 UTF-8")))?
+                .map_err(|_| bad("不是 UTF-8"))?
                 .to_owned(),
         ),
-        ValueRef::Blob(_) => {
-            return Err(internal("SYNC_MIRROR_VALUE", format!("{what} 是 BLOB")));
-        }
     })
 }
 
@@ -191,7 +195,8 @@ pub fn read_row(
     let build = |r: &SqlRow<'_>| -> rusqlite::Result<Current> {
         let mut mirror = Map::new();
         for (i, c) in u.columns.iter().enumerate() {
-            mirror.insert((*c).to_owned(), sql_value(r.get_ref(i)?, c)?);
+            let what = || format!("{} 的 {id}（项目 {project_id}）的 {c}", u.table);
+            mirror.insert((*c).to_owned(), sql_value(r.get_ref(i)?, what)?);
         }
         Ok(Current {
             mirror,
@@ -267,7 +272,8 @@ fn read_virtual(
             |r| {
                 let mut m = Map::new();
                 for (i, c) in u.columns.iter().enumerate() {
-                    m.insert((*c).to_owned(), sql_value(r.get_ref(i)?, c)?);
+                    let what = || format!("{} 的 {id}（项目 {project_id}）的 {c}", u.table);
+                    m.insert((*c).to_owned(), sql_value(r.get_ref(i)?, what)?);
                 }
                 Ok(m)
             },
@@ -346,8 +352,9 @@ pub fn read_event(
                FROM events WHERE project_id = ?1 AND id = ?2",
             [project_id, event_id],
             |r| {
-                let text =
-                    |i: usize| -> rusqlite::Result<Value> { sql_value(r.get_ref(i)?, "event") };
+                let text = |i: usize| -> rusqlite::Result<Value> {
+                    sql_value(r.get_ref(i)?, || format!("事件 {event_id}"))
+                };
                 Ok((
                     r.get::<_, i64>(0)?,
                     [

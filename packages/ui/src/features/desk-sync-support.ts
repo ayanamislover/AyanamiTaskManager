@@ -19,7 +19,7 @@ const DESK_AWAY_CODES: ReadonlySet<string> = new Set([
 /** 主机多久没见到对方就算它不在：它开着时每 4 秒来一次。 */
 export const DESK_PEER_AWAY_MS = 60_000;
 
-export type DeskLampState = "ok" | "connecting" | "error" | "off" | "paused" | "away";
+export type DeskLampState = "ok" | "connecting" | "error" | "off" | "away";
 
 /** 局域网直连时另一台不在：两台轮着用，这是常态，不算出错。经中继的不知道对方在不在。 */
 export function deskPeerAway(
@@ -35,12 +35,9 @@ export function deskPeerAway(
   );
 }
 
-/** 状态灯沿用手机同步那一盏；出站整体暂停单独一种（警示色），对方不在是中性的。 */
+/** 状态灯沿用手机同步那一盏；对方不在是中性的。 */
 export function deskLamp(
-  status: Pick<
-    DeskStatus,
-    "enabled" | "problem" | "paused" | "last" | "link" | "hosting" | "peers"
-  >,
+  status: Pick<DeskStatus, "enabled" | "problem" | "last" | "link" | "hosting" | "peers">,
   i18n: I18n,
 ): { state: DeskLampState; label: string } {
   const { lamp } = i18n.t.deskSync;
@@ -50,7 +47,6 @@ export function deskLamp(
       ? { state: "connecting", label: lamp.waiting }
       : { state: "off", label: lamp.off };
   }
-  if (status.paused) return { state: "paused", label: lamp.paused };
   if (!status.last) return { state: "connecting", label: lamp.connecting };
   if (deskPeerAway(status)) return { state: "away", label: lamp.away };
   return status.last.ok ? { state: "ok", label: lamp.ok } : { state: "error", label: lamp.error };
@@ -67,24 +63,16 @@ export function deskPendingUpload(status: Pick<DeskStatus, "pendingUpload" | "va
 }
 
 /**
- * 这台能不能关：修改都到了、正在传、等对方回来。说不准时（还没同步过、出错、暂停）是 null，不下结论。
+ * 这台能不能关：修改都到了、正在传、等对方回来。说不准时（还没同步过、出错）是 null，不下结论。
  * 主机自己不用回答：东西就存在它这里。
  */
 export function deskDelivery(
   status: Pick<
     DeskStatus,
-    | "enabled"
-    | "hosting"
-    | "link"
-    | "paused"
-    | "last"
-    | "peers"
-    | "pendingUpload"
-    | "vault"
-    | "problem"
+    "enabled" | "hosting" | "link" | "last" | "peers" | "pendingUpload" | "vault" | "problem"
   >,
 ): "delivered" | "sending" | "waiting" | "away" | null {
-  if (!status.enabled || status.hosting || status.paused || status.problem || !status.last) {
+  if (!status.enabled || status.hosting || status.problem || !status.last) {
     return null;
   }
   const pending = deskPendingUpload(status);

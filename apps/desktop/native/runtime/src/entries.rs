@@ -426,7 +426,6 @@ fn start_mobile(
                 dispatch: port,
                 transport,
                 log: Some(log),
-                now: None,
                 device_name,
                 timings: atm_sync::connector::Timings {
                     stop_timeout: mobile::SYNC_STOP_BUDGET,

@@ -73,8 +73,6 @@ pub(crate) struct TxState {
     /// 本连接本事务标过脏的单元 `(project, unit_type, unit_id)`，按第一次出现的顺序。每次 flush 都从事务开始时的
     /// 原始状态按它们整体重算。
     pub units: Vec<(String, String, String)>,
-    /// 暂扣单元留在 `sync_dirty` 里的本连接 rowid（下一次 flush 仍认它们是自己的）。
-    pub kept: Vec<i64>,
     /// 本事务写过 `sync_heads` 的单元：重算前按 `base` 恢复（没有 `base` 的是从没同步过的闭包目标，删掉）。
     pub wrote_heads: HashSet<(String, String)>,
     /// 本事务写过 `sync_acts` 的单元：重算前按 `acts_base` 恢复。
@@ -85,8 +83,6 @@ pub(crate) struct TxState {
     pub rows_added: HashSet<(String, String)>,
     /// 本事务写过发件记录的项目（重算后没有内容的要删掉记录）。
     pub projects: BTreeSet<String>,
-    /// 本事务里发出过 op 或事件的项目（暂扣与否在事务里不变，见 `capture::run` 的检查）。
-    pub published: BTreeSet<String>,
     /// 不经业务行、直接发出的 L 版本（改号让出的是还没物化的条目，§6.7.2）。写入方同时给这个单元插一行
     /// 标脏，好让 flush 运行；计划时这个单元不读业务行，按这里的镜像与 base 发出。
     pub inject: Vec<Inject>,

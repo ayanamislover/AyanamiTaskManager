@@ -12,7 +12,8 @@
 //! 4. 从当前库（读得了的话）取出手机同步与派单的账本（05 §6）：`sync_processed` 取并集、`sync_state.cursor` 保留当前的、
 //!    `dispatch_requests` 取并集、`dispatch_meta` 取较新的水位；当前库读不了就把 `dispatch_meta.lost_before` 设为恢复时刻、
 //!    同步游标置空（走游标救援）。
-//! 5. 在暂存的库上收尾：换新 `instance_epoch`（所有游标失效）、合并账本、把选中的备份登记并固定（A4）。
+//! 5. 在暂存的库上收尾：换新 `instance_epoch`（所有游标失效）、电脑间同步换一条新的流、编号接着当前库往下取、合并账本、
+//!    把选中的备份登记并固定（A4）。
 //! 6. 当前的 `N\data\`（库、`-wal`、`-shm`、附件，整代）移进 `N\quarantine\<generation>-<时刻>-recover\data\`，
 //!    暂存的 `data\` 换进来。两步都按「目标已在就跳过」写，续做是幂等的。
 //! 7. 写下标记 `N\runtime\recovered.json`，删意图与暂存目录。服务下次启动时看到标记（[`settle`]）：给每个项目和知识库
@@ -32,6 +33,7 @@ use crate::publication::{
 };
 use crate::restore::allocate_generation;
 use atm_install_state::is_path_name;
+use atm_sync_protocol::desk::ids::Inc;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -588,6 +590,8 @@ struct Ledgers {
     requests: Vec<RequestRow>,
     requests_since: Option<String>,
     lost_before: Option<String>,
+    /// 各项目的编号取到了哪里：(project_id, name, next_value)。
+    counters: Vec<(String, String, i64)>,
 }
 
 fn harvest(db: &Path, generation: &str) -> Option<Ledgers> {
@@ -635,12 +639,20 @@ fn harvest(db: &Path, generation: &str) -> Option<Ledgers> {
         .optional()
         .ok()?;
     let (requests_since, lost_before) = meta.unwrap_or_default();
+    let counters = c
+        .prepare("SELECT project_id, name, next_value FROM counters")
+        .and_then(|mut st| {
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .ok()?;
     Some(Ledgers {
         processed,
         cursor,
         requests,
         requests_since,
         lost_before,
+        counters,
     })
 }
 
@@ -651,7 +663,7 @@ fn later(a: Option<String>, b: Option<String>) -> Option<String> {
     }
 }
 
-/// 暂存库的收尾：新 instance_epoch、账本、登记并固定选中的备份。
+/// 暂存库的收尾：新 instance_epoch、新的同步流、账本、登记并固定选中的备份。
 fn finish_staged(
     db: &Path,
     c: &Checked,
@@ -663,16 +675,23 @@ fn finish_staged(
     crate::backup::migrate_in_place(db)?;
     let mut conn = Connection::open(db)?;
     let tx = conn.transaction()?;
-    // 这个连接没有钩子：收尾写入如果留下外部修改的证据（`sync_touch`，备份里有范围在捕获时），提交前删掉自己的
-    // 那一行；备份里原本就有的证据留着。
-    let touch_before = crate::sync::touch_mark(&tx)?;
     let epoch = ulid(&tx)?;
     tx.execute(
         "UPDATE app_meta SET instance_epoch = ?1, updated_at = ?2",
         params![epoch, at],
     )?;
+    // 本机在云端的那条流可能已经写到备份之后：换一条新的，恢复后的第一次写入不会占用已经有内容的位置。
+    let inc = Inc::random().ok_or_else(|| std::io::Error::other("no system randomness"))?;
+    tx.execute("UPDATE sync_space SET inc = ?1", [inc.to_string()])?;
     match ledgers {
         Some(l) => {
+            // 备份之后发出去的编号不再发第二次：另一台电脑、提交信息里可能已经在用。
+            for (project, name, next) in &l.counters {
+                tx.execute(
+                    "UPDATE counters SET next_value = max(next_value, ?3) WHERE project_id = ?1 AND name = ?2",
+                    params![project, name, next],
+                )?;
+            }
             // 已处理的手机命令取并集：恢复点之后处理过的命令不能再执行一次。
             let mut next: i64 = tx.query_row(
                 "SELECT coalesce(max(ord), 0) FROM sync_processed",
@@ -750,7 +769,6 @@ fn finish_staged(
             pin_until
         ],
     )?;
-    crate::sync::drop_touch_after(&tx, touch_before)?;
     tx.commit()?;
     drop(conn);
     for suffix in ["-wal", "-shm", "-journal"] {

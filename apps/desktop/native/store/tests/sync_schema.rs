@@ -1,10 +1,8 @@
 //! 多台电脑同步的 schema（WI-02，规格 `docs/multi-device-sync.md` §3、§10.0）：
-//! 迁移文件与生成器一致、触发器与单元清单一致、触发器行为、连接钩子、从 v1 升级（PRE_MIGRATION、不改已有值）、拒绝降级。
+//! 迁移的编号与文本、触发器与单元清单一致、触发器行为、连接钩子、从 v1 升级（PRE_MIGRATION、不改已有值）、拒绝降级。
 
-use atm_store::sync_schema::{
-    self, GENERATED_BEGIN, GENERATED_END, MIGRATION_NAME, Merge, UNITS, generated_section,
-    triggers_sql,
-};
+use atm_store::sync_schema::{self, MIGRATION_NAME, Merge, UNITS};
+use atm_store::vault_schema::VAULT_TABLES;
 use atm_store::{MIGRATIONS, StoreError, open, sync_hooks};
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,7 +70,7 @@ fn clear(c: &Connection) {
 // ---------- 迁移文件 ----------
 
 #[test]
-fn the_migration_is_the_next_number_and_its_triggers_are_generated() {
+fn the_sync_migration_is_number_2_and_the_numbers_have_no_gaps() {
     // 同步迁移之后可以再有别的迁移（远端会话只读是 3，密钥库阶段 A 是 4）：按名字找，编号整体不留空。
     let m = MIGRATIONS
         .iter()
@@ -92,37 +90,6 @@ fn the_migration_is_the_next_number_and_its_triggers_are_generated() {
     let on_disk = std::fs::read_to_string(&file).unwrap();
     assert_eq!(on_disk, m.sql, "{} is the compiled-in text", file.display());
     assert!(!m.sql.contains('\r'), "LF only");
-    assert_eq!(m.sql.matches(GENERATED_BEGIN).count(), 1);
-    assert_eq!(m.sql.matches(GENERATED_END).count(), 1);
-    assert_eq!(
-        generated_section(m.sql),
-        Some(triggers_sql().as_str()),
-        "the trigger section differs from the generator: run `cargo run -p atm-store --example gen_sync_triggers`"
-    );
-    // 生成段以外没有手写的触发器。
-    let outside = m.sql.replace(generated_section(m.sql).unwrap(), "");
-    assert!(
-        !outside.contains("CREATE TRIGGER"),
-        "triggers are generated only"
-    );
-    assert_eq!(sync_schema::migration_sql(), m.sql);
-}
-
-#[test]
-fn a_tampered_generated_section_is_detected() {
-    // 阳性对照：改掉生成段里的一列，比对必须失败。
-    let m = MIGRATIONS
-        .iter()
-        .find(|m| m.name == MIGRATION_NAME)
-        .unwrap();
-    let tampered = m.sql.replacen(
-        "OLD.status IS NOT NEW.status",
-        "OLD.status IS NOT OLD.status",
-        1,
-    );
-    assert_ne!(generated_section(&tampered), Some(triggers_sql().as_str()));
-    let missing = m.sql.replacen(GENERATED_END, "", 1);
-    assert_eq!(generated_section(&missing), None);
 }
 
 /// 远端会话守卫（评审 min-r3）：在多机同步迁移之后的那条迁移里，文本与 `REMOTE_SESSION_GUARD` 逐字一致，
@@ -195,8 +162,9 @@ fn a_remote_session_is_read_only_outside_the_applier_while_its_project_syncs() {
 
 // ---------- 触发器与清单一致（守卫②的 schema 侧） ----------
 
+/// 库里的同步触发器：名字 → (表, SQL)。没有代码再读的 `sync_touch_*` 不算。
 fn trigger_sql(c: &Connection) -> BTreeMap<String, (String, String)> {
-    c.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sync\\_%' ESCAPE '\\'")
+    c.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sync\\_%' ESCAPE '\\' AND name NOT LIKE 'sync\\_touch\\_%' ESCAPE '\\'")
         .unwrap()
         .query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))
         .unwrap()
@@ -220,37 +188,6 @@ fn update_of(sql: &str) -> BTreeSet<String> {
     sql[start..end].split(", ").map(str::to_string).collect()
 }
 
-/// 一张表属于哪一类（评审 R7-P1-03 的前提守卫）：`Watched` 的表被外部修改的证据触发器整表覆盖；`Machinery` 是同步
-/// 机制自身的表（外部改它们不在支持范围）；`Fts` 是全文索引（虚表上不能建触发器，内容由被覆盖的表派生，发件与
-/// 手机快照不读它）。都不是就是 `None`：新加的表必须先归类。
-#[derive(Debug, PartialEq, Eq)]
-enum Class {
-    Watched,
-    Machinery,
-    Fts,
-    /// 本机专用、不出站（`sync_schema::LOCAL_ONLY`，例如密钥库）。
-    LocalOnly,
-}
-
-fn classify(table: &str) -> Option<Class> {
-    if atm_store::sync_schema::WATCHED.contains(&table)
-        || atm_store::sync_schema::WATCHED_LATER.contains(&table)
-    {
-        Some(Class::Watched)
-    } else if atm_store::sync_schema::LOCAL_ONLY.contains(&table) {
-        Some(Class::LocalOnly)
-    } else if table.starts_with("sync_")
-        || table == "schema_migrations"
-        || table.starts_with("sqlite_")
-    {
-        Some(Class::Machinery)
-    } else if table.ends_with("_fts") || table.contains("_fts_") {
-        Some(Class::Fts)
-    } else {
-        None
-    }
-}
-
 /// 密钥库上云的桥（`sync/src/desk_vault.rs`）里不能出现的写法：LK 与明文只在密钥库服务与 `atm_vault` 里。
 const BRIDGE_NEVER: &[&str] = &[
     "open_item",
@@ -264,76 +201,12 @@ const BRIDGE_NEVER: &[&str] = &[
     "atm_vault",
 ];
 
-/// 评审 R7-P1-03：「没有证据就没有外部修改」这条前提的守卫。发件（镜像、闭包、事件、派生值）与手机快照、回执读的
-/// 任何表、任何列，都在库里某张表上；库里每一张表要么被证据触发器整表覆盖（插入、任何列的更新、删除各一个，
-/// 且真的建在库里），要么是同步机制自身或全文索引。新加一张表不归类即红。
+/// 密钥库的表不出站：不是复制单元，出站读取路径不提它们（也不提 `vault_`）。唯一的例外是密钥库上云的桥
+/// （ATM-D-797）：它经密钥库服务拿 VK 密文，可以叫 `vault_` 开头的服务方法，但同样不提这些表名，也不碰 LK 与明文的
+/// 接口。
 #[test]
-fn every_table_is_covered_by_the_external_change_evidence() {
-    let d = dir("touch-cover");
-    let c = open(&d.join("atm.sqlite")).unwrap();
-    let tables: Vec<String> = c
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    let triggers: BTreeSet<String> = c
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    let mut unclassified = Vec::new();
-    for t in &tables {
-        match classify(t) {
-            Some(Class::Watched) => {
-                for suffix in ["ai", "au", "ad"] {
-                    let name = format!("sync_touch_{t}_{suffix}");
-                    assert!(triggers.contains(&name), "{name}");
-                }
-            }
-            Some(_) => {}
-            None => unclassified.push(t.clone()),
-        }
-    }
-    assert!(
-        unclassified.is_empty(),
-        "classify these tables: {unclassified:?}"
-    );
-    // 后来的表：证据触发器逐字出现在建它的迁移里。
-    for t in atm_store::sync_schema::WATCHED_LATER {
-        let later = atm_store::sync_schema::later_triggers_sql(t);
-        assert!(MIGRATIONS.iter().any(|m| m.sql.contains(&later)), "{t}");
-    }
-    // 清单里的表都真的存在、没有重复。
-    let all: BTreeSet<&str> = tables.iter().map(String::as_str).collect();
-    let watched: BTreeSet<&str> = atm_store::sync_schema::WATCHED.iter().copied().collect();
-    assert_eq!(watched.len(), atm_store::sync_schema::WATCHED.len());
-    assert!(
-        watched.is_subset(&all),
-        "{:?}",
-        watched.difference(&all).collect::<Vec<_>>()
-    );
-    // 全文索引确实是虚表或它的影子表（不是名字碰巧带 `_fts` 的普通表）。
-    for t in tables.iter().filter(|t| classify(t) == Some(Class::Fts)) {
-        let base = t.split("_fts").next().unwrap();
-        let virtual_table = format!("{base}_fts");
-        let sql: String = c
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE name = ?1",
-                [&virtual_table],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(sql.starts_with("CREATE VIRTUAL TABLE"), "{t}: {sql}");
-    }
-    // 本机专用的表不在捕获里，也不出站：不在 WATCHED、UNITS 里，出站读取路径不提它们（也不提 `vault_`）。
-    // 唯一的例外是密钥库上云的桥（ATM-D-797）：它经密钥库服务拿 VK 密文，可以叫 `vault_` 开头的服务方法，但同样
-    // 不提这些表名，也不碰 LK 与明文的接口。
-    for t in atm_store::sync_schema::LOCAL_ONLY {
-        assert!(!atm_store::sync_schema::WATCHED.contains(t), "{t}");
+fn vault_tables_never_leave_through_sync() {
+    for t in VAULT_TABLES {
         assert!(UNITS.iter().all(|u| u.table != *t), "{t}");
     }
     let native = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -348,18 +221,12 @@ fn every_table_is_covered_by_the_external_change_evidence() {
     ] {
         for f in rust_files(&native.join(dir)) {
             let text = std::fs::read_to_string(&f).unwrap();
-            let words: Vec<&str> = if f == bridge {
-                atm_store::sync_schema::LOCAL_ONLY
-                    .iter()
-                    .copied()
-                    .chain(BRIDGE_NEVER.iter().copied())
-                    .collect()
+            let extra = if f == bridge {
+                BRIDGE_NEVER
             } else {
-                std::iter::once("vault_")
-                    .chain(atm_store::sync_schema::LOCAL_ONLY.iter().copied())
-                    .collect()
+                &["vault_"]
             };
-            for word in words {
+            for word in VAULT_TABLES.iter().chain(extra) {
                 if text.contains(word) {
                     mentions.push(format!("{}: {word}", f.display()));
                 }
@@ -368,16 +235,8 @@ fn every_table_is_covered_by_the_external_change_evidence() {
     }
     assert!(
         mentions.is_empty(),
-        "outbound read paths mention local-only tables: {mentions:#?}"
+        "outbound read paths mention vault tables: {mentions:#?}"
     );
-    // 阳性对照：一张新表、一张名字像同步表以外的表都归不了类；`vault_` 的表也要逐表登记。
-    assert_eq!(
-        classify("vault_entries"),
-        None,
-        "vault tables are listed one by one"
-    );
-    assert_eq!(classify("work_item_notes"), None);
-    assert_eq!(classify("sync_touch"), Some(Class::Machinery));
 }
 
 #[test]
@@ -453,14 +312,12 @@ fn every_replicated_column_is_watched_and_no_other_column_is() {
             assert!(!cols.contains(never), "{table}.{never} is not replicated");
         }
     }
-    // 生成的触发器正好是清单里的这些，加 slug 守卫，再加迁移 0003 的两个远端会话守卫（评审 min-r3）。
+    // 触发器正好是清单里的这些，加 slug 守卫，再加迁移 0003 的两个远端会话守卫（评审 min-r3）。
     let expected: usize = UNITS
         .iter()
         .map(|u| 1 + usize::from(!u.watch.is_empty()) + usize::from(u.delete))
         .sum::<usize>()
         + 1
-        + 3 * atm_store::sync_schema::WATCHED.len()
-        + 3 * atm_store::sync_schema::WATCHED_LATER.len()
         + 2;
     assert_eq!(triggers.len(), expected);
     assert!(triggers.contains_key("sync_kb_slug_bu"));
@@ -985,7 +842,7 @@ fn a_database_from_a_newer_build_is_refused_untouched() {
     );
 }
 
-/// 规格 §4 的逐列清单，**独立抄写、冻结**在这里（不从 `UNITS` 推出）：清单或生成器改了而规格没改时这里变红
+/// 规格 §4 的逐列清单，**独立抄写、冻结**在这里（不从 `UNITS` 推出）：清单改了而规格没改时这里变红
 /// （评审第 1 轮 P2-02）。`pu` 是「全部列（`project_id` 除外）」，按表结构核对；`kb` 的镜像另行组成，不在这里。
 const SPEC_SECTION_4: &[(&str, &str, &[&str])] = &[
     ("prj", "projects", &["name", "description"]),

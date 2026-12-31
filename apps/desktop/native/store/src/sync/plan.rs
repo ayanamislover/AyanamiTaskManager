@@ -1,6 +1,5 @@
 //! flush 的计划（§6.1.2）：只读地算出本事务要发的每个单元——op 与要写的原始状态，展开引用闭包与同行组；
-//! 由 [`super::capture`] 落库。暂扣（外部直接改过的项目整体不发，评审 R3）在 capture 里按项目决定，被暂扣的
-//! 项目根本不进计划。
+//! 由 [`super::capture`] 落库。
 
 use atm_sync_protocol::desk::ids::{Hlc, Rev};
 use atm_sync_protocol::desk::record::{Body, Op, OpKind, Row};
@@ -432,9 +431,9 @@ impl<'c> Planner<'c> {
             None => (None, false),
         };
         let mirror = row.map(|r| r.mirror);
-        // 只有关系边会被硬删（§4）：别的 L 单元标了脏、行却不在，是内部不变量被破坏，不发墓碑（WI-03 交接，WI-04）。
+        // 墓碑只有关系边有（§4）：别的 L 单元标了脏、行却被外部工具删掉了，没有内容可发。
         if mirror.is_none() && unit.code != "rel" {
-            return Err(internal("SYNC_ROW_MISSING", key.to_owned()));
+            return Ok(None);
         }
         let mv = mirror.clone().map(Value::Object);
         let dg = unit_digest(unit.code, id, mv.as_ref()).map_err(protocol)?;

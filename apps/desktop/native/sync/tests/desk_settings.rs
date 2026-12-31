@@ -1,7 +1,6 @@
 //! 设置页「多台电脑」用到的入口（ADR-019 WI-11 最小，ATM-D-796）：开启时复用手机同步保存的中继、状态里给界面的
-//! 字段（本机名、中继是否就绪、最近一轮的时间与结果）、出站整体暂停（ATM-D-794）后的「继续同步」（按当前内容作为新
-//! 修改发出，重叠的修改按合并规则取较新、另一版进冲突记录，ATM-D-796）；加入的应答丢了能重试、改名后能重新加入
-//! （R1-2、R2-4）；退出等界面发起的同步结束（R1-3）。
+//! 字段（本机名、中继是否就绪、最近一轮的时间与结果）；库外直接改的下一轮发出，重叠的修改取较新、另一版进冲突记录；
+//! 整库恢复之后接着同步；加入的应答丢了能重试、改名后能重新加入（R1-2、R2-4）；退出等界面发起的同步结束（R1-3）。
 
 mod support;
 
@@ -75,10 +74,6 @@ fn enabling_reuses_the_phone_relay_and_status_feeds_the_settings_page() {
         da.enable_with_saved_relay(&agent(), None),
         Err(Failure::Domain(e)) if e.code == ErrorCode::USER_AUTHORIZATION_REQUIRED
     ));
-    assert!(matches!(
-        da.resume(&agent()),
-        Err(Failure::Domain(e)) if e.code == ErrorCode::USER_AUTHORIZATION_REQUIRED
-    ));
 
     save_phone_relay(&a);
     assert_eq!(da.status(&user()).unwrap()["relayReady"], true);
@@ -145,122 +140,176 @@ fn conflicts_holding(w: &World, needle: &str) -> Vec<String> {
         .unwrap()
 }
 
-/// 「继续同步」（ATM-D-794）：库外改了一个同步中的任务，出站整体暂停、另一台收不到；暂停期间 ATM 又新建了一个任务。
-/// 用户点「继续同步」后按当前内容发出：另一台拿到库外改的标题和新建的任务，暂停解除。之后照常双向同步。
-#[test]
-fn resuming_publishes_what_was_held_and_lifts_the_pause() {
-    let relay = MemoryRelay::new(false);
-    let a = world("desk-settings-resume-a", &[("PA", "PA", true)]);
-    let b = world("desk-settings-resume-b", &[]);
-    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
+/// 两台电脑：A 开启同步，B 加入；A 的项目 PA 里有一个任务（标题「原来的标题」）。返回 `(A, B, 任务键)`。
+fn paired(name: &str, relay: &MemoryRelay) -> (World, World, String) {
+    let a = world(&format!("{name}-a"), &[("PA", "PA", true)]);
+    let b = world(&format!("{name}-b"), &[]);
     let key = a.seed_task("PA", "原来的标题");
-    let code = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap()["pairingCode"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    db.join(&user(), &code, None).unwrap();
+    let on = manual(&a, relay, "台式机").enable(&user(), RELAY_URL, TOKEN, None);
+    let code = on.unwrap()["pairingCode"].as_str().unwrap().to_owned();
+    manual(&b, relay, "笔记本")
+        .join(&user(), &code, None)
+        .unwrap();
     assert_eq!(title_of(&b, &key), "原来的标题");
+    (a, b, key)
+}
 
-    // 没有暂停时点「继续同步」什么都不改。
-    let idle = da.resume(&user()).unwrap();
-    assert_eq!(
-        (idle["republished"].clone(), idle["paused"].clone()),
-        (0.into(), false.into())
-    );
-
-    rusqlite::Connection::open(a.dir.join("atm.sqlite"))
+/// 别的程序直接改库：把 PA 的全部任务改成这个标题。
+fn retitle_outside(w: &World, title: &str) {
+    rusqlite::Connection::open(w.dir.join("atm.sqlite"))
         .unwrap()
         .execute(
-            "UPDATE work_items SET title = '库外改的标题' WHERE project_id = 'PA'",
-            [],
+            "UPDATE work_items SET title = ?1 WHERE project_id = 'PA'",
+            [title],
         )
         .unwrap();
-    let fresh = a.seed_task("PA", "暂停期间新建的任务");
-    let held = da.sync_now(&user()).unwrap();
-    assert!(held.paused && held.uploaded == 0, "{held:?}");
-    assert_eq!(da.status(&user()).unwrap()["paused"], true);
-    db.sync_now(&user()).unwrap();
-    assert_eq!(
-        title_of(&b, &key),
-        "原来的标题",
-        "nothing left while paused"
-    );
+}
 
-    let resumed = da.resume(&user()).unwrap();
-    assert!(resumed["republished"].as_u64().unwrap() >= 2, "{resumed}");
-    assert_eq!(resumed["paused"], false, "{resumed}");
-    assert_eq!(resumed["round"]["ok"], true, "{resumed}");
-    assert_eq!(da.status(&user()).unwrap()["paused"], false);
+fn retitle(w: &World, key: &str, title: &str) {
+    let version = w.task("PA", key)["version"].as_i64().unwrap();
+    let target = Target::new("PA", None, format!("op-{key}-{title}"));
+    let mut item = PatchItem::new(key, Operation::Edit).version(version);
+    item.edit.title = Some(title.into());
+    w.service
+        .patch_work_items(&user(), &target, vec![item])
+        .unwrap();
+}
+
+/// 库外直接改的标题：下一轮自己发出去，另一台拿到，再下一轮没有东西可传。中继连不上时它也已经算在待上传里。
+#[test]
+fn an_outside_edit_goes_out_in_the_next_round() {
+    let relay = MemoryRelay::new(false);
+    let (a, b, key) = paired("desk-settings-outside", &relay);
+    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
+    retitle_outside(&a, "库外改的标题");
+    relay
+        .state()
+        .faults
+        .push(("GET", "roster".into(), 503, "INTERNAL".into()));
+    da.sync_now(&user()).unwrap_err();
+    assert_eq!(da.status(&user()).unwrap()["pendingUpload"], 1);
+
+    assert_eq!(da.sync_now(&user()).unwrap().uploaded, 1);
     db.sync_now(&user()).unwrap();
     assert_eq!(title_of(&b, &key), "库外改的标题");
-    assert_eq!(title_of(&b, &fresh), "暂停期间新建的任务");
+    assert_eq!(da.sync_now(&user()).unwrap().uploaded, 0);
+}
 
-    let later = a.seed_task("PA", "继续同步之后建的任务");
+/// 一轮正跑着（第一个请求还没答）时库外改了标题，这一轮又拉到另一台对同一个任务的修改：应用之前先收走，两边最终都是
+/// 较新的库外那一版，另一台的那一版进冲突记录。
+#[test]
+fn an_outside_edit_made_during_a_round_is_merged_not_overwritten() {
+    let relay = MemoryRelay::new(false);
+    let (a, b, key) = paired("desk-settings-during", &relay);
+    let faulty = Faulty::new(&relay);
+    let (da, db) = (over(&a, &faulty, "台式机"), manual(&b, &relay, "笔记本"));
+    describe(&b, &key, "B 写的描述");
+    db.sync_now(&user()).unwrap();
+
+    faulty.hold.armed.store(true, Ordering::SeqCst);
+    std::thread::scope(|s| {
+        let round = s.spawn(|| da.sync_now(&user()));
+        faulty.hold.wait_until_entered();
+        retitle_outside(&a, "库外改的标题");
+        faulty.hold.release();
+        assert_eq!(round.join().unwrap().unwrap().applied, 1);
+    });
     da.sync_now(&user()).unwrap();
     db.sync_now(&user()).unwrap();
-    assert_eq!(title_of(&b, &later), "继续同步之后建的任务");
+    for w in [&a, &b] {
+        assert_eq!(title_of(w, &key), "库外改的标题");
+        assert_eq!(conflicts_holding(w, "B 写的描述"), ["MERGE"]);
+    }
 }
 
-/// 退出之后（范围已关）库外又改了库：「继续同步」只清掉暂停记录，不重新捕获，手机同步的出口不再被挡住。
+/// 库退回去过（断电丢了最后几次写入），第一轮只补回来一半就断了网，断着的时候本机又写了东西：本机的写入改走一条新的
+/// 流，不会占掉还没补完的那几条的位置，两边最后都齐。
 #[test]
-fn resuming_after_leaving_only_clears_the_pause() {
+fn writing_while_the_lost_records_are_only_half_back_loses_nothing() {
     let relay = MemoryRelay::new(false);
-    let a = world("desk-settings-resume-left", &[("PA", "PA", true)]);
+    let (a, b, key) = paired("desk-settings-half", &relay);
+    let backup = a.backup();
     let da = manual(&a, &relay, "台式机");
-    a.seed_task("PA", "任务");
-    da.enable(&user(), RELAY_URL, TOKEN, None).unwrap();
-    let raw = rusqlite::Connection::open(a.dir.join("atm.sqlite")).unwrap();
-    raw.execute(
-        "UPDATE work_items SET title = '库外' WHERE project_id = 'PA'",
-        [],
-    )
-    .unwrap();
-    da.leave(&user()).unwrap();
-    assert_eq!(da.status(&user()).unwrap()["paused"], true);
-    let outbox = |sql: &str| raw.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
-    let sent = outbox("SELECT count(*) FROM sync_outbox");
-    let resumed = da.resume(&user()).unwrap();
-    assert_eq!(resumed["republished"], 0, "{resumed}");
-    assert_eq!(resumed["paused"], false, "{resumed}");
-    assert_eq!(resumed["round"], Value::Null, "{resumed}");
-    assert_eq!(outbox("SELECT count(*) FROM sync_outbox"), sent);
-    assert_eq!(outbox("SELECT count(*) FROM sync_dirty"), 0);
+    let batches = |relay: &MemoryRelay| -> Vec<String> {
+        let state = relay.state();
+        state
+            .docs
+            .keys()
+            .filter(|k| k.contains("/b/"))
+            .cloned()
+            .collect()
+    };
+    let second = a.seed_task("PA", "第二个");
+    da.sync_now(&user()).unwrap();
+    let before = batches(&relay);
+    let third = a.seed_task("PA", "第三个");
+    da.sync_now(&user()).unwrap();
+    let last = batches(&relay);
+    let last = last.iter().find(|k| !before.contains(k)).unwrap();
+    drop(da);
+
+    let a = a.restore(&backup);
+    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
+    relay
+        .state()
+        .faults
+        .push(("GET", last.clone(), 503, "INTERNAL".into()));
+    da.sync_now(&user()).unwrap_err();
+    retitle(&a, &key, "断着网时改的标题");
+    for d in [&da, &db, &da] {
+        let r = d.sync_now(&user()).unwrap();
+        assert_eq!((r.staged, r.failed), (0, 0), "{r:?}");
+    }
+    for w in [&a, &b] {
+        assert_eq!(title_of(w, &key), "断着网时改的标题");
+        assert_eq!(title_of(w, &second), "第二个");
+        assert_eq!(title_of(w, &third), "第三个");
+    }
 }
 
-/// R2-3：在空间里、却读不出同步密钥时，「继续同步」直接拒绝（`DESK_CREDENTIALS_MISSING`），暂停原样保留：
-/// 标脏、外部修改证据、发件表、头版本、业务行都不动。
+/// 整库恢复之后、第一轮之前又写了东西：不会撞上本机恢复之前已经传上去的那些位置（`DESK_STREAM_TAKEN`），新建的任务也
+/// 不会拿到备份之后已经用过的编号。备份之后的任务补回来，恢复之后写的到另一台。
 #[test]
-fn resuming_without_the_keys_is_refused_and_keeps_the_pause() {
+fn a_write_between_a_whole_store_recovery_and_the_first_round_loses_nothing() {
     let relay = MemoryRelay::new(false);
-    let a = world("desk-settings-resume-nokeys", &[("PA", "PA", true)]);
-    let da = manual(&a, &relay, "台式机");
-    let key = a.seed_task("PA", "原来的标题");
-    da.enable(&user(), RELAY_URL, TOKEN, None).unwrap();
+    let (a, b, key) = paired("desk-settings-recover", &relay);
+    let backup = a.whole_backup();
+    let later = a.seed_task("PA", "备份之后建的任务");
+    manual(&a, &relay, "台式机").sync_now(&user()).unwrap();
+
+    let a = a.recover(&backup);
+    assert_eq!(a.task_keys("PA"), std::slice::from_ref(&key));
+    retitle(&a, &key, "恢复之后改的标题");
+    let fresh = a.seed_task("PA", "恢复之后建的任务");
+    assert_ne!(fresh, later);
+    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
+    for d in [&da, &db] {
+        let r = d.sync_now(&user()).unwrap();
+        assert_eq!((r.staged, r.failed), (0, 0), "{r:?}");
+    }
+    for w in [&a, &b] {
+        assert_eq!(title_of(w, &key), "恢复之后改的标题");
+        assert_eq!(title_of(w, &later), "备份之后建的任务");
+        assert_eq!(title_of(w, &fresh), "恢复之后建的任务");
+    }
+}
+
+/// 库外删掉了一个同步过的任务，另一台又在它下面建子任务：应用不了的那几条算在「等待中的修改」里，不会一切正常的样子。
+#[test]
+fn a_record_that_cannot_be_applied_is_counted_as_waiting() {
+    let relay = MemoryRelay::new(false);
+    let (a, b, key) = paired("desk-settings-stuck", &relay);
+    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
     rusqlite::Connection::open(a.dir.join("atm.sqlite"))
         .unwrap()
-        .execute(
-            "UPDATE work_items SET title = '库外' WHERE project_id = 'PA'",
-            [],
-        )
+        .execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM work_items WHERE project_id = 'PA'")
         .unwrap();
-    da.stop();
-    std::fs::remove_file(a.dir.join("sync").join("secrets.dpapi.json")).unwrap();
-    let state = |w: &World| {
-        [
-            "SELECT count(*) FROM sync_dirty",
-            "SELECT count(*) FROM sync_touch",
-            "SELECT count(*) FROM sync_outbox",
-            "SELECT count(*) FROM sync_conflicts",
-            "SELECT count(*) FROM sync_heads",
-        ]
-        .map(|sql| scalar(w, sql))
-    };
-    let before = state(&a);
-    assert!(before[0] > 0 && before[1] > 0, "{before:?}");
-    assert_eq!(command_code(da.resume(&user())), "DESK_CREDENTIALS_MISSING");
-    assert_eq!(state(&a), before);
-    assert_eq!(da.status(&user()).unwrap()["paused"], true);
-    assert_eq!(title_of(&a, &key), "库外");
+    b.seed_under("PA", Some(&key), "子任务");
+    db.sync_now(&user()).unwrap();
+    let r = da.sync_now(&user()).unwrap();
+    assert_eq!((r.applied, r.failed), (0, 1), "{r:?}");
+    assert_eq!(r.staged, 1);
+    assert_eq!(da.status(&user()).unwrap()["staged"], 1);
 }
 
 // ---------- 评审 min-WI11-r1 ----------
@@ -282,6 +331,18 @@ struct Hold {
 }
 
 impl Hold {
+    /// 等到有一个请求卡在这里。
+    fn wait_until_entered(&self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !self.entered.load(Ordering::SeqCst) {
+            if std::time::Instant::now() > deadline {
+                self.release();
+                panic!("no request reached the relay");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn release(&self) {
         self.armed.store(false, Ordering::SeqCst);
         *self.open.lock().unwrap() = true;
@@ -352,50 +413,25 @@ fn description_of(w: &World, key: &str) -> String {
         .to_owned()
 }
 
-fn scalar(w: &World, sql: &str) -> i64 {
-    w.service
-        .store()
-        .read(|tx| tx.query_row(sql, [], |r| r.get::<_, i64>(0)))
-        .unwrap()
-}
-
-/// R1-1 的完整顺序（按 ATM-D-796 重新判定为非阻塞，这里核对合并规则确实兜住）：A 暂停（库外改了标题）→ B 改了
-/// 同一个任务的描述（标题与描述同在 `wic` 单元）并上传 → A 继续同步（按当前内容作为新修改发出）→ 双方再同步。
-/// 两边最终一致，取较新的那一版（A 继续同步时发出的）；被盖掉的 B 那一版在两边的 `sync_conflicts` 里，没有静默丢失。
+/// 两台改了同一个任务：A 库外改了标题，B 随后改了描述（同在 `wic` 单元）并先上传。A 的那一处在它的下一轮发出，是较新的
+/// 一版：两边最终都取它，被盖掉的 B 那一版在两边的 `sync_conflicts` 里，没有静默丢失。
 #[test]
 fn overlapping_edits_keep_the_newer_and_record_the_other_as_a_conflict() {
     let relay = MemoryRelay::new(false);
-    let a = world("desk-settings-r1-1-a", &[("PA", "PA", true)]);
-    let b = world("desk-settings-r1-1-b", &[]);
+    let (a, b, key) = paired("desk-settings-r1-1", &relay);
     let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
-    let key = a.seed_task("PA", "原来的标题");
-    let code = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap()["pairingCode"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    db.join(&user(), &code, None).unwrap();
-
-    rusqlite::Connection::open(a.dir.join("atm.sqlite"))
-        .unwrap()
-        .execute(
-            "UPDATE work_items SET title = '库外改的标题' WHERE project_id = 'PA'",
-            [],
-        )
-        .unwrap();
+    retitle_outside(&a, "库外改的标题");
     describe(&b, &key, "B 写的描述");
-    db.sync_now(&user()).unwrap();
-
-    let resumed = da.resume(&user()).unwrap();
-    assert_eq!(resumed["paused"], false, "{resumed}");
-    db.sync_now(&user()).unwrap();
-    da.sync_now(&user()).unwrap();
+    for d in [&db, &da, &db, &da] {
+        d.sync_now(&user()).unwrap();
+    }
 
     let final_of = |w: &World| (title_of(w, &key), description_of(w, &key));
     assert_eq!(final_of(&a), final_of(&b), "both computers agree");
     assert_eq!(
         final_of(&a),
         ("库外改的标题".to_owned(), String::new()),
-        "the newer version (sent by resume) wins"
+        "the newer version wins"
     );
     for (w, who) in [(&a, "A"), (&b, "B")] {
         assert_eq!(
@@ -482,14 +518,7 @@ fn leaving_waits_for_a_manual_sync_in_flight() {
         let da = da.clone();
         std::thread::spawn(move || da.sync_now(&user()))
     };
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !faulty.hold.entered.load(Ordering::SeqCst) {
-        if std::time::Instant::now() > deadline {
-            faulty.hold.release();
-            panic!("the manual sync never reached the relay");
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    faulty.hold.wait_until_entered();
     let (done, left) = std::sync::mpsc::channel();
     let leaving = {
         let da = da.clone();

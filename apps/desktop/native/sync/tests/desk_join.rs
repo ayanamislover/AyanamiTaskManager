@@ -112,11 +112,6 @@ fn a_second_computer_joins_relays_work_both_ways_and_leaves() {
         b.service.ui_project(&user(), "PA").unwrap()["name"],
         "项目 PA"
     );
-    assert!(
-        !b.service
-            .sync_paused(&atm_sync::snapshot::reader())
-            .unwrap()
-    );
 
     // B 接着做完；A 的轮询拿到。A 新建一个；B 的轮询拿到。
     let on_b = b.task_keys("PA")[0].clone();
@@ -187,15 +182,6 @@ fn agents_cannot_reach_any_entry_and_status_holds_no_secret() {
     ));
 }
 
-fn puts(relay: &MemoryRelay) -> usize {
-    relay
-        .state()
-        .requests
-        .iter()
-        .filter(|r| r.method == "PUT")
-        .count()
-}
-
 fn new_project(w: &World, code: &str, name: &str) {
     let mut r = atm_service::project::CreateProjectRequest::new(name);
     r.code = Some(code.into());
@@ -233,7 +219,6 @@ fn a_project_created_after_enabling_reaches_the_other_computer() {
 }
 
 /// 评审 min-r1 R1-4：开启时项目清单第一次没写成（中继报错），开启照样返回配对码；之后的一轮补写上，B 照常拿到。
-/// 出站暂停期间补齐一个请求都不发，解除后下一轮补上。
 #[test]
 fn a_manifest_that_failed_once_is_written_by_the_next_round() {
     let relay = MemoryRelay::new(false);
@@ -259,32 +244,6 @@ fn a_manifest_that_failed_once_is_written_by_the_next_round() {
         has_project(&b, "PA"),
         "the manifest was written by the next round"
     );
-
-    // 暂停期间：建了新项目，补齐不发请求；解除后下一轮补上。
-    let db_path = a.dir.join("atm.sqlite");
-    rusqlite::Connection::open(&db_path)
-        .unwrap()
-        .execute(
-            "INSERT INTO sync_dirty (project_id, unit_type, unit_id) VALUES ('PA', 'wic', '\"X\"')",
-            [],
-        )
-        .unwrap();
-    new_project(&a, "LATE", "暂停期间建的项目");
-    let before = puts(&relay);
-    let r = da.sync_now(&user()).unwrap();
-    assert!(r.paused && r.subscribed == 0, "{r:?}");
-    assert_eq!(
-        puts(&relay),
-        before,
-        "not a single write request while paused"
-    );
-    rusqlite::Connection::open(&db_path)
-        .unwrap()
-        .execute("DELETE FROM sync_dirty", [])
-        .unwrap();
-    assert_eq!(da.sync_now(&user()).unwrap().subscribed, 1);
-    db.sync_now(&user()).unwrap();
-    assert!(has_project(&b, "LATE"));
 }
 
 /// 跳过的 `代码 原因`，排好序（云端清单的列出顺序不固定）。
@@ -453,11 +412,10 @@ fn a_synced_project_cannot_be_purged_and_a_purged_one_is_not_rebuilt() {
     let joined = db.join(&user(), &code, None).unwrap();
     assert_eq!(joined["projects"], serde_json::json!(["PA"]), "{joined}");
     assert_eq!(skipped(&joined), ["PB SAME_ID_LOCAL"]);
-    // 移入垃圾箱（测试世界没有备份目录，走不了生命周期入口，直接改库）。库外的修改留下的标脏与触碰记录会让出站
-    // 整体暂停，一并清掉，后面的同步轮次才是真的在跑（下面每轮都断言没暂停）。
+    // 移入垃圾箱（测试世界没有备份目录，走不了生命周期入口，直接改库）。
     rusqlite::Connection::open(b.dir.join("atm.sqlite"))
         .unwrap()
-        .execute_batch("UPDATE projects SET lifecycle = 'TRASHED'; DELETE FROM sync_dirty; DELETE FROM sync_touch;")
+        .execute("UPDATE projects SET lifecycle = 'TRASHED'", [])
         .unwrap();
     let version = |p: &str| {
         scalar(
@@ -482,8 +440,7 @@ fn a_synced_project_cannot_be_purged_and_a_purged_one_is_not_rebuilt() {
     assert!(!has_project(&b, "PB"));
     for _ in 0..2 {
         da.sync_now(&user()).unwrap();
-        let r = db.sync_now(&user()).unwrap();
-        assert!(!r.paused, "{r:?}");
+        db.sync_now(&user()).unwrap();
     }
     assert!(!has_project(&b, "PB"), "the purged project is not rebuilt");
 }

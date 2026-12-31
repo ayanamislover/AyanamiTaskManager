@@ -11,7 +11,6 @@ export const deskSync = {
     away: "对方不在线",
     connecting: "连接中",
     error: "出错",
-    paused: "已暂停",
   },
   hostWithout: "这个 ATM 宿主没有启用多台电脑同步。",
   loadFailed: "同步状态没能读出来，暂时无法显示或修改。",
@@ -70,8 +69,6 @@ export const deskSync = {
     syncing: "正在同步",
     pairing: "获取配对码",
     leave: "退出同步",
-    resume: "继续同步",
-    resuming: "正在继续",
   },
   facts: {
     machine: "本机",
@@ -121,9 +118,6 @@ export const deskSync = {
   credentialsMissing: "这台电脑在同步空间里，但找不到同步密钥，暂时无法同步",
   credentialsMissingTip:
     "通常是恢复过一份开着同步的整库备份，密钥文件没跟着回来。先退出同步再重新连接，本机数据会原样保留。",
-  paused: "检测到库被外部修改，已暂停上传",
-  pausedTip:
-    "继续同步会把本机当前内容作为新修改发出；与另一台电脑重叠的修改按较新的为准，另一版保留在冲突记录里。",
   projects: {
     title: "同步中的项目",
     empty: "还没有项目在同步",
@@ -173,7 +167,6 @@ export const deskSync = {
     joined: "已加入同步",
     left: "已退出同步",
     synced: "同步完成",
-    resumed: "已继续同步",
   },
   copyFailed: (message: string) => `复制失败：${message}`,
 };

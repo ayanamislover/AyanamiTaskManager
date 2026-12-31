@@ -233,7 +233,7 @@ pub(crate) fn write(
     let shell = len(&empty_record(&hlc, &ltx, space.level)?.to_json())?;
     let drafts = split(groups, events, shell)?;
     if drafts.is_empty() {
-        // 重算后这个项目没有要发的了（全部暂扣，或改回了原值）：撤掉本事务先前写的记录，流的水位退回去。
+        // 重算后这个项目没有要发的了（例如改回了原值）：撤掉本事务先前写的记录，流的水位退回去。
         conn.execute(
             "DELETE FROM sync_outbox WHERE ltx = ?1 AND project_id = ?2",
             [&ltx, project],

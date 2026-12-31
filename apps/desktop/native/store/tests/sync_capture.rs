@@ -1,10 +1,10 @@
 //! 本机写入的捕获（WI-03；规格 `docs/multi-device-sync.md` §2.3.1、§3.4、§4、§6.1.2～§6.1.5）：
 //! 镜像与 rev、base 固定在事务开始、改回原值不发、touch、墓碑、M 与 A 单元、引用闭包、范围（守卫④）、
-//! HLC 分配与吸收、多项目与流序号、连接标志与保存点、从未开启同步时什么都不做。
+//! HLC 分配与吸收、多项目与流序号、连接标志与保存点、flush 失败的锁存、直接改库、从未开启同步时什么都不做。
 
 mod sync_support;
 
-use atm_store::sync::{self, Flushed};
+use atm_store::sync::{self, Flushed, lifecycle};
 use atm_store::sync_hooks;
 use atm_store::sync_schema::{Merge, UNITS};
 use atm_sync_protocol::desk::ids::{Hlc, Rev};
@@ -583,6 +583,108 @@ fn forgetting_to_flush_is_vetoed_and_a_rollback_does_not_block_the_next_commit()
     assert_eq!(title, "t");
 }
 
+/// 库里已经有外部留下的标脏时也一样：忘了 flush 的写入照样被否决，没标脏的照常提交。
+#[test]
+fn an_outside_mark_does_not_excuse_a_forgotten_flush() {
+    let mut c = synced("hooks-outside");
+    Connection::open(c.path().unwrap())
+        .unwrap()
+        .execute("UPDATE work_items SET title = 'raw' WHERE id = 'W2'", [])
+        .unwrap();
+    let tx = c.transaction().unwrap();
+    tx.execute("UPDATE work_items SET title = 'lost' WHERE id = 'W1'", [])
+        .unwrap();
+    assert!(vetoed(&tx.commit().unwrap_err()));
+    c.execute("UPDATE work_items SET version = 7 WHERE id = 'W1'", [])
+        .unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM sync_dirty"), 1);
+}
+
+/// 原始状态（发件表、头版本、版本元数据、已知、M、A、流水位），用来断言「什么都没发生」。
+fn raw_state(c: &Connection) -> Vec<String> {
+    let mut out = Vec::new();
+    for sql in [
+        "SELECT ltx || part || tx_json FROM sync_outbox ORDER BY seq",
+        "SELECT unit_key || rev || coalesce(mirror_json, '') FROM sync_heads ORDER BY unit_key",
+        "SELECT unit_key || rev FROM sync_versions ORDER BY unit_key, rev",
+        "SELECT unit_key FROM sync_known ORDER BY unit_key",
+        "SELECT unit_key || mirror_json FROM sync_acts ORDER BY unit_key",
+        "SELECT unit_key || r FROM sync_rows ORDER BY unit_key",
+        "SELECT stream || applied_q FROM sync_streams ORDER BY stream",
+    ] {
+        let mut st = c.prepare(sql).unwrap();
+        let rows = st.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        out.extend(rows.map(Result::unwrap));
+    }
+    out
+}
+
+/// 同一事务多次 flush 整体重算：第一次 flush 因引用带进来的从没同步过的目标，第二次不再引用时连同它的头版本、
+/// 版本元数据、已知一起撤掉；改回原值的单元恢复事务开始时的头版本。原始状态回到事务开始时。
+#[test]
+fn a_later_flush_drops_what_the_transaction_no_longer_needs() {
+    let mut c = synced("reflush");
+    write(
+        &mut c,
+        "UPDATE work_items SET title = 'synced' WHERE id = 'W1'",
+    );
+    let before = raw_state(&c);
+    let tx = c.transaction().unwrap();
+    tx.execute("UPDATE work_items SET parent_id = 'W2' WHERE id = 'W1'", [])
+        .unwrap();
+    sync::flush(&tx).unwrap();
+    assert!(head_rev(&tx, "P1", "wic|\"W2\"").is_some(), "W2 rode along");
+    tx.execute("UPDATE work_items SET parent_id = NULL WHERE id = 'W1'", [])
+        .unwrap();
+    sync::flush(&tx).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(raw_state(&c), before);
+    assert_eq!(count(&c, "SELECT count(*) FROM sync_dirty"), 0);
+}
+
+/// R2-P2-01：一次 flush 失败后，之后的 flush 一律报错、提交被否决，直到回滚；回滚后一切照常。
+#[test]
+fn a_failed_flush_latches_until_rollback() {
+    let mut c = synced("latch");
+    {
+        let tx = c.transaction().unwrap();
+        tx.execute_batch(
+            "UPDATE work_items SET title = 'x' WHERE id = 'W1'; DELETE FROM sync_space;",
+        )
+        .unwrap();
+        let e = sync::flush(&tx).unwrap_err();
+        assert_eq!(sync::internal_reason(&e), Some("SYNC_NO_SPACE"));
+        let e = sync::flush(&tx).unwrap_err();
+        assert_eq!(sync::internal_reason(&e), Some("SYNC_FLUSH_FAILED"));
+        assert!(sync_hooks::of(&tx).unwrap().has_failed());
+        assert!(vetoed(&tx.commit().unwrap_err()));
+    }
+    assert!(outbox(&c).is_empty());
+    write(&mut c, "UPDATE work_items SET title = 'y' WHERE id = 'W1'");
+    assert_eq!(outbox(&c).len(), 1);
+}
+
+/// 投影失败也锁存：捕获已经落库、标志已清，提交仍要被否决。
+#[test]
+fn a_failing_projector_latches_too() {
+    fn boom(_: &Connection, _: &[sync::Touched]) -> rusqlite::Result<bool> {
+        Err(rusqlite::Error::InvalidQuery)
+    }
+    let mut c = synced("latch-projector");
+    sync_hooks::of(&c).unwrap().set_projector(Some(boom));
+    let tx = c.transaction().unwrap();
+    tx.execute("UPDATE work_items SET title = 'x' WHERE id = 'W1'", [])
+        .unwrap();
+    assert!(sync::flush(&tx).is_err());
+    assert!(
+        !sync_hooks::of(&tx).unwrap().is_dirty(),
+        "the capture went through"
+    );
+    let e = sync::flush(&tx).unwrap_err();
+    assert_eq!(sync::internal_reason(&e), Some("SYNC_FLUSH_FAILED"));
+    assert!(vetoed(&tx.commit().unwrap_err()));
+}
+
 #[test]
 fn a_mark_undone_by_rollback_to_savepoint_does_not_block_a_flushed_commit() {
     let mut c = synced("savepoint");
@@ -677,68 +779,70 @@ fn a_store_write_job_is_flushed_before_its_commit() {
     assert_eq!(count(&c, "SELECT count(*) FROM sync_dirty"), 0);
 }
 
-/// §2.1 出口表「直接改库」：不同步（评审 R1-P1-01）。没注册钩子的连接写入照常成功（触发器在库里，照样标脏，
-/// 但没有钩子否决提交）；之后有钩子的事务 flush 只认自己插入的标脏，外部那条不读、不删、不发，重开连接也一样。
-/// 外部修改留在 `withheld` 里：本机行与原始头版本从此不同，状态页据此提示；这个项目之后的本机写入整体暂扣（见 `sync_withhold.rs`）。
+/// §2.1 出口表「直接改库」：没注册钩子的连接写入照常成功，触发器照样标脏，只是没有 flush。之后有钩子的事务只认自己
+/// 插入的标脏（评审 R1-P1-01）：只发自己改的单元，外部那一行不读、不删；一轮同步的 `adopt` 收走它，按当前行发出。
 #[test]
-fn a_write_through_a_connection_without_hooks_is_never_sent() {
-    let d = dir("raw");
-    let db = d.join("atm.sqlite");
-    let mut c = atm_store::open(&db).unwrap();
-    seed(&c, "P1", "AAA", 1);
-    join(&c);
-    capture(&c, "P1", &["base"]);
+fn an_atm_write_sends_only_its_own_unit_and_adopt_sends_the_outside_edit() {
+    let mut c = synced("outside");
     write(
         &mut c,
-        "UPDATE work_items SET title = 'synced' WHERE id = 'W2'",
+        "UPDATE work_items SET title = 'synced' WHERE id IN ('W1', 'W2')",
     );
     let w2_head = head_rev(&c, "P1", "wic|\"W2\"").unwrap();
-    let raw = Connection::open(&db).unwrap();
+    let raw = Connection::open(c.path().unwrap()).unwrap();
     assert!(sync_hooks::of(&raw).is_none());
     raw.execute("UPDATE work_items SET title = 'raw' WHERE id = 'W2'", [])
         .unwrap();
-    let tx = raw.unchecked_transaction().unwrap();
     assert_eq!(
-        sync::flush(&tx).unwrap(),
+        sync::flush(&raw).unwrap(),
         Flushed::default(),
         "nothing to own here"
     );
-    tx.commit().unwrap();
-    drop(raw);
-    // 复制列的外部修改标了单元；任何表的外部修改另有一行证据（`sync_touch`，评审 R7-P1-03）。
-    let foreign = vec![
-        ("P1".to_string(), "wic".to_string(), "\"W2\"".to_string()),
-        (
-            String::new(),
-            "$touch".to_string(),
-            "\"work_items\"".to_string(),
-        ),
-    ];
-    assert_eq!(sync::withheld(&c).unwrap(), foreign);
-    let n = outbox(&c).len();
-    // 有钩子的事务：没标脏的照常提交；标了脏的照常提交，但 P1 有外部修改，整个项目暂扣（评审 R3），重开连接也一样。
-    write(&mut c, "UPDATE work_items SET version = 3 WHERE id = 'W2'");
+    // 最后一条记录里正好一个 op：`(身份, 标题, base)`。
+    let last = |c: &Connection| {
+        let ops = outbox(c).pop().unwrap().rec.ops;
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        let base = l(&ops[0]).1.map(|b| b.to_string());
+        (ops[0].id.clone(), mirror(&ops[0])["title"].clone(), base)
+    };
     write(
         &mut c,
         "UPDATE work_items SET title = 'own' WHERE id = 'W1'",
     );
-    let mut c = {
-        drop(c);
-        atm_store::open(&db).unwrap()
-    };
+    let (id, title, _) = last(&c);
+    assert_eq!((id, title), (json!("W1"), json!("own")));
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM sync_dirty"),
+        1,
+        "the outside mark stays"
+    );
+    let tx = c.transaction().unwrap();
+    assert!(lifecycle::adopt(&tx).unwrap());
+    sync::flush(&tx).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(last(&c), (json!("W2"), json!("raw"), Some(w2_head)));
+    assert_eq!(count(&c, "SELECT count(*) FROM sync_dirty"), 0);
+}
+
+/// 外部工具写的文本可能存成 BLOB（sqlite3 的 `readfile`）：是 UTF-8 就照常作为文字发出。
+#[test]
+fn a_text_stored_as_a_utf8_blob_is_sent_as_text() {
+    let mut c = synced("blob-text");
     write(
         &mut c,
-        "UPDATE work_items SET title = 'again' WHERE id = 'W1'",
+        "UPDATE work_items SET description = CAST('正文' AS BLOB) WHERE id = 'W1'",
     );
-    assert_eq!(outbox(&c).len(), n, "the external change is not published");
-    assert_eq!(head_rev(&c, "P1", "wic|\"W2\"").unwrap(), w2_head);
-    // 标脏的行在前（按 rowid），证据的行在后。
-    let mut held = foreign.clone();
-    held.insert(
-        1,
-        ("P1".to_string(), "wic".to_string(), "\"W1\"".to_string()),
-    );
-    assert_eq!(sync::withheld(&c).unwrap(), held, "kept as evidence");
+    let ops = ops(&c);
+    let w1 = op(&ops, "wic", &json!("W1")).unwrap();
+    assert_eq!(mirror(w1)["description"], json!("正文"));
+    // 不是 UTF-8 的发不出去：报错说得出是哪一行的哪一列。
+    let tx = c.transaction().unwrap();
+    tx.execute_batch("UPDATE work_items SET description = CAST(x'B9FE' AS TEXT) WHERE id = 'W1'")
+        .unwrap();
+    let e = sync::flush(&tx).unwrap_err().to_string();
+    for part in ["work_items", "\"W1\"", "P1", "description"] {
+        assert!(e.contains(part), "{e}");
+    }
 }
 
 /// 闭包目标有头版本却不在 `sync_known`（例如 WI-09 换空间后）：原样补发头版本，`r`、`b`、`cr`、镜像都不变，

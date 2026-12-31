@@ -147,7 +147,7 @@ function e2eDatabase(): string {
   return path;
 }
 
-test("设置页的多台电脑：加入出错、开启后显示配对码、立即同步、继续同步与二次确认的退出", async ({
+test("设置页的多台电脑：加入出错、开启后显示配对码、立即同步、库外的修改自动发出与二次确认的退出", async ({
   page,
   browser,
   context,
@@ -218,31 +218,21 @@ test("设置页的多台电脑：加入出错、开启后显示配对码、立�
   await expect(enDesk.locator(".atm-sync-lamp")).toHaveText("Connected", { timeout: 30_000 });
   await shoot(enDesk, "wi11-desk-enabled-en.png");
 
-  // 库外改了一个同步中的项目：出站整体暂停，点「继续同步」恢复。
+  // 在 ATM 之外直接改了库：什么都不用点，下一轮同步就把它排进发件表传上去，灯一直是「正常」。
   const db = new DatabaseSync(e2eDatabase());
   db.exec("PRAGMA busy_timeout = 5000");
+  const queued = db.prepare(
+    "SELECT state FROM sync_outbox WHERE instr(tx_json, 'changed outside ATM') > 0",
+  );
   db.prepare("UPDATE projects SET description = 'changed outside ATM' WHERE code = ?").run(project);
+  await expect
+    .poll(() => queued.all().map((row) => row.state), { timeout: 30_000 })
+    .toEqual(["UPLOADED"]);
   db.close();
-  await expect(desk.locator(".atm-sync-lamp")).toHaveText("已暂停", { timeout: 15_000 });
-  await expect(desk.getByText("检测到库被外部修改，已暂停上传")).toBeVisible();
-  await shoot(desk, "wi11-desk-paused-zh.png", [codeBox.locator(".atm-pairing-code")]);
-  await desk.getByRole("button", { name: "继续同步" }).click();
-  // 继续同步：按本机当前内容作为新修改发出（ATM-D-796，第 3 轮评审后重新评估）。
-  await expect(page.getByText("已继续同步").first()).toBeVisible({ timeout: 30_000 });
-  await expect(desk.getByText("检测到库被外部修改，已暂停上传")).toHaveCount(0);
-  await expect(desk.locator(".atm-sync-lamp")).toHaveText("正常", { timeout: 30_000 });
-  const check = new DatabaseSync(e2eDatabase(), { readOnly: true });
-  const after = check.prepare("SELECT description FROM projects WHERE code = ?").get(project) as {
-    description: string;
-  };
-  const sent = check
-    .prepare(
-      "SELECT count(*) AS n FROM sync_outbox WHERE instr(tx_json, 'changed outside ATM') > 0",
-    )
-    .get() as { n: number };
-  check.close();
-  expect(after.description).toBe("changed outside ATM");
-  expect(sent.n).toBeGreaterThan(0);
+  // 界面每 5 秒读一次状态：等传上去之后又读到的那一份。
+  await page.waitForResponse((response) => response.url().endsWith("/desk/status"));
+  await expect(desk.getByText("全部修改已上传，可以关掉这台电脑")).toBeVisible({ timeout: 15_000 });
+  await expect(desk.locator(".atm-sync-lamp")).toHaveText("正常");
 
   // 密钥库随同步一起走（ATM-D-797）：在「密钥库」页里真点新建，传上去之后密钥标「已同步」，「多台电脑」里多一行密钥库；
   // 立即同步之后云端有它的对象，中继的数据目录里扫不到值。值是用例自己造的测试串。
