@@ -464,6 +464,7 @@ fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
             [&w.project, id],
         )
         .map_err(db)?;
+        atm_store::sync::touch(w.tx, &w.project, "shf", &json!(id)).map_err(db)?;
     }
     w.emit(
         "work.assigned",

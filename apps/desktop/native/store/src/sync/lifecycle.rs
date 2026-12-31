@@ -289,11 +289,18 @@ pub fn outside_edits(conn: &Connection) -> rusqlite::Result<bool> {
 /// （`run_write` 的 settle）就按**当前行**把它们作为普通的本机修改发出。每一轮同步先做这一步；应用收到的记录时
 /// 碰上了也先做它（[`super::apply::Outcome::OutsideEdit`]）：远端改过同一单元时照常合并，较旧的那一版进
 /// `sync_conflicts`。没有这种行就什么都不写，返回 `false`。
+///
+/// 搁置按行上记的时间发：迁移 0013 补发的是以前搁置的（恢复了升级前的备份也会再补一次），不能盖掉那之后的决定。
 pub fn adopt(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
     let last: Option<i64> = tx.query_row("SELECT max(rowid) FROM sync_dirty", [], |r| r.get(0))?;
     let Some(last) = last else {
         return Ok(false);
     };
+    let hooks =
+        sync_hooks::of(tx).ok_or_else(|| internal("SYNC_NO_HOOKS", "收走需要注册了钩子的连接"))?;
+    let mut st = state::take(&hooks);
+    st.adopted = true;
+    state::put(&hooks, st);
     tx.execute(
         "INSERT INTO sync_dirty (project_id, unit_type, unit_id)
          SELECT project_id, unit_type, unit_id FROM sync_dirty

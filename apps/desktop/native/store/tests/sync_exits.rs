@@ -589,13 +589,13 @@ fn unhooked_connections(src: &Src) -> Vec<(String, usize)> {
         if after.contains("configure(") || after.contains("SQLITE_OPEN_READ_ONLY") {
             continue;
         }
-        // 先迁移、后注册的（`open`、`open_with`）：同一个函数里注册了就算。
+        // 先迁移、后注册的（`open`、`open_with`）：迁移补发的标脏不能被自己的钩子否决，之后同一个函数里要注册。
         let (name, start) = enclosing_fn(src, at);
-        let body = src.code[start..].iter().skip(1);
+        let end = fn_end(src, start);
         if after.contains("set_up(")
-            && body
-                .take_while(|l| !l.starts_with("fn ") && !l.starts_with("pub fn "))
-                .any(|l| l.contains("sync_hooks::install("))
+            && let Some(migrated) = (at..end).find(|i| src.code[*i].contains("migrate("))
+            && !reachable_call(src, at, migrated, "sync_hooks::install(")
+            && reachable_call(src, migrated, end, "sync_hooks::install(&conn)?")
         {
             continue;
         }
@@ -766,6 +766,25 @@ fn the_scanners_see_through_comments_strings_and_dead_branches() {
     assert_eq!(unhooked_connections(&src), [("finish".to_string(), 0)]);
     assert_eq!(fn_writes(&src, 0), ["UPDATE work_items"]);
     assert_eq!(exit_problems("x.rs", &src, How::Maintenance).len(), 1);
+    // 先迁移后注册才算：没注册、在迁移之前注册、在死分支里注册、只有后面那个方法注册，都要报。
+    for (body, want) in [
+        ("migrate(&conn)?;\n    sync_hooks::install(&conn)?;", 0),
+        ("migrate(&conn)?;", 1),
+        ("sync_hooks::install(&conn)?;\n    migrate(&conn)?;", 1),
+        (
+            "migrate(&conn)?;\n    if false {\n        sync_hooks::install(&conn)?;\n    }",
+            1,
+        ),
+        (
+            "migrate(&conn)?;\n}\n    pub(crate) fn next() {\n    sync_hooks::install(&conn)?;",
+            1,
+        ),
+    ] {
+        let src = Src::of(&format!(
+            "fn open(db: &Path) -> R {{\n    let conn = Connection::open(db)?;\n    set_up(&conn)?;\n    {body}\n}}\n"
+        ));
+        assert_eq!(unhooked_connections(&src).len(), want, "{body}");
+    }
     // 注释掉的 configure 不算注册了钩子。
     let src = Src::of(
         "fn open(db: &Path) -> R {\n    let c = Connection::open(db)?;\n    // configure(&c)?;\n}\n",

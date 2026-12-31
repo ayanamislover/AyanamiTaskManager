@@ -53,6 +53,8 @@ pub(crate) struct Planner<'c> {
     pub hlc: Hlc,
     /// 整个重发的项目（[`TxState::republish`]）。
     again: HashSet<String>,
+    /// 见 [`TxState::adopted`]。
+    adopted: bool,
     pub scopes: HashSet<(String, String)>,
     /// 本连接标脏的单元先各自算好（`None`：范围关着、改回原值、行不在），按需放进计划。
     own: HashMap<Slot, Option<Pending>>,
@@ -65,13 +67,14 @@ impl<'c> Planner<'c> {
         site: u16,
         hlc: Hlc,
         scopes: HashSet<(String, String)>,
-        again: HashSet<String>,
+        st: &TxState,
     ) -> Self {
         Planner {
             conn,
             site,
             hlc,
-            again,
+            again: st.republish.clone(),
+            adopted: st.adopted,
             scopes,
             own: HashMap::new(),
             plan: Plan::default(),
@@ -456,13 +459,17 @@ impl<'c> Planner<'c> {
             };
         }
         let old = b0.as_ref().map(|b| parse_rev(&b.rev)).transpose()?;
-        let automatic = unit.code == "shf"
-            && mirror.as_ref().and_then(|m| m.get("source")) == Some(&Value::from("AUTO"));
+        // 搁置里不是「此刻有人做的」：程序自己搁置、拿回来的，和以前就没了、现在才说的。
+        let late = again || self.adopted;
+        let quiet = unit.code == "shf"
+            && mirror.as_ref().map_or(late, |m| {
+                m.get("source").and_then(Value::as_str) == Some("AUTO")
+            });
         let rev = Rev {
             hlc: match (at, old) {
                 (Some(at), _) => at,
-                _ if automatic => self.after_news(project, id, old.map(|r| r.hlc))?,
-                _ if again && (old.is_some() || unit.code == "shf") => {
+                _ if quiet => self.after_news(project, id, old.map(|r| r.hlc))?,
+                _ if late && unit.code == "shf" || again && old.is_some() => {
                     self.edited(project, unit, id, old.map(|r| r.hlc))?
                 }
                 _ => self.hlc,
@@ -508,7 +515,7 @@ impl<'c> Planner<'c> {
         }))
     }
 
-    /// 程序自己搁置、自己拿回来的，算在本机知道的最后一次动静（这条线上的修改、进展、上一次搁置）之后一格，不算现在：
+    /// 不是此刻有人做的搁置，算在本机知道的最后一次动静（这条线上的修改、进展、上一次搁置）之后一格，不算现在：
     /// 另一台有本机还不知道的动静时，那边的更新，这边不该压过它。从没发布过的没有可比的，用现在。
     fn after_news(&self, project: &str, id: &Value, old: Option<Hlc>) -> rusqlite::Result<Hlc> {
         let news: Option<String> = self.conn.query_row(
@@ -535,7 +542,7 @@ impl<'c> Planner<'c> {
     }
 
     /// 整个重发时，退出期间改过的条目的版本时间：行上最后修改的时间，两边都改过时才分得出谁更新；一定晚于原来的
-    /// 版本、不晚于现在。行上没有修改时间的（关系边、项目名、知识）和拿回来的搁置（行没了）用现在。
+    /// 版本、不晚于现在。行上没有修改时间的（关系边、项目名、知识）用现在。
     fn edited(
         &self,
         project: &str,

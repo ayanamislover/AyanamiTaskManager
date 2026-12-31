@@ -102,7 +102,7 @@ pub(crate) fn run(
             dirty.push((project, unit, id));
         }
     }
-    let mut planner = Planner::new(conn, space.site, hlc, scopes, st.republish.clone());
+    let mut planner = Planner::new(conn, space.site, hlc, scopes, st);
     planner.run(st, &dirty)?;
     planner.inject(st)?;
     planner.force(st)?;

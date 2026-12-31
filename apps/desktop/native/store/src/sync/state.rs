@@ -88,6 +88,8 @@ pub(crate) struct TxState {
     pub inject: Vec<Inject>,
     /// 版本时间另有所指的单元（[`super::apply`] 判定「该回来」的搁置：那次动静的时间，不是收到它的时间）。
     pub at: HashMap<(String, String), Hlc>,
+    /// 本事务收走以前留下的标脏（[`super::lifecycle::adopt`]）：搁置按行上的时间，不算刚搁置的。
+    pub adopted: bool,
     /// 整个重发的项目（[`super::lifecycle::publish_existing`]）：没改过的单元按原来的头版本发出，op 一律不带 base——
     /// 收的一方可能是第一次见到它们。
     pub republish: HashSet<String>,

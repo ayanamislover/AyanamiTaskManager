@@ -955,6 +955,34 @@ fn assigning_wakes_a_shelved_task() {
     assert_eq!(p2.a.count("SELECT count(*) FROM work_item_shelf"), 0);
 }
 
+/// 交过去的那台正搁置着它，而这边还不知道：交过去就回来，不能躺在搁置里没人看见（4.0 整栈评审第 2 轮 R2-2）。
+#[test]
+fn a_task_handed_over_comes_off_the_shelf_of_the_other_computer() {
+    let p2 = pair("as-shelved-there");
+    let (sa, k) = p2.started_on_a("放着的");
+    p2.b.svc
+        .shelve_work_item(
+            &user(),
+            &p2.b.target(None),
+            ShelveRequest {
+                task_key: k.clone(),
+                shelve: true,
+                until: None,
+                note: None,
+            },
+        )
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assign(&p2.a, &sa, to(&k, OFFICE));
+    p2.sync();
+    p2.sync();
+    for w in [&p2.a, &p2.b] {
+        assert_eq!(w.count("SELECT count(*) FROM work_item_shelf"), 0);
+    }
+    let sb = begin(&p2.b, "codex");
+    assert_eq!(brief(&p2.b, &sb)["next"][0], k.as_str());
+}
+
 /// 没开同步：不能交；退出同步以后，留在行里的归属不起作用。
 #[test]
 fn without_sync_the_owner_means_nothing() {

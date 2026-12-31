@@ -43,6 +43,24 @@ pub(super) fn put(
 ///
 /// 和搁置在同一笔里过来的动静，对方搁置时都知道：照对方的，留着。
 pub(super) fn settle(view: &View<'_>, ops: &[Op]) -> rusqlite::Result<Vec<(String, Hlc)>> {
+    // 只给子任务记了进展：触发器带回它自己，上面各层靠任务行的修改时间，那一列不同步，这里补上。
+    for op in ops.iter().filter(|o| o.t == "pu") {
+        let OpKind::A {
+            row: Row::Inline(row),
+            ..
+        } = &op.kind
+        else {
+            continue;
+        };
+        view.conn
+            .prepare_cached(
+                "WITH RECURSIVE up(id) AS (
+                   SELECT parent_id FROM work_items WHERE project_id = ?1 AND id = ?2 AND status NOT IN ('DONE', 'CANCELLED')
+                   UNION SELECT w.parent_id FROM up JOIN work_items w ON w.project_id = ?1 AND w.id = up.id)
+                 DELETE FROM work_item_shelf WHERE project_id = ?1 AND work_item_id IN (SELECT id FROM up)",
+            )?
+            .execute(params![view.project, row.get("work_item_id").and_then(Value::as_str)])?;
+    }
     let gone: Vec<(String, String, String)> = view
         .conn
         .prepare_cached(
