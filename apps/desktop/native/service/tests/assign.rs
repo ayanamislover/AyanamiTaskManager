@@ -983,6 +983,56 @@ fn a_task_handed_over_comes_off_the_shelf_of_the_other_computer() {
     assert_eq!(brief(&p2.b, &sb)["next"][0], k.as_str());
 }
 
+/// 上层搁置着、下面有人在做（分开搁置就会这样）：带说明地搁置下面那个、收工留话，上层都不回来，两台都一样；单独记一条
+/// 进度才算接着做了（4.0 整栈评审第 3 轮 R3-1）。
+#[test]
+fn a_note_on_a_subtask_leaves_its_shelved_parent_alone() {
+    for how in ["shelve", "end", "work"] {
+        let p2 = pair(&format!("as-parent-{how}"));
+        let s = begin(&p2.a, "claude");
+        let parent = p2.a.task("整条线");
+        let child = p2.a.task("在做的");
+        p2.a.exec(&format!(
+            "UPDATE work_items SET parent_id = {} WHERE id = {}",
+            p2.a.col(&parent, "id").to_string().replace('"', "'"),
+            p2.a.col(&child, "id").to_string().replace('"', "'"),
+        ));
+        patch(&p2.a, &s, p(&child, Operation::Start));
+        let shelve = |key: &str, session: Option<&str>, note: Option<&str>| {
+            let req = ShelveRequest {
+                task_key: key.into(),
+                shelve: true,
+                until: Some("2099-01-01".into()),
+                note: note.map(Into::into),
+            };
+            let by = if session.is_some() { agent() } else { user() };
+            p2.a.svc
+                .shelve_work_item(&by, &p2.a.target(session), req)
+                .unwrap();
+        };
+        shelve(&parent, None, None);
+        p2.sync();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        match how {
+            "shelve" => shelve(&child, Some(&s), Some("等发版")),
+            "end" => drop(end(&p2.a, &s)),
+            _ => say(&p2.a, &s, &child, "接着做了一段"),
+        }
+        p2.sync();
+        p2.sync();
+        for w in [&p2.a, &p2.b] {
+            assert_eq!(
+                w.count(&format!(
+                    "SELECT count(*) FROM work_item_shelf WHERE state = 'SHELVED' AND until = '2099-01-01' AND work_item_id = {}",
+                    p2.a.col(&parent, "id").to_string().replace('"', "'")
+                )),
+                i64::from(how != "work"),
+                "{how}"
+            );
+        }
+    }
+}
+
 /// 没开同步：不能交；退出同步以后，留在行里的归属不起作用。
 #[test]
 fn without_sync_the_owner_means_nothing() {
@@ -1669,4 +1719,209 @@ fn the_first_computer_creates_as_before() {
         code_of(w, begin_in("/src/atm", Some("/src/atm/.git"), None));
         assert_eq!(w.count("SELECT count(*) FROM projects"), 3);
     }
+}
+
+/// 一步操作：哪台（一台电脑上就是哪个会话）、动哪个任务、做什么。
+fn act(
+    w: &World,
+    session: &mut String,
+    agent_id: &str,
+    key: &str,
+    step: usize,
+    what: u64,
+) -> Result<&'static str, atm_domain::error::DomainError> {
+    let by = |item: PatchItem| w.patch_as(&agent(), Some(session.as_str()), vec![item]);
+    let said = |operation: Operation| PatchItem {
+        note: Some(format!("说明 {step}")),
+        ..p(key, operation)
+    };
+    let shelve = |who: Option<&str>, shelve: bool, note: bool| {
+        let req = ShelveRequest {
+            task_key: key.into(),
+            shelve,
+            until: shelve.then(|| format!("2099-01-{:02}", step + 1)),
+            note: note.then(|| format!("说明 {step}")),
+        };
+        let principal = if who.is_some() { agent() } else { user() };
+        w.svc.shelve_work_item(&principal, &w.target(who), req)
+    };
+    Ok(match what {
+        0..=2 => {
+            w.svc.add_progress(
+                &agent(),
+                &w.target(Some(session)),
+                ProgressRequest::task(key, format!("进度 {step}")),
+            )?;
+            "progress"
+        }
+        3 | 4 => {
+            shelve(None, true, false)?;
+            "user shelves"
+        }
+        5 | 6 => {
+            shelve(Some(session), true, true)?;
+            "agent shelves with a note"
+        }
+        7 => {
+            shelve(None, false, what == 7)?;
+            "user unshelves with a note"
+        }
+        8 | 9 => {
+            by(p(key, Operation::Start))?;
+            "start"
+        }
+        10 => {
+            by(said(Operation::Release))?;
+            "release with a note"
+        }
+        11 => {
+            let mut item = said(Operation::Block);
+            item.blocked_reason = Some("卡住了".into());
+            by(item)?;
+            "block with a note"
+        }
+        12 => {
+            by(wait(key, Operation::WaitUser, "等回复"))?;
+            "wait_user"
+        }
+        13 => {
+            w.svc.reply_work_item(
+                &user(),
+                &w.target(None),
+                ReplyRequest {
+                    task_key: key.into(),
+                    text: format!("回复 {step}"),
+                    question: None,
+                },
+            )?;
+            "user replies"
+        }
+        14 | 15 => {
+            by(said(Operation::Complete))?;
+            "complete with a note"
+        }
+        16 => {
+            by(p(key, Operation::Reopen).version(w.version(key)))?;
+            "reopen"
+        }
+        17 => {
+            let mut item = said(Operation::Edit).version(w.version(key));
+            item.edit.title = Some(format!("改名 {step}"));
+            by(item)?;
+            "edit with a note"
+        }
+        18 => {
+            by(p(key, Operation::Cancel).version(w.version(key)))?;
+            "cancel"
+        }
+        _ => {
+            end(w, session);
+            *session = begin(w, agent_id);
+            "end and begin"
+        }
+    })
+}
+
+/// 同一串操作，在两台连着的电脑上轮流做、和在一台电脑上做，每一步之后搁置着的任务都一样。规则在触发器、服务层和同步的
+/// 应用器三处，靠这一条对齐，不靠一种情况一条用例。
+#[test]
+fn shelving_on_two_computers_behaves_like_on_one() {
+    let runs = std::env::var("ATM_SHELF_RUNS").map_or(6, |n| n.parse().unwrap());
+    let mut dice = std::env::var("ATM_SHELF_SEED").map_or(0x2026_1231, |n| n.parse().unwrap());
+    let mut roll = |n: u64| {
+        dice ^= dice << 13;
+        dice ^= dice >> 7;
+        dice ^= dice << 17;
+        dice % n
+    };
+    let shelf = |w: &World| {
+        w.scalar(
+            "SELECT json_group_array(json_array(w.local_no, s.source, s.until)) FROM work_item_shelf s
+               JOIN work_items w ON w.project_id = s.project_id AND w.id = s.work_item_id WHERE s.state = 'SHELVED'",
+        )
+    };
+    let status = |w: &World| {
+        w.scalar("SELECT json_group_array(status) FROM (SELECT status FROM work_items ORDER BY local_no)")
+    };
+    let sorted = |v: Value| {
+        let mut rows: Vec<String> = serde_json::from_str::<Vec<Value>>(v.as_str().unwrap())
+            .unwrap()
+            .iter()
+            .map(Value::to_string)
+            .collect();
+        rows.sort();
+        rows
+    };
+    let (mut done, mut refused) = (0, 0);
+    for run in 0..runs {
+        let two = pair("shelf-two");
+        let one = world("shelf-one");
+        let grow = |w: &World| -> Vec<String> {
+            let mut keys: Vec<String> = Vec::new();
+            for parent in [None, Some(0), Some(0), Some(1)] {
+                let item = CreateItem {
+                    parent_key: parent.map(|i: usize| keys[i].clone()),
+                    ..item("任务")
+                };
+                let r = w.create_as(&agent(), Some("S1"), vec![item]).unwrap();
+                keys.push(r.result["items"][0]["key"].as_str().unwrap().to_owned());
+            }
+            keys
+        };
+        let keys = grow(&two.a);
+        assert_eq!(grow(&one), keys);
+        two.sync();
+        let who = ["claude", "codex"];
+        let mut here = [begin(&two.a, who[0]), begin(&two.b, who[1])];
+        let mut alone = [begin(&one, who[0]), begin(&one, who[1])];
+        two.sync();
+        let mut story = Vec::new();
+        for step in 0..16 {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let (me, key, what) = (
+                usize::from(roll(2) == 1),
+                &keys[usize::try_from(roll(4)).unwrap()],
+                roll(20),
+            );
+            // 搁置跳过在线会话正领着的任务，回复按提问的会话在不在线放回去；另一台的会话在不在线这台看不见，它领着东西时
+            // 不比这两样。
+            let other = &alone[1 - me];
+            if ((3..=6).contains(&what) || what == 13)
+                && one.count(&format!(
+                    "SELECT count(*) FROM work_items WHERE claimed_by_session_id = '{other}'"
+                )) > 0
+            {
+                continue;
+            }
+            let w = if me == 0 { &two.a } else { &two.b };
+            let there = act(w, &mut here[me], who[me], key, step, what);
+            let single = act(&one, &mut alone[me], who[me], key, step, what);
+            two.sync();
+            two.sync();
+            match (&there, &single) {
+                (Ok(name), Ok(_)) => {
+                    done += 1;
+                    story.push(format!("{step}: {me} {name} {key}"));
+                }
+                (Err(_), Err(_)) => {
+                    refused += 1;
+                    continue;
+                }
+                // 能不能做本来就可以不同（另一台领着的要先接过来）：这一串到此为止。
+                _ => {
+                    refused += 1;
+                    break;
+                }
+            }
+            let want = sorted(shelf(&one));
+            for (name, w) in [("A", &two.a), ("B", &two.b)] {
+                assert_eq!(sorted(shelf(w)), want, "run {run}, {name}: {story:#?}");
+            }
+            // 没看过的回复只留在收到的那台，另一台会照样收掉做完的上层：状态不同了，之后就没得比。
+            if status(&two.a) != status(&one) {
+                break;
+            }
+        }
+    }
+    assert!(done > refused, "{done} done, {refused} refused");
 }

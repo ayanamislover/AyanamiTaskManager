@@ -3,7 +3,10 @@
 mod apply_support;
 
 use apply_support::{count, ctx, deliver, machine, sent, sync, write};
+use atm_store::events::{NewEvent, append_event};
 use rusqlite::Connection;
+
+const WORKED: &str = r#"{"worked":true}"#;
 
 const SHELVED: &str = "SELECT count(*) FROM work_item_shelf WHERE project_id = 'P1' AND work_item_id = 'W1' AND state = 'SHELVED'";
 
@@ -17,15 +20,42 @@ fn shelve(c: &mut Connection, source: &str) {
     );
 }
 
-/// 记一条进展：任务动了，触发器把它带回来。
+/// 单独给任务记一条进度，和服务写的一样：进展、任务行的修改时间、带 `worked` 的事件。
+fn progress(c: &mut Connection, id: &str, task: &str, event: Option<&str>) {
+    let tx = c.transaction().unwrap();
+    tx.execute_batch(&format!(
+        "INSERT INTO progress_updates (project_id, id, work_item_id, summary, summary_hash, actor, created_at)
+           VALUES ('P1', '{id}', '{task}', 's', 'h', 'claude', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));"
+    ))
+    .unwrap();
+    if let Some(payload_json) = event {
+        tx.execute(
+            "UPDATE work_items SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
+            [task],
+        )
+        .unwrap();
+        let ev = NewEvent {
+            project_id: "P1",
+            kind: "work.progressed",
+            actor_type: "agent",
+            actor_id: "claude",
+            session_id: None,
+            aggregate_type: "WORK_ITEM",
+            aggregate_id: task,
+            correlation_id: None,
+            op_id: None,
+            payload_json,
+            at: "2026-12-10T00:00:00.000Z",
+        };
+        append_event(&tx, &ev).unwrap();
+    }
+    atm_store::sync::flush(&tx).unwrap();
+    tx.commit().unwrap();
+}
+
+/// 任务动了，触发器把它带回来。
 fn work(c: &mut Connection, id: &str) {
-    write(
-        c,
-        &format!(
-            "INSERT INTO progress_updates (project_id, id, work_item_id, summary, summary_hash, actor, created_at)
-             VALUES ('P1', '{id}', 'W1', 's', 'h', 'claude', '2026-12-10T00:00:00.000Z')"
-        ),
-    );
+    progress(c, id, "W1", Some(WORKED));
 }
 
 /// 有一个任务 W1 的电脑。
@@ -150,10 +180,14 @@ fn shelving_again_after_some_work_wins_over_being_brought_back() {
 }
 
 /// 上面那层在这边搁置着，那边不知道、只给子任务记了一条进展：整条线动了，两边都回来，和一台电脑上一样。做完的子任务
-/// 上补一条进展不算（4.0 整栈评审第 2 轮 R2-2）。
+/// 上补一条进展不算（4.0 整栈评审第 2 轮 R2-2）；随别的操作带的一句说明也不算（第 3 轮 R3-1）。
 #[test]
 fn progress_on_a_subtask_brings_its_parent_back() {
-    for (status, stays) in [("IN_PROGRESS", 0), ("DONE", 1)] {
+    for (status, event, stays) in [
+        ("IN_PROGRESS", Some(WORKED), 0),
+        ("DONE", Some(WORKED), 1),
+        ("IN_PROGRESS", None, 1),
+    ] {
         let mut a = first("shelf-child-a");
         write(
             &mut a,
@@ -166,13 +200,9 @@ fn progress_on_a_subtask_brings_its_parent_back() {
         sync(&a, &mut b);
         shelve(&mut a, "USER");
         std::thread::sleep(std::time::Duration::from_millis(5));
-        write(
-            &mut b,
-            "INSERT INTO progress_updates (project_id, id, work_item_id, summary, summary_hash, actor, created_at)
-               VALUES ('P1', 'PB', 'W2', 's', 'h', 'claude', '2026-12-10T00:00:00.000Z')",
-        );
+        progress(&mut b, "PB", "W2", event);
         settle(&mut a, &mut b);
-        assert_eq!(shelved(&a, &b), (stays, stays), "{status}");
+        assert_eq!(shelved(&a, &b), (stays, stays), "{status} {event:?}");
     }
 }
 
@@ -259,7 +289,11 @@ fn shelving_sent_by_the_upgrade_does_not_undo_what_was_decided_since() {
         "{rev}"
     );
     settle(&mut a, &mut b);
-    assert_eq!(shelved(&a, &b), (0, 0));
+    for c in [&a, &b] {
+        let kept =
+            "SELECT count(*) FROM work_item_shelf WHERE state = 'KEPT' AND at LIKE '2026-12-01%'";
+        assert_eq!(count(c, kept), 1);
+    }
 }
 
 /// 两台随意地干活、搁置、拿回来、交接、程序自动搁置，时断时连；W2 是 W1 的子任务，动了它上面也跟着回来。都连上之后
@@ -306,15 +340,7 @@ fn whatever_the_order_both_computers_end_on_the_latest_of_shelving_and_working()
             };
             let what = match roll(8) {
                 0 | 1 => {
-                    let task = TASKS[which];
-                    write(
-                        c,
-                        &format!(
-                            "INSERT INTO progress_updates (project_id, id, work_item_id, summary, summary_hash, actor, created_at)
-                               VALUES ('P1', 'P{step}', '{task}', 's', 'h', 'claude', {now});
-                             UPDATE work_items SET updated_at = {now} WHERE id = '{task}';"
-                        ),
-                    );
+                    progress(c, &format!("P{step}"), TASKS[which], Some(WORKED));
                     for k in &mut known[me][..=which] {
                         k.push((when, String::new()));
                     }

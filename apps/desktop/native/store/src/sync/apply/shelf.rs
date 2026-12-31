@@ -7,7 +7,7 @@
 //! 程序自己搁置的不会压过另一台的动静，见 `plan.rs` 的 `after_news`。
 
 use atm_sync_protocol::desk::ids::{Hlc, Rev};
-use atm_sync_protocol::desk::record::{Op, OpKind, Row};
+use atm_sync_protocol::desk::record::{Op, OpKind, Row, TxRecord};
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -42,16 +42,10 @@ pub(super) fn put(
 /// 标脏告诉另一台。
 ///
 /// 和搁置在同一笔里过来的动静，对方搁置时都知道：照对方的，留着。
-pub(super) fn settle(view: &View<'_>, ops: &[Op]) -> rusqlite::Result<Vec<(String, Hlc)>> {
+pub(super) fn settle(view: &View<'_>, rec: &TxRecord) -> rusqlite::Result<Vec<(String, Hlc)>> {
+    let ops = &rec.ops;
     // 只给子任务记了进展：触发器带回它自己，上面各层靠任务行的修改时间，那一列不同步，这里补上。
-    for op in ops.iter().filter(|o| o.t == "pu") {
-        let OpKind::A {
-            row: Row::Inline(row),
-            ..
-        } = &op.kind
-        else {
-            continue;
-        };
+    for task in worked(rec) {
         view.conn
             .prepare_cached(
                 "WITH RECURSIVE up(id) AS (
@@ -59,7 +53,7 @@ pub(super) fn settle(view: &View<'_>, ops: &[Op]) -> rusqlite::Result<Vec<(Strin
                    UNION SELECT w.parent_id FROM up JOIN work_items w ON w.project_id = ?1 AND w.id = up.id)
                  DELETE FROM work_item_shelf WHERE project_id = ?1 AND work_item_id IN (SELECT id FROM up)",
             )?
-            .execute(params![view.project, row.get("work_item_id").and_then(Value::as_str)])?;
+            .execute([view.project.as_str(), task])?;
     }
     let gone: Vec<(String, String, String)> = view
         .conn
@@ -92,6 +86,16 @@ pub(super) fn settle(view: &View<'_>, ops: &[Op]) -> rusqlite::Result<Vec<(Strin
         }
     }
     Ok(woken)
+}
+
+/// 这一笔里单独记过进度的任务，看写入方的事件：随别的操作带的一句说明（没有 `worked`）和收工留的话不算，在写的那台
+/// 上层也没有因此回来。重新发布的历史进展不带事件，也不算。
+fn worked(rec: &TxRecord) -> impl Iterator<Item = &str> {
+    let leaving = rec.ev.iter().any(|e| e["type"] == "agent.left");
+    rec.ev
+        .iter()
+        .filter(move |e| !leaving && e["payload"]["worked"] == true)
+        .filter_map(|e| e["aggregate_id"].as_str())
 }
 
 /// 本事务里每个任务最近一次动静的时间；子任务的算到上面各层。
