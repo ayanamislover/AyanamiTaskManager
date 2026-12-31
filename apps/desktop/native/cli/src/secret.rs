@@ -336,7 +336,7 @@ pub fn run(out: Out, request: Request) -> i32 {
         locate(&mut body, request.project.as_deref(), cwd.as_deref());
         return match call(&target, "PUT", "/api/v1/secrets/group", Some(&body)) {
             Ok(value) => {
-                show(out, &value, &[("moved", None)]);
+                show(out, &value, Some("moved"));
                 OK
             }
             Err(failure) => fail(out, failure),
@@ -349,7 +349,7 @@ pub fn run(out: Out, request: Request) -> i32 {
         );
         return match call(&target, "GET", &path, None) {
             Ok(value) => {
-                show(out, &value, &[("names", None)]);
+                show(out, &value, Some("names"));
                 OK
             }
             Err(failure) => fail(out, failure),

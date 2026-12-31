@@ -2,19 +2,17 @@
 
 use std::path::{Path, PathBuf};
 
-/// Squirrel's identity for this app. Kept as-is: the Run value name, the AUMID on the
-/// shortcuts and in the host (toasts), and the Uninstall key all carry it (§ plan v9).
+/// This app's identity: the Run value name, the AUMID on the shortcuts and in the host
+/// (toasts) all carry it. Changing it would orphan what is already registered.
 pub const APP_USER_MODEL_ID: &str = "com.squirrel.AyanamiTaskManagerDesktop.AyanamiTaskManager";
 pub const RUN_VALUE: &str = APP_USER_MODEL_ID;
-/// The ToastActivatorCLSID Squirrel derived from that AUMID (name-based UUID). A first
-/// install writes the same one, so a fresh and a migrated install have identical shortcuts.
+/// The ToastActivatorCLSID that goes with that AUMID (name-based UUID).
 pub const TOAST_ACTIVATOR_CLSID: &str = "{69f12b18-2bbb-5b7a-98b5-b8f0246b08a6}";
 pub const UNINSTALL_NAME: &str = "AyanamiTaskManagerDesktop";
 pub const INSTALL_DIR_NAME: &str = "AyanamiTaskManagerDesktop";
 pub const DISPLAY_NAME: &str = "AyanamiTaskManager";
 pub const PUBLISHER: &str = "ayanami";
-/// In the Start-menu folder Squirrel used (`Programs\ayanami\AyanamiTaskManager.lnk`,
-/// `atm_install_state::repair::START_MENU_FOLDER`).
+/// In the Start-menu folder `Programs\ayanami` (`atm_install_state::repair::START_MENU_FOLDER`).
 pub const SHORTCUT_NAME: &str = "AyanamiTaskManager.lnk";
 /// The repair entry has two names (ADR-018): new installs follow the installer's language,
 /// an existing entry keeps its name. See `register::chosen_repair_name`.
@@ -27,8 +25,10 @@ pub const SHIM: &str = "atm-mcp.exe";
 #[derive(Debug, Clone)]
 pub struct Env {
     pub install_root: PathBuf,
-    pub data_dir: PathBuf,
-    /// ATM 3 的新根 `N`（07 §1）：启动进度、转换清单、权威记录都在这里（07 §8）。
+    /// The shared Agent documents (guide, docs, skills) and the `current` junction. Its path
+    /// also names the single-instance lock and pipe.
+    pub docs_root: PathBuf,
+    /// 数据根 `N`（07 §1）。
     pub v3_root: PathBuf,
     /// `...\Start Menu\Programs\ayanami`
     pub start_menu_dir: PathBuf,
@@ -48,24 +48,24 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Neither root may contain the other: uninstall deletes the whole install root, and
-/// the data root (ATM_DATA_DIR / AYANAMI_TASK_DATA_DIR can put it anywhere) must survive it.
-pub fn check_roots_apart(install_root: &Path, data_dir: &Path) -> Result<(), String> {
+/// Neither root may contain the other: uninstall deletes the whole install root, and what is
+/// under `root` (the environment can put it anywhere) must survive it.
+pub fn check_roots_apart(install_root: &Path, root: &Path) -> Result<(), String> {
     let canonical = |path: &Path| {
         std::fs::canonicalize(path)
             .map(|path| crate::fsx::strip_verbatim(&path))
             .unwrap_or_else(|_| path.to_path_buf())
     };
-    for (install, data) in [
-        (install_root.to_path_buf(), data_dir.to_path_buf()),
-        (canonical(install_root), canonical(data_dir)),
+    for (install, other) in [
+        (install_root.to_path_buf(), root.to_path_buf()),
+        (canonical(install_root), canonical(root)),
     ] {
-        if crate::fsx::same_path(&install, &data)
-            || crate::fsx::is_within(&data, &install)
-            || crate::fsx::is_within(&install, &data)
+        if crate::fsx::same_path(&install, &other)
+            || crate::fsx::is_within(&other, &install)
+            || crate::fsx::is_within(&install, &other)
         {
             return Err(crate::i18n::roots_overlap(
-                &data_dir.display().to_string(),
+                &root.display().to_string(),
                 &install_root.display().to_string(),
             ));
         }
@@ -73,8 +73,8 @@ pub fn check_roots_apart(install_root: &Path, data_dir: &Path) -> Result<(), Str
     Ok(())
 }
 
-/// 演练沙箱没有显式给 N 时，把沙箱里的 `v3-data` 写进本进程环境：setup 拉起的宿主、探针与
-/// 转换都继承同一个根，不会退回真实的 `%LOCALAPPDATA%\AyanamiTaskManager3`。
+/// 演练沙箱没有显式给 N 时，把沙箱里的 `v3-data` 写进本进程环境：setup 拉起的宿主与探针
+/// 都继承同一个根，不会退回真实的 `%LOCALAPPDATA%\AyanamiTaskManager3`。
 #[cfg(feature = "drill")]
 pub fn pin_sandbox_v3_root() {
     let Some(sandbox) = env_path("ATM_SETUP_SANDBOX") else {
@@ -89,23 +89,25 @@ pub fn pin_sandbox_v3_root() {
 impl Env {
     pub fn detect() -> Result<Env, String> {
         let env = Env::locate()?;
-        check_roots_apart(&env.install_root, &env.data_dir)?;
-        crate::fsx::protect(vec![env.data_dir.clone()]);
+        for root in [&env.docs_root, &env.v3_root] {
+            check_roots_apart(&env.install_root, root)?;
+        }
+        crate::fsx::protect(vec![env.docs_root.clone(), env.v3_root.clone()]);
         Ok(env)
     }
 
     fn locate() -> Result<Env, String> {
-        let data_dir = atm_install_state::data_dir()?;
+        let docs_root = atm_install_state::docs_root()?;
         #[cfg(feature = "drill")]
         if let Some(sandbox) = env_path("ATM_SETUP_SANDBOX") {
-            return Ok(Env::sandboxed(&sandbox, data_dir));
+            return Ok(Env::sandboxed(&sandbox, docs_root));
         }
         let local = env_path("LOCALAPPDATA").ok_or("LOCALAPPDATA_MISSING")?;
         let appdata = env_path("APPDATA").ok_or("APPDATA_MISSING")?;
         let profile = env_path("USERPROFILE").ok_or("USERPROFILE_MISSING")?;
         Ok(Env {
             install_root: local.join(INSTALL_DIR_NAME),
-            data_dir,
+            docs_root,
             v3_root: atm_install_state::startup::v3_root()?,
             start_menu_dir: atm_install_state::repair::start_menu_dir_in(&appdata),
             desktop_dir: profile.join("Desktop"),
@@ -119,9 +121,9 @@ impl Env {
     }
 
     /// Everything under one directory and one private registry subtree, so a drill can
-    /// install, migrate, roll back and uninstall without touching the real install.
+    /// install, roll back and uninstall without touching the real install.
     #[cfg(feature = "drill")]
-    pub fn sandboxed(sandbox: &Path, data_dir: PathBuf) -> Env {
+    pub fn sandboxed(sandbox: &Path, docs_root: PathBuf) -> Env {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         for byte in sandbox.to_string_lossy().to_lowercase().bytes() {
             hash ^= u64::from(byte);
@@ -130,8 +132,8 @@ impl Env {
         let registry = format!(r"Software\AyanamiTaskManagerDrill\{hash:016x}");
         Env {
             install_root: sandbox.join("install"),
-            data_dir,
-            // 演练绝不碰真实的新根：没有显式指定就放在沙箱里。
+            docs_root,
+            // 演练绝不碰真实的数据根：没有显式指定就放在沙箱里。
             v3_root: std::env::var_os("ATM3_DATA_DIR")
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
@@ -156,9 +158,6 @@ impl Env {
     pub fn health_dir(&self) -> PathBuf {
         self.state_dir().join("health")
     }
-    pub fn rollback_dir(&self) -> PathBuf {
-        self.state_dir().join("rollback")
-    }
     pub fn app_dir(&self, version: &str) -> PathBuf {
         atm_install_state::app_dir_for(&self.install_root, version)
     }
@@ -168,25 +167,13 @@ impl Env {
     pub fn setup(&self) -> PathBuf {
         self.install_root.join(SETUP)
     }
-    /// `<dataDir>\current`: the junction every external entry goes through.
+    /// `<docsRoot>\current`: the junction every external entry goes through.
     pub fn current_link(&self) -> PathBuf {
-        self.data_dir.join("current")
+        self.docs_root.join("current")
     }
-    pub fn runtime_dir(&self) -> PathBuf {
-        self.data_dir.join("runtime")
-    }
-    /// `N\runtime`: where a 3.x service keeps its lease and daemon.json (the bridge reads the
-    /// same descriptor there).
-    pub fn v3_runtime_dir(&self) -> PathBuf {
-        self.v3_root.join("runtime")
-    }
-    /// The service lease wherever a new-style service keeps it: the 2.x data root, else a 3.x
-    /// single-process lease under `N\runtime`.
-    pub fn service_lease(&self) -> Option<(u32, crate::runtime::Layout)> {
-        crate::runtime::lease(&self.runtime_dir()).or_else(|| {
-            crate::runtime::lease(&self.v3_runtime_dir())
-                .filter(|(_, layout)| *layout == crate::runtime::Layout::Single)
-        })
+    /// The process holding the service lease (`N\runtime`).
+    pub fn lease_holder(&self) -> Option<u32> {
+        crate::runtime::lease_holder(&self.v3_root.join("runtime"))
     }
     pub fn start_menu_shortcut(&self) -> PathBuf {
         self.start_menu_dir.join(SHORTCUT_NAME)

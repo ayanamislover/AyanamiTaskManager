@@ -1,6 +1,6 @@
 //! `recover --offline`（03 §2.5，P-011）：服务不在时，从整库备份恢复。
 //!
-//! - R1 独占准入：先确认没有安装事务，再取宿主的单实例互斥（与宿主同一个名字，按 2.x 根 `L` 起名），再取
+//! - R1 独占准入：先确认没有安装事务，再取宿主的单实例互斥（与宿主同一个名字，按共享目录 `L` 起名），再取
 //!   `N\runtime\service.lock`（与服务同一把）。任何一项取不到就以退出码 5 退出、什么都不改，提示「请先在托盘退出 ATM」。
 //!   服务挂住但进程还在时它仍持有锁，同样拒绝。
 //! - R2：这里是唯一的入口；HTTP、MCP、ui-bridge 都不链接也不调用 [`atm_store::recover`]（`cli/tests/recover.rs`）。
@@ -10,7 +10,7 @@
 //! 不构造任何 Principal，不连服务。`--list` 只读，不取准入。
 
 use crate::{FAILED, OK, Out, USAGE, i18n, show};
-use atm_store::publication::{self as cv, Layout, Quiesce};
+use atm_store::publication::{self as cv, Layout};
 use atm_store::recover::{self, RecoverError, RecoverOptions};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -57,8 +57,8 @@ pub fn run(out: Out, r: Request) -> i32 {
     if let Some(why) = install_busy() {
         return say(out, "ATM_ADMISSION_CONFLICT", &why, ADMISSION);
     }
-    let legacy = match atm_install_state::data_dir() {
-        Ok(legacy) => legacy,
+    let docs_root = match atm_install_state::docs_root() {
+        Ok(docs_root) => docs_root,
         Err(e) => {
             return say(
                 out,
@@ -68,7 +68,7 @@ pub fn run(out: Out, r: Request) -> i32 {
             );
         }
     };
-    let Some(_primary) = primary(&legacy) else {
+    let Some(_primary) = primary(&docs_root) else {
         return say(
             out,
             "ATM_ADMISSION_CONFLICT",
@@ -76,7 +76,7 @@ pub fn run(out: Out, r: Request) -> i32 {
             ADMISSION,
         );
     };
-    let _admission = match cv::admit(&layout, || Quiesce::Quiet) {
+    let _admission = match cv::admit(&layout) {
         Ok(admission) => admission,
         Err(cv::AdmitError::AlreadyRunning) => {
             return say(
@@ -213,7 +213,7 @@ pub fn run(out: Out, r: Request) -> i32 {
             if done.ledgers_lost {
                 value["numbering"] = i18n::recover_numbering(recover::NUMBER_GAP).into();
             }
-            show(out, &value, &[]);
+            show(out, &value, None);
             OK
         }
         Err(RecoverError::Unusable { id, why }) => say(
@@ -233,13 +233,13 @@ pub fn run(out: Out, r: Request) -> i32 {
 
 /// 宿主的单实例互斥。
 #[cfg(windows)]
-fn primary(legacy: &Path) -> Option<atm_install_state::ipc::Primary> {
-    atm_install_state::ipc::acquire(legacy)
+fn primary(docs_root: &Path) -> Option<atm_install_state::ipc::Primary> {
+    atm_install_state::ipc::acquire(docs_root)
 }
 
 /// macOS 的宿主没有单独的一把：运行时持有的 `service.lock` 就说明它在跑。
 #[cfg(not(windows))]
-fn primary(_legacy: &Path) -> Option<()> {
+fn primary(_docs_root: &Path) -> Option<()> {
     Some(())
 }
 
@@ -271,7 +271,7 @@ fn list(out: Out, layout: &Layout) -> i32 {
     show(
         out,
         &json!({"backups": rows, "unfinished": pending}),
-        &[("backups", None)],
+        Some("backups"),
     );
     OK
 }

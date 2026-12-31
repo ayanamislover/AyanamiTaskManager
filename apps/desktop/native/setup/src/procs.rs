@@ -1,4 +1,4 @@
-//! Processes by pid *and* creation time: shared with the 3.x runtime through
+//! Processes by pid *and* creation time: shared with the runtime through
 //! `atm_install_state::procs` (W4i), so both sides read identities the same way.
 
 use std::path::Path;

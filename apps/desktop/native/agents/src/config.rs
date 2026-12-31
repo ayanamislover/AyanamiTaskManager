@@ -19,10 +19,8 @@ use std::path::{Path, PathBuf};
 /// 一份配置里登记着的受管 server。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Installed {
-    pub legacy: Option<Launch>,
     pub core: Option<Launch>,
     pub memory: Option<Launch>,
-    pub actions: Option<Launch>,
     /// ATM 的 server 不是写成 `[mcp_servers.<名字>]` 段，而是行内表、点分键（peer W6 r2 P1-02）：算已接入、
     /// 算过期，修复时改写成段。
     pub noncanonical: bool,
@@ -31,10 +29,8 @@ pub struct Installed {
 impl Installed {
     fn set(&mut self, name: &str, launch: Launch) {
         match name {
-            names::LEGACY => self.legacy = Some(launch),
             names::CORE => self.core = Some(launch),
             names::MEMORY => self.memory = Some(launch),
-            names::ACTIONS => self.actions = Some(launch),
             _ => {}
         }
     }
@@ -43,24 +39,18 @@ impl Installed {
         match p {
             Profile::Core => self.core.as_ref(),
             Profile::Memory => self.memory.as_ref(),
-            Profile::Actions => self.actions.as_ref(),
         }
     }
 
-    /// 还留着任意一个 ATM 的 server（旧单入口也算）。
+    /// 还留着任意一个 ATM 的 server。
     pub fn any(&self) -> bool {
-        self.legacy.is_some()
-            || self.core.is_some()
-            || self.memory.is_some()
-            || self.actions.is_some()
-            || self.noncanonical
+        self.core.is_some() || self.memory.is_some() || self.noncanonical
     }
 
-    /// 档位集合与启用的完全一致，且没有旧单入口（2.0 `installedProfileSetMatches`；actions 从不启用）。
+    /// 档位集合与启用的完全一致（2.0 `installedProfileSetMatches`）。
     pub fn matches(&self, profiles: &[Profile]) -> bool {
-        self.legacy.is_none()
-            && !self.noncanonical
-            && [Profile::Core, Profile::Memory, Profile::Actions]
+        !self.noncanonical
+            && [Profile::Core, Profile::Memory]
                 .iter()
                 .all(|p| self.get(*p).is_some() == profiles.contains(p))
     }
@@ -71,10 +61,10 @@ impl Installed {
         if !self.any() {
             return false;
         }
-        if self.legacy.is_some() || self.noncanonical {
+        if self.noncanonical {
             return true;
         }
-        for p in [Profile::Core, Profile::Memory, Profile::Actions] {
+        for p in [Profile::Core, Profile::Memory] {
             let entry = self.get(p);
             if !profiles.contains(&p) {
                 if entry.is_some() {

@@ -28,7 +28,7 @@ fn a_host_needs_no_phone_sync_and_only_serves_the_relay_on_its_port() {
     let d = dir("desk-lan");
     let events = Events::default();
     let start = || {
-        let mut o = options(&d.join("N"), &d.join("L-missing"), &events);
+        let mut o = options(&d.join("N"), &events);
         o.desk = Some(atm_runtime::entries::Desk {
             transport: Arc::new(atm_runtime::sync::transport::NoNetwork),
             log: Arc::new(atm_runtime::sync::host::NoLog),

@@ -104,9 +104,6 @@ fn runtime(
             }
             Err(RuntimeError::NotReady) => {
                 woken.once();
-                if let Some(reason) = descriptor::legacy_data() {
-                    return Err(descriptor::legacy_data_message(&reason));
-                }
                 // A state left by an earlier run counts once the woken host writes it again,
                 // or when time is up (W8 r8 P2-01).
                 let damaged = descriptor::damaged_report(*woken, Instant::now() >= deadline);
@@ -340,18 +337,6 @@ fn unavailable(reason: &str, committed: Value, resend: Value) -> Value {
         let mut e = envelope(
             "DATABASE_DAMAGED",
             &message,
-            committed,
-            json!({"kind": "ask_user", "message": message}),
-            details,
-        );
-        e["retryable"] = json!(false);
-        return e;
-    }
-    // Only 2.x data (ATM-D-806): resending cannot help until the user converts it.
-    if let Some(message) = reason.strip_prefix("ATM_LEGACY_DATA: ") {
-        let mut e = envelope(
-            "SERVICE_UNAVAILABLE",
-            message,
             committed,
             json!({"kind": "ask_user", "message": message}),
             details,

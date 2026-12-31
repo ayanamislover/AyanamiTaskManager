@@ -1,10 +1,8 @@
 //! ATM 3 的无头运行时（W4i）：准入 → 启动判定 → 发布入口 → 调度。
 //!
 //! 顺序是硬约束（07 §2–§4）：
-//! - 拿到准入（`N\runtime\service.lock` + 旧版已静止）之前什么都不做；
-//! - 走到 PUBLISHED 之前不起任何入口：不起 HTTP、不写 daemon.json、不起调度器；
-//! - 只有 2.x 的数据、没有转换过的 3.x 数据时停下（[`BootError::LegacyData`]）：这个版本不带转换（ATM-D-806），
-//!   不建空库、不动旧根。
+//! - 拿到准入（`N\runtime\service.lock`）之前什么都不做；
+//! - 走到 PUBLISHED 之前不起任何入口：不起 HTTP、不写 daemon.json、不起调度器。
 //!
 //! 健康只认 SERVICE_HEALTHY 见证（[`entries`]）。
 
@@ -19,9 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use atm_install_state::procs;
-use atm_store::publication::{
-    self as cv, Admission, AdmitError, Layout, ManifestState, Quiesce, Startup,
-};
+use atm_store::publication::{self as cv, Admission, AdmitError, Layout, ManifestState, Startup};
 
 /// setup 拉起本进程时给的交接信息（`--txn-start`）。
 #[derive(Clone, Debug)]
@@ -68,14 +64,10 @@ pub enum Event {
 }
 
 pub struct Options {
-    /// 新根 `N`。
+    /// 数据根 `N`。
     pub n: PathBuf,
-    /// 旧根 `L`。
-    pub legacy: PathBuf,
     pub version: String,
     pub handoff: Option<Handoff>,
-    /// 旧版是否静止（07 §2 第 2 条）。
-    pub quiesce: Box<dyn Fn() -> Quiesce + Send + Sync>,
     pub sweep_every: Duration,
     pub observe: Arc<dyn Fn(Event) + Send + Sync>,
     /// 托盘计数与系统通知的去处（宿主给；W5f）。`None` 不起观察器（e2e、独立运行时）。
@@ -97,16 +89,10 @@ pub struct Options {
 pub enum BootError {
     /// 另一个实例持有准入（F7）。
     AlreadyRunning,
-    /// 旧版还没静止：不启动。
-    WaitLegacyQuiesce(String),
     /// 已发布的这一代库缺失或读不出（[`Startup::Damaged`]）：不服务、不动文件，等用户 `atm recover --offline`。
     /// 重试没有用，宿主不自动重试。
     Damaged {
         generation: String,
-        reason: String,
-    },
-    /// 只有 2.x 的数据（[`Startup::LegacyOnly`]）：先装 [`cv::LAST_CONVERTING_VERSION`] 转换一次。重试没有用。
-    LegacyData {
         reason: String,
     },
     Failed(String),
@@ -116,15 +102,9 @@ impl std::fmt::Display for BootError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             BootError::AlreadyRunning => write!(f, "another instance holds the admission"),
-            BootError::WaitLegacyQuiesce(why) => write!(f, "WAIT_LEGACY_QUIESCE: {why}"),
             BootError::Damaged { generation, reason } => {
                 write!(f, "DATABASE_DAMAGED: generation {generation}: {reason}")
             }
-            BootError::LegacyData { reason } => write!(
-                f,
-                "LEGACY_DATA_ONLY: {reason}; install ATM {} once to convert it, then upgrade",
-                cv::LAST_CONVERTING_VERSION
-            ),
             BootError::Failed(why) => write!(f, "{why}"),
         }
     }
@@ -251,23 +231,6 @@ impl Drop for Serving {
     }
 }
 
-/// 正式宿主的旧版静止判定（07 §2 第 2 条）：`L\runtime\daemon.lock` 的持有者还活着（pid 与创建时间都对得上，
-/// 与 setup 的 `service_lease` 同一口径）就不静止。旧版的宿主与 3.0 宿主共用同一把单实例互斥，
-/// 两者不会同时是主实例；这里拦的是没有宿主、单独跑着的 2.x 服务（以及 1.x 主进程，它也持有这份 lease）。
-#[cfg(windows)]
-pub fn legacy_quiesce(legacy: &std::path::Path) -> Quiesce {
-    match atm_install_state::service::lease_holder(&legacy.join("runtime")) {
-        Some(pid) => Quiesce::Wait(format!("the 2.x service (pid {pid}) still holds its lease")),
-        None => Quiesce::Quiet,
-    }
-}
-
-/// 1.x、2.x 只有 Windows 版：没有要等的。
-#[cfg(not(windows))]
-pub fn legacy_quiesce(_legacy: &std::path::Path) -> Quiesce {
-    Quiesce::Quiet
-}
-
 fn now_iso() -> String {
     atm_install_state::startup::iso_utc(atm_install_state::startup::now_ms())
 }
@@ -281,9 +244,8 @@ pub fn start(o: &Options) -> Result<Serving, BootError> {
         return Err(failed(format!("{:?} is not a transaction id", h.txn)));
     }
     let layout = Layout::new(&o.n);
-    let admission = cv::admit(&layout, || (o.quiesce)()).map_err(|e| match e {
+    let admission = cv::admit(&layout).map_err(|e| match e {
         AdmitError::AlreadyRunning => BootError::AlreadyRunning,
-        AdmitError::WaitLegacyQuiesce(why) => BootError::WaitLegacyQuiesce(why),
         AdmitError::Io(e) => failed(e),
     })?;
     (o.observe)(Event::Admitted);
@@ -304,16 +266,12 @@ pub fn start(o: &Options) -> Result<Serving, BootError> {
     let me = Me::current();
     for _ in 0..8 {
         let at = now_iso();
-        // 读不了 `L` 就当它在：不会当成全新安装建空库。
-        let legacy_exists = cv::legacy_present(&o.legacy).unwrap_or(true);
-        let generation = match cv::decide(&layout, legacy_exists) {
+        let generation = match cv::decide(&layout) {
             Startup::Damaged { generation, reason } => {
                 // 不移动、不重建：3.0 里的写入只能从这一代的备份找回（W8f-3）。
                 atm_domain::diag::emit(&format!(
                     "atm-runtime: generation {generation} cannot be served: {reason}"
                 ));
-                // 「只有 2.x 数据」的记录不再成立；CLI 与桥先读它，留着会盖住损坏状态。
-                cv::clear_legacy_data(&layout).map_err(failed)?;
                 return Err(BootError::Damaged { generation, reason });
             }
             Startup::FreshInstall => {
@@ -346,17 +304,10 @@ pub fn start(o: &Options) -> Result<Serving, BootError> {
                 cv::discard_attempt(&layout, &generation).map_err(failed)?;
                 continue;
             }
-            Startup::LegacyOnly { reason } => {
-                // 桥与 CLI 据此告诉 Agent 要用户处理，而不是一直等。
-                cv::clear_damaged(&layout).map_err(failed)?;
-                cv::enter_legacy_data(&layout, &reason, &at).map_err(failed)?;
-                return Err(BootError::LegacyData { reason });
-            }
             Startup::Published(m) => m.generation,
         };
         // 这一代能服务：之前留下的状态不再成立（W8h）。
         cv::clear_damaged(&layout).map_err(failed)?;
-        cv::clear_legacy_data(&layout).map_err(failed)?;
         return serve(o, layout, admission, me, generation);
     }
     Err(failed("the startup decision did not settle after 8 rounds"))
@@ -372,7 +323,6 @@ fn serve(
 ) -> Result<Serving, BootError> {
     let opened = entries::publish(&entries::Publish {
         layout: &layout,
-        legacy: &o.legacy,
         version: &o.version,
         generation: &generation,
         handoff: o.handoff.as_ref(),

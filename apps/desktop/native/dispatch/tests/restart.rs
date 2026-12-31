@@ -286,7 +286,6 @@ fn adopted(w: &World, probe: Arc<Reused>, identity: &str) -> atm_dispatch::Dispa
         pid: Some(424_242),
         process_identity: Some(identity.into()),
         request_id: None,
-        log_root: "CURRENT".into(),
     };
     w.service
         .dispatch_save(

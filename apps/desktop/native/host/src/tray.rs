@@ -15,9 +15,6 @@ pub struct Snapshot {
     pub waiting: u64,
     pub pending_update: Option<String>,
     pub notification_mode: String,
-    /// 只有 2.x 的数据，要先装能转换的版本（ATM-D-806）。宿主自己设，不来自核心的快照。
-    #[serde(skip)]
-    pub legacy_data: bool,
     /// 已发布的库读不出，等用户恢复（W8f-3）。宿主自己设。
     #[serde(skip)]
     pub damaged: bool,
@@ -84,13 +81,6 @@ fn lines(snapshot: &Snapshot, lang: Lang) -> Vec<Line> {
         lines.push(Line::Item(
             Some(NOTICE),
             i18n::TRAY_DAMAGED.pick(lang).into(),
-            true,
-        ));
-        lines.push(Line::Separator);
-    } else if snapshot.legacy_data {
-        lines.push(Line::Item(
-            Some(NOTICE),
-            i18n::TRAY_LEGACY_DATA.pick(lang).into(),
             true,
         ));
         lines.push(Line::Separator);
@@ -180,8 +170,6 @@ pub fn tooltip(snapshot: &Snapshot) -> String {
     let lang = atm_locale::current();
     if snapshot.damaged {
         i18n::TOOLTIP_DAMAGED.pick(lang).into()
-    } else if snapshot.legacy_data {
-        i18n::TOOLTIP_LEGACY_DATA.pick(lang).into()
     } else {
         "AyanamiTaskManager".into()
     }
@@ -217,12 +205,11 @@ mod tests {
         assert_eq!(mode_label(Lang::En, "BOGUS"), "All notifications");
     }
 
-    /// 库读不出时托盘先说要做什么（W8f-3），盖过旧数据的提示。
+    /// 库读不出时托盘先说要做什么（W8f-3）。
     #[test]
     fn a_damaged_database_is_named_first() {
         let damaged = Snapshot {
             damaged: true,
-            legacy_data: true,
             ..Snapshot::default()
         };
         assert_eq!(
@@ -255,13 +242,12 @@ mod tests {
             waiting: 1,
             pending_update: Some("3.3.1".into()),
             notification_mode: "CRITICAL".into(),
-            legacy_data: true,
-            damaged: false,
+            damaged: true,
         };
         assert_eq!(
             texts(&lines(&snapshot, Lang::ZhCn)),
             [
-                "只有 2.x 的数据，需要先转换，点击查看",
+                "数据库读不出，需要从备份恢复，点击查看",
                 "-",
                 "打开绫波任务管理器",
                 "新建临时任务",
@@ -280,7 +266,7 @@ mod tests {
         assert_eq!(
             texts(&lines(&snapshot, Lang::En)),
             [
-                "Only 2.x data found. It needs converting first. Click to see",
+                "The database can't be read and needs restoring from a backup. Click to see",
                 "-",
                 "Open AyanamiTaskManager",
                 "New quick task",

@@ -22,8 +22,6 @@ pub struct ConfigRow {
     pub max_concurrent: i64,
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// `OK`、`MISSING`、`CORRUPT_DEFAULTED`（转换时 2.x 的配置文件不存在或坏了）。
-    pub source_state: String,
 }
 
 /// `dispatch_runs` 的一行。
@@ -49,7 +47,6 @@ pub struct RunRow {
     pub pid: Option<i64>,
     pub process_identity: Option<String>,
     pub request_id: Option<String>,
-    pub log_root: String,
 }
 
 /// `dispatch_requests` 的一行。
@@ -139,7 +136,7 @@ fn require_any(principal: &Principal, any: &[Capability]) -> Result<(), DomainEr
 
 fn load_config(tx: &Transaction<'_>) -> rusqlite::Result<Option<ConfigRow>> {
     tx.query_row(
-        "SELECT enabled, permission_mode, max_concurrent, model, effort, source_state
+        "SELECT enabled, permission_mode, max_concurrent, model, effort
          FROM dispatch_config WHERE singleton = 1",
         [],
         |r| {
@@ -149,7 +146,6 @@ fn load_config(tx: &Transaction<'_>) -> rusqlite::Result<Option<ConfigRow>> {
                 max_concurrent: r.get(2)?,
                 model: r.get(3)?,
                 effort: r.get(4)?,
-                source_state: r.get(5)?,
             })
         },
     )
@@ -160,7 +156,7 @@ fn load_runs(tx: &Transaction<'_>) -> rusqlite::Result<Vec<RunRow>> {
     let mut q = tx.prepare(
         "SELECT run, project_code, task_key, title, task_id, origin, state, session_id, created_at, started_at,
                 ended_at, exit_code, exit_code_set, summary_json, error, cwd, requested_by, pid, process_identity,
-                request_id, log_root
+                request_id
          FROM dispatch_runs ORDER BY created_at, run",
     )?;
     q.query_map([], |r| {
@@ -185,7 +181,6 @@ fn load_runs(tx: &Transaction<'_>) -> rusqlite::Result<Vec<RunRow>> {
             pid: r.get(17)?,
             process_identity: r.get(18)?,
             request_id: r.get(19)?,
-            log_root: r.get(20)?,
         })
     })?
     .collect()
@@ -196,7 +191,7 @@ fn save(tx: &Transaction<'_>, w: &DispatchWrite, now: &str) -> rusqlite::Result<
         tx.execute(
             "INSERT INTO dispatch_config (singleton, enabled, permission_mode, max_concurrent, model, effort,
                                           source_state, updated_at)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, 'OK', ?6)
              ON CONFLICT(singleton) DO UPDATE SET
                enabled = excluded.enabled, permission_mode = excluded.permission_mode,
                max_concurrent = excluded.max_concurrent, model = excluded.model, effort = excluded.effort,
@@ -207,7 +202,6 @@ fn save(tx: &Transaction<'_>, w: &DispatchWrite, now: &str) -> rusqlite::Result<
                 c.max_concurrent,
                 c.model,
                 c.effort,
-                c.source_state,
                 now
             ],
         )?;
@@ -227,7 +221,7 @@ fn save(tx: &Transaction<'_>, w: &DispatchWrite, now: &str) -> rusqlite::Result<
             "INSERT INTO dispatch_runs (run, project_code, task_key, title, task_id, origin, state, session_id,
                                         created_at, started_at, ended_at, exit_code, exit_code_set, summary_json,
                                         error, cwd, requested_by, pid, process_identity, request_id, log_root)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, 'CURRENT')
              ON CONFLICT(run) DO UPDATE SET
                project_code = excluded.project_code, task_key = excluded.task_key, title = excluded.title,
                task_id = excluded.task_id, origin = excluded.origin, state = excluded.state,
@@ -235,7 +229,7 @@ fn save(tx: &Transaction<'_>, w: &DispatchWrite, now: &str) -> rusqlite::Result<
                ended_at = excluded.ended_at, exit_code = excluded.exit_code, exit_code_set = excluded.exit_code_set,
                summary_json = excluded.summary_json, error = excluded.error, cwd = excluded.cwd,
                requested_by = excluded.requested_by, pid = excluded.pid, process_identity = excluded.process_identity,
-               request_id = excluded.request_id, log_root = excluded.log_root",
+               request_id = excluded.request_id",
             params![
                 r.run,
                 r.project_code,
@@ -256,8 +250,7 @@ fn save(tx: &Transaction<'_>, w: &DispatchWrite, now: &str) -> rusqlite::Result<
                 r.requested_by,
                 r.pid,
                 r.process_identity,
-                r.request_id,
-                r.log_root
+                r.request_id
             ],
         )?;
     }

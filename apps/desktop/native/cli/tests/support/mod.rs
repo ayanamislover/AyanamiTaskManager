@@ -308,7 +308,7 @@ impl Run {
     }
 }
 
-/// 以数据根 `root` 跑一次 atm.exe：合成的 LOCALAPPDATA，清掉覆盖与 2.x 根的环境变量，工作目录在根里。
+/// 以数据根 `root` 跑一次 atm.exe：合成的 LOCALAPPDATA，清掉数据根与共享目录的环境变量，工作目录在根里。
 /// 界面语言显式钉成中文（ADR-018 第 6 节：既有用例钉中文，从不继承父进程的 `ATM_LANG`）；`env` 里可以换成 `en`。
 pub fn atm_in(root: &Path, args: &[&str]) -> Run {
     atm_with(root, args, &[])

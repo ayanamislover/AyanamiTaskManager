@@ -2,21 +2,17 @@
 //!
 //! 1. `ATM_ENDPOINT` + `ATM_TOKEN` 覆盖，只允许 `http://127.0.0.1[:端口]`；只给一个算错。
 //! 2. 否则读 3.0 根 `N`（[`atm_install_state::startup::v3_root`]）的 `runtime\daemon.json`，
-//!    用 `GET /api/v1/system/status` 在 750 ms 内探活。2.x 根一概不看：3.0 的 CLI 连 2.x 服务会说错话。
+//!    用 `GET /api/v1/system/status` 在 750 ms 内探活。
 //! 3. 连不上时：只有 atm.exe 在安装布局里（`<安装目录>\resources\atm.exe`，旁边一级有 `AyanamiTaskManager.exe`）
 //!    才用 `--background --agent-wake` 拉起桌面端，轮询 45 s。开发构建与随便拷走的 atm.exe 不拉起任何东西，
-//!    直接报留下的状态。先拉起、再看等不来的状态（与 atm-mcp 一致）：
-//!    - `runtime\legacy-data.json` 说只有 2.x 的数据（ATM-D-806）：立刻报，要用户先装能转换的版本；
-//!    - `runtime\damaged.json` 说库读不出（W8h）：只认还在跑的宿主写的（它在文件里记下自己的 pid 与启动
-//!      时间，W8 r9 P2-01b）。上一次运行留下的不算——库可能已在 ATM 外换回好的，宿主起来会删掉它
-//!      （W8 r8 P2-01）；等到宿主重写它才报，等满还在也报。拉起失败（W8 r9 P2-01a）同没有桌面端，立刻报。
+//!    直接报留下的状态。先拉起、再看 `runtime\damaged.json`（与 atm-mcp 一致）：它说库读不出（W8h），只认还在跑的
+//!    宿主写的（它在文件里记下自己的 pid 与启动时间，W8 r9 P2-01b）。上一次运行留下的不算——库可能已在 ATM 外换回好的，
+//!    宿主起来会删掉它（W8 r8 P2-01）；等到宿主重写它才报，等满还在也报。拉起失败（W8 r9 P2-01a）同没有桌面端，立刻报。
 //!
 //! 令牌只用在请求头里，从不打印、不写日志。
 
 use crate::http;
-use atm_store::publication::{
-    DamagedState, LAST_CONVERTING_VERSION, Layout, LegacyData, read_damaged, read_legacy_data,
-};
+use atm_store::publication::{DamagedState, Layout, read_damaged};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -41,8 +37,6 @@ pub enum Unavailable {
     NoDataRoot,
     /// daemon.json 在，但校验不过。
     DescriptorInvalid,
-    /// 只有 2.x 的数据：要用户先装能转换的版本，等多久都不会好。
-    LegacyData(LegacyData),
     /// 已发布的库读不出（W8h）：要用户先从备份恢复，等多久都不会好。
     Damaged(DamagedState),
     /// 没有在跑的服务（拉起过也没等到）。
@@ -55,7 +49,6 @@ impl Unavailable {
             Unavailable::OverrideIncomplete => "ATM_RUNTIME_OVERRIDE_INCOMPLETE",
             Unavailable::OverrideInvalid => "ATM_RUNTIME_ENDPOINT_INVALID",
             Unavailable::DescriptorInvalid => "ATM_RUNTIME_DESCRIPTOR_INVALID",
-            Unavailable::LegacyData(_) => "ATM_LEGACY_DATA",
             Unavailable::Damaged(_) => "ATM_DATABASE_DAMAGED",
             Unavailable::NoDataRoot | Unavailable::NotRunning { .. } => "ATM_RUNTIME_UNAVAILABLE",
         }
@@ -68,7 +61,6 @@ impl Unavailable {
             Unavailable::OverrideInvalid => i18n::OVERRIDE_INVALID.get().into(),
             Unavailable::NoDataRoot => i18n::NO_DATA_ROOT.get().into(),
             Unavailable::DescriptorInvalid => i18n::DESCRIPTOR_INVALID.get().into(),
-            Unavailable::LegacyData(s) => i18n::legacy_data(LAST_CONVERTING_VERSION, &s.reason),
             Unavailable::Damaged(s) => i18n::database_damaged(&s.reason),
             Unavailable::NotRunning { woke: true } => i18n::NOT_RUNNING_WOKE.get().into(),
             Unavailable::NotRunning { woke: false } => i18n::NOT_RUNNING.get().into(),
@@ -81,19 +73,8 @@ pub fn data_root() -> Option<PathBuf> {
     atm_install_state::startup::v3_root().ok()
 }
 
-pub fn legacy_data(root: &Path) -> Option<LegacyData> {
-    read_legacy_data(&Layout::new(root))
-}
-
 pub fn damaged(root: &Path) -> Option<DamagedState> {
     read_damaged(&Layout::new(root))
-}
-
-/// 等不来的两种状态：只有 2.x 的数据，或等用户从备份恢复。
-fn awaiting_user(root: &Path) -> Option<Unavailable> {
-    legacy_data(root)
-        .map(Unavailable::LegacyData)
-        .or_else(|| damaged(root).map(Unavailable::Damaged))
 }
 
 /// 损坏状态是还在跑的宿主写的：文件里记的写入者（pid 与启动时间）就是现在活着的那个进程。
@@ -137,13 +118,12 @@ fn connect(
         return Ok(target);
     }
     if !desktop.is_some_and(wake) {
-        return Err(awaiting_user(root).unwrap_or(Unavailable::NotRunning { woke: false }));
+        return Err(damaged(root)
+            .map(Unavailable::Damaged)
+            .unwrap_or(Unavailable::NotRunning { woke: false }));
     }
     let deadline = Instant::now() + wait;
     loop {
-        if let Some(state) = legacy_data(root) {
-            return Err(Unavailable::LegacyData(state));
-        }
         if let Some(state) = damaged_by_the_running_host(root) {
             return Err(Unavailable::Damaged(state));
         }

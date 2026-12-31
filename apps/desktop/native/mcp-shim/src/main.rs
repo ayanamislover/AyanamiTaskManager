@@ -1,19 +1,16 @@
 //! AyanamiTaskManager 3 MCP stdio bridge (surface v6).
 //!
 //! Reads one JSON-RPC message per line from stdin, POSTs it to the profile endpoint of the
-//! service found through `runtime/daemon.json` under the 3.0 data root, and writes the reply
+//! service found through `runtime/daemon.json` under the data root, and writes the reply
 //! back as one line. On top of plain forwarding (10 R11):
-//! - `--profile core|memory|actions` is required. 3.0 has no legacy all-tools endpoint; a
-//!   configuration without a profile is stale and must be reinstalled.
+//! - `--profile core|memory|actions` is required: there is no all-tools endpoint.
 //! - Every request carries `X-ATM-Client: <pid>:<created>@<clientInfo.name>` (A4), so the
 //!   service can group the profiles of one Agent instance and see whether it still runs.
 //! - `tools/call` of a write tool is signed (A3, [`sign`]): missing session / project /
 //!   op_id are filled from `POST /mcp/resolve`, and transport failures are retried with
 //!   the same context within 30 s, ending in `RESULT_UNKNOWN` when the outcome stays open.
-//! - When this computer only has 2.x data (`legacy-data.json`, ATM-D-806), requests fail at
-//!   once with what the user has to do instead of waiting out a timeout.
 //!
-//! Framing details kept from the 2.x bridge: a bare CR also ends a line, blank lines are
+//! Framing: a bare CR also ends a line, blank lines are
 //! skipped, a numeric request id is echoed verbatim, response bodies above 64 MiB are
 //! refused, and a non-JSON body is reported as `invalid JSON response: …`.
 
@@ -92,12 +89,12 @@ fn main() {
     }
 }
 
-/// 3.0 requires an explicit static profile (06 #97: the legacy all-tools endpoint is gone).
+/// An explicit static profile is required (06 #97).
 fn mcp_path(args: &[String]) -> Result<&'static str, String> {
     let Some(index) = args.iter().position(|arg| arg == "--profile") else {
         return Err(
             "MCP_PROFILE_REQUIRED: atm-mcp needs --profile core, memory or actions; \
-             this MCP configuration predates ATM 3, reinstall it from the ATM window"
+             reinstall this MCP configuration from the ATM window"
                 .to_owned(),
         );
     };
@@ -236,10 +233,6 @@ fn wait_for_runtime(stale: Option<&Runtime>) -> Result<Runtime, String> {
             }
             Err(RuntimeError::NotReady) => {
                 wake.once();
-                // ATM-D-806: only 2.x data, which this version cannot convert.
-                if let Some(reason) = descriptor::legacy_data() {
-                    return Err(descriptor::legacy_data_message(&reason));
-                }
                 // W8h: the host serves nothing until the user restores a backup. A state left by
                 // an earlier run counts once the woken host writes it again, or when time is up.
                 let damaged = descriptor::damaged_report(wake, Instant::now() >= deadline);

@@ -93,8 +93,6 @@ fn the_feed_scan_picks_the_highest_complete_newer_version_and_lists_what_is_cons
     deliver(&feed, CURRENT, 3, |_| {});
     deliver(&feed, "3.0.5", 5, |_| {});
     let best = deliver(&feed, "3.1.0", 9, |_| {});
-    std::fs::write(feed.join("RELEASES"), b"x").unwrap();
-    std::fs::write(feed.join("AyanamiTaskManager-1.0.0-full.nupkg"), b"x").unwrap();
     std::fs::write(feed.join("notes.txt"), b"x").unwrap();
     std::fs::create_dir_all(feed.join("atm-9.9.9-win-x64.json")).unwrap();
 
@@ -112,8 +110,6 @@ fn the_feed_scan_picks_the_highest_complete_newer_version_and_lists_what_is_cons
     assert_eq!(
         scan.consumed,
         [
-            "AyanamiTaskManager-1.0.0-full.nupkg",
-            "RELEASES",
             "atm-2.9.0-win-x64.json",
             "atm-2.9.0-win-x64.zip",
             "atm-3.0.0-win-x64.json",

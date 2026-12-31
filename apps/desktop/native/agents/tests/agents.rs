@@ -1,14 +1,13 @@
 //! Agent 接入（W6d；06 §4 #241–247、§5；03 P-016）。全部在合成的家目录里跑：不读写真实的 `~/.codex`、
 //! `~/.claude.json`，Claude Code 的命令行换成一个只改合成 `~/.claude.json` 的假实现。
 //!
-//! - 修复：2.x 的各种旧入口（无 profile 的单入口、`-actions`、钉着 `app-<版本>` 的宿主、`mcp-stdio.cjs`、`.env` 子表、
-//!   Kimi 缺 transport）在四种客户端里都改成 `<L>\current\resources\atm-mcp.exe --profile <p>`；别的 server 与键原样；
+//! - 修复：各种过期写法（钉着 `app-<版本>`、多出 `.env` 子表、缺档位、Kimi 缺 transport）在四种客户端里都改成 `<L>\current\resources\atm-mcp.exe --profile <p>`；别的 server 与键原样；
 //!   改过的文件旁边留 `.bak-`，内容是改之前的字节；第二次什么也不改（不多一份备份、不多一次命令行调用）。
 //! - 负例：没接入 ATM 的客户端一个字节都不动；不在产品数据根上（[`Gate`] 关）修复不运行，切换只记设置。
 //! - 安装 / 卸载：规则块、Skills、MCP 一起；Claude 与 Claude Code 共用规则与 Skills，卸一个不连带另一个。
 //! - 切换 memory profile：任一处失败按原文回滚、设置不提交；回滚也失败报 PARTIAL。
-//! - Skills 的备份在 skills 根旁边，2.0 留在根里的挪出去。
-//! - 规则块与 2.0 逐字节相同（哈希由 2.0 源码算出）。
+//! - Skills 的备份在 skills 根旁边。
+//! - 规则块的字节固定（按哈希核对）。
 //! - Agent 文档：三件一起换，上次中断留下的备份先放回。
 //! - 能力：Agent 一律拒绝；修复只给 `System(agents.repair)`，文档只给 `System(agents.docs)`。
 
@@ -24,8 +23,6 @@ use std::sync::{Arc, Mutex};
 
 const CORE: &str = "ayanami-task-manager-core";
 const MEMORY: &str = "ayanami-task-manager-memory";
-const ACTIONS: &str = "ayanami-task-manager-actions";
-const LEGACY: &str = "ayanami-task-manager";
 
 fn dir(name: &str) -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR")
@@ -162,7 +159,7 @@ impl World {
             appdata: home.join("AppData").join("Roaming"),
             localappdata: home.join("AppData").join("Local"),
             path: None,
-            legacy_root: l.clone(),
+            docs_root: l.clone(),
             launch: atm_agents::env::launch_for(&l, Path::new(r"C:\unused\atm-mcp.exe")),
             cli: cli.clone(),
             home: home.clone(),
@@ -173,7 +170,6 @@ impl World {
             Gate {
                 manage_configs: gate,
             },
-            Vec::new(),
         );
         World {
             root,
@@ -257,41 +253,35 @@ fn json_of(p: &Path) -> Value {
     serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
 }
 
-/// Codex 的 2.x 配置：core 与 memory 已经是 3.0 的写法，只多一个带 `.env` 子表的 `-actions` 段。
-/// 每份配置只靠一种「过期」成立：单拿掉哪一条判据，就有一个客户端漏修（Claude Desktop 一次写全部
-/// 配置文件，所以两种「多出来的条目」分在 Codex 与 Claude Desktop 两个客户端上）。
-fn codex_2x(w: &World) -> String {
+/// 每份配置只靠一种「过期」成立：单拿掉哪一条判据，就有一个客户端漏修。Codex 的 memory 段多一个 `.env` 子表。
+fn codex_stale(w: &World) -> String {
     let s = w.shim.replace('\\', "\\\\");
     format!(
         "model = \"gpt\"\n\n[mcp_servers.other]\ncommand = \"other.exe\"\nargs = []\n\n\
          [mcp_servers.\"{CORE}\"]\ncommand = \"{s}\"\nargs = [\"--profile\", \"core\"]\n\n\
          [mcp_servers.\"{MEMORY}\"]\ncommand = \"{s}\"\nargs = [\"--profile\", \"memory\"]\n\n\
-         [mcp_servers.\"{ACTIONS}\"]\ncommand = \"node\"\nargs = [\"C:\\\\L\\\\mcp-stdio.cjs\", \"--profile\", \"actions\"]\n\n\
-         [mcp_servers.\"{ACTIONS}\".env]\nATM_DATA_DIR = \"C:\\\\L\"\n\n\
+         [mcp_servers.\"{MEMORY}\".env]\nATM_DATA_DIR = \"C:\\\\L\"\n\n\
          [profiles.fast]\nmodel = \"mini\"\n"
     )
 }
 
-fn seed_2x(w: &World) -> Vec<(PathBuf, String)> {
-    let codex = w.write(".codex/config.toml", &codex_2x(w));
-    let old = |p: &str| json!({"command": r"C:\L\current\AyanamiTaskManager.exe", "args": ["--mcp-stdio", "--profile", p], "env": {}});
+fn seed_stale(w: &World) -> Vec<(PathBuf, String)> {
+    let codex = w.write(".codex/config.toml", &codex_stale(w));
+    // 钉着某个版本目录里的桥。
+    let pinned = |p: &str| json!({"command": r"C:\L\app-3.0.0\resources\atm-mcp.exe", "args": ["--profile", p], "env": {}});
     let classic = w.write(
         "AppData/Roaming/Claude/claude_desktop_config.json",
         &serde_json::to_string_pretty(&json!({
             "theme": "dark",
-            // core + memory 都对，只多一个旧单入口。
-            "mcpServers": {"keep": {"command": "k.exe", "args": []}, CORE: w.expected("core"), MEMORY: w.expected("memory"), LEGACY: old("core")},
+            "mcpServers": {"keep": {"command": "k.exe", "args": []}, CORE: pinned("core"), MEMORY: w.expected("memory")},
             "tail": 1
         }))
         .unwrap(),
     );
     let msix = w.write(
         "AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude/claude_desktop_config.json",
-        &serde_json::to_string_pretty(&json!({
-            // 同上：core + memory 都对，只多一个旧单入口。
-            "mcpServers": {CORE: w.expected("core"), MEMORY: w.expected("memory"), LEGACY: old("memory")}
-        }))
-        .unwrap(),
+        // 缺一个启用着的档位。
+        &serde_json::to_string_pretty(&json!({"mcpServers": {CORE: w.expected("core")}})).unwrap(),
     );
     let mut kimi_core = w.expected("core");
     kimi_core.as_object_mut().unwrap().remove("transport");
@@ -301,7 +291,7 @@ fn seed_2x(w: &World) -> Vec<(PathBuf, String)> {
     );
     w.write(
         ".claude.json",
-        &serde_json::to_string_pretty(&json!({"numStartups": 3, "mcpServers": {CORE: {"command": r"C:\L\app-2.4.0\AyanamiTaskManager.exe", "args": ["--mcp-stdio", "--profile", "core"]}, MEMORY: w.expected("memory")}})).unwrap(),
+        &serde_json::to_string_pretty(&json!({"numStartups": 3, "mcpServers": {CORE: pinned("core"), MEMORY: w.expected("memory")}})).unwrap(),
     );
     w.with_claude_cli();
     [codex, classic, msix, kimi]
@@ -314,15 +304,15 @@ fn seed_2x(w: &World) -> Vec<(PathBuf, String)> {
 }
 
 #[test]
-fn repair_rewrites_every_2x_entry_into_the_3_0_form_and_is_idempotent() {
+fn repair_rewrites_every_stale_entry_and_is_idempotent() {
     let w = World::new("repair", true);
-    let originals = seed_2x(&w);
+    let originals = seed_stale(&w);
     let done = w.agents.repair(&repair_job()).unwrap();
     assert!(done.ran);
     assert_eq!(done.failures, vec![], "{done:?}");
     assert_eq!(done.configs.len(), 4, "{done:?}");
 
-    // Codex：只剩 core + memory 两段，别的段与顶层键原样，旧段的子表也没了。
+    // Codex：core + memory 两段，别的段与顶层键原样，多出来的子表也没了。
     let codex = w.read(".codex/config.toml");
     let s = w.shim.replace('\\', "\\\\");
     assert_eq!(
@@ -361,7 +351,7 @@ fn repair_rewrites_every_2x_entry_into_the_3_0_form_and_is_idempotent() {
             .unwrap(),
         "transport"
     );
-    // Claude Code：旧单入口删掉、两个档位经命令行登记。
+    // Claude Code：两个档位经命令行登记。
     let cc = json_of(&w.path(".claude.json"));
     assert_eq!(cc["numStartups"], 3);
     assert_eq!(
@@ -453,7 +443,7 @@ fn repair_leaves_clients_that_never_used_atm_alone() {
 #[test]
 fn nothing_runs_outside_the_product_data_root() {
     let w = World::new("gated", false);
-    let originals = seed_2x(&w);
+    let originals = seed_stale(&w);
     let done = w.agents.repair(&repair_job()).unwrap();
     assert!(!done.ran && done.configs.is_empty());
     // 切换只记设置，不碰任何客户端。
@@ -575,7 +565,7 @@ fn a_modified_rule_or_skill_needs_an_explicit_repair() {
 #[test]
 fn a_failed_profile_switch_puts_every_original_byte_back() {
     let w = World::new("switch", true);
-    let originals = seed_2x(&w);
+    let originals = seed_stale(&w);
     let cc_before = json_of(&w.path(".claude.json"));
     // Claude Code 在最后：前面的文件都改过了，它的第一次 add-json 失败（自己的回滚成功）。
     *w.cli.fail_adds.lock().unwrap() = 1;
@@ -660,30 +650,10 @@ fn a_failed_profile_switch_puts_every_original_byte_back() {
 fn skill_backups_live_beside_the_skills_root() {
     let w = World::new("skills", true);
     let root = w.path(".codex/skills");
-    for n in [
-        "atm-plan.bak-2026-01-01T00-00-00-000Z-aaaaaa",
-        "_shared.bak-2026-01-01T00-00-00-000Z-bbbbbb",
-        ".atm-task.tmp-12-abcdef01",
-        "my-skill.bak-1",
-    ] {
-        fs::create_dir_all(root.join(n)).unwrap();
-        fs::write(root.join(n).join("SKILL.md"), "old").unwrap();
-    }
-    assert_eq!(skills::migrate_legacy_backups(&root).unwrap(), 3);
-    let left: Vec<String> = fs::read_dir(&root)
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(left, ["my-skill.bak-1"]);
+    // 用户自己的 Skill，名字像备份：不碰。
+    fs::create_dir_all(root.join("my-skill.bak-1")).unwrap();
+    fs::write(root.join("my-skill.bak-1").join("SKILL.md"), "old").unwrap();
     let side = w.path(".codex/.atm-skill-backups");
-    assert!(
-        side.join("atm-plan.bak-2026-01-01T00-00-00-000Z-aaaaaa")
-            .join("SKILL.md")
-            .is_file()
-    );
-    assert!(!side.join(".atm-task.tmp-12-abcdef01").exists());
-    assert_eq!(skills::migrate_legacy_backups(&root).unwrap(), 0);
 
     // 反复安装：每个 Skill 只留最近 5 份。
     let source = w.l.join("skills");
@@ -732,10 +702,10 @@ fn skill_backups_live_beside_the_skills_root() {
     assert_eq!(names, ["atm-plan", "atm-knowledge"]);
 }
 
-/// 2.x 只有 Windows 版；macOS 上块里写的是那里的路径。
+/// 规则块的字节固定：改一个字，每个用户的规则文件都会被判成过期。macOS 上块里写的是那里的路径。
 #[test]
 #[cfg(windows)]
-fn the_rule_block_is_byte_identical_to_2x() {
+fn the_rule_block_is_byte_identical() {
     use sha2::{Digest, Sha256};
     let hex = |b: &[u8]| {
         Sha256::digest(b)
@@ -743,7 +713,6 @@ fn the_rule_block_is_byte_identical_to_2x() {
             .map(|x| format!("{x:02x}"))
             .collect::<String>()
     };
-    // 由 2.0 `packages/agent-config/src/agent-rules.ts`（见 tag v3.8.1）的源码算出。
     let block = rules::render();
     assert!(block.contains("<!-- ATM-INTEGRATION-HASH: 61d1aa426a33a950bea76c8b108362bb6161359e7bfc417414bed955c493fe9a -->"));
     assert_eq!(
@@ -777,7 +746,6 @@ fn mcp_configs_name_the_shim_and_the_profiles() {
         stdio,
         json!({"mcpServers": {CORE: w.expected("core"), MEMORY: w.expected("memory")}})
     );
-    assert!(!v["stdio"].as_str().unwrap().contains(ACTIONS));
     assert!(!v["stdio"].as_str().unwrap().contains("t0k"));
     *w.settings.memory.lock().unwrap() = false;
     let v = w
@@ -1015,7 +983,7 @@ fn a_docs_swap_that_cannot_finish_puts_everything_back() {
     fs::write(w.l.join(docs::GUIDE), "guide v2\n").unwrap();
     fs::write(w.l.join("my-notes.md"), "用户自己的").unwrap();
     fs::create_dir_all(w.l.join("data")).unwrap();
-    fs::write(w.l.join("data").join("atm.sqlite"), "2.x data").unwrap();
+    fs::write(w.l.join("data").join("atm.sqlite"), "not ours").unwrap();
     let before = tree(&w.l);
     let held = fs::OpenOptions::new()
         .read(true)
@@ -1037,7 +1005,7 @@ fn a_docs_swap_that_cannot_finish_puts_everything_back() {
     );
     let after = tree(&w.l);
     assert_eq!(after["my-notes.md"], "用户自己的".as_bytes());
-    assert_eq!(after["data/atm.sqlite"], b"2.x data");
+    assert_eq!(after["data/atm.sqlite"], b"not ours");
     assert!(!after.contains_key("docs/held.md"));
     assert_eq!(after[docs::GUIDE], b"guide v3\n");
     assert!(artifacts(&w.l).is_empty());
@@ -1055,7 +1023,7 @@ fn every_pointer_to_the_guide_names_where_the_docs_are_installed() {
     assert_eq!(rules::GUIDE_PATH, guide);
     let w = World::new("guide-path", true);
     assert_eq!(
-        w.agents.env.legacy_root,
+        w.agents.env.docs_root,
         w.agents.env.localappdata.join("AyanamiTaskManager")
     );
     let skills = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../integrations/skills");
@@ -1306,9 +1274,10 @@ fn codex_inline_and_dotted_definitions_are_replaced_not_duplicated() {
         assert!(codex_server(&removed, "other").is_some(), "{name}");
     }
 
-    // 规范的段全对，旁边还留着一条非规范的 ATM 定义（`[mcp_servers]` 下手写的 -actions）：只有这一条也算过期，
+    // memory 关着、规范的段全对，旁边还留着一条非规范的 memory 定义（`[mcp_servers]` 下手写的）：只有这一条也算过期，
     // 启动修复把它去掉，用户的 server 原样。
     let w = World::new("codex-inline-leftover", true);
+    *w.settings.memory.lock().unwrap() = false;
     w.agents.manage(&user(), "CODEX", "INSTALL").unwrap();
     let good = w.read(".codex/config.toml");
     assert!(
@@ -1317,7 +1286,7 @@ fn codex_inline_and_dotted_definitions_are_replaced_not_duplicated() {
     );
     w.write(
         ".codex/config.toml",
-        &format!("{good}\n[mcp_servers]\nayanami-task-manager-actions = {{ command = \"old.exe\" }}\nother = {{ command = \"keep.exe\" }}\n"),
+        &format!("{good}\n[mcp_servers]\n{MEMORY} = {{ command = \"old.exe\" }}\nother = {{ command = \"keep.exe\" }}\n"),
     );
     codex_toml(&w);
     let done = w.agents.repair(&repair_job()).unwrap();
@@ -1326,7 +1295,7 @@ fn codex_inline_and_dotted_definitions_are_replaced_not_duplicated() {
         "{done:?}"
     );
     let fixed = codex_toml(&w);
-    assert!(codex_server(&fixed, "ayanami-task-manager-actions").is_none());
+    assert!(codex_server(&fixed, MEMORY).is_none());
     assert_eq!(
         codex_server(&fixed, "other")
             .and_then(|s| s.get("command"))

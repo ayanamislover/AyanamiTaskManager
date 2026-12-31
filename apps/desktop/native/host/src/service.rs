@@ -41,8 +41,6 @@ pub fn options(
     atm_domain::diag::set_sink(Box::new(move |line| crate::log(&diag_root, line)));
     let observe: Arc<dyn Fn(Event) + Send + Sync> =
         Arc::new(move |e| crate::log(&log_root, &format!("runtime: {e:?}")));
-    let legacy = layout.data_dir.clone();
-    let quiesce_root = legacy.clone();
     let mobile = mobile(layout, version);
     let desk = atm_runtime::entries::Desk {
         transport: mobile.transport.clone(),
@@ -52,10 +50,8 @@ pub fn options(
     };
     Options {
         n: layout.v3_root.clone(),
-        legacy,
         version: version.to_string(),
         handoff,
-        quiesce: Box::new(move || atm_runtime::legacy_quiesce(&quiesce_root)),
         sweep_every: Duration::from_secs(60),
         observe,
         notify: Some(Arc::new(move |observation| {
@@ -392,13 +388,10 @@ mod tests {
         } else {
             atm_runtime::Event::Published
         };
-        let quiesce_root = root.join("L-missing");
         let mut options = atm_runtime::Options {
             n: root.join("N"),
-            legacy: root.join("L-missing"),
             version: "3.0.0-test".into(),
             handoff: None,
-            quiesce: Box::new(move || atm_runtime::legacy_quiesce(&quiesce_root)),
             sweep_every: Duration::from_secs(3600),
             observe: Arc::new(move |e| {
                 if !after_gate && e == atm_runtime::Event::Descriptor {

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub struct Layout {
     pub exe: PathBuf,
     pub resources: PathBuf,
-    /// Agent 文档与 Skills 装进去的目录。Windows 上它也是 2.x 的数据根，Mac 上只放这些。
+    /// Agent 文档与 Skills 装进去的目录。
     pub docs_root: PathBuf,
     pub v3_root: PathBuf,
 }
@@ -20,7 +20,7 @@ impl Layout {
         Ok(Layout {
             exe,
             resources,
-            docs_root: atm_install_state::data_dir()?,
+            docs_root: atm_install_state::docs_root()?,
             v3_root: atm_install_state::startup::v3_root()?,
         })
     }

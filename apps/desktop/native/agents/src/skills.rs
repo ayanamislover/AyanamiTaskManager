@@ -1,10 +1,8 @@
 //! ATM 的 Skills（2.0 `agent-config/src/agent-skills.ts`）：`atm-plan`、`atm-task`、`atm-review`、`atm-knowledge` 与共享资源 `_shared`，
-//! 从 `<L>\skills` 复制进各客户端的 skills 根。
+//! 从 `<文档目录>\skills` 复制进各客户端的 skills 根。
 //!
-//! 3.0 的变化只在备份与暂存的位置：2.0 把 `atm-plan.bak-…` 和 `.atm-plan.tmp-…` 留在 skills 根里，Agent 会把它们当成
-//! 又一个 Skill 加载（同名 frontmatter，旧正文）。3.0 放进旁边的 [`BACKUP_DIR`]，每个 Skill 只留最近
-//! [`crate::files::BACKUP_RETENTION`] 份；[`migrate_legacy_backups`] 把 2.0 留下的挪过去。
-//! 安装基线 `.atm-skills.json` 与指纹算法不变，2.0 装进去的 Skill 在 3.0 里认得出「没被改过」。
+//! 备份与暂存放在旁边的 [`BACKUP_DIR`]：留在 skills 根里会被 Agent 当成又一个 Skill 加载（同名 frontmatter，
+//! 旧正文）。每个 Skill 只留最近 [`crate::files::BACKUP_RETENTION`] 份。
 
 use crate::files::{BACKUP_RETENTION, copy_dir, directory_fingerprint, js_json, random_hex, stamp};
 use crate::rules::State;
@@ -323,37 +321,4 @@ pub fn uninstall(target_root: &Path) -> Result<Vec<PathBuf>> {
     }
     let _ = fs::remove_file(target_root.join(BASELINE));
     Ok(backups)
-}
-
-/// 把 2.0 留在 skills 根里的 `atm-*.bak-*` / `_shared.bak-*` 备份和 `.atm-*.tmp-*` 暂存挪进备份目录（暂存直接删）。
-/// 只认 ATM 自己的名字；返回挪走的个数。幂等：第二次什么也找不到。
-pub fn migrate_legacy_backups(target_root: &Path) -> Result<usize> {
-    let Ok(it) = fs::read_dir(target_root) else {
-        return Ok(0);
-    };
-    let mut moved = 0;
-    let entries: Vec<_> = it.flatten().collect();
-    for e in entries {
-        let file = e.file_name().to_string_lossy().into_owned();
-        let owner = all_names().find(|n| {
-            file.starts_with(&format!("{n}.bak-")) || file.starts_with(&format!(".{n}.tmp-"))
-        });
-        let Some(owner) = owner else { continue };
-        let path = e.path();
-        if file.starts_with('.') {
-            remove_tree(&path).map_err(io("AGENT_SKILL_WRITE_FAILED"))?;
-            moved += 1;
-            continue;
-        }
-        let dir = backup_root(target_root);
-        fs::create_dir_all(&dir).map_err(io("AGENT_SKILL_WRITE_FAILED"))?;
-        let mut to = dir.join(&file);
-        if to.exists() {
-            to = dir.join(format!("{file}-{}", random_hex(3)));
-        }
-        fs::rename(&path, &to).map_err(io("AGENT_SKILL_WRITE_FAILED"))?;
-        prune(target_root, owner);
-        moved += 1;
-    }
-    Ok(moved)
 }

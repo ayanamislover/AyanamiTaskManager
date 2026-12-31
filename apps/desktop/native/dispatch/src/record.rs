@@ -55,7 +55,7 @@ pub enum ExitCode {
     Code(i64),
 }
 
-/// 库里的一行（服务层不解释内容）。`log_root`：`LEGACY` 是转换时还在跑的会话，日志留在 2.x 的数据根里。
+/// 库里的一行（服务层不解释内容）。
 pub use atm_service::dispatch_state::RunRow as RawRun;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,7 +83,6 @@ pub struct Record {
     pub process_identity: Option<String>,
     /// 手机命令 ID：账本缺了这条时据此补回。
     pub request_id: Option<String>,
-    pub legacy_logs: bool,
 }
 
 impl Record {
@@ -122,7 +121,6 @@ impl Record {
             pid: r.pid.and_then(|p| u32::try_from(p).ok()).filter(|p| *p > 0),
             process_identity: r.process_identity.clone().filter(|s| !s.is_empty()),
             request_id: r.request_id.clone(),
-            legacy_logs: r.log_root == "LEGACY",
         })
     }
 
@@ -151,12 +149,6 @@ impl Record {
             pid: self.pid.map(i64::from),
             process_identity: self.process_identity.clone(),
             request_id: self.request_id.clone(),
-            log_root: if self.legacy_logs {
-                "LEGACY"
-            } else {
-                "CURRENT"
-            }
-            .into(),
         }
     }
 
@@ -257,7 +249,7 @@ pub fn stderr_log(dir: &Path, run: &str) -> PathBuf {
     dir.join(format!("{run}.stderr.log"))
 }
 
-/// 删掉不属于保留历史的日志文件，日志目录因此也只留最近 50 次。只清本数据根的日志目录：2.x 数据根只读。
+/// 删掉不属于保留历史的日志文件，日志目录因此也只留最近 50 次。
 pub fn prune_logs(dir: &Path, keep: &HashSet<String>) -> Vec<(String, String)> {
     let mut failures = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -303,7 +295,6 @@ mod tests {
             pid: None,
             process_identity: None,
             request_id: None,
-            legacy_logs: false,
         }
     }
 

@@ -179,7 +179,7 @@ pub fn remove_tree_within(path: &Path, root: &Path) -> io::Result<()> {
     }
     if let Some(protected) = touches_protected(path) {
         return Err(io::Error::other(format!(
-            "refusing to delete {}: it overlaps the data root {}",
+            "refusing to delete {}: it overlaps {}, which must survive an uninstall",
             path.display(),
             protected.display()
         )));

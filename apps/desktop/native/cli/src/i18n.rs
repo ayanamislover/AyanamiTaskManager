@@ -589,19 +589,6 @@ pub fn next_line(text: &str) -> String {
 
 // ---------- 文本输出 ----------
 
-pub const HEADING_BACKUPS: Text = Text::new("3.0 整库备份", "3.0 full backups");
-pub const HEADING_LEGACY_BACKUPS: Text = Text::new(
-    "2.x 备份（这个版本不能恢复或导入）",
-    "2.x backups (this version can't restore or import them)",
-);
-
-pub fn heading_line(heading: &str) -> String {
-    match current() {
-        Lang::ZhCn => format!("{heading}：\n"),
-        Lang::En => format!("{heading}:\n"),
-    }
-}
-
 pub const MORE_ROWS: Text = Text::new(
     "……还有更多，用 --json 查看完整结果\n",
     "... more not shown; use --json for the full result\n",
@@ -640,18 +627,6 @@ pub const DESCRIPTOR_INVALID: Text = Text::new(
     ),
 );
 
-/// `version` 是最后一个带 2.x 转换的版本。
-pub fn legacy_data(version: &str, reason: &str) -> String {
-    match current() {
-        Lang::ZhCn => format!(
-            "这台电脑上只有 2.x 的数据（{reason}），这个版本不能转换它：请先安装 ATM {version} 打开一次完成转换，再升级。旧数据没有改动"
-        ),
-        Lang::En => format!(
-            "This computer only has 2.x data ({reason}), which this version can't convert. Install ATM {version} and open it once to convert, then upgrade. The old data is untouched"
-        ),
-    }
-}
-
 pub fn database_damaged(reason: &str) -> String {
     match current() {
         Lang::ZhCn => format!(
@@ -681,14 +656,14 @@ pub const DOCTOR_NO_DATA_ROOT: Text = Text::new(
     "The data folder doesn't exist: ATM 3 hasn't run on this computer yet",
 );
 pub const DOCTOR_MANIFEST_CORRUPT: Text = Text::new(
-    "转换清单 conversion.json 损坏",
-    "The conversion manifest conversion.json is corrupt",
+    "发布清单 conversion.json 损坏",
+    "The publication manifest conversion.json is corrupt",
 );
 
-pub fn doctor_conversion_unfinished(phase: &str) -> String {
+pub fn doctor_publication_unfinished(phase: &str) -> String {
     match current() {
-        Lang::ZhCn => format!("数据转换没有完成（{phase}）"),
-        Lang::En => format!("The data conversion didn't finish ({phase})"),
+        Lang::ZhCn => format!("数据根的建立没有完成（{phase}）"),
+        Lang::En => format!("Setting up the data folder didn't finish ({phase})"),
     }
 }
 
@@ -951,10 +926,8 @@ mod tests {
                     committed_state("unknown"),
                     problems_line("[]"),
                     next_line("x"),
-                    heading_line(HEADING_BACKUPS.get()),
-                    legacy_data("3.5.0", "NOT_CONVERTED"),
                     database_damaged("PUBLISHED_UNREADABLE"),
-                    doctor_conversion_unfinished("IMPORT"),
+                    doctor_publication_unfinished("PUBLISHING"),
                     doctor_damaged("PUBLISHED_UNREADABLE"),
                     doctor_quick_check_failed("\"*** page 2\""),
                     doctor_database_unopenable("locked"),

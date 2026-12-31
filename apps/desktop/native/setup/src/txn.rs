@@ -1,4 +1,4 @@
-//! The install/update state machine (de-electron plan v9 §6).
+//! The install/update state machine (§6).
 //!
 //! Every state is persisted before its work runs (`store::enter`), every step is
 //! idempotent, and every failure edge leads to a terminal outcome: COMMITTED, ABORTED
@@ -10,14 +10,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use atm_install_state::handoff;
-use atm_install_state::startup::WaitPolicy;
+use atm_install_state::handoff::{self, START_BUDGET};
 use atm_install_state::{AppPointer, Outcome, Transaction, TxnKind, TxnState};
 
 use crate::env::{self, Env};
 use crate::fault;
 use crate::fsx;
-use crate::legacy;
 use crate::package::{self, Package};
 use crate::procs;
 use crate::quiesce;
@@ -34,9 +32,6 @@ const TAKEOVER_TIMEOUT: Duration = Duration::from_secs(20);
 const QUIESCE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SEAL_ROUNDS: u8 = 3;
 const MAX_ATTEMPTS: u32 = 2;
-/// A refusal over the data on this machine, not a failure of the package: once the user has dealt
-/// with the data the same package installs, so it never counts as an attempt.
-const DATA_REFUSAL: &str = "LEGACY_DATA_ONLY";
 
 pub struct Options {
     /// Terminate a service that will not quit (the user said so explicitly).
@@ -70,17 +65,12 @@ fn code(error: &str) -> String {
 }
 
 /// `host` is the process that started this setup. A START host whose setup died before it
-/// was admitted runs `--recover` itself and waits for it to finish: it writes no progress
-/// until then, so taking over its wait would only wait out the first-progress budget.
+/// was admitted runs `--recover` itself and waits for it to finish: it cannot serve until
+/// then, so taking over its wait would only wait out the budget.
 /// Such a host is not a live START to take over: a forward replay undoes and stops it like
 /// any other, and ROLLBACK_START replaces it at once instead of waiting out the takeover.
 fn started_us(host: &atm_install_state::ProcessIdentity) -> bool {
-    // Only the process snapshot carries the parent pid (`procs::find` does not).
-    let me = std::process::id();
-    procs::snapshot()
-        .into_iter()
-        .find(|proc| proc.pid == me)
-        .is_some_and(|me| me.parent == host.pid && procs::alive(host))
+    procs::parent_of(std::process::id()) == Some(host.pid) && procs::alive(host)
 }
 
 /// Where a failed or interrupted forward path ends. Before SWITCH nothing changed:
@@ -138,10 +128,6 @@ impl Setup {
 
     /// Install, or update to, the version in `package`.
     pub fn install(&mut self, package: &Package, retry: bool) -> Result<Outcome, String> {
-        // `main` asked before taking the lock; another setup may have finished since.
-        if let Some(why) = legacy::refuse(&self.env) {
-            return Err(why);
-        }
         self.recover_if_needed()?;
         let to = package.manifest.version.clone();
         if !retry && self.attempts().get(&to).copied().unwrap_or(0) >= MAX_ATTEMPTS {
@@ -171,13 +157,6 @@ impl Setup {
             .and_then(|pointer| pointer.previous.clone());
         let mut reuse = false;
         if target.exists() {
-            if legacy::is_electron_dir(&target) {
-                // An Electron directory with this very version number: the old app itself.
-                // Never staged over, never deleted.
-                return Err(format!(
-                    "PRECHECK_VERSION_IS_LEGACY: app-{to} is the Electron install; package a newer version"
-                ));
-            }
             if package::verify_tree(&package.manifest, &target).is_ok() {
                 reuse = true;
             } else if previous.as_deref() == Some(to.as_str()) {
@@ -192,7 +171,7 @@ impl Setup {
         let mut txn = Transaction::new(store::new_txn_id(), from, to.clone(), TxnKind::Install);
         txn.started_at_ms = store::now_ms();
         txn.repair_shortcut = Some(register::chosen_repair_name(&self.env, None).into());
-        txn.from_running = quiesce::service_running(&self.env);
+        txn.from_running = quiesce::service(&self.env).is_some();
         say!(
             "LOCK {} {:?} {:?} -> {to} (service running: {})",
             txn.id,
@@ -203,15 +182,12 @@ impl Setup {
         self.enter(&mut txn, TxnState::Lock)?;
         self.cleanup_before(&txn);
         let outcome = self.forward(&mut txn, Some(package), reuse);
-        let refused = txn.error.as_deref() == Some(DATA_REFUSAL);
-        if !refused {
-            self.record_attempt(
-                &to,
-                outcome
-                    .as_ref()
-                    .is_ok_and(|outcome| *outcome == Outcome::Committed),
-            );
-        }
+        self.record_attempt(
+            &to,
+            outcome
+                .as_ref()
+                .is_ok_and(|outcome| *outcome == Outcome::Committed),
+        );
         outcome
     }
 
@@ -224,10 +200,7 @@ impl Setup {
             .map_err(io)?
             .ok_or("ROLLBACK_NOT_INSTALLED")?;
         let previous = pointer.previous.clone().ok_or("ROLLBACK_NO_PREVIOUS")?;
-        if let Some(why) = legacy::refuse_rollback(&previous) {
-            return Err(why);
-        }
-        if !legacy::is_new_style_dir(&self.env.app_dir(&previous)) {
+        if !package::is_version_dir(&self.env.app_dir(&previous)) {
             return Err(format!("ROLLBACK_PREVIOUS_MISSING: app-{previous}"));
         }
         let mut txn = Transaction::new(
@@ -238,7 +211,7 @@ impl Setup {
         );
         txn.started_at_ms = store::now_ms();
         txn.repair_shortcut = Some(register::chosen_repair_name(&self.env, None).into());
-        txn.from_running = quiesce::service_running(&self.env);
+        txn.from_running = quiesce::service(&self.env).is_some();
         say!("LOCK {} Activate {} -> {previous}", txn.id, pointer.current);
         self.enter(&mut txn, TxnState::Lock)?;
         self.forward(&mut txn, None, true)
@@ -362,7 +335,7 @@ impl Setup {
             self.enter(txn, TxnState::Fence)?;
             self.fence(txn)?;
             self.enter(txn, TxnState::Quiesce)?;
-            quiesce::stop_new_style(&self.env, self.options.force, QUIESCE_TIMEOUT)?;
+            quiesce::stop_service(&self.env, self.options.force, QUIESCE_TIMEOUT)?;
             self.enter(txn, TxnState::Seal)?;
             match self.seal(txn) {
                 Ok(()) => break,
@@ -421,10 +394,7 @@ impl Setup {
                 .get("code")
                 .and_then(|code| code.as_str())
                 .unwrap_or("PROBE_FAILED");
-            return Err(match code {
-                DATA_REFUSAL => crate::i18n::legacy_data_only(legacy::LAST_CONVERTING_VERSION),
-                _ => format!("PROBE_FAILED: {code}"),
-            });
+            return Err(format!("PROBE_FAILED: {code}"));
         }
         Ok(())
     }
@@ -450,10 +420,10 @@ impl Setup {
                 return Err(format!("(i) {relative} is not the new file"));
             }
         }
-        if let Some((proc, _)) = quiesce::service(&self.env) {
+        if let Some(proc) = quiesce::service(&self.env) {
             return Err(format!("(ii) lease still held by pid {}", proc.pid));
         }
-        if ipc::primary_alive(&self.env.data_dir) {
+        if ipc::primary_alive(&self.env.docs_root) {
             return Err("(ii) a host still holds the single-instance lock".into());
         }
         fsx::retarget_junction(&self.env.current_link(), &self.env.install_root)
@@ -484,11 +454,7 @@ impl Setup {
                     "ROLLBACK_START: taking over host {} started earlier",
                     started.pid
                 );
-                let policy = WaitPolicy {
-                    first_progress: TAKEOVER_TIMEOUT,
-                    ..WaitPolicy::default()
-                };
-                self.await_healthy(txn, from, &started, policy)
+                self.await_healthy(txn, from, &started, TAKEOVER_TIMEOUT)
             };
             match waited {
                 Ok(()) => return Ok(()),
@@ -510,7 +476,7 @@ impl Setup {
                 }
             }
         }
-        quiesce::stop_new_style(&self.env, true, Duration::from_secs(30))?;
+        quiesce::stop_service(&self.env, true, Duration::from_secs(30))?;
         store::enter_undo(&self.store, txn, TxnState::RollbackStart, target, step).map_err(io)?;
         self.start(txn, from)
     }
@@ -531,7 +497,7 @@ impl Setup {
         txn.started = Some(identity.clone());
         self.store.save(txn).map_err(io)?;
         fault::after_spawn(txn.state, &self.env, &identity);
-        self.await_healthy(txn, version, &identity, fault::wait_policy())
+        self.await_healthy(txn, version, &identity, START_BUDGET)
     }
 
     /// The host this transaction started for `version`, if a replay finds it still alive:
@@ -548,34 +514,25 @@ impl Setup {
             .then_some(started)
     }
 
-    /// Wait for SERVICE_HEALTHY (07 §8): only the witness counts as health. Progress that this
-    /// transaction's own process writes into `N\runtime\startup-progress.json` (a 3.0–3.5 host an
-    /// undo brings back may; this version writes none) keeps the wait
-    /// going past `first_progress` (up to `cap`) while it moves; `stall` without movement is
-    /// STUCK. Progress from another txn or process — a recycled pid included — is ignored, so a
-    /// setup restarted mid-conversion takes the wait over from the same process (F15–F18).
+    /// Wait for SERVICE_HEALTHY (07 §8): only the witness counts as health.
     fn await_healthy(
         &self,
         txn: &Transaction,
         version: &str,
         identity: &atm_install_state::ProcessIdentity,
-        policy: WaitPolicy,
+        budget: Duration,
     ) -> Step {
-        let health_dir = self.env.health_dir();
-        let ledger = self.env.txn_dir(&txn.id).join(handoff::LEDGER_FILE);
-        handoff::await_healthy(
-            &handoff::Await {
-                health_dir: &health_dir,
-                v3_root: &self.env.v3_root,
-                ledger: &ledger,
-                txn: &txn.id,
-                version,
-                identity,
-                policy,
-                poll: Duration::from_millis(250),
-            },
-            &mut |line| say!("{line}"),
-        )
+        handoff::await_healthy(&handoff::Await {
+            health_dir: &self.env.health_dir(),
+            v3_root: &self.env.v3_root,
+            txn: &txn.id,
+            version,
+            identity,
+            budget,
+            poll: Duration::from_millis(250),
+        })?;
+        say!("START {version} SERVICE_HEALTHY (host {})", identity.pid);
+        Ok(())
     }
 
     /// COMMIT never rolls back: the service is healthy. Registration failures leave
@@ -720,9 +677,6 @@ impl Setup {
             txn.state,
             txn.undo
         );
-        if let Some(why) = legacy::older_transaction(&txn) {
-            return Err(why);
-        }
         // Only "ATM 修复" retries a failed recovery (it clears the outcome first).
         if txn.outcome == Some(Outcome::RecoveryFailed) {
             return Ok(Outcome::RecoveryFailed);
@@ -751,7 +705,7 @@ impl Setup {
                 let to = txn.to.clone();
                 let started = self.started_host(&txn, &to).ok_or("START_TAKEOVER_LOST")?;
                 say!("START {to}: taking over the wait for host {}", started.pid);
-                match self.await_healthy(&txn, &to, &started, fault::wait_policy()) {
+                match self.await_healthy(&txn, &to, &started, START_BUDGET) {
                     Ok(()) => {
                         self.enter(&mut txn, TxnState::Commit)?;
                         let snap = snapshot::load(&self.env, &txn.id)?;
@@ -782,14 +736,6 @@ impl Setup {
                 let progress = txn.undo.ok_or("UNDO_WITHOUT_PROGRESS")?;
                 self.undo(&mut txn, progress.target, progress.step)
             }
-            // `legacy::older_transaction` refused these above.
-            TxnState::Isolate
-            | TxnState::ReverseQuiesce
-            | TxnState::ReverseRestoreLegacy
-            | TxnState::ReverseIsolateNew
-            | TxnState::ReversePointer
-            | TxnState::ReverseStartLegacy
-            | TxnState::UndoLegacy => unreachable!(),
             TxnState::Done => unreachable!(),
         }
     }
@@ -830,27 +776,10 @@ impl Setup {
             let Some(version) = atm_install_state::app_dir_version(&dir) else {
                 continue;
             };
-            if legacy::is_new_style_dir(&dir) && !keep.contains(&Some(version.as_str())) {
+            if package::is_version_dir(&dir) && !keep.contains(&Some(version.as_str())) {
                 match fsx::remove_tree_within(&dir, &self.env.install_root) {
                     Ok(()) => say!("CLEANUP removed app-{version}"),
                     Err(error) => say!("CLEANUP deferred app-{version}: {error}"),
-                }
-            }
-        }
-        // What an earlier migration kept for a way back to Electron stays while
-        // app.json.previous still names it (the setups up to 3.5.0 can use it).
-        let previous_is_legacy = pointer
-            .previous
-            .as_deref()
-            .is_some_and(|previous| previous.starts_with(atm_install_state::LEGACY_PREFIX));
-        if !previous_is_legacy {
-            let rollback = self.env.rollback_dir();
-            for path in legacy::leftovers(&rollback) {
-                if path.exists() {
-                    match fsx::remove_tree_within(&path, &self.env.install_root) {
-                        Ok(()) => say!("CLEANUP removed {}", path.display()),
-                        Err(error) => say!("CLEANUP deferred {}: {error}", path.display()),
-                    }
                 }
             }
         }

@@ -55,8 +55,6 @@ impl Computer {
         let child = Command::new(env!("CARGO_BIN_EXE_atm-core-e2e"))
             .arg("--n")
             .arg(&self.root)
-            .arg("--legacy")
-            .arg(self.root.with_extension("none"))
             .args(["--port", &self.port.to_string()])
             .args(["--origin", "http://127.0.0.1:1"])
             .args(["--user-token", TOKEN])

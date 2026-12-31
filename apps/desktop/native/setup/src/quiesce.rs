@@ -1,7 +1,7 @@
 //! QUIESCE / UNDO_STOP: stop the running service before the pointer moves.
 //!
-//! New-style: QUIT over the second-instance pipe, the host shuts the core down gracefully
-//! (lease released, daemon.json cleared); `--force` terminates what does not — by pid *and*
+//! QUIT over the second-instance pipe: the host shuts the service down gracefully (lease
+//! released, daemon.json cleared); `--force` terminates one that does not — by pid *and*
 //! creation time, never by name.
 
 use std::path::Path;
@@ -13,84 +13,42 @@ use atm_install_state::ipc::{self, Command};
 use crate::env::Env;
 use crate::fsx;
 use crate::procs::{self, Proc};
-use crate::runtime::Layout;
 
-fn file_name_is(path: &Option<std::path::PathBuf>, name: &str) -> bool {
-    path.as_ref()
-        .and_then(|path| path.file_name())
-        .is_some_and(|file| file.to_string_lossy().eq_ignore_ascii_case(name))
+/// The process holding the service lease.
+pub fn service(env: &Env) -> Option<Proc> {
+    procs::find(env.lease_holder()?)
 }
 
-/// The process holding the service lease and whether it is an Electron 1.x main process.
-pub fn service(env: &Env) -> Option<(Proc, bool)> {
-    service_with_layout(env).map(|(proc, legacy, _)| (proc, legacy))
-}
-
-fn service_with_layout(env: &Env) -> Option<(Proc, bool, Layout)> {
-    let (pid, layout) = env.service_lease()?;
-    let proc = procs::find(pid)?;
-    let legacy = is_legacy(&proc.image, layout, &env.install_root);
-    Some((proc, legacy, layout))
-}
-
-/// 2.x: the lease holder is the core child, `atm-core.exe`. 3.x (`single`): it is the host
-/// image of this install. Electron 1.x holds the lease from a host-named image too, but its
-/// lock never declares `single`, so it stays legacy.
-fn is_legacy(image: &Option<std::path::PathBuf>, layout: Layout, install_root: &Path) -> bool {
-    match layout {
-        Layout::HostAndCore => !file_name_is(image, "atm-core.exe"),
-        Layout::Single => {
-            !(file_name_is(image, crate::env::LAUNCHER)
-                && image
-                    .as_ref()
-                    .is_some_and(|image| fsx::is_within(image, install_root)))
-        }
-    }
-}
-
-pub fn service_running(env: &Env) -> bool {
-    service(env).is_some()
-}
-
-/// The primary host as `runtime\host.json` records it — only if that process is alive,
-/// started when the record says, and is a host image of this install. A 3.x host keeps the
-/// record under `N` (it writes nothing in the 2.x root), a 2.x host under the data root.
-pub fn recorded_host(env: &Env) -> Option<Proc> {
-    host_records(env).into_iter().find_map(|record| {
-        let proc = procs::find(record.pid)?;
-        let ours = proc.started_at_ms() == record.started_at_ms
-            && file_name_is(&proc.image, crate::env::LAUNCHER)
-            && proc
-                .image
-                .as_ref()
-                .is_some_and(|image| fsx::is_within(image, &env.install_root));
-        ours.then_some(proc)
+/// A host image of this install.
+fn is_ours(proc: &Proc, install_root: &Path) -> bool {
+    proc.image.as_ref().is_some_and(|image| {
+        image
+            .file_name()
+            .is_some_and(|file| file.eq_ignore_ascii_case(crate::env::LAUNCHER))
+            && fsx::is_within(image, install_root)
     })
 }
 
-/// Every `runtime\host.json` there is: a 2.x host's under the data root first, then a 3.x
-/// host's under `N` (since W5a the 3.x host writes nothing in the 2.x root).
-pub fn host_records(env: &Env) -> Vec<ipc::HostRecord> {
-    [&env.data_dir, &env.v3_root]
-        .into_iter()
-        .filter_map(|root| ipc::read_host_record(root))
-        .collect()
+/// The primary host as `N\runtime\host.json` records it — only if that process is alive,
+/// started when the record says, and is a host image of this install.
+pub fn recorded_host(env: &Env) -> Option<Proc> {
+    let record = ipc::read_host_record(&env.v3_root)?;
+    let proc = procs::find(record.pid)?;
+    (proc.started_at_ms() == record.started_at_ms && is_ours(&proc, &env.install_root))
+        .then_some(proc)
 }
 
-/// Any new-style instance for this data root: a lease holder, or a primary host without
-/// one yet — waiting out `--random-startup-delay`, or between core restarts (Codex P1-1).
-pub fn new_style_alive(env: &Env) -> bool {
-    matches!(service(env), Some((_, false))) || ipc::primary_alive(&env.data_dir)
+/// Any instance of this install: a lease holder, or a primary host without one yet — waiting
+/// out `--random-startup-delay`, or restarting its service (Codex P1-1).
+fn instance_alive(env: &Env) -> bool {
+    service(env).is_some_and(|holder| is_ours(&holder, &env.install_root))
+        || ipc::primary_alive(&env.docs_root)
 }
 
-fn drained(env: &Env, targets: &[ProcessIdentity]) -> bool {
-    targets.iter().all(|target| !procs::alive(target)) && !new_style_alive(env)
-}
-
-fn wait_drained(env: &Env, targets: &[ProcessIdentity], timeout: Duration) -> bool {
+fn wait_drained(env: &Env, target: Option<&ProcessIdentity>, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
-        if drained(env, targets) {
+        if !target.is_some_and(procs::alive) && !instance_alive(env) {
             return true;
         }
         if Instant::now() >= deadline {
@@ -100,99 +58,68 @@ fn wait_drained(env: &Env, targets: &[ProcessIdentity], timeout: Duration) -> bo
     }
 }
 
-/// Who quiesce waits for and, with `--force`, terminates.
-///
-/// - 2.x: the core, its host parent, and the recorded host if it is another process.
-/// - 3.x single: the lease holder alone — its parent is whatever started it (an Agent, the
-///   launcher). A recorded host that is a *different* process contradicts the lease: fail
-///   closed rather than let a file widen the set of processes we may terminate.
-/// - No lease but a live primary: the recorded host.
-fn quiesce_targets(
-    service: Option<(&Proc, Layout)>,
-    core_parent: Option<&Proc>,
+/// Who quiesce waits for and, with `--force`, terminates: the lease holder, or — no lease but a
+/// live primary — the recorded host. A recorded host that is a *different* process contradicts
+/// the lease: fail closed rather than let a file widen what we may terminate.
+fn quiesce_target(
+    holder: Option<&Proc>,
     recorded: Option<&Proc>,
-) -> Result<Vec<ProcessIdentity>, String> {
-    let mut targets: Vec<ProcessIdentity> = Vec::new();
-    match service {
-        Some((holder, Layout::Single)) => {
-            if let Some(recorded) = recorded
-                && (recorded.pid != holder.pid || recorded.created != holder.created)
-            {
-                return Err(format!(
-                    "QUIESCE_IDENTITY_MISMATCH: the single-process lease holder ({}) is not the recorded host ({})",
-                    holder.pid, recorded.pid
-                ));
-            }
-            targets.push(holder.identity());
-        }
-        Some((core, Layout::HostAndCore)) => {
-            targets.push(core.identity());
-            targets.extend(core_parent.map(Proc::identity));
-        }
-        None => {}
-    }
-    if let Some(host) = recorded
-        && !targets.iter().any(|target| target.pid == host.pid)
+) -> Result<Option<ProcessIdentity>, String> {
+    if let (Some(holder), Some(recorded)) = (holder, recorded)
+        && (recorded.pid != holder.pid || recorded.created != holder.created)
     {
-        targets.push(host.identity());
+        return Err(format!(
+            "QUIESCE_IDENTITY_MISMATCH: the lease holder ({}) is not the recorded host ({})",
+            holder.pid, recorded.pid
+        ));
     }
-    Ok(targets)
+    Ok(holder.or(recorded).map(Proc::identity))
 }
 
-pub fn stop_new_style(env: &Env, force: bool, timeout: Duration) -> Result<(), String> {
-    let service = service_with_layout(env);
-    if let Some((_, true, _)) = &service {
-        return Err("QUIESCE_UNEXPECTED_LEGACY_SERVICE".into());
+pub fn stop_service(env: &Env, force: bool, timeout: Duration) -> Result<(), String> {
+    let holder = service(env);
+    if let Some(holder) = &holder
+        && !is_ours(holder, &env.install_root)
+    {
+        return Err(format!(
+            "QUIESCE_FOREIGN_SERVICE: process {} serves this data root and is not a host of this install",
+            holder.pid
+        ));
     }
-    if service.is_none() && !ipc::primary_alive(&env.data_dir) {
+    if holder.is_none() && !ipc::primary_alive(&env.docs_root) {
         return Ok(());
     }
-    let core_parent = match &service {
-        Some((core, _, Layout::HostAndCore)) => {
-            let all = procs::snapshot();
-            let parent = all.iter().find(|p| p.pid == core.pid).map(|p| p.parent);
-            all.into_iter()
-                .find(|proc| Some(proc.pid) == parent)
-                .filter(|proc| {
-                    file_name_is(&proc.image, crate::env::LAUNCHER) && proc.created <= core.created
-                })
-        }
-        _ => None,
-    };
-    let targets = quiesce_targets(
-        service.as_ref().map(|(proc, _, layout)| (proc, *layout)),
-        core_parent.as_ref(),
-        recorded_host(env).as_ref(),
-    )?;
-    let delivered = ipc::send(&env.data_dir, &Command::Quit, Duration::from_secs(5));
+    let target = quiesce_target(holder.as_ref(), recorded_host(env).as_ref())?;
+    let delivered = ipc::send(&env.docs_root, &Command::Quit, Duration::from_secs(5));
     say!(
-        "quiesce: QUIT delivered={delivered} targets={:?}",
-        targets.iter().map(|target| target.pid).collect::<Vec<_>>()
+        "quiesce: QUIT delivered={delivered} target={:?} leased={}",
+        target.as_ref().map(|target| target.pid),
+        holder.is_some()
     );
-    if wait_drained(env, &targets, timeout) {
+    if wait_drained(env, target.as_ref(), timeout) {
         return Ok(());
     }
     if !force {
         return Err("QUIESCE_TIMEOUT: the running ATM did not exit".into());
     }
     say!("quiesce: --force, terminating by identity");
-    for target in targets.iter().rev() {
+    if let Some(target) = &target {
         procs::terminate(target);
     }
-    if wait_drained(env, &targets, Duration::from_secs(10)) {
+    if wait_drained(env, target.as_ref(), Duration::from_secs(10)) {
         Ok(())
-    } else if ipc::primary_alive(&env.data_dir) {
+    } else if ipc::primary_alive(&env.docs_root) {
         Err("QUIESCE_PRIMARY_UNKNOWN: a host holds the single-instance lock and is not the recorded one".into())
     } else {
         Err("QUIESCE_TERMINATE_FAILED".into())
     }
 }
 
-/// UNDO_STOP: the host setup itself started (START / ROLLBACK_START), and any service
-/// whose core runs from `app_dir`.
+/// UNDO_STOP: the host setup itself started (START / ROLLBACK_START), and any service that
+/// runs from `app_dir`.
 ///
-/// Only returns `Ok` once they are gone (07 §8: a cancelled or timed-out START confirms the
-/// conversion process exited before anything is rolled back). One still alive after the
+/// Only returns `Ok` once they are gone (07 §8: a failed START confirms its process
+/// exited before anything is rolled back). One still alive after the
 /// terminate is an error: the undo step retries once, then the transaction is
 /// RECOVERY_FAILED instead of switching versions under a live process.
 pub fn stop_started(
@@ -200,18 +127,16 @@ pub fn stop_started(
     started: Option<&ProcessIdentity>,
     app_dir: &Path,
 ) -> Result<(), String> {
-    if let Some((core, false)) = service(env)
-        && core
-            .image
-            .as_ref()
-            .is_some_and(|image| fsx::is_within(image, app_dir))
+    if service(env)
+        .and_then(|holder| holder.image)
+        .is_some_and(|image| fsx::is_within(&image, app_dir))
     {
-        stop_new_style(env, true, Duration::from_secs(30))?;
+        stop_service(env, true, Duration::from_secs(30))?;
     }
     if let Some(started) = started
         && procs::alive(started)
     {
-        let _ = ipc::send(&env.data_dir, &Command::Quit, Duration::from_secs(3));
+        let _ = ipc::send(&env.docs_root, &Command::Quit, Duration::from_secs(3));
         if !procs::wait_all_gone(std::slice::from_ref(started), Duration::from_secs(20)) {
             procs::terminate(started);
             confirm_gone(std::slice::from_ref(started), Duration::from_secs(10))?;
@@ -249,44 +174,6 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    #[test]
-    fn host_records_are_found_under_the_data_root_and_under_n() {
-        let dir = std::path::absolute(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("..")
-                .join("target")
-                .join("setup-tests")
-                .join("host-records"),
-        )
-        .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        let env = Env {
-            install_root: dir.join("install"),
-            data_dir: dir.join("data"),
-            v3_root: dir.join("v3-data"),
-            start_menu_dir: dir.join("start-menu"),
-            desktop_dir: dir.join("desktop"),
-            uninstall_key: r"Software\AyanamiTaskManagerUnitTest\Uninstall".into(),
-            run_key: r"Software\AyanamiTaskManagerUnitTest\Run".into(),
-            scheduler_dir: Some(dir.join("scheduler")),
-            sandbox: true,
-        };
-        let write = |root: &Path, pid: u32| {
-            let path = ipc::host_record_path(root);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, format!(r#"{{"pid":{pid},"startedAtMs":1}}"#)).unwrap();
-        };
-        let pids = |env: &Env| -> Vec<u32> { host_records(env).iter().map(|r| r.pid).collect() };
-        assert!(pids(&env).is_empty());
-        // A 3.x host records itself only under N.
-        write(&env.v3_root, 30);
-        assert_eq!(pids(&env), vec![30]);
-        // A 2.x host's record comes first.
-        write(&env.data_dir, 20);
-        assert_eq!(pids(&env), vec![20, 30]);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
     /// 07 §8：撤销之前确认进程真的退出了。还活着的照实报出来（undo 重试一次后 RECOVERY_FAILED），
     /// 不当作已经停了接着切版本。
     #[test]
@@ -314,55 +201,54 @@ mod tests {
     }
 
     #[test]
-    fn the_lease_layout_tells_3x_from_electron() {
-        let root = PathBuf::from(r"C:\Users\u\AppData\Local\AyanamiTaskManager");
-        let host = Some(root.join("app-3.0.0").join("AyanamiTaskManager.exe"));
-        let core = Some(root.join("app-2.0.0").join("runtime").join("atm-core.exe"));
-        let elsewhere = Some(PathBuf::from(r"C:\Temp\AyanamiTaskManager.exe"));
-        // 2.x: only the core child is new-style.
-        assert!(!is_legacy(&core, Layout::HostAndCore, &root));
-        // Electron 1.x: host-named image, no `single` in its lock.
-        assert!(is_legacy(&host, Layout::HostAndCore, &root));
-        // 3.x: host image of this install, lock says `single`.
-        assert!(!is_legacy(&host, Layout::Single, &root));
-        // A `single` claim from outside the install root or from another image is not 3.x.
-        assert!(is_legacy(&elsewhere, Layout::Single, &root));
-        assert!(is_legacy(&core, Layout::Single, &root));
-        assert!(is_legacy(&None, Layout::Single, &root));
+    fn only_the_host_image_of_this_install_is_ours() {
+        let root = PathBuf::from(r"C:\Users\u\AppData\Local\AyanamiTaskManagerDesktop");
+        let host = |image: Option<PathBuf>| Proc {
+            image,
+            ..proc(10, 100)
+        };
+        let app = root.join("app-3.0.0");
+        assert!(is_ours(
+            &host(Some(app.join("AyanamiTaskManager.exe"))),
+            &root
+        ));
+        for other in [
+            // A portable copy on the same data root, another image, an image that cannot be read.
+            Some(PathBuf::from(r"C:\Temp\AyanamiTaskManager.exe")),
+            Some(app.join("atm-setup.exe")),
+            None,
+        ] {
+            assert!(!is_ours(&host(other.clone()), &root), "{other:?}");
+        }
     }
 
-    fn proc(pid: u32, created: u64, name: &str) -> Proc {
+    fn proc(pid: u32, created: u64) -> Proc {
         Proc {
             pid,
             parent: 1,
-            image: Some(PathBuf::from(r"C:\i").join(name)),
+            image: Some(PathBuf::from(r"C:\i\AyanamiTaskManager.exe")),
             created,
         }
     }
 
-    fn pids(targets: &[ProcessIdentity]) -> Vec<u32> {
-        targets.iter().map(|t| t.pid).collect()
+    #[test]
+    fn the_target_is_the_lease_holder_or_the_recorded_host() {
+        let holder = proc(10, 100);
+        let pid = |target: Option<ProcessIdentity>| target.map(|t| t.pid);
+        assert_eq!(pid(quiesce_target(Some(&holder), None).unwrap()), Some(10));
+        assert_eq!(
+            pid(quiesce_target(Some(&holder), Some(&holder)).unwrap()),
+            Some(10)
+        );
+        assert_eq!(pid(quiesce_target(None, Some(&holder)).unwrap()), Some(10));
+        assert_eq!(pid(quiesce_target(None, None).unwrap()), None);
     }
 
     #[test]
-    fn a_single_service_is_stopped_alone() {
-        let holder = proc(10, 100, "AyanamiTaskManager.exe");
-        let starter = proc(9, 50, "AyanamiTaskManager.exe");
-        // The process that started it is never a target, even if it looks like a host.
-        let only = quiesce_targets(Some((&holder, Layout::Single)), Some(&starter), None).unwrap();
-        assert_eq!(pids(&only), vec![10]);
-        // The recorded host being the same process adds nothing.
-        let same = quiesce_targets(Some((&holder, Layout::Single)), None, Some(&holder)).unwrap();
-        assert_eq!(pids(&same), vec![10]);
-    }
-
-    #[test]
-    fn a_recorded_host_that_contradicts_a_single_lease_fails_closed() {
-        let holder = proc(10, 100, "AyanamiTaskManager.exe");
-        let other = proc(11, 101, "AyanamiTaskManager.exe");
-        let recycled = proc(10, 999, "AyanamiTaskManager.exe");
-        for recorded in [&other, &recycled] {
-            let refused = quiesce_targets(Some((&holder, Layout::Single)), None, Some(recorded));
+    fn a_recorded_host_that_contradicts_the_lease_fails_closed() {
+        let holder = proc(10, 100);
+        for recorded in [proc(11, 101), proc(10, 999)] {
+            let refused = quiesce_target(Some(&holder), Some(&recorded));
             assert!(
                 refused
                     .as_ref()
@@ -370,25 +256,5 @@ mod tests {
                 "{refused:?}"
             );
         }
-    }
-
-    #[test]
-    fn two_process_and_lease_less_targets_are_unchanged() {
-        let core = proc(20, 200, "atm-core.exe");
-        let host = proc(19, 150, "AyanamiTaskManager.exe");
-        let recorded = proc(18, 140, "AyanamiTaskManager.exe");
-        let both =
-            quiesce_targets(Some((&core, Layout::HostAndCore)), Some(&host), Some(&host)).unwrap();
-        assert_eq!(pids(&both), vec![20, 19]);
-        let three = quiesce_targets(
-            Some((&core, Layout::HostAndCore)),
-            Some(&host),
-            Some(&recorded),
-        )
-        .unwrap();
-        assert_eq!(pids(&three), vec![20, 19, 18]);
-        let lease_less = quiesce_targets(None, None, Some(&recorded)).unwrap();
-        assert_eq!(pids(&lease_less), vec![18]);
-        assert!(quiesce_targets(None, None, None).unwrap().is_empty());
     }
 }

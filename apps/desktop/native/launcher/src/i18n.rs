@@ -44,11 +44,6 @@ pub fn no_installed_version(entry: &str) -> String {
     }
 }
 
-pub const RESTORED_LEGACY: Text = Text::new(
-    "恢复把 ATM 装回了旧版（1.x），请从旧版的开始菜单项启动。",
-    "Recovery put the old version of ATM (1.x) back. Start it from the old version's Start menu entry.",
-);
-
 pub fn files_incomplete(entry: &str) -> String {
     match current() {
         Lang::ZhCn => format!("当前版本的文件不完整，请运行开始菜单里的「{entry}」。"),

@@ -1,8 +1,8 @@
-//! `--health-probe --txn <id>` (de-electron §6 step 4; 3.0: 方案 §6 PROBE): can this staged version run on
+//! `--health-probe --txn <id>` (方案 §6 PROBE): can this staged version run on
 //! this machine and this data? Setup runs it while the old version keeps serving, so it changes nothing:
 //! no window, tray, pipe or lease, no service, and no data or logs written under either data root
 //! (`atm_store::readonly` says what SQLite itself may leave beside the database). The data check runs in
-//! this process (`atm_store::probe`, W8a: there is no Node core to ask). The only output is the report in
+//! this process (`atm_store::probe`). The only output is the report in
 //! `<installRoot>\state\health\probe-<txn>.json` and the exit code.
 
 use std::path::Path;
@@ -64,7 +64,7 @@ fn report(
 
 pub fn run(layout: &Layout, install_root: &Path, version: &str, txn: &str) -> i32 {
     let webview = webview2_version();
-    let data = atm_store::probe::run(&layout.v3_root, &layout.data_dir);
+    let data = atm_store::probe::run(&layout.v3_root);
     let report = report(txn, version, &webview, &data);
     let ok = report["ok"] == Value::Bool(true);
     match crate::health::probe_report(install_root, txn, &report) {

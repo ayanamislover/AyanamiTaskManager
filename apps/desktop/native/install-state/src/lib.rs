@@ -1,4 +1,4 @@
-//! Install state and admission rules (de-electron plan §3.0, §6).
+//! Install state and admission rules (§3.0, §6).
 //!
 //! Every host process, the root launcher and the setup read the same two files under the
 //! install root:
@@ -48,17 +48,11 @@ pub struct AppPointer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TxnKind {
-    /// First install or an update between new-style versions.
+    /// First install or an update.
     #[default]
     Install,
-    /// From a Squirrel/Electron 1.x install to the new layout. Only the setups up to 3.5.0 write
-    /// it (ATM-D-806); like `Legacy` and the states of both, it stays readable so an unfinished
-    /// one is recognised and refused instead of read as a corrupt journal.
-    Migrate,
     /// Active rollback to `app.json.previous`: an ordinary activation (§6).
     Activate,
-    /// Back to Electron, the reverse of `Migrate`.
-    Legacy,
     /// Removing the install (user data stays). Its journal entry is the barrier that keeps
     /// every start out while files are deleted, and what a re-run resumes from.
     Uninstall,
@@ -73,7 +67,6 @@ pub enum TxnState {
     Snapshot,
     Fence,
     Quiesce,
-    Isolate,
     Seal,
     Switch,
     Start,
@@ -81,18 +74,6 @@ pub enum TxnState {
     /// The generic undo path; progress in `undo.step`.
     Undo,
     RollbackStart,
-    #[serde(rename = "R_QUIESCE")]
-    ReverseQuiesce,
-    #[serde(rename = "R_RESTORE_LEGACY")]
-    ReverseRestoreLegacy,
-    #[serde(rename = "R_ISOLATE_NEW")]
-    ReverseIsolateNew,
-    #[serde(rename = "R_POINTER")]
-    ReversePointer,
-    #[serde(rename = "R_START_LEGACY")]
-    ReverseStartLegacy,
-    /// Failure branch of the reverse migration; progress in `undo.step`.
-    UndoLegacy,
     Uninstall,
     Done,
 }
@@ -130,8 +111,7 @@ pub struct ProcessIdentity {
 #[serde(rename_all = "camelCase")]
 pub struct Transaction {
     pub id: String,
-    /// The version before: `app.json.current` at LOCK (`legacy:<1.x>` for a migration),
-    /// `None` for a first install.
+    /// The version before: `app.json.current` at LOCK, `None` for a first install.
     #[serde(default)]
     pub from: Option<String>,
     pub to: String,
@@ -153,12 +133,9 @@ pub struct Transaction {
     /// an activation's target, or `app.json.previous`, is never removed.
     #[serde(default)]
     pub staged: bool,
-    /// FENCE→QUIESCE→ISOLATE→SEAL rounds used (at most 3).
+    /// FENCE→QUIESCE→SEAL rounds used (at most 3).
     #[serde(default)]
     pub seal_rounds: u8,
-    /// The Electron process a reverse migration started (R_START_LEGACY).
-    #[serde(default)]
-    pub legacy: Option<ProcessIdentity>,
     /// The host setup started for START / ROLLBACK_START.
     #[serde(default)]
     pub started: Option<ProcessIdentity>,
@@ -189,7 +166,6 @@ impl Transaction {
             undo: None,
             staged: false,
             seal_rounds: 0,
-            legacy: None,
             started: None,
             started_at_ms: 0,
             error: None,
@@ -260,10 +236,9 @@ pub fn read_json_limited<T: for<'de> Deserialize<'de>>(
         .map_err(io::Error::other)
 }
 
-/// Same rule as 2.x (`resolveDaemonDataDirectory` in apps/daemon/src/runtime-discovery.ts, last
-/// in tag v3.8.1). Host, launcher and setup must agree on it: the second-instance pipe name
-/// hashes it.
-pub fn data_dir() -> Result<PathBuf, String> {
+/// The shared directory `L`: the Agent documents, the Skills and setup's `current` link. Host,
+/// launcher and setup must agree on it: the second-instance pipe name hashes it.
+pub fn docs_root() -> Result<PathBuf, String> {
     for key in ["ATM_DATA_DIR", "AYANAMI_TASK_DATA_DIR"] {
         if let Some(value) = std::env::var_os(key).filter(|value| !value.is_empty()) {
             return std::path::absolute(PathBuf::from(value)).map_err(|error| error.to_string());
@@ -298,26 +273,6 @@ pub fn is_path_name(name: &str) -> bool {
         && !device
 }
 
-/// 版本号（`app-<version>` 的后半，[`app_dir_version`] 的同一套字符）：拼上前缀之后是单独一层。
-fn is_version(version: &str) -> bool {
-    !version.is_empty()
-        && version.len() <= 64
-        && version
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
-}
-
-/// setup 记下的 Electron 1.x 安装：`legacy:<1.x 版本>`（迁移前的 `from`、迁移后的 `previous`、
-/// 反向迁移的 `to` 与之后的 `current`）。3.5.0 之后的 setup 只认得、不再写。
-pub const LEGACY_PREFIX: &str = "legacy:";
-
-/// 版本引用：普通版本号，或恰好一个 [`LEGACY_PREFIX`] 加普通版本号（W4i peer r4 P1-01：setup 自己写出的
-/// `legacy:` 引用是合法状态）。前缀只认一次，剩下的仍按单层版本号核对：`legacy:legacy:1.4.0`、
-/// `legacy:..\x`、`legacy:` 都不算。
-pub fn is_version_ref(version: &str) -> bool {
-    is_version(version.strip_prefix(LEGACY_PREFIX).unwrap_or(version))
-}
-
 /// 读出来的名字有一个不能安全拼进路径，整份状态就按损坏处理。
 fn plain_names(path: &Path, ok: bool) -> Result<(), StateError> {
     if ok {
@@ -336,7 +291,7 @@ pub fn read_pointer(install_root: &Path) -> Result<Option<AppPointer>, StateErro
     if let Some(p) = &pointer {
         plain_names(
             &path,
-            is_version_ref(&p.current) && p.previous.as_deref().is_none_or(is_version_ref),
+            version_text(&p.current) && p.previous.as_deref().is_none_or(version_text),
         )?;
     }
     Ok(pointer)
@@ -349,8 +304,8 @@ pub fn read_journal(install_root: &Path) -> Result<Option<Transaction>, StateErr
         plain_names(
             &path,
             is_path_name(&t.id)
-                && is_version_ref(&t.to)
-                && t.from.as_deref().is_none_or(is_version_ref),
+                && version_text(&t.to)
+                && t.from.as_deref().is_none_or(version_text),
         )?;
     }
     Ok(txn)
@@ -363,6 +318,7 @@ pub fn app_dir_version(app_dir: &Path) -> Option<String> {
     version_text(version).then(|| version.to_owned())
 }
 
+/// 版本号的字符：拼上 `app-` 之后是单独一层。
 fn version_text(version: &str) -> bool {
     !version.is_empty()
         && version.len() <= 64
@@ -782,6 +738,62 @@ mod tests {
         ));
     }
 
+    /// 3.10.2 写的 `app.json` 与事务日志照常读：没结束的停在哪一步读得出，做完的不挡启动。
+    #[test]
+    fn what_3_10_2_wrote_reads_as_it_was_meant() {
+        let root = scratch("from-3-10-2");
+        fs::create_dir_all(root.0.join(STATE_DIR)).unwrap();
+        fs::write(
+            root.0.join(APP_POINTER),
+            r#"{"current":"3.10.2","previous":"3.10.1"}"#,
+        )
+        .unwrap();
+        let pointer = read_pointer(&root.0).unwrap().unwrap();
+        assert_eq!(
+            (pointer.current.as_str(), pointer.previous.as_deref()),
+            ("3.10.2", Some("3.10.1"))
+        );
+        let journal = |state: &str, outcome: &str, undo: &str| {
+            let text = format!(
+                r#"{{"id":"t19b6c0f1a2b3c4d5","from":"3.10.1","to":"3.10.2","state":"{state}","outcome":{outcome},"commitPending":false,"snapshotComplete":true,"kind":"INSTALL","fromRunning":true,"undo":{undo},"staged":true,"sealRounds":1,"legacy":null,"started":{{"pid":4242,"startedAtMs":1766000000000,"image":"C:\\atm\\app-3.10.2\\AyanamiTaskManager.exe"}},"startedAtMs":1766000000000,"error":null,"repairShortcut":"ATM 修复.lnk"}}"#
+            );
+            fs::write(root.0.join(STATE_DIR).join(JOURNAL), text).unwrap();
+            read_journal(&root.0).unwrap().unwrap()
+        };
+        let done = journal("DONE", r#""COMMITTED""#, "null");
+        assert!(done.is_terminal());
+        assert_eq!(done.repair_shortcut.as_deref(), Some("ATM 修复.lnk"));
+        let undoing = journal(
+            "ROLLBACK_START",
+            "null",
+            r#"{"target":"ROLLED_BACK","step":3}"#,
+        );
+        assert!(!undoing.is_terminal());
+        assert_eq!(undoing.kind, TxnKind::Install);
+        assert_eq!(
+            undoing.undo,
+            Some(UndoProgress {
+                target: Outcome::RolledBack,
+                step: 3
+            })
+        );
+        assert_eq!(undoing.started.unwrap().pid, 4242);
+    }
+
+    /// 不认识的状态、事务种类是错误，说得出是哪一个；不会当成没有事务。
+    #[test]
+    fn an_unknown_state_or_kind_is_an_error_that_names_it() {
+        let root = scratch("unknown-state");
+        fs::create_dir_all(root.0.join(STATE_DIR)).unwrap();
+        for (field, value) in [("state", "R_POINTER"), ("kind", "MIGRATE")] {
+            let mut journal = serde_json::to_value(txn(TxnState::Start, None)).unwrap();
+            journal[field] = value.into();
+            fs::write(root.0.join(STATE_DIR).join(JOURNAL), journal.to_string()).unwrap();
+            let error = read_journal(&root.0).unwrap_err().to_string();
+            assert!(error.contains(value) && error.contains(JOURNAL), "{error}");
+        }
+    }
+
     /// W4i peer r3 P1-01：拼进路径的名字只能是单独一层。
     #[test]
     fn path_names_are_one_plain_component() {
@@ -841,17 +853,6 @@ mod tests {
             read_journal(&root.0)
         };
         assert!(
-            journal("T1", Some("legacy:1.4.0"), "3.0.0")
-                .unwrap()
-                .is_some()
-        );
-        // 反向迁移的事务：`to` 是 1.x（W4i peer r4 P1-01）。
-        assert!(
-            journal("T1", Some("3.0.0"), "legacy:1.4.0")
-                .unwrap()
-                .is_some()
-        );
-        assert!(
             journal("T1", Some("2.0.0"), "3.0.0-beta.1+x")
                 .unwrap()
                 .is_some()
@@ -860,10 +861,6 @@ mod tests {
             (r"..\..\x", None, "3.0.0"),
             ("T1", None, r"..\..\x"),
             ("T1", None, r"C:\x"),
-            ("T1", Some(r"legacy:..\x"), "3.0.0"),
-            ("T1", Some("legacy:legacy:1.4.0"), "3.0.0"),
-            ("T1", None, "legacy:"),
-            ("T1", None, r"legacy:C:\x"),
             ("T1", Some("a/b"), "3.0.0"),
         ] {
             assert!(
@@ -880,15 +877,7 @@ mod tests {
             read_pointer(&root.0)
         };
         assert!(pointer("3.0.0", Some("2.0.0")).unwrap().is_some());
-        // 迁移之后与反向迁移之后（W4i peer r4 P1-01）。
-        assert!(pointer("3.0.0", Some("legacy:1.4.0")).unwrap().is_some());
-        assert!(pointer("legacy:1.4.0", Some("3.0.0")).unwrap().is_some());
-        for (current, previous) in [
-            (r"..\x", None),
-            ("3.0.0", Some(r"C:\x")),
-            ("legacy:legacy:1.4.0", None),
-            ("3.0.0", Some(r"legacy:..\x")),
-        ] {
+        for (current, previous) in [(r"..\x", None), ("3.0.0", Some(r"C:\x"))] {
             assert!(
                 matches!(pointer(current, previous), Err(StateError::Invalid(..))),
                 "{current} {previous:?}"

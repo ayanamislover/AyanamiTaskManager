@@ -370,14 +370,11 @@ impl App {
         let root = self.layout.v3_root.clone();
         let (events, diagnostics) = (root.clone(), root.clone());
         atm_domain::diag::set_sink(Box::new(move |line| crate::log(&diagnostics, line)));
-        let docs_root = self.layout.docs_root.clone();
         let proxy = self.proxy.clone();
         Options {
             n: root.clone(),
-            legacy: docs_root.clone(),
             version: VERSION.to_owned(),
             handoff: None,
-            quiesce: Box::new(move || atm_runtime::legacy_quiesce(&docs_root)),
             sweep_every: Duration::from_secs(60),
             observe: Arc::new(move |event| crate::log(&events, &format!("runtime: {event:?}"))),
             notify: Some(Arc::new(move |observation| {

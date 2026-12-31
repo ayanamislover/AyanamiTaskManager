@@ -32,8 +32,6 @@ pub struct Agents {
     gate: Gate,
     /// 启动修复失败的客户端与原因（报告里的 `repairError`；用户再操作成功后清掉）。
     failures: Mutex<BTreeMap<Client, String>>,
-    /// 要观测的桥命令：3.0 的 shim，再加仍握着旧配置的 2.x 入口。
-    bridge_commands: Vec<String>,
 }
 
 /// 一次修复作业做了什么。
@@ -43,7 +41,6 @@ pub struct Repaired {
     pub configs: Vec<Client>,
     pub failures: Vec<(Client, String)>,
     pub skills: Vec<(Client, Vec<String>)>,
-    pub skill_backups_moved: usize,
 }
 
 impl Repaired {
@@ -53,7 +50,6 @@ impl Repaired {
             "configs": self.configs.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
             "failures": self.failures.iter().map(|(c, m)| json!({"client": c.as_str(), "message": m})).collect::<Vec<_>>(),
             "skills": self.skills.iter().map(|(c, n)| json!({"client": c.as_str(), "names": n})).collect::<Vec<_>>(),
-            "skillBackupsMoved": self.skill_backups_moved,
         })
     }
 }
@@ -63,20 +59,12 @@ fn check(p: &Principal, c: Capability) -> Result<()> {
 }
 
 impl Agents {
-    pub fn new(
-        env: AgentEnv,
-        settings: Arc<dyn Settings>,
-        gate: Gate,
-        extra_bridges: Vec<String>,
-    ) -> Agents {
-        let mut bridge_commands = vec![env.launch.command.clone()];
-        bridge_commands.extend(extra_bridges);
+    pub fn new(env: AgentEnv, settings: Arc<dyn Settings>, gate: Gate) -> Agents {
         Agents {
             env,
             settings,
             gate,
             failures: Mutex::new(BTreeMap::new()),
-            bridge_commands,
         }
     }
 
@@ -162,7 +150,7 @@ impl Agents {
 
     pub fn bridges(&self, p: &Principal) -> Result<Value> {
         check(p, Capability::AgentsRead)?;
-        Ok(crate::bridges::observe(&self.bridge_commands))
+        Ok(crate::bridges::observe(&self.env.launch.command))
     }
 
     pub fn memory_profile(&self, p: &Principal) -> Result<bool> {
@@ -269,7 +257,6 @@ impl Agents {
                 config::install(&self.env, c, &profiles)?;
             }
             if skill_state != State::Installed {
-                skills::migrate_legacy_backups(&skills_root)?;
                 skills::install(&source, &skills_root, None)?;
             }
         }
@@ -277,8 +264,8 @@ impl Agents {
         Ok(json!({ "report": self.report(c), "preview": Value::Null }))
     }
 
-    /// `agents.repair`：已经接入的客户端里，旧配置（2.x 的单入口、`-actions` 条目、钉着旧版本或旧桥的启动方式）
-    /// 改成 3.0 的形式；缺的 Skill 补上，2.0 留在 skills 根里的备份挪出去。没接入的一个都不动，用户改过的
+    /// `agents.repair`：已经接入的客户端里，与应当写入的不一致的配置（钉着别处的启动方式、缺档位、非规范写法）
+    /// 改过来；缺的 Skill 补上。没接入的一个都不动，用户改过的
     /// Skill 不碰。任一客户端出错不影响别的，原因记在报告的 `repairError` 里。幂等：第二次什么也不改。
     pub fn repair(&self, p: &Principal) -> Result<Repaired> {
         check(p, Capability::AgentsManage)?;
@@ -318,27 +305,22 @@ impl Agents {
             if !(config::present(&self.env, c) || shared_present) {
                 continue;
             }
-            let step = (|| -> Result<Vec<String>> {
-                out.skill_backups_moved += skills::migrate_legacy_backups(&root)?;
-                let names = skills::to_repair(&source, &root);
-                if !names.is_empty() {
-                    skills::install(&source, &root, Some(&names))?;
-                }
-                Ok(names)
-            })();
-            match step {
-                Ok(names) if !names.is_empty() => out.skills.push((c, names)),
-                Ok(_) => {}
+            let names = skills::to_repair(&source, &root);
+            if names.is_empty() {
+                continue;
+            }
+            match skills::install(&source, &root, Some(&names)) {
+                Ok(_) => out.skills.push((c, names)),
                 Err(e) => out.failures.push((c, e.message)),
             }
         }
         Ok(out)
     }
 
-    /// `agents.docs`：把安装包里的 Agent 文档装进 `L`。
+    /// `agents.docs`：把安装包里的 Agent 文档装进文档目录。
     pub fn install_docs(&self, p: &Principal, bundled: &Path) -> Result<docs::Outcome> {
         check(p, Capability::AgentsDocsInstall)?;
-        docs::install(bundled, &self.env.legacy_root)
+        docs::install(bundled, &self.env.docs_root)
     }
 }
 

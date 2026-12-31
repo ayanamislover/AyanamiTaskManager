@@ -1,7 +1,7 @@
 //! 开发用的无头运行时（W4i）：端到端交接用例与本机联调拉起它。不进安装包；正式宿主（atm-host，W5a 起）链接同一个库。
 //!
 //! ```text
-//! atm-runtime --n <新根> --legacy <旧根> [--version 3.0.0-dev]
+//! atm-runtime --n <数据根> [--version 3.0.0-dev]
 //!             [--txn-start <txn> --install-root <安装根>] [--background]
 //!             [--drill-mobile]
 //! ```
@@ -9,16 +9,15 @@
 //! `--drill-mobile`（W7e 崩溃演练）：起手机同步与 Claude 派单（中继走 WinHttp；claude 只认 `ATM_DRILL_CLAUDE` 给的，
 //! 不按 PATH 找本机真的那个），托盘计数与通知打到 stderr。两者照常默认关闭，开没开由数据根里的设置决定。
 //!
-//! 两个根都必须显式给出，并且不能与真实的数据根、安装根重叠（[`atm_runtime::guard`]）：开发二进制不碰真实数据。
+//! 数据根必须显式给出，它与安装根都不能与真实的数据根、安装根重叠（[`atm_runtime::guard`]）：开发二进制不碰真实数据。
 //!
-//! 退出码：2 参数不对；3 另一个实例持有准入；4 旧版未静止；5 启动失败；6 已发布的库读不出（等 `atm recover --offline`）；7 只有 2.x 的数据。入口开着时一直运行。
+//! 退出码：2 参数不对；3 另一个实例持有准入；5 启动失败；6 已发布的库读不出（等 `atm recover --offline`）。入口开着时一直运行。
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use atm_runtime::{BootError, Event, Handoff, Options};
-use atm_store::publication::Quiesce;
 
 fn usage(why: &str) -> ! {
     eprintln!("atm-runtime: {why}");
@@ -27,7 +26,7 @@ fn usage(why: &str) -> ! {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let (mut n, mut legacy, mut txn, mut install_root) = (None, None, None, None);
+    let (mut n, mut txn, mut install_root) = (None, None, None);
     let mut version = "3.0.0-dev".to_string();
     let mut drill_mobile = false;
     while let Some(arg) = args.next() {
@@ -37,7 +36,6 @@ fn main() {
         };
         match arg.as_str() {
             "--n" => n = Some(PathBuf::from(value())),
-            "--legacy" => legacy = Some(PathBuf::from(value())),
             "--version" => version = value(),
             "--txn-start" => txn = Some(value()),
             "--install-root" => install_root = Some(PathBuf::from(value())),
@@ -47,10 +45,9 @@ fn main() {
         }
     }
     let n = n.unwrap_or_else(|| usage("--n is required"));
-    let legacy = legacy.unwrap_or_else(|| usage("--legacy is required"));
-    // 在任何文件系统写入之前：三个根都不能碰到真实的根，彼此也不能重叠（W4i peer r1 P1-01）；
+    // 在任何文件系统写入之前：两个根都不能碰到真实的根，彼此也不能重叠（W4i peer r1 P1-01）；
     // 根里已有的树也不能有链接，否则写入会经它离开比较过的位置（peer r2 P1-01）。
-    let mut given: Vec<(&str, &std::path::Path)> = vec![("--n", &n), ("--legacy", &legacy)];
+    let mut given: Vec<(&str, &std::path::Path)> = vec![("--n", &n)];
     if let Some(root) = &install_root {
         given.push(("--install-root", root));
     }
@@ -77,11 +74,8 @@ fn main() {
     let observe: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(|e| eprintln!("atm-runtime: {e:?}"));
     let options = Options {
         n,
-        legacy,
         version,
         handoff,
-        // 联调里旧版由用例自己控制：旧根里没有存活的 lease 就算静止。
-        quiesce: Box::new(|| Quiesce::Quiet),
         sweep_every: Duration::from_secs(60),
         observe: observe.clone(),
         notify: drill_mobile.then(drill_notify),
@@ -97,9 +91,7 @@ fn main() {
             eprintln!("atm-runtime: {e}");
             std::process::exit(match e {
                 BootError::AlreadyRunning => 3,
-                BootError::WaitLegacyQuiesce(_) => 4,
                 BootError::Damaged { .. } => 6,
-                BootError::LegacyData { .. } => 7,
                 BootError::Failed(_) => 5,
             });
         }

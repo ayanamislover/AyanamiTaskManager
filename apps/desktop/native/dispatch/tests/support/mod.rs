@@ -286,7 +286,6 @@ impl World {
         Options {
             service: self.service.clone(),
             logs: self.logs.clone(),
-            legacy_logs: Some(self.dir.join("legacy").join("dispatch").join("logs")),
             resolve_claude: Arc::new(move || claude.lock().unwrap().clone()),
             spawner: self.spawner.clone(),
             probe: self.probe.clone(),

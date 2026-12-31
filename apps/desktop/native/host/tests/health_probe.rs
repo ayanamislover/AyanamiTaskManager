@@ -1,11 +1,11 @@
-//! 安装探测的真实进程（W8a，方案 §6 PROBE；替代 2.x 的 core-probe-process 用例）。
+//! 安装探测的真实进程（W8a，方案 §6 PROBE）。
 //!
 //! 合成的安装根：`app-9.9.9\AyanamiTaskManager.exe`（本次构建的宿主）、`resources\atm.exe`（打包标记）、
 //! `app.json`、`state\install.json`；「setup」就是本测试进程，以独占方式打开 `state\install.lock` 持锁。
 //!
 //! - 绑定的 PROBE 事务：宿主在进程内检查数据，报告写到 `state\health\probe-<txn>.json`，两个数据根一个字节、
 //!   一个 mtime 都不变，`N` 不会被建出来。
-//! - 数据过不了（更新的 2.x 写过的迁移、这个账户解不开的同步密文）：退出码 4，报告 `ok:false` 带错误码与位置。
+//! - 数据过不了（更新的版本写过的迁移）：退出码 4，报告 `ok:false` 带错误码与位置。
 //! - 没绑定（没人持锁、事务 id 不对、不在 PROBE、目标不是本版本）：参数不授予任何能力，退出码 3，什么都不写。
 
 use std::collections::BTreeMap;
@@ -50,7 +50,7 @@ impl Install {
     fn install_root(&self) -> PathBuf {
         self.root.join("install")
     }
-    fn legacy(&self) -> PathBuf {
+    fn docs(&self) -> PathBuf {
         self.root.join("l")
     }
     fn n(&self) -> PathBuf {
@@ -86,14 +86,14 @@ impl Install {
     }
     /// 跑一次探测，核对两个数据根没被动过，返回退出码。
     fn probe(&self, txn: &str) -> i32 {
-        let before = fingerprint(&[&self.legacy(), &self.n()]);
+        let before = fingerprint(&[&self.docs(), &self.n()]);
         let status = Command::new(
             self.install_root()
                 .join(format!("app-{VERSION}"))
                 .join("AyanamiTaskManager.exe"),
         )
         .args(["--health-probe", "--txn", txn])
-        .env("ATM_DATA_DIR", self.legacy())
+        .env("ATM_DATA_DIR", self.docs())
         .env("ATM3_DATA_DIR", self.n())
         .env_remove("AYANAMI_TASK_DATA_DIR")
         .env_remove("ATM_DEV_REPOSITORY_ROOT")
@@ -103,7 +103,7 @@ impl Install {
         .status()
         .expect("run the probe");
         assert_eq!(
-            fingerprint(&[&self.legacy(), &self.n()]),
+            fingerprint(&[&self.docs(), &self.n()]),
             before,
             "the probe wrote to a data root"
         );
@@ -141,8 +141,8 @@ fn fingerprint(roots: &[&Path]) -> BTreeMap<PathBuf, (u64, std::time::SystemTime
     out
 }
 
-/// 2.x 的数据根：探测只看有没有 `registry\registry.sqlite`，内容不读。
-fn legacy_root(l: &Path) {
+/// 共享目录里留着的 2.x 数据。
+fn data_of_2x(l: &Path) {
     fs::create_dir_all(l.join("registry")).unwrap();
     fs::write(l.join("registry").join("registry.sqlite"), b"2.x data").unwrap();
 }
@@ -157,8 +157,7 @@ fn published(n: &Path) -> atm_store::publication::Layout {
 #[test]
 fn a_bound_probe_checks_the_data_in_process_and_writes_only_its_report() {
     let install = Install::new("ok");
-    // 旁边留着转换过的旧 2.x 目录：不影响升级。
-    legacy_root(&install.legacy());
+    data_of_2x(&install.docs());
     published(&install.n());
     install.journal("txn-1", VERSION, "PROBE");
     let lock = install.hold_lock();
@@ -190,25 +189,17 @@ fn a_bound_probe_checks_the_data_in_process_and_writes_only_its_report() {
     assert_eq!(state.len(), 3, "{state:?}");
 }
 
-/// 只有 2.x 的数据（ATM-D-806）：这个版本不能转换，探测就拒绝，setup 因此不切换版本。
+/// 旁边有 2.x 的数据就是普通的全新安装：放行，`N` 不建，2.x 的数据逐字节不变（[`Install::probe`] 核对）。
 #[test]
-fn only_2x_data_fails_the_probe_and_creates_nothing() {
-    let install = Install::new("legacy-only");
-    legacy_root(&install.legacy());
+fn data_of_2x_beside_it_is_a_fresh_install() {
+    let install = Install::new("beside-2x");
+    data_of_2x(&install.docs());
     install.journal("txn-1", VERSION, "PROBE");
     let lock = install.hold_lock();
-    assert_eq!(install.probe("txn-1"), 4);
+    assert_eq!(install.probe("txn-1"), 0);
     drop(lock);
     let report = install.report("txn-1").expect("the report");
-    assert_eq!(
-        (&report["ok"], &report["code"], &report["scope"]),
-        (
-            &Value::Bool(false),
-            &Value::from("LEGACY_DATA_ONLY"),
-            &Value::from("legacy")
-        ),
-        "{report}"
-    );
+    assert_eq!(report["startup"], "FRESH_INSTALL", "{report}");
     assert!(!install.n().exists(), "the probe created N");
 }
 
@@ -246,7 +237,7 @@ fn an_unbound_probe_is_refused_without_writing_anything() {
     ];
     for (name, id, to, state, locked) in cases {
         let install = Install::new(name);
-        legacy_root(&install.legacy());
+        data_of_2x(&install.docs());
         install.journal(id, to, state);
         let lock = locked.then(|| install.hold_lock());
         assert_eq!(install.probe("txn-1"), 3, "{name}");

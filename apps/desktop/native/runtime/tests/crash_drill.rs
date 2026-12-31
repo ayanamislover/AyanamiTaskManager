@@ -201,12 +201,11 @@ impl Drop for Reap {
     }
 }
 
-fn launch(n: &Path, l: &Path, claude: &Path, log: &Path) -> Child {
+fn launch(n: &Path, claude: &Path, log: &Path) -> Child {
     let err = std::fs::File::create(log).unwrap();
     Child(
         Command::new(RUNTIME)
             .args(["--n".as_ref(), n.as_os_str()])
-            .args(["--legacy".as_ref(), l.as_os_str()])
             .arg("--drill-mobile")
             .env("ATM_DRILL_CLAUDE", claude)
             .stdin(Stdio::null())
@@ -279,7 +278,7 @@ fn dump_of(path: &Path) -> Value {
 #[test]
 fn a_hard_crash_mid_dispatch_and_mid_ack_recovers_sync_acks_and_the_queue() {
     let d = dir("crash-drill");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let n = d.join("N");
     let work = d.join("work");
     std::fs::create_dir_all(&work).unwrap();
     // 每个用例一份假 claude 的副本：没结束干净的会话只锁住它，锁不住 cargo 要重写的那个 exe。
@@ -288,7 +287,7 @@ fn a_hard_crash_mid_dispatch_and_mid_ack_recovers_sync_acks_and_the_queue() {
     let relay = MemoryRelay::new(true);
     let front = front(&relay);
     let events = Events::default();
-    let mut o = options(&n, &l, &events);
+    let mut o = options(&n, &events);
     o.mobile = Some(mobile(&relay, &claude));
 
     // ── 0. 用户在电脑上配好：一个有工作目录的项目、开派单、开同步并配对。然后正常退出。
@@ -335,7 +334,7 @@ fn a_hard_crash_mid_dispatch_and_mid_ack_recovers_sync_acks_and_the_queue() {
     .unwrap();
 
     // ── 1. 无头进程起来（没有窗口、没有 MCP）：同步自己上线，处理手机命令。
-    let mut first = launch(&n, &l, &claude, &d.join("first.log"));
+    let mut first = launch(&n, &claude, &d.join("first.log"));
     let early = phone.send(json!({
         "type": "task.create",
         "body": { "project": "MOB", "title": "崩溃前已回执" },
@@ -370,7 +369,7 @@ fn a_hard_crash_mid_dispatch_and_mid_ack_recovers_sync_acks_and_the_queue() {
 
     // ── 2. 原样再启动：同步自己恢复，两条都补上回执；会话被接管，没有再拉起。
     let second_log = d.join("second.log");
-    let mut second = launch(&n, &l, &claude, &second_log);
+    let mut second = launch(&n, &claude, &second_log);
     let mid_ack = ack_within(&phone, &mid, 60);
     assert_eq!(mid_ack["ok"], true, "{mid_ack}");
     let run = mid_ack["result"]["dispatch"]["run"]

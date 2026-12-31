@@ -1,11 +1,11 @@
 //! 首次升级提示的资格（ADR-018 第 2 节「升级的老用户」）与真实的启动流程拼在一起验收。
 //!
 //! 宿主的做法照搬到这里：启动 runtime 之前 `atm_locale::first_run(n, || cv::had_data(..))`，第一次进入
-//! `Serving` 之后 `atm_locale::settle_notice(n, resolved, source_root 不为空)`。生效语言固定成「系统、英文」，
+//! `Serving` 之后 `atm_locale::settle_notice(n, resolved)`。生效语言固定成「系统、英文」，
 //! 不读机器的显示语言。
 //!
-//! 每个新装中断用例都按顺序断言三件事：先断言恢复后真的进入了 `Serving`；再断言数据来源仍是新装
-//! （清单 `source_root` 为空，偏好文件里的 `hadData` 为假）；最后才断言记录为 `none`。
+//! 每个新装中断用例都按顺序断言三件事：先断言恢复后真的进入了 `Serving`；再断言偏好文件里的 `hadData` 仍为假；
+//! 最后才断言记录为 `none`。
 //! 「发布未完成（`PUBLISHING`、尚未改名）」这一个中断点依赖 `Restart` 的前置修复（ATM-T-1239），由 T-1235 验收。
 
 mod support;
@@ -28,16 +28,9 @@ fn host_first_run(n: &std::path::Path) -> FirstRun {
     first_run(n, || cv::had_data(&Layout::new(n))).unwrap()
 }
 
-/// 启动一次，必须进入 `Serving`；返回清单的 `source_root` 是否不为空（宿主第二步的 `converted`）。
-fn boot_to_serving(n: &std::path::Path, legacy: &std::path::Path) -> bool {
-    let events = Events::default();
-    let serving = atm_runtime::start(&options(n, legacy, &events)).expect("the boot fails");
-    let converted = match cv::read_manifest(&Layout::new(n)) {
-        ManifestState::Present(m) => m.source_root.is_some(),
-        _ => panic!("serving without a manifest"),
-    };
-    drop(serving);
-    converted
+/// 启动一次，必须进入 `Serving`。
+fn boot_to_serving(n: &std::path::Path) {
+    drop(atm_runtime::start(&options(n, &Events::default())).expect("the boot fails"));
 }
 
 fn had_data(n: &std::path::Path) -> Option<bool> {
@@ -51,18 +44,17 @@ fn had_data(n: &std::path::Path) -> Option<bool> {
 #[test]
 fn a_fresh_install_interrupted_before_the_first_write_is_not_prompted() {
     let d = dir("lang-fresh-before-write");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let n = d.join("N");
     std::fs::create_dir_all(n.join("runtime").join("logs")).unwrap();
     std::fs::write(n.join("runtime").join("host.json"), "{}").unwrap();
     assert_eq!(host_first_run(&n), FirstRun::Written { had_data: false });
     // 一：真的进入了 Serving。
-    let converted = boot_to_serving(&n, &l);
-    // 二：数据来源仍是新装。
-    assert!(!converted, "source_root must stay empty");
+    boot_to_serving(&n);
+    // 二：`hadData` 仍是第一步记下的假。
     assert_eq!(had_data(&n), Some(false));
     // 三：记录为 none。
     assert_eq!(
-        settle_notice(&n, SYSTEM_EN, converted).unwrap(),
+        settle_notice(&n, SYSTEM_EN).unwrap(),
         Some(LanguageNotice::None)
     );
 }
@@ -71,7 +63,7 @@ fn a_fresh_install_interrupted_before_the_first_write_is_not_prompted() {
 #[test]
 fn a_fresh_install_interrupted_after_publishing_is_not_prompted() {
     let d = dir("lang-fresh-after-publish");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let n = d.join("N");
     assert_eq!(host_first_run(&n), FirstRun::Written { had_data: false });
     // 上一次启动做完了 S1 的发布，在开放入口之前退出（没有进入 Serving，第二步没有执行）。
     cv::fresh_install(&Layout::new(&n), "g-fresh", T).unwrap();
@@ -81,11 +73,10 @@ fn a_fresh_install_interrupted_after_publishing_is_not_prompted() {
     );
     // 再次启动：偏好文件已经有了，第一步不改它。
     assert_eq!(host_first_run(&n), FirstRun::Existing);
-    let converted = boot_to_serving(&n, &l);
-    assert!(!converted, "source_root must stay empty");
+    boot_to_serving(&n);
     assert_eq!(had_data(&n), Some(false));
     assert_eq!(
-        settle_notice(&n, SYSTEM_EN, converted).unwrap(),
+        settle_notice(&n, SYSTEM_EN).unwrap(),
         Some(LanguageNotice::None)
     );
 }
@@ -95,7 +86,7 @@ fn a_fresh_install_interrupted_after_publishing_is_not_prompted() {
 #[test]
 fn a_fresh_install_interrupted_while_publishing_is_not_prompted() {
     let d = dir("lang-fresh-publishing");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let n = d.join("N");
     let layout = Layout::new(&n);
     assert_eq!(host_first_run(&n), FirstRun::Written { had_data: false });
     // 照 `fresh_install` 的步骤留下它在写清单与改名之间的样子：清单停在 PUBLISHING，发布物与 `A` 都还没有。
@@ -114,7 +105,7 @@ fn a_fresh_install_interrupted_while_publishing_is_not_prompted() {
     )
     .unwrap();
     assert_eq!(
-        cv::decide(&layout, false),
+        cv::decide(&layout),
         cv::Startup::Restart {
             generation: interrupted.into()
         }
@@ -122,31 +113,29 @@ fn a_fresh_install_interrupted_while_publishing_is_not_prompted() {
     // 再次启动：偏好文件已经有了，第一步不改它（这时 `N` 里有清单与 staging，重新判定会得出「有过数据」）。
     assert_eq!(host_first_run(&n), FirstRun::Existing);
     // 一：真的进入了 Serving，而且是重新发布的一代。
-    let converted = boot_to_serving(&n, &l);
+    boot_to_serving(&n);
     let m = match cv::read_manifest(&layout) {
         ManifestState::Present(m) => m,
         other => panic!("{other:?}"),
     };
     assert_eq!(m.phase, cv::Phase::Published);
     assert_ne!(m.generation, interrupted, "the attempt is discarded");
-    // 二：数据来源仍是新装。
-    assert!(!converted, "source_root must stay empty");
-    assert_eq!(m.source_root, None);
+    // 二：`hadData` 仍是第一步记下的假。
     assert_eq!(had_data(&n), Some(false));
     // 三：记录为 none。
     assert_eq!(
-        settle_notice(&n, SYSTEM_EN, converted).unwrap(),
+        settle_notice(&n, SYSTEM_EN).unwrap(),
         Some(LanguageNotice::None)
     );
 }
 
-/// r4 P2-01：已有 3.x 发布物、清单缺失或损坏、没有偏好文件的英文系统。照常服务原来的库（ATM-T-1378，`source_root` 为空），
+/// r4 P2-01：已有 3.x 发布物、清单缺失或损坏、没有偏好文件的英文系统。照常服务原来的库（ATM-T-1378），
 /// 资格靠第一步记下的 `hadData` 认出来。
 #[test]
 fn a_publication_without_a_good_manifest_is_served_and_still_prompted() {
     for case in ["missing", "corrupt"] {
         let d = dir(&format!("lang-manifest-{case}"));
-        let (n, l) = (d.join("N"), d.join("L-missing"));
+        let n = d.join("N");
         let layout = Layout::new(&n);
         cv::fresh_install(&layout, "g-used", T).unwrap();
         match case {
@@ -155,8 +144,7 @@ fn a_publication_without_a_good_manifest_is_served_and_still_prompted() {
         }
         assert_eq!(host_first_run(&n), FirstRun::Written { had_data: true });
         // 一：真的进入了 Serving，服务的是原来那一代。
-        let converted = boot_to_serving(&n, &l);
-        assert!(!converted, "{case}: source_root must stay empty");
+        boot_to_serving(&n);
         assert!(
             matches!(cv::read_manifest(&layout), ManifestState::Present(m) if m.generation == "g-used"),
             "{case}"
@@ -165,60 +153,35 @@ fn a_publication_without_a_good_manifest_is_served_and_still_prompted() {
         // 二：hadData 仍是第一步记下的真；资格为 pending。
         assert_eq!(had_data(&n), Some(true), "{case}");
         assert_eq!(
-            settle_notice(&n, SYSTEM_EN, converted).unwrap(),
+            settle_notice(&n, SYSTEM_EN).unwrap(),
             Some(LanguageNotice::Pending),
             "{case}"
         );
     }
 }
 
-/// 2.x 转换来的英文系统（3.5.0 之前转换的，清单带着 `source_root`）：第一步时 `N` 是空的、后来才有数据的，
-/// 资格靠清单的 `source_root`。
-#[test]
-fn a_converted_root_is_prompted() {
-    let d = dir("lang-converted");
-    let (n, l) = (d.join("N"), legacy_root(&d));
-    let layout = Layout::new(&n);
-    assert_eq!(host_first_run(&n), FirstRun::Written { had_data: false });
-    let done = cv::fresh_install(&layout, "g-converted", T).unwrap();
-    cv::write_manifest(
-        &layout,
-        &cv::Manifest {
-            source_root: Some(l.to_string_lossy().into_owned()),
-            ..done
-        },
-    )
-    .unwrap();
-    let converted = boot_to_serving(&n, &l);
-    assert!(converted, "the manifest keeps source_root");
-    assert_eq!(
-        settle_notice(&n, SYSTEM_EN, converted).unwrap(),
-        Some(LanguageNotice::Pending)
-    );
-}
-
 /// 已有 3.x 数据（正常发布过）的英文系统：提示；处理之前每次启动都还是 pending。
 #[test]
 fn an_existing_3x_install_is_prompted_until_handled() {
     let d = dir("lang-existing");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let n = d.join("N");
     // 3.3 之前的版本已经建过库：没有偏好文件。
-    assert!(!boot_to_serving(&n, &l));
+    boot_to_serving(&n);
     assert_eq!(host_first_run(&n), FirstRun::Written { had_data: true });
-    let converted = boot_to_serving(&n, &l);
+    boot_to_serving(&n);
     assert_eq!(
-        settle_notice(&n, SYSTEM_EN, converted).unwrap(),
+        settle_notice(&n, SYSTEM_EN).unwrap(),
         Some(LanguageNotice::Pending)
     );
-    let converted = boot_to_serving(&n, &l);
+    boot_to_serving(&n);
     assert_eq!(
-        settle_notice(&n, SYSTEM_EN, converted).unwrap(),
+        settle_notice(&n, SYSTEM_EN).unwrap(),
         Some(LanguageNotice::Pending)
     );
     atm_locale::acknowledge_notice(&n).unwrap();
-    let converted = boot_to_serving(&n, &l);
+    boot_to_serving(&n);
     assert_eq!(
-        settle_notice(&n, SYSTEM_EN, converted).unwrap(),
+        settle_notice(&n, SYSTEM_EN).unwrap(),
         Some(LanguageNotice::Done)
     );
 }

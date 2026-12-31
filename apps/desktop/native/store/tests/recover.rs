@@ -222,10 +222,7 @@ fn a_readable_store_is_recovered_with_its_ledgers() {
     drop(c);
 
     // 启动判定照常发布（同一 generation），服务收尾一次。
-    assert!(matches!(
-        cv::decide(&w.layout, false),
-        Startup::Published(_)
-    ));
+    assert!(matches!(cv::decide(&w.layout), Startup::Published(_)));
     let store = Store::open(&w.layout.database(), Config::default()).unwrap();
     assert_eq!(
         recover::settle(&store, &w.layout, "2026-10-04T00:00:00.000Z").unwrap(),
@@ -515,7 +512,7 @@ fn the_state_of_the_manifest_never_stands_in_the_way() {
                 wrong,
                 "{name}"
             );
-            match cv::decide(&w.layout, false) {
+            match cv::decide(&w.layout) {
                 Startup::Published(m) => assert_eq!(m.generation, GEN, "{name}"),
                 other => panic!("{name}: {other:?}"),
             }
@@ -570,30 +567,6 @@ fn the_damaged_state_round_trips_and_a_broken_file_still_counts() {
     }
     cv::clear_damaged(&layout).unwrap();
     assert_eq!(cv::read_damaged(&layout), None);
-}
-
-/// ATM-D-806：`runtime\legacy-data.json` 的读写，规则与损坏状态相同：再记保留最早的时间；文件在却读不出或内容不对
-/// 仍算有；删掉之后才是没有。两份记录互不影响。
-#[test]
-fn the_legacy_data_record_round_trips_and_a_broken_file_still_counts() {
-    let layout = Layout::new(dir("legacy-data-state"));
-    assert_eq!(cv::read_legacy_data(&layout), None);
-    cv::clear_legacy_data(&layout).unwrap();
-    let first = cv::enter_legacy_data(&layout, "not converted", T0).unwrap();
-    assert_eq!(cv::read_legacy_data(&layout), Some(first));
-    let again = cv::enter_legacy_data(&layout, "stopped at IMPORT", T1).unwrap();
-    assert_eq!(
-        (again.since.as_str(), again.reason.as_str()),
-        (T0, "stopped at IMPORT")
-    );
-    for broken in [&b"{not json"[..], b"[]", b""] {
-        std::fs::write(layout.runtime().join(cv::LEGACY_DATA), broken).unwrap();
-        assert!(cv::read_legacy_data(&layout).is_some());
-    }
-    cv::enter_damaged(&layout, GEN, "x", T0, None).unwrap();
-    cv::clear_legacy_data(&layout).unwrap();
-    assert_eq!(cv::read_legacy_data(&layout), None);
-    assert!(cv::read_damaged(&layout).is_some());
 }
 
 /// W8 关口 peer r11 P2-01d：atm-mcp 的用例读同一批字节（`atm_damaged_state::corpus`），

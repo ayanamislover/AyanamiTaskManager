@@ -16,11 +16,10 @@ use windows_sys::Win32::System::Registry::{
     RRF_RT_REG_SZ, RegCloseKey, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 
-/// Same value name Electron wrote (it used the Squirrel AppUserModelId). Keeping it means an
-/// upgraded install has exactly one Run entry and the user's choice carries over.
+/// Fixed: a different name would leave the user's existing Run entry behind and lose the choice.
 pub const AUTOSTART_VALUE: &str = "com.squirrel.AyanamiTaskManagerDesktop.AyanamiTaskManager";
-/// Toast notifications are keyed by AppUserModelId; keeping Squirrel's keeps the user's
-/// Windows notification settings for ATM.
+/// Toast notifications are keyed by AppUserModelId; the user's Windows notification settings
+/// for ATM hang on it.
 pub const APP_USER_MODEL_ID: &str = AUTOSTART_VALUE;
 pub const LOGIN_ARGS: &str = "--background --random-startup-delay";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";

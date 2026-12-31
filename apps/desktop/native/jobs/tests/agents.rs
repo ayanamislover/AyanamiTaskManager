@@ -53,18 +53,18 @@ fn the_docs_job_runs_before_the_repair_job() {
         fs::write(d.join("SKILL.md"), "---\natm-integration-version: 1\n---\n").unwrap();
     }
     fs::create_dir_all(bundled.join("integrations").join("skills").join("_shared")).unwrap();
-    // Codex 已经接着 ATM（旧写法）：修复要用到刚装好的 `L\skills`。
+    // Codex 已经接着 ATM（启动方式过期）：修复要用到刚装好的 `L\skills`。
     fs::create_dir_all(home.join(".codex")).unwrap();
     fs::write(
         home.join(".codex").join("config.toml"),
-        "[mcp_servers.ayanami-task-manager]\ncommand = \"old.exe\"\nargs = []\n",
+        "[mcp_servers.ayanami-task-manager-core]\ncommand = \"old.exe\"\nargs = []\n",
     )
     .unwrap();
     let env = AgentEnv {
         appdata: home.join("AppData").join("Roaming"),
         localappdata: home.join("AppData").join("Local"),
         path: None,
-        legacy_root: l.clone(),
+        docs_root: l.clone(),
         launch: atm_agents::env::launch_for(&l, Path::new(r"C:\x\atm-mcp.exe")),
         cli: Arc::new(NoCli),
         home: home.clone(),
@@ -75,7 +75,6 @@ fn the_docs_job_runs_before_the_repair_job() {
         Gate {
             manage_configs: true,
         },
-        Vec::new(),
     );
     let lines = atm_jobs::agents::run(&agents, Some(&bundled));
     assert_eq!(lines.len(), 2, "{lines:?}");

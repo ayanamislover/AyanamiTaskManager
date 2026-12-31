@@ -625,7 +625,7 @@ mod tests {
             parse(SOURCE, r#"{"id":4,"method":"copyText","args":[7]}"#),
             Err(Rejected::Arguments)
         );
-        // 2.x 宿主的 showItemInFolder / setNotificationMode 在 3.0 不是桥方法（通知方式只走托盘菜单的固定几项）：
+        // showItemInFolder / setNotificationMode 不是桥方法（通知方式只走托盘菜单的固定几项）：
         // 页面送来的路径和任意字符串根本到不了宿主。
         for name in ["showItemInFolder", "setNotificationMode", "openPath"] {
             assert_eq!(

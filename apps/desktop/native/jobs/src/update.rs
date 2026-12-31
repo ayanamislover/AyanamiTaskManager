@@ -73,19 +73,6 @@ fn feed_name(name: &str) -> Option<(&str, bool)> {
     version_valid(version).then_some((version, manifest))
 }
 
-/// Squirrel 时代投递的 RELEASES 与 nupkg：原生安装用不了，留着只占空间。
-fn squirrel_name(name: &str) -> bool {
-    if name == "RELEASES" {
-        return true;
-    }
-    let Some(stem) = name.strip_suffix(".nupkg") else {
-        return false;
-    };
-    let mut bytes = stem.bytes();
-    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
-        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
-}
-
 /// 2.0 `compareVersions`：逐段比数字（段里数字之后的部分不算），缺的段按 0。
 pub fn compare_versions(left: &str, right: &str) -> Ordering {
     let parse = |v: &str| -> Vec<u64> {
@@ -123,7 +110,7 @@ pub struct FeedScan {
     pub candidate: Option<Candidate>,
     /// 最高的新版本清单不完整或与包对不上：`(版本, 原因)`。
     pub invalid: Option<(String, &'static str)>,
-    /// 不高于当前版本的原生包与清单，以及 Squirrel 遗留物：可以清掉的文件名。
+    /// 不高于当前版本的包与清单：可以清掉的文件名。
     pub consumed: Vec<String>,
 }
 
@@ -178,10 +165,6 @@ pub fn scan_feed(feed: &Path, current: &str) -> FeedScan {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if squirrel_name(&name) {
-            consumed.push(name);
-            continue;
-        }
         let Some((version, manifest)) = feed_name(&name) else {
             continue;
         };

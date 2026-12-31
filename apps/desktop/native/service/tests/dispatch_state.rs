@@ -20,7 +20,6 @@ fn config_write() -> DispatchWrite {
             max_concurrent: 1,
             model: None,
             effort: None,
-            source_state: "OK".into(),
         }),
         ..DispatchWrite::default()
     }
