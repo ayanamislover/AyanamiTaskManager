@@ -1840,41 +1840,14 @@ async function scenarioOlder(pkg: Packages): Promise<void> {
 
   process.stdout.write(`[${currentScenario}] update over a broken 3.x manifest, 2.x beside it\n`);
   killAll(sandbox.dir);
-  mkdirSync(join(sandbox.v3, "data", "artifacts", "drill"), { recursive: true });
-  writeFileSync(join(sandbox.v3, "data", "artifacts", "drill", "a.txt"), "drill");
+  const attachment = join(sandbox.v3, "data", "artifacts", "drill", "a.txt");
+  mkdirSync(dirname(attachment), { recursive: true });
+  writeFileSync(attachment, "drill");
   const manifestPath = join(sandbox.v3, "conversion.json");
-  const manifest = readFileSync(manifestPath);
+  const generation = JSON.parse(readFileSync(manifestPath, "utf8")).generation;
   writeFileSync(manifestPath, "{half");
-  const updateState = () => ({
-    v3: tree(sandbox.v3),
-    data: tree(join(sandbox.data, "registry")),
-    pointer: readFileSync(join(sandbox.install, "app.json"), "utf8"),
-    launcher: sha256File(join(sandbox.install, "AyanamiTaskManager.exe")),
-    uninstall: registryValues(`${sandbox.registry}\\Uninstall\\AyanamiTaskManagerDesktop`),
-  });
-  const beforeUpdate = updateState();
-  for (let round = 1; round <= 2; round += 1) {
-    const mark = sandbox.logMark();
-    const code = runSetup(sandbox, join(sandbox.install, "atm-setup.exe"), [
-      "install",
-      pkg.b.manifest,
-      "--quiet",
-    ]);
-    check(
-      `the update is refused before the switch (${round})`,
-      code !== 0 &&
-        sandbox.since(mark).includes("V3_DATA_UNTRUSTED") &&
-        !sandbox.since(mark).includes("SWITCH"),
-      { code, log: sandbox.since(mark).slice(-800) },
-    );
-  }
   check(
-    "library, attachments, manifest, authority, 2.x data and the installed version are as before",
-    isDeepStrictEqual(beforeUpdate, updateState()),
-  );
-  writeFileSync(manifestPath, manifest);
-  check(
-    "with the manifest back the same update goes through, without --retry",
+    "the update goes through",
     runSetup(sandbox, join(sandbox.install, "atm-setup.exe"), [
       "install",
       pkg.b.manifest,
@@ -1883,10 +1856,19 @@ async function scenarioOlder(pkg: Packages): Promise<void> {
     sandbox.log(),
   );
   check(
-    `${VERSION_B} serves the same library`,
-    (await until(() => sandbox.serviceVersion() === VERSION_B, 30_000)) &&
-      readFileSync(manifestPath).equals(manifest),
-    sandbox.serviceVersion(),
+    `${VERSION_B} serves the same library and writes the manifest again`,
+    await until(() => {
+      if (sandbox.serviceVersion() !== VERSION_B) return false;
+      const now = JSON.parse(readFileSync(manifestPath, "utf8"));
+      return now.phase === "PUBLISHED" && now.generation === generation;
+    }, 30_000),
+    { version: sandbox.serviceVersion(), manifest: readFileSync(manifestPath, "utf8") },
+  );
+  check(
+    "attachments and the 2.x data are as before, nothing was set aside",
+    readFileSync(attachment, "utf8") === "drill" &&
+      sameTree(beside, tree(join(sandbox.data, "registry"))) &&
+      !existsSync(join(sandbox.v3, "quarantine")),
   );
 
   process.stdout.write(`[${currentScenario}] 3.x installed, only the 2.x data left\n`);

@@ -1,4 +1,4 @@
-//! 发布与隔离中断之后的续做：用全新安装造发布物，在每个落盘点停下，再照宿主的判定走完。
+//! 发布中断之后的续做：用全新安装造发布物，在每个落盘点停下，再照宿主的判定走完。
 
 use atm_store::publication::{self as cv, AuthorityState, Layout, ManifestState, Startup};
 use std::path::{Path, PathBuf};
@@ -42,7 +42,10 @@ fn a_publication_killed_before_published_is_written_is_finished() {
                     generation: G.into()
                 }
             );
-            let m = cv::finish_publishing(&layout, T).unwrap();
+            cv::finish_publishing(&layout, G, T).unwrap();
+            let ManifestState::Present(m) = cv::read_manifest(&layout) else {
+                panic!("no manifest");
+            };
             assert_eq!(cv::decide(&layout, legacy), Startup::Published(m));
             assert!(
                 matches!(cv::read_authority(&layout), AuthorityState::Present(a)
@@ -68,65 +71,4 @@ fn a_root_finder_has_opened_is_not_2x_data() {
         cv::decide(&Layout::new(d.join("N")), present),
         Startup::FreshInstall
     );
-}
-
-/// 隔离在发布物移走之后、或清单副本写好（或只写了一半）时被杀：按记下的目标续做完，发布物、`M`、`A` 都完整地在
-/// 同一个隔离目录里，`N` 里不留半份，随后按全新安装继续。
-#[test]
-fn an_interrupted_quarantine_is_completed_in_the_same_place() {
-    for (name, step, torn) in [
-        ("intended", cv::SealStep::Intended, false),
-        ("moved", cv::SealStep::Moved, false),
-        ("copied", cv::SealStep::ManifestCopied, false),
-        ("torn-copy", cv::SealStep::ManifestCopied, true),
-    ] {
-        let layout = Layout::new(dir(&format!("seal-{name}")));
-        cv::fresh_install(&layout, G, T).unwrap();
-        let originals = [
-            std::fs::read(layout.database()).unwrap(),
-            std::fs::read(layout.manifest()).unwrap(),
-            std::fs::read(layout.authority()).unwrap(),
-        ];
-        cv::seal_with(&layout, cv::Seal::Quarantine, T, &mut |s| s != step).unwrap_err();
-        assert_eq!(
-            cv::decide(&layout, false),
-            Startup::ResumeSeal,
-            "{name}: the intent is on disk"
-        );
-        let target = only_entry(&layout.root.join("quarantine"));
-        if torn {
-            let copy = target.join("conversion.json");
-            std::fs::write(&copy, &originals[1][..originals[1].len() / 2]).unwrap();
-        }
-        // 续做时给的时刻不同：目标仍是记下的那一个。
-        let at = "2026-12-02T00:00:00.000Z";
-        assert_eq!(
-            cv::seal(&layout, cv::Seal::Quarantine, at).unwrap(),
-            target,
-            "{name}"
-        );
-        assert_eq!(only_entry(&layout.root.join("quarantine")), target);
-        assert_eq!(
-            [
-                std::fs::read(target.join("data").join("atm.sqlite")).unwrap(),
-                std::fs::read(target.join("conversion.json")).unwrap(),
-                std::fs::read(target.join("authority.json")).unwrap(),
-            ],
-            originals,
-            "{name}"
-        );
-        assert!(!layout.data().exists(), "{name}");
-        assert_eq!(cv::read_manifest(&layout), ManifestState::Missing, "{name}");
-        assert_eq!(cv::read_authority(&layout), AuthorityState::Missing);
-        assert_eq!(cv::decide(&layout, false), Startup::FreshInstall, "{name}");
-    }
-}
-
-fn only_entry(dir: &Path) -> PathBuf {
-    let entries: Vec<_> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    assert_eq!(entries.len(), 1, "{entries:?}");
-    entries.into_iter().next().unwrap()
 }

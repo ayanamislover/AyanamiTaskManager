@@ -253,88 +253,76 @@ fn only_2x_data_is_refused() {
     assert!(refused(&n).contains("IMPORT"));
 }
 
-/// 切换过去必然服务不了的组合在探测时就拒绝，`N`、`L` 逐文件不变（[`probe`] 核对）：旁边有 2.x 数据时，3.x 的清单
-/// 损坏、缺失、代际对不上，隔离做到一半，以及丢弃后只剩 2.x 数据的空库尝试。没有 2.x 数据时这些都自己收得了场，放行。
+/// 清单缺失、损坏、记着另一代或停在半路，库读得出：切换过去照常服务（ATM-T-1378），探测放行，并照样查库里的迁移；旁边有没有 2.x
+/// 数据都一样，`N`、`L` 逐文件不变（[`probe`] 核对）。只有丢弃后就只剩 2.x 数据的空库尝试在有 2.x 数据时拒绝。
 #[test]
 #[cfg(windows)]
-fn data_that_would_leave_only_2x_behind_is_refused_before_the_switch() {
+fn a_manifest_that_does_not_match_passes_when_the_database_can_be_read() {
     type Break = fn(&Layout, &cv::Manifest);
-    let cases: [(&str, Break, (&str, &str), &str); 6] = [
-        (
-            "manifest-corrupt",
-            |n, _| fs::write(n.manifest(), b"{half").unwrap(),
-            ("V3_DATA_UNTRUSTED", "v3"),
-            "QUARANTINE",
-        ),
-        (
-            "manifest-missing",
-            |n, _| fs::remove_file(n.manifest()).unwrap(),
-            ("V3_DATA_UNTRUSTED", "v3"),
-            "QUARANTINE",
-        ),
-        (
-            "other-generation",
-            |n, m| {
-                let m = cv::Manifest {
-                    generation: "01K0000000000000000000000X".into(),
-                    ..m.clone()
-                };
-                cv::write_manifest(n, &m).unwrap();
-            },
-            ("V3_DATA_UNTRUSTED", "v3"),
-            "QUARANTINE",
-        ),
-        (
-            "published-files-differ",
-            |n, m| {
-                let m = cv::Manifest {
-                    phase: cv::Phase::Publishing,
-                    published_at: None,
-                    publication_digest: Some("0".repeat(64)),
-                    ..m.clone()
-                };
-                cv::write_manifest(n, &m).unwrap();
-            },
-            ("LEGACY_DATA_ONLY", "legacy"),
-            "QUARANTINE",
-        ),
-        (
-            "seal-interrupted",
-            |n, _| {
-                cv::seal_with(n, cv::Seal::Quarantine, AT, &mut |s| {
-                    s != cv::SealStep::Moved
-                })
-                .unwrap_err();
-            },
-            ("LEGACY_DATA_ONLY", "legacy"),
-            "RESUME_SEAL",
-        ),
-        (
-            "fresh-attempt",
-            |n, m| {
-                fs::remove_dir_all(n.data()).unwrap();
-                let m = cv::Manifest {
-                    phase: cv::Phase::Publishing,
-                    published_at: None,
-                    ..m.clone()
-                };
-                cv::write_manifest(n, &m).unwrap();
-            },
-            ("LEGACY_DATA_ONLY", "legacy"),
-            "RESTART",
-        ),
+    let cases: [(&str, Break); 4] = [
+        ("corrupt", |n, _| fs::write(n.manifest(), b"{half").unwrap()),
+        ("missing", |n, _| fs::remove_file(n.manifest()).unwrap()),
+        ("other-generation", |n, m| {
+            let m = cv::Manifest {
+                generation: "01K0000000000000000000000X".into(),
+                ..m.clone()
+            };
+            cv::write_manifest(n, &m).unwrap();
+        }),
+        ("publishing", |n, m| {
+            let m = cv::Manifest {
+                phase: cv::Phase::Publishing,
+                published_at: None,
+                publication_digest: Some("0".repeat(64)),
+                ..m.clone()
+            };
+            cv::write_manifest(n, &m).unwrap();
+        }),
     ];
-    for (name, damage, refusal, alone) in cases {
-        let d = dir(&format!("untrusted-{name}"));
+    for (name, damage) in cases {
+        let d = dir(&format!("manifest-{name}"));
         let (n, l) = (d.join("n"), d.join("l"));
         let layout = Layout::new(&n);
         let m = cv::fresh_install(&layout, G, AT).unwrap();
         damage(&layout, &m);
-        assert_eq!(probe(&n, &l).unwrap().startup, alone, "{name}");
-        legacy_root(&l);
+        for _ in 0..2 {
+            let r = probe(&n, &l).unwrap();
+            assert_eq!(r.startup, "FINISH_PUBLISHING", "{name}");
+            assert_eq!(
+                r.databases.len(),
+                1,
+                "{name}: the migrations were not checked"
+            );
+            legacy_root(&l);
+        }
+        // 更新的版本写的库：清单坏了也查得出来。
+        rusqlite::Connection::open(layout.database())
+            .unwrap()
+            .execute_batch("UPDATE schema_migrations SET version = 99 WHERE version = (SELECT max(version) FROM schema_migrations)")
+            .unwrap();
         let e = probe(&n, &l).unwrap_err();
-        assert_eq!((e.code, e.scope), refusal, "{name}: {e:?}");
+        assert_eq!(
+            (e.code, e.scope),
+            ("V3_SCHEMA_UNKNOWN", "v3"),
+            "{name}: {e:?}"
+        );
     }
+
+    let d = dir("manifest-fresh-attempt");
+    let (n, l) = (d.join("n"), d.join("l"));
+    let layout = Layout::new(&n);
+    let m = cv::fresh_install(&layout, G, AT).unwrap();
+    fs::remove_dir_all(layout.data()).unwrap();
+    let m = cv::Manifest {
+        phase: cv::Phase::Publishing,
+        published_at: None,
+        ..m
+    };
+    cv::write_manifest(&layout, &m).unwrap();
+    assert_eq!(probe(&n, &l).unwrap().startup, "RESTART");
+    legacy_root(&l);
+    let e = probe(&n, &l).unwrap_err();
+    assert_eq!((e.code, e.scope), ("LEGACY_DATA_ONLY", "legacy"), "{e:?}");
 }
 
 /// 之前的版本转换到一半、旧根已经不在：切换过去也停在 LegacyOnly，探测同样拒绝。

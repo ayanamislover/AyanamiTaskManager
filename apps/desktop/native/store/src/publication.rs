@@ -1,7 +1,10 @@
-//! 3.x 数据根 `N` 的发布与启动判定：准入、全新安装、清单 `M` 与权威记录 `A` 的原子写、隔离、启动状态。
+//! 3.x 数据根 `N` 的发布与启动判定：准入、全新安装、清单 `M` 与权威记录 `A` 的原子写、启动状态。
+//!
+//! 数据在不在、能不能服务，只由库决定（ATM-T-1378）：`N\data\` 里的库读得出就服务它，`M` 缺失、损坏或对不上时按库重写；读不出就停在
+//! [`Startup::Damaged`]。判定与启动都不移动 `N\data\`。
 //!
 //! 只管文件与状态；进程级的事（单实例互斥、旧版是否静止、起不起入口）由宿主决定，这里给出判定结果。
-//! 发布之前不起任何入口：[`decide`] 返回 [`Startup::Published`] 之前，宿主不应启动服务。
+//! 只有 [`decide`] 返回 [`Startup::Published`] 或 [`Startup::FinishPublishing`] 时才起入口。
 //!
 //! 2.x → 3.x 的转换已移除（ATM-D-806），最后一个能转换的版本是 [`LAST_CONVERTING_VERSION`]。旧根 `L` 里还有没转换过的
 //! 2.x 数据时停在 [`Startup::LegacyOnly`]：不建空库、不动 `L`。`M` 的字段与文件名照旧（`conversion.json`）：已经
@@ -11,13 +14,12 @@
 //! - `N\conversion.json`：清单 `M`；`N\authority.json`：权威记录 `A`；
 //! - `N\staging\<g>\data\`：正在建的空库；
 //! - `N\data\`：发布物（`atm.sqlite` 及其旁边的 `artifacts\`、`sync\`、`dispatch\`），由 `staging\<g>\data\` 整体改名而来；
-//! - `N\quarantine\`、`N\superseded\`：隔离与封存，按 generation 整体移入；
-//! - `N\runtime\service.lock`：准入的 lease；`N\runtime\seal.json`：进行中的封存 / 隔离（重入时据此续做）。
+//! - `N\quarantine\`：离线恢复换下来的旧库；之前的 3.x 也把对不上清单的库移到这里；
+//! - `N\runtime\service.lock`：准入的 lease。
 
 use crate::jsjson::{self, Value};
 use atm_install_state::is_path_name;
 use rusqlite::Connection;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -58,9 +60,6 @@ impl Layout {
     pub fn runtime(&self) -> PathBuf {
         self.root.join("runtime")
     }
-    pub(crate) fn seal_intent(&self) -> PathBuf {
-        self.runtime().join("seal.json")
-    }
 }
 
 // ---------------------------------------------------------------- 错误
@@ -72,8 +71,6 @@ pub enum Error {
     Store(crate::StoreError),
     /// 前提不满足，动手之前就拒绝。
     Refused(String),
-    /// 测试注入的中断（模拟进程被杀）。
-    Interrupted(&'static str),
 }
 
 impl std::fmt::Display for Error {
@@ -83,7 +80,6 @@ impl std::fmt::Display for Error {
             Error::Sqlite(e) => write!(f, "{e}"),
             Error::Store(e) => write!(f, "{e}"),
             Error::Refused(why) => write!(f, "refused: {why}"),
-            Error::Interrupted(at) => write!(f, "interrupted at {at}"),
         }
     }
 }
@@ -113,7 +109,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 // ---------------------------------------------------------------- 原子写
 
 /// 改名，落盘之后才返回（07 §1）：共用的持久化契约（[`atm_install_state::durable::rename`]，
-/// `MoveFileExW(WRITE_THROUGH [| REPLACE_EXISTING])`，共享冲突退避重试）。不替换时目标已存在就失败（发布与封存都不覆盖）。
+/// `MoveFileExW(WRITE_THROUGH [| REPLACE_EXISTING])`，共享冲突退避重试）。不替换时目标已存在就失败（发布不覆盖）。
 fn rename_durable(from: &Path, to: &Path, replace: bool) -> std::io::Result<()> {
     atm_install_state::durable::rename(from, to, replace)
 }
@@ -121,16 +117,6 @@ fn rename_durable(from: &Path, to: &Path, replace: bool) -> std::io::Result<()> 
 /// IO 错误带上操作与路径：诊断时光有「系统找不到指定的文件」无从下手。
 fn located(e: std::io::Error, what: &str, path: &dyn std::fmt::Display) -> std::io::Error {
     std::io::Error::new(e.kind(), format!("{what} {path}: {e}"))
-}
-
-trait Located<T> {
-    fn at(self, what: &str, path: &Path) -> std::io::Result<T>;
-}
-
-impl<T> Located<T> for std::io::Result<T> {
-    fn at(self, what: &str, path: &Path) -> std::io::Result<T> {
-        self.map_err(|e| located(e, what, &path.display()))
-    }
 }
 
 /// 先写同目录的临时文件并刷盘，再落盘地改名替换：替换要么是旧的、要么是新的（[`atm_install_state::durable::write_atomic`]）。
@@ -142,13 +128,6 @@ fn is_sha256_hex(d: &str) -> bool {
     d.len() == 64
         && d.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn file_sha256(path: &Path) -> std::io::Result<String> {
-    let mut h = Sha256::new();
-    let mut f = File::open(path).at("open", path)?;
-    std::io::copy(&mut f, &mut h).at("read", path)?;
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 // ---------------------------------------------------------------- 清单 M
@@ -213,7 +192,7 @@ pub struct Manifest {
     pub phase: Phase,
     /// `report.json` 的 sha256。
     pub verify_digest: Option<String>,
-    /// 发布物里库之外的文件集合（附件、sync、dispatch）的摘要；S4 据此与库内 generation 一起认发布物。
+    /// 发布时库之外的文件集合的摘要。现在没有读者，只为格式不变：[`EMPTY_PUBLICATION`]，或转换过的数据根原来的值。
     pub publication_digest: Option<String>,
     /// 转换时刻：落定与 `updated_at` 都用它，§6 重算 business_digest 也要用同一个。
     pub started_at: String,
@@ -335,7 +314,7 @@ impl Manifest {
                 .collect::<Option<_>>()?,
             _ => return None,
         };
-        // 摘要只收 64 位小写十六进制；PUBLISHING 与 PUBLISHED 必须有发布物摘要（S4 靠它认发布物）。
+        // 摘要只收 64 位小写十六进制；PUBLISHING 与 PUBLISHED 必须有（之前的 3.x 也这样要求）。
         let publication_digest = opt_text(&v, "publication_digest")?;
         let phase = Phase::parse(&text(&v, "phase")?)?;
         match &publication_digest {
@@ -349,7 +328,7 @@ impl Manifest {
             source_files,
             business_digest,
             accepted_unconvertible,
-            // generation 拼进 `N\staging\<g>` 与封存目录名：不是单独一层就按损坏处理（W4i peer r3 P1-01）。
+            // generation 拼进 `N\staging\<g>`：不是单独一层就按损坏处理（W4i peer r3 P1-01）。
             generation: text(&v, "generation").filter(|g| is_path_name(g))?,
             phase,
             verify_digest: opt_text(&v, "verify_digest")?,
@@ -530,8 +509,6 @@ pub fn admit(
 // 每次启动只构造一两次，不值得为大小装箱。
 #[allow(clippy::large_enum_variant)]
 pub enum Startup {
-    /// 上一次封存 / 隔离被打断：先 [`seal`] 续做完，再重新判定。
-    ResumeSeal,
     /// S1：`L` 不存在，也没有 `M`：建空库。
     FreshInstall,
     /// `L` 里有 2.x 数据，`N` 里没有可以服务的 3.x 数据（或者回退到 2.x 之后以 2.x 为准）。这个版本不带转换：
@@ -539,19 +516,12 @@ pub enum Startup {
     LegacyOnly { reason: String },
     /// S3：一次没做完的全新安装（`M` 没有 `source_root`、停在改名之前）：[`discard_attempt`] 后重新判定。
     Restart { generation: String },
-    /// S4：`M` 停在 PUBLISHING，发布物的 generation 与文件摘要都与 `M` 一致：[`finish_publishing`]。
+    /// 库读得出，`M` 却对不上（缺失、损坏、停在半路、记着另一代）：[`finish_publishing`] 按库重写，照常服务。
     FinishPublishing { generation: String },
-    /// S4 的另一支与 S5：发布物不可信（身份不一致、读不出，或 `M` 缺失 / 损坏）。
-    /// [`seal`]`(Quarantine)` 后重新判定。`M` 缺失或损坏时发布物绝不打开。`L` 还在时不走这条（[`Startup::Untrusted`]）。
-    Quarantine { reason: String },
-    /// 同样是发布物不可信，但 `L` 里还有 2.x 数据：隔离走之后只剩 2.x 数据，会让用户以为从没转换过。不动任何文件，
-    /// 和 [`Startup::Damaged`] 一样报损坏，等用户用 `atm recover --offline` 从备份恢复。
-    Untrusted { generation: String, reason: String },
     /// S6：`M` 是 PUBLISHED，库内 generation 一致：开放入口。
     Published(Manifest),
-    /// S6 之前：`M` 是 PUBLISHED，可这一代的库缺失或读不出（页损坏、被别的程序锁着）。3.0 里可能已经有用户写入，
-    /// 隔离后建空库会让它们悄悄消失（W8f-3 掉电演练）：不服务、不动任何文件，等用户用
-    /// `atm recover --offline` 从这一代的备份恢复。与 generation 对不上（S5）不同，这里没有证据说库不是这一代的。
+    /// 有数据，可库缺失或读不出（页损坏、被别的程序锁着）。里面可能有用户写入，建空库会让它们悄悄消失（W8f-3 掉电演练）：
+    /// 不服务、不动任何文件，等用户用 `atm recover --offline` 从这一代的备份恢复。
     Damaged { generation: String, reason: String },
 }
 
@@ -563,8 +533,8 @@ fn publication_exists(layout: &Layout) -> bool {
 /// 这台机器的 `N` 在动任何数据之前有没有过数据（ADR-018 第 2 节「升级的老用户」第一步）。
 ///
 /// 满足任一即为真：清单 `Present`（任何阶段）或 `Corrupt`；发布物存在（`N\data` 非空，与
-/// [`publication_exists`] 同一口径）；封存意图存在；以上任何一项读不出（`NotFound` 以外的错误）。
-/// 未知一律按「有过数据」处理。三者都确定为空时才为假。只读，不建任何目录。
+/// [`publication_exists`] 同一口径）；以上任何一项读不出（`NotFound` 以外的错误）。
+/// 未知一律按「有过数据」处理。两者都确定为空时才为假。只读，不建任何目录。
 pub fn had_data(layout: &Layout) -> bool {
     let manifest = match std::fs::symlink_metadata(layout.manifest()) {
         Ok(_) => true,
@@ -574,29 +544,20 @@ pub fn had_data(layout: &Layout) -> bool {
         Ok(mut entries) => entries.next().is_some(),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     };
-    let sealing = match std::fs::symlink_metadata(layout.seal_intent()) {
-        Ok(_) => true,
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-    };
-    manifest || published || sealing
-}
-
-/// 库内的 `app_meta.generation`。只在 `M` 可信时调用。
-fn published_generation(layout: &Layout, scratch: &Path) -> Option<String> {
-    read_published_generation(layout, scratch).ok()
+    manifest || published
 }
 
 /// [`Startup::Damaged`] 的原因以它开头：库没坏，是别的程序一直在写、冻结不了。安装探测据此拒绝，而不是放行。
 pub const BUSY: &str = "the database is busy";
 
-/// 同上，读不出时说明原因（[`Startup::Damaged`] 带给用户）。
+/// 库内的 `app_meta.generation`；读不出时说明原因（[`Startup::Damaged`] 带给用户）。
 ///
 /// 判定不写 `N` 的库与它旁边的任何文件（[`crate::detached`]）：安装探测在旧版还在服务时也用它；坏库在 S5′ 要
 /// 原样留给用户恢复，读写连接关闭时的 checkpoint 会改掉它的字节（W8 关口 peer r1 P1-01 / P1-02）。
 ///
 /// 读的是 SQLite 正常打开时会看到的已提交状态：`-wal` 有帧就连同它一起读（在副本上），热日志先在副本上回滚。
 /// 不单读主文件：generation 发布后虽然不再改，主文件里那一页却可能坏了而 `-wal` 里的是好的，单读主文件会把
-/// 可读的错值当成代际不符、隔离掉这一代（W8 关口 peer r2 P1-01）。热日志本身留给服务正常打开时回滚。
+/// 可读的错值当成这一代（W8 关口 peer r2 P1-01）。热日志本身留给服务正常打开时回滚。
 /// 别的程序一直在写、冻结不了（[`crate::detached::Error::Busy`]）也算读不出：不是这一代的证据。
 fn read_published_generation(
     layout: &Layout,
@@ -611,63 +572,28 @@ fn read_published_generation(
             r.get::<_, String>(0)
         })
     };
-    crate::detached::read(&db, scratch, query).map_err(|e| match e {
+    let generation = crate::detached::read(&db, scratch, query).map_err(|e| match e {
         crate::detached::Error::Open(e) => format!("the database cannot be opened: {e}"),
         crate::detached::Error::Busy(e) => format!("{BUSY}: {e}"),
         crate::detached::Error::Read(e) => format!("the database cannot be read: {e}"),
-    })
+    })?;
+    // 它会写进清单、拼进路径：不是单独一层就当库坏了（W4i peer r3 P1-01）。
+    if !is_path_name(&generation) {
+        return Err(format!(
+            "the database records an invalid generation {generation:?}"
+        ));
+    }
+    Ok(generation)
 }
 
-/// 发布物里库之外的文件：`artifacts\`、`sync\`、`dispatch\` 三个子树里 (相对路径, size, sha256) 的集合摘要。
-/// 库与它的 -wal / -shm 由 generation 认，不算。只看这三个子树：库旁边会冒出别的程序的临时文件
-/// （实测有 `ATM.SQLITE-SHM.tmp`，随建随删、还被占着），它们不属于发布物。列出后又消失的文件同理跳过。
-/// 发布物逐个刷盘：库与 [`publication_digest`] 的三个子树。库旁边别的程序的临时文件不属于发布物，不碰。
+/// 发布物逐个刷盘：库，与 `artifacts\`、`sync\`、`dispatch\` 三个子树。库旁边会冒出别的程序的临时文件（实测有
+/// `ATM.SQLITE-SHM.tmp`，随建随删、还被占着），它们不属于发布物，不碰。
 fn flush_publication(dir: &Path) -> std::io::Result<()> {
     atm_install_state::durable::sync_file(&dir.join("atm.sqlite"))?;
     for sub in ["artifacts", "sync", "dispatch"] {
         atm_install_state::durable::sync_tree_each(&dir.join(sub), &mut || {})?;
     }
     Ok(())
-}
-
-fn publication_digest(dir: &Path) -> std::io::Result<String> {
-    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
-    let mut files = Vec::new();
-    let mut stack: Vec<(PathBuf, String)> = ["artifacts", "sync", "dispatch"]
-        .into_iter()
-        .map(|sub| (dir.join(sub), sub.to_string()))
-        .filter(|(d, _)| d.is_dir())
-        .collect();
-    while let Some((d, prefix)) = stack.pop() {
-        for e in std::fs::read_dir(&d).at("list", &d)? {
-            let e = e.at("list", &d)?;
-            let rel = format!("{prefix}/{}", e.file_name().to_string_lossy());
-            let meta = match e.metadata() {
-                Err(x) if gone(&x) => continue,
-                m => m.at("stat", &e.path())?,
-            };
-            if meta.is_dir() {
-                stack.push((e.path(), rel));
-                continue;
-            }
-            match file_sha256(&e.path()) {
-                Err(x) if gone(&x) => continue,
-                sha => files.push((rel, meta.len(), sha?)),
-            }
-        }
-    }
-    files.sort();
-    let mut h = Sha256::new();
-    h.update(b"ATM-PUBLICATION-1");
-    for (rel, size, sha) in files {
-        h.update(rel.as_bytes());
-        h.update([0]);
-        h.update(size.to_string().as_bytes());
-        h.update([0]);
-        h.update(sha.as_bytes());
-        h.update([0]);
-    }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// `L` 在不在。setup 维护的 `current` junction 不属于业务数据（07 §1）：
@@ -726,8 +652,7 @@ pub fn shared_agent_asset(name: &str) -> bool {
     })
 }
 
-/// 07 §4：只看 `M`、发布物的身份与有没有进行中的封存。`legacy_exists` 是 `L` 在不在（[`legacy_present`]）。
-/// 发布之后服务会往附件、sync、dispatch 里写，所以 S6 只认库内 generation；文件摘要只在 S4（服务还没起过）比。
+/// 07 §4。`legacy_exists` 是 `L` 在不在（[`legacy_present`]）。
 ///
 /// 不写发布物（[`read_published_generation`]）；要在副本上读时，副本放在 `N\runtime\detached-read\`。
 pub fn decide(layout: &Layout, legacy_exists: bool) -> Startup {
@@ -739,132 +664,49 @@ pub fn decide(layout: &Layout, legacy_exists: bool) -> Startup {
 }
 
 /// 同 [`decide`]，副本放在 `scratch`：安装探测连 `N\runtime` 也不许写，副本放在安装根。
-///
-/// `L` 还在时，隔离发布物、丢弃空库的尝试都必然以「只有 2.x 的数据」收场：直接给出结论，不先挪走或删掉 `N` 里的东西。
 pub fn decide_reading(layout: &Layout, legacy_exists: bool, scratch: &Path) -> Startup {
-    match judge(layout, legacy_exists, scratch) {
-        Startup::Quarantine { reason } if legacy_exists => match read_manifest(layout) {
-            // 停在 PUBLISHING 的这一代从没服务过，里面没有用户写入：由能转换的版本重来。
-            ManifestState::Present(m) if m.phase == Phase::Publishing => {
-                Startup::LegacyOnly { reason }
-            }
-            ManifestState::Present(m) => Startup::Untrusted {
-                generation: m.generation,
-                reason,
-            },
-            _ => Startup::Untrusted {
-                generation: authority_generation(layout).unwrap_or_else(|| "unknown".into()),
-                reason,
-            },
-        },
-        Startup::Restart { .. } if legacy_exists => Startup::LegacyOnly {
-            reason: not_converted(layout),
-        },
-        other => other,
-    }
-}
-
-fn judge(layout: &Layout, legacy_exists: bool, scratch: &Path) -> Startup {
-    if layout.seal_intent().exists() {
-        return Startup::ResumeSeal;
-    }
-    let m = match read_manifest(layout) {
-        ManifestState::Present(m) => m,
-        state => {
-            return if publication_exists(layout) {
-                // S5：M 缺失或损坏，发布物不可信，绝不打开。
-                Startup::Quarantine {
-                    reason: if state == ManifestState::Corrupt {
-                        "the manifest is corrupt".into()
-                    } else {
-                        "the manifest is missing".into()
-                    },
-                }
-            } else if legacy_exists {
-                Startup::LegacyOnly {
-                    reason: not_converted(layout),
-                }
-            } else {
-                Startup::FreshInstall
-            };
-        }
-    };
-    let published = publication_exists(layout);
-    let generation = m.generation.clone();
-    match m.phase {
-        Phase::Snapshot | Phase::Import | Phase::Verify | Phase::Failed if published => {
-            Startup::Quarantine {
-                // 还没走到 PUBLISHING，却有发布物：不是这个 M 的。
-                reason: format!(
-                    "a publication exists while generation {} is {}",
-                    m.generation,
-                    m.phase.as_str()
-                ),
-            }
-        }
-        // 之前的版本转换到一半：这里续不了，清单与暂存原样留给能转换的版本。`L` 这时不在（被移走、改了路径、盘没挂上）
-        // 也一样：暂存里可能是仅存的一份。
-        _ if !published && m.phase != Phase::Published && m.source_root.is_some() => {
-            Startup::LegacyOnly {
-                reason: format!(
-                    "the conversion of the 2.x data in {} stopped at {}; its unfinished copy is kept in {}",
-                    m.source_root.as_deref().unwrap_or_default(),
-                    m.phase.as_str(),
-                    layout.staging(&m.generation).display()
-                ),
-            }
-        }
-        // 全新安装在改名之前被打断：什么都没发布，按 S3 丢弃后重新判定。
-        Phase::Snapshot | Phase::Import | Phase::Verify | Phase::Failed => {
-            Startup::Restart { generation }
-        }
-        Phase::Publishing if !published => Startup::Restart { generation },
-        Phase::Publishing => {
-            // 只有「实际读出的摘要」与「M 里合法的摘要」相等才算同一份；读失败不能变成可相等的缺省值。
-            let same_files = match (publication_digest(&layout.data()), &m.publication_digest) {
-                (Ok(actual), Some(expected)) => actual == *expected,
-                _ => false,
-            };
-            match published_generation(layout, scratch) {
-                Some(g) if g == m.generation && same_files => Startup::FinishPublishing {
-                    generation: m.generation,
-                },
-                Some(g) if g == m.generation => Startup::Quarantine {
-                    reason: format!(
-                        "the published files of generation {} do not match the manifest",
-                        m.generation
-                    ),
-                },
-                Some(g) => Startup::Quarantine {
-                    reason: format!(
-                        "the publication is generation {g}, the manifest says {}",
-                        m.generation
-                    ),
-                },
-                None => Startup::Quarantine {
-                    reason: format!("generation {} has no readable publication", m.generation),
-                },
-            }
-        }
-        Phase::Published => match read_published_generation(layout, scratch) {
+    let manifest = read_manifest(layout);
+    let published = matches!(&manifest, ManifestState::Present(m) if m.phase == Phase::Published);
+    if published || publication_exists(layout) {
+        return match read_published_generation(layout, scratch) {
             // 回退到 2.x 时记下「以 2.x 为准」：之后的写入都在 2.x 里，不能悄悄改用转换时的旧数据。
-            Ok(g) if g == m.generation && legacy_exists && legacy_is_authority(layout) => {
-                Startup::LegacyOnly {
-                    reason: "2.x was the version in use after a rollback".into(),
+            Ok(_) if legacy_exists && legacy_is_authority(layout) => Startup::LegacyOnly {
+                reason: "2.x was the version in use after a rollback".into(),
+            },
+            Ok(generation) => match manifest {
+                ManifestState::Present(m) if published && m.generation == generation => {
+                    Startup::Published(m)
                 }
-            }
-            Ok(g) if g == m.generation => Startup::Published(m),
-            Ok(g) => Startup::Quarantine {
-                reason: format!(
-                    "the publication is generation {g}, the manifest says {}",
-                    m.generation
-                ),
+                _ => Startup::FinishPublishing { generation },
             },
             Err(reason) => Startup::Damaged {
-                generation: m.generation,
+                generation: match manifest {
+                    ManifestState::Present(m) => m.generation,
+                    _ => authority_generation(layout).unwrap_or_else(|| "unknown".into()),
+                },
                 reason,
             },
+        };
+    }
+    match manifest {
+        // 之前的版本转换到一半：这里续不了，清单与暂存原样留给能转换的版本。`L` 这时不在（被移走、改了路径、盘没挂上）
+        // 也一样：暂存里可能是仅存的一份。
+        ManifestState::Present(m) if m.source_root.is_some() => Startup::LegacyOnly {
+            reason: format!(
+                "the conversion of the 2.x data in {} stopped at {}; its unfinished copy is kept in {}",
+                m.source_root.as_deref().unwrap_or_default(),
+                m.phase.as_str(),
+                layout.staging(&m.generation).display()
+            ),
         },
+        _ if legacy_exists => Startup::LegacyOnly {
+            reason: not_converted(layout),
+        },
+        // 全新安装在改名之前被打断：什么都没发布，丢弃后重新判定。
+        ManifestState::Present(m) => Startup::Restart {
+            generation: m.generation,
+        },
+        _ => Startup::FreshInstall,
     }
 }
 
@@ -900,54 +742,10 @@ pub(crate) fn authority_generation(layout: &Layout) -> Option<String> {
 
 /// 发布的库自己记着的那一代；读不出是 `None`。
 pub(crate) fn own_generation(layout: &Layout) -> Option<String> {
-    published_generation(layout, &layout.runtime().join("detached-read"))
+    read_published_generation(layout, &layout.runtime().join("detached-read")).ok()
 }
 
-/// 离线恢复换进了 `generation` 的备份、而 `M` 缺失、损坏或记着另一代：按换进来的发布物写一份 PUBLISHED 的 `M`。
-/// 还读得出的 `M` 留着转换来源与摘要：回退到还会比较 2.x 的版本时要用。
-pub(crate) fn rewrite_manifest(layout: &Layout, generation: &str, at: &str) -> std::io::Result<()> {
-    let publication_digest = Some(publication_digest(&layout.data())?);
-    let m = match read_manifest(layout) {
-        ManifestState::Present(m) => Manifest {
-            generation: generation.to_string(),
-            publication_digest,
-            ..m
-        },
-        _ => Manifest {
-            converter_version: CONVERTER_VERSION.to_string(),
-            source_root: None,
-            source_files: Vec::new(),
-            business_digest: BTreeMap::new(),
-            accepted_unconvertible: Vec::new(),
-            generation: generation.to_string(),
-            phase: Phase::Published,
-            verify_digest: None,
-            publication_digest,
-            started_at: at.to_string(),
-            published_at: Some(at.to_string()),
-            failure: None,
-        },
-    };
-    write_manifest(layout, &m)
-}
-
-// ---------------------------------------------------------------- 封存与隔离
-
-/// 封存（被 2.x 取代、整体留存）或隔离（不可信、不打开）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Seal {
-    Superseded,
-    Quarantine,
-}
-
-impl Seal {
-    fn dir(self) -> &'static str {
-        match self {
-            Seal::Superseded => "superseded",
-            Seal::Quarantine => "quarantine",
-        }
-    }
-}
+// ---------------------------------------------------------------- 发布
 
 /// 要拼进路径的 generation 在动手之前核对：只能是单独一层（[`is_path_name`]）。
 fn path_name(name: &str) -> Result<&str> {
@@ -958,166 +756,33 @@ fn path_name(name: &str) -> Result<&str> {
     }
 }
 
-fn stamp(at: &str) -> String {
-    at.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect()
-}
+/// 库之外没有任何文件时的 [`Manifest::publication_digest`]（`sha256("ATM-PUBLICATION-1")`）。之前的 3.x 续做没完成的全新安装时
+/// 还会比它。
+const EMPTY_PUBLICATION: &str = "0b46ac3f7cce7f0d06d1652dd5b766af33e6cc7f7b0c10e2e2ec84134db9dd6f";
 
-/// 07 §5：把整个 generation（`N\data\` 全部、`M` 与 `A` 的副本）移进 `N\<quarantine|superseded>\<g>-<ts>\`。
-/// - 封存先在独占条件下 `wal_checkpoint(TRUNCATE)`；做不了（库坏了）就原样保留整套文件。隔离绝不打开库。
-/// - 先把目标写进 `N\runtime\seal.json`，再移动；中断后再调用，按记下的目标续做，已在目标里的不再覆盖。
-/// - 完成后删掉 `M` 与 `A`（它们的副本已在目标里），调用方随后按 S2 / S1 继续。
-pub fn seal(layout: &Layout, kind: Seal, at: &str) -> Result<PathBuf> {
-    seal_with(layout, kind, at, &mut |_| true)
+/// 这个版本自己写的清单；`phase` 是 PUBLISHING，[`publish`] 改成 PUBLISHED。
+fn new_manifest(generation: &str, at: &str) -> Manifest {
+    Manifest {
+        converter_version: CONVERTER_VERSION.to_string(),
+        source_root: None,
+        source_files: Vec::new(),
+        business_digest: BTreeMap::new(),
+        accepted_unconvertible: Vec::new(),
+        generation: generation.to_string(),
+        phase: Phase::Publishing,
+        verify_digest: None,
+        publication_digest: Some(EMPTY_PUBLICATION.to_string()),
+        started_at: at.to_string(),
+        published_at: None,
+        failure: None,
+    }
 }
-
-/// 封存的注入点（测试模拟中途被杀）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SealStep {
-    /// 意图文件写好、还没移动。
-    Intended,
-    /// 发布物已移走、`M` 与 `A` 还没收尾。
-    Moved,
-    /// `M` 的副本已写好、`A` 的还没写。
-    ManifestCopied,
-}
-
-/// [`seal`] 带注入点：`stop` 返回 `false` 时就地中断。
-pub fn seal_with(
-    layout: &Layout,
-    kind: Seal,
-    at: &str,
-    stop: &mut dyn FnMut(SealStep) -> bool,
-) -> Result<PathBuf> {
-    let intent = layout.seal_intent();
-    // 续做时以意图文件为准（种类与目标都不变），参数里的 kind 只在新开一次时用。
-    let resumed = std::fs::read_to_string(&intent).ok().and_then(|t| {
-        let v = jsjson::parse_value(&t).ok().flatten()?;
-        let kind = match text(&v, "kind")?.as_str() {
-            "superseded" => Seal::Superseded,
-            "quarantine" => Seal::Quarantine,
-            _ => return None,
-        };
-        // name 拼在 `N\<kind>\` 下：绝对路径或 `..` 会让移动离开 N，当作没有可续做的意图（W4i peer r3 P1-01）。
-        Some((kind, text(&v, "name").filter(|n| is_path_name(n))?))
-    });
-    let (kind, target) = match resumed {
-        Some((kind, name)) => (kind, layout.root.join(kind.dir()).join(name)),
-        None => {
-            let generation = match read_manifest(layout) {
-                ManifestState::Present(m) => m.generation,
-                _ => "unknown".to_string(),
-            };
-            let base = layout.root.join(kind.dir());
-            let mut name = format!("{generation}-{}", stamp(at));
-            let mut n = 1;
-            while base.join(&name).exists() {
-                n += 1;
-                name = format!("{generation}-{}-{n}", stamp(at));
-            }
-            write_atomic(
-                &intent,
-                jsjson::jcs(&Value::Object(vec![
-                    ("kind".into(), s(kind.dir())),
-                    ("name".into(), s(&name)),
-                ]))
-                .as_bytes(),
-            )?;
-            (kind, base.join(name))
-        }
-    };
-    std::fs::create_dir_all(&target)?;
-    if !stop(SealStep::Intended) {
-        return Err(Error::Interrupted("SEAL"));
-    }
-    if kind == Seal::Superseded && layout.database().is_file() {
-        // 做不了就算了：原样保留整套文件（07 §5）。
-        let _ = Connection::open(layout.database())
-            .and_then(|c| c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);"));
-    }
-    if layout.data().exists() {
-        // 目标里已经有 data（上一次移过，之后又出现了新的发布物）：换个名字整体移入，不覆盖、不删除。
-        let mut to = target.join("data");
-        let mut n = 1;
-        while to.exists() {
-            n += 1;
-            to = target.join(format!("data-{n}"));
-        }
-        rename_durable(&layout.data(), &to, false)?;
-    }
-    if !stop(SealStep::Moved) {
-        return Err(Error::Interrupted("SEAL"));
-    }
-    let copies = [
-        (layout.manifest(), target.join("conversion.json")),
-        (layout.authority(), target.join("authority.json")),
-    ];
-    for (i, (from, dest)) in copies.iter().enumerate() {
-        copy_complete(from, dest)?;
-        if i == 0 && !stop(SealStep::ManifestCopied) {
-            return Err(Error::Interrupted("SEAL"));
-        }
-    }
-    // 原件只在两份副本都核对完整之后才删。
-    for (from, _) in &copies {
-        if from.exists() {
-            std::fs::remove_file(from).at("remove", from)?;
-        }
-    }
-    std::fs::remove_file(&intent).at("remove", &intent)?;
-    Ok(target)
-}
-
-/// 把 `M` 或 `A` 原件的完整副本落到封存目录：原子写（临时文件、刷盘、改名），写完读回核对。
-/// 重入时目标已在：
-/// - 与原件逐字节相同：跳过；
-/// - 是原件的真前缀（早先的复制写了一半）：按残缺件重写；
-/// - 其余（另一份完整内容）：拒绝，不覆盖，原件也不删。
-fn copy_complete(from: &Path, dest: &Path) -> Result<()> {
-    let original = match std::fs::read(from) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        r => r.at("read", from)?,
-    };
-    let existing = match std::fs::read(dest) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        r => Some(r.at("read", dest)?),
-    };
-    match existing {
-        Some(x) if x == original => return Ok(()),
-        Some(x) if !original.starts_with(&x) => {
-            return Err(Error::Refused(format!(
-                "{} already holds different content than {}",
-                dest.display(),
-                from.display()
-            )));
-        }
-        _ => {}
-    }
-    write_atomic(dest, &original)?;
-    if std::fs::read(dest).at("read", dest)? != original {
-        return Err(Error::Io(std::io::Error::other(format!(
-            "the copy at {} does not match {}",
-            dest.display(),
-            from.display()
-        ))));
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------- 发布
 
 /// PUBLISHED：先写 `A = v3 by publish`（绑定这一代），再写 `M.phase = PUBLISHED`。
 ///
-/// 顺序不能反过来：强杀在两次写之间时 `M` 还是 PUBLISHING，发布物的身份对得上，下次启动按 S4 补完，`A` 一定写过
+/// 顺序不能反过来：强杀在两次写之间时 `M` 还不是 PUBLISHED，下次启动按库补完，`A` 一定写过
 /// （W8 关口第 3 次完整发布链的掉电演练）。
-fn publish(layout: &Layout, m: &mut Manifest, at: &str) -> Result<()> {
+fn publish(layout: &Layout, m: &mut Manifest, at: &str) -> std::io::Result<()> {
     write_authority(
         layout,
         &Authority {
@@ -1136,17 +801,25 @@ fn publish(layout: &Layout, m: &mut Manifest, at: &str) -> Result<()> {
     Ok(())
 }
 
-/// S4：发布物身份与 `M` 一致，补写 PUBLISHED 与 `A`。
-pub fn finish_publishing(layout: &Layout, at: &str) -> Result<Manifest> {
-    let ManifestState::Present(mut m) = read_manifest(layout) else {
-        return Err(Error::Io(std::io::Error::other("no manifest to finish")));
+/// 按 `N\data\` 里的库（它记着 `generation`）写 PUBLISHED 的 `M` 与 `A`。`M` 缺失、损坏、停在半路或记着另一代时用；离线恢复换进备份
+/// 之后也用。还读得出的 `M` 留着转换来源：回退到还会比较 2.x 的版本时要用。
+pub fn finish_publishing(layout: &Layout, generation: &str, at: &str) -> std::io::Result<()> {
+    let mut m = match read_manifest(layout) {
+        ManifestState::Present(m) => Manifest {
+            generation: generation.to_string(),
+            publication_digest: m
+                .publication_digest
+                .or_else(|| Some(EMPTY_PUBLICATION.to_string())),
+            failure: None,
+            ..m
+        },
+        _ => new_manifest(generation, at),
     };
-    publish(layout, &mut m, at)?;
-    Ok(m)
+    publish(layout, &mut m, at)
 }
 
 /// S1：`L` 不存在、也没有 `M`。建一个空库，走同样的 PUBLISHING → PUBLISHED，
-/// `M{phase: PUBLISHED, source_root: null}`、`A = v3 by publish`。改名之后中断按 S4 补完；改名之前中断按 S3
+/// `M{phase: PUBLISHED, source_root: null}`、`A = v3 by publish`。改名之后中断按库补完；改名之前中断
 /// 丢弃后重新判定。
 pub fn fresh_install(layout: &Layout, generation: &str, at: &str) -> Result<Manifest> {
     let generation = path_name(generation)?;
@@ -1165,20 +838,7 @@ pub fn fresh_install(layout: &Layout, generation: &str, at: &str) -> Result<Mani
         c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")?;
     }
     flush_publication(&data)?;
-    let mut m = Manifest {
-        converter_version: CONVERTER_VERSION.to_string(),
-        source_root: None,
-        source_files: Vec::new(),
-        business_digest: BTreeMap::new(),
-        accepted_unconvertible: Vec::new(),
-        generation: generation.to_string(),
-        phase: Phase::Publishing,
-        verify_digest: None,
-        publication_digest: Some(publication_digest(&data)?),
-        started_at: at.to_string(),
-        published_at: None,
-        failure: None,
-    };
+    let mut m = new_manifest(generation, at);
     write_manifest(layout, &m)?;
     rename_durable(&data, &layout.data(), false)?;
     publish(layout, &mut m, at)?;
@@ -1341,8 +1001,8 @@ pub fn clear_damaged(layout: &Layout) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    /// ADR-018 r4 P2-01：「有没有过数据」三态口径。只有清单、发布物、封存意图三者都确定为空时才为假；
-    /// 清单缺失但发布物仍在（启动会走隔离）也算有过数据；读不出（这里用「本该是目录的位置是文件」制造）按有过数据。
+    /// ADR-018 r4 P2-01：「有没有过数据」三态口径。只有清单、发布物都确定为空时才为假；
+    /// 清单缺失但发布物仍在也算有过数据；读不出（这里用「本该是目录的位置是文件」制造）按有过数据。
     #[test]
     fn had_data_counts_every_trace_and_treats_unknown_as_data() {
         let base = std::env::var_os("CARGO_TARGET_DIR")
@@ -1372,10 +1032,6 @@ mod tests {
         assert!(case("publication-only", &|l| {
             std::fs::create_dir(l.data()).unwrap();
             std::fs::write(l.database(), b"").unwrap();
-        }));
-        assert!(case("seal-intent", &|l| {
-            std::fs::create_dir(l.runtime()).unwrap();
-            std::fs::write(l.seal_intent(), "{}").unwrap();
         }));
         // 读不出：`data` 是个文件，read_dir 报的不是 NotFound。
         assert!(case("unreadable-data", &|l| std::fs::write(l.data(), b"")

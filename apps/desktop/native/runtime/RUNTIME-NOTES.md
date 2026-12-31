@@ -1,6 +1,6 @@
 # atm-runtime：3.x 无头运行时（W4i）
 
-> 2.x 的转换、权威比较、数据源冲突与选择，以及对应的用例和冒烟脚本已于 ATM-D-806 移除。现在的启动判定只有：ResumeSeal / Quarantine → FreshInstall / Restart → FinishPublishing → Published → 开放入口；只有 2.x 的数据时停下（`BootError::LegacyData`，写 `runtime\legacy-data.json`），什么都不建。转换到一半的清单与 staging 原样保留，旧根在不在都一样。旧根还在而发布物对不上清单时不隔离：`Startup::Untrusted` 按损坏报（`BootError::Damaged`），数据留在原处等 `atm recover --offline`，安装探测也据此在切换之前拒绝。
+> 2.x 的转换、权威比较、数据源冲突与选择，以及对应的用例和冒烟脚本已于 ATM-D-806 移除。现在的启动判定只有：FreshInstall / Restart → FinishPublishing → Published → 开放入口；库读得出就服务、清单按库重写，读不出是 Damaged，启动不再隔离（ATM-T-1378）；只有 2.x 的数据时停下（`BootError::LegacyData`，写 `runtime\legacy-data.json`），什么都不建。转换到一半的清单与 staging 原样保留，旧根在不在都一样。
 
 `atm-runtime` 是 ATM 3 单进程服务的运行时库：准入 → 启动判定 / 转换 → 权威判定 → 开放 Agent 入口 → 调度。
 正式宿主（`atm-host`，W5a 起）链接这个库，在自己的进程里跑服务；`atm-runtime.exe` 是开发与端到端用例用的无头二进制，不进安装包。
@@ -14,20 +14,12 @@
 admit（service.lock + 旧版静止）
   └─ 撤掉上一个进程留下的 daemon.json（拿到准入就没有别的实例在服务）
 decide 循环（最多 8 圈）
-  ├─ ResumeSeal / Quarantine → seal → 再判定
   ├─ FreshInstall → fresh_install → 再判定
-  ├─ FirstConversion / Restart → （discard_attempt）→ run（写启动进度）→ 再判定
-  ├─ FinishPublishing → finish_publishing → 再判定
-  ├─ SourceConflict → 冲突（入口一个都不开）
-  └─ Published(M) → 权威判定
-权威判定
-  ├─ must_compare_before_serving(A, M, L)：A 不是与 M 对得上的 v3，或 L 不是 M 记下的转换源
-  │    → 阻塞比较（写启动进度 COMPARE …）→ judge
-  │        Serve / ResumeAfterRollback → 开放入口
-  │        Reconvert → choose_legacy（封存）→ 再判定
-  │        Conflict → enter_conflict（只写 startup-state.json）
-  └─ 否则 → 开放入口，后台比较 → judge
-           Conflict → 撤下入口（调度器 → HTTP → daemon.json）→ enter_conflict
+  ├─ Restart（没做完的全新安装）→ discard_attempt → 再判定
+  ├─ FinishPublishing（库读得出，清单要重写）→ finish_publishing，写不成只记日志 → 开放入口
+  ├─ Damaged（库读不出）→ 停下，等 recover --offline
+  ├─ LegacyOnly（只有 2.x 的数据）→ 停下，什么都不建
+  └─ Published(M) → 开放入口
 开放入口：lease 记录（daemon.lock）→ HTTP → daemon.json → 见证（setup 拉起时）→ 调度器
 ```
 

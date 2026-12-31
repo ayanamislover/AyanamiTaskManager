@@ -119,7 +119,7 @@ const t = useT();
 
   所以资格不靠本次循环里做了什么，而是靠「这台机器第一次运行 3.3、在动任何数据之前」看到的样子：
   - **第一步，首次运行、启动 runtime 之前。** 宿主发现没有偏好文件时，**在启动 runtime 之前**先只读地看一次 `N`，立即原子写下 `{"language": "system", "languageNotice": "undecided", "hadData": <bool>}`：
-    - `hadData` 为真，满足任一即可（r4 P2-01：只看清单会漏认「清单缺失但发布物仍在」的老用户——启动判定对这种情况走 `Quarantine` 后重新建库，`source_root` 仍为空，第二步就判不出来）：
+    - `hadData` 为真，满足任一即可（ATM-T-1378 起启动不再隔离、不再有封存意图，清单对不上时照常服务原来的库；下面的 `Quarantine` 与封存意图是当时的行为。r4 P2-01：只看清单会漏认「清单缺失但发布物仍在」的老用户——启动判定对这种情况走 `Quarantine` 后重新建库，`source_root` 仍为空，第二步就判不出来）：
       - 转换清单 `read_manifest` 是 `Present`（任何阶段）或 `Corrupt`；
       - 发布物存在：`N\data` 非空，与启动判定的 `publication_exists` 同一口径；
       - 封存意图文件存在（`ResumeSeal` 的依据）；

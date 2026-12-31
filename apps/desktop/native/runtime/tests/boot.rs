@@ -3,6 +3,7 @@
 
 mod support;
 
+use atm_domain::principal::{Principal, UiSurface};
 use atm_runtime::{BootError, Event};
 use atm_store::publication::{self as cv, AuthorityState, Layout};
 use serde_json::Value;
@@ -14,6 +15,13 @@ const ENTRIES: [Event; 4] = [
     Event::Descriptor,
     Event::Scheduler,
 ];
+
+fn user() -> Principal {
+    Principal::trusted_ui(UiSurface::WebView {
+        generation: 1,
+        epoch: 1,
+    })
+}
 
 fn descriptor(n: &std::path::Path) -> Option<Value> {
     std::fs::read(n.join("runtime/daemon.json"))
@@ -417,81 +425,133 @@ fn a_half_done_conversion_is_kept_when_its_2x_root_is_gone() {
     }
 }
 
-/// 3.x 的清单损坏、缺失或对不上库，旁边还留着 2.x 的旧根：不把 3.x 的数据隔离走再说「只有 2.x 的数据」，按损坏
-/// 停在原地；`atm recover --offline` 从这一代的备份恢复之后照常服务。
-#[test]
-#[cfg(windows)]
-fn untrusted_3x_data_beside_an_old_2x_root_is_reported_damaged_and_recoverable() {
-    use atm_store::recover::{self, RecoverOptions};
-    for case in ["corrupt", "missing", "other-generation"] {
-        let d = dir(&format!("untrusted-{case}"));
-        let (n, l) = (d.join("N"), legacy_root(&d));
-        let layout = Layout::new(&n);
-        cv::fresh_install(&layout, "G1", T).unwrap();
-        let store =
-            atm_store::Store::open(&layout.database(), atm_store::Config::default()).unwrap();
-        let id = atm_store::backup::create_backup(&store, &n.join("backups"), "MANUAL", T)
-            .unwrap()
-            .id;
-        drop(store);
-        match case {
-            "corrupt" => std::fs::write(layout.manifest(), b"{half").unwrap(),
-            "missing" => std::fs::remove_file(layout.manifest()).unwrap(),
-            _ => {
-                let c = rusqlite::Connection::open(layout.database()).unwrap();
-                c.execute("UPDATE app_meta SET generation = 'G2'", [])
-                    .unwrap();
-            }
-        }
-        // 先前停在「只有 2.x 数据」时留下的记录：进入损坏之后不能再盖住它（CLI 与桥先读它）。
-        cv::enter_legacy_data(&layout, "stale", T).unwrap();
-        let held = |n: &std::path::Path| {
-            (
-                tree(&n.join("data")),
-                tree(&n.join("backups")),
-                std::fs::read(n.join("conversion.json")).ok(),
-                std::fs::read(n.join("authority.json")).ok(),
-                tree(&l),
-            )
-        };
-        let before = held(&n);
-        for _ in 0..2 {
-            let events = Events::default();
-            match atm_runtime::start(&options(&n, &l, &events)) {
-                Err(BootError::Damaged { generation, .. }) => assert_eq!(generation, "G1"),
-                Err(other) => panic!("{case}: {other}"),
-                Ok(_) => panic!("{case}: served untrusted data"),
-            }
-            assert_eq!(events.take(), [Event::Admitted], "{case}");
-            assert!(held(&n) == before, "{case}: something changed");
-            assert!(!n.join("quarantine").exists(), "{case}");
-            assert_eq!(cv::read_legacy_data(&layout), None, "{case}");
-        }
+/// 一个用过的数据根：建了一个项目，正常退出。返回这一代。
+fn used_root(n: &std::path::Path, l: &std::path::Path) -> String {
+    let s = atm_runtime::start(&options(n, l, &Events::default())).unwrap();
+    let (svc, _) = s.service().unwrap();
+    let project = atm_service::project::CreateProjectRequest {
+        code: Some("KEEP".into()),
+        ..atm_service::project::CreateProjectRequest::new("用户的项目")
+    };
+    svc.create_project(&user(), project).unwrap();
+    drop(svc);
+    let generation = s.generation().to_owned();
+    s.stop(&|_| {});
+    generation
+}
 
-        let listed = recover::candidates(&layout).unwrap();
-        assert!(
-            listed.iter().any(|c| c.id == id && c.problem.is_none()),
-            "{case}: {listed:?}"
-        );
-        let done = recover::recover(
-            &layout,
-            &id,
-            RecoverOptions {
-                at: "2026-12-02T00:00:00.000Z",
-                pin_until: "2027-01-02T00:00:00.000Z",
-            },
-        )
-        .unwrap();
-        assert!(done.quarantine.join("data/atm.sqlite").is_file(), "{case}");
-        assert_eq!(
-            std::fs::read(done.quarantine.join("conversion.json")).ok(),
-            (case == "corrupt").then(|| b"{half".to_vec()),
-            "{case}: the broken manifest is kept"
-        );
-        let s = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
-        assert_eq!(s.generation(), "G1", "{case}");
-        s.stop(&|_| {});
+fn has_project(s: &atm_runtime::Serving) -> bool {
+    let (svc, _) = s.service().unwrap();
+    svc.ui_project(&user(), "KEEP").is_ok()
+}
+
+/// 弄坏清单的几种样子（ATM-T-1378）；`seal` 是之前的版本隔离到一半留下的意图，库还没移走。
+fn damage_manifest(layout: &Layout, case: &str) {
+    match case {
+        "missing" => std::fs::remove_file(layout.manifest()).unwrap(),
+        "corrupt" => std::fs::write(layout.manifest(), b"{half").unwrap(),
+        "other-generation" => {
+            let m = cv::Manifest {
+                generation: "01K0000000000000000000000X".into(),
+                ..published_manifest(&layout.root)
+            };
+            cv::write_manifest(layout, &m).unwrap();
+        }
+        "never-published" => {
+            let m = cv::Manifest {
+                phase: cv::Phase::Import,
+                published_at: None,
+                publication_digest: None,
+                ..published_manifest(&layout.root)
+            };
+            cv::write_manifest(layout, &m).unwrap();
+        }
+        "seal" => {
+            let intent = serde_json::json!({"kind": "quarantine", "name": "unknown-x"});
+            std::fs::write(layout.runtime().join("seal.json"), intent.to_string()).unwrap();
+        }
+        _ => {}
     }
+}
+
+/// ATM-T-1378：账本完好就服务它。清单缺失、损坏、记着另一代或停在半路，旁边有没有 2.x 的旧根，都一样：不挪走、不建空库，
+/// 按库把清单与权威记录写回来。
+#[test]
+fn a_readable_ledger_is_served_whatever_its_manifest_says() {
+    for legacy in [false, true] {
+        for case in [
+            "missing",
+            "corrupt",
+            "other-generation",
+            "never-published",
+            "seal",
+        ] {
+            let d = dir(&format!("manifest-{case}-{legacy}"));
+            let n = d.join("N");
+            let generation = used_root(&n, &d.join("L-missing"));
+            let layout = Layout::new(&n);
+            damage_manifest(&layout, case);
+            // 先前停在「只有 2.x 数据」时留下的记录：能服务了就不再成立。
+            cv::enter_legacy_data(&layout, "stale", T).unwrap();
+            let l = if legacy {
+                legacy_root(&d)
+            } else {
+                d.join("L-missing")
+            };
+            let old = legacy.then(|| tree(&l));
+
+            let events = Events::default();
+            let s = atm_runtime::start(&options(&n, &l, &events))
+                .unwrap_or_else(|e| panic!("{case} {legacy}: {e}"));
+            assert_eq!(s.generation(), generation, "{case} {legacy}");
+            assert!(has_project(&s), "{case} {legacy}: the project is gone");
+            let mut expected = vec![Event::Admitted];
+            expected.extend((case != "seal").then_some(Event::Published));
+            expected.extend(ENTRIES);
+            assert_eq!(events.take(), expected, "{case} {legacy}");
+            s.stop(&|_| {});
+
+            assert!(!n.join("quarantine").exists(), "{case} {legacy}");
+            assert_eq!(cv::read_legacy_data(&layout), None, "{case} {legacy}");
+            assert!(old.is_none_or(|old| tree(&l) == old), "{case}: 2.x changed");
+            let m = published_manifest(&n);
+            assert_eq!(
+                (m.phase, &m.generation),
+                (cv::Phase::Published, &generation)
+            );
+            let a = authority(&n);
+            assert_eq!((&*a.authority, a.generation), ("v3", Some(generation)));
+            assert_eq!(cv::decide(&layout, legacy), cv::Startup::Published(m));
+        }
+    }
+}
+
+/// 清单写不进去（被别的程序占着）不挡服务；下次启动写回来。
+#[test]
+fn a_manifest_that_cannot_be_written_does_not_stop_the_service() {
+    use atm_install_state::durable::{Op, inject};
+    let d = dir("manifest-locked");
+    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let generation = used_root(&n, &l);
+    let layout = Layout::new(&n);
+    damage_manifest(&layout, "missing");
+    let target = layout.manifest();
+    let locked = Box::new(move |op: &Op| match op {
+        Op::Move { to, .. } if *to == target => Some(std::io::Error::other("in use")),
+        _ => None,
+    });
+    let s = inject(locked, || {
+        atm_runtime::start(&options(&n, &l, &Events::default()))
+    })
+    .unwrap();
+    assert_eq!(s.generation(), generation);
+    assert!(has_project(&s));
+    s.stop(&|_| {});
+    assert_eq!(cv::read_manifest(&layout), cv::ManifestState::Missing);
+    let s = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
+    assert!(has_project(&s));
+    s.stop(&|_| {});
+    assert_eq!(published_manifest(&n).generation, generation);
 }
 
 /// 反过来：停在「只有 2.x 数据」时，之前的损坏记录也不再成立。
@@ -681,62 +741,32 @@ fn a_publish_that_fails_halfway_leaves_no_entry_behind() {
 }
 
 /// W4i peer r3 P1-01：持久状态里拼进路径的名字不是单独一层时不跟随，写入、移动都留在 N 里。
-/// - 封存意图 `seal.json` 的 name 是 N 外面的绝对路径：当作没有可续做的意图，按新的一次隔离走；
-/// - `M` 的 generation 是 `..\..\outside`：`M` 按损坏处理，发布物隔离进 `N\quarantine\unknown-…`，
-///   不会拿它拼出 `N\quarantine\..\..\outside-…`。
-///
-/// 两种之后都照常起来（S1 重新建库），N 外面什么也没有多出来。
+/// `M` 的 generation 是 `..\..\outside`：`M` 按损坏处理，照常服务原来的库，不会拿它拼路径；N 外面什么也没有多出来。
 #[test]
 fn names_persisted_in_n_never_lead_outside_it() {
-    for case in ["seal-name", "generation"] {
-        let d = dir(&format!("boot-names-{case}"));
-        let (n, l) = (d.join("N"), d.join("L-missing"));
-        let outside = d.join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
-        // 先正常起一次，得到一份真实的发布物与 M。
-        atm_runtime::start(&options(&n, &l, &Events::default()))
-            .unwrap()
-            .stop(&|_| {});
-        let layout = Layout::new(&n);
-        std::fs::write(layout.data().join("marker"), b"published").unwrap();
-        match case {
-            "seal-name" => {
-                let intent = serde_json::json!({"kind": "quarantine", "name": outside.display().to_string()});
-                std::fs::write(layout.runtime().join("seal.json"), intent.to_string()).unwrap();
-            }
-            _ => {
-                let mut m: Value =
-                    serde_json::from_slice(&std::fs::read(layout.manifest()).unwrap()).unwrap();
-                m["generation"] = Value::from(r"..\..\outside");
-                std::fs::write(layout.manifest(), m.to_string()).unwrap();
-            }
-        }
-        let before: Vec<_> = std::fs::read_dir(&d)
+    let d = dir("boot-names-generation");
+    let (n, l) = (d.join("N"), d.join("L-missing"));
+    let outside = d.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let generation = used_root(&n, &l);
+    let layout = Layout::new(&n);
+    let mut m: Value = serde_json::from_slice(&std::fs::read(layout.manifest()).unwrap()).unwrap();
+    m["generation"] = Value::from(r"..\..\outside");
+    std::fs::write(layout.manifest(), m.to_string()).unwrap();
+    let beside = || -> Vec<_> {
+        std::fs::read_dir(&d)
             .unwrap()
             .map(|e| e.unwrap().file_name())
-            .collect();
-        let s = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
-        s.stop(&|_| {});
-        let after: Vec<_> = std::fs::read_dir(&d)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(after, before, "{case}: something was written next to N");
-        assert!(
-            std::fs::read_dir(&outside).unwrap().next().is_none(),
-            "{case}: something was moved outside N"
-        );
-        let quarantined: Vec<_> = std::fs::read_dir(n.join("quarantine"))
-            .unwrap()
-            .map(|e| e.unwrap().path().join("data").join("marker"))
-            .filter(|p| p.is_file())
-            .collect();
-        assert_eq!(
-            quarantined.len(),
-            1,
-            "{case}: the publication was not quarantined inside N"
-        );
-    }
+            .collect()
+    };
+    let before = beside();
+    let s = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
+    assert_eq!(s.generation(), generation);
+    assert!(has_project(&s));
+    s.stop(&|_| {});
+    assert_eq!(beside(), before, "something was written next to N");
+    assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+    assert_eq!(published_manifest(&n).generation, generation);
 }
 
 /// W4i peer r3 P1-01：进程内的 `start` 在任何写入之前核对 txn：不是单独一层就失败，N 都不建。
@@ -880,68 +910,61 @@ fn a_hot_journal_is_rolled_back_before_the_publication_is_judged() {
 
 /// W8f-3 掉电演练：已发布的库读不出时不服务、不隔离、不建空库（否则 3.0 的写入悄悄消失，备份也因 generation
 /// 换了而用不上）。启动以 Damaged 结束、放掉准入，再启动还是一样；`atm recover --offline` 从这一代的备份恢复后照常服务。
+///
+/// 清单完好、缺失、损坏都一样（ATM-T-1378）。
 #[test]
 fn a_damaged_database_waits_for_an_offline_recovery() {
     use atm_store::recover::{self, RecoverOptions};
-    let d = dir("damaged-database");
-    let n = d.join("N");
-    let l = d.join("L-missing");
-    atm_runtime::start(&options(&n, &l, &Events::default()))
-        .unwrap()
-        .stop(&|_| {});
-    let layout = Layout::new(&n);
-    let generation = match cv::read_manifest(&layout) {
-        cv::ManifestState::Present(m) => m.generation,
-        other => panic!("{other:?}"),
-    };
-    let store = atm_store::Store::open(&layout.database(), atm_store::Config::default()).unwrap();
-    let id = atm_store::backup::create_backup(
-        &store,
-        &n.join("backups"),
-        "MANUAL",
-        "2026-10-12T00:00:00.000Z",
-    )
-    .unwrap()
-    .id;
-    drop(store);
-    let mut bytes = std::fs::read(layout.database()).unwrap();
-    bytes[..100].fill(0x5a);
-    std::fs::write(layout.database(), &bytes).unwrap();
+    for case in ["intact", "missing", "corrupt"] {
+        let d = dir(&format!("damaged-database-{case}"));
+        let (n, l) = (d.join("N"), d.join("L-missing"));
+        let generation = used_root(&n, &l);
+        let layout = Layout::new(&n);
+        let store =
+            atm_store::Store::open(&layout.database(), atm_store::Config::default()).unwrap();
+        let backups = n.join("backups");
+        let id = atm_store::backup::create_backup(&store, &backups, "MANUAL", T)
+            .unwrap()
+            .id;
+        drop(store);
+        let mut bytes = std::fs::read(layout.database()).unwrap();
+        bytes[..100].fill(0x5a);
+        std::fs::write(layout.database(), &bytes).unwrap();
+        damage_manifest(&layout, case);
+        let manifest = std::fs::read(layout.manifest()).ok();
 
-    for _ in 0..2 {
-        let events = Events::default();
-        match atm_runtime::start(&options(&n, &l, &events)) {
-            Err(BootError::Damaged {
-                generation: g,
-                reason,
-            }) => {
-                assert_eq!(g, generation);
-                assert!(reason.contains("cannot be read"), "{reason}");
+        for _ in 0..2 {
+            let events = Events::default();
+            match atm_runtime::start(&options(&n, &l, &events)) {
+                Err(BootError::Damaged {
+                    generation: g,
+                    reason,
+                }) => {
+                    assert_eq!(g, generation, "{case}");
+                    assert!(reason.contains("cannot be read"), "{case}: {reason}");
+                }
+                Err(other) => panic!("{case}: {other}"),
+                Ok(_) => panic!("{case}: served a database that cannot be read"),
             }
-            Err(other) => panic!("{other}"),
-            Ok(_) => panic!("served a database that cannot be read"),
+            assert_eq!(events.take(), [Event::Admitted], "{case}");
+            assert!(descriptor(&n).is_none(), "{case}");
+            assert!(!n.join("quarantine").exists(), "{case}: it was moved away");
+            assert_eq!(std::fs::read(layout.database()).unwrap(), bytes, "{case}");
+            assert_eq!(std::fs::read(layout.manifest()).ok(), manifest, "{case}");
+            assert_eq!(cv::read_damaged(&layout), None, "only the host records it");
         }
-        assert_eq!(events.take(), [Event::Admitted]);
-        assert!(descriptor(&n).is_none());
-        assert!(
-            !n.join("quarantine").exists(),
-            "the publication was quarantined"
-        );
-        assert_eq!(std::fs::read(layout.database()).unwrap(), bytes);
-        assert_eq!(cv::read_damaged(&layout), None, "only the host records it");
-    }
 
-    let o = RecoverOptions {
-        at: "2026-10-12T01:00:00.000Z",
-        pin_until: "2026-11-12T01:00:00.000Z",
-    };
-    recover::recover(&layout, &id, o).unwrap();
-    let s = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
-    match cv::read_manifest(&layout) {
-        cv::ManifestState::Present(m) => assert_eq!(m.generation, generation),
-        other => panic!("{other:?}"),
+        let o = RecoverOptions {
+            at: "2026-12-02T01:00:00.000Z",
+            pin_until: "2027-01-02T01:00:00.000Z",
+        };
+        recover::recover(&layout, &id, o).unwrap();
+        let s = atm_runtime::start(&options(&n, &l, &Events::default())).unwrap();
+        assert_eq!(s.generation(), generation, "{case}");
+        assert!(has_project(&s), "{case}");
+        s.stop(&|_| {});
+        assert_eq!(published_manifest(&n).generation, generation, "{case}");
     }
-    s.stop(&|_| {});
 }
 
 /// W8h：宿主判定读不出时留下的 `runtime\damaged.json`，在这一代又能读时由启动删掉。运行时自己判定 Damaged 时不写它（宿主重试过还不行才写）。

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use atm_install_state::procs;
 use atm_store::publication::{
-    self as cv, Admission, AdmitError, Layout, Manifest, Quiesce, Seal, Startup,
+    self as cv, Admission, AdmitError, Layout, ManifestState, Quiesce, Startup,
 };
 
 /// setup 拉起本进程时给的交接信息（`--txn-start`）。
@@ -272,7 +272,7 @@ fn now_iso() -> String {
     atm_install_state::startup::iso_utc(atm_install_state::startup::now_ms())
 }
 
-/// 启动到「入口开着」为止。判定最多绕 8 圈（隔离 → 重建 → 再判定），绕不完就是有缺陷，报失败。
+/// 启动到「入口开着」为止。判定最多绕 8 圈（丢弃没做完的安装 → 重建 → 再判定），绕不完就是有缺陷，报失败。
 pub fn start(o: &Options) -> Result<Serving, BootError> {
     // txn 拼进见证的文件名（`service-<txn>.json`）：在任何写入之前核对它是单独一层（W4i peer r3 P1-01）。
     if let Some(h) = &o.handoff
@@ -306,21 +306,9 @@ pub fn start(o: &Options) -> Result<Serving, BootError> {
         let at = now_iso();
         // 读不了 `L` 就当它在：不会当成全新安装建空库。
         let legacy_exists = cv::legacy_present(&o.legacy).unwrap_or(true);
-        let m = match cv::decide(&layout, legacy_exists) {
-            Startup::ResumeSeal => {
-                // 续做时以意图文件里记下的种类为准，这里给的种类不用。
-                cv::seal(&layout, Seal::Quarantine, &at).map_err(failed)?;
-                continue;
-            }
-            Startup::Quarantine { reason } => {
-                atm_domain::diag::emit(&format!(
-                    "atm-runtime: quarantining the publication: {reason}"
-                ));
-                cv::seal(&layout, Seal::Quarantine, &at).map_err(failed)?;
-                continue;
-            }
-            Startup::Damaged { generation, reason } | Startup::Untrusted { generation, reason } => {
-                // 不封存、不隔离、不重建：3.0 里的写入只能从这一代的备份找回（W8f-3）。
+        let generation = match cv::decide(&layout, legacy_exists) {
+            Startup::Damaged { generation, reason } => {
+                // 不移动、不重建：3.0 里的写入只能从这一代的备份找回（W8f-3）。
                 atm_domain::diag::emit(&format!(
                     "atm-runtime: generation {generation} cannot be served: {reason}"
                 ));
@@ -334,10 +322,25 @@ pub fn start(o: &Options) -> Result<Serving, BootError> {
                 (o.observe)(Event::Published);
                 continue;
             }
-            Startup::FinishPublishing { .. } => {
-                cv::finish_publishing(&layout, &at).map_err(failed)?;
-                (o.observe)(Event::Published);
-                continue;
+            Startup::FinishPublishing { generation } => {
+                let was = match cv::read_manifest(&layout) {
+                    ManifestState::Missing => "missing".to_owned(),
+                    ManifestState::Corrupt => "unreadable".to_owned(),
+                    ManifestState::Present(m) => {
+                        format!("{} for generation {}", m.phase.as_str(), m.generation)
+                    }
+                };
+                atm_domain::diag::emit(&format!(
+                    "atm-runtime: the manifest was {was}; serving generation {generation} from the database"
+                ));
+                // 库读得出就服务。清单写不成（被别的程序占着）不挡：下次启动再写。
+                match cv::finish_publishing(&layout, &generation, &at) {
+                    Ok(()) => (o.observe)(Event::Published),
+                    Err(e) => atm_domain::diag::emit(&format!(
+                        "atm-runtime: the manifest could not be written: {e}"
+                    )),
+                }
+                generation
             }
             Startup::Restart { generation } => {
                 cv::discard_attempt(&layout, &generation).map_err(failed)?;
@@ -349,12 +352,12 @@ pub fn start(o: &Options) -> Result<Serving, BootError> {
                 cv::enter_legacy_data(&layout, &reason, &at).map_err(failed)?;
                 return Err(BootError::LegacyData { reason });
             }
-            Startup::Published(m) => m,
+            Startup::Published(m) => m.generation,
         };
         // 这一代能服务：之前留下的状态不再成立（W8h）。
         cv::clear_damaged(&layout).map_err(failed)?;
         cv::clear_legacy_data(&layout).map_err(failed)?;
-        return serve(o, layout, admission, me, m);
+        return serve(o, layout, admission, me, generation);
     }
     Err(failed("the startup decision did not settle after 8 rounds"))
 }
@@ -365,13 +368,13 @@ fn serve(
     layout: Layout,
     admission: Admission,
     me: Me,
-    m: Manifest,
+    generation: String,
 ) -> Result<Serving, BootError> {
     let opened = entries::publish(&entries::Publish {
         layout: &layout,
         legacy: &o.legacy,
         version: &o.version,
-        generation: &m.generation,
+        generation: &generation,
         handoff: o.handoff.as_ref(),
         me: &me,
         sweep_every: o.sweep_every,
@@ -395,7 +398,7 @@ fn serve(
         port,
         instance_id,
         lease_generation,
-        generation: m.generation,
+        generation,
         _admission: admission,
     })
 }

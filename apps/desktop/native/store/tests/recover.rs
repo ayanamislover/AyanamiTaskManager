@@ -368,7 +368,7 @@ fn unusable_backups_are_listed_with_the_reason_and_refused_without_changes() {
     ));
     assert_eq!(tree(&w.layout.root), before, "a refused recovery changed N");
 
-    // 发布换了一代：同一份备份属于旧的一代，恢复过去会被启动判定整个隔离，所以不能用。
+    // 发布换了一代：同一份备份属于另一份账本，所以不能用。
     let ManifestState::Present(mut m) = cv::read_manifest(&w.layout) else {
         panic!("no manifest")
     };
@@ -556,20 +556,6 @@ fn a_manifest_of_another_generation_does_not_hide_the_right_backup() {
             other => panic!("{step:?}: {other:?}"),
         }
     }
-}
-
-/// 有没做完的隔离：不恢复，什么都不改（启动会先续做它，把恢复出来的库移走）。
-#[test]
-fn an_unfinished_quarantine_is_not_recovered_over() {
-    let w = world("seal-pending");
-    std::fs::create_dir_all(w.layout.runtime()).unwrap();
-    std::fs::write(w.layout.runtime().join("seal.json"), "{}").unwrap();
-    let before = tree(&w.layout.root);
-    assert!(matches!(
-        recover::recover(&w.layout, &w.backup, options()),
-        Err(RecoverError::NotPublished(_))
-    ));
-    assert!(tree(&w.layout.root) == before);
 }
 
 /// 当前库是另一代的：它的手机同步与派单账本不并进恢复出来的库，按丢失处理。

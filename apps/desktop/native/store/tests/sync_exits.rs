@@ -129,12 +129,6 @@ const UNHOOKED: &[(&str, &str, bool, &str)] = &[
         false,
         "读冻结源库的一份私有拷贝（只读用途，写模式只为让 SQLite 能处理拷贝里的 -wal）",
     ),
-    (
-        "store/src/publication.rs",
-        "seal_with",
-        false,
-        "封存发布物之前把 WAL 并进库文件：只 checkpoint，不写行",
-    ),
 ];
 
 /// 只在测试里编进来的文件（`lib.rs` 的 `#[cfg(all(test, windows))] mod …`）。

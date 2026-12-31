@@ -140,57 +140,36 @@ fn a_fresh_install_interrupted_while_publishing_is_not_prompted() {
     );
 }
 
-/// r4 P2-01：已有 3.x 发布物、清单缺失、没有偏好文件的英文系统。启动走隔离、重新建库（`source_root` 仍为空），
+/// r4 P2-01：已有 3.x 发布物、清单缺失或损坏、没有偏好文件的英文系统。照常服务原来的库（ATM-T-1378，`source_root` 为空），
 /// 资格靠第一步记下的 `hadData` 认出来。
 #[test]
-fn a_publication_without_a_manifest_is_quarantined_and_still_prompted() {
-    let d = dir("lang-quarantine-missing");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
-    std::fs::create_dir_all(n.join("data")).unwrap();
-    std::fs::write(n.join("data").join("atm.sqlite"), b"an old 3.x database").unwrap();
-    assert_eq!(host_first_run(&n), FirstRun::Written { had_data: true });
-    let converted = boot_to_serving(&n, &l);
-    assert!(!converted, "the rebuilt database is a fresh one");
-    assert!(
-        std::fs::read_dir(n.join("quarantine"))
-            .unwrap()
-            .next()
-            .is_some(),
-        "the old publication was quarantined"
-    );
-    assert_eq!(had_data(&n), Some(true));
-    assert_eq!(
-        settle_notice(&n, SYSTEM_EN, converted).unwrap(),
-        Some(LanguageNotice::Pending)
-    );
-}
-
-/// 同上，清单损坏。
-#[test]
-fn a_publication_with_a_corrupt_manifest_is_quarantined_and_still_prompted() {
-    let d = dir("lang-quarantine-corrupt");
-    let (n, l) = (d.join("N"), d.join("L-missing"));
-    std::fs::create_dir_all(n.join("data")).unwrap();
-    std::fs::write(n.join("data").join("atm.sqlite"), b"an old 3.x database").unwrap();
-    std::fs::write(n.join("conversion.json"), "{ torn").unwrap();
-    assert_eq!(host_first_run(&n), FirstRun::Written { had_data: true });
-    // 一：真的进入了 Serving。
-    let converted = boot_to_serving(&n, &l);
-    // 二：来源是隔离后重建的新库，旧发布物在隔离区；hadData 仍是第一步记下的真。
-    assert!(!converted, "the rebuilt database is a fresh one");
-    assert!(
-        std::fs::read_dir(n.join("quarantine"))
-            .unwrap()
-            .next()
-            .is_some(),
-        "the old publication was quarantined"
-    );
-    assert_eq!(had_data(&n), Some(true));
-    // 三：资格为 pending。
-    assert_eq!(
-        settle_notice(&n, SYSTEM_EN, converted).unwrap(),
-        Some(LanguageNotice::Pending)
-    );
+fn a_publication_without_a_good_manifest_is_served_and_still_prompted() {
+    for case in ["missing", "corrupt"] {
+        let d = dir(&format!("lang-manifest-{case}"));
+        let (n, l) = (d.join("N"), d.join("L-missing"));
+        let layout = Layout::new(&n);
+        cv::fresh_install(&layout, "g-used", T).unwrap();
+        match case {
+            "missing" => std::fs::remove_file(layout.manifest()).unwrap(),
+            _ => std::fs::write(layout.manifest(), "{ torn").unwrap(),
+        }
+        assert_eq!(host_first_run(&n), FirstRun::Written { had_data: true });
+        // 一：真的进入了 Serving，服务的是原来那一代。
+        let converted = boot_to_serving(&n, &l);
+        assert!(!converted, "{case}: source_root must stay empty");
+        assert!(
+            matches!(cv::read_manifest(&layout), ManifestState::Present(m) if m.generation == "g-used"),
+            "{case}"
+        );
+        assert!(!n.join("quarantine").exists(), "{case}");
+        // 二：hadData 仍是第一步记下的真；资格为 pending。
+        assert_eq!(had_data(&n), Some(true), "{case}");
+        assert_eq!(
+            settle_notice(&n, SYSTEM_EN, converted).unwrap(),
+            Some(LanguageNotice::Pending),
+            "{case}"
+        );
+    }
 }
 
 /// 2.x 转换来的英文系统（3.5.0 之前转换的，清单带着 `source_root`）：第一步时 `N` 是空的、后来才有数据的，
