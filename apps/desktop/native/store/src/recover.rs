@@ -797,16 +797,18 @@ pub fn settle(store: &Store, layout: &Layout, at: &str) -> Result<Option<String>
                 .prepare("SELECT id FROM projects ORDER BY id")?
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
+            // 世代先登记、后引用：反过来外键就悬着，登记时 SQLite 要把引用世代的表（全部事件）整个扫一遍，每个项目一遍，
+            // 大库会超过写入时限，恢复完就起不来。
             for project in &projects {
                 let (generation, epoch) = allocate_generation(tx)?;
-                tx.execute(
-                    "UPDATE projects SET scope_gen = ?2, epoch = ?3 WHERE id = ?1",
-                    params![project, generation, epoch],
-                )?;
                 tx.execute(
                     "INSERT INTO scope_generations (gen, scope_kind, scope_id, reason, backup_id, epoch, created_at)
                      VALUES (?1, 'PROJECT', ?2, 'RESTORED', ?3, ?4, ?5)",
                     params![generation, project, backup_id, epoch, at],
+                )?;
+                tx.execute(
+                    "UPDATE projects SET scope_gen = ?2, epoch = ?3 WHERE id = ?1",
+                    params![project, generation, epoch],
                 )?;
             }
             let knowledge: Option<String> = tx
@@ -814,15 +816,14 @@ pub fn settle(store: &Store, layout: &Layout, at: &str) -> Result<Option<String>
                 .optional()?;
             if let Some(database_id) = knowledge {
                 let (generation, epoch) = allocate_generation(tx)?;
-                let new_generation = ulid(tx)?;
-                tx.execute(
-                    "UPDATE knowledge_meta SET scope_gen = ?1, generation = ?2",
-                    params![generation, new_generation],
-                )?;
                 tx.execute(
                     "INSERT INTO scope_generations (gen, scope_kind, scope_id, reason, backup_id, epoch, created_at)
                      VALUES (?1, 'KNOWLEDGE', ?2, 'RESTORED', ?3, ?4, ?5)",
                     params![generation, database_id, backup_id, epoch, at],
+                )?;
+                tx.execute(
+                    "UPDATE knowledge_meta SET scope_gen = ?1, generation = ?2",
+                    params![generation, ulid(tx)?],
                 )?;
             }
             let payload: String = tx.query_row(

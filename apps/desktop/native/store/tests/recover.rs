@@ -277,6 +277,37 @@ fn a_readable_store_is_recovered_with_its_ledgers() {
     assert_eq!((events_again, project_gen_again), (1, project_gen));
 }
 
+/// 项目和事件都多的库，恢复之后的第一次启动也要在写入时限之内：外键顺序反了，每个项目都要把全部事件扫一遍，
+/// 真实的库上要 5 秒，超过时限，ATM 就起不来（ATM-T-1393）。
+#[test]
+fn the_first_start_after_a_recovery_does_not_scan_the_feed_for_every_project() {
+    let w = world("many");
+    let fill = |db: &Path| {
+        Connection::open(db)
+            .unwrap()
+            .execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+                   INSERT INTO projects (id, code, name, lifecycle, health, meta_version, scope_gen, epoch, created_at, updated_at)
+                     SELECT 'X' || i, 'X' || i, 'x', 'ACTIVE', 'ON_TRACK', 0, 1, 'E', 't', 't' FROM n;
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000)
+                   INSERT INTO global_feed (global_seq, type, aggregate_id, actor, payload_json, created_at)
+                     SELECT 1000 + i, 'x', 'x', 'x', '{}', 't' FROM n;",
+            )
+            .unwrap();
+    };
+    recover::recover(&w.layout, &w.backup, options()).unwrap();
+    fill(&w.layout.database());
+    let config = Config {
+        write_budget: std::time::Duration::from_millis(250),
+        ..Config::default()
+    };
+    let store = Store::open(&w.layout.database(), config).unwrap();
+    assert_eq!(
+        recover::settle(&store, &w.layout, T2).unwrap(),
+        Some(w.backup)
+    );
+}
+
 /// 上次异常退出留下没回滚的日志：库是好的，账本照样带过来，编号也不跳（4.0 整栈评审 R1-9）。
 #[test]
 fn a_store_that_only_needs_a_rollback_is_not_taken_for_a_corrupt_one() {
