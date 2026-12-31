@@ -89,19 +89,19 @@ pub fn repair(setup: &mut Setup) -> Result<(), String> {
             .map_err(|error| format!("{relative}: {error}"))?;
     }
     fsx::retarget_junction(&setup.env.current_link(), &setup.env.install_root).map_err(io)?;
+    // What COMMIT had left over (`commitPending`) is finished here too: a first install still owes its desktop shortcut.
+    let pending = (setup.store.load(&setup.env).map_err(io)?).filter(|txn| txn.commit_pending);
+    let first = pending.as_ref().is_some_and(|txn| txn.from.is_none());
     // No transaction: an existing entry keeps its name, a missing one follows the language.
     let repair = register::chosen_repair_name(&setup.env, None);
     register::commit(
         &setup.env,
         &pointer.current,
         &live(&setup.env)?,
-        false,
+        first,
         repair,
     )?;
-    // What COMMIT had left over is done now; otherwise the launcher repairs on every start.
-    if let Some(mut txn) = setup.store.load(&setup.env).map_err(io)?
-        && txn.commit_pending
-    {
+    if let Some(mut txn) = pending {
         txn.commit_pending = false;
         setup.store.save(&txn).map_err(io)?;
     }

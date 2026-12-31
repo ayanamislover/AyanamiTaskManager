@@ -289,6 +289,13 @@ fn real_main() -> i32 {
         // The recovery may have moved the pointer.
         host = match pointed(&root) {
             Ok(Some(host)) if host.is_file() => host,
+            Err(error) => {
+                return fail(
+                    headless,
+                    &i18n::state_unreadable(&error.to_string(), repair_entry_label()),
+                    3,
+                );
+            }
             _ => {
                 return fail(headless, &i18n::files_incomplete(repair_entry_label()), 3);
             }

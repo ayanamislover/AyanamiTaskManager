@@ -18,7 +18,7 @@
 - `DAILY` / `WEEKLY`：自动维护；
 - `PRE_TRASH`：永久删除项目之前，备份做不成就不删，没删成就撤掉这份备份（旧版本在归档、移入垃圾箱之前做的 `PRE_ARCHIVE`、`PRE_TRASH` 照常保留在列表里）；
 - `PRE_RESTORE`：恢复覆盖当前数据之前；
-- `PRE_MIGRATION`：新版本第一次启动、要改数据库结构之前，做不成就不升级。升级后要退回旧版本，先装回旧版本，再用它离线恢复这一份。
+- `PRE_MIGRATION`：新版本第一次启动、要改数据库结构之前，做不成就不升级。升级后要退回旧版本：退出 ATM，把 `%LOCALAPPDATA%\AyanamiTaskManager3\data\` 里的 `atm.sqlite`、`atm.sqlite-wal`、`atm.sqlite-shm` 挪走，把这份备份里的 `atm.sqlite` 复制进去，再运行旧版本的 `atm-setup.exe`。先装旧版本不行，它不认识新的数据库结构，会停在安装前的检查；升级之后的修改不在这份备份里。
 
 导出 `.aytproj` 不建备份。
 

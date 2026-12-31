@@ -69,7 +69,8 @@ export function DeskSyncPanel({
   const hide = useCallback(() => setShown(null), []);
 
   const data = status.data;
-  const waiting = Boolean(data?.hosting && !data.enabled);
+  const keysMissing = data?.problem?.code === "DESK_CREDENTIALS_MISSING";
+  const waiting = Boolean(data?.hosting && !data.enabled && !keysMissing);
   const host = () =>
     run("host", async () => {
       setHostCode((await client.hostDesk()).code);
@@ -132,8 +133,9 @@ export function DeskSyncPanel({
       );
       await refresh();
       if ("round" in outcome) {
-        // 有写不进这台的，状态里已经说了，不报「同步完成」。
-        if (outcome.round.ok && !outcome.round.failed) notify(t.notify.synced);
+        // 有写不进这台、或还在等别的修改的，状态里已经说了，不报「同步完成」。
+        const { round } = outcome;
+        if (round.ok && !round.failed && !round.staged) notify(t.notify.synced);
         return;
       }
       // 这一轮没成的原因状态里已经说了（对方不在时是灯和那句话），不再报一遍。
@@ -201,7 +203,7 @@ export function DeskSyncPanel({
         ) : null}
       </div>
       <div className="atm-panel-body">
-        {data?.problem?.code === "DESK_CREDENTIALS_MISSING" ? (
+        {data && keysMissing ? (
           <div className="atm-form">
             <DeskNotice text={t.credentialsMissing} tip={t.credentialsMissingTip} tone="danger">
               {leaveButton(t.actions.leave)}
