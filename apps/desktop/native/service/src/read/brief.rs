@@ -1079,7 +1079,7 @@ fn decimal(text: &str) -> Option<i64> {
 fn decode(cx: &Ctx<'_>, token: &str) -> Result<Cursor, DomainError> {
     let parts: Vec<&str> = token.split('.').collect();
     if parts.first() != Some(&BRIEF) {
-        return Err(cursor::foreign(token));
+        return Err(cursor::tampered());
     }
     if parts.len() != 8 {
         return Err(cursor::tampered());

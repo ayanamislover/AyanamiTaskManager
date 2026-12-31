@@ -4,8 +4,8 @@
 //! 输出形状照 surface v5 的 MCP 回执（brief 沿用 camelCase 载荷，列表、搜索、精确读取是 snake_case），
 //! 预算按 `JSON.stringify` 的 UTF-16 码元数计（[`codec::js_len`]）。W4 的 MCP 适配层只做参数映射。
 //!
-//! 所有读都在一个只读事务里完成，SQL 一律带 `project_id`（S-070）。游标见 [`cursor`]：旧格式一律
-//! `INVALID_CURSOR FORMAT_RETIRED`，新游标带项目 id 与范围世代、用库内密钥做 HMAC。
+//! 所有读都在一个只读事务里完成，SQL 一律带 `project_id`（S-070）。游标见 [`cursor`]：带项目 id 与
+//! 范围世代、用库内密钥做 HMAC。
 
 pub mod ack;
 pub mod brief;

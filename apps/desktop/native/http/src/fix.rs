@@ -1532,7 +1532,6 @@ pub static GENERATORS: &[(ErrorCode, Gen)] = {
         (C::PROJECT_RESTORE_REQUEST_NOT_FOUND, g_reread),
         (C::PROJECT_UPDATE_DRAFT_NOT_FOUND, g_reread),
         (C::PROJECT_UPDATE_NOT_FOUND, g_reread),
-        (C::ATOMIC_BEGIN_REQUIRES_EXISTING_PROJECT, g_reread),
         // 幂等、恢复、目标
         (C::IDEMPOTENCY_CONFLICT, g_idempotency),
         (C::OPERATION_UNDONE_BY_RESTORE, g_restored),

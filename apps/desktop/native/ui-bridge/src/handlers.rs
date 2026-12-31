@@ -516,7 +516,7 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
             i.q("format").unwrap_or("aytproj"),
         )),
         28 => ok(s.ui_objectives(p, i.param("code"))),
-        // 项目包与 2.x 备份的导入（W6c）：来源列表、只读预览、作为新项目 / 知识库导入。
+        // 项目包的导入（W6c）：来源列表、只读预览、作为新项目导入。
         110 => ok(s.import_sources(p)),
         111 => ok(s.preview_import_source(p, &import_from(i)?)),
         112 => ok(s.import_source(p, &import_from(i)?, i.str("code").as_deref())),

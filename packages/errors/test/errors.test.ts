@@ -37,7 +37,7 @@ describe("AtmError registry", () => {
   });
 
   it("keeps the 2.x table frozen and adds the vault codes with their policies (ADR-018 note)", () => {
-    expect(Object.keys(LEGACY_ERROR_POLICIES)).toHaveLength(108);
+    expect(Object.keys(LEGACY_ERROR_POLICIES)).toHaveLength(107);
     expect(Object.keys(ERROR_POLICIES).sort()).toEqual(
       [...Object.keys(LEGACY_ERROR_POLICIES), ...Object.keys(VAULT_ERROR_POLICIES)].sort(),
     );

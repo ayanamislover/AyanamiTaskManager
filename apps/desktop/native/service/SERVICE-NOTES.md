@@ -29,8 +29,6 @@
 
 `FpInput(tx)` 由每个 operation 提供，返回业务字段（规范化后，不含定位字段、控制字段与作者），在写事务里只算一次，`fp::canon_v2` 取指纹。事务参数只用于只读的规范化：证据里的 atm_record / atm_task 引用改写成规范 key（W-012），失败时整组退回原样，让指纹对不上、由业务动作报准确的错误（02 §3.3）。
 
-回执表里 2.x 转换来的行（`kernel-v1`、`knowledge-v1`）只作记录，不再重放（ATM-T-1384）：按键找得到时指纹对不上，按不同的请求拒绝。
-
 ### 世代
 
 世代读取复用 `atm_store::restore::current_generation`，与恢复写入的是同一个定义。范围在入队时不存在（`None`）就不设屏障，由业务动作报不存在；入队时存在、执行时世代不同，报 `SCOPE_RESTORED`，details 带 `expected_generation` 与 `current_generation`。
@@ -250,9 +248,8 @@ brief 是 camelCase 载荷，列表、搜索、精确读取是 snake_case；W4 �
 | `s2`  | 全文搜索                   | 项目（全局搜索为 `*`）、世代、查询哈希、doc_id 与 quick rowid 快照、keyset 位置            |
 | `f3`  | 字段续读                   | 项目、世代、实体、类型、mask 哈希、实体版本、字段哈希、偏移、7 天桶过期                    |
 
-签名是 `app_meta.cursor_key`（建库时随机生成）对 `<前缀>.<载荷>` 的 HMAC-SHA256 前 16 字节。2.x 的前缀
-（`b3`、`tl1`、`rc1`、`rl1`、`sl1`、`s1`、`f2`）一律 `INVALID_CURSOR FORMAT_RETIRED`（Q-01）；别的项目的游标、改过的
-游标是 `INVALID_OR_TAMPERED`；按范围恢复之后（`projects.scope_gen` 变了）是 `SCOPE_RESTORED`。三者的恢复都是
+签名是 `app_meta.cursor_key`（建库时随机生成）对 `<前缀>.<载荷>` 的 HMAC-SHA256 前 16 字节。不认识的前缀、
+别的项目的游标、改过的游标是 `INVALID_OR_TAMPERED`；按范围恢复之后（`projects.scope_gen` 变了）是 `SCOPE_RESTORED`。两者的恢复都是
 `{action:"restart_read", omit_cursor:true}`。参数与首页不同是 `CONTINUATION_CONFLICT TARGET_MISMATCH`（保留游标重试），
 冻结的内容变了是 `CONTINUATION_CONFLICT STALE`。
 
@@ -443,7 +440,7 @@ Agent 视图，否则给管理视图。
 | 位置         | 做法                                                                                                                                                                                                                                                                                    | 理由                                                           |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | 游标格式     | `k2.<base64url(JSON)>.<HMAC>`，库内密钥签名；载荷 `{k 种类, d database_id, g scope_gen, s scope 哈希, o 位置, r 目录序号或修订, v editVersion, i revisionId}`，键集合必须精确                                                                                                           | 00 C-L12；与 W2f 的读游标同一套签名                            |
-| 旧游标与恢复 | 2.x 的 `k1` → `INVALID_CURSOR FORMAT_RETIRED`；世代不同 → `INVALID_CURSOR SCOPE_RESTORED`；种类、scope、库不符或被改过 → `INVALID_OR_TAMPERED`；搜索期间有知识写入 → `INVALID_CURSOR CATALOG_CHANGED`                                                                                   | 04 L-111、L-112；Q-01 不新增 CURSOR_EXPIRED，与 W2f 的决定一致 |
+| 旧游标与恢复 | 世代不同 → `INVALID_CURSOR SCOPE_RESTORED`；种类、scope、库不符或被改过 → `INVALID_OR_TAMPERED`；搜索期间有知识写入 → `INVALID_CURSOR CATALOG_CHANGED`                                                                                                                                  | 04 L-111、L-112；Q-01 不新增 CURSOR_EXPIRED，与 W2f 的决定一致 |
 | isHead       | 管理视图与 Agent 首页带 `isHead`；按 revisionId 读旧修订时 version 报 head 的值、isHead 为 false                                                                                                                                                                                        | 04 L-109、C-L13                                                |
 | 续页         | 正文续页沿用首页的 editVersion 与 revisionId；续页带了与游标不同的 revisionId → `INVALID_CURSOR REVISION_MISMATCH`                                                                                                                                                                      | 04 L-110                                                       |
 | 搜索         | 照 2.x：按空白拆词、双引号成组、不分大小写去重、最多 8 个词；≥ 3 个 code point 走 trigram FTS 短语，否则 LIKE 扫表（转义 `% _ \`）；元数据用 instr；排名按整条 query（0 精确、1 标题、2 别名或标签、3 其他元数据、4 正文），同名次 id 倒序；默认不含归档；tag 精确匹配 metadata 的 tags | 04 §5.4、L-114                                                 |
@@ -652,18 +649,17 @@ W2 第二轮独立评审（`output/peer-atm3-w2-r2.md`）的三条 P1 与 P2-01�
 
 ### 规格没写死、由实现定下的
 
-| 位置              | 做法                                                                                                                                                                               | 理由                                                   |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| 完整显式调用      | begin 只看 op_id；知识写入看 session 与 op_id；其余写还要 project。完整的原样转发，不 resolve                                                                                      | A3：完整显式调用不生成任何东西                         |
-| 补什么            | 只补缺的 session、project、expected_target 与 `auto:<ULID>` op id；显式值一律不动；begin 的选择器（project、cwd）是 Agent 的输入，从不补                                           | A3：不覆盖 Agent 给的值                                |
-| 默认 session      | 桥自己从不挑 session：只有 resolve 给了才补；resolve 拒绝（如非白名单的 SESSION_REQUIRED）原样回给 Agent，写不发出                                                                 | A1：白名单判定只在服务端一处                           |
-| 重试              | 上下文签好后冻结；连接被拒、服务重启、STORE_BUSY 都用同一份上下文重发，不再 resolve；30 s 预算从收到调用起算，resolve 与重发共用                                                   | A3：重试换 op_id 或重新 resolve 都可能执行两次         |
-| 失败的两种结果    | 一次都没可能送达：SERVICE_UNAVAILABLE、`details.sent:false`，auto id 时 committed:false、fix.call 是原调用；可能送达过：RESULT_UNKNOWN、committed:"unknown"、fix.call 带完整上下文 | 照 fix.call 重试：已提交就重放，没提交就执行一次       |
-| 显式 op_id 没发出 | committed:"unknown"                                                                                                                                                                | 同一个 op_id 可能由别的连接发过，桥不能断言没提交      |
-| 系统随机数不可用  | 不生成可预测的 id：SERVICE_UNAVAILABLE，fix 是带上自己的 op_id                                                                                                                     |                                                        |
-| 连接组身份        | `<pid>:<FILETIME>@<clientInfo.name>`；pid 是第一个不是 shell 包装（cmd、PowerShell、pwsh、bash、sh、conhost）的祖先；父进程比子进程晚创建视为 pid 复用                             | A4；node.exe 不跳过，真实客户端在 W4j 逐个实测         |
-| 只有 2.x 的数据   | `runtime\legacy-data.json` 在（读不了、解析不了也算）时立刻报 `ATM_LEGACY_DATA`，不等超时                                                                                          | ATM-D-806：这个版本不转换 2.x 的数据，宿主什么都不服务 |
-| 没有 `--profile`  | 退出码 1，`MCP_PROFILE_REQUIRED`，提示从 ATM 窗口重新安装                                                                                                                          | 3.0 没有 legacy 全量入口                               |
+| 位置              | 做法                                                                                                                                                                               | 理由                                              |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| 完整显式调用      | begin 只看 op_id；知识写入看 session 与 op_id；其余写还要 project。完整的原样转发，不 resolve                                                                                      | A3：完整显式调用不生成任何东西                    |
+| 补什么            | 只补缺的 session、project、expected_target 与 `auto:<ULID>` op id；显式值一律不动；begin 的选择器（project、cwd）是 Agent 的输入，从不补                                           | A3：不覆盖 Agent 给的值                           |
+| 默认 session      | 桥自己从不挑 session：只有 resolve 给了才补；resolve 拒绝（如非白名单的 SESSION_REQUIRED）原样回给 Agent，写不发出                                                                 | A1：白名单判定只在服务端一处                      |
+| 重试              | 上下文签好后冻结；连接被拒、服务重启、STORE_BUSY 都用同一份上下文重发，不再 resolve；30 s 预算从收到调用起算，resolve 与重发共用                                                   | A3：重试换 op_id 或重新 resolve 都可能执行两次    |
+| 失败的两种结果    | 一次都没可能送达：SERVICE_UNAVAILABLE、`details.sent:false`，auto id 时 committed:false、fix.call 是原调用；可能送达过：RESULT_UNKNOWN、committed:"unknown"、fix.call 带完整上下文 | 照 fix.call 重试：已提交就重放，没提交就执行一次  |
+| 显式 op_id 没发出 | committed:"unknown"                                                                                                                                                                | 同一个 op_id 可能由别的连接发过，桥不能断言没提交 |
+| 系统随机数不可用  | 不生成可预测的 id：SERVICE_UNAVAILABLE，fix 是带上自己的 op_id                                                                                                                     |                                                   |
+| 连接组身份        | `<pid>:<FILETIME>@<clientInfo.name>`；pid 是第一个不是 shell 包装（cmd、PowerShell、pwsh、bash、sh、conhost）的祖先；父进程比子进程晚创建视为 pid 复用                             | A4；node.exe 不跳过，真实客户端在 W4j 逐个实测    |
+| 没有 `--profile`  | 退出码 1，`MCP_PROFILE_REQUIRED`，提示从 ATM 窗口重新安装                                                                                                                          | 3.0 没有 legacy 全量入口                          |
 
 ### 追溯
 
@@ -675,7 +671,6 @@ W2 第二轮独立评审（`output/peer-atm3-w2-r2.md`）的三条 P1 与 P2-01�
 | A3 恢复与 resolve 交错               | `a_restore_between_resolve_and_write_is_scope_restored`                                                                 |
 | A3 预算耗尽                          | `an_unconfirmed_write_ends_in_result_unknown_with_its_context`、`no_service_means_service_unavailable_and_nothing_sent` |
 | 唤醒                                 | `a_missing_service_is_woken_and_then_used`、`a_write_wakes_a_service_that_went_away`                                    |
-| ATM-D-806 只有 2.x 的数据            | `only_2x_data_is_reported_at_once`                                                                                      |
 | 06 #97 profile 必填                  | `a_missing_profile_is_refused`                                                                                          |
 | A4 连接组身份                        | `the_bridge_signs_writes_and_names_its_client`、`shell_wrappers_are_skipped_in_the_client_identity`                     |
 

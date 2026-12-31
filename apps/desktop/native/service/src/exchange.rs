@@ -5,7 +5,7 @@
 //! - 导出（`export.create`）只有 User：在 `N\exports` 写文件，不建备份、不修剪（C-07 v6）。
 //! - 来源列表与预览（`import.preview`）A+U，只读，不写任何文件：来源只能是 `N\exports` 里的 `.aytproj`
 //!   （按文件名点名，不收任意路径）。
-//! - 导入（`import.apply`）只有 User：项目包成为新项目。2.x 的包与备份不再支持（ATM-D-806）。
+//! - 导入（`import.apply`）只有 User：项目包成为新项目。
 
 use crate::write::{Service, internal};
 use atm_domain::capability::{self, Capability};
@@ -112,14 +112,6 @@ pub(crate) fn package_error(e: PackageError) -> DomainError {
         )
         .detail("code", code.as_str())
         .detail("suggestedCode", suggested.as_str()),
-        PackageError::From2x => DomainError::new(
-            ErrorCode::BACKUP_MANIFEST_MISMATCH,
-            format!(
-                "这是 2.x 导出的项目包，这个版本不再读它：用 ATM {} 导入，再从那里导出一份",
-                atm_store::publication::LAST_CONVERTING_VERSION
-            ),
-        )
-        .reason("PACKAGE_FROM_2X"),
         PackageError::Write(m) if m.contains("Busy") => {
             DomainError::new(ErrorCode::STORE_BUSY, "存储繁忙，稍后重试").detail("committed", false)
         }

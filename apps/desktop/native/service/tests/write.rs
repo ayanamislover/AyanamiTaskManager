@@ -246,14 +246,12 @@ fn count(w: &World, sql: &str) -> i64 {
         .unwrap()
 }
 
-/// 直接写一行「旧数据」回执（兄弟后继各写各的、转换来的 2.x 行等）。
+/// 直接写一行回执（兄弟后继各写各的）。
 #[derive(Default)]
 struct Raw<'a> {
     scope: (&'a str, &'a str),
     ns: Option<(&'a str, &'a str)>,
     op: Option<&'a str>,
-    legacy_key: Option<&'a str>,
-    legacy_class: Option<&'a str>,
     operation: &'a str,
     family: &'a str,
     fingerprint: String,
@@ -276,8 +274,6 @@ fn raw(w: &World, r: Raw<'_>) -> i64 {
         r.scope.1.to_owned(),
         r.ns.map(|n| (n.0.to_owned(), n.1.to_owned())),
         r.op.map(str::to_owned),
-        r.legacy_key.map(str::to_owned),
-        r.legacy_class.map(str::to_owned),
         r.operation.to_owned(),
         r.family.to_owned(),
         r.fingerprint,
@@ -289,20 +285,18 @@ fn raw(w: &World, r: Raw<'_>) -> i64 {
     w.svc
         .store()
         .write(move |tx| {
-            let (sk, sid, ns, op, lk, lc, operation, family, fingerprint, receipt, author, actor, generation) = p;
+            let (sk, sid, ns, op, operation, family, fingerprint, receipt, author, actor, generation) = p;
             tx.execute(
-                "INSERT INTO idempotency_receipts (scope_kind, scope_id, ns_kind, ns_id, op_id, legacy_key, legacy_class, actor_session_id,
+                "INSERT INTO idempotency_receipts (scope_kind, scope_id, ns_kind, ns_id, op_id, actor_session_id,
                                                    operation, fp_v, fp_family, fingerprint, receipt_json, author_agent, author_session,
                                                    scope_generation, created_at, state, tombstoned_by_gen, tombstoned_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     sk,
                     sid,
                     ns.as_ref().map(|n| n.0.clone()),
                     ns.as_ref().map(|n| n.1.clone()),
                     op,
-                    lk,
-                    lc,
                     actor,
                     operation,
                     fp_v,
@@ -346,7 +340,6 @@ fn sibling_row(
             actor_session: Some(session),
             generation: Some(1),
             tombstoned,
-            ..Raw::default()
         },
     )
 }
@@ -716,58 +709,6 @@ fn an_exact_hit_is_judged_alone() {
     let e = code(write(&w2, &agent(), record(Some("S1"), "x", "a"), "a"));
     assert_eq!(e.code, ErrorCode::OPERATION_UNDONE_BY_RESTORE);
     assert_zero_writes(&w, &before);
-}
-
-// ===== 转换来的 2.x 行 =====
-
-/// 2.x 的指纹算法已经去掉：转换来的行只是记录。带 session 键的还会被找到，当成不同的请求拒绝；只有旧格式键的不参与查找。
-#[test]
-fn converted_rows_are_never_replayed() {
-    let w = world("converted-rows");
-    raw(
-        &w,
-        Raw {
-            scope: ("PROJECT", "PA"),
-            ns: Some(("SESSION", "S0")),
-            op: Some("k1"),
-            legacy_key: Some("S0:k1"),
-            legacy_class: Some("AGENT"),
-            operation: "record.create",
-            family: "kernel-v1",
-            // 与下面那个请求的指纹相同，也不重放。
-            fingerprint: canon("a"),
-            receipt: "{}",
-            actor_session: Some("S0"),
-            generation: Some(1),
-            ..Raw::default()
-        },
-    );
-    raw(
-        &w,
-        Raw {
-            scope: ("KNOWLEDGE", "KDB"),
-            legacy_key: Some("uop"),
-            operation: "*",
-            family: "knowledge-v1",
-            fingerprint: canon("K"),
-            receipt: "{}",
-            generation: Some(3),
-            ..Raw::default()
-        },
-    );
-    let before = snapshot(&w);
-    let e = code(write(&w, &agent(), record(Some("S0"), "k1", "a"), "a"));
-    assert_eq!(e.code, ErrorCode::IDEMPOTENCY_CONFLICT);
-    assert_eq!(w.calls.load(Ordering::SeqCst), 0);
-    assert_zero_writes(&w, &before);
-    let edit = req(
-        Capability::KnowledgeUserEdit,
-        ReceiptScope::knowledge("KDB"),
-        None,
-        "uop",
-        title_fp("K"),
-    );
-    assert!(!write(&w, &user(), edit, "K").unwrap().replayed);
 }
 
 // ===== 恢复：墓碑与世代屏障（R4）=====

@@ -1,10 +1,8 @@
-//! 项目包（W6c，方案 §4、00 C-07 v6、05 §7-3、r2 A4）：导出 `.aytproj` v2 / JSON / CSV，导入 v2、v1、2.x 的
-//! 项目与知识库备份。
+//! 项目包（W6c，方案 §4、00 C-07 v6、05 §7-3、r2 A4）：导出 `.aytproj` v2 / JSON / CSV，导入 v2。
 //!
 //! - 导出 → 导入往返：新项目逐表与原项目相同（除了导入时按约定改写的列），附件逐字节相同，manifest 绑定附件哈希；
 //!   包里只有这一个项目（别的项目、全局表、知识库、回执、`app_meta` 都没有）。
 //! - 被改过的包（附件、清单、条目名、迁移、快照）一律拒绝，库与附件根一个字节都不变。
-//! - 2.x：v1 包与 2.x 项目备份经转换器作为新项目导入；2.x 知识库备份合并、不覆盖。反例：错的种类、坏库。
 
 use atm_store::backup::artifacts_root;
 use atm_store::events::{NewEvent, append_event, next_number};
@@ -872,48 +870,6 @@ fn tampered_packages_are_refused_without_changes() {
         package::inspect_package(&w.dir.join("absent.aytproj")),
         Err(PackageError::NotFound(_))
     ));
-}
-
-/// 2.x 导出的包（formatVersion 1）：这个版本不再读它（ATM-D-806），预览与导入都用单独的错误说明，什么都不写。
-#[test]
-fn a_package_exported_by_2x_is_refused_by_name() {
-    let w = world("package-from-2x");
-    let exported = export(&w, "PA", Format::Package, T1);
-    let mut zip_entries = entries(&exported.path);
-    let manifest = zip_entries
-        .iter_mut()
-        .find(|(n, _)| n == "manifest.json")
-        .unwrap();
-    let mut m: serde_json::Value = serde_json::from_slice(&manifest.1).unwrap();
-    m["formatVersion"] = 1.into();
-    m["applicationVersion"] = "2.0.0".into();
-    manifest.1 = serde_json::to_vec(&m).unwrap();
-    let sums: String = zip_entries
-        .iter()
-        .filter(|(n, _)| n != "SHA256SUMS.txt" && n != "manifest.json")
-        .map(|(n, b)| format!("{}  {n}\n", sha(b)))
-        .collect();
-    zip_entries
-        .iter_mut()
-        .find(|(n, _)| n == "SHA256SUMS.txt")
-        .unwrap()
-        .1 = sums.into_bytes();
-    let old = w.dir.join("from-2x.aytproj");
-    write_zip(&old, &zip_entries);
-    let fp = fingerprint(&w);
-    assert!(matches!(
-        package::inspect_package(&old),
-        Err(PackageError::From2x)
-    ));
-    let refused = import(&w, ImportSource::Package(&old), Some("LEG"));
-    assert!(matches!(refused, Err(PackageError::From2x)), "{refused:?}");
-    assert_eq!(fingerprint(&w), fp, "the store changed");
-    assert!(
-        fs::read_dir(w.exports.join(".staging"))
-            .unwrap()
-            .next()
-            .is_none()
-    );
 }
 
 /// 把一个正常导出的包改成项目代码是 `code` 的（库、manifest、SHA256SUMS 一致，包本身校验得过）。

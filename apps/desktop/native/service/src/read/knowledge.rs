@@ -2,7 +2,7 @@
 //!
 //! 照搬 2.x `knowledge-queries.ts` 的分页与预算规则，改两处：
 //! - 游标 `k2`：库内密钥做 HMAC（C-L12），绑定知识库 database_id 与范围世代 `scope_gen`。恢复之后旧游标
-//!   `INVALID_CURSOR SCOPE_RESTORED`；2.x 的 `k1` 是 `FORMAT_RETIRED`（Q-01：不新增错误码）。
+//!   `INVALID_CURSOR SCOPE_RESTORED`。
 //! - 读回执带 `isHead`（C-L13）：按 revisionId 读旧修订时，调用方一眼看出它不是 head，不会拿它去覆盖。
 //!
 //! Agent 视图（主体是 Agent）去掉作者等管理字段（L-116）；User 视图是完整的管理 DTO。

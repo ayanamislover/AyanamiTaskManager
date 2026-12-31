@@ -1,5 +1,5 @@
 //! 项目包：导出 `.aytproj` v2 / JSON / CSV，导入 `.aytproj` v2（方案 §4、
-//! 00 C-07 v6）。2.x 导出的 v1 包不再支持（ATM-D-806），明确拒绝（[`PackageError::From2x`]）。
+//! 00 C-07 v6）。
 //!
 //! **导出**（只有 User，00 C-07 v6：不建 EXPORT 备份、不修剪）：
 //! - 先 `VACUUM INTO` 得到一致的读快照；新建一个同 schema 的空库，只把这个项目的行抄进去（[`PACKAGED_TABLES`]），
@@ -122,8 +122,6 @@ pub enum PackageError {
         code: String,
         suggested: String,
     },
-    /// 2.x 导出的包（formatVersion 1）：这个版本读不了。
-    From2x,
     Backup(BackupError),
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
@@ -146,7 +144,6 @@ impl std::fmt::Display for PackageError {
             PackageError::CodeTaken { code, suggested } => {
                 write!(f, "project code {code} is taken (try {suggested})")
             }
-            PackageError::From2x => write!(f, "the package was exported by 2.x"),
             PackageError::Backup(e) => write!(f, "{e}"),
             PackageError::Sqlite(e) => write!(f, "sqlite: {e}"),
             PackageError::Io(e) => write!(f, "io: {e}"),
@@ -883,9 +880,6 @@ fn verify_scanned(s: &Scanned) -> Result<PackagedProject> {
         .get("formatVersion")
         .and_then(Value::as_i64)
         .ok_or_else(|| invalid("manifest.json: formatVersion is missing"))?;
-    if version == 1 {
-        return Err(PackageError::From2x);
-    }
     if version != FORMAT_VERSION {
         return Err(invalid(format!(
             "formatVersion {version} is not supported ({FORMAT_VERSION} is)"
