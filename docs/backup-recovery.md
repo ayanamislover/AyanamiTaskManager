@@ -19,7 +19,7 @@
 - `PRE_TRASH`：永久删除项目之前，备份做不成就不删，没删成就撤掉这份备份（旧版本在归档、移入垃圾箱之前做的 `PRE_ARCHIVE`、`PRE_TRASH` 照常保留在列表里）；
 - `PRE_RESTORE`：恢复覆盖当前数据之前。
 
-导出 `.aytproj` 不再先建备份。2.x 留下的备份只读登记、在列表里单独列出，不受 3.0 保留策略管理，也不能恢复或导入；要用它们，见[排障指南](troubleshooting.md#只有-2x-的数据)。
+导出 `.aytproj` 不建备份。
 
 自动维护在当天（UTC 日期）还没有日备份时做一份，最近一份周备份满 7 天（或没有）时做一份。保留策略按备份类型分组，每种只留最新的若干份：默认日备份 2 份、周备份 2 份，其余每种（手动、`PRE_*`）各 2 份，可在设置中调整。**新建一份后，同一种里超出的最旧备份会连同目录一起删除**——手动备份也不例外，所以「新建备份」本身就是一次「留哪几份」的决定。恢复时选中的备份会固定 30 天，固定期内的备份不删。
 
@@ -39,9 +39,9 @@
 与 `conversion.json`、`authority.json`；`exports\` 按需保留，`quarantine\`、`superseded\` 里是隔离或封存的旧数据，需要时一并保留。
 `runtime\`、`logs\`、`staging\`、`webview\` 不需要备份。
 
-需要保留 2.x 的旧数据时，一并备份 `%LOCALAPPDATA%\AyanamiTaskManager`。备份工具必须启用“跳过重解析点/目录链接”，并明确排除
+`%LOCALAPPDATA%\AyanamiTaskManager` 里是随安装包重新分发的 Guide、docs、skills，不需要备份。要一并备份时，备份工具必须启用“跳过重解析点/目录链接”，并明确排除
 其中的 `current\`：它是指向安装根（`%LOCALAPPDATA%\AyanamiTaskManagerDesktop`）的 junction，不属于
-用户数据，跟随它会把整套程序文件重复计入备份。该目录里随安装包重新分发的 Guide、docs、skills 也不是恢复任务状态所必需的内容。
+用户数据，跟随它会把整套程序文件重复计入备份。
 
 不要手工把旧 `current\` 复制到新设备。
 

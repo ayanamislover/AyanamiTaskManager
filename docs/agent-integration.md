@@ -17,7 +17,7 @@ AyanamiTaskManager（ATM）把 Agent 的任务状态、进度、阻塞、记录�
 
 Claude Code 的注册由 ATM 调用 `claude` CLI 完成，ATM 不直接改写 `~/.claude.json`：该文件由 Claude Code 持有并高频整体重写，第三方读-改-写会丢失对方更新。找不到 CLI 时安装会以 `CLAUDE_CODE_CLI_NOT_FOUND` 失败，不会退化成直接改文件。由于规则与技能同 Desktop 共用，卸载其中一个客户端时，只要另一个仍装着 MCP，共用的规则和技能会被保留。
 
-已经接入过 ATM 的客户端，ATM 每次启动核对一次：2.x 写进去的旧入口（`--mcp-stdio`、`mcp-stdio.cjs`、`ayanami-task-manager-actions`、没有 `--profile` 的单入口、钉着旧版本目录的路径）改成 `atm-mcp.exe --profile core|memory`，缺的 Skill 补上；没接入过的客户端一个字节都不动，你自己改过的规则块和 Skill 也不动（要在设置里点「修复」才会换回 ATM 的版本）。Skill 的备份放在 skills 目录旁边的 `.atm-skill-backups\`（例如 `~/.codex/.atm-skill-backups`），每个 Skill 只留最近 5 份；2.x 留在 skills 目录里的 `atm-*.bak-*` 会被挪过去，免得 Agent 把旧备份当成又一个 Skill 加载。
+已经接入过 ATM 的客户端，ATM 每次启动核对一次：与应当写入的不一致的条目（例如钉着旧版本目录的路径）改成 `atm-mcp.exe --profile core|memory`，缺的 Skill 补上；没接入过的客户端一个字节都不动，你自己改过的规则块和 Skill 也不动（要在设置里点「修复」才会换回 ATM 的版本）。Skill 的备份放在 skills 目录旁边的 `.atm-skill-backups\`（例如 `~/.codex/.atm-skill-backups`），每个 Skill 只留最近 5 份。
 
 ATM 改 Codex 的 `config.toml` 时只动 `[mcp_servers.ayanami-task-manager-*]` 这几段：你自己的 server 和其他设置原样保留，包括表头后面的注释、引号键、`[[数组表]]`、多行字符串和行尾（CRLF 也照旧）；ATM 段里你写的注释也会留下。ATM 的条目如果是你写成别的形式的（`[mcp_servers]` 下的行内表 `ayanami-task-manager-core = { … }`、点分键 `ayanami-task-manager-core.command = …`，或顶层的 `mcp_servers.ayanami-task-manager-core.…`），修复时会换成上面那种段，不会重复定义。如果文件里有 ATM 认不出的写法（例如表头没闭合、多行字符串没结束），安装、修复、卸载会报 `CODEX_CONFIG_INVALID_TOML`；如果整个 `mcp_servers` 写成了一张行内表（`mcp_servers = { … }`）或数组表（`[[mcp_servers]]`），ATM 没法往里加自己的段，会报 `CODEX_CONFIG_UNSUPPORTED`；卸载只在里面有 ATM 的条目时才会这样。哪些条目是 ATM 的，按 TOML 解码后的键判断（与 Codex 用同一个解析器），你自己 server 的参数、注释里提到 ATM 的名字不算；ATM 的条目写成数组表 `[[mcp_servers.ayanami-task-manager-core]]`、env 写成裸键或字面串，也都按解析出的内容判断是否需要修复。每次改写之后 ATM 会把结果再解析一遍，核对你的内容一个值都没变，核对不过就不写。这两种情况下这次操作什么都不写（配置、规则文件、Skills 都不动），启动时也不会去改配置；把文件改成 `[mcp_servers.<名字>]` 段的写法后，在设置里点「修复」即可。
 
@@ -202,7 +202,7 @@ MCP 登记两个 Profile，共用同一个服务与数据库：
 
 ### 精确读取与长字段续读
 
-`atm_search` 会先处理公开精确标识，再进入全文搜索：WorkItem/Record 使用公开 key；Progress 与 Session 使用 `progress:<ULID>`、`session:<ULID>`；写操作可用 `op_id` 并按 `session` 收窄。`field_mask` 只返回点名字段；响应给出 continuation cursor 时，后续请求必须保持相同项目、实体、类型和字段集合。cursor 带库内密钥（不出库）算出的 HMAC-SHA256 校验值，绑定项目、实体、字段集合和字段内容摘要，篡改、跨实体复用或内容变化都会 fail closed；它用于损坏检测与作用域绑定，不是认证签名或授权凭据，访问权限仍由 Bearer token 决定。升级前拿到的旧游标报 `INVALID_CURSOR`（`reason: "FORMAT_RETIRED"`），去掉 cursor 从头读。
+`atm_search` 会先处理公开精确标识，再进入全文搜索：WorkItem/Record 使用公开 key；Progress 与 Session 使用 `progress:<ULID>`、`session:<ULID>`；写操作可用 `op_id` 并按 `session` 收窄。`field_mask` 只返回点名字段；响应给出 continuation cursor 时，后续请求必须保持相同项目、实体、类型和字段集合。cursor 带库内密钥（不出库）算出的 HMAC-SHA256 校验值，绑定项目、实体、字段集合和字段内容摘要，篡改、跨实体复用或内容变化都会 fail closed；它用于损坏检测与作用域绑定，不是认证签名或授权凭据，访问权限仍由 Bearer token 决定。
 
 ### MCP 与 REST 字段名
 

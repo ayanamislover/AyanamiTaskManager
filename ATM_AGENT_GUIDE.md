@@ -161,7 +161,6 @@ claude mcp add-json ayanami-task-manager-memory '{"command":"<atm-mcp.exe>","arg
 - `TARGET_CHANGED`：写入要落的目标（项目或会话）在发出后变了，照 `fix.call` 重新发起。
 - `RESULT_UNKNOWN`：桥发出了请求但没拿到结果（`committed: "unknown"`）。照 `fix.call` 原样重发，同一 `op_id` 已经执行过时会得到重放。
 - 整库恢复（灾备）不为恢复点之后的写入留墓碑：之前已经确认过的写入可能不在了，而且用同一 `op_id` 重发会被当作新写入执行。整库恢复之后，先读当前状态，确认要做的事还没做，再写。
-- 升级后旧游标报 `INVALID_CURSOR`（`reason: "FORMAT_RETIRED"`）：去掉 `cursor` 从头读。
 
 ## 共享知识
 

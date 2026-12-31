@@ -1,10 +1,10 @@
 # 数据模型边界
 
-3.0 只有一个库 `data\atm.sqlite`（位于 `%LOCALAPPDATA%\AyanamiTaskManager3`）：全局实体、各项目数据（以 `project_id` 区分）与知识表同库，表结构见 `apps/desktop/native/store/migrations/0001_schema_v1.sql`。每个项目与知识库各是一个范围，有独立的范围世代（`scope_generations`），按范围恢复时只换这一个范围的数据。2.x 的 Registry 库与每项目一个库的划分、outbox 与投影缓存在 3.0 都不存在。
+只有一个库 `data\atm.sqlite`（位于 `%LOCALAPPDATA%\AyanamiTaskManager3`）：全局实体、各项目数据（以 `project_id` 区分）与知识表同库，表结构见 `apps/desktop/native/store/migrations/0001_schema_v1.sql`。每个项目与知识库各是一个范围，有独立的范围世代（`scope_generations`），按范围恢复时只换这一个范围的数据。
 
 ## 全局
 
-`app_meta` 记录库身份、发布代际（generation）、实例纪元与全局序列；`projects`、`project_paths` 保存项目注册与路径，`quick_tasks`、`saved_views`、`settings`、`import_history`、`project_restore_requests` 是全局实体；`global_feed` 是只增不删的全局事件流，按范围恢复时只给备份点之后的行打上撤销标记。手机同步与派单的配置和账本（`sync_state`、`sync_processed`、`dispatch_runs`、`dispatch_requests` 等）、整库备份登记 `backups` 与 2.x 备份的只读登记 `legacy_backups` 也在这里。
+`app_meta` 记录库身份、发布代际（generation）、实例纪元与全局序列；`projects`、`project_paths` 保存项目注册与路径，`quick_tasks`、`saved_views`、`settings`、`import_history`、`project_restore_requests` 是全局实体；`global_feed` 是只增不删的全局事件流，按范围恢复时只给备份点之后的行打上撤销标记。手机同步与派单的配置和账本（`sync_state`、`sync_processed`、`dispatch_runs`、`dispatch_requests` 等）、整库备份登记 `backups` 也在这里。
 
 ## Project
 

@@ -175,11 +175,9 @@ The totals matter less than the rhythm: 693 work sessions spread across 348 agen
 
 ## Upgrading
 
-- **Where your data lives**: `%LOCALAPPDATA%\AyanamiTaskManager3`, with projects, shared knowledge and settings in one `data\atm.sqlite`. `%LOCALAPPDATA%\AyanamiTaskManager` holds the guide, documents and skills ATM syncs for agents, plus read-only data left by 2.x.
+- **Where your data lives**: `%LOCALAPPDATA%\AyanamiTaskManager3`, with projects, shared knowledge and settings in one `data\atm.sqlite`. `%LOCALAPPDATA%\AyanamiTaskManager` holds the guide, documents and skills ATM syncs for agents.
 - **How**: same as a first install — put `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` in one folder and run `atm-setup.exe`. The in-app **Update now** does not go online; it only reads `updates\` under the local data folder.
-- **Within 3.x**: your data carries over as is; a failed upgrade rolls back to the previous version.
-- **From 2.x**: install [v3.5.0](https://github.com/ayanamislover/AyanamiTaskManager/releases/tag/v3.5.0) first and open it once so it converts your data, then install the latest release. Later versions no longer convert 2.x data; they say so and leave it untouched.
-- **From 1.x**: install [v2.0.0](https://github.com/ayanamislover/AyanamiTaskManager/releases/tag/v2.0.0) first, then follow the 2.x step.
+- **From 3.x**: your data carries over as is; a failed upgrade rolls back to the previous version. Data from earlier versions is neither read nor changed.
 - **Agent configs need no changes**: just restart the clients after upgrading.
 
 ## Development
