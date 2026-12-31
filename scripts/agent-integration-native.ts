@@ -4,7 +4,7 @@
  *
  *   pnpm exec tsx scripts/agent-integration-native.ts
  *
- * - 合成家目录先放一份 2.x 的 Codex 配置（钉着 `app-2.4.0` 的宿主入口 + 一个别的 server），并建 `~/.kimi-code`。
+ * - 合成家目录先放一份过期的 Codex 配置（钉着 `app-3.0.0` 里的桥 + 一个别的 server），并建 `~/.kimi-code`。
  * - 开发布局不修复（`Gate` 关）：Codex 卡片显示待修；点「修复」后配置变成 `atm-mcp.exe --profile core|memory`，
  *   别的 server 留着，旁边有 `.bak-`，规则块与 Skills 装进合成家目录。
  * - 切换 memory profile：开发布局只记设置、不改客户端；再读一次开关是新值。
@@ -95,7 +95,7 @@ const codexCard = (page: Page) =>
     .locator(".atm-integration-card")
     .filter({ has: page.locator("header strong", { hasText: "Codex" }) });
 
-const CODEX_2X = [
+const CODEX_STALE = [
   'model = "gpt"',
   "",
   "[mcp_servers.other]",
@@ -103,8 +103,8 @@ const CODEX_2X = [
   "args = []",
   "",
   '[mcp_servers."ayanami-task-manager-core"]',
-  'command = "C:\\\\L\\\\app-2.4.0\\\\AyanamiTaskManager.exe"',
-  'args = ["--mcp-stdio", "--profile", "core"]',
+  'command = "C:\\\\L\\\\app-3.0.0\\\\resources\\\\atm-mcp.exe"',
+  'args = ["--profile", "core"]',
   "",
 ].join("\n");
 
@@ -117,7 +117,7 @@ async function run(): Promise<void> {
   mkdirSync(join(home, ".codex"), { recursive: true });
   mkdirSync(join(home, ".kimi-code"), { recursive: true });
   const codexConfig = join(home, ".codex", "config.toml");
-  writeFileSync(codexConfig, CODEX_2X);
+  writeFileSync(codexConfig, CODEX_STALE);
   const n = join(home, "Local", "AyanamiTaskManager3");
   const inherited = Object.fromEntries(
     Object.entries(process.env).filter(
@@ -136,8 +136,7 @@ async function run(): Promise<void> {
     },
     languageArg(),
   );
-  // Skills 的来源 `<L>\skills`：开发布局没有安装包，服务起来之后放一份仓库里的（启动前就建 `L` 会被当成
-  // 一个要转换的 2.x 根）。
+  // Skills 的来源 `<L>\skills`：开发布局没有安装包，放一份仓库里的。
   const l = join(home, "Local", "AyanamiTaskManager");
   const seedSkills = () =>
     spawnSync(
@@ -181,8 +180,8 @@ async function run(): Promise<void> {
           (await page.locator(".atm-integration-card").count()) === 4,
           String(await page.locator(".atm-integration-card").count()),
         );
-        // 开发布局不修复：2.x 的 Codex 配置原样，卡片待装。
-        check("开发布局不修复", readFileSync(codexConfig, "utf8") === CODEX_2X);
+        // 开发布局不修复：过期的 Codex 配置原样，卡片待修。
+        check("开发布局不修复", readFileSync(codexConfig, "utf8") === CODEX_STALE);
         const stdio = await page.evaluate(() =>
           (window as any).ayanamiDesktop.getMcpConfigs().then((c: any) => c.stdio as string),
         );
@@ -213,11 +212,11 @@ async function run(): Promise<void> {
         await delay(800);
         const after = readFileSync(codexConfig, "utf8");
         check(
-          "Codex 配置改成 3.0 形式，别的 server 留着",
+          "Codex 配置改过来，别的 server 留着",
           after.includes("[mcp_servers.other]") &&
             after.includes('[mcp_servers."ayanami-task-manager-memory"]') &&
             /atm-mcp\.exe/u.test(after) &&
-            !after.includes("app-2.4.0"),
+            !after.includes("app-3.0.0"),
           after,
         );
         const backups = readdirSync(join(home, ".codex")).filter((f) =>
@@ -226,7 +225,7 @@ async function run(): Promise<void> {
         check(
           "留了一份备份，内容是原来的",
           backups.length === 1 &&
-            readFileSync(join(home, ".codex", backups[0]!), "utf8") === CODEX_2X,
+            readFileSync(join(home, ".codex", backups[0]!), "utf8") === CODEX_STALE,
           backups.join(","),
         );
         check(

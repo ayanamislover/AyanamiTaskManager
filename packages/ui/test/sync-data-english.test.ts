@@ -4,7 +4,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AyanamiClient, DispatchStatus, SyncStatus } from "@ayanami-task/client";
 import { describe, expect, it, vi } from "vitest";
 import { DamagedDatabasePage } from "../src/features/damaged-database.js";
-import { LegacyDataPage } from "../src/features/legacy-data.js";
 import { DeletedBackupRecovery } from "../src/features/deleted-backup-recovery.js";
 import { DispatchPanel } from "../src/features/dispatch-panel.js";
 import { MobileSyncPanel } from "../src/features/mobile-sync-panel.js";
@@ -15,9 +14,9 @@ import { i18nFor, LanguageProvider, type LanguageState } from "../src/i18n/index
 import { CJK } from "./i18n-guard.js";
 
 /**
- * ADR-018 第 5 节「英文渲染不漏中文」：手机同步、派单、数据工具、只有 2.x 数据的说明页与坏库恢复页（第 5 批）在 `en` 下渲染。
+ * ADR-018 第 5 节「英文渲染不漏中文」：手机同步、派单、数据工具与坏库恢复页（第 5 批）在 `en` 下渲染。
  * 夹具带第 4 节清单里的异常状态：同步失败（带码与只有原话两种）、派单失败（带 `errorCode`）、请求账本丢过数据、
- * 导入警告、只有 2.x 数据、坏库恢复页（带一份不可用的备份、列不出备份）。服务端写下的中文原话
+ * 导入警告、坏库恢复页（带一份不可用的备份、列不出备份）。服务端写下的中文原话
  * 只允许出现在 `data-diagnostic` 详情区里。
  */
 const english: LanguageState = { preference: "en", resolved: "en", source: "preference" };
@@ -279,31 +278,6 @@ describe("data tools in English", () => {
     ]);
     expect(importWarnings({ warnings: ["旧应答"] }, en.t)).toEqual(["旧应答"]);
     expect(importWarnings(preview, i18nFor("zh-CN").t)[0]).toBe(preview.warnings[0]);
-  });
-
-  it("the page for a computer that only has 2.x data", () => {
-    const markup = render(
-      createElement(LegacyDataPage, {
-        source: {
-          state: "LEGACY_DATA",
-          reason: "2.x 的数据没有转换过",
-          version: "9.9.9",
-          dataDir: "C:/Users/u/AppData/Local/AyanamiTaskManager",
-        },
-        copy: async () => undefined,
-      }),
-    );
-    expectEnglish(markup);
-    for (const text of [
-      "The 2.x data needs converting first",
-      "Convert with ATM 9.9.9",
-      "Download the ATM 9.9.9 installer",
-      "Copy download link",
-      "Reason (as reported)",
-      "Old data folder",
-    ]) {
-      expect(markup).toContain(text);
-    }
   });
 
   it("damaged database page with an unusable backup and a listing failure", () => {

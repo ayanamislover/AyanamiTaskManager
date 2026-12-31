@@ -300,8 +300,6 @@ function startB(target: string): void {
     [
       "--n",
       join(root, "v3"),
-      "--legacy",
-      join(root, "legacy"),
       "--port",
       String(B_PORT),
       "--origin",

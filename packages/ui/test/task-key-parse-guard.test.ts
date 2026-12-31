@@ -99,11 +99,6 @@ export function keyShapes(files: Record<string, string>): string[] {
 /** `[文件, 那个字面量的原文, 理由]`：每条恰好命中一次。 */
 const ALLOWED: readonly (readonly [string, string, string])[] = [
   [
-    "packages/ui/src/task-sort.ts",
-    "/-T-(\\d+)$/u",
-    "排序回退：只在任务没有 localNo 时（2.x 数据形状）用；原生服务总给 localNo 与 site，带 `~` 的键不解析",
-  ],
-  [
     "packages/sync-protocol/src/keys.ts",
     "/^[A-Z][A-Z0-9_-]{0,31}-T-\\d{4,}$/",
     "手机协议的任务键校验：WI-06 / WI-13 的边界（规格 §2.11），在那边改",
@@ -218,7 +213,8 @@ describe("发行链路的 TS 不自己拼或切编号", () => {
 
   it("白名单按那一次放行：同一个文件里多出的一次、别的文件里同样的写法都会变红", () => {
     const twice = {
-      "packages/ui/src/task-sort.ts": "const a = /-T-(\\d+)$/u; const b = /-T-(\\d+)$/u;",
+      "packages/sync-protocol/src/keys.ts":
+        "const a = /^[A-Z][A-Z0-9_-]{0,31}-T-\\d{4,}$/; const b = /^[A-Z][A-Z0-9_-]{0,31}-T-\\d{4,}$/;",
     };
     expect(violations(twice).used[0]).toBe(2);
     const elsewhere = { "packages/ui/src/other.ts": "const a = /-T-(\\d+)$/u;" };

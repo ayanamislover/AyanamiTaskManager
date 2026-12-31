@@ -77,13 +77,6 @@ export type McpBridgeObservation = {
 
 /** 宿主里服务走到了哪一步。 */
 export type DataSourceState =
-  | {
-      /** 只有 2.x 的数据（ATM-D-806）：不服务、不动文件，要用户先装 `version` 转换一次。 */
-      state: "LEGACY_DATA";
-      reason: string;
-      version: string;
-      dataDir: string;
-    }
   | { state: "STARTING" | "SERVING" | "UNAVAILABLE" }
   | {
       /** 已发布的库读不出（W8f-3）：不服务、不动文件，等用户退出后运行 `command`（atm.exe 的完整路径）。 */

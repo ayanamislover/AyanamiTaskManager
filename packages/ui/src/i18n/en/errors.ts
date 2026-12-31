@@ -90,8 +90,6 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
     "A project code must start with an uppercase letter and use 2–12 uppercase letters, digits, or hyphens.",
   EXCHANGE_SOURCE_NOT_FOUND: "The file to import or export wasn't found.",
   EXPORT_FILE_MISSING: "That file is no longer in the export folder.",
-  PACKAGE_FROM_2X:
-    "This package was exported by 2.x, which this version can't read. Import it with ATM 3.5.0, then export it again from there.",
   KNOWLEDGE_ARCHIVED: "Archived entries can't be edited. Restore the entry first.",
   FIELD_REQUIRED: (field) => `Missing value: ${fieldLabel(field)}`,
   FIELD_TOO_LONG: (field) => `Too long: ${fieldLabel(field)}`,
@@ -204,7 +202,6 @@ const code: ErrorTexts = {
   AGENT_GUIDE_MISSING: say("The agent guide is missing. Repair or reinstall ATM."),
   AGENT_SKILLS_MISSING: say("ATM's skills are missing. Repair or reinstall ATM."),
   AGENT_SKILL_MISSING: say("A skill file is missing. Repair or reinstall ATM."),
-  ATOMIC_BEGIN_REQUIRES_EXISTING_PROJECT: say("That project doesn't exist yet."),
   BACKUP_FILE_MISSING: say("The backup file is missing."),
   BACKUP_HASH_MISMATCH: say("The backup file doesn't match its checksum. It may be damaged."),
   BACKUP_INTEGRITY_FAILED: say("The file failed its integrity check. Nothing was imported."),
@@ -540,7 +537,6 @@ export const errors: Messages<typeof zh> = {
       "ATM's block in the global rules was edited by hand. Click Repair (it is backed up first).",
     AGENT_RULE_NEEDS_EXPLICIT_UPDATE: "The global rules have a new version. Click Update.",
     LANGUAGE_SAVE_FAILED: "The interface language wasn't saved. Try again later.",
-    LEGACY_DATA_ONLY: "This computer only has 2.x data. Convert it with ATM 3.5.0 first.",
     ATM_BRIDGE_FAILED: "The desktop app couldn't complete this request. Try again later.",
   },
   importWarning: {

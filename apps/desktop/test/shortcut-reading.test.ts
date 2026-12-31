@@ -29,7 +29,6 @@ describe("快捷方式的读写不受系统代码页限制", () => {
     expect(text).toContain("[MarshalAs(UnmanagedType.LPWStr)] string file);\n}");
     const drill = readFileSync(join(scriptsDir, "install-drill.ts"), "utf8");
     expect(drill).toContain("readShortcut(path)");
-    expect(drill).toContain('writeShortcut(join(dir, "AyanamiTaskManager.lnk"), {');
   });
 
   it("阳性对照：原来的写法认得出", () => {

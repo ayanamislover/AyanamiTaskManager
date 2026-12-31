@@ -30,11 +30,11 @@ describe("发布验收的同名进程诊断", () => {
     ).toEqual([]);
   });
 
-  it("失败信息必须给出 PID，并指出同名的多半是 MCP stdio 桥", () => {
+  it("失败信息必须给出 PID 和怎么处理", () => {
     const detail = describeAppProcesses(parseTasklistCsv(tasklistOutput));
     expect(detail).toContain("972");
     expect(detail).toContain("46664");
-    expect(detail).toContain("MCP stdio");
+    expect(detail).toContain("从托盘退出 ATM");
     expect(describeAppProcesses([])).toBe("");
   });
 

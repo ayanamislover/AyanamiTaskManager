@@ -1,15 +1,14 @@
 /**
- * 升版本号 → 十阶段流水线 → 核对 CI 结论 → 安装（首次安装 / 3.x 更新）→ 对运行实例实测。
+ * 升版本号 → 十阶段流水线 → 核对 CI 结论 → 安装（首次安装 / 更新）→ 对运行实例实测。
  *
  * 装机前先看这个提交在 GitHub 上的 verify 绿没绿：本机流水线不跑 cargo test --workspace，Rust 用例红了它
  * 看不出来（v3.5.0 就是在 verify 红着的时候装上并发布的）。升版提交是这里现建的，还没有 CI 结论，所以发新版
  * 分两步：先 --skip-install 出产物，推送、开 PR、等 verify 变绿，再 --resume 沿用同一份产物装上。
  *
- * 3.x 起不再清场：distribution-smoke 的安装验收写真实的卸载项、开始菜单与任务计划程序，只在
+ * 不清场：distribution-smoke 的安装验收写真实的卸载项、开始菜单与任务计划程序，只在
  * 声明了 ATM_DISTRIBUTION_CLEAN_MACHINE=1 的干净机器上跑（distribution-installed.ts）；本机
- * 永远跳过它，也就没有理由先卸掉用户的安装。已有的 3.x 原样保留：投递进本地更新源（N\updates），
- * 由安装根里的 setup --update 装上——和用户点「立即更新」是同一条路。3.0 之前的安装（Electron 1.x、2.x）
- * 装不了这一版，开跑前就拒绝：先装 3.5.0（ATM-D-806）。
+ * 永远跳过它，也就没有理由先卸掉用户的安装。已有的安装原样保留：投递进本地更新源（N\updates），
+ * 由安装根里的 setup --update 装上——和用户点「立即更新」是同一条路。
  * 这样装出来的候选没有 INSTALLED 层：最后对运行实例的实测只写 output/release-and-install.json，
  * GitHub 发布入口会拒绝这种候选。要签发稳定版，得在干净机器上跑一轮带安装验收的全量发布。
  *
@@ -42,7 +41,6 @@ import {
   assertReleaseChecklistIsDynamic,
   bumpVersion,
   findVersionLeftovers,
-  isV3,
   VERSIONED_FILES,
 } from "./version-sites.js";
 import { withLanguage } from "./language-env.js";
@@ -110,30 +108,13 @@ const packageJsonPath = join(root, "package.json");
 const currentVersion = JSON.parse(readFileSync(packageJsonPath, "utf8")).version as string;
 const target = value("version") ?? currentVersion;
 
-// 3.x 的升级与保活都按主版本认 3.x：版本号不是 3.x 的候选装上去会被当成 2.x。
-if (!isV3(target)) throw new Error(`TARGET_NOT_V3: ${target}（3.x 的发布链只发 3.x）`);
-
 const localAppData = process.env.LOCALAPPDATA;
 if (!localAppData) throw new Error("LOCALAPPDATA_MISSING");
 const installRoot = join(localAppData, "AyanamiTaskManagerDesktop");
-/** 3.0 根 N：运行文件、lifecycle 日志与本地更新源都在这里（安装出来的应用用产品默认的根）。 */
+/** 数据根 N：运行文件、lifecycle 日志与本地更新源都在这里（安装出来的应用用产品默认的根）。 */
 const v3Root = join(localAppData, "AyanamiTaskManager3");
 
-/** 机器上现有的安装：`v3`（app.json 的 current 主版本 ≥ 3）、`older`（2.x 与 Electron 1.x）、`none`。 */
-function existingInstall(): "v3" | "older" | "none" {
-  const pointer = join(installRoot, "app.json");
-  if (existsSync(pointer)) {
-    const current = (JSON.parse(readFileSync(pointer, "utf8")) as { current?: unknown }).current;
-    return typeof current === "string" && isV3(current) ? "v3" : "older";
-  }
-  return existsSync(join(installRoot, "Update.exe")) ? "older" : "none";
-}
-const existing = existingInstall();
-// setup 自己也会拒绝（setup/src/legacy.rs）；这里在升版提交与跑流水线之前就说，免得留下一个白升的版本号。
-if (existing === "older" && !flag("skip-install"))
-  throw new Error(
-    "OLDER_INSTALL: 机器上装的是 3.0 之前的版本，这一版不能直接装上去。先安装 3.5.0 并打开一次，再运行这个脚本；只要产物就加 --skip-install。",
-  );
+const installed = existsSync(join(installRoot, "app.json"));
 
 // 升版提交还没有 CI 结论，跑完整条流水线也装不了：开跑前就说，不要等到最后。
 if (target !== currentVersion && !flag("skip-install") && !flag("allow-red-ci"))
@@ -167,7 +148,7 @@ if (target !== currentVersion) {
   process.stdout.write(`  发布准备已提交到 clean HEAD：${releaseHead}\n`);
 }
 
-if (existing === "v3") step(`机器上已有 3.x：保留，最后更新到 ${target}`);
+if (installed) step(`机器上已有安装：保留，最后更新到 ${target}`);
 
 const releaseFingerprint = await computeReleaseFingerprint(root);
 
@@ -237,8 +218,8 @@ if (flag("allow-red-ci")) {
 }
 
 const feed = updateFeedDir(v3Root);
-if (existing === "v3") {
-  // 已经装着 3.x：投递进本地更新源，让安装根里的 setup 按更新事务装上（停当前实例、
+if (installed) {
+  // 已经装着：投递进本地更新源，让安装根里的 setup 按更新事务装上（停当前实例、
   // 切换、带窗口启动新版本、失败自动撤回）——和用户点「立即更新」走的是同一条路。
   step("投递到本地更新源（N\\updates）并更新");
   const delivered = deliverUpdate(feed, join(root, "release"), target);
@@ -259,7 +240,7 @@ const pointer = JSON.parse(readFileSync(join(installRoot, "app.json"), "utf8")) 
   current?: string;
 };
 if (pointer.current !== target) throw new Error(`INSTALLED_VERSION_MISMATCH: ${pointer.current}`);
-// 投递是一次性的：装好之后连同 Squirrel 时代的 RELEASES / nupkg 一起清掉（宿主下次检查也会清）。
+// 投递是一次性的：装好之后清掉（宿主下次检查也会清）。
 const consumed = pruneConsumedFeed(feed, target);
 if (consumed.length > 0) process.stdout.write(`  清理本地更新源 ${consumed.length} 个已消费文件\n`);
 
@@ -347,7 +328,7 @@ const summary = {
   candidateSha256: candidate.candidateSha256,
   version: target,
   gitHead: candidate.gitHead,
-  installPath: existing === "v3" ? "updated" : "installed",
+  installPath: installed ? "updated" : "installed",
   setupSha256: candidate.artifacts.setup.sha256,
   packageSha256: candidate.artifacts.package.sha256,
   manifestSha256: candidate.artifacts.manifest.sha256,

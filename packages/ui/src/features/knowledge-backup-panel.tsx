@@ -32,17 +32,15 @@ export function KnowledgeBackupPanel({
     },
   });
   const restore = useMutation({
-    // 只恢复知识库：3.0 的备份是整库的，要指明范围（2.0 忽略这个请求体）。
+    // 只恢复知识库：备份是整库的，要指明范围。
     mutationFn: (id: string) => client.backups.restore(id, { scope: "KNOWLEDGE" }),
     onSuccess: async () => {
       await queryClient.invalidateQueries();
       notify(t.restored);
     },
   });
-  // 2.0 的知识库备份是 KNOWLEDGE；3.0 的备份是整库的（STORE），知识库在里面，按知识库范围恢复（peer W5 r2）。
-  const knowledgeBackups = (backups.data ?? []).filter(
-    (backup) => backup.scope === "KNOWLEDGE" || backup.scope === "STORE",
-  );
+  // 备份是整库的，知识库在里面，按知识库范围恢复（peer W5 r2）。
+  const knowledgeBackups = backups.data ?? [];
   return (
     <section className="atm-panel" data-testid="knowledge-backup-panel">
       <MutationErrorAlert errors={[create.error, restore.error]} />

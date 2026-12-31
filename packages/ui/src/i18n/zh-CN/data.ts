@@ -75,24 +75,11 @@ export const data = {
       warning: (text: string) => `注意：${text}`,
     },
   },
-  /** 只有 2.x 数据的说明页（ATM-D-806）。`version` 是最后一个能转换的版本，宿主给。 */
-  legacyData: {
-    title: "需要先转换 2.x 的数据",
-    description:
-      "这台电脑上只有 2.x 的数据，这个版本不能转换它。旧数据没有改动；转换之前 Agent 暂时连不上。",
-    convert: (version: string) => `用 ATM ${version} 转换`,
-    stepInstall: (version: string) => `下载 ATM ${version} 的安装包并运行，它会先关掉现在的 ATM。`,
-    stepOpen: (version: string) => `打开 ATM ${version}，等它转换完、看到原来的项目。`,
-    stepUpgrade: "再安装这个版本。",
-    copyLabel: "下载地址",
-    copy: "复制下载地址",
-    dataDir: "旧数据目录",
-  },
   /** 坏库恢复页（W8f-3）。 */
   damaged: {
     title: "数据库读不出，需要从备份恢复",
     description:
-      "ATM 这次没能打开 3.0 的数据库。为了不丢数据，ATM 没有改动它，也没有新建空库；恢复之前 Agent 暂时连不上。",
+      "ATM 这次没能打开数据库。为了不丢数据，ATM 没有改动它，也没有新建空库；恢复之前 Agent 暂时连不上。",
     restore: "从备份恢复",
     stepQuit: "从托盘菜单选「完全退出」，关掉 ATM。恢复时 ATM 不能开着。",
     stepQuitMac: "从菜单栏的 ATM 图标退出 ATM。恢复时 ATM 不能开着。",

@@ -15,7 +15,6 @@ describe("随包 Agent 文档的契约", () => {
     expect(integration).toContain("allow_project_create: true");
     expect(integration).toContain("### begin 的幂等");
     expect(integration).toContain("`IDEMPOTENCY_CONFLICT`");
-    expect(integration).not.toContain("ATOMIC_BEGIN_REQUIRES_EXISTING_PROJECT");
     expect(integration).not.toContain("若项目未注册，先由用户确认是否创建");
     expect(integration).toContain("拆成多个可独立完成和验收的子 WorkItem");
     expect(guide).toContain("拆成可以独立完成和验收的子任务");

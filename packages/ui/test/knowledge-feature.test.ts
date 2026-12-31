@@ -200,7 +200,7 @@ describe("Knowledge feature", () => {
         createElement(KnowledgeBackupPanel, { client: client(), notify: vi.fn() }),
       ),
     );
-    // peer W5 r2：3.0 的备份是整库的（STORE），按知识库范围恢复；文案对 2.0、3.0 都成立。
+    // peer W5 r2：备份是整库的（STORE），按知识库范围恢复。
     // 种类按 `backupKindLabel` 出叫法：不显示原始枚举，没有种类时不冒充「手动备份」。
     expect(markup).toContain("整库备份 · 每日备份 · 4.0 KB");
     expect(markup).toContain("整库备份 · 恢复前的备份 · 1.0 KB");
@@ -220,7 +220,7 @@ describe("Knowledge feature", () => {
       [
         {
           id: "backup-1",
-          scope: "KNOWLEDGE",
+          scope: "STORE",
           reason: "MANUAL",
           sizeBytes: 2048,
           createdAt: "2026-09-14T00:00:00.000Z",
@@ -243,7 +243,7 @@ describe("Knowledge feature", () => {
       join(process.cwd(), "packages", "ui", "src", "features", "knowledge-backup-panel.tsx"),
       "utf8",
     );
-    expect(backupSource).toContain('scope === "KNOWLEDGE"');
+    expect(backupSource).toContain('scope: "KNOWLEDGE"');
     expect(backupSource).toContain("createKnowledge");
     expect(backupSource).toContain("t.showAll");
   });

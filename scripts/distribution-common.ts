@@ -32,7 +32,7 @@ export const packageVersion = (
 const localAppData = process.env.LOCALAPPDATA;
 if (!localAppData) throw new Error("LOCALAPPDATA_MISSING");
 export const localAppDataRoot = resolve(localAppData);
-/** 产品默认的三个根：L（Agent 文档与 2.x 的旧数据）、3.0 根 N、安装根。 */
+/** 产品默认的三个根：L（共享的 Agent 文档）、数据根 N、安装根。 */
 export const realL = join(localAppDataRoot, "AyanamiTaskManager");
 export const realN = join(localAppDataRoot, "AyanamiTaskManager3");
 export const installRoot = join(localAppDataRoot, "AyanamiTaskManagerDesktop");

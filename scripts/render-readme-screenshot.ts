@@ -139,8 +139,6 @@ try {
     [
       "--n",
       join(dataDir, "v3"),
-      "--legacy",
-      join(dataDir, "legacy"),
       "--port",
       String(CORE_PORT),
       "--origin",

@@ -31,11 +31,6 @@ export const samples: SamplesOf<typeof zh> = {
       warning: [["The file has no headings."]],
     },
   },
-  legacyData: {
-    convert: [["9.9.9"]],
-    stepInstall: [["9.9.9"]],
-    stepOpen: [["9.9.9"]],
-  },
   damaged: {
     listFailed: [["io: Access is denied."]],
   },

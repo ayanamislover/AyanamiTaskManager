@@ -56,10 +56,6 @@ describe("对账处置（ATM-T-1193）", () => {
       expect(ops(item({ classification }))).toEqual([]);
   });
 
-  it("没有版本号（2.x 响应）就不给按钮，处置不能猜 expected_version", () => {
-    expect(ops(item({ version: undefined }))).toEqual([]);
-  });
-
   it("patch 带版本；取消必须写原因，只有空白也不行", () => {
     expect(reconcilePatchItem(item(), "release")).toEqual({
       taskKey: "ATM-T-0007",
