@@ -586,8 +586,6 @@ pub enum Withdrawal {
     Kept(&'static str),
     /// 登记行已删，目录留在隔离区，下次 [`create_backup`] / [`prune_backup`] 时清理。
     CleanupPending,
-    /// 存储出错，状态见隔离区（下次清理会按登记行把目录放回或删掉）。
-    Failed(String),
 }
 
 impl Withdrawal {
@@ -596,7 +594,6 @@ impl Withdrawal {
             Withdrawal::Withdrawn => "WITHDRAWN",
             Withdrawal::Kept(_) => "KEPT",
             Withdrawal::CleanupPending => "CLEANUP_PENDING",
-            Withdrawal::Failed(_) => "FAILED",
         }
     }
 }

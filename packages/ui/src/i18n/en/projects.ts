@@ -65,7 +65,7 @@ export const projects: Messages<typeof zh> = {
         one: "# agent restore request is waiting for your approval",
         other: "# agent restore requests are waiting for your approval",
       }),
-    hint: "Projects are backed up before they go to the Trash; restored ones return to the list",
+    hint: "Restored projects return to the list",
     pendingBadge: (count) => `${count} to approve`,
     loadFailed: "Couldn't read the Trash.",
     refreshFailed: "Couldn't refresh the Trash; showing the last loaded content.",

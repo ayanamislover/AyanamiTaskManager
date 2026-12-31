@@ -55,7 +55,7 @@ export const projects = {
     heading: (count: number | null) => `垃圾箱（${count ?? "—"}）`,
     unreadable: "垃圾箱没能读出来",
     pendingRequests: (count: number) => `${count} 个 Agent 恢复请求等待你授权`,
-    hint: "移入垃圾箱前已自动备份；恢复后回到项目列表",
+    hint: "恢复后回到项目列表",
     pendingBadge: (count: number) => `${count} 待授权`,
     loadFailed: "垃圾箱没能读出来。",
     refreshFailed: "垃圾箱刷新失败，下面是上次读到的内容。",

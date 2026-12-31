@@ -209,7 +209,6 @@ impl Service {
     pub(crate) fn note_withdrawal(&self, id: &str, outcome: Withdrawal) {
         let reason = match &outcome {
             Withdrawal::Kept(why) => Some((*why).to_string()),
-            Withdrawal::Failed(e) => Some(e.chars().take(200).collect()),
             _ => None,
         };
         let mut log = self.withdrawals.lock().unwrap_or_else(|e| e.into_inner());

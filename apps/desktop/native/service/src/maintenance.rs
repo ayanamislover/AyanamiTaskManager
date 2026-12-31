@@ -141,7 +141,7 @@ impl Service {
     }
 
     /// 刚做完一份 `kind` 备份之后按策略修剪这一种（2.x 每做一份备份都按原因修剪，backup-maintenance:276）。
-    /// 与 2.x 一样不看 `enabled`；出错不影响已经做好的备份与已经提交的操作，只留在撤回诊断里。
+    /// 与 2.x 一样不看 `enabled`；出错不影响已经做好的备份与已经提交的操作。
     pub(crate) fn prune_after(&self, kind: &str, at: &str) {
         if let Ok(policy) = self.store().read(crate::settings::stored_backup_policy) {
             self.prune_retention(Some(kind), &policy, at, &mut Vec::new());
@@ -199,10 +199,6 @@ impl Service {
                 Ok(Withdrawal::Withdrawn | Withdrawal::CleanupPending) => pruned += 1,
                 Ok(outcome @ Withdrawal::Kept(_)) => {
                     kept += 1;
-                    self.note_withdrawal(&id, outcome);
-                }
-                Ok(outcome @ Withdrawal::Failed(_)) => {
-                    errors.push(format!("PRUNE {}: failed", id));
                     self.note_withdrawal(&id, outcome);
                 }
                 Err(e) => errors.push(format!("PRUNE {}: {e}", id)),

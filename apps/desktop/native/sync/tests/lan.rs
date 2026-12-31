@@ -11,6 +11,7 @@ use std::time::Duration;
 use atm_domain::error::ErrorCode;
 use atm_domain::work::Operation;
 use atm_lan_relay::{Relay, Server, bind};
+use atm_service::project::Transition;
 use atm_service::work::{PatchItem, Target};
 use atm_sync::desk_admin::DeskAdmin;
 use atm_sync::errors::Failure;
@@ -429,10 +430,9 @@ fn a_project_with_the_same_code_on_both_is_reported_and_joins_once_the_local_one
         m.sync_now(&user()).unwrap();
     }
 
-    // 移入垃圾箱（测试世界没有备份目录，走不了生命周期入口，直接改库），再永久删除。
-    rusqlite::Connection::open(mac.dir.join("atm.sqlite"))
-        .unwrap()
-        .execute("UPDATE projects SET lifecycle = 'TRASHED'", [])
+    // 移入垃圾箱，再永久删除。
+    mac.service
+        .set_lifecycle(&user(), "PA", Transition::Trash, "trash")
         .unwrap();
     m.sync_now(&user()).unwrap();
     assert_eq!(skipped(&m)[0]["code"], "PA", "the code is still taken");

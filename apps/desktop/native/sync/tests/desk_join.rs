@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use atm_domain::error::ErrorCode;
 use atm_domain::work::Operation;
+use atm_service::project::Transition;
 use atm_service::work::{PatchItem, Target};
 use atm_sync::desk_admin::{DeskAdmin, DeskAdminOptions};
 use atm_sync::errors::Failure;
@@ -412,11 +413,11 @@ fn a_synced_project_cannot_be_purged_and_a_purged_one_is_not_rebuilt() {
     let joined = db.join(&user(), &code, None).unwrap();
     assert_eq!(joined["projects"], serde_json::json!(["PA"]), "{joined}");
     assert_eq!(skipped(&joined), ["PB SAME_ID_LOCAL"]);
-    // 移入垃圾箱（测试世界没有备份目录，走不了生命周期入口，直接改库）。
-    rusqlite::Connection::open(b.dir.join("atm.sqlite"))
-        .unwrap()
-        .execute("UPDATE projects SET lifecycle = 'TRASHED'", [])
-        .unwrap();
+    for p in ["PA", "PB"] {
+        b.service
+            .set_lifecycle(&user(), p, Transition::Trash, &format!("trash-{p}"))
+            .unwrap();
+    }
     let version = |p: &str| {
         scalar(
             &b,

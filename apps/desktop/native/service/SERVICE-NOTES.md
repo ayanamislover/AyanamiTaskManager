@@ -340,7 +340,7 @@ brief 是 camelCase 载荷，列表、搜索、精确读取是 snake_case；W4 �
 | 项目代码              | 照搬 2.x `allocateProjectCode`（驼峰拆词、短尾词、首字母、单词前 6 位、数字后缀到 9999、兜底 `AYT-nnnn`）；显式代码先转大写再校验                                                                                                               | 04 L-012                                            |
 | project.create 的幂等 | 调用索引 `(USER 或 AGENT, principal, project.create, op_id)`，回执落在新项目范围、带它的初始世代；没有 op_id 不幂等                                                                                                                             | 10 A3                                               |
 | 生命周期迁移表        | archive：ACTIVE→ARCHIVED，ARCHIVED 幂等，TRASHED 冲突；unarchive：ARCHIVED→ACTIVE，ACTIVE 幂等，TRASHED 冲突（用 untrash）；trash：ACTIVE / ARCHIVED→TRASHED，TRASHED 幂等；untrash：TRASHED→ACTIVE，ACTIVE 幂等，ARCHIVED 冲突（用 unarchive） | 04 L-002；冲突是 409 而不是 2.x 碰巧的 503（LF-04） |
-| PRE\_\* 备份          | 先读当前生命周期，确实要迁移才备份（整库，`create_backup`），在写事务之外；备份失败 `INTERNAL_ERROR`（`backup_kind`），生命周期不变；已在目标上的请求不备份                                                                                     | 04 L-002：备份失败不改状态                          |
+| 生命周期与备份        | 归档、进垃圾箱都能撤回，是一次普通写入，不做备份。永久删除之前先做 `PRE_TRASH`（整库，`atm_store::purge::purge_project`，与删除同一把附件锁），做不成就不删                                                                                     | ATM-T-1382                                          |
 | 生命周期事件          | 沿用 2.x 的全局事件名：`project.archived`、`project.trashed`、回到 ACTIVE 一律 `project.restored`；`projects.version` +1                                                                                                                        | 2.x `setProjectLifecycle`                           |
 | 恢复请求              | 续上时累加次数并把 requested_by / source_cwd 改成最后一次的值；只有第一次登记记 `project.restore_requested`；决定记 `project.restore_approved` / `_rejected`；untrash 与批准都结掉 PENDING                                                      | 04 L-004～L-006                                     |
 | 垃圾箱项目的写入      | 写入流水线在重放判定之后、session 检查之前查生命周期，TRASHED 报 `PROJECT_DB_UNAVAILABLE`（retryable:false，recovery `restore_project`）；生命周期操作与恢复请求的决定自己判定                                                                  | 04 L-008；已提交的请求照样拿回原回执                |
@@ -538,12 +538,10 @@ Agent 视图，否则给管理视图。
 
 ## 阶段评审修订（W2h4，codex W2 r1）
 
-W2 第一轮独立评审（`output/peer-atm3-w2-r1.md`）的五条 P1 与三条 P2 都在本阶段关闭：
+W2 第一轮独立评审（`output/peer-atm3-w2-r1.md`）的五条 P1 与三条 P2 都在本阶段关闭（P1-02 生命周期前的备份已由 ATM-T-1382 去掉）：
 
 - **P1-01 Unicode 切片**：`search` 判断 `op:` 前缀改用 `str::get`，`begin` 的「你是不是要找」按字符取前两个；全库扫过其余
   动态字符串切片（都只作用在已确认是 ASCII 的串上）。用例覆盖 ASCII、汉字、混排、二字节、四字节。
-- **P1-02 生命周期的 PRE\_\* 备份**：先不带备份走一趟流水线（重放、冲突、已在目标上直接出结果），确认是新迁移才备份、再写
-  第二趟；并发抢先时撤回没用上的备份（`atm_store::backup::discard_backup`，尽力而为：撤回失败只多留一份有效备份，不把已有结果改报成错误）。测试钩子 `with_backup_hook` 模拟抢先。
 - **P1-03 知识库首写**：写入流水线加 `prepare` 步骤，在世代屏障之前、同一事务里建知识库身份与世代；失败与其余写入一起回滚。
   身份在请求读到之后被并发建立时（`SCOPE_MOVED`）按新身份再写一次。
 - **P1-04 review_request 的 R2**：成功请求把 Review 任务的领取转给发起者并续租，只动领取两列，不加 version。
@@ -574,15 +572,12 @@ W2 第一轮独立评审（`output/peer-atm3-w2-r1.md`）的五条 P1 与三条 
 
 ## 阶段评审修订（W2h5，codex W2 r2）
 
-W2 第二轮独立评审（`output/peer-atm3-w2-r2.md`）的三条 P1 与 P2-01：
+W2 第二轮独立评审（`output/peer-atm3-w2-r2.md`）的三条 P1 与 P2-01（P1-01 生命周期跨恢复随两趟写入一起去掉了，ATM-T-1382）：
 
-- **P1-01 生命周期跨恢复**：`set_lifecycle` 进来时读一次项目范围世代，两趟（以及版本变化后的重做）都带着它作
-  `expected_generation`。两趟之间项目被恢复过就报 `SCOPE_RESTORED`（带新旧世代），不采纳恢复后的世代继续迁移；
-  重放与「被恢复撤销」的裁决在世代检查之前，照旧优先。
-- **P1-02 撤回**：`discard_backup` 持附件锁（与恢复的选中、校验、固定串行），只删没固定、没有恢复引用的备份（条件写在
+- **P1-02 撤回**（现在只有保留策略用，`prune_backup`）：持附件锁（与恢复的选中、校验、固定串行），只删固定已到期、没有恢复引用的备份（条件写在
   DELETE 里）；目录先改名进 `<备份根>/.withdrawn/` 再删行——挪不动（文件被占用）就整份保留，删行没成就放回，删行后目录删不掉
   留在隔离区。隔离区在下次备份、撤回、恢复时按登记行归位或删除。备份在登记之前失败也不留目录。结果
-  （`WITHDRAWN` / `KEPT` 带原因 / `CLEANUP_PENDING` / `FAILED`）记在服务里最近 16 条，`list_backups` 的 `withdrawals` 返回，
+  （`KEPT` 带原因）记在服务里最近 16 条，`list_backups` 的 `withdrawals` 返回，
   连同隔离区里待清的数目。
 - **P1-03 `metrics.read`**：`metrics_read(principal, project, task_key)` 只读已存的项目最新指标与任务基线 / 指标，不调 git、不写、
   不排后台扫描；没有数据是 `available:false, reason:NO_DATA`，不是错误。采集与刷新仍在 W5。
