@@ -5,12 +5,10 @@
 
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::work::{Operation, Status};
-use atm_service::fp::{self, JsValue};
 use atm_service::work::{
     CreateItem, EditFields, ExpectedFields, NewChecklist, PatchItem, Target, VerifyAndComplete,
 };
 use atm_service::write::Written;
-use rusqlite::params;
 use serde_json::{Value, json};
 
 mod support;
@@ -1478,62 +1476,6 @@ fn replay_adds_nothing() {
     let e = w
         .svc
         .patch_work_items(&agent(), &target, vec![p(&k, Operation::Verify)])
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::IDEMPOTENCY_CONFLICT);
-}
-
-/// 转换来的 2.x 回执（kernel-v1）：同一个请求按 2.x 的 normalizedInput 重建后相同 → REPLAY。
-/// 期望的 2.x 形状在这里独立手写，不经过服务的重建函数。
-#[test]
-fn a_converted_2x_patch_receipt_replays() {
-    let w = world("v1-replay");
-    let k = w.task("A");
-    let legacy = JsValue::Array(vec![JsValue::object([
-        ("taskKey", JsValue::str(k.as_str())),
-        ("expectedVersion", JsValue::Number(1.0)),
-        ("takeoverStale", JsValue::Bool(false)),
-        ("operation", JsValue::str("block")),
-        ("blockedReason", JsValue::str("等 CI")),
-    ])]);
-    let fingerprint = fp::kernel_v1(&legacy).unwrap();
-    let fp2 = fingerprint.clone();
-    w.svc
-        .store()
-        .write(move |tx| {
-            tx.execute(
-                "INSERT INTO idempotency_receipts (scope_kind, scope_id, ns_kind, ns_id, op_id, legacy_key, legacy_class,
-                     actor_session_id, operation, fp_v, fp_family, fingerprint, receipt_json, scope_generation, created_at)
-                 VALUES ('PROJECT', 'PA', 'SESSION', 'S1', 'old-op', 'S1:old-op', 'AGENT', 'S1', 'work.patch.batch', 1,
-                         'kernel-v1', ?1, '{\"items\":[],\"sequence\":7}', 1, ?2)",
-                params![fp2, T0],
-            )
-        })
-        .map_err(|e| format!("{e:?}"))
-        .unwrap();
-    let before = w.snapshot();
-    let item = PatchItem {
-        blocked_reason: Some(" 等 CI ".into()),
-        ..p(&k, Operation::Block).version(1)
-    };
-    let r = w
-        .svc
-        .patch_work_items(
-            &agent(),
-            &Target::new("PA", Some("S1"), "old-op"),
-            vec![item],
-        )
-        .unwrap();
-    assert!(r.replayed);
-    assert_eq!(r.result["sequence"], 7);
-    assert_eq!(w.snapshot(), before);
-    // 3.0 的新语义（省略版本）在 2.x 里没有对应的请求：不是同一请求。
-    let e = w
-        .svc
-        .patch_work_items(
-            &agent(),
-            &Target::new("PA", Some("S1"), "old-op"),
-            vec![block(&k, "等 CI")],
-        )
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::IDEMPOTENCY_CONFLICT);
 }

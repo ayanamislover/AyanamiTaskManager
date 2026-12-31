@@ -7,14 +7,11 @@
 //!
 //! 回执只存 `knowledge-receipt-v2 {id, revisionId, version, archived}`；返回前按不可变修订展开，version 与 archived 取
 //! 回执里当时的值（L-107），所以重放拿到的是原修订与原版本号，不是今天的 head。
-//!
-//! 转换来的 2.x 回执按 knowledge-v1 比对（A2）：payload 照 2.x 的 zod 输出键序拼，`JSON.stringify` 后哈希。
 
-use crate::fp::JsValue;
 use crate::project::{db, dom_read_error, invalid};
 use crate::receipts::ReceiptScope;
 use crate::write::{
-    Author, Family, FpInput, Prepare, Rebind, Service, SessionRef, WriteRequest, Written, internal,
+    FpInput, Prepare, Rebind, Service, SessionRef, WriteRequest, Written, internal,
 };
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
@@ -183,7 +180,7 @@ fn source_ref(s: &SourceRef) -> Result<SourceRef, DomainError> {
     Ok(r)
 }
 
-/// 内容的 JSON，键序照 2.x zod 的 shape（快照与 knowledge-v1 指纹都用它）。
+/// 内容的 JSON，键序照 2.x zod 的 shape（快照与指纹都用它）。
 fn content_json(c: &Content) -> Map<String, Value> {
     let refs: Vec<Value> = c
         .source_refs
@@ -230,10 +227,6 @@ fn with(
         }
     }
     m
-}
-
-fn object(m: Map<String, Value>) -> JsValue {
-    JsValue::from_json(&Value::Object(m))
 }
 
 // ---------- 存储 ----------
@@ -398,11 +391,8 @@ fn save_revision(
     Ok(receipt(&id, &revision_id, version, archived))
 }
 
-/// 回执 → 条目：v2 回执按原修订展开，version / archived 取回执里的值；2.x 的旧格式回执本身就是条目。
+/// 回执 → 条目：按原修订展开，version / archived 取回执里的值。
 fn expand(tx: &Transaction<'_>, r: &Value) -> Result<Value, DomainError> {
-    if r["format"] != RECEIPT_FORMAT {
-        return Ok(r.clone());
-    }
     let (id, revision_id) = (
         r["id"].as_str().unwrap_or_default(),
         r["revisionId"].as_str().unwrap_or_default(),
@@ -615,35 +605,22 @@ impl Service {
         self.knowledge_write(op_id, |scope, prepare| {
             let (content, id, expected_revision_id) =
                 (content.clone(), id.clone(), expected_revision_id.clone());
-            let (fp_content, fp_id, fp_rev, fp_ver, op) = (
+            let (fp_content, fp_id, fp_rev, fp_ver) = (
                 content.clone(),
                 id.clone(),
                 expected_revision_id.clone(),
                 r.expected_version,
-                op_id.to_owned(),
             );
-            let fingerprint: FpInput = Box::new(move |_, family, _| {
+            let fingerprint: FpInput = Box::new(move |_| {
+                let mut m = Map::new();
+                m.insert("operation".into(), json!("save"));
+                m.extend(content_json(&fp_content));
                 let tail = [
                     ("id", json!(fp_id)),
                     ("expectedVersion", json!(fp_ver)),
                     ("expectedRevisionId", json!(fp_rev)),
                 ];
-                match family {
-                    Family::KnowledgeV1 => {
-                        let mut m = Map::new();
-                        m.insert("operation".into(), json!("save"));
-                        m.extend(content_json(&fp_content));
-                        m.insert("opId".into(), json!(op));
-                        Some(object(with(m, tail)))
-                    }
-                    Family::CanonV2 => {
-                        let mut m = Map::new();
-                        m.insert("operation".into(), json!("save"));
-                        m.extend(content_json(&fp_content));
-                        Some(object(with(m, tail)))
-                    }
-                    Family::KernelV1 => None,
-                }
+                Value::Object(with(m, tail))
             });
             self.write(
                 principal,
@@ -686,23 +663,13 @@ impl Service {
         }
         self.knowledge_write(op_id, |scope, prepare| {
 let (id, expected_revision_id) = (id.clone(), expected_revision_id.clone());
-        let (fp_id, fp_rev, op) = (id.clone(), expected_revision_id.clone(), op_id.to_owned());
+        let (fp_id, fp_rev) = (id.clone(), expected_revision_id.clone());
         let (expected, archived) = (r.expected_version, r.archived);
-        let fingerprint: FpInput = Box::new(move |_, family, _| {
-            let mut m = Map::new();
-            m.insert("operation".into(), json!("archive"));
-            match family {
-                Family::KnowledgeV1 => {
-                    m.insert("opId".into(), json!(op));
-                }
-                Family::CanonV2 => {}
-                Family::KernelV1 => return None,
-            }
-            m.insert("id".into(), json!(fp_id));
-            m.insert("expectedVersion".into(), json!(expected));
-            m.insert("expectedRevisionId".into(), json!(fp_rev));
-            m.insert("archived".into(), json!(archived));
-            Some(object(m))
+        let fingerprint: FpInput = Box::new(move |_| {
+            json!({
+                "operation": "archive", "id": fp_id, "expectedVersion": expected,
+                "expectedRevisionId": fp_rev, "archived": archived,
+            })
         });
         self.write(
             principal,
@@ -763,71 +730,42 @@ let (id, expected_revision_id) = (id.clone(), expected_revision_id.clone());
         }
         let project_id = self.project_scope(project)?;
         self.knowledge_write(op_id, |scope, prepare| {
-let (content, id, expected_revision_id, project_id) = (content.clone(), id.clone(), expected_revision_id.clone(), project_id.clone());
-        let (fp_content, fp_id, fp_rev, fp_project, op) = (
-            content.clone(),
-            id.clone(),
-            expected_revision_id.clone(),
-            project_id.clone(),
-            op_id.to_owned(),
-        );
-        let fingerprint: FpInput = Box::new(move |tx, family, author: &Author| {
-            let tail = [("id", json!(fp_id)), ("expectedRevisionId", json!(fp_rev))];
-            match family {
-                Family::KnowledgeV1 => {
-                    // 2.x：{operation, ...parsed（project 换成项目 id）, author}；作者按候选自己的 session 重建。
-                    let session = author.session.as_deref()?;
-                    let agent: String = tx
-                        .query_row(
-                            "SELECT agent_id FROM agent_sessions WHERE project_id = ?1 AND id = ?2",
-                            [&fp_project, session],
-                            |r| r.get(0),
-                        )
-                        .ok()?;
-                    let mut m = Map::new();
-                    m.insert("operation".into(), json!("agent.save"));
-                    m.extend(content_json(&fp_content));
-                    m.insert("project".into(), json!(fp_project));
-                    m.insert("session".into(), json!(session));
-                    m.insert("opId".into(), json!(op));
-                    let mut m = with(m, tail);
-                    m.insert(
-                        "author".into(),
-                        json!({ "type": "AGENT", "agentId": agent, "sessionId": session, "projectId": fp_project }),
-                    );
-                    Some(object(m))
-                }
-                Family::CanonV2 => {
-                    let mut m = Map::new();
-                    m.insert("operation".into(), json!("agent.save"));
-                    m.extend(content_json(&fp_content));
-                    Some(object(with(m, tail)))
-                }
-                Family::KernelV1 => None,
-            }
-        });
-        let session_ref = SessionRef {
-            project_id: project_id.clone(),
-            session_id: js_trim(session).to_owned(),
-        };
-        let mut request = knowledge_request(
-            Capability::KnowledgeAgentSave,
-            AGENT_SAVE_OPERATION,
-            op_id,
-            scope,
-            Some(session_ref),
-            fingerprint,
-            check_scope(
-                expected_scope_id.map(str::to_owned),
-                expected_generation,
-                prepare,
-            ),
-        );
-        request.expected_generation = expected_generation;
-        self.write(
-            principal,
-            request,
-            move |tx, ctx| {
+            let (content, id, expected_revision_id, project_id) = (
+                content.clone(),
+                id.clone(),
+                expected_revision_id.clone(),
+                project_id.clone(),
+            );
+            let (fp_content, fp_id, fp_rev) =
+                (content.clone(), id.clone(), expected_revision_id.clone());
+            let fingerprint: FpInput = Box::new(move |_| {
+                let mut m = Map::new();
+                m.insert("operation".into(), json!("agent.save"));
+                m.extend(content_json(&fp_content));
+                Value::Object(with(
+                    m,
+                    [("id", json!(fp_id)), ("expectedRevisionId", json!(fp_rev))],
+                ))
+            });
+            let session_ref = SessionRef {
+                project_id: project_id.clone(),
+                session_id: js_trim(session).to_owned(),
+            };
+            let mut request = knowledge_request(
+                Capability::KnowledgeAgentSave,
+                AGENT_SAVE_OPERATION,
+                op_id,
+                scope,
+                Some(session_ref),
+                fingerprint,
+                check_scope(
+                    expected_scope_id.map(str::to_owned),
+                    expected_generation,
+                    prepare,
+                ),
+            );
+            request.expected_generation = expected_generation;
+            self.write(principal, request, move |tx, ctx| {
                 // 2.x 要先打开 session 所在的项目库，垃圾箱里的项目打不开；重放在这之前，照样拿回原回执。
                 crate::project::require_writable(tx, &project_id)?;
                 let h = id.as_deref().map(|i| head(tx, i)).transpose()?;
@@ -854,8 +792,7 @@ let (content, id, expected_revision_id, project_id) = (content.clone(), id.clone
                     Some(author),
                     &ctx.now.to_string(),
                 )
-            },
-        )
+            })
         })
     }
 }
@@ -878,8 +815,6 @@ fn knowledge_request(
         actor: None,
         expected_generation: None,
         fingerprint,
-        compat_v1: None,
-        replay_guard: None,
         prepare,
         rebind: Rebind::Create,
     }

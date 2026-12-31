@@ -9,9 +9,8 @@ use super::Target;
 use super::core::{SessionEffect, Task, Work, db};
 use super::patch::{check_note, claim_not_owned, op_note};
 use crate::carry::Carried;
-use crate::fp::JsValue;
 use crate::sites::{self, Sites};
-use crate::write::{Family, FpInput, Service, Written};
+use crate::write::{FpInput, Service, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::ownership::{ClaimNotOwned, Requester};
@@ -520,9 +519,7 @@ impl Service {
         check_note(req.note.as_deref())?;
         // 代码状态是现场信息，不进指纹：重发同一个请求就是重放。
         let fp = json!({ "task_key": req.task_key.trim(), "assign_to": js_trim(&req.to), "note": req.note });
-        let fingerprint: FpInput = Box::new(move |_, family, _| {
-            matches!(family, Family::CanonV2).then(|| JsValue::from_json(&fp))
-        });
+        let fingerprint: FpInput = Box::new(move |_| fp);
         let written = self.write(
             principal,
             target.request(Capability::WorkPatch, ASSIGN_OPERATION, fingerprint),

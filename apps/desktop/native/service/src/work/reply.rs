@@ -8,10 +8,9 @@ use super::closeout::holder_online;
 use super::core::{NewProgress, Work, db};
 use super::patch::lineage_holds;
 use super::shelf::SHELVED_SQL;
-use crate::fp::JsValue;
 use crate::read::lists::READY_SQL;
 use crate::sites::ELSEWHERE_SQL;
-use crate::write::{Family, FpInput, Service, Written};
+use crate::write::{FpInput, Service, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::{Principal, PrincipalKind};
@@ -268,9 +267,7 @@ impl Service {
             return Err(super::core::validation("reply", "回复不能为空"));
         }
         let fp = json!({ "task_key": req.task_key.trim(), "reply": js_trim(&req.text), "question": req.question });
-        let fingerprint: FpInput = Box::new(move |_, family, _| {
-            matches!(family, Family::CanonV2).then(|| JsValue::from_json(&fp))
-        });
+        let fingerprint: FpInput = Box::new(move |_| fp);
         self.write(
             principal,
             target.request(Capability::WorkPatch, REPLY_OPERATION, fingerprint),

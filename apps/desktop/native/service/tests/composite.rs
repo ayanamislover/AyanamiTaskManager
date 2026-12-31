@@ -9,14 +9,12 @@ use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::evidence::{Evidence, EvidenceKind};
 use atm_domain::gate::ChecklistStatus;
 use atm_domain::work::Operation;
-use atm_service::fp::{self, JsValue};
 use atm_service::work::{
     ChecklistBatch, ChecklistChange, ChecklistRef, ChecklistSingle, CompleteChecklist, CreateItem,
     EditFields, NewChecklist, PatchItem, ReviewRequest, ReviewSubmit, Target, Verdict,
     VerifyAndComplete,
 };
 use atm_service::write::Written;
-use rusqlite::params;
 use serde_json::{Value, json};
 use support::*;
 
@@ -567,62 +565,6 @@ fn w012_evidence_references_are_normalized() {
                 evidence: Some(vec![ev(EvidenceKind::AtmTask, "OTH-T-0001")]),
                 ..single(Some(&k), &ids[1], Some(0), ChecklistStatus::Done)
             },
-        )
-    });
-}
-
-/// 02 §3.3 兼容请求：带 taskKey 的请求能重放不带 taskKey 的 2.x 旧回执，但重放前仍校验归属。
-#[test]
-fn w063_checklist_compat_replay_checks_ownership_first() {
-    let w = world("cl-compat");
-    let (k, ids) = task_with(&w, "A", &[("一", false)]);
-    let other = w.task("B");
-    let legacy = JsValue::object([
-        ("checklistId", JsValue::str(ids[0].as_str())),
-        ("expectedVersion", JsValue::Number(0.0)),
-        ("status", JsValue::str("DONE")),
-    ]);
-    let fingerprint = fp::kernel_v1(&legacy).unwrap();
-    w.svc
-        .store()
-        .write(move |tx| {
-            tx.execute(
-                "INSERT INTO idempotency_receipts (scope_kind, scope_id, ns_kind, ns_id, op_id, legacy_key, legacy_class,
-                     actor_session_id, operation, fp_v, fp_family, fingerprint, receipt_json, scope_generation, created_at)
-                 VALUES ('PROJECT', 'PA', 'SESSION', 'S1', 'cl-old', 'S1:cl-old', 'AGENT', 'S1', 'checklist.update', 1,
-                         'kernel-v1', ?1, '{\"sequence\":9}', 1, ?2)",
-                params![fingerprint, T0],
-            )
-        })
-        .map_err(|e| format!("{e:?}"))
-        .unwrap();
-    let t = Target::new("PA", Some("S1"), "cl-old");
-    // 给错任务：旧形状指纹对得上，但重放前的归属校验拦下来。
-    w.refused(ErrorCode::CHECKLIST_TASK_MISMATCH, || {
-        w.svc.update_checklist(
-            &agent(),
-            &t,
-            single(Some(&other), &ids[0], Some(0), ChecklistStatus::Done),
-        )
-    });
-    let before = w.snapshot();
-    let r = w
-        .svc
-        .update_checklist(
-            &agent(),
-            &t,
-            single(Some(&k), &ids[0], Some(0), ChecklistStatus::Done),
-        )
-        .unwrap();
-    assert!(r.replayed);
-    assert_eq!(r.result["sequence"], 9);
-    assert_eq!(w.snapshot(), before);
-    // 不同请求（状态不同）→ IDEMPOTENCY_CONFLICT。
-    w.refused(ErrorCode::IDEMPOTENCY_CONFLICT, || {
-        w.svc.update_checklist(
-            &agent(),
-            &t,
-            single(Some(&k), &ids[0], Some(0), ChecklistStatus::Skipped),
         )
     });
 }

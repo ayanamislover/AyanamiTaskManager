@@ -114,8 +114,6 @@ fn request(
         actor: None,
         expected_generation: None,
         fingerprint: fixed_fp(fp),
-        compat_v1: None,
-        replay_guard: None,
         prepare: None,
         rebind: Rebind::Create,
     }

@@ -11,12 +11,12 @@
 //!
 //! 业务动作返回 `Err` 时整个事务回滚：拒绝、撤销、冲突都是零写入。
 
-use crate::fp::{self, JsValue};
+use crate::fp;
 use crate::lineage::lineage;
 pub use crate::rebind::Rebind;
 use crate::receipts::{
-    self, Candidate, CandidateSummary, ConflictReason, FixedLookup, LegacyProbe, NewReceipt, Ns,
-    Rebuilt, ReceiptScope, ScopeKind, Verdict,
+    self, CandidateSummary, ConflictReason, FixedLookup, NewReceipt, Ns, ReceiptScope, ScopeKind,
+    Verdict,
 };
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
@@ -28,43 +28,18 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// 指纹族（回执行的 `fp_family`）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Family {
-    KernelV1,
-    KnowledgeV1,
-    CanonV2,
-}
-
-impl Family {
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "kernel-v1" => Some(Family::KernelV1),
-            "knowledge-v1" => Some(Family::KnowledgeV1),
-            "canon-v2" => Some(Family::CanonV2),
-            _ => None,
-        }
-    }
-}
-
-/// 重建指纹时用的作者：候选保存的原作者，或这次请求自己的作者。
+/// 写入的作者，记在回执与业务行上。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Author {
     pub agent: Option<String>,
     pub session: Option<String>,
 }
 
-/// 这次请求在某个指纹族下、以某个作者身份的指纹输入（业务字段，已规范化，不含定位与控制字段）。
-/// `None`：这个族表达不了这次请求（A3 的可比性检查），与该族的候选不是同一请求。
-/// canon-v2 必须总能表达。
+/// 这次请求的指纹输入：业务字段，已规范化，不含定位与控制字段（[`crate::fp`]）。
 ///
 /// 事务参数用于只读的规范化（W-012：证据里的 atm_record / atm_task 引用改写成规范 key）。规范化失败时
-/// 退回原样（02 §3.3，与 2.x 的 session 闸门一致），由业务动作报出准确的错误。
-pub type FpInput = Box<dyn Fn(&Transaction<'_>, Family, &Author) -> Option<JsValue> + Send>;
-
-/// 重放之前再做的校验（02 §3.3 唯一的兼容请求：checklist.update 的旧形状不含 taskKey，重放前确认检查项
-/// 仍属于请求给的任务）。返回 Err 时不重放，原样报错。
-pub type ReplayGuard = Box<dyn Fn(&Transaction<'_>) -> Result<(), DomainError> + Send>;
+/// 退回原样（02 §3.3），由业务动作报出准确的错误。
+pub type FpInput = Box<dyn FnOnce(&Transaction<'_>) -> Value + Send>;
 
 /// Agent 的 session。sessions 按项目划分，所以带项目。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,9 +64,6 @@ pub struct WriteRequest {
     /// 调用上下文里带着的世代；没有时按入队时刻记（R4）。
     pub expected_generation: Option<i64>,
     pub fingerprint: FpInput,
-    /// kernel-v1 下另一个也算同一请求的形状（02 §3.3 的兼容请求）；没有就是 None。
-    pub compat_v1: Option<FpInput>,
-    pub replay_guard: Option<ReplayGuard>,
     /// 新写入在世代屏障之前、同一事务里先做的准备（知识库第一次写入时建身份与世代）。动作或之后任何一步
     /// 失败，它和整个事务一起回滚；重放、冲突与它之前的拒绝根本走不到它（peer W2 r1 P1-03）。
     pub prepare: Option<Prepare>,
@@ -422,14 +394,12 @@ where
         scope,
         session,
         fingerprint,
-        compat_v1,
-        replay_guard,
         prepare,
         rebind,
         ..
     } = req;
     let now = now();
-    let (own, others, legacy, author) = match (&session, actor_ns) {
+    let (own, others, author) = match (&session, actor_ns) {
         (Some(s), _) => {
             let agent: Option<String> =
                 if scope.kind == ScopeKind::Project && s.project_id != scope.id {
@@ -457,19 +427,6 @@ where
                 .filter(|m| **m != s.session_id)
                 .map(Ns::session)
                 .collect();
-            // 2.x 知识库 Agent 的旧键：lineage 里每个 session 各一个（R3′ 第 2 步）。
-            let legacy = if scope.kind == ScopeKind::Knowledge {
-                members
-                    .iter()
-                    .map(|m| LegacyProbe {
-                        key: fp::knowledge_agent_legacy_key(&s.project_id, m, &op_id),
-                        session: Some(m.clone()),
-                        own: *m == s.session_id,
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
             actor.id = agent.clone();
             actor.session = Some(s.session_id.clone());
             actor.lineage = members;
@@ -477,21 +434,9 @@ where
                 agent: Some(agent),
                 session: Some(s.session_id.clone()),
             };
-            (Ns::session(s.session_id.clone()), others, legacy, author)
+            (Ns::session(s.session_id.clone()), others, author)
         }
-        (None, Some(ns)) => {
-            // 2.x 知识库的 User 写入以 op_id 原值为键。
-            let legacy = if scope.kind == ScopeKind::Knowledge && ns.id == "USER" {
-                vec![LegacyProbe {
-                    key: op_id.clone(),
-                    session: None,
-                    own: true,
-                }]
-            } else {
-                Vec::new()
-            };
-            (ns, Vec::new(), legacy, Author::default())
-        }
+        (None, Some(ns)) => (ns, Vec::new(), Author::default()),
         (None, None) => return Err(internal("namespace")),
     };
 
@@ -501,15 +446,11 @@ where
         operation,
         own: own.clone(),
         others,
-        legacy,
     };
-    let rebuild = |c: &Candidate| rebuild(tx, c, &fingerprint, compat_v1.as_ref());
-    match receipts::find_fixed(tx, &lookup, &rebuild).map_err(internal)? {
+    let own_fp = fp::canon_v2(&fingerprint(tx));
+    match receipts::find_fixed(tx, &lookup, &own_fp).map_err(internal)? {
         Verdict::New => {}
         Verdict::Replay(c) => {
-            if let Some(guard) = &replay_guard {
-                guard(tx)?;
-            }
             let result = serde_json::from_str(&c.receipt_json).map_err(internal)?;
             return Ok(Written {
                 result,
@@ -584,9 +525,6 @@ where
         .detail("current_generation", current));
     }
 
-    let own_input =
-        fingerprint(tx, Family::CanonV2, &author).ok_or_else(|| internal("canon-v2 input"))?;
-    let own_fp = fp::canon_v2(&own_input);
     let ctx = WriteCtx {
         scope,
         generation: current,
@@ -634,69 +572,18 @@ where
     })
 }
 
-/// R3′ 第 4 步：按候选自己的族与原作者重建这次请求的指纹。
-fn rebuild(
-    tx: &Transaction<'_>,
-    c: &Candidate,
-    fingerprint: &FpInput,
-    compat_v1: Option<&FpInput>,
-) -> Rebuilt {
-    let Some(family) = Family::parse(&c.fp_family) else {
-        return Rebuilt::NotComparable;
-    };
-    let author = match family {
-        Family::CanonV2 => Author {
-            agent: c.author_agent.clone(),
-            session: c.author_session.clone(),
-        },
-        Family::KernelV1 => Author {
-            agent: None,
-            session: c.actor_session_id.clone(),
-        },
-        Family::KnowledgeV1 => Author {
-            agent: None,
-            session: c.via_session.clone(),
-        },
-    };
-    let Some(input) = fingerprint(tx, family, &author) else {
-        return Rebuilt::NotComparable;
-    };
-    match family {
-        Family::KernelV1 => match fp::kernel_v1(&input) {
-            Ok(f) => {
-                let compat = compat_v1
-                    .and_then(|compat| compat(tx, family, &author))
-                    .and_then(|v| fp::kernel_v1(&v).ok());
-                match compat {
-                    Some(other) => Rebuilt::AnyOf(vec![f, other]),
-                    None => Rebuilt::Fingerprint(f),
-                }
-            }
-            Err(e) => Rebuilt::Unsupported(e.key),
-        },
-        Family::KnowledgeV1 => Rebuilt::Fingerprint(fp::knowledge_v1(&input)),
-        Family::CanonV2 => Rebuilt::Fingerprint(fp::canon_v2(&input)),
-    }
-}
-
 fn conflict(op_id: &str, reason: &ConflictReason, candidates: &[CandidateSummary]) -> DomainError {
     let message = match reason {
-        ConflictReason::Mismatch | ConflictReason::AmbiguousLegacy => {
+        ConflictReason::Mismatch => {
             "这个 op_id 已经用于另一个不同的请求：重试原请求请原样重发，新请求换一个新的 op_id".to_owned()
         }
         ConflictReason::AmbiguousLineage => {
             "同一 lineage 的多个 session 用这个 op_id 写过不同的结果，无法判定是哪一次：换一个新的 op_id".to_owned()
         }
-        ConflictReason::FpV1UnsupportedKey(key) => format!(
-            "这个 op_id 对应一条 2.x 的旧回执，字段名 {key} 无法按旧算法复现，不能确认是同一请求：换一个新的 op_id"
-        ),
     };
     let mut e = DomainError::new(ErrorCode::IDEMPOTENCY_CONFLICT, message).detail("op_id", op_id);
     if let Some(code) = reason.code() {
         e = e.detail("reason", code);
-    }
-    if let ConflictReason::FpV1UnsupportedKey(key) = reason {
-        e = e.detail("key", key.as_str());
     }
     if candidates.len() > 1 {
         let list: Vec<Value> = candidates

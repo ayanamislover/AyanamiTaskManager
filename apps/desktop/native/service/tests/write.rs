@@ -5,11 +5,9 @@
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::{JobId, Principal, UiSurface};
-use atm_service::fp::{self, JsValue};
+use atm_service::fp;
 use atm_service::receipts::ReceiptScope;
-use atm_service::write::{
-    Author, Family, FpInput, Service, SessionRef, WriteCtx, WriteRequest, Written,
-};
+use atm_service::write::{FpInput, Service, SessionRef, WriteCtx, WriteRequest, Written};
 use atm_store::backup::create_backup;
 use atm_store::events::{NewEvent, append_event};
 use atm_store::restore::{RestoreOptions, restore_project};
@@ -115,28 +113,14 @@ fn user() -> Principal {
     Principal::trusted_ui(UiSurface::Tray)
 }
 
-/// 测试用的指纹输入：业务字段 title，另带作者 session（这样「按原作者重建」是否生效会直接反映在结果上）。
+/// 测试用的指纹输入：业务字段 title。
 fn title_fp(title: &str) -> FpInput {
     let title = title.to_owned();
-    Box::new(
-        move |_: &rusqlite::Transaction<'_>, family: Family, author: &Author| {
-            let by = JsValue::opt(author.session.clone().map(JsValue::String));
-            Some(match family {
-                Family::CanonV2 => JsValue::object([("title", JsValue::str(&title)), ("by", by)]),
-                Family::KernelV1 => {
-                    JsValue::object([("title", JsValue::str(&title)), ("actorSessionId", by)])
-                }
-                Family::KnowledgeV1 => JsValue::object([("title", JsValue::str(&title))]),
-            })
-        },
-    )
+    Box::new(move |_| json!({ "title": title }))
 }
 
-fn canon(title: &str, by: Option<&str>) -> String {
-    fp::canon_v2(&JsValue::object([
-        ("title", JsValue::str(title)),
-        ("by", JsValue::opt(by.map(JsValue::str))),
-    ]))
+fn canon(title: &str) -> String {
+    fp::canon_v2(&json!({ "title": title }))
 }
 
 fn req(
@@ -162,8 +146,6 @@ fn req(
         actor: None,
         expected_generation: None,
         fingerprint,
-        compat_v1: None,
-        replay_guard: None,
         prepare: None,
         rebind: atm_service::write::Rebind::Create,
     }
@@ -358,7 +340,7 @@ fn sibling_row(
             op: Some(op),
             operation: "record.create",
             family: "canon-v2",
-            fingerprint: canon(title, Some(session)),
+            fingerprint: canon(title),
             receipt,
             author: (Some("claude"), Some(session)),
             actor_session: Some(session),
@@ -492,7 +474,7 @@ fn a_replay_returns_the_original_receipt_and_adds_nothing() {
         .map_err(|e| format!("{e:?}"))
         .unwrap();
     assert_eq!(row.0, "canon-v2");
-    assert_eq!(row.1, canon("hello", Some("S0")));
+    assert_eq!(row.1, canon("hello"));
     assert_eq!(serde_json::from_str::<Value>(&row.2).unwrap(), first.result);
     assert_eq!(
         (row.3.as_deref(), row.4.as_deref(), row.5),
@@ -622,7 +604,6 @@ fn a_successor_retrying_its_predecessors_write_replays_it() {
     let w = world("lineage-successor");
     let first = write(&w, &agent(), record(Some("S0"), "x", "a"), "a").unwrap();
     let before = snapshot(&w);
-    // 指纹里带作者：只有按原作者（S0）重建才匹配。
     for s in ["S1", "S2"] {
         let again = write(&w, &agent(), record(Some(s), "x", "a"), "a").unwrap();
         assert!(again.replayed, "{s}");
@@ -739,15 +720,10 @@ fn an_exact_hit_is_judged_alone() {
 
 // ===== 转换来的 2.x 行 =====
 
+/// 2.x 的指纹算法已经去掉：转换来的行只是记录。带 session 键的还会被找到，当成不同的请求拒绝；只有旧格式键的不参与查找。
 #[test]
-fn converted_kernel_rows_replay_byte_for_byte() {
-    let w = world("kernel-v1");
-    let v1 = fp::kernel_v1(&JsValue::object([
-        ("title", JsValue::str("a")),
-        ("actorSessionId", JsValue::str("S0")),
-    ]))
-    .unwrap();
-    let legacy = r#"{"ok":true,"record":{"id":"R-1"}}"#;
+fn converted_rows_are_never_replayed() {
+    let w = world("converted-rows");
     raw(
         &w,
         Raw {
@@ -758,142 +734,32 @@ fn converted_kernel_rows_replay_byte_for_byte() {
             legacy_class: Some("AGENT"),
             operation: "record.create",
             family: "kernel-v1",
-            fingerprint: v1,
-            receipt: legacy,
-            actor_session: Some("S0"),
-            generation: Some(1),
-            ..Raw::default()
-        },
-    );
-    let before = snapshot(&w);
-    // 后继重试：按候选的 actor_session_id（S0）重建 kernel-v1 指纹。
-    let r = write(&w, &agent(), record(Some("S1"), "k1", "a"), "a").unwrap();
-    assert!(r.replayed);
-    assert_eq!(r.result, serde_json::from_str::<Value>(legacy).unwrap());
-    assert_zero_writes(&w, &before);
-}
-
-#[test]
-fn a_kernel_key_that_cannot_be_reproduced_conflicts_with_zero_writes() {
-    let w = world("kernel-v1-unsupported");
-    raw(
-        &w,
-        Raw {
-            scope: ("PROJECT", "PA"),
-            ns: Some(("SESSION", "S0")),
-            op: Some("k1"),
-            legacy_key: Some("S0:k1"),
-            legacy_class: Some("AGENT"),
-            operation: "record.create",
-            family: "kernel-v1",
-            fingerprint: "0".repeat(64),
+            // 与下面那个请求的指纹相同，也不重放。
+            fingerprint: canon("a"),
             receipt: "{}",
             actor_session: Some("S0"),
             generation: Some(1),
             ..Raw::default()
         },
     );
-    let before = snapshot(&w);
-    let odd: FpInput = Box::new(|_, _, _| Some(JsValue::object([("标题", JsValue::str("a"))])));
-    let e = code(write(
-        &w,
-        &agent(),
-        req(
-            Capability::RecordCreate,
-            ReceiptScope::project("PA"),
-            Some("S0"),
-            "k1",
-            odd,
-        ),
-        "a",
-    ));
-    assert_eq!(e.code, ErrorCode::IDEMPOTENCY_CONFLICT);
-    assert_eq!(e.details["reason"], "FP_V1_UNSUPPORTED_KEY");
-    assert_eq!(e.details["key"], "标题");
-    assert_eq!(w.calls.load(Ordering::SeqCst), 0);
-    assert_zero_writes(&w, &before);
-}
-
-/// 旧族表达不了这次请求（A3 的可比性检查）：与该候选不是同一请求。
-#[test]
-fn a_request_the_old_family_cannot_express_does_not_match_it() {
-    let w = world("not-comparable");
     raw(
         &w,
-        Raw {
-            scope: ("PROJECT", "PA"),
-            ns: Some(("SESSION", "S0")),
-            op: Some("k1"),
-            legacy_key: Some("S0:k1"),
-            legacy_class: Some("AGENT"),
-            operation: "record.create",
-            family: "kernel-v1",
-            fingerprint: "0".repeat(64),
-            receipt: "{}",
-            actor_session: Some("S0"),
-            generation: Some(1),
-            ..Raw::default()
-        },
-    );
-    let only_v2: FpInput = Box::new(|_, family, _| {
-        (family == Family::CanonV2).then(|| JsValue::object([("a", JsValue::Null)]))
-    });
-    let e = code(write(
-        &w,
-        &agent(),
-        req(
-            Capability::RecordCreate,
-            ReceiptScope::project("PA"),
-            Some("S0"),
-            "k1",
-            only_v2,
-        ),
-        "a",
-    ));
-    assert_eq!(e.code, ErrorCode::IDEMPOTENCY_CONFLICT);
-    assert_eq!(e.details.get("reason"), None);
-}
-
-#[test]
-fn converted_knowledge_rows_replay_for_the_lineage_and_the_user() {
-    let w = world("knowledge-v1");
-    let agent_key = fp::knowledge_agent_legacy_key("PA", "S0", "kop");
-    fn knowledge_row<'a>(key: &'a str, receipt: &'a str) -> Raw<'a> {
         Raw {
             scope: ("KNOWLEDGE", "KDB"),
-            legacy_key: Some(key),
+            legacy_key: Some("uop"),
             operation: "*",
             family: "knowledge-v1",
-            fingerprint: fp::knowledge_v1(&JsValue::object([("title", JsValue::str("K"))])),
-            receipt,
+            fingerprint: canon("K"),
+            receipt: "{}",
             generation: Some(3),
             ..Raw::default()
-        }
-    }
-    raw(&w, knowledge_row(&agent_key, r#"{"revision":3}"#));
-    raw(&w, knowledge_row("uop", r#"{"revision":4}"#));
-    let save = |session: &str, op: &str, title: &str| {
-        req(
-            Capability::KnowledgeAgentSave,
-            ReceiptScope::knowledge("KDB"),
-            Some(session),
-            op,
-            title_fp(title),
-        )
-    };
-    // 转换来的知识哈希行，由后继 session 重试 → REPLAY 原修订（R3′ 验收向量）。
-    let r = write(&w, &agent(), save("S1", "kop", "K"), "K").unwrap();
-    assert!(r.replayed);
-    assert_eq!(r.result, json!({ "revision": 3 }));
-    let e = code(write(&w, &agent(), save("S1", "kop", "other"), "other"));
-    assert_eq!(e.details["reason"], "AMBIGUOUS_LINEAGE");
-    // 另一个 agent 的同名 op_id：旧键里含 session，不是候选。
-    assert!(
-        !write(&w, &agent(), save("SX", "kop", "K"), "K")
-            .unwrap()
-            .replayed
+        },
     );
-    // User 的旧键是 op_id 原值。
+    let before = snapshot(&w);
+    let e = code(write(&w, &agent(), record(Some("S0"), "k1", "a"), "a"));
+    assert_eq!(e.code, ErrorCode::IDEMPOTENCY_CONFLICT);
+    assert_eq!(w.calls.load(Ordering::SeqCst), 0);
+    assert_zero_writes(&w, &before);
     let edit = req(
         Capability::KnowledgeUserEdit,
         ReceiptScope::knowledge("KDB"),
@@ -901,15 +767,7 @@ fn converted_knowledge_rows_replay_for_the_lineage_and_the_user() {
         "uop",
         title_fp("K"),
     );
-    let r = write(&w, &user(), edit, "K").unwrap();
-    assert!(r.replayed);
-    assert_eq!(r.result, json!({ "revision": 4 }));
-    // Agent 拿 User 的原值键也换不来重放。
-    assert!(
-        !write(&w, &agent(), save("S0", "uop", "K"), "K")
-            .unwrap()
-            .replayed
-    );
+    assert!(!write(&w, &user(), edit, "K").unwrap().replayed);
 }
 
 // ===== 恢复：墓碑与世代屏障（R4）=====

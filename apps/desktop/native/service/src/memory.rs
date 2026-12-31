@@ -7,11 +7,10 @@
 //! - 记录（`record.create`）与反馈（同一 operation，固定形状）。
 
 use crate::evidence;
-use crate::fp::JsValue;
 use crate::receipts::ReceiptScope;
 use crate::work::Target;
 use crate::work::core::{NewProgress, Work, db, invalid_argument, validation};
-use crate::write::{Author, Family, FpInput, Rebind, Service, SessionRef, WriteRequest, Written};
+use crate::write::{FpInput, Rebind, Service, SessionRef, WriteRequest, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::evidence::{Evidence, EvidenceSite};
@@ -46,8 +45,6 @@ fn request(
         actor: None,
         expected_generation: target.expected_generation,
         fingerprint,
-        compat_v1: None,
-        replay_guard: None,
         prepare: None,
         rebind: Rebind::Create,
     }
@@ -227,88 +224,37 @@ fn completed_json(list: &[Completed], keys_of: impl Fn(&str) -> Value) -> Value 
     )
 }
 
-fn progress_fp(
-    tx: &Transaction<'_>,
-    project: &str,
-    r: &ProgressRequest,
-    family: Family,
-) -> Option<JsValue> {
-    let ev = fp_evidence(tx, project, &r.evidence);
-    let v = match (family, r.scope) {
-        (Family::CanonV2, scope) => {
-            let mut m = Map::new();
-            m.insert(
-                "scope".into(),
-                json!(if scope == ProgressScope::Task {
-                    "task"
-                } else {
-                    "project"
-                }),
-            );
-            if let Some(k) = &r.task_key {
-                m.insert("task_key".into(), json!(keys::normalize(k)));
-            }
-            m.insert("summary".into(), json!(js_trim(&r.summary)));
-            if let Some(p) = r.percent {
-                m.insert("percent".into(), json!(p));
-            }
-            // 00 02 C-02：只规范化一次，completed 里的任务 key 也规范化（修掉 X-06）。
-            m.insert(
-                "completed".into(),
-                completed_json(&r.completed, |k| json!(keys::normalize(k))),
-            );
-            m.insert("next".into(), json!(trimmed_list(&r.next)));
-            m.insert("evidence".into(), ev);
-            if let Some(b) = blocker_text(r) {
-                m.insert("blocker".into(), json!(b));
-            }
-            if let Some(h) = &r.health {
-                m.insert("health".into(), json!(js_trim(h).to_uppercase()));
-            }
-            Value::Object(m)
-        }
-        (Family::KernelV1, ProgressScope::Task) => {
-            let mut m = Map::new();
-            m.insert("taskKey".into(), json!(r.task_key.as_deref().map(js_trim)?));
-            m.insert("summary".into(), json!(js_trim(&r.summary)));
-            m.insert(
-                "completed".into(),
-                completed_json(&r.completed, |k| json!(k)),
-            );
-            m.insert("next".into(), json!(r.next));
-            m.insert("evidence".into(), ev);
-            if let Some(p) = r.percent {
-                m.insert("percent".into(), json!(p));
-            }
-            if let Some(b) = &r.blocker {
-                m.insert("blocker".into(), json!(b));
-            }
-            Value::Object(m)
-        }
-        (Family::KernelV1, ProgressScope::Project) => {
-            let health = r.health.as_deref().map_or_else(
-                || {
-                    if blocker_text(r).is_some() {
-                        "AT_RISK".to_owned()
-                    } else {
-                        "UNKNOWN".to_owned()
-                    }
-                },
-                |h| js_trim(h).to_uppercase(),
-            );
-            let risks: Vec<&str> = blocker_text(r).into_iter().collect();
-            json!({
-                "health": health,
-                "summary": js_trim(&r.summary),
-                "completed": completed_json(&r.completed, |k| json!(k)),
-                "risks": risks,
-                "next": r.next,
-                "evidence": ev,
-            })
-        }
-        (Family::KnowledgeV1, _) => return None,
-    };
-    Some(JsValue::from_json(&v))
+fn progress_fp(tx: &Transaction<'_>, project: &str, r: &ProgressRequest) -> Value {
+    let mut m = Map::new();
+    m.insert(
+        "scope".into(),
+        json!(if r.scope == ProgressScope::Task {
+            "task"
+        } else {
+            "project"
+        }),
+    );
+    if let Some(k) = &r.task_key {
+        m.insert("task_key".into(), json!(keys::normalize(k)));
+    }
+    m.insert("summary".into(), json!(js_trim(&r.summary)));
+    if let Some(p) = r.percent {
+        m.insert("percent".into(), json!(p));
+    }
+    // 00 02 C-02：只规范化一次，completed 里的任务 key 也规范化（修掉 X-06）。
+    m.insert(
+        "completed".into(),
+        completed_json(&r.completed, |k| json!(keys::normalize(k))),
+    );
+    m.insert("next".into(), json!(trimmed_list(&r.next)));
+    m.insert("evidence".into(), fp_evidence(tx, project, &r.evidence));
+    if let Some(b) = blocker_text(r) {
+        m.insert("blocker".into(), json!(b));
+    }
+    if let Some(h) = &r.health {
+        m.insert("health".into(), json!(js_trim(h).to_uppercase()));
+    }
+    Value::Object(m)
 }
 
 fn task_progress(w: &mut Work<'_>, r: &ProgressRequest) -> Result<Value, DomainError> {
@@ -675,68 +621,14 @@ fn normalize_record(r: &RecordRequest, kinds: &[&str]) -> Result<Record, DomainE
     })
 }
 
-/// kernel-v1 的 `record.create`：supersedes 在 2.x 闸门里换成了记录 **id**（02 §3.3）。
-fn record_fp(tx: &Transaction<'_>, project: &str, r: &Record, family: Family) -> Option<JsValue> {
-    let v = match family {
-        Family::CanonV2 => json!({
-            "kind": r.kind, "title": r.title, "summary": r.summary, "detail": r.detail,
-            "importance": r.importance, "scope": r.scope,
-            "work_item_key": r.work_item_key.as_deref().map(keys::normalize),
-            "supersedes": r.supersedes.as_deref().map(keys::normalize),
-            "topic": r.topic, "subject_key": r.subject_key,
-        }),
-        Family::KernelV1 => {
-            let mut m = Map::new();
-            for (k, v) in [
-                ("kind", &r.kind),
-                ("title", &r.title),
-                ("summary", &r.summary),
-                ("detail", &r.detail),
-                ("importance", &r.importance),
-                ("scope", &r.scope),
-            ] {
-                m.insert(k.into(), json!(v));
-            }
-            if let Some(k) = &r.work_item_key {
-                m.insert("workItemKey".into(), json!(k));
-            }
-            if let Some(s) = &r.supersedes {
-                // 指纹用：解析不了（含歧义）就原样，由业务动作报出准确的错误。
-                let id = crate::keyring::load(tx, project)
-                    .ok()
-                    .and_then(|k| {
-                        crate::keyring::resolve_record(
-                            tx,
-                            &k,
-                            project,
-                            s,
-                            crate::keyring::Intent::Write,
-                        )
-                        .ok()
-                        .flatten()
-                    })
-                    .and_then(|(_, no)| {
-                        tx.query_row(
-                            "SELECT id FROM records WHERE project_id = ?1 AND local_no = ?2",
-                            params![project, no],
-                            |row| row.get::<_, String>(0),
-                        )
-                        .ok()
-                    })
-                    .unwrap_or_else(|| s.clone());
-                m.insert("supersedes".into(), json!(id));
-            }
-            if let Some(t) = &r.topic {
-                m.insert("topic".into(), json!(t));
-            }
-            if let Some(s) = &r.subject_key {
-                m.insert("subjectKey".into(), json!(s));
-            }
-            Value::Object(m)
-        }
-        Family::KnowledgeV1 => return None,
-    };
-    Some(JsValue::from_json(&v))
+fn record_fp(r: &Record) -> Value {
+    json!({
+        "kind": r.kind, "title": r.title, "summary": r.summary, "detail": r.detail,
+        "importance": r.importance, "scope": r.scope,
+        "work_item_key": r.work_item_key.as_deref().map(keys::normalize),
+        "supersedes": r.supersedes.as_deref().map(keys::normalize),
+        "topic": r.topic, "subject_key": r.subject_key,
+    })
 }
 
 fn record_not_found(reference: &str) -> DomainError {
@@ -967,8 +859,7 @@ impl Service {
         validate_progress(&req)?;
         let project = target.project_id.clone();
         let fp_req = req.clone();
-        let fingerprint: FpInput =
-            Box::new(move |tx, family, _: &Author| progress_fp(tx, &project, &fp_req, family));
+        let fingerprint: FpInput = Box::new(move |tx| progress_fp(tx, &project, &fp_req));
         let operation = match req.scope {
             ProgressScope::Task => PROGRESS_OPERATION,
             ProgressScope::Project => PROJECT_UPDATE_OPERATION,
@@ -1041,10 +932,8 @@ impl Service {
         capability: Capability,
         r: Record,
     ) -> Result<Written, DomainError> {
-        let project = target.project_id.clone();
         let fp_r = r.clone();
-        let fingerprint: FpInput =
-            Box::new(move |tx, family, _: &Author| record_fp(tx, &project, &fp_r, family));
+        let fingerprint: FpInput = Box::new(move |_| record_fp(&fp_r));
         self.write(
             principal,
             request(target, capability, RECORD_OPERATION, fingerprint),

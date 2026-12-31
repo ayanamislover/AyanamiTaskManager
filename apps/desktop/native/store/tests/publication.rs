@@ -56,6 +56,73 @@ fn a_publication_killed_before_published_is_written_is_finished() {
     }
 }
 
+/// 回退到之前的 3.x 时它们要读得懂：全新安装写出的清单与 3.10.2 逐字节相同，权威记录只少一项它们允许没有的
+/// `accepted_source_digest`。
+#[test]
+fn both_files_are_written_the_way_earlier_versions_read_them() {
+    let layout = Layout::new(dir("same-files"));
+    cv::fresh_install(&layout, G, T).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(layout.manifest()).unwrap(),
+        format!(
+            r#"{{"accepted_unconvertible":[],"business_digest":{{}},"converter_version":"atm-store-legacy/1","failure":null,"generation":"{G}","phase":"PUBLISHED","publication_digest":"0b46ac3f7cce7f0d06d1652dd5b766af33e6cc7f7b0c10e2e2ec84134db9dd6f","published_at":"{T}","schema":1,"source_files":[],"source_root":null,"started_at":"{T}","verify_digest":null}}"#
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(layout.authority()).unwrap(),
+        format!(r#"{{"at":"{T}","authority":"v3","by":"publish","generation":"{G}","txn":null}}"#)
+    );
+}
+
+/// 从 2.x 转换来的数据根：清单里只有之前的版本才认的字段，按库重写时原样留着；它自己缺的补上。
+#[test]
+fn what_a_conversion_recorded_survives_a_rewrite() {
+    let layout = Layout::new(dir("converted"));
+    cv::fresh_install(&layout, G, T).unwrap();
+    let converted = r#"{"schema":1,"converter_version":"atm-store-legacy/1","source_root":"C:/old","source_files":[{"mtime":1790000000000,"rel":"registry/registry.sqlite","sha256":"ab","size":4096}],"business_digest":{"P1":"cd"},"accepted_unconvertible":["P2"],"generation":"OTHER","phase":"FAILED","verify_digest":"ef","publication_digest":null,"started_at":"2026-10-20T00:00:00.000Z","published_at":null,"failure":"disk full"}"#;
+    std::fs::write(layout.manifest(), converted).unwrap();
+    cv::finish_publishing(&layout, G, T).unwrap();
+    let mut want: serde_json::Value = serde_json::from_str(converted).unwrap();
+    for (k, v) in [
+        ("generation", G),
+        ("phase", "PUBLISHED"),
+        ("published_at", T),
+        (
+            "publication_digest",
+            "0b46ac3f7cce7f0d06d1652dd5b766af33e6cc7f7b0c10e2e2ec84134db9dd6f",
+        ),
+    ] {
+        want[k] = v.into();
+    }
+    want["failure"] = serde_json::Value::Null;
+    let got: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(layout.manifest()).unwrap()).unwrap();
+    assert_eq!(got, want);
+}
+
+/// `source_root` 缺了或不是字符串：不当成没做完的全新安装，暂存里的半成品不丢。
+#[test]
+fn an_attempt_whose_source_is_unknown_is_not_thrown_away() {
+    let layout = Layout::new(dir("no-source"));
+    cv::fresh_install(&layout, G, T).unwrap();
+    std::fs::remove_dir_all(layout.data()).unwrap();
+    std::fs::create_dir_all(layout.staging(G)).unwrap();
+    for (source, restart) in [("null", true), ("7", false), ("", false)] {
+        let source = match source {
+            "" => String::new(),
+            v => format!(r#","source_root":{v}"#),
+        };
+        let manifest = format!(r#"{{"generation":"{G}","phase":"IMPORT"{source}}}"#);
+        std::fs::write(layout.manifest(), manifest).unwrap();
+        let startup = cv::decide(&layout, false);
+        assert_eq!(
+            matches!(startup, Startup::Restart { .. }),
+            restart,
+            "{source}: {startup:?}"
+        );
+    }
+}
+
 /// 2.x 没有 Mac 版：Finder 打开过旧根、留下 `.DS_Store`，不等于有 2.x 的数据。
 #[test]
 #[cfg(not(windows))]

@@ -590,7 +590,7 @@ fn csv_cell(v: ValueRef<'_>) -> String {
     let text = match v {
         ValueRef::Null => return String::new(),
         ValueRef::Integer(i) => i.to_string(),
-        ValueRef::Real(f) => crate::jsjson::number_to_string(f),
+        ValueRef::Real(f) => atm_sync_protocol::jcs::format_f64(f).unwrap_or_default(),
         ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
         ValueRef::Blob(_) => String::new(),
     };

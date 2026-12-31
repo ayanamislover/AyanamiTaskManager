@@ -388,7 +388,8 @@ fn a_project_that_changes_during_the_backup_is_not_deleted() {
     ));
     assert!(artifact.join("keep.txt").exists());
     let staging = root.join("artifacts").join(".purge-staging");
-    assert!(fs::read_dir(staging).is_ok_and(|mut d| d.next().is_none()));
+    // Named, not "the folder is empty": another program may put a file of its own there for a moment.
+    assert!(!staging.join("OLD").exists() && !staging.join("OLD.json").exists());
     let (projects, backups): (i64, i64) = store
         .read(|tx| {
             tx.query_row(

@@ -5,13 +5,11 @@
 //! 没留下。带目标时落点固定（EXISTING），走写入流水线；不带目标时落点由服务端决定（CREATE），走调用索引。
 //! 目标项目里已有 `source_quick_id` 指向它的工作项时直接采用，不再新建（R5）。
 
-use crate::fp::{self, JsValue};
+use crate::fp;
 use crate::project::{db, dom_read_error, fixed_fp, idempotency_conflict, invalid, write_error};
-use crate::receipts::{self, CallKey, Candidate, NewReceipt, Rebuilt, ReceiptScope, Verdict};
+use crate::receipts::{self, CallKey, NewReceipt, ReceiptScope, Verdict};
 use crate::work::{CreateItem, core::Work, create};
-use crate::write::{
-    Actor, Author, Family, Rebind, Service, WriteCtx, WriteRequest, Written, internal,
-};
+use crate::write::{Actor, Author, Rebind, Service, WriteCtx, WriteRequest, Written, internal};
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::keys::{self, KeyClass};
@@ -385,8 +383,6 @@ impl Service {
                 actor: Some(actor.clone()),
                 expected_generation: None,
                 fingerprint: fixed_fp(fp_value),
-                compat_v1: None,
-                replay_guard: None,
                 prepare: None,
                 rebind: Rebind::Create,
             },
@@ -468,8 +464,6 @@ impl Service {
                 actor: Some(actor.clone()),
                 expected_generation: None,
                 fingerprint: fixed_fp(fp_value),
-                compat_v1: None,
-                replay_guard: None,
                 prepare: None,
                 rebind: Rebind::Create,
             },
@@ -601,8 +595,6 @@ impl Service {
                     actor: Some(actor),
                     expected_generation,
                     fingerprint: fixed_fp(fp_value),
-                    compat_v1: None,
-                    replay_guard: None,
                     prepare: None,
                     rebind: Rebind::Create,
                 },
@@ -631,14 +623,10 @@ impl Service {
                     },
                     operation: PROMOTE_OPERATION.to_owned(),
                 };
-                let input = JsValue::from_json(
+                let fingerprint = fp::canon_v2(
                     &json!({ "quick": quick_id, "target": null, "expected_version": expected }),
                 );
-                let rebuild = |c: &Candidate| match Family::parse(&c.fp_family) {
-                    Some(Family::CanonV2) => Rebuilt::Fingerprint(fp::canon_v2(&input)),
-                    _ => Rebuilt::NotComparable,
-                };
-                match receipts::find_call(tx, &call, &op_id, None, &rebuild).map_err(db)? {
+                match receipts::find_call(tx, &call, &op_id, &fingerprint).map_err(db)? {
                     Verdict::New => {}
                     Verdict::Replay(c) => {
                         return Ok(Written {
@@ -724,7 +712,7 @@ impl Service {
                         call: Some(&call),
                         op_id: &op_id,
                         operation: PROMOTE_OPERATION,
-                        fingerprint: &fp::canon_v2(&input),
+                        fingerprint: &fingerprint,
                         receipt_json: &result.to_string(),
                         author_agent: (call_kind == "AGENT").then_some(principal_id.as_str()),
                         author_session: None,

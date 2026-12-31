@@ -23,31 +23,13 @@
 | System            | `(ACTOR, "SYSTEM")`                                       |
 | Phone             | `(ACTOR, "PHONE:" + device)`                              |
 
-无 session 的 Agent 加 `AGENT:` 前缀是本实现定的：`actor` 是客户端自报的归属标签，不加前缀的话 Agent 报 `actor: "USER"` 就能落进 User 的命名空间、重放 User 的回执。R7‴ 转换来的 2.x 行只有 SESSION、`USER`、2.x 常量三种形状，没有无 session 的 Agent 行，所以加前缀不影响兼容。
+无 session 的 Agent 加 `AGENT:` 前缀是本实现定的：`actor` 是客户端自报的归属标签，不加前缀的话 Agent 报 `actor: "USER"` 就能落进 User 的命名空间、重放 User 的回执。
 
-### 旧格式键的探测
+### 指纹
 
-- 项目范围：转换器已经按 R7‴ 给可命中的行补了新键，不需要旧键探测。BEGIN 行只走调用索引。
-- 知识库，Agent：lineage 每个 session 各一个 `agent:sha256([project, session, op_id])`，自己的那个算精确键。
-- 知识库，User：op_id 原值。其他主体不探测原值键。
+`FpInput(tx)` 由每个 operation 提供，返回业务字段（规范化后，不含定位字段、控制字段与作者），在写事务里只算一次，`fp::canon_v2` 取指纹。事务参数只用于只读的规范化：证据里的 atm_record / atm_task 引用改写成规范 key（W-012），失败时整组退回原样，让指纹对不上、由业务动作报准确的错误（02 §3.3）。
 
-### 指纹重建的作者
-
-`FpInput(tx, family, author)` 由每个 operation 提供，返回业务字段（规范化后，不含定位字段与控制字段）。事务参数只用于只读的规范化：证据里的 atm_record / atm_task 引用改写成规范 key（W-012），失败时整组退回原样，让指纹对不上、由业务动作报准确的错误（02 §3.3，与 2.x 的 session 闸门一致）。`None` 表示这个族表达不了这次请求（A3 的可比性检查），与该族的候选不匹配。canon-v2 必须总能表达。
-
-| 候选的族     | 重建用的作者                                          |
-| ------------ | ----------------------------------------------------- |
-| canon-v2     | 候选的 `author_agent / author_session`                |
-| kernel-v1    | 候选的 `actor_session_id`（2.x 0007 拆出的列）        |
-| knowledge-v1 | 命中这条候选的那个 lineage 成员（旧键本身含 session） |
-
-### 兼容请求与重放前校验
-
-02 §3.3 只有一处兼容请求：`checklist.update` 带 taskKey 时，不带 taskKey 的 2.x 旧形状也算同一请求。`WriteRequest.compat_v1` 给出 kernel-v1 下的第二个形状，候选命中任一即可（`Rebuilt::AnyOf`）；`replay_guard` 在重放之前再跑一次 W-053 第 2、3 步，检查项不属于请求给的任务时报 `CHECKLIST_TASK_MISMATCH`，不重放。
-
-### 裁决的一个边角
-
-R3′ 说「请求方自己的新键或 legacy 键精确命中，只看这一条」。如果自己的新键和自己的旧键恰好命中两条不同的行，实现把这两条当作多候选，按状态表裁决（不会挑其中一条忽略另一条）。
+回执表里 2.x 转换来的行（`kernel-v1`、`knowledge-v1`）只作记录，不再重放（ATM-T-1384）：按键找得到时指纹对不上，按不同的请求拒绝。
 
 ### 世代
 
@@ -55,7 +37,7 @@ R3′ 说「请求方自己的新键或 legacy 键精确命中，只看这一条
 
 ## 调用索引（`src/receipts.rs`）
 
-`find_call` / `decide_call` 实现 A3 的 L/N 裁决表，`insert` 支持 CALL 行（四列原值，`ns_id = call_principal_id`）。begin、`project.create`、无目标 `quick.promote` 的目标判定（EXISTING / CREATE / NONE、`TARGET_CHANGED`）随这三个 operation 在后续阶段实现，届时直接调用这两个函数。
+`find_call` 按调用索引查找，`insert` 支持 CALL 行（四列原值，`ns_id = call_principal_id`）。begin、`project.create`、无目标 `quick.promote` 的目标判定（EXISTING / CREATE / NONE、`TARGET_CHANGED`）随这三个 operation 在后续阶段实现，届时直接调用这两个函数。
 
 ## 验收与变异
 
@@ -64,7 +46,7 @@ R3′ 说「请求方自己的新键或 legacy 键精确命中，只看这一条
 
 ## 工作项（`src/work/`，W2c）
 
-入口：`Service::create_work_items`、`Service::patch_work_items`，都经上面的写入流水线。operation 名沿用 2.x（`work.create.batch`、`work.patch.batch`），转换来的旧回执才能按 kernel-v1 比对。
+入口：`Service::create_work_items`、`Service::patch_work_items`，都经上面的写入流水线。operation 名沿用 2.x（`work.create.batch`、`work.patch.batch`）。
 
 ### 规格没写死、由实现定下的
 
@@ -81,7 +63,6 @@ R3′ 说「请求方自己的新键或 legacy 键精确命中，只看这一条
 | 规划根（W-071）               | 只给 Agent；User、Phone、System 缺 objective 报 `OBJECTIVE_REQUIRED`。补建的 objective / milestone 版本从 0 起                                                                      | C-01 只说任务                                                                                                                                                                          |
 | id 生成                       | 事务内单调的 ULID                                                                                                                                                                   | 同一毫秒内 ULID 随机部分无序；检查项按 (created_at, id) 排序时要等于写入顺序                                                                                                           |
 | 创建入参                      | `client_ref` 省略取序号；`status` 省略取 READY；`type` / `priority` 不区分大小写                                                                                                    | R11 P1-4、P1-5                                                                                                                                                                         |
-| kernel-v1 重建                | 照 2.x zod 解析后的 camelCase 形状；省略 `expected_version`、`client_ref` 或 `status` 的请求在 2.x 里没有对应形状，与旧候选不是同一请求                                             | A3 可比性检查；fail closed                                                                                                                                                             |
 
 `complete` 一步带 `note` / `evidence` / `checklist`（R11 P1-1 第 4 条）见下面的 W2d。
 
@@ -114,7 +95,7 @@ R3′ 说「请求方自己的新键或 legacy 键精确命中，只看这一条
 | 10 R11 P1-1                                            | `r11_p1_1_complete_auto_starts`、`r11_version_is_optional_on_the_owner_path`、`w041_batch_relay_and_rollback`                                                                                                                                                                   |
 | 10 R11 P1-5                                            | `c01_p1_5_create_defaults_to_ready_at_version_one`                                                                                                                                                                                                                              |
 | W-038 会话效果                                         | `w023_claim_holds_without_starting`、`w038_session_effects`、`w028_*`                                                                                                                                                                                                           |
-| W-063 重放                                             | `replay_adds_nothing`、`a_converted_2x_patch_receipt_replays`                                                                                                                                                                                                                   |
+| W-063 重放                                             | `replay_adds_nothing`                                                                                                                                                                                                                                                           |
 
 变异验红：`output/w2-evidence/mutations/mut-w2c.py`，30 条全部 RED，证据 `output/w2-evidence/w2c-mutation-evidence.json`。
 
@@ -168,7 +149,7 @@ W-050 的「混批 → INVALID_ARGUMENT」与 `takeoverStale` 只能是 false �
 | W-058、10 R2、00 C-26（D14）    | `w058_c26_submitter_identity`、`r2_a_reviewer_successor_may_submit`                                                                                                                                                   |
 | W-059（D15、D16）               | `w059_candidate_hash_mismatch`、`w059_d16_the_checklist_moved_after_the_request`、`w059_w062_the_review_task_must_pass_its_gate`                                                                                      |
 | W-060、00 C-21                  | `w060_approved_submission`、`w060_changes_requested_leaves_the_checklist`                                                                                                                                             |
-| W-063、02 §3.3 兼容请求         | `w063_verify_and_complete_replays`、`w063_review_submit_replays`、`w063_checklist_compat_replay_checks_ownership_first`                                                                                               |
+| W-063                           | `w063_verify_and_complete_replays`、`w063_review_submit_replays`                                                                                                                                                      |
 
 W-061（不提供独立性保证）没有可测的行为：实现只校验 role / agent / session / 领取 / 哈希 / 版本，代码与文档都不声称独立。
 
@@ -198,10 +179,10 @@ action 成功后 `rebind::heartbeat` 刷新心跳（不推 session 版本），s
 | begin 的客户端身份            | 取 `Principal::client_group()`（连接所属的进程组），不信请求里的字段                                                                                                                                                                       | A1 的「同一连接组」只能由传输层认定；请求可伪造  |
 | begin 不带 resume             | 默认 `auto`（R11 P1-3）：只接续 `CLIENT_EXITED` / `HEARTBEAT_TIMEOUT` 关闭、或有给本 agent 待确认交接、且没被接续过的 session；永不接回 ONLINE；多个时只看有交接或还领着任务的，唯一且有交接才接续，否则列进 `resumeCandidates`            | 不阻塞开工；Agent 想接哪个自己指名               |
 | 显式 `session`（A1 优先级 1） | 同项目、同 agent、同 role、未关闭 → `CURRENT`；已关闭报 `SESSION_CLOSED`，next 是带 predecessor 的 begin；与 `predecessor_session_id` 同时给出报 `INVALID_ARGUMENT`。它是业务字段，进 canon-v2 指纹                                        | 接回与接续是两件事，混在一起就猜不出意图         |
-| begin 的 `resume` 省略        | 按 `auto` 执行；与 2.x 旧回执比较时按 2.x 的缺省值 false 重建；显式 `auto`、显式 `session` 在 kernel-v1 里无法表达，与旧行不可比                                                                                                           | R11 A3「缺省值按各候选自己的版本重建」           |
+| begin 的 `resume` 省略        | 按 `auto` 执行，与显式 `auto` 是同一个请求                                                                                                                                                                                                 | R11 A3「缺省值按各候选自己的版本重建」           |
 | A1 接回                       | 只对白名单客户端（`single_conversation`）、PRIMARY、resume 不是 false、没指名 predecessor；同一连接组、同 agent、同 cwd 的唯一 ONLINE PRIMARY → `CURRENT`                                                                                  | 同一进程里可能跑多个对话的客户端不能共用 session |
 | 指名 predecessor              | ONLINE：四元组全等才接回（`RESUMED`）；已关闭：只校验 agent 与 role（C-07），一律新建后继，有待确认交接或退役原因时确认交接；resume:false：同 agent、同 role（C-14 / R3），不确认交接                                                      | 02 §2.3 的判定表                                 |
-| begin 的幂等                  | 调用索引 `(AGENT, agent_id, session.recover-or-begin, op_id)`，不按项目划分；2.x 旧键 `session-begin:<op>` 作为 legacy 探测；重放时补 `sessionState`（C-17）；auto resume 在 kernel-v1 里没有对应形状                                      | A3；git 探测结果不进指纹（每次都可能变）         |
+| begin 的幂等                  | 调用索引 `(AGENT, agent_id, session.recover-or-begin, op_id)`，不按项目划分；重放时补 `sessionState`（C-17）                                                                                                                               | A3；git 探测结果不进指纹（每次都可能变）         |
 | TRASHED 项目的 begin          | 登记或累加恢复请求并**提交**，再报 `PROJECT_DB_UNAVAILABLE`（`retryable:false`、`recovery`、`quick:do_not_bypass`）                                                                                                                        | 请求要留下来给用户看到；重试只是累加计数         |
 | 没认出项目                    | 暂时一律 `PROJECT_REQUIRED`（带 `next.allow_project_create`）；A3 的 ③④（quick、建项目）随 W2g 接入                                                                                                                                        | 项目生命周期在 W2g                               |
 | schema                        | `agent_sessions.client_identity` 列、`close_reason` 加 `CLIENT_EXITED`、索引 `ix_agent_sessions_client` 直接改在 `0001_schema_v1.sql` 里                                                                                                   | 3.0 schema 尚未发布，没有需要迁移的库            |
@@ -220,7 +201,7 @@ action 成功后 `rebind::heartbeat` 刷新心跳（不推 session 版本），s
 | 规则                                  | 用例                                                                                                                                              |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | S-001、S-004、00 02 C-17              | `s001_s004_atomic_begin`                                                                                                                          |
-| R11 A3                                | `a3_begin_op_id_is_shared_across_projects`、`a3_omitted_resume_matches_a_2x_begin_receipt`                                                        |
+| R11 A3                                | `a3_begin_op_id_is_shared_across_projects`                                                                                                        |
 | S-003、04 L-008                       | `s003_l008_trashed_and_archived_projects`                                                                                                         |
 | 04 L-010                              | `l010_project_is_found_by_path_marker_or_common_dir`                                                                                              |
 | S-006、S-011                          | `s006_s011_resume_reattaches_the_open_session`                                                                                                    |
@@ -244,7 +225,7 @@ action 成功后 `rebind::heartbeat` 刷新心跳（不推 session 版本），s
 | 10 R1、R2                             | `r1_r2_progress_respects_the_claim`                                                                                                               |
 | 02 §5.1 参数校验                      | `progress_arguments_are_validated_with_zero_writes`                                                                                               |
 | S-085                                 | `s085_project_progress`、`s085_project_updates_are_never_deduplicated`                                                                            |
-| S-031、S-032、02 §3.3                 | `s031_s032_progress_idempotency_and_v1_receipts`、`s031_record_idempotency`                                                                       |
+| S-031、S-032、02 §3.3                 | `s031_s032_progress_idempotency`、`s031_record_idempotency`                                                                                       |
 | 02 §1.6 记录                          | `records_kinds_keys_and_defaults`、`records_supersede_marks_the_old_one`、`records_list_related_records`、`users_write_records_without_a_session` |
 | R11 P2-1                              | `p2_1_long_summaries_are_truncated`                                                                                                               |
 | 02 §1.8 反馈                          | `feedback_is_a_fixed_shape_local_risk_record`                                                                                                     |
@@ -421,19 +402,18 @@ L-014（begin 的 quick 分支幂等）在 W2g1 的 `a3_begin_quick_branch` 里�
 
 ### 规格没写死、由实现定下的
 
-| 位置              | 做法                                                                                                                                                                                                                                                                                                                      | 理由                                                                          |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| 知识库身份行      | 新库第一次写知识时在单独的写事务里建 `knowledge_meta`（新 database_id、generation，`scope_generations` 记 KNOWLEDGE / CREATED）；转换来的库已经有，不动                                                                                                                                                                   | 写入流水线要先知道范围 id 和世代才能查回执                                    |
-| 回执与返回        | 回执只存 `knowledge-receipt-v2 {id, revisionId, version, archived}`；新写入和重放都按不可变修订展开，version / archived 用回执里的值；2.x 的旧格式回执本身就是条目，原样返回                                                                                                                                              | 04 L-107；回执不带正文，库不膨胀                                              |
-| operation 名      | `knowledge.save`、`knowledge.archive`、`knowledge.agent-save`；同一 op_id 换一种操作算冲突；转换来的旧行 operation 为 `*`，只比指纹                                                                                                                                                                                       | 2.x 三种操作共用一个命名空间，靠 payload 里的 operation 区分                  |
-| knowledge-v1 指纹 | payload 按 2.x zod 输出拼：`{operation, slug, title, summary, useWhen, tags, aliases, appliesTo, bodyMarkdown, sourceRefs, …}`，去空白、补默认值后的值；User 带 opId / id / expectedVersion / expectedRevisionId；Agent 的 project 是项目 id，作者按候选自己的 session 重建（agentId 从 session 行取）                    | 10 A2；向量由 2.x 的 zod 生成并冻结（`tests/data/knowledge-v1-vectors.json`） |
-| canon-v2 指纹     | 业务字段：operation、规范化后的内容、id、expected 系列、archived；不含 op_id、session、作者（命名空间已经绑定）                                                                                                                                                                                                           | 02 §3.4                                                                       |
-| 内容校验          | 照 2.x：slug ≤ 160、title ≤ 240、summary ≤ 1000（都去空白且非空），useWhen ≤ 2000，tags / aliases / appliesTo 各最多 30 项（每项去空白非空，上限 80 / 160 / 200），正文 ≤ 500000 且不含 NUL，来源最多 30 条、类型四选一、project_record 必须固定 projectId / recordId / sourceVersion；越界 `VALIDATION_ERROR` 带 `field` | 04 §5.2；实现在 `src/knowledge.rs`                                            |
-| 双 CAS            | User 保存：head 的 version 与 revisionId 都要匹配，新建时 expected_version 必须是 0；带 id 不带 expected_revision_id 是 schema 错误；归档的 expected_version 必须是正整数                                                                                                                                                 | 04 L-103、L-104                                                               |
-| Agent 保存        | 作者 `{type:"AGENT", agentId, sessionId, projectId}` 取自写入流水线解析出的 session（rebind 后是后继）；CAS 只看 revisionId（expected_version 取 head 当前值）；已归档 `INVALID_ARGUMENT`；session 所在项目在垃圾箱里 `PROJECT_DB_UNAVAILABLE`（重放之后判定）                                                            | 04 L-105；2.x 要先打开项目库                                                  |
-| slug 冲突         | `KNOWLEDGE_SLUG_CONFLICT`（409），带 `slug`、`holder_id`                                                                                                                                                                                                                                                                  | 04 C-L11                                                                      |
-| FTS               | 每次保存删掉旧行、按新 head 插一行；metadata 照 2.x 的命中形状（去掉正文、来源、别名，加 version、archived）；归档不改 FTS，读侧以 entries 为准                                                                                                                                                                           | 04 §5.1；读取在 W2g4                                                          |
-| sequence          | 每次成功的保存与归档 `sequence+1`（搜索游标绑定它）                                                                                                                                                                                                                                                                       | 04 §5.2、L-111                                                                |
+| 位置          | 做法                                                                                                                                                                                                                                                                                                                      | 理由                                                         |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| 知识库身份行  | 新库第一次写知识时在单独的写事务里建 `knowledge_meta`（新 database_id、generation，`scope_generations` 记 KNOWLEDGE / CREATED）；转换来的库已经有，不动                                                                                                                                                                   | 写入流水线要先知道范围 id 和世代才能查回执                   |
+| 回执与返回    | 回执只存 `knowledge-receipt-v2 {id, revisionId, version, archived}`；新写入和重放都按不可变修订展开，version / archived 用回执里的值                                                                                                                                                                                      | 04 L-107；回执不带正文，库不膨胀                             |
+| operation 名  | `knowledge.save`、`knowledge.archive`、`knowledge.agent-save`；同一 op_id 换一种操作算冲突                                                                                                                                                                                                                                | 2.x 三种操作共用一个命名空间，靠 payload 里的 operation 区分 |
+| canon-v2 指纹 | 业务字段：operation、规范化后的内容、id、expected 系列、archived；不含 op_id、session、作者（命名空间已经绑定）                                                                                                                                                                                                           | 02 §3.4                                                      |
+| 内容校验      | 照 2.x：slug ≤ 160、title ≤ 240、summary ≤ 1000（都去空白且非空），useWhen ≤ 2000，tags / aliases / appliesTo 各最多 30 项（每项去空白非空，上限 80 / 160 / 200），正文 ≤ 500000 且不含 NUL，来源最多 30 条、类型四选一、project_record 必须固定 projectId / recordId / sourceVersion；越界 `VALIDATION_ERROR` 带 `field` | 04 §5.2；实现在 `src/knowledge.rs`                           |
+| 双 CAS        | User 保存：head 的 version 与 revisionId 都要匹配，新建时 expected_version 必须是 0；带 id 不带 expected_revision_id 是 schema 错误；归档的 expected_version 必须是正整数                                                                                                                                                 | 04 L-103、L-104                                              |
+| Agent 保存    | 作者 `{type:"AGENT", agentId, sessionId, projectId}` 取自写入流水线解析出的 session（rebind 后是后继）；CAS 只看 revisionId（expected_version 取 head 当前值）；已归档 `INVALID_ARGUMENT`；session 所在项目在垃圾箱里 `PROJECT_DB_UNAVAILABLE`（重放之后判定）                                                            | 04 L-105；2.x 要先打开项目库                                 |
+| slug 冲突     | `KNOWLEDGE_SLUG_CONFLICT`（409），带 `slug`、`holder_id`                                                                                                                                                                                                                                                                  | 04 C-L11                                                     |
+| FTS           | 每次保存删掉旧行、按新 head 插一行；metadata 照 2.x 的命中形状（去掉正文、来源、别名，加 version、archived）；归档不改 FTS，读侧以 entries 为准                                                                                                                                                                           | 04 §5.1；读取在 W2g4                                         |
+| sequence      | 每次成功的保存与归档 `sequence+1`（搜索游标绑定它）                                                                                                                                                                                                                                                                       | 04 §5.2、L-111                                               |
 
 ### 追溯（`tests/knowledge.rs`）
 
@@ -447,7 +427,6 @@ L-014（begin 的 quick 分支幂等）在 W2g1 的 `a3_begin_quick_branch` 里�
 | 04 L-106        | `l106_namespaces_are_separate`                                      |
 | 04 L-107        | `l107_replay_returns_the_original_revision`                         |
 | 04 L-108、C-L11 | `l108_slugs_are_unique`                                             |
-| 10 A2           | `a2_converted_receipts_replay`（2.x 运行环境生成的向量）            |
 | 04 L-117、C-L14 | `l117_restore_tombstones_later_operations`                          |
 
 变异验红：`output/w2-evidence/mutations/mut-w2g3.py`，46 条全部 RED，证据 `output/w2-evidence/w2g3-mutation-evidence.json`。
@@ -507,7 +486,6 @@ Agent 视图，否则给管理视图。
 | CANCELLED 依赖当作 ready     | 完成门 `domain/src/gate.rs`                 | `work:w095_d03_cancelled_dependencies_fail_the_completion_gate` |
 |                              | claim/start `work/patch.rs` 的依赖查询      | `work:w024_c11_c29_dependencies_must_be_done`                   |
 | brief 游标不检查 include     | `read/brief.rs` 不比 target 摘要            | `read:s055_s059_continuation_rules`                             |
-| fp_v1 改按码元排序           | `fp.rs` kernel_v1 键序                      | `fp:kernel_v1_matches_the_2x_runtime`                           |
 
 首跑时完成门那条存活：服务层没有用例会走到「开工后加上的前置被取消，再完成」（domain 层的 gate 单测覆盖了，
 但服务层是否把依赖状态喂进门没人看），补了 `w095_d03_…` 后变红。

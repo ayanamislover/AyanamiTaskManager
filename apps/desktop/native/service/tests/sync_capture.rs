@@ -12,7 +12,6 @@ mod rust_lex;
 use atm_domain::capability::Capability;
 use atm_domain::error::ErrorCode;
 use atm_domain::work::Operation;
-use atm_service::fp::JsValue;
 use atm_service::receipts::ReceiptScope;
 use atm_service::work::Target;
 use atm_service::write::{FpInput, Rebind, SessionRef, WriteRequest};
@@ -143,7 +142,7 @@ fn raw_write(
     settle_in_action: bool,
 ) -> Result<(), atm_domain::error::DomainError> {
     let title = title.to_owned();
-    let fp: FpInput = Box::new(|_, _, _| Some(JsValue::object([("t", JsValue::str("x"))])));
+    let fp: FpInput = Box::new(|_| json!({ "t": "x" }));
     let req = WriteRequest {
         capability: Capability::RecordCreate,
         operation: Capability::RecordCreate.as_str(),
@@ -156,8 +155,6 @@ fn raw_write(
         actor: None,
         expected_generation: None,
         fingerprint: fp,
-        compat_v1: None,
-        replay_guard: None,
         prepare: None,
         rebind: Rebind::Create,
     };

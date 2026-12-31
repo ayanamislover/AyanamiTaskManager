@@ -3,7 +3,6 @@
 mod support;
 
 use atm_domain::error::{DomainError, ErrorCode};
-use atm_service::fp;
 use atm_service::knowledge::{AgentSave, ArchiveRequest, Content, SourceRef, UserSave};
 use atm_service::write::Written;
 use atm_store::backup::create_backup;
@@ -77,13 +76,6 @@ impl World {
 
     fn sequence(&self) -> i64 {
         self.count("SELECT sequence FROM knowledge_meta")
-    }
-
-    fn db_id(&self) -> String {
-        self.scalar("SELECT database_id FROM knowledge_meta")
-            .as_str()
-            .unwrap()
-            .to_owned()
     }
 }
 
@@ -621,183 +613,6 @@ fn l108_slugs_are_unique() {
         )),
         "one-renamed 的标题"
     );
-}
-
-// ---------- A2：转换来的回执 ----------
-
-fn vectors() -> Value {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/knowledge-v1-vectors.json"
-    );
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
-
-fn vector_content(v: &Value) -> Content {
-    let c = &v["content"];
-    let strings = |k: &str| -> Vec<String> {
-        c[k].as_array().map_or_else(Vec::new, |a| {
-            a.iter().map(|s| s.as_str().unwrap().to_owned()).collect()
-        })
-    };
-    Content {
-        slug: c["slug"].as_str().unwrap().into(),
-        title: c["title"].as_str().unwrap().into(),
-        summary: c["summary"].as_str().unwrap().into(),
-        use_when: None,
-        tags: strings("tags"),
-        aliases: Vec::new(),
-        applies_to: Vec::new(),
-        body_markdown: c["bodyMarkdown"].as_str().unwrap().into(),
-        source_refs: vec![SourceRef {
-            kind: "manual".into(),
-            reference: c["sourceRefs"][0]["reference"].as_str().unwrap().into(),
-            ..SourceRef::default()
-        }],
-    }
-}
-
-impl World {
-    fn legacy_receipt(&self, key: &str, fingerprint: &str, receipt: &Value) {
-        let db = self.db_id();
-        let generation = self.scalar("SELECT scope_gen FROM knowledge_meta");
-        let receipt = receipt.to_string().replace('\'', "''");
-        self.exec(&format!(
-            "INSERT INTO idempotency_receipts (scope_kind, scope_id, legacy_key, operation, fp_v, fp_family, fingerprint, receipt_json, scope_generation)
-             VALUES ('KNOWLEDGE', '{db}', '{key}', '*', 1, 'knowledge-v1', '{fingerprint}', '{receipt}', {generation})"
-        ));
-    }
-}
-
-/// A2：转换来的 knowledge-v1 回执（2.x 生成的向量，已冻结）按旧算法比对：同一请求重放，
-/// 不同请求冲突；Agent 的旧键经 lineage 找到。
-#[test]
-fn a2_converted_receipts_replay() {
-    let w = world("kn-a2");
-    let v = vectors();
-    let c = vector_content(&v);
-    // 旧回执指向一条真实修订。
-    let target = w.saved(create("target", "旧回执指向这里"));
-    let receipt = json!({ "format": "knowledge-receipt-v2", "id": target["id"], "revisionId": target["revisionId"], "version": 1, "archived": false });
-    let user_new = &v["user"][0];
-    w.legacy_receipt(
-        user_new["opId"].as_str().unwrap(),
-        user_new["fp"].as_str().unwrap(),
-        &receipt,
-    );
-    let agent_v = &v["agent"];
-    assert_eq!(
-        agent_v["key"],
-        fp::knowledge_agent_legacy_key("PA", "S1", "a-new")
-    );
-    w.legacy_receipt(
-        agent_v["key"].as_str().unwrap(),
-        agent_v["fp"].as_str().unwrap(),
-        &receipt,
-    );
-    // 2.x 旧格式回执本身就是条目。
-    let archive_v = &v["archive"];
-    let old_entry = json!({ "id": "OLD", "title": "旧格式", "version": 9, "archived": true });
-    w.legacy_receipt(
-        archive_v["opId"].as_str().unwrap(),
-        archive_v["fp"].as_str().unwrap(),
-        &old_entry,
-    );
-    let before = w.revisions();
-
-    let r = w
-        .svc
-        .knowledge_save(
-            &user(),
-            UserSave {
-                content: c.clone(),
-                ..UserSave::default()
-            },
-            "u-new",
-        )
-        .unwrap();
-    assert!(r.replayed);
-    assert_eq!(r.result["revisionId"], target["revisionId"]);
-    let e = w.refused(ErrorCode::IDEMPOTENCY_CONFLICT, || {
-        w.svc.knowledge_save(
-            &user(),
-            UserSave {
-                content: Content {
-                    summary: "别的".into(),
-                    ..c.clone()
-                },
-                ..UserSave::default()
-            },
-            "u-new",
-        )
-    });
-    assert_eq!(e.details["op_id"], "u-new");
-    let r = w
-        .svc
-        .knowledge_save_agent(
-            &agent(),
-            "ATM",
-            "S1",
-            AgentSave {
-                content: c.clone(),
-                ..AgentSave::default()
-            },
-            "a-new",
-        )
-        .unwrap();
-    assert!(r.replayed);
-    assert_eq!(r.result["id"], target["id"]);
-    // 同一 lineage 的后继 S2 重试：经 S1 的旧键命中，按 S1 的作者重建指纹。
-    assert!(
-        w.svc
-            .knowledge_save_agent(
-                &agent(),
-                "ATM",
-                "S2",
-                AgentSave {
-                    content: c.clone(),
-                    ..AgentSave::default()
-                },
-                "a-new"
-            )
-            .unwrap()
-            .replayed
-    );
-    // 另一个 agent 的同名 op：旧键里含 session，不是候选。
-    assert!(
-        !w.svc
-            .knowledge_save_agent(
-                &agent(),
-                "ATM",
-                "SX",
-                AgentSave {
-                    content: Content {
-                        slug: "sx-own".into(),
-                        ..c.clone()
-                    },
-                    ..AgentSave::default()
-                },
-                "a-new"
-            )
-            .unwrap()
-            .replayed
-    );
-    let r = w
-        .svc
-        .knowledge_archive(
-            &user(),
-            ArchiveRequest {
-                id: "01KENTRY000000000000000000".into(),
-                expected_version: 4,
-                expected_revision_id: "01KREV00000000000000000003".into(),
-                archived: true,
-            },
-            "u-arc",
-        )
-        .unwrap();
-    assert!(r.replayed);
-    assert_eq!(r.result, old_entry);
-    assert_eq!(w.revisions(), before + 1);
 }
 
 // ---------- L-117 ----------

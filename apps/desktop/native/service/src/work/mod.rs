@@ -1,9 +1,8 @@
 //! 工作项服务：批量创建与十二种基础操作（W2c），五种复合操作（W2d）。
 //!
 //! 入口都经 [`Service::write`]（能力检查 → 入队世代 → 同事务的幂等查找 → 动作 → 回执）。
-//! operation 名沿用 2.x（`work.create.batch`、`work.patch.batch`、`work.verify-and-complete`、
-//! `checklist.update`、`checklist.update.batch`、`review.request.create`、`review.submit`），
-//! 转换来的旧回执才能按 kernel-v1 比对。
+//! operation 名（`work.create.batch`、`work.patch.batch`、`work.verify-and-complete`、`checklist.update`、
+//! `checklist.update.batch`、`review.request.create`、`review.submit`）记在回执里，改了就认不出已经写过的请求。
 //!
 //! 复合操作各有自己的入口，结构上就不能与别的操作混在一个批次里（W-050 的混批拒绝在 W4 的适配层）。
 
@@ -36,9 +35,8 @@ pub use reply::{REPLY_MAX, REPLY_OPERATION, ReplyRequest};
 pub use review::{Hashes, ReviewRequest, ReviewSubmit, Verdict};
 pub use shelf::{AUTO_SHELVE_DAYS, SHELVE_OPERATION, ShelveRequest};
 
-use crate::fp::JsValue;
 use crate::receipts::ReceiptScope;
-use crate::write::{Family, FpInput, ReplayGuard, Service, SessionRef, WriteRequest, Written};
+use crate::write::{FpInput, Service, SessionRef, WriteRequest, Written};
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::DomainError;
 use atm_domain::evidence::{Evidence, EvidenceSite};
@@ -92,8 +90,6 @@ impl Target {
             actor: None,
             expected_generation: self.expected_generation,
             fingerprint,
-            compat_v1: None,
-            replay_guard: None,
             prepare: None,
             rebind: crate::write::Rebind::Create,
         }
@@ -127,7 +123,15 @@ impl Service {
             capability::require(principal, Capability::WorkPatch)?;
         }
         let fp_items = items.clone();
-        let fingerprint: FpInput = Box::new(move |_, family, _| create_fp(family, &fp_items));
+        let fingerprint: FpInput = Box::new(move |_| {
+            Value::Array(
+                fp_items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, it)| create_fp(i, it))
+                    .collect(),
+            )
+        });
         let written = self.write(
             principal,
             target.request(Capability::WorkCreate, CREATE_OPERATION, fingerprint),
@@ -177,8 +181,14 @@ impl Service {
         patch::validate(&items)?;
         let fp_items = items.clone();
         let project = target.project_id.clone();
-        let fingerprint: FpInput =
-            Box::new(move |tx, family, _| patch_fp(tx, &project, family, &fp_items));
+        let fingerprint: FpInput = Box::new(move |tx| {
+            Value::Array(
+                fp_items
+                    .iter()
+                    .map(|it| patch_fp(tx, &project, it))
+                    .collect(),
+            )
+        });
         // 工程指标（2.x work-item-commands.ts:160-169）：claim / start 记 baseline，complete / cancel 补扫。
         let keys_of = |ops: &[Operation]| -> Vec<String> {
             items
@@ -224,26 +234,14 @@ impl Service {
         patch::check_note(req.note.as_deref())?;
         let fp_req = req.clone();
         let finished = vec![req.task_key.clone()];
-        let fingerprint: FpInput = Box::new(move |_, family, _| {
-            let value = match family {
-                Family::CanonV2 => {
-                    let mut m = Map::new();
-                    m.insert("task_key".into(), key(&fp_req.task_key));
-                    opt(&mut m, "expected_version", fp_req.expected_version, |v| {
-                        json!(v)
-                    });
-                    opt(&mut m, "note", fp_req.note.as_deref(), trim);
-                    Value::Object(m)
-                }
-                // 2.x 的复合操作没有 note：带了就和旧回执不是同一个请求。下同。
-                Family::KernelV1 if fp_req.note.is_some() => return None,
-                Family::KernelV1 => json!({
-                    "taskKey": js_trim(&fp_req.task_key),
-                    "expectedVersion": fp_req.expected_version?,
-                }),
-                Family::KnowledgeV1 => return None,
-            };
-            Some(JsValue::from_json(&value))
+        let fingerprint: FpInput = Box::new(move |_| {
+            let mut m = Map::new();
+            m.insert("task_key".into(), key(&fp_req.task_key));
+            opt(&mut m, "expected_version", fp_req.expected_version, |v| {
+                json!(v)
+            });
+            opt(&mut m, "note", fp_req.note.as_deref(), trim);
+            Value::Object(m)
         });
         let written = self.write(
             principal,
@@ -273,26 +271,12 @@ impl Service {
         checklist::validate_single(&req)?;
         let project = target.project_id.clone();
         let fp_req = req.clone();
-        let fingerprint: FpInput =
-            Box::new(move |tx, family, _| checklist_single_fp(tx, &project, family, &fp_req, true));
-        let mut request = target.request(
+        let fingerprint: FpInput = Box::new(move |tx| checklist_single_fp(tx, &project, &fp_req));
+        let request = target.request(
             Capability::ChecklistUpdate,
             CHECKLIST_OPERATION,
             fingerprint,
         );
-        if let Some(task_key) = req.task_key.clone() {
-            // 02 §3.3：带 taskKey 的请求也认不带 taskKey 的旧回执，但重放前确认检查项仍属于这个任务。
-            let project = target.project_id.clone();
-            let compat_req = req.clone();
-            request.compat_v1 = Some(Box::new(move |tx, family, _| {
-                checklist_single_fp(tx, &project, family, &compat_req, false)
-            }));
-            let project = target.project_id.clone();
-            let checklist_id = req.checklist_id.clone();
-            let guard: ReplayGuard =
-                Box::new(move |tx| checklist::replay_guard(tx, &project, &checklist_id, &task_key));
-            request.replay_guard = Some(guard);
-        }
         self.write(principal, request, move |tx, ctx| {
             let mut w = core::Work::open(tx, ctx)?;
             checklist::single(&mut w, &req)
@@ -309,8 +293,7 @@ impl Service {
         checklist::validate_batch(&req)?;
         let project = target.project_id.clone();
         let fp_req = req.clone();
-        let fingerprint: FpInput =
-            Box::new(move |tx, family, _| checklist_batch_fp(tx, &project, family, &fp_req));
+        let fingerprint: FpInput = Box::new(move |tx| checklist_batch_fp(tx, &project, &fp_req));
         self.write(
             principal,
             target.request(
@@ -334,40 +317,27 @@ impl Service {
     ) -> Result<Written, DomainError> {
         let req = review::validate_request(&req)?;
         let fp_req = req.clone();
-        let fingerprint: FpInput = Box::new(move |_, family, _| {
+        let fingerprint: FpInput = Box::new(move |_| {
             let hashes = review::hashes_json(&fp_req.candidate_hashes);
-            let value = match family {
-                Family::CanonV2 => {
-                    let mut m = Map::new();
-                    m.insert("review_task_key".into(), key(&fp_req.review_task_key));
-                    opt(
-                        &mut m,
-                        "expected_review_task_version",
-                        fp_req.expected_review_task_version,
-                        |v| json!(v),
-                    );
-                    m.insert("parent_checklist_id".into(), s(&fp_req.parent_checklist_id));
-                    m.insert(
-                        "expected_parent_checklist_version".into(),
-                        json!(fp_req.expected_parent_checklist_version),
-                    );
-                    m.insert("expected_candidate_hashes".into(), hashes);
-                    // ATM-T-1278 的新字段只在给了时进指纹：老调用的指纹不变。
-                    opt(&mut m, "scenario", fp_req.scenario.as_deref(), s);
-                    opt(&mut m, "risk", fp_req.risk.as_deref(), s);
-                    opt(&mut m, "note", fp_req.note.as_deref(), s);
-                    Value::Object(m)
-                }
-                Family::KernelV1 => json!({
-                    "reviewTaskKey": js_trim(&fp_req.review_task_key),
-                    "expectedReviewTaskVersion": fp_req.expected_review_task_version?,
-                    "parentChecklistId": fp_req.parent_checklist_id,
-                    "expectedParentChecklistVersion": fp_req.expected_parent_checklist_version,
-                    "expectedCandidateHashes": hashes,
-                }),
-                Family::KnowledgeV1 => return None,
-            };
-            Some(JsValue::from_json(&value))
+            let mut m = Map::new();
+            m.insert("review_task_key".into(), key(&fp_req.review_task_key));
+            opt(
+                &mut m,
+                "expected_review_task_version",
+                fp_req.expected_review_task_version,
+                |v| json!(v),
+            );
+            m.insert("parent_checklist_id".into(), s(&fp_req.parent_checklist_id));
+            m.insert(
+                "expected_parent_checklist_version".into(),
+                json!(fp_req.expected_parent_checklist_version),
+            );
+            m.insert("expected_candidate_hashes".into(), hashes);
+            // ATM-T-1278 的新字段只在给了时进指纹：老调用的指纹不变。
+            opt(&mut m, "scenario", fp_req.scenario.as_deref(), s);
+            opt(&mut m, "risk", fp_req.risk.as_deref(), s);
+            opt(&mut m, "note", fp_req.note.as_deref(), s);
+            Value::Object(m)
         });
         self.write(
             principal,
@@ -393,46 +363,31 @@ impl Service {
         let req = review::validate_submit(&req)?;
         let project = target.project_id.clone();
         let fp_req = req.clone();
-        let fingerprint: FpInput = Box::new(move |tx, family, _| {
+        let fingerprint: FpInput = Box::new(move |tx| {
             let hashes = review::hashes_json(&fp_req.reviewed_hashes);
             let evidence = fp_evidence(tx, &project, &fp_req.evidence, EvidenceSite::ReviewSubmit);
-            let value = match family {
-                Family::CanonV2 => {
-                    let mut m = Map::new();
-                    m.insert("request_key".into(), key(&fp_req.request_key));
-                    opt(
-                        &mut m,
-                        "review_task_key",
-                        fp_req.review_task_key.as_deref(),
-                        key,
-                    );
-                    opt(
-                        &mut m,
-                        "expected_review_task_version",
-                        fp_req.expected_review_task_version,
-                        |v| json!(v),
-                    );
-                    m.insert("verdict".into(), s(fp_req.verdict.as_str()));
-                    m.insert("reviewed_hashes".into(), hashes);
-                    m.insert("evidence".into(), evidence);
-                    if !fp_req.followups.is_empty() {
-                        m.insert("followups".into(), json!(fp_req.followups));
-                    }
-                    opt(&mut m, "note", fp_req.note.as_deref(), trim);
-                    Value::Object(m)
-                }
-                Family::KernelV1 if fp_req.note.is_some() => return None,
-                Family::KernelV1 => json!({
-                    "requestKey": js_trim(&fp_req.request_key),
-                    "reviewTaskKey": js_trim(fp_req.review_task_key.as_deref()?),
-                    "expectedReviewTaskVersion": fp_req.expected_review_task_version?,
-                    "verdict": fp_req.verdict.as_str(),
-                    "reviewedHashes": hashes,
-                    "evidence": evidence,
-                }),
-                Family::KnowledgeV1 => return None,
-            };
-            Some(JsValue::from_json(&value))
+            let mut m = Map::new();
+            m.insert("request_key".into(), key(&fp_req.request_key));
+            opt(
+                &mut m,
+                "review_task_key",
+                fp_req.review_task_key.as_deref(),
+                key,
+            );
+            opt(
+                &mut m,
+                "expected_review_task_version",
+                fp_req.expected_review_task_version,
+                |v| json!(v),
+            );
+            m.insert("verdict".into(), s(fp_req.verdict.as_str()));
+            m.insert("reviewed_hashes".into(), hashes);
+            m.insert("evidence".into(), evidence);
+            if !fp_req.followups.is_empty() {
+                m.insert("followups".into(), json!(fp_req.followups));
+            }
+            opt(&mut m, "note", fp_req.note.as_deref(), trim);
+            Value::Object(m)
         });
         let written = self.write(
             principal,
@@ -458,12 +413,8 @@ impl Service {
 
 // ---------- 指纹 ----------
 //
-// canon-v2 的输入是服务层规范化之后的业务字段（02 C-02：只规范化一次）：字符串去首尾空白、key 转大写（C-15）、
+// 输入是服务层规范化之后的业务字段（02 C-02：只规范化一次）：字符串去首尾空白、key 转大写（C-15）、
 // 缺省值补齐。控制字段（op_id、expected_generation）与定位字段（project、session）不进指纹（R11 A3）。
-//
-// kernel-v1 按 2.x 命令层的 normalizedInput 重建（02 §3.4 的 `work.create.batch` / `work.patch.batch` 行）：
-// zod 解析后的 camelCase 对象，只含 2.x 会出现的键。3.0 新增的语义（省略 expected_version、省略 client_ref、
-// 省略 status 时默认 READY）在 2.x 里没有对应的请求，返回 None（与该候选不是同一请求，A3 可比性检查）。
 
 fn s(v: &str) -> Value {
     Value::String(v.to_owned())
@@ -491,22 +442,7 @@ fn list(items: &[String], f: impl Fn(&str) -> Value) -> Value {
     Value::Array(items.iter().map(|x| f(x)).collect())
 }
 
-fn create_fp(family: Family, items: &[CreateItem]) -> Option<JsValue> {
-    let value = match family {
-        Family::CanonV2 => Value::Array(
-            items
-                .iter()
-                .enumerate()
-                .map(|(i, it)| create_v2(i, it))
-                .collect(),
-        ),
-        Family::KernelV1 => Value::Array(items.iter().map(create_v1).collect::<Option<Vec<_>>>()?),
-        Family::KnowledgeV1 => return None,
-    };
-    Some(JsValue::from_json(&value))
-}
-
-fn create_v2(index: usize, it: &CreateItem) -> Value {
+fn create_fp(index: usize, it: &CreateItem) -> Value {
     let mut m = Map::new();
     // ATM-T-1214：只在为真时写入，没用它的旧回执指纹不变。
     if it.start {
@@ -586,72 +522,6 @@ fn create_v2(index: usize, it: &CreateItem) -> Value {
     Value::Object(m)
 }
 
-/// 2.x `WorkItemCreateInputSchema` 解析后的形状。
-fn create_v1(it: &CreateItem) -> Option<Value> {
-    // 2.x 没有建完即开工：这一族没有对应的指纹。
-    if it.start {
-        return None;
-    }
-    let client_ref = it.client_ref.as_deref()?;
-    let status = it.status?;
-    let mut m = Map::new();
-    m.insert("clientRef".into(), trim(client_ref));
-    opt(&mut m, "objectiveId", it.objective_id.as_deref(), trim);
-    opt(&mut m, "milestoneId", it.milestone_id.as_ref(), |v| {
-        nullable(v.as_ref(), s)
-    });
-    opt(&mut m, "parentKey", it.parent_key.as_deref(), s);
-    opt(&mut m, "parentRef", it.parent_ref.as_deref(), s);
-    m.insert("dependsOn".into(), list(&it.depends_on, s));
-    m.insert("dependsOnRefs".into(), list(&it.depends_on_refs, s));
-    opt(
-        &mut m,
-        "discoveredFrom",
-        it.discovered_from.as_deref(),
-        trim,
-    );
-    opt(
-        &mut m,
-        "discoveredFromRef",
-        it.discovered_from_ref.as_deref(),
-        trim,
-    );
-    m.insert("title".into(), trim(&it.title));
-    m.insert(
-        "description".into(),
-        s(it.description.as_deref().unwrap_or("")),
-    );
-    m.insert("type".into(), s(it.kind.as_deref().unwrap_or("TASK")));
-    m.insert(
-        "priority".into(),
-        s(it.priority.as_deref().unwrap_or("NORMAL")),
-    );
-    m.insert("status".into(), s(status.as_str()));
-    m.insert("acceptance".into(), list(&it.acceptance, trim));
-    m.insert(
-        "checklist".into(),
-        Value::Array(
-            it.checklist
-                .iter()
-                .map(|c| json!({ "title": js_trim(&c.title), "evidenceRequired": c.evidence_required, "weight": c.weight.unwrap_or(1.0) }))
-                .collect(),
-        ),
-    );
-    m.insert("weight".into(), json!(it.weight.unwrap_or(1.0)));
-    opt(&mut m, "targetDate", it.target_date.as_deref(), s);
-    m.insert(
-        "verificationRequired".into(),
-        json!(it.verification_required),
-    );
-    opt(
-        &mut m,
-        "assigneeAgentId",
-        it.assignee_agent_id.as_deref(),
-        trim,
-    );
-    Some(Value::Object(m))
-}
-
 /// 指纹里的证据：先按 W-011 trim，再按 W-012 规范化；任一步失败就退回原样（02 §3.3）。
 fn fp_evidence(
     tx: &Transaction<'_>,
@@ -664,21 +534,7 @@ fn fp_evidence(
     crate::evidence::to_json(&crate::evidence::normalize_or_raw(tx, project, &trimmed))
 }
 
-fn patch_fp(
-    tx: &Transaction<'_>,
-    project: &str,
-    family: Family,
-    items: &[PatchItem],
-) -> Option<JsValue> {
-    let value = match family {
-        Family::CanonV2 => Value::Array(items.iter().map(|it| patch_v2(tx, project, it)).collect()),
-        Family::KernelV1 => Value::Array(items.iter().map(patch_v1).collect::<Option<Vec<_>>>()?),
-        Family::KnowledgeV1 => return None,
-    };
-    Some(JsValue::from_json(&value))
-}
-
-fn patch_v2(tx: &Transaction<'_>, project: &str, it: &PatchItem) -> Value {
+fn patch_fp(tx: &Transaction<'_>, project: &str, it: &PatchItem) -> Value {
     let mut m = Map::new();
     m.insert("task_key".into(), key(&it.task_key));
     m.insert("operation".into(), s(it.operation.as_str()));
@@ -696,7 +552,7 @@ fn patch_v2(tx: &Transaction<'_>, project: &str, it: &PatchItem) -> Value {
     opt(&mut m, "superseded_by", it.superseded_by.as_ref(), |v| {
         nullable(v.as_ref(), key)
     });
-    edit_fields(&mut m, &it.edit, true);
+    edit_fields(&mut m, &it.edit);
     if let Some(x) = &it.expected_fields {
         let mut e = Map::new();
         opt(&mut e, "title", x.title.as_deref(), trim);
@@ -741,168 +597,52 @@ fn patch_v2(tx: &Transaction<'_>, project: &str, it: &PatchItem) -> Value {
     Value::Object(m)
 }
 
-fn edit_fields(m: &mut Map<String, Value>, e: &EditFields, v2: bool) {
-    let name = |snake: &'static str, camel: &'static str| if v2 { snake } else { camel };
-    opt(m, name("title", "title"), e.title.as_deref(), trim);
-    opt(
-        m,
-        name("description", "description"),
-        e.description.as_deref(),
-        s,
-    );
-    opt(
-        m,
-        name("acceptance", "acceptance"),
-        e.acceptance.as_deref(),
-        |a| list(a, trim),
-    );
-    opt(
-        m,
-        name("assignee_agent_id", "assigneeAgentId"),
-        e.assignee_agent_id.as_ref(),
-        |v| nullable(v.as_ref(), s),
-    );
-    opt(
-        m,
-        name("target_date", "targetDate"),
-        e.target_date.as_ref(),
-        |v| nullable(v.as_ref(), s),
-    );
-    opt(
-        m,
-        name("parent_key", "parentKey"),
-        e.parent_key.as_ref(),
-        |v| nullable(v.as_ref(), if v2 { key } else { s }),
-    );
-    opt(
-        m,
-        name("depends_on", "dependsOn"),
-        e.depends_on.as_deref(),
-        |a| list(a, if v2 { key } else { trim }),
-    );
-    opt(
-        m,
-        name("discovered_from", "discoveredFrom"),
-        e.discovered_from.as_ref(),
-        |v| nullable(v.as_ref(), if v2 { key } else { trim }),
-    );
+fn edit_fields(m: &mut Map<String, Value>, e: &EditFields) {
+    opt(m, "title", e.title.as_deref(), trim);
+    opt(m, "description", e.description.as_deref(), s);
+    opt(m, "acceptance", e.acceptance.as_deref(), |a| list(a, trim));
+    opt(m, "assignee_agent_id", e.assignee_agent_id.as_ref(), |v| {
+        nullable(v.as_ref(), s)
+    });
+    opt(m, "target_date", e.target_date.as_ref(), |v| {
+        nullable(v.as_ref(), s)
+    });
+    opt(m, "parent_key", e.parent_key.as_ref(), |v| {
+        nullable(v.as_ref(), key)
+    });
+    opt(m, "depends_on", e.depends_on.as_deref(), |a| list(a, key));
+    opt(m, "discovered_from", e.discovered_from.as_ref(), |v| {
+        nullable(v.as_ref(), key)
+    });
 }
 
-/// 2.x `CoreWorkItemPatchSchemas` 解析后的形状。
-fn patch_v1(it: &PatchItem) -> Option<Value> {
-    let expected = it.expected_version?;
-    // 2.x 的 complete 没有 note / evidence / checklist。
-    if it.note.is_some() || it.evidence.is_some() || it.checklist.is_some() {
-        return None;
-    }
+/// checklist.update。
+fn checklist_single_fp(tx: &Transaction<'_>, project: &str, req: &ChecklistSingle) -> Value {
     let mut m = Map::new();
-    m.insert("taskKey".into(), trim(&it.task_key));
-    m.insert("expectedVersion".into(), json!(expected));
-    m.insert("takeoverStale".into(), json!(it.takeover_stale));
-    m.insert("operation".into(), s(it.operation.as_str()));
-    match it.operation {
-        Operation::Block => opt(&mut m, "blockedReason", it.blocked_reason.as_deref(), trim),
-        Operation::WaitAgent | Operation::WaitUser => {
-            opt(&mut m, "waitingFor", it.waiting_for.as_deref(), trim);
-        }
-        Operation::Cancel => {
-            opt(&mut m, "cancelReason", it.cancel_reason.as_deref(), trim);
-            opt(&mut m, "duplicateOf", it.duplicate_of.as_ref(), |v| {
-                nullable(v.as_ref(), trim)
-            });
-            opt(&mut m, "supersededBy", it.superseded_by.as_ref(), |v| {
-                nullable(v.as_ref(), trim)
-            });
-        }
-        Operation::Edit => {
-            edit_fields(&mut m, &it.edit, false);
-            if let Some(x) = &it.expected_fields {
-                let mut e = Map::new();
-                opt(&mut e, "title", x.title.as_deref(), trim);
-                opt(&mut e, "description", x.description.as_deref(), s);
-                opt(&mut e, "acceptance", x.acceptance.as_deref(), |a| {
-                    list(a, trim)
-                });
-                opt(&mut e, "targetDate", x.target_date.as_ref(), |v| {
-                    nullable(v.as_ref(), s)
-                });
-                opt(&mut e, "parentKey", x.parent_key.as_ref(), |v| {
-                    nullable(v.as_ref(), trim)
-                });
-                m.insert("expectedFields".into(), Value::Object(e));
-            }
-        }
-        _ => {}
-    }
-    Some(Value::Object(m))
-}
-
-/// checklist.update。`with_task`：kernel-v1 下是否带 taskKey（false 是 02 §3.3 的旧兼容形状）。
-fn checklist_single_fp(
-    tx: &Transaction<'_>,
-    project: &str,
-    family: Family,
-    req: &ChecklistSingle,
-    with_task: bool,
-) -> Option<JsValue> {
-    let evidence = req
-        .evidence
-        .as_deref()
-        .map(|e| fp_evidence(tx, project, e, EvidenceSite::Checklist));
-    let status = s(checklist::status_str(req.status));
-    let value = match family {
-        Family::CanonV2 => {
-            let mut m = Map::new();
-            m.insert("checklist_id".into(), s(&req.checklist_id));
-            opt(&mut m, "task_key", req.task_key.as_deref(), key);
-            opt(
-                &mut m,
-                "expected_checklist_version",
-                req.expected_checklist_version,
-                |v| json!(v),
-            );
-            m.insert("status".into(), status);
-            opt(&mut m, "evidence", evidence, |e| e);
-            opt(&mut m, "note", req.note.as_deref(), trim);
-            Value::Object(m)
-        }
-        Family::KernelV1 if req.note.is_some() => return None,
-        Family::KernelV1 => {
-            let mut m = Map::new();
-            m.insert("checklistId".into(), s(&req.checklist_id));
-            if with_task {
-                opt(&mut m, "taskKey", req.task_key.as_deref(), trim);
-            }
-            m.insert(
-                "expectedVersion".into(),
-                json!(req.expected_checklist_version?),
-            );
-            m.insert("status".into(), status);
-            opt(&mut m, "evidence", evidence, |e| e);
-            Value::Object(m)
-        }
-        Family::KnowledgeV1 => return None,
-    };
-    Some(JsValue::from_json(&value))
+    m.insert("checklist_id".into(), s(&req.checklist_id));
+    opt(&mut m, "task_key", req.task_key.as_deref(), key);
+    opt(
+        &mut m,
+        "expected_checklist_version",
+        req.expected_checklist_version,
+        |v| json!(v),
+    );
+    m.insert("status".into(), s(checklist::status_str(req.status)));
+    opt(&mut m, "evidence", req.evidence.as_deref(), |e| {
+        fp_evidence(tx, project, e, EvidenceSite::Checklist)
+    });
+    opt(&mut m, "note", req.note.as_deref(), trim);
+    Value::Object(m)
 }
 
 /// checklist.update.batch。
-fn checklist_batch_fp(
-    tx: &Transaction<'_>,
-    project: &str,
-    family: Family,
-    req: &ChecklistBatch,
-) -> Option<JsValue> {
-    let v2 = family == Family::CanonV2;
+fn checklist_batch_fp(tx: &Transaction<'_>, project: &str, req: &ChecklistBatch) -> Value {
     let items: Vec<Value> = req
         .items
         .iter()
         .map(|it| {
             let mut m = Map::new();
-            m.insert(
-                if v2 { "checklist_id" } else { "checklistId" }.into(),
-                s(&it.checklist_id),
-            );
+            m.insert("checklist_id".into(), s(&it.checklist_id));
             m.insert("status".into(), s(checklist::status_str(it.status)));
             opt(&mut m, "evidence", it.evidence.as_deref(), |e| {
                 fp_evidence(tx, project, e, EvidenceSite::Checklist)
@@ -910,24 +650,12 @@ fn checklist_batch_fp(
             Value::Object(m)
         })
         .collect();
-    let value = match family {
-        Family::CanonV2 => {
-            let mut m = Map::new();
-            m.insert("task_key".into(), key(&req.task_key));
-            opt(&mut m, "expected_version", req.expected_version, |v| {
-                json!(v)
-            });
-            m.insert("items".into(), Value::Array(items));
-            opt(&mut m, "note", req.note.as_deref(), trim);
-            Value::Object(m)
-        }
-        Family::KernelV1 if req.note.is_some() => return None,
-        Family::KernelV1 => json!({
-            "taskKey": js_trim(&req.task_key),
-            "expectedVersion": req.expected_version?,
-            "items": items,
-        }),
-        Family::KnowledgeV1 => return None,
-    };
-    Some(JsValue::from_json(&value))
+    let mut m = Map::new();
+    m.insert("task_key".into(), key(&req.task_key));
+    opt(&mut m, "expected_version", req.expected_version, |v| {
+        json!(v)
+    });
+    m.insert("items".into(), Value::Array(items));
+    opt(&mut m, "note", req.note.as_deref(), trim);
+    Value::Object(m)
 }

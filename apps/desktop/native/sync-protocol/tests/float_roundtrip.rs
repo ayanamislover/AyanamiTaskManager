@@ -156,7 +156,6 @@ fn committed_fixtures_parse_to_correctly_rounded_values() {
         "sync/tests/data/secret-vectors.json",
         "service/tests/data/fp-vectors.json",
         "service/tests/data/agenttask-vectors.json",
-        "service/tests/data/knowledge-v1-vectors.json",
         "ui-bridge/tests/data/ui-error-vectors.json",
         "ui-bridge/tests/data/ui-timeline-vectors.json",
     ];

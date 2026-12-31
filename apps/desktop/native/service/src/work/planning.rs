@@ -9,16 +9,15 @@
 //!   health 改成这次的值（2.x `project_meta.health`），Agent 的项目进度同样如此。
 //!
 //! operation 名沿用 2.x（`objective.create`、`milestone.create`、`project-update.draft`、
-//! `project-update.publish`），转换来的旧回执按 kernel-v1 比对。
+//! `project-update.publish`）。
 
 use super::Target;
 use super::core::{Work, db, invalid_argument};
 use super::create::closed_target;
 use super::patch::check_date;
-use crate::fp::JsValue;
 use crate::memory::PROJECT_UPDATE_OPERATION;
 use crate::read::views::{PROJECT_UPDATE_COLS, project_update_from_row};
-use crate::write::{Family, FpInput, Service, Written};
+use crate::write::{FpInput, Service, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
 use atm_domain::principal::Principal;
@@ -158,10 +157,6 @@ fn validate_publish(r: &PublishRequest) -> Result<(), DomainError> {
         return Err(invalid_argument("draft_id", "draft_id 不能为空"));
     }
     Ok(())
-}
-
-fn object(m: Map<String, Value>) -> Option<JsValue> {
-    Some(JsValue::from_json(&Value::Object(m)))
 }
 
 /// 发布与 Agent 项目进度共用：项目的 health 改成这次发布的值（2.x `project_meta` 的 health 与 version）。
@@ -599,15 +594,12 @@ impl Service {
     ) -> Result<Written, DomainError> {
         let r = validate_objective(&r)?;
         let fp = r.clone();
-        let fingerprint: FpInput = Box::new(move |_, family, _| {
+        let fingerprint: FpInput = Box::new(move |_| {
             let mut m = Map::new();
             m.insert("title".into(), json!(fp.title));
             m.insert("description".into(), json!(fp.description));
             m.insert("definitionOfDone".into(), json!(fp.definition_of_done));
-            match family {
-                Family::CanonV2 | Family::KernelV1 => object(m),
-                Family::KnowledgeV1 => None,
-            }
+            Value::Object(m)
         });
         self.write(
             principal,
@@ -625,7 +617,7 @@ impl Service {
     ) -> Result<Written, DomainError> {
         let r = validate_milestone(&r)?;
         let fp = r.clone();
-        let fingerprint: FpInput = Box::new(move |_, family, _| {
+        let fingerprint: FpInput = Box::new(move |_| {
             let mut m = Map::new();
             m.insert("objectiveId".into(), json!(fp.objective_id));
             m.insert("title".into(), json!(fp.title));
@@ -633,10 +625,7 @@ impl Service {
             if let Some(d) = &fp.target_date {
                 m.insert("targetDate".into(), json!(d));
             }
-            match family {
-                Family::CanonV2 | Family::KernelV1 => object(m),
-                Family::KnowledgeV1 => None,
-            }
+            Value::Object(m)
         });
         self.write(
             principal,
@@ -651,10 +640,7 @@ impl Service {
         principal: &Principal,
         target: &Target,
     ) -> Result<Written, DomainError> {
-        let fingerprint: FpInput = Box::new(|_, family, _| match family {
-            Family::CanonV2 | Family::KernelV1 => object(Map::new()),
-            Family::KnowledgeV1 => None,
-        });
+        let fingerprint: FpInput = Box::new(|_| json!({}));
         self.write(
             principal,
             target.request(Capability::ProjectUpdateDraft, DRAFT_OPERATION, fingerprint),
@@ -670,24 +656,12 @@ impl Service {
         r: PublishRequest,
     ) -> Result<Written, DomainError> {
         validate_publish(&r)?;
+        let fp_health = health(r.health.as_deref())?;
         let fp = r.clone();
-        let fingerprint: FpInput = Box::new(move |_, family, _| {
+        let fingerprint: FpInput = Box::new(move |_| {
             let mut m = Map::new();
-            match family {
-                // 2.x 的请求：health、summary 原样，其余只在给了时出现。
-                Family::KernelV1 => {
-                    m.insert(
-                        "health".into(),
-                        json!(fp.health.as_deref().unwrap_or("UNKNOWN")),
-                    );
-                    m.insert("summary".into(), json!(fp.summary));
-                }
-                Family::CanonV2 => {
-                    m.insert("health".into(), json!(health(fp.health.as_deref()).ok()?));
-                    m.insert("summary".into(), json!(js_trim(&fp.summary)));
-                }
-                Family::KnowledgeV1 => return None,
-            }
+            m.insert("health".into(), json!(fp_health));
+            m.insert("summary".into(), json!(js_trim(&fp.summary)));
             if let Some(d) = &fp.draft_id {
                 m.insert("draftId".into(), json!(js_trim(d)));
             }
@@ -700,7 +674,7 @@ impl Service {
                     m.insert(k.into(), json!(v));
                 }
             }
-            object(m)
+            Value::Object(m)
         });
         self.write(
             principal,

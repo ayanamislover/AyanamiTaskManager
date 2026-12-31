@@ -331,7 +331,6 @@ fn a_manifest_that_does_not_match_passes_when_the_database_can_be_read() {
             let m = cv::Manifest {
                 phase: cv::Phase::Publishing,
                 published_at: None,
-                publication_digest: Some("0".repeat(64)),
                 ..m.clone()
             };
             cv::write_manifest(n, &m).unwrap();

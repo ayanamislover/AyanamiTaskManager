@@ -7,7 +7,6 @@ use atm_domain::error::ErrorCode;
 use atm_domain::principal::{JobId, Principal};
 use atm_domain::time::Timestamp;
 use atm_domain::work::Operation;
-use atm_service::fp::{self, JsValue};
 use atm_service::memory::{ProgressRequest, ProgressScope, RecordRequest};
 use atm_service::read::BeginBrief;
 use atm_service::session::{
@@ -1666,55 +1665,6 @@ fn a1_explicit_session_reattach() {
         )
     });
     assert_eq!(e.details["next"]["predecessor_session_id"], s.as_str());
-}
-
-/// R11 A3 的可比性：省略 resume 的 begin 与 2.x 旧行比较时按 2.x 缺省值 false 重建；显式 auto、显式 session 与旧行不可比。
-#[test]
-fn a3_omitted_resume_matches_a_2x_begin_receipt() {
-    let w = world("ss-begin-v1");
-    let legacy = JsValue::from_json(&json!({
-        "projectCode": "ATM", "cwd": "R:/repo", "title": null, "mode": "auto", "agentId": "codex",
-        "displayName": "codex", "clientKind": "generic", "parentSessionId": null, "threadId": null,
-        "role": "PRIMARY", "gitBranch": null, "gitHead": null, "resume": false, "predecessorSessionId": null,
-        "signals": {}, "allowProjectCreate": false, "creationReason": null,
-    }));
-    let fingerprint = fp::kernel_v1(&legacy).unwrap();
-    w.svc
-        .store()
-        .write(move |tx| {
-            tx.execute(
-                "INSERT INTO idempotency_receipts (scope_kind, scope_id, ns_kind, ns_id, op_id, legacy_key, legacy_class,
-                     operation, fp_v, fp_family, fingerprint, receipt_json, scope_generation, created_at)
-                 VALUES ('PROJECT', 'PA', 'ACTOR', 'BEGIN', 'old', 'session-begin:old', 'BEGIN', 'session.recover-or-begin', 1,
-                         'kernel-v1', ?1, '{\"id\":\"S1\",\"sequence\":3}', 1, ?2)",
-                rusqlite::params![fingerprint, T0],
-            )
-        })
-        .map_err(|e| format!("{e:?}"))
-        .unwrap();
-    let req = BeginRequest {
-        op_id: Some("old".into()),
-        ..begin_req("codex")
-    };
-    let before = w.snapshot();
-    let r = w.begin(req.clone());
-    assert!(r.replayed);
-    assert_eq!(r.result["id"], "S1");
-    assert_eq!(w.snapshot(), before);
-    for other in [
-        BeginRequest {
-            resume: Some(Resume::Auto),
-            ..req.clone()
-        },
-        BeginRequest {
-            session: Some("SX".into()),
-            ..req.clone()
-        },
-    ] {
-        w.refused(ErrorCode::IDEMPOTENCY_CONFLICT, || {
-            w.svc.begin(&agent(), other)
-        });
-    }
 }
 
 /// S-091：每种写入发出 02 §6.3 表里的事件（类型 + aggregate_type）；REPLAY 不发事件。
