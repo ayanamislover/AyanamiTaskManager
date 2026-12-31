@@ -2203,7 +2203,6 @@ fn shelving_on_two_computers_behaves_like_on_one() {
                 two.sync();
                 two.sync();
             }
-            blind[1 - me] |= shelves && holds(&alone[1 - me]);
             let there = act(w, &mut here[me], who[me], &mut keys, (step, which, what));
             let single = act(&one, &mut alone[me], who[me], &mut own, (step, which, what));
             let connected = run % 2 == 0 || depends || roll(3) == 0;
@@ -2211,6 +2210,8 @@ fn shelving_on_two_computers_behaves_like_on_one() {
                 two.sync();
                 two.sync();
                 blind = [false; 2];
+            } else if shelves && there.is_ok() {
+                blind[1 - me] |= holds(&alone[1 - me]);
             }
             match (&there, &single) {
                 (Ok(name), Ok(_)) => {

@@ -376,29 +376,38 @@ fn a_corrupt_store_is_recovered_and_the_ledgers_are_marked_lost() {
     assert_eq!(strings(&c, "SELECT lost_before FROM dispatch_meta"), [T2]);
 }
 
-/// 库两次读不出、两次都用同一份备份恢复：第二次不会把第一次之后发过的编号再发一遍。一次恢复做到一半再续做，只算一次。
+/// 库一再读不出，每次都用同一份备份，或者换着用中间做的那份恢复：之后发的编号不会回到以前各次发过的那几段里。一次恢复
+/// 做到一半再续做，只算一次。
 #[test]
-fn recovering_twice_from_the_same_backup_does_not_reuse_numbers() {
+fn recovering_again_does_not_go_back_to_numbers_given_out_before() {
     for step in [None, Some(Step::Staged), Some(Step::Quarantined)] {
-        let w = world(&format!("twice-{step:?}"));
-        let recovered = |at: &str| -> i64 {
+        let w = world(&format!("again-{step:?}"));
+        let recovered = |at: &str, backup: &str| -> i64 {
             std::fs::write(w.layout.database(), b"not a database").unwrap();
             let o = RecoverOptions { at, ..options() };
             if let Some(step) = step {
-                recover::recover_with(&w.layout, &w.backup, o, &mut |s| s != step).unwrap_err();
+                recover::recover_with(&w.layout, backup, o, &mut |s| s != step).unwrap_err();
             }
-            let r = recover::recover(&w.layout, &w.backup, o).unwrap();
+            let r = recover::recover(&w.layout, backup, o).unwrap();
             let next: i64 = open(&w.layout)
                 .query_row("SELECT next_value FROM counters", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(r.skipped, next - 5);
+            assert!(r.skipped > 0 && r.skipped < next);
             next
         };
-        assert_eq!(
-            [recovered(T2), recovered(PIN)],
-            [5 + recover::NUMBER_GAP, 5 + 2 * recover::NUMBER_GAP],
-            "{step:?}"
-        );
+        let first = recovered(T2, &w.backup);
+        let store = Store::open(&w.layout.database(), Config::default()).unwrap();
+        let between = create_backup(&store, &w.layout.root.join("backups"), "MANUAL", T2)
+            .unwrap()
+            .id;
+        drop(store);
+        let after = [
+            first,
+            recovered("2026-10-04T00:00:00.000Z", &w.backup),
+            recovered("2026-10-05T00:00:00.000Z", &between),
+            recovered("2026-10-06T00:00:00.000Z", &w.backup),
+        ];
+        assert_eq!(after, [1005, 2005, 5005, 8005], "{step:?}");
     }
 }
 

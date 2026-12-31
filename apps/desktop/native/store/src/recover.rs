@@ -13,7 +13,7 @@
 //!    `dispatch_requests` 取并集、`dispatch_meta` 取较新的水位；当前库读不了就把 `dispatch_meta.lost_before` 设为恢复时刻、
 //!    同步游标置空（走游标救援）。
 //! 5. 在暂存的库上收尾：换新 `instance_epoch`（所有游标失效）、电脑间同步换一条新的流、编号接着当前库往下取（当前库读不了
-//!    就整段跳过 [`NUMBER_GAP`] 个，以前恢复过几次就再多跳几段）、合并账本、把选中的备份登记并固定（A4）。
+//!    就整段跳过 [`NUMBER_GAP`] 个，以前恢复过的，每次翻倍）、合并账本、把选中的备份登记并固定（A4）。
 //! 6. 当前的 `N\data\` 移进 `N\quarantine\<generation>-<时刻>-recover\data\`，暂存的 `data\` 换进来，再把不属于备份的那些
 //!    （密钥库钥匙、同步凭据、中继库、派单日志）挪回来（[`carry_over`]）。每一步都按「目标已在就跳过」写，续做是幂等的。
 //! 7. 写下标记 `N\runtime\recovered.json`，删意图与暂存目录。服务下次启动时看到标记（[`settle`]）：给每个项目和知识库
@@ -42,8 +42,8 @@ pub const INTENT: &str = "recover.json";
 /// `N\runtime\recovered.json`：恢复做完、服务还没收尾。
 pub const MARKER: &str = "recovered.json";
 const STAGING: &str = "recover-staging";
-/// 当前库读不了时，恢复后的编号跳过这么多个：比两份备份之间会新建的多得多。上次恢复之后发的编号同样无从得知，而且可能用的
-/// 就是这同一份备份：以前每恢复过一次，多跳一段。
+/// 当前库读不了时，恢复后的编号跳过这么多个：比两份备份之间会新建的多得多。以前恢复过的，每次翻
+/// 倍：不管这次用的是哪一份备份，都越过以前各次跳过的加起来，不会回到那几段里。
 pub const NUMBER_GAP: i64 = 1000;
 const DB_FILE: &str = "atm.sqlite";
 const MANIFEST_FILE: &str = "manifest.json";
@@ -440,7 +440,7 @@ pub fn recover_with(
     let quarantine = quarantined(&intent);
     let data = layout.data();
     let staging = layout.root.join(STAGING);
-    let gap = NUMBER_GAP * (1 + earlier(layout, &intent));
+    let gap = NUMBER_GAP << earlier(layout, &intent);
 
     if let Some(checked) = checked {
         // 要重写的清单先留一份：读不了就在动任何数据之前停下。
@@ -500,7 +500,7 @@ pub fn recover_with(
 }
 
 /// 以前恢复过几次：每次换下来的旧库都留在隔离目录里。这一次自己的不算（中断后续做时它可能已经在了）。
-fn earlier(layout: &Layout, i: &Intent) -> i64 {
+fn earlier(layout: &Layout, i: &Intent) -> usize {
     let Ok(entries) = fs::read_dir(layout.root.join("quarantine")) else {
         return 0;
     };
@@ -509,7 +509,8 @@ fn earlier(layout: &Layout, i: &Intent) -> i64 {
         let n = n.to_string_lossy();
         n.ends_with("-recover") && n != i.quarantine.as_str()
     });
-    i64::try_from(done.count()).unwrap_or(0)
+    // 一个机器段一共只有一百万个编号。
+    done.count().min(8)
 }
 
 /// 备份复制进暂存目录，复制完再核对一遍。

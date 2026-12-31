@@ -478,7 +478,7 @@ pub fn try_apply(
     if let Some(c) = number::collision(tx, project, &plan)? {
         return stage(tx, project, stream, q, Stage::Number, c, ctx);
     }
-    let busy = shelf::busy(&view, &rec)?;
+    let before = shelf::before(&view, &rec)?;
     let guard = applying_guard(tx)?;
     view.write(ctx.now_ms)?;
     rows::execute(tx, project, &plan)?;
@@ -499,7 +499,7 @@ pub fn try_apply(
         })
         .collect();
     super::run_projector(tx, &touched)?;
-    let woken = shelf::settle(&view, &rec, busy)?;
+    let woken = shelf::settle(&view, &rec, &before)?;
     mark(tx, project, stream, q, None, ctx)?;
     advance_applied(tx, project, stream, q)?;
     guard.release()?;
