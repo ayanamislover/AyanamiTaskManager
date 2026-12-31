@@ -867,6 +867,17 @@ pub const RECOVER_NEXT: Text = Text::new(
     "Start ATM: the first start records that the database was restored and invalidates every cursor",
 );
 
+pub fn recover_numbering(gap: i64) -> String {
+    match current() {
+        Lang::ZhCn => {
+            format!("原来的库读不出，不知道编号用到了哪里：之后的编号跳过 {gap} 个，不会和用过的重")
+        }
+        Lang::En => format!(
+            "The old database couldn't be read, so the last numbers used are unknown: new numbers skip {gap} and never repeat one"
+        ),
+    }
+}
+
 pub fn recover_failed(error: &str) -> String {
     match current() {
         Lang::ZhCn => format!("恢复没有做完：{error}。再运行一次 atm recover --offline 会接着做"),
@@ -956,6 +967,7 @@ mod tests {
                     recover_backup_unusable("b1", "torn"),
                     recover_confirm_plan("b1", "manual", "2026-12-09", r"C:\N"),
                     recover_failed("io"),
+                    recover_numbering(1000),
                     HELP.get().to_owned(),
                 ];
                 // 占位名与用法也要两种语言（纯 ASCII 的两边相同，不计）。

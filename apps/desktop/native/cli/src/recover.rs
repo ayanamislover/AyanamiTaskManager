@@ -202,7 +202,7 @@ pub fn run(out: Out, r: Request) -> i32 {
     ) {
         Ok(done) => {
             lifecycle(&root, &at, &done.backup_id, done.ledgers_lost);
-            let value = json!({
+            let mut value = json!({
                 "ok": true,
                 "operation": "recover.offline",
                 "backup_id": done.backup_id,
@@ -210,6 +210,9 @@ pub fn run(out: Out, r: Request) -> i32 {
                 "ledgers_lost": done.ledgers_lost,
                 "next": i18n::RECOVER_NEXT.get(),
             });
+            if done.ledgers_lost {
+                value["numbering"] = i18n::recover_numbering(recover::NUMBER_GAP).into();
+            }
             show(out, &value, &[]);
             OK
         }
