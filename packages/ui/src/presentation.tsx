@@ -18,20 +18,6 @@ export function priorityLabel(value: string, i18n: I18n = defaultI18n): string {
   return (i18n.t.status.priority as Record<string, string>)[value] ?? value;
 }
 
-export function progressSourceLabel(value: string, i18n: I18n = defaultI18n): string {
-  return (i18n.t.status.progressSource as Record<string, string>)[value] ?? value;
-}
-
-/** 兼容旧调用点（T-1234 换成上面的函数）：中文目录的普通对象。 */
-export const statusLabels: Record<string, string> = {
-  ...defaultI18n.t.status.workItem,
-  ...defaultI18n.t.status.other,
-};
-export const priorityLabels: Record<string, string> = { ...defaultI18n.t.status.priority };
-export const progressSourceLabels: Record<string, string> = {
-  ...defaultI18n.t.status.progressSource,
-};
-
 export function statusClass(status: string): string {
   if (["DONE", "ACTIVE", "ON_TRACK", "ONLINE"].includes(status)) return "success";
   if (["BLOCKED", "OFF_TRACK"].includes(status)) return "danger";

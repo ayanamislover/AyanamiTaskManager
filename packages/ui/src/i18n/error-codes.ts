@@ -248,13 +248,3 @@ export type DomainErrorCode = (typeof DOMAIN_ERROR_CODES)[number];
 export type UiOnlyErrorCode = (typeof UI_ONLY_ERROR_CODES)[number];
 export type UpdateStatusCode = (typeof UPDATE_STATUS_CODES)[number];
 export type DisplayErrorCode = DomainErrorCode | UiOnlyErrorCode | UpdateStatusCode;
-
-const known = new Set<string>([
-  ...DOMAIN_ERROR_CODES,
-  ...UI_ONLY_ERROR_CODES,
-  ...UPDATE_STATUS_CODES,
-]);
-
-export function isDisplayErrorCode(value: unknown): value is DisplayErrorCode {
-  return typeof value === "string" && known.has(value);
-}
