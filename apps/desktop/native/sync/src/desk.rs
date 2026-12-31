@@ -71,6 +71,10 @@ pub struct DeskOptions {
     pub name: Option<String>,
 }
 
+/// 收下、应用对方一段修改的时限。一段最多几 MB，大项目第一次传过来就是满的，默认的写入时限写不完；而写不完的那一段
+/// 再试多少次都一样，后面的全等着它。
+const INCOMING_BUDGET: Duration = Duration::from_secs(120);
+
 /// 「这个项目的内容被同步改过了」的通知（项目代码）。宿主把它接到手机同步的快照去抖上：远端事务里不一定带事件
 /// （加入时拉下来的初始事务就不带），手机同步按全局流标脏的观察线程看不到这些修改（评审 min-r1 R1-13）。
 pub type Changed = Arc<dyn Fn(&str) + Send + Sync>;
@@ -891,7 +895,7 @@ impl Inner {
         let (p, old, s) = (project.to_owned(), s.inc, s.to_string());
         self.service
             .store()
-            .write(move |tx| {
+            .submit_with(INCOMING_BUDGET, move |tx| {
                 if let Some(fresh) = fresh {
                     tx.execute(
                         "UPDATE sync_space SET inc = ?1 WHERE inc = ?2",
@@ -907,6 +911,8 @@ impl Inner {
                 }
                 Ok::<_, rusqlite::Error>(n)
             })
+            .map_err(local)?
+            .wait()
             .map_err(local)
     }
 
@@ -926,7 +932,12 @@ impl Inner {
                     continue;
                 }
                 let (pp, ss) = (p.clone(), s.clone());
-                match store.write(move |tx| apply::try_apply(tx, &pp, &ss, q, &Ctx::now())) {
+                let done = store
+                    .submit_with(INCOMING_BUDGET, move |tx| {
+                        apply::try_apply(tx, &pp, &ss, q, &Ctx::now())
+                    })
+                    .and_then(|t| t.wait());
+                match done {
                     Ok(Outcome::Applied) => {
                         applied += 1;
                         progressed = true;
@@ -939,7 +950,10 @@ impl Inner {
                         progressed = true;
                         break;
                     }
-                    Err(_) => {
+                    Err(e) => {
+                        atm_domain::diag::emit(&format!(
+                            "atm-sync: change {q} of {s} in project {p} was not written: {e:?}"
+                        ));
                         broken.insert((p, s, q));
                     }
                 }

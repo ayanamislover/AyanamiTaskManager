@@ -109,6 +109,7 @@ export const deskSync = {
     none: "还没有同步过",
   },
   roundFailed: (reason: string) => `最近一次同步失败：${reason}`,
+  notWritten: (count: number) => `收到的修改有 ${count} 批写不进这台电脑，会接着重试；原因在日志里`,
   quotaFull: "云端存储已满，本机的修改暂时传不上去",
   quotaFullTip: "请在中继上清理旧数据或扩容，然后点「立即同步」。",
   cloudNearFull: (percent: number) => `云端存储已用 ${percent}%，快到中继的上限了`,

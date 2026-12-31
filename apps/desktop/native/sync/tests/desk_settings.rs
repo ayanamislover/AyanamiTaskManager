@@ -446,6 +446,37 @@ fn a_record_that_cannot_be_applied_is_counted_as_waiting() {
     assert_eq!(da.status(&user()).unwrap()["staged"], 1);
 }
 
+/// 大项目一段就有几千条，慢电脑平常的写入时限写不完它：照样要落得了库，不能每轮都从头再来。
+#[test]
+fn a_big_project_reaches_a_slow_computer() {
+    let relay = MemoryRelay::new(false);
+    let (a, b, _) = paired("desk-settings-big", &relay);
+    rusqlite::Connection::open(a.dir.join("atm.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+             INSERT INTO work_items (project_id, id, local_no, objective_id, type, title, status, priority, created_at, updated_at)
+             SELECT project_id, printf('01KZZZZZZZZZZZZZZZZZ%06d', i), local_no + i, objective_id, type, title || i, status, priority, created_at, updated_at
+               FROM work_items, n WHERE project_id = 'PA'",
+        )
+        .unwrap();
+    manual(&a, &relay, "台式机").sync_now(&user()).unwrap();
+
+    let b = b.slow(Duration::from_millis(200));
+    let d = manual(&b, &relay, "笔记本");
+    // 别的小写入偶尔也会超过这么短的时限，那一轮重来就好。
+    let last = (0..5)
+        .map(|_| d.sync_now(&user()))
+        .find(|r| matches!(r, Ok(r) if (r.staged, r.failed) == (0, 0)));
+    assert!(last.is_some(), "{:?}", d.status(&user()));
+    let count = "SELECT count(*) FROM work_items WHERE project_id = 'PA'";
+    let there = b
+        .service
+        .store()
+        .read(move |tx| tx.query_row(count, [], |r| r.get::<_, i64>(0)));
+    assert_eq!(there.unwrap(), 3001);
+}
+
 // ---------- 评审 min-WI11-r1 ----------
 
 /// 内存中继外面包一层：可以让名册的写入「写成了、应答丢了」，也可以把请求卡住直到放行。
