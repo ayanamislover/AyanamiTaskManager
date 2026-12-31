@@ -108,7 +108,8 @@ pub fn world_with(
             Ok::<_, rusqlite::Error>(())
         })
         .unwrap();
-    let service = build(Service::new(store), &dir);
+    let service = Service::new(store).with_backups_root(dir.join("backups"));
+    let service = build(service, &dir);
     World {
         dir,
         service: Arc::new(service),

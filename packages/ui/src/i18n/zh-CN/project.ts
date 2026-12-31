@@ -21,7 +21,7 @@ export const project = {
     trash: "移入垃圾箱",
     confirmTrash: {
       title: "移入垃圾箱",
-      message: "移入垃圾箱前会创建备份，之后可从项目页恢复。继续吗？",
+      message: "之后可从项目页恢复。继续吗？",
       confirm: "移入垃圾箱",
     },
     notifyTrashed: "项目已移入垃圾箱，可在项目页恢复",

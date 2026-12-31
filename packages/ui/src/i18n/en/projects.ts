@@ -65,7 +65,7 @@ export const projects: Messages<typeof zh> = {
         one: "# agent restore request is waiting for your approval",
         other: "# agent restore requests are waiting for your approval",
       }),
-    hint: "Projects are backed up before they go to the Trash; restored ones return to the list",
+    hint: "Restored projects return to the list",
     pendingBadge: (count) => `${count} to approve`,
     loadFailed: "Couldn't read the Trash.",
     refreshFailed: "Couldn't refresh the Trash; showing the last loaded content.",
@@ -82,7 +82,7 @@ export const projects: Messages<typeof zh> = {
     purgeAria: (name) => `Permanently delete project ${name}`,
     purgeTitle: (name) => `Permanently delete ${name}`,
     purgeLabel: (code) =>
-      `Type the project code ${code} to confirm. Tasks, records, and folder links are deleted for good; existing full backups are kept.`,
+      `Type the project code ${code} to confirm. Tasks, records, and folder links are deleted for good. A full backup is made first.`,
     restored: (code) => `Restored ${code} from the Trash`,
     purged: (code) => `Permanently deleted ${code}`,
     approved: (code, requestedBy) =>

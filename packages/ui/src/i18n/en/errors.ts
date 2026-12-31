@@ -78,6 +78,8 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
   SYNC_FLUSH_ORDER: "Something went wrong inside ATM, and the change was not saved. Try again.",
   SLUG_SYNCED:
     "Knowledge sync is on, so a slug can't change. Create an entry with the new slug, then archive the old one.",
+  PURGE_BACKUP_FAILED:
+    "The backup before the deletion couldn't be made, so the project was not deleted.",
   PURGE_CLEANUP_PENDING:
     "The project was deleted. Its files will be cleaned up the next time ATM starts.",
   PACKAGE_CODE_INVALID:

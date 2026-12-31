@@ -5,7 +5,7 @@
 
 use atm_store::backup::{
     BackupError, CREATING_DIR, PENDING_SCAN_LIMIT, PendingCount, SWEEP_MAX_ENTRIES, WITHDRAWN_DIR,
-    Withdrawal, artifacts_root, attachment_lock_waiters, create_backup, discard_backup,
+    Withdrawal, artifacts_root, attachment_lock_waiters, create_backup, prune_backup,
     sweep_withdrawn, verify_backup, withdrawn_pending,
 };
 use atm_store::events::{NewEvent, append_event, next_number};
@@ -1854,7 +1854,7 @@ fn withdrawal_only_removes_unused_backups_and_sweeps_leftovers() {
     // 没人用过：行与目录都删掉，隔离区不留。
     let unused = create_backup(&w.store, &w.backups, "PRE_ARCHIVE", T1).unwrap();
     assert_eq!(
-        discard_backup(&w.store, &unused).unwrap(),
+        prune_backup(&w.store, &w.backups, &unused.id, T2).unwrap(),
         Withdrawal::Withdrawn
     );
     assert!(!unused.dir.exists());
@@ -1864,14 +1864,14 @@ fn withdrawal_only_removes_unused_backups_and_sweeps_leftovers() {
     let used = create_backup(&w.store, &w.backups, "PRE_ARCHIVE", T1).unwrap();
     restore_project(&w.store, &used.id, "PA", &opts(&w)).unwrap();
     assert_eq!(
-        discard_backup(&w.store, &used).unwrap(),
+        prune_backup(&w.store, &w.backups, &used.id, T2).unwrap(),
         Withdrawal::Kept("PINNED")
     );
     w.store
         .write(|tx| tx.execute("UPDATE backups SET pinned_until = NULL", []))
         .unwrap();
     assert_eq!(
-        discard_backup(&w.store, &used).unwrap(),
+        prune_backup(&w.store, &w.backups, &used.id, T2).unwrap(),
         Withdrawal::Kept("RESTORE_REFERENCE")
     );
     verify_backup(&w.store, &used.id).unwrap();
@@ -1890,9 +1890,42 @@ fn withdrawal_only_removes_unused_backups_and_sweeps_leftovers() {
     verify_backup(&w.store, &parked.id).unwrap();
     assert_eq!(dirs(), rows());
     assert_eq!(
-        discard_backup(&w.store, &unused).unwrap(),
+        prune_backup(&w.store, &w.backups, &unused.id, T2).unwrap(),
         Withdrawal::Kept("NOT_REGISTERED")
     );
+}
+
+/// ATM-T-1388：复制出来的数据目录里，登记的路径还指着原来那份数据目录的备份。修剪只动自己备份目录里的那一份。
+#[test]
+fn pruning_in_a_copied_data_directory_leaves_the_original_backups_alone() {
+    let w = world("prune-copied");
+    let backup = create_backup(&w.store, &w.backups, "MANUAL", T1).unwrap();
+    let copy = w.backups.with_file_name("copy");
+    fs::create_dir_all(&copy).unwrap();
+    let db = copy.join("atm.sqlite");
+    let target = db.to_string_lossy().into_owned();
+    rusqlite::Connection::open(w.store.path())
+        .unwrap()
+        .execute("VACUUM INTO ?1", [target])
+        .unwrap();
+    let store = Store::open(&db, Config::default()).unwrap();
+    let backups = copy.join("backups");
+    // 没有把备份一起复制过来：没有东西可删，也不去碰原来的。
+    fs::create_dir_all(&backups).unwrap();
+    assert!(matches!(
+        prune_backup(&store, &backups, &backup.id, T2).unwrap(),
+        Withdrawal::Kept(_)
+    ));
+    // 复制过来了：删的是自己的那一份。
+    let own = backups.join(&backup.id);
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("atm.sqlite"), b"copy").unwrap();
+    assert_eq!(
+        prune_backup(&store, &backups, &backup.id, T2).unwrap(),
+        Withdrawal::Withdrawn
+    );
+    assert!(!own.exists());
+    verify_backup(&w.store, &backup.id).unwrap();
 }
 
 /// W4 关口 P2-W4A-02：撤回的「目录隔离 → 删登记行 → 删不成就放回」与清理时的放回，都按共享的持久化契约落盘
@@ -1913,7 +1946,7 @@ fn withdrawal_moves_go_through_the_shared_contract() {
 
     // 正常撤回：一次落盘的目录移动，之后登记行才删。
     let unused = create_backup(&w.store, &w.backups, "PRE_ARCHIVE", T1).unwrap();
-    let (result, ops) = durable::record(|| discard_backup(&w.store, &unused));
+    let (result, ops) = durable::record(|| prune_backup(&w.store, &w.backups, &unused.id, T2));
     let ops = plain_ops(ops);
     assert_eq!(result.unwrap(), Withdrawal::Withdrawn);
     assert_eq!(
@@ -1938,7 +1971,7 @@ fn withdrawal_moves_go_through_the_shared_contract() {
                 std::io::Error::from_raw_os_error(32)
             })
         }),
-        || discard_backup(&w.store, &busy),
+        || prune_backup(&w.store, &w.backups, &busy.id, T2),
     );
     assert_eq!(kept.unwrap(), Withdrawal::Kept("FILES_IN_USE"));
     assert_eq!(
@@ -1957,7 +1990,7 @@ fn withdrawal_moves_go_through_the_shared_contract() {
             )
         })
         .unwrap();
-    let (result, ops) = durable::record(|| discard_backup(&w.store, &busy));
+    let (result, ops) = durable::record(|| prune_backup(&w.store, &w.backups, &busy.id, T2));
     let ops = plain_ops(ops);
     assert_eq!(result.unwrap(), Withdrawal::Kept("RESTORE_REFERENCE"));
     assert_eq!(
@@ -2047,7 +2080,7 @@ fn a_delete_error_with_a_failed_put_back_is_recovered_by_the_sweep() {
                 None
             }
         }),
-        || discard_backup(&w.store, &backup),
+        || prune_backup(&w.store, &w.backups, &backup.id, T2),
     );
     assert!(result.unwrap_err().to_string().contains("deletion failure"));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -2133,7 +2166,10 @@ fn linked_layers_in_the_backups_root_are_refused_before_any_removal() {
             "backup",
         );
         linked(sweep_withdrawn(&w.store, &w.backups).map(|_| ()), "sweep");
-        linked(discard_backup(&w.store, &first).map(|_| ()), "discard");
+        linked(
+            prune_backup(&w.store, &w.backups, &first.id, T2).map(|_| ()),
+            "prune",
+        );
         fs::remove_dir(&link).unwrap(); // 只删链接本身
         assert_eq!(files(&outside), before, "{layer}");
     }
@@ -2152,7 +2188,7 @@ fn linked_layers_in_the_backups_root_are_refused_before_any_removal() {
     assert_eq!(second.dir, via.join(&second.id));
     verify_backup(&w.store, &second.id).unwrap();
     assert_eq!(
-        discard_backup(&w.store, &second).unwrap(),
+        prune_backup(&w.store, &via, &second.id, T2).unwrap(),
         Withdrawal::Withdrawn
     );
     assert!(!w.backups.join(&second.id).exists());

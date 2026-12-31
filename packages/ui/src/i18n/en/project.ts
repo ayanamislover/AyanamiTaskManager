@@ -22,8 +22,7 @@ export const project: Messages<typeof zh> = {
     trash: "Move to Trash",
     confirmTrash: {
       title: "Move to Trash",
-      message:
-        "A backup is made before the project moves to the Trash, and you can restore it from the Projects page. Continue?",
+      message: "You can restore it from the Projects page. Continue?",
       confirm: "Move to Trash",
     },
     notifyTrashed: "Project moved to the Trash. You can restore it from the Projects page.",

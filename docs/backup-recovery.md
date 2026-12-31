@@ -16,7 +16,7 @@
 
 - `MANUAL`：用户手动创建；
 - `DAILY` / `WEEKLY`：自动维护；
-- `PRE_ARCHIVE` / `PRE_TRASH`：归档或移入垃圾箱之前；
+- `PRE_TRASH`：永久删除项目之前，备份做不成就不删（旧版本在归档、移入垃圾箱之前做的 `PRE_ARCHIVE`、`PRE_TRASH` 照常保留在列表里）；
 - `PRE_RESTORE`：恢复覆盖当前数据之前。
 
 导出 `.aytproj` 不再先建备份。2.x 留下的备份只读登记、在列表里单独列出，不受 3.0 保留策略管理，也不能恢复或导入；要用它们，见[排障指南](troubleshooting.md#只有-2x-的数据)。

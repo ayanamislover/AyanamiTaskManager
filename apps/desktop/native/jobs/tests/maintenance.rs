@@ -14,7 +14,7 @@ use atm_domain::time::Timestamp;
 use atm_jobs::maintenance::{Maintenance, run_once};
 use atm_jobs::notify::{Notice, Observation, Observer};
 use atm_service::backups::RestoreScope;
-use atm_service::project::Transition;
+use atm_service::project::{CreateProjectRequest, Transition};
 use atm_service::settings::BackupPolicy;
 use serde_json::Value;
 use support::*;
@@ -346,7 +346,7 @@ fn maintenance_cannot_make_user_decisions() {
     }
 }
 
-/// P-005 / U11：手动备份做完按 MANUAL 修剪；PRE_ARCHIVE（生命周期迁移前）同样按原因修剪。
+/// P-005 / U11：手动备份做完按 MANUAL 修剪；PRE_TRASH（永久删除前）同样按原因修剪。
 #[test]
 fn every_new_backup_prunes_its_own_kind() {
     let w = world("maint-after");
@@ -361,21 +361,27 @@ fn every_new_backup_prunes_its_own_kind() {
         .map(|b| b["id"].clone())
         .collect();
     assert_eq!(manual, [made[3].clone(), made[2].clone()]);
-    for _ in 0..3 {
-        w.svc
-            .set_lifecycle(&user(), "EMP", Transition::Archive, &w.next_op())
+    for n in 0..3 {
+        let code = format!("DEL{n}");
+        let project = CreateProjectRequest {
+            code: Some(code.clone()),
+            ..CreateProjectRequest::new(code.clone())
+        };
+        w.svc.create_project(&user(), project).unwrap();
+        let trashed = w
+            .svc
+            .set_lifecycle(&user(), &code, Transition::Trash, &w.next_op())
             .unwrap();
-        w.svc
-            .set_lifecycle(&user(), "EMP", Transition::Unarchive, &w.next_op())
-            .unwrap();
+        let version = trashed.result["project"]["version"].as_i64().unwrap();
+        w.svc.purge_project(&user(), &code, &code, version).unwrap();
     }
-    assert_eq!(kinds(&w, "PRE_ARCHIVE").len(), 2);
+    assert_eq!(kinds(&w, "PRE_TRASH").len(), 2);
     // 调成 1：下一份手动备份之后只剩它自己。
     set_policy(&w, true, 2, 2, 1);
     let last = w.svc.create_manual_backup(&user()).unwrap();
     assert_eq!(kinds(&w, "MANUAL").len(), 1);
-    // 只修剪刚做的那一种：PRE_ARCHIVE 等它自己下一份（或下一轮维护）。
-    assert_eq!(kinds(&w, "PRE_ARCHIVE").len(), 2);
+    // 只修剪刚做的那一种：PRE_TRASH 等它自己下一份（或下一轮维护）。
+    assert_eq!(kinds(&w, "PRE_TRASH").len(), 2);
     assert_eq!(
         w.svc.list_backups(&user(), 1).unwrap()["backups"][0]["id"],
         last["id"]

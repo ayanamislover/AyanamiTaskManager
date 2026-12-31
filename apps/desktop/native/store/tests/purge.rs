@@ -1,8 +1,33 @@
-use atm_store::purge::{PROJECT_ROWS, PurgeError, delete_live_rows, finish_pending, purge_project};
+use atm_store::backup::{BackupError, verify_backup};
+use atm_store::purge::{PROJECT_ROWS, PurgeError, PurgeOutcome, delete_live_rows, finish_pending};
 use atm_store::{Config, Store};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::fs;
 use std::time::Duration;
+
+const AT: &str = "2026-12-31T00:00:00.000Z";
+
+/// The backup goes next to the database, as in a real data root.
+fn purge_project(
+    store: &Store,
+    id: &str,
+    code: &str,
+    version: i64,
+) -> Result<PurgeOutcome, PurgeError> {
+    let backups = store.path().with_file_name("backups");
+    atm_store::purge::purge_project(store, &backups, AT, id, code, version)
+}
+
+/// Ids of the backups made before a deletion.
+fn made(store: &Store) -> Vec<String> {
+    store
+        .read(|tx| {
+            tx.prepare("SELECT id FROM backups WHERE kind = 'PRE_TRASH' ORDER BY id")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .unwrap()
+}
 
 fn database() -> Connection {
     let db = Connection::open_in_memory().unwrap();
@@ -280,7 +305,28 @@ fn file_cleanup_removes_only_owned_marker_and_attachments_but_keeps_backup() {
         fs::read_to_string(source.join("keep.txt")).unwrap(),
         "source survives"
     );
-    assert_eq!(fs::read_dir(&backup_root).unwrap().count(), backup_files);
+    // The older backup stays. The new one still holds the project and its attachments.
+    assert_eq!(
+        fs::read_dir(&backup_root).unwrap().count(),
+        backup_files + 1
+    );
+    let made = made(&store);
+    assert_eq!(made.len(), 1);
+    let before = verify_backup(&store, &made[0]).unwrap();
+    let kept: String = Connection::open(before.source_db())
+        .unwrap()
+        .query_row("SELECT code FROM projects WHERE id = 'OLD'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(kept, "OLD");
+    drop(before);
+    let copied = backup_root
+        .join(&made[0])
+        .join("artifacts")
+        .join("OLD")
+        .join("secret.txt");
+    assert_eq!(fs::read_to_string(copied).unwrap(), "private content");
     assert_eq!(finish_pending(&store).unwrap().finished, 0);
     let exists: bool = store
         .read(|tx| {
@@ -296,20 +342,95 @@ fn file_cleanup_removes_only_owned_marker_and_attachments_but_keeps_backup() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Without a backup nothing is deleted: the rows, the attachments and the marker are all as before.
+#[test]
+fn a_backup_that_cannot_be_made_stops_the_deletion() {
+    let (store, root, source) = file_world();
+    let marker_dir = source.join(".ayanami-task");
+    fs::create_dir(&marker_dir).unwrap();
+    fs::write(marker_dir.join("project.json"), r#"{"project_id":"OLD"}"#).unwrap();
+    let artifact = root.join("artifacts").join("OLD");
+    fs::create_dir_all(&artifact).unwrap();
+    fs::write(artifact.join("keep.txt"), "content").unwrap();
+    fs::write(root.join("backups"), "not a directory").unwrap();
+    assert!(matches!(
+        purge_project(&store, "OLD", "OLD", 0),
+        Err(PurgeError::Backup(BackupError::Io(_)))
+    ));
+    assert!(artifact.join("keep.txt").exists());
+    assert!(marker_dir.join("project.json").exists());
+    assert!(!root.join("artifacts").join(".purge-staging").exists());
+    // With the obstacle gone the same request goes through.
+    fs::remove_file(root.join("backups")).unwrap();
+    assert_eq!(purge_project(&store, "OLD", "OLD", 0).unwrap().code, "OLD");
+    drop(store);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The project changed while the backup ran: the deletion itself checks again, and everything is as it was.
+#[test]
+fn a_project_that_changes_during_the_backup_is_not_deleted() {
+    let (store, root, _) = file_world();
+    let artifact = root.join("artifacts").join("OLD");
+    fs::create_dir_all(&artifact).unwrap();
+    fs::write(artifact.join("keep.txt"), "content").unwrap();
+    store
+        .write(|tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER changed AFTER INSERT ON backups
+                 BEGIN UPDATE projects SET version = version + 1 WHERE id = 'OLD'; END;",
+            )
+        })
+        .unwrap();
+    assert!(matches!(
+        purge_project(&store, "OLD", "OLD", 0),
+        Err(PurgeError::VersionChanged)
+    ));
+    assert!(artifact.join("keep.txt").exists());
+    let staging = root.join("artifacts").join(".purge-staging");
+    assert!(fs::read_dir(staging).is_ok_and(|mut d| d.next().is_none()));
+    let (projects, backups): (i64, i64) = store
+        .read(|tx| {
+            tx.query_row(
+                "SELECT (SELECT count(*) FROM projects WHERE id = 'OLD'), (SELECT count(*) FROM backups)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!((projects, backups), (1, 1));
+    drop(store);
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// 永久删除有自己的时长预算：上千个任务的项目删起来要好几秒，用普通写入的 2 秒预算就永远删不掉（ATM-T-1323）。
 #[test]
 fn a_deletion_is_not_held_to_the_budget_of_an_ordinary_write() {
     let (store, root, _) = file_world();
+    // Deleting the project row takes longer than an ordinary write may.
+    store
+        .write(|tx| {
+            tx.execute_batch(
+                "CREATE TABLE slow (x);
+                 INSERT INTO slow WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 350) SELECT x FROM c;
+                 CREATE TRIGGER slow_delete BEFORE DELETE ON projects
+                 BEGIN SELECT count(*) FROM slow a, slow b, slow c WHERE a.x + b.x + c.x = 0; END;",
+            )
+        })
+        .unwrap();
     drop(store);
+    let budget = Duration::from_millis(500);
     let store = Store::open(
         &root.join("atm.sqlite"),
         Config {
-            write_budget: Duration::ZERO,
+            write_budget: budget,
             ..Config::default()
         },
     )
     .unwrap();
+    let started = std::time::Instant::now();
     assert_eq!(purge_project(&store, "OLD", "OLD", 0).unwrap().code, "OLD");
+    assert!(started.elapsed() > budget, "{:?}", started.elapsed());
     drop(store);
     fs::remove_dir_all(root).unwrap();
 }
@@ -324,6 +445,7 @@ fn stale_confirmation_does_not_move_or_erase_files() {
         purge_project(&store, "OLD", "OLD", 1),
         Err(PurgeError::VersionChanged)
     ));
+    assert!(made(&store).is_empty());
     assert!(artifact.join("keep.txt").exists());
     assert!(source.exists());
     drop(store);
@@ -349,6 +471,7 @@ fn enabled_sync_blocks_purge_without_moving_attachments() {
         purge_project(&store, "OLD", "OLD", 0),
         Err(PurgeError::SyncEnabled)
     ));
+    assert!(made(&store).is_empty());
     assert!(attachment.join("keep.txt").exists());
     assert_eq!(finish_pending(&store).unwrap().finished, 0);
     assert!(
@@ -378,6 +501,7 @@ fn a_project_still_in_multi_computer_sync_cannot_be_purged() {
         purge_project(&store, "OLD", "OLD", 0),
         Err(PurgeError::DeskSynced)
     ));
+    assert!(made(&store).is_empty());
     assert!(attachment.join("keep.txt").exists());
     assert!(
         store
@@ -420,6 +544,7 @@ fn queued_dispatch_blocks_purge_without_moving_attachments() {
         purge_project(&store, "OLD", "OLD", 0),
         Err(PurgeError::ActiveDispatch)
     ));
+    assert!(made(&store).is_empty());
     assert!(attachment.join("keep.txt").exists());
     assert_eq!(finish_pending(&store).unwrap().finished, 0);
     assert!(
@@ -507,8 +632,23 @@ fn an_earlier_stuck_cleanup_neither_blocks_nor_becomes_this_deletions_result() {
     )
     .unwrap();
     stuck_log(&root, "RUN-GONE");
+    fs::create_dir(staging.join("GONE")).unwrap();
+    fs::write(staging.join("GONE").join("secret.txt"), "deleted").unwrap();
+    let live = root.join("artifacts").join("OLD");
+    fs::create_dir(&live).unwrap();
+    fs::write(live.join("keep.txt"), "content").unwrap();
 
     assert_eq!(purge_project(&store, "OLD", "OLD", 0).unwrap().code, "OLD");
+    // What is left of a deleted project is not copied into the backup of the next deletion.
+    let backup = root.join("backups").join(&made(&store)[0]);
+    assert!(
+        backup
+            .join("artifacts")
+            .join("OLD")
+            .join("keep.txt")
+            .exists()
+    );
+    assert!(!backup.join("artifacts").join(".purge-staging").exists());
     let exists: bool = store
         .read(|tx| {
             tx.query_row(

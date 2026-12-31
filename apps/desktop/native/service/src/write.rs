@@ -149,12 +149,10 @@ pub type ClientLiveness = std::sync::Arc<dyn Fn(&str) -> Option<bool> + Send + S
 pub struct Service {
     store: Store,
     clock: Option<Clock>,
-    /// 生命周期迁移前的 PRE_* 备份目录（04 L-002）。
+    /// 备份目录。
     pub(crate) backups_root: Option<std::path::PathBuf>,
     /// 导出与导入的位置（[`crate::exchange::ExchangeConfig`]）。
     pub(crate) exchange: Option<crate::exchange::ExchangeConfig>,
-    /// 测试用：PRE_* 备份做完、第二趟写入之前调用，模拟并发迁移抢先。
-    pub(crate) backup_hook: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// 最近几次备份撤回的结果（有界诊断，`list_backups` 返回；W2 peer r2 P1-02）。
     pub(crate) withdrawals: std::sync::Mutex<std::collections::VecDeque<Value>>,
     /// 客户端进程还在不在（`X-ATM-Client` 的 `<pid>:<创建时间>`；R11 A4）。begin 用它立即关闭客户端已经
@@ -191,7 +189,6 @@ impl Service {
             clock: None,
             backups_root: None,
             exchange: None,
-            backup_hook: None,
             withdrawals: Default::default(),
             liveness: None,
             after_commit_fault: Default::default(),
@@ -227,13 +224,6 @@ impl Service {
     /// 客户端存活探测（常驻进程给 `atm_jobs::liveness::alive`）。见 `liveness` 字段。
     pub fn with_liveness(mut self, alive: ClientLiveness) -> Self {
         self.liveness = Some(alive);
-        self
-    }
-
-    /// 测试用：见 `backup_hook`。
-    #[doc(hidden)]
-    pub fn with_backup_hook(mut self, hook: std::sync::Arc<dyn Fn() + Send + Sync>) -> Self {
-        self.backup_hook = Some(hook);
         self
     }
 

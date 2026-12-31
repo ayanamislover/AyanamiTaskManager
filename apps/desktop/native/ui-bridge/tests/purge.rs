@@ -31,7 +31,6 @@ fn only_the_user_can_permanently_delete_a_confirmed_trashed_project() {
         201,
     );
     w.ok("POST", "/api/v1/projects/OLD/trash", None, 200);
-    let backups_before = w.get("/api/v1/backups");
     let trash = w.get("/api/v1/trash/projects");
     let version = trash[0]["version"].as_i64().unwrap();
     let route = "/api/v1/projects/OLD/purge";
@@ -88,11 +87,10 @@ fn only_the_user_can_permanently_delete_a_confirmed_trashed_project() {
     assert_eq!(removed["id"], old["id"]);
     assert!(!old_attachment.exists());
     assert_eq!(w.get("/api/v1/trash/projects").as_array().unwrap().len(), 0);
-    assert_eq!(
-        w.get("/api/v1/backups"),
-        backups_before,
-        "whole-database backup catalog is preserved"
-    );
+    // Only the deletion makes a backup: neither moving to the trash nor a refused request did.
+    let backups = w.get("/api/v1/backups");
+    assert_eq!(backups.as_array().unwrap().len(), 1, "{backups}");
+    assert_eq!(backups[0]["reason"], "PRE_TRASH", "{backups}");
     let fresh = w.ok(
         "POST",
         "/api/v1/projects",
@@ -100,7 +98,7 @@ fn only_the_user_can_permanently_delete_a_confirmed_trashed_project() {
         201,
     );
     assert_ne!(fresh["id"], old["id"]);
-    let backup_id = backups_before[0]["id"].as_str().unwrap();
+    let backup_id = backups[0]["id"].as_str().unwrap();
     let agent_catalog = w.call_as(
         &agent(),
         "GET",

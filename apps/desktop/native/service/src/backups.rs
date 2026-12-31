@@ -116,7 +116,7 @@ fn info_view(b: &BackupInfo) -> Value {
 }
 
 impl Service {
-    fn backups_dir(&self) -> Result<std::path::PathBuf, DomainError> {
+    pub(crate) fn backups_dir(&self) -> Result<std::path::PathBuf, DomainError> {
         self.backups_root
             .clone()
             .ok_or_else(|| internal("没有配置备份目录"))
@@ -209,7 +209,6 @@ impl Service {
     pub(crate) fn note_withdrawal(&self, id: &str, outcome: Withdrawal) {
         let reason = match &outcome {
             Withdrawal::Kept(why) => Some((*why).to_string()),
-            Withdrawal::Failed(e) => Some(e.chars().take(200).collect()),
             _ => None,
         };
         let mut log = self.withdrawals.lock().unwrap_or_else(|e| e.into_inner());
