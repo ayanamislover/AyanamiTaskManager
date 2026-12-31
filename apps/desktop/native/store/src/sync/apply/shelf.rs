@@ -124,7 +124,8 @@ pub(super) fn settle(
     }
     for (task, shelved, row) in busy {
         put(view.conn, &view.project, &task, row.as_ref())?;
-        woken.push((task, Hlc(shelved.0 + 1)));
+        // 后面第二格：第一格留给那次搁置到日子自己回来（`after_news`），它不算新的决定。
+        woken.push((task, Hlc(shelved.0 + 2)));
     }
     Ok(woken)
 }

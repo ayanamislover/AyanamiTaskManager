@@ -6,6 +6,7 @@ mod support;
 use atm_domain::error::ErrorCode;
 use atm_domain::evidence::{Evidence, EvidenceKind};
 use atm_domain::gate::ChecklistStatus;
+use atm_domain::principal::{JobId, Principal};
 use atm_domain::work::Operation;
 use atm_service::memory::ProgressRequest;
 use atm_service::read::{BriefRequest, ReconcileRequest, TaskListRequest};
@@ -1146,6 +1147,10 @@ fn shelving_a_parent_leaves_what_the_other_computer_is_working_on() {
         ("its session is gone", Some(PARENT)),
         ("itself", Some(PARENT)),
         ("already aside", Some(ASIDE)),
+        (
+            "already aside, the parent is due before A hears",
+            Some(ASIDE),
+        ),
         ("put aside on A afterwards", Some(ASIDE)),
         ("held by a session of B that is gone", Some(PARENT)),
     ] {
@@ -1175,7 +1180,7 @@ fn shelving_a_parent_leaves_what_the_other_computer_is_working_on() {
                 .shelve_work_item(&user(), &w.target(None), req)
                 .unwrap();
         };
-        if case == "already aside" {
+        if case.starts_with("already aside") {
             shelve(&p2.a, &busy, ASIDE);
         }
         if case.contains("moved") {
@@ -1199,9 +1204,20 @@ fn shelving_a_parent_leaves_what_the_other_computer_is_working_on() {
             std::thread::sleep(std::time::Duration::from_millis(3));
             shelve(&p2.a, &busy, ASIDE);
         }
+        let due = case.contains("due");
+        if due {
+            // 日子到了：只把 B 上的日期拨到过去，不算一次修改。
+            p2.b.exec(
+                "INSERT INTO sync_applying VALUES (1);
+                 UPDATE work_item_shelf SET until = '2000-01-01';
+                 DELETE FROM sync_applying;",
+            );
+            let job = Principal::system_job(JobId::StartupRecover);
+            assert_eq!(p2.b.svc.wake_due(&job).unwrap()["PA"], 3);
+        }
         p2.sync();
         p2.sync();
-        let above = (!itself).then_some(PARENT);
+        let above = (!itself && !due).then_some(PARENT);
         let state = |w: &World| {
             [&parent, &idle, &busy].map(|key| {
                 w.scalar(&format!(
