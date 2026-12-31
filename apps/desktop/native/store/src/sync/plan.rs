@@ -247,9 +247,11 @@ impl<'c> Planner<'c> {
     }
 
     fn insert(&mut self, slot: Slot, p: Pending) -> rusqlite::Result<()> {
-        self.plan.order.push(slot.clone());
         self.plan.items.insert(slot.clone(), p);
-        self.closure(&slot)
+        self.closure(&slot)?;
+        // 被引用的排在前面：太大要拆成几条记录时（`records::split`），后面的只等前面的，不会两条互相等。
+        self.plan.order.push(slot);
+        Ok(())
     }
 
     /// 引用闭包与同行组（§4）。

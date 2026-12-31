@@ -685,10 +685,13 @@ fn finish_staged(
     tx.execute("UPDATE sync_space SET inc = ?1", [inc.to_string()])?;
     match ledgers {
         Some(l) => {
-            // 备份之后发出去的编号不再发第二次：另一台电脑、提交信息里可能已经在用。
+            // 备份之后发出去的编号不再发第二次：另一台电脑、提交信息里可能已经在用。备份里还没有的计数器补上（本机在
+            // 别的电脑建的项目里有自己的一段编号，取第一个时才建那一行）；备份里没有的项目不管。
             for (project, name, next) in &l.counters {
                 tx.execute(
-                    "UPDATE counters SET next_value = max(next_value, ?3) WHERE project_id = ?1 AND name = ?2",
+                    "INSERT INTO counters (project_id, name, next_value)
+                     SELECT id, ?2, ?3 FROM projects WHERE id = ?1
+                     ON CONFLICT (project_id, name) DO UPDATE SET next_value = max(next_value, excluded.next_value)",
                     params![project, name, next],
                 )?;
             }

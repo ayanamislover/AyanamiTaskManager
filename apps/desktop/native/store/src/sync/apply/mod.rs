@@ -81,6 +81,9 @@ pub enum Outcome {
     Staged(Stage),
     /// 收件表里没有、已经应用过，或已被覆盖（标 APPLIED，不重放）。
     Skipped,
+    /// 外部工具刚提交的修改还没收走，什么都没做：先收走（[`super::lifecycle::adopt`]）再来。不然它会被远端的这一版
+    /// 盖掉，也留不下冲突记录。
+    OutsideEdit,
 }
 
 /// 读到的一条事务记录与它的外置块明文（下标 = 记录内块序号 `k`；`None` = 404）。读取失败（分片不全、解密失败、
@@ -405,6 +408,9 @@ pub fn try_apply(
         return Ok(Outcome::Skipped);
     };
     let _ = state;
+    if super::lifecycle::outside_edits(tx)? {
+        return Ok(Outcome::OutsideEdit);
+    }
     let site = StreamId::parse(stream).map_err(protocol)?.site;
     let rec = TxRecord::parse(
         &serde_json::from_str(&tx_json).map_err(|e| internal("SYNC_INBOX", e.to_string()))?,
@@ -524,6 +530,13 @@ pub fn apply_ready(conn: &mut Connection, ctx: &Ctx) -> rusqlite::Result<Report>
                         report.renumbered += 1;
                         progressed = true;
                     }
+                }
+                Outcome::OutsideEdit => {
+                    let tx = conn.transaction()?;
+                    super::lifecycle::adopt(&tx)?;
+                    crate::sync::settle(&tx)?;
+                    tx.commit()?;
+                    progressed = true;
                 }
                 _ => {}
             }

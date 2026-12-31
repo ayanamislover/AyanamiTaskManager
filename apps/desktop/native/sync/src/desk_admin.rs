@@ -553,12 +553,13 @@ impl Desk {
                     })?
                     .collect::<rusqlite::Result<Vec<Value>>>()?;
                 let count = |sql: &str| tx.query_row(sql, [], |r| r.get::<_, i64>(0));
-                // 主机不在时补齐不跑，新建的项目进不了发件表：一个算一处，免得看着像都传完了。
+                // 主机不在时补齐不跑，新建的项目进不了发件表：一个算一处，免得看着像都传完了。外部工具刚改的、下一轮才
+                // 收走的，合起来算一处。
                 let untracked = if me.is_some() {
                     count(&format!(
                         "SELECT count(*) FROM projects WHERE {}",
                         crate::desk_scope::UNTRACKED
-                    ))?
+                    ))? + i64::from(lifecycle::outside_edits(tx)?)
                 } else {
                     0
                 };

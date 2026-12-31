@@ -4,7 +4,7 @@
 //! ```text
 //! sync_now()   一轮：收走 → 补齐（`desk_scope`）→ 上传 → 拉取 → 应用。轮询线程与手动入口共用一把锁，同一时刻只有一轮
 //!   收走       外部工具直接改库留下的标脏，作为普通的本机修改写进发件表（`lifecycle::adopt`）。排在第一个请求之前：
-//!              另一台不在时它们也算待上传。应用之前再收一次
+//!              另一台不在时它们也算待上传。应用时碰上新的也先收走
 //!   上传       逐项目、逐流取 PENDING 的发件记录：先写记录引用的外置块 `o/<stream>/<q>-<k>`，再按 q 组批写
 //!              `b/<stream>/<q0>`（都是 CAS 0 的不可变对象，§6.10）。写成功，或 409 且解密后与本机逐字节相同（上次写成了、
 //!              没来得及记）→ UPLOADED
@@ -458,7 +458,7 @@ impl Inner {
     fn adopt(&self) -> Result<(), Failure> {
         let store = self.service.store();
         let waiting: bool = store
-            .read(|tx| tx.query_row("SELECT EXISTS (SELECT 1 FROM sync_dirty)", [], |r| r.get(0)))
+            .read(|tx| lifecycle::outside_edits(tx))
             .map_err(local)?;
         if waiting {
             store
@@ -912,10 +912,9 @@ impl Inner {
 
     // ---------- 应用 ----------
 
-    /// `(应用的条数, 出内部错误的条数, 应用过的项目 ID)`。先再收一次标脏：这一轮跑着的时候从外部改的，与远端改同一
-    /// 单元的那一版照常合并，不会被它盖掉。
+    /// `(应用的条数, 出内部错误的条数, 应用过的项目 ID)`。这时从外部改的先收走再应用，与远端改同一单元的那一版照常
+    /// 合并，不会被它盖掉。
     fn apply(&self) -> Result<(usize, usize, BTreeSet<String>), Failure> {
-        self.adopt()?;
         let store = self.service.store();
         let (mut applied, mut broken) = (0, HashSet::new());
         let mut touched = BTreeSet::new();
@@ -934,6 +933,10 @@ impl Inner {
                         touched.insert(p);
                     }
                     Ok(Outcome::Staged(_) | Outcome::Skipped) => {}
+                    Ok(Outcome::OutsideEdit) => {
+                        self.adopt()?;
+                        progressed = true;
+                    }
                     Err(_) => {
                         broken.insert((p, s, q));
                     }

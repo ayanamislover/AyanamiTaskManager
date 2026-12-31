@@ -51,9 +51,9 @@ const EXITS: &[(&str, usize, How, &str)] = &[
     ),
     (
         "store/src/sync/apply/mod.rs",
-        2,
+        3,
         How::Flush,
-        "应用器的驱动 apply_ready（WI-04）：每条事务、每次改号各一个写事务，提交前 settle（发出改号）。用例 sync_apply.rs",
+        "应用器的驱动 apply_ready（WI-04）：每条事务、每次改号、每次收走外部修改各一个写事务，提交前 settle。用例 sync_apply.rs",
     ),
     (
         "store/src/restore.rs",

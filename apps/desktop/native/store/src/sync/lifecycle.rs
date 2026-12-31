@@ -19,7 +19,7 @@
 //! 与待发记录重编（§6.14.2）、克隆识别（§6.14.3）、换钥（§6.15）、按单元分批的小事务（初始发布现在一个项目一个
 //! 事务）、给迁移前的评审请求补摘要。
 
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 
 use atm_domain::keys::NO_SEGMENT;
 
@@ -281,9 +281,15 @@ pub fn publish_existing(tx: &Transaction<'_>, project_id: &str) -> rusqlite::Res
     Ok(n)
 }
 
+/// 有没有已经提交、还没发出的标脏（外部工具直接改库留下的）。在事务开头问：本事务自己标的也算在内。
+pub fn outside_edits(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM sync_dirty)", [], |r| r.get(0))
+}
+
 /// 收走全部已经提交、还没发出的标脏：每个单元重新插一行，update_hook 把它记成本连接本事务的，提交前的 flush
-/// （`run_write` 的 settle）就按**当前行**把它们作为普通的本机修改发出。每一轮同步先做这一步，应用收到的记录之前
-/// 再做一次：远端改过同一单元时照常合并，较旧的那一版进 `sync_conflicts`。没有这种行就什么都不写，返回 `false`。
+/// （`run_write` 的 settle）就按**当前行**把它们作为普通的本机修改发出。每一轮同步先做这一步；应用收到的记录时
+/// 碰上了也先做它（[`super::apply::Outcome::OutsideEdit`]）：远端改过同一单元时照常合并，较旧的那一版进
+/// `sync_conflicts`。没有这种行就什么都不写，返回 `false`。
 pub fn adopt(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
     let last: Option<i64> = tx.query_row("SELECT max(rowid) FROM sync_dirty", [], |r| r.get(0))?;
     let Some(last) = last else {

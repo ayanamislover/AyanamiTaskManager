@@ -835,6 +835,13 @@ fn a_text_stored_as_a_utf8_blob_is_sent_as_text() {
     let ops = ops(&c);
     let w1 = op(&ops, "wic", &json!("W1")).unwrap();
     assert_eq!(mirror(w1)["description"], json!("正文"));
+    write(
+        &mut c,
+        "INSERT INTO events (project_id, seq, id, type, actor_type, actor_id, aggregate_type, aggregate_id, payload_json, created_at)
+           VALUES ('P1', 900, 'EVB', 'work.created', 'AGENT', 'x', 'WORK_ITEM', 'W1', CAST('{\"n\":1}' AS BLOB), 't')",
+    );
+    let last = outbox(&c).pop().unwrap();
+    assert_eq!(last.rec.ev[0]["payload"], json!({"n": 1}));
     // 不是 UTF-8 的发不出去：报错说得出是哪一行的哪一列。
     let tx = c.transaction().unwrap();
     tx.execute_batch("UPDATE work_items SET description = CAST(x'B9FE' AS TEXT) WHERE id = 'W1'")

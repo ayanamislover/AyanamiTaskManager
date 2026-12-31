@@ -288,20 +288,24 @@ fn read_virtual(
 
 /// 知识条目（§4「知识」）：头表 + 头修订的 snapshot。
 fn read_kb(conn: &Connection, slug: &str) -> rusqlite::Result<Option<Current>> {
-    let row: Option<(String, i64, String)> = conn
+    let row: Option<(String, i64, Value)> = conn
         .query_row(
             "SELECT e.id, e.archived, r.snapshot FROM knowledge_entries e
                JOIN knowledge_revisions r ON r.entry_id = e.id AND r.revision = e.head_revision
              WHERE e.slug = ?1",
             [slug],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| {
+                let snapshot = sql_value(r.get_ref(2)?, || format!("知识 {slug} 的 snapshot"))?;
+                Ok((r.get(0)?, r.get(1)?, snapshot))
+            },
         )
         .optional()?;
     let Some((entry_id, archived, snapshot)) = row else {
         return Ok(None);
     };
-    let Value::Object(mut snapshot) = serde_json::from_str::<Value>(&snapshot)
-        .map_err(|e| internal("SYNC_MIRROR_VALUE", format!("知识 {slug} 的 snapshot：{e}")))?
+    let Value::Object(mut snapshot) =
+        serde_json::from_str::<Value>(snapshot.as_str().unwrap_or_default())
+            .map_err(|e| internal("SYNC_MIRROR_VALUE", format!("知识 {slug} 的 snapshot：{e}")))?
     else {
         return Err(internal(
             "SYNC_MIRROR_VALUE",
@@ -367,7 +371,7 @@ pub fn read_event(
                         ("aggregate_id", text(7)?),
                         ("correlation_id", text(8)?),
                     ],
-                    r.get::<_, String>(9)?,
+                    text(9)?,
                     text(10)?,
                     text(11)?,
                 ))
@@ -377,7 +381,7 @@ pub fn read_event(
     let Some((seq, head, payload, created_at, op_id)) = row else {
         return Ok(None);
     };
-    let payload: Value = serde_json::from_str(&payload)
+    let payload: Value = serde_json::from_str(payload.as_str().unwrap_or_default())
         .map_err(|e| internal("SYNC_EVENT_PAYLOAD", format!("事件 {event_id}：{e}")))?;
     let mut ev = Map::new();
     for (k, v) in head {

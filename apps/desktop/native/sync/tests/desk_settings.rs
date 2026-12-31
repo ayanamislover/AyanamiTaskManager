@@ -181,7 +181,10 @@ fn an_outside_edit_goes_out_in_the_next_round() {
     let relay = MemoryRelay::new(false);
     let (a, b, key) = paired("desk-settings-outside", &relay);
     let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
+    assert_eq!(da.status(&user()).unwrap()["pendingUpload"], 0);
     retitle_outside(&a, "库外改的标题");
+    // 还没轮到下一轮：已经不能说「都传上去了」。
+    assert_eq!(da.status(&user()).unwrap()["pendingUpload"], 1);
     relay
         .state()
         .faults
@@ -291,6 +294,29 @@ fn a_write_between_a_whole_store_recovery_and_the_first_round_loses_nothing() {
         assert_eq!(title_of(w, &key), "恢复之后改的标题");
         assert_eq!(title_of(w, &later), "备份之后建的任务");
         assert_eq!(title_of(w, &fresh), "恢复之后建的任务");
+    }
+}
+
+/// 加入的那一台在自己建第一个任务之前做过备份：恢复之后再建，不会拿到已经用过的编号。
+#[test]
+fn a_recovered_second_computer_does_not_reuse_its_first_number() {
+    let relay = MemoryRelay::new(false);
+    let (a, b, _) = paired("desk-settings-recover-b", &relay);
+    let backup = b.whole_backup();
+    let first = b.seed_task("PA", "笔记本的第一个");
+    manual(&b, &relay, "笔记本").sync_now(&user()).unwrap();
+
+    let b = b.recover(&backup);
+    let next = b.seed_task("PA", "恢复之后的第一个");
+    assert_ne!(next, first);
+    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "笔记本"));
+    for d in [&db, &da] {
+        let r = d.sync_now(&user()).unwrap();
+        assert_eq!((r.staged, r.failed), (0, 0), "{r:?}");
+    }
+    for w in [&a, &b] {
+        assert_eq!(title_of(w, &first), "笔记本的第一个");
+        assert_eq!(title_of(w, &next), "恢复之后的第一个");
     }
 }
 

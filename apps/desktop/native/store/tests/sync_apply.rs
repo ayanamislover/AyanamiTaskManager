@@ -592,6 +592,75 @@ fn a_task_inserted_from_outside_and_then_started_reaches_the_other_machine() {
     }
 }
 
+/// 收到了、还没应用时，外部工具改了同一个任务的另一组字段：先收走再应用，两边的修改都在。
+#[test]
+fn an_outside_edit_between_receiving_and_applying_is_kept() {
+    let mut a = machine("outside-late-a", 1);
+    let mut b = machine("outside-late-b", 2);
+    small_writes(&mut a);
+    sync(&a, &mut b);
+    write(
+        &mut b,
+        "UPDATE work_items SET status = 'DONE' WHERE id = 'W1'",
+    );
+    outside(
+        &a,
+        "UPDATE work_items SET title = 'by hand' WHERE id = 'W1'",
+    );
+    let (stream, inc) = sent(&b).pop().unwrap();
+    let q = inc.rec.q;
+    let tx = a.transaction().unwrap();
+    apply::receive(&tx, P, &stream, &inc, &ctx()).unwrap();
+    let out = apply::try_apply(&tx, P, &stream, q, &ctx()).unwrap();
+    assert_eq!(out, Outcome::OutsideEdit);
+    tx.commit().unwrap();
+    let r = apply::apply_ready(&mut a, &ctx()).unwrap();
+    assert_eq!((r.applied, r.staged), (1, 0));
+    sync(&a, &mut b);
+    for c in [&a, &b] {
+        assert_eq!(
+            rows(c, "work_items", "id, title, status")[0],
+            r#"["W1","by hand","DONE"]"#
+        );
+    }
+    assert_eq!(heads(&a), heads(&b));
+}
+
+/// 一批太大要拆成几条记录：每个任务都挂在同一个目标下，上级又都比它晚建。拆在哪里都不会让前后两条互相等。
+#[test]
+fn a_batch_split_into_several_records_arrives_whole() {
+    let mut a = machine("split-a", 1);
+    let mut b = machine("split-b", 2);
+    let desc = "d".repeat(150 * 1024);
+    let tasks: String = (0..60)
+        .map(|n| {
+            let parent = if n < 59 {
+                format!("'N{:02}'", n + 1)
+            } else {
+                "NULL".into()
+            };
+            format!(
+                "INSERT INTO work_items (project_id, id, local_no, objective_id, parent_id, type, title, description, status, priority, created_at, updated_at)
+                   VALUES ('{P}', 'N{n:02}', {}, 'OBJ', {parent}, 'TASK', 't', '{desc}', 'BACKLOG', 'NORMAL', '{T}', '{T}');",
+                n + 1
+            )
+        })
+        .collect();
+    write(
+        &mut a,
+        &format!(
+            "PRAGMA defer_foreign_keys = ON;
+             INSERT INTO objectives (project_id, id, local_no, title, status, created_at, updated_at)
+               VALUES ('{P}', 'OBJ', 1, 'o', 'ACTIVE', '{T}', '{T}');
+             {tasks}"
+        ),
+    );
+    assert!(sent(&a).len() >= 3);
+    let r = sync(&a, &mut b);
+    assert_eq!(r.staged, 0, "{:?}", inbox(&b));
+    assert_eq!(heads(&a), heads(&b));
+}
+
 /// 外部留下的两个会话：S8 建了任务，S9 开了工。下一轮同步之前 S9 在 ATM 里做完它：各条记录都带齐自己要的会话，
 /// 不会两条互相等。
 #[test]
