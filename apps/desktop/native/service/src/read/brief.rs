@@ -558,7 +558,7 @@ fn snapshot(
                 "SELECT COALESCE(SUM(status IN ('CLAIMED','IN_PROGRESS','VERIFYING')), 0),
                     COALESCE(SUM(status = 'BLOCKED'), 0), COALESCE(SUM(status = 'WAITING_USER'), 0),
                     COALESCE(SUM(status = 'WAITING_AGENT'), 0), COALESCE(SUM(status = 'READY' AND NOT {ELSEWHERE}), 0),
-                    COALESCE(SUM(status NOT IN ('DONE','CANCELLED')), 0),
+                    COUNT(*),
                     (SELECT COUNT(*) FROM work_items w WHERE w.project_id = ?1
                        AND w.status NOT IN ('DONE','CANCELLED') AND {SHELVED})
              FROM work_items w WHERE w.project_id = ?1 AND w.status NOT IN ('DONE','CANCELLED') AND NOT {SHELVED}"

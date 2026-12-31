@@ -70,15 +70,16 @@ mod tests {
 
     /// 每条规则的一段特征。空白归一之后比，换行、缩进不同也认得出。
     const RULES: [&str; 5] = [
-        "FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id",
+        "EXISTS (SELECT 1 FROM work_item_shelf sh",
         "IN (SELECT work_item_id FROM work_item_shelf",
-        "EXISTS (SELECT 1 FROM work_item_relations",
-        "w.assigned_site <> ",
+        "NOT EXISTS (SELECT 1 FROM work_item_relations",
+        "sp.state = 'ACTIVE' AND w.assigned_site",
         "s.id = w.claimed_by_session_id AND s.connection_state",
     ];
 
     fn found(source: &str) -> Vec<&'static str> {
-        let flat = source.split_whitespace().collect::<Vec<_>>().join(" ");
+        let words = source.split_whitespace().collect::<Vec<_>>().join(" ");
+        let flat = words.replace("( ", "(");
         RULES.into_iter().filter(|r| flat.contains(r)).collect()
     }
 
@@ -112,9 +113,15 @@ mod tests {
         let here = std::fs::read_to_string(src.join("task_sql.rs")).unwrap();
         let rules = here.split("mod tests").next().unwrap();
         assert_eq!(found(rules).len(), RULES.len() - 1);
-        assert_eq!(
-            found("w.id NOT IN (SELECT work_item_id\n  FROM work_item_shelf"),
-            [RULES[1]]
-        );
+        // 以前真有过的两种写法。
+        for (sql, rule) in [
+            (
+                "w.id NOT IN (SELECT work_item_id\n  FROM work_item_shelf",
+                1,
+            ),
+            ("NOT EXISTS (\n  SELECT 1 FROM work_item_relations", 2),
+        ] {
+            assert_eq!(found(sql), [RULES[rule]]);
+        }
     }
 }
