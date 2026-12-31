@@ -25,7 +25,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::git::Git;
 use crate::project::{db, dom_read_error};
-use crate::sites::{HERE_SQL, OURS_SQL, Sites};
+use crate::sites::{OURS_SQL, Sites};
+use crate::task_sql::HERE;
 use crate::work::GitFacts;
 use crate::write::Service;
 
@@ -570,7 +571,7 @@ pub(crate) fn to_take(
 ) -> rusqlite::Result<Option<String>> {
     let here: bool = c
         .prepare_cached(&format!(
-            "SELECT EXISTS (SELECT 1 FROM work_items w WHERE w.project_id = ?1 AND w.id = ?2 AND {HERE_SQL})"
+            "SELECT EXISTS (SELECT 1 FROM work_items w WHERE w.project_id = ?1 AND w.id = ?2 AND {HERE})"
         ))?
         .query_row([project, task], |r| r.get(0))?;
     if !here {

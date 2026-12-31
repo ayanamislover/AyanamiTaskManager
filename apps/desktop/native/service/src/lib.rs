@@ -31,6 +31,7 @@ pub mod settings;
 pub mod sites;
 pub mod sync_project;
 pub mod sync_state;
+mod task_sql;
 pub mod ui;
 pub mod vault;
 pub mod views;

@@ -8,6 +8,7 @@
 use super::Target;
 use super::core::{SessionEffect, Work, db, event_error, invalid_argument};
 use super::patch::{check_date, check_note, claim_not_owned, lineage_holds, op_note};
+use crate::task_sql::{HELD, SHELVED};
 use crate::write::{FpInput, Service, Written, read_error, write_error};
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::{DomainError, ErrorCode};
@@ -25,14 +26,6 @@ pub const AUTO_SHELVE_DAYS: i64 = 30;
 /// 到日子回来的那条事件里最多写几个任务。
 const DUE_SHOWN: usize = 3;
 
-/// 任务 `w` 正搁置着。
-pub(crate) const SHELVED_SQL: &str = "EXISTS (SELECT 1 FROM work_item_shelf sh
-    WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id AND sh.state = 'SHELVED')";
-
-/// 任务 `w` 到日子自己回来了，之后还没人动过。
-pub(crate) const BACK_SQL: &str = "EXISTS (SELECT 1 FROM work_item_shelf sh
-    WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id AND sh.state = 'KEPT' AND sh.until IS NOT NULL)";
-
 /// 到日子了的。`?1` 是现在；日子按本机时区算。最后一列：上面那层没有跟着一起回来（通知只说这样的）。
 const DUE_SQL: &str = "
     WITH due(project_id, id) AS (
@@ -49,15 +42,15 @@ const DUE_SQL: &str = "
 /// 该自动搁置的：活动项目里没结束、期限内没动过，它下面也没有还在动的（`alive` 沿父链向上）。
 /// 「在动」：改过、记过进展、有在线会话领着，或用户刚拿回来。`?1` 是期限的起点。
 /// 上面还在推进、自己没开过工的不算闲置，只是没轮到（`queued`）：收走了，这条线的下一步就没人看得到。
-const IDLE_SQL: &str = "
+fn idle_sql() -> String {
+    format!("
     WITH RECURSIVE alive(project_id, id) AS (
       SELECT w.project_id, w.id FROM work_items w JOIN projects p ON p.id = w.project_id AND p.lifecycle = 'ACTIVE'
       WHERE w.status NOT IN ('DONE', 'CANCELLED')
         AND (w.updated_at >= ?1
              OR EXISTS (SELECT 1 FROM progress_updates u WHERE u.project_id = w.project_id AND u.work_item_id = w.id
                           AND u.created_at >= ?1)
-             OR EXISTS (SELECT 1 FROM agent_sessions s WHERE s.project_id = w.project_id
-                          AND s.id = w.claimed_by_session_id AND s.connection_state = 'ONLINE' AND s.origin_site IS NULL)
+             OR {HELD}
              OR EXISTS (SELECT 1 FROM work_item_shelf k WHERE k.project_id = w.project_id AND k.work_item_id = w.id
                           AND k.state = 'KEPT' AND k.at >= ?1))
       UNION
@@ -72,10 +65,10 @@ const IDLE_SQL: &str = "
     )
     SELECT w.project_id, w.id FROM work_items w JOIN projects p ON p.id = w.project_id AND p.lifecycle = 'ACTIVE'
     WHERE w.status NOT IN ('DONE', 'CANCELLED') AND w.updated_at < ?1
-      AND NOT EXISTS (SELECT 1 FROM work_item_shelf sh WHERE sh.project_id = w.project_id AND sh.work_item_id = w.id
-                        AND sh.state = 'SHELVED')
+      AND NOT {SHELVED}
       AND NOT EXISTS (SELECT 1 FROM queued a WHERE a.project_id = w.project_id AND a.id = w.id)
-    ORDER BY w.project_id, w.id";
+    ORDER BY w.project_id, w.id")
+}
 
 #[derive(Clone, Debug)]
 pub struct ShelveRequest {
@@ -177,10 +170,7 @@ fn line(w: &Work<'_>, id: &str, shelve: bool) -> Result<Vec<String>, DomainError
              )
              SELECT w.id FROM line JOIN work_items w ON w.project_id = ?1 AND w.id = line.id
              WHERE w.id = ?2 OR (w.status NOT IN ('DONE', 'CANCELLED') AND CASE WHEN ?3
-               THEN NOT EXISTS (SELECT 1 FROM agent_sessions s WHERE s.project_id = w.project_id
-                                  AND s.id = w.claimed_by_session_id AND s.connection_state = 'ONLINE'
-                                  AND s.origin_site IS NULL)
-               ELSE {SHELVED_SQL} END)
+               THEN NOT {HELD} ELSE {SHELVED} END)
              ORDER BY w.local_no"
         ))
         .map_err(db)?;
@@ -248,7 +238,7 @@ pub(super) fn put_back(w: &Work<'_>, held: Held) -> Result<(), DomainError> {
 }
 
 fn idle(tx: &Transaction<'_>, since: &str) -> rusqlite::Result<Vec<(String, String)>> {
-    tx.prepare_cached(IDLE_SQL)?
+    tx.prepare_cached(&idle_sql())?
         .query_map([since], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect()
 }

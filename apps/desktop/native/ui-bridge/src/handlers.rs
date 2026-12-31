@@ -711,7 +711,6 @@ fn route_call(ui: &Ui, p: &Principal, n: u16, i: &Input) -> Out {
                 assignee: i.q("assignee").map(str::to_owned),
                 milestone: i.q("milestone").map(str::to_owned),
                 query: i.q("q").map(str::to_owned),
-                ready: i.q_bool("ready")?.unwrap_or(false),
                 closed: i.q_bool("closed")?,
                 limit: i.q_usize("limit")?,
                 cursor: i.q("cursor").map(str::to_owned),

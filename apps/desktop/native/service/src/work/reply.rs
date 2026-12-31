@@ -7,9 +7,7 @@ use super::Target;
 use super::closeout::holder_online;
 use super::core::{NewProgress, Work, db};
 use super::patch::lineage_holds;
-use super::shelf::SHELVED_SQL;
-use crate::read::lists::READY_SQL;
-use crate::sites::ELSEWHERE_SQL;
+use crate::task_sql::{ELSEWHERE, HELD, READY, SHELVED};
 use crate::write::{FpInput, Service, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
@@ -225,13 +223,11 @@ pub(crate) fn heard(
     lineage: &[String],
 ) -> Result<Vec<Heard>, DomainError> {
     tx.prepare_cached(&format!(
-        "SELECT w.local_no, w.title, r.question, r.reply, {READY_SQL}, MAX(r.at)
+        "SELECT w.local_no, w.title, r.question, r.reply, {READY}, MAX(r.at)
          FROM work_item_replies r JOIN work_items w ON w.project_id = r.project_id AND w.id = r.work_item_id
-         WHERE r.project_id = ?1 AND {UNSEEN_SQL} AND w.status NOT IN ('DONE', 'CANCELLED') AND NOT {SHELVED_SQL}
-           AND NOT {ELSEWHERE_SQL}
-           AND NOT EXISTS (SELECT 1 FROM agent_sessions s WHERE s.project_id = w.project_id
-                             AND s.id = w.claimed_by_session_id AND s.connection_state = 'ONLINE' AND s.origin_site IS NULL
-                             AND s.id NOT IN (SELECT value FROM json_each(?2)))
+         WHERE r.project_id = ?1 AND {UNSEEN_SQL} AND w.status NOT IN ('DONE', 'CANCELLED') AND NOT {SHELVED}
+           AND NOT {ELSEWHERE}
+           AND NOT ({HELD} AND w.claimed_by_session_id NOT IN (SELECT value FROM json_each(?2)))
          GROUP BY w.id ORDER BY MAX(r.at) DESC LIMIT 3"
     ))
     .map_err(db)?

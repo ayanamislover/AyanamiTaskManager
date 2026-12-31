@@ -10,6 +10,7 @@ use super::core::{SessionEffect, Task, Work, db};
 use super::patch::{check_note, claim_not_owned, op_note};
 use crate::carry::Carried;
 use crate::sites::{self, Sites};
+use crate::task_sql::taken;
 use crate::write::{FpInput, Service, Written};
 use atm_domain::capability::Capability;
 use atm_domain::error::{DomainError, ErrorCode};
@@ -233,15 +234,6 @@ fn moves_away(holder: Option<u16>, to: Option<u16>) -> bool {
     matches!((holder, to), (Some(h), Some(t)) if h != t)
 }
 
-/// 别的会话正领着、不能从它手里拿走：租约没过期（没写租约的不会过期），或会话还在这台电脑上在线。`?1` 项目，`?3` 来交的会话的接续线，
-/// `?4` 现在。
-const BUSY_SQL: &str = "(w.claimed_by_session_id IS NOT NULL
-     AND w.claimed_by_session_id NOT IN (SELECT value FROM json_each(?3))
-     AND (w.claim_lease_until IS NULL OR w.claim_lease_until > ?4
-          OR EXISTS (SELECT 1 FROM agent_sessions s
-                      WHERE s.project_id = ?1 AND s.id = w.claimed_by_session_id
-                        AND s.connection_state = 'ONLINE' AND s.origin_site IS NULL)))";
-
 /// 任务自己，和它下面别的会话没在做的子任务，任务自己在前，取消了的连同下面的不算；`.1`：这次跟着一起交出去的（没结束，也不在结束了的下面）。交出去（[`run`]）与
 /// 看谁的目录（`carry::errand`）都问这里。`line` 是来交的会话的接续线，用户来交是空的。
 pub(crate) fn family(
@@ -259,8 +251,9 @@ pub(crate) fn family(
              FROM down JOIN work_items w ON w.project_id = ?1 AND w.parent_id = down.id AND w.status <> 'CANCELLED'
          )
          SELECT w.id, down.goes FROM down JOIN work_items w ON w.project_id = ?1 AND w.id = down.id
-          WHERE w.id = ?2 OR NOT {BUSY_SQL}
-          ORDER BY w.id <> ?2, w.local_no"
+          WHERE w.id = ?2 OR NOT {}
+          ORDER BY w.id <> ?2, w.local_no",
+        taken("?3", "?4")
     ))?
     .query_map(params![project, task, json!(line).to_string(), now], |r| {
         Ok((r.get(0)?, r.get(1)?))
@@ -276,10 +269,12 @@ fn own_line<'a>(w: &'a Work<'_>) -> &'a [String] {
     }
 }
 
-fn busy(w: &Work<'_>, task: &Task) -> Result<bool, DomainError> {
+/// 别的会话正领着，不能从它手里拿走。
+pub(super) fn busy(w: &Work<'_>, task: &Task) -> Result<bool, DomainError> {
     let line = json!(own_line(w)).to_string();
     w.tx.prepare_cached(&format!(
-        "SELECT {BUSY_SQL} FROM work_items w WHERE w.project_id = ?1 AND w.id = ?2"
+        "SELECT {} FROM work_items w WHERE w.project_id = ?1 AND w.id = ?2",
+        taken("?3", "?4")
     ))
     .map_err(db)?
     .query_row(params![w.project, task.id, line, w.now_iso], |r| r.get(0))

@@ -80,13 +80,6 @@ pub fn store_skipped(c: &Connection, codes: &BTreeSet<String>) -> rusqlite::Resu
     store(c, SKIPPED_KEY, codes)
 }
 
-/// 任务 `w` 归别的电脑。没开同步或已经退出时恒为假。
-pub(crate) const ELSEWHERE_SQL: &str =
-    "EXISTS (SELECT 1 FROM sync_space sp WHERE sp.state = 'ACTIVE' AND w.assigned_site <> sp.site)";
-/// 任务 `w` 归这台电脑。
-pub(crate) const HERE_SQL: &str =
-    "EXISTS (SELECT 1 FROM sync_space sp WHERE sp.state = 'ACTIVE' AND w.assigned_site = sp.site)";
-
 /// 事件 `e` 是这台写的。库退回去过、从中继补回来的也算，它们带着这台的机器号。
 pub(crate) const OURS_SQL: &str =
     "COALESCE(json_extract(e.payload_json, '$.site'), (SELECT site FROM sync_space))
