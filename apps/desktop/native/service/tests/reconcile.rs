@@ -467,3 +467,36 @@ fn the_project_summary_counts_unowned_tasks() {
     assert_eq!(counts["UNOWNED"], 2);
     assert_eq!(counts["CLOSABLE_PARENT"], 1);
 }
+
+/// 总览的提醒只点名真没人在做的：领取过期了、会话还在线的（两次写 ATM 之间干活超过 10 分钟就是这样）不算，别的电脑的会话
+/// 领着的也不算。
+#[test]
+fn the_overview_only_counts_claims_whose_session_is_gone() {
+    let w = fixed();
+    let key = w.task("在做");
+    let count = |w: &World| {
+        let overview = w.svc.ui_overview(&user()).unwrap();
+        overview["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["code"] == "ATM")
+            .unwrap()["stale_claim_count"]
+            .as_i64()
+            .unwrap()
+    };
+    set(
+        &w,
+        &key,
+        "status = 'IN_PROGRESS', phase = 'IN_PROGRESS', claimed_by_session_id = 'S1', claim_lease_until = '2020-01-01T00:00:00.000Z'",
+    );
+    let session = |sql: &str| {
+        w.exec(&format!("UPDATE agent_sessions SET {sql} WHERE id = 'S1'"));
+    };
+    session("connection_state = 'ONLINE'");
+    assert_eq!(count(&w), 0);
+    session("connection_state = 'CLOSED'");
+    assert_eq!(count(&w), 1);
+    session("origin_site = 7");
+    assert_eq!(count(&w), 0);
+}

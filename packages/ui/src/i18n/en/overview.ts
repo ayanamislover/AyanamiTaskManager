@@ -18,9 +18,7 @@ export const overview: Messages<typeof zh> = {
     title: "Project alerts",
     overdue: (project, count) =>
       `${project}: ${plural(count, { one: "# item is", other: "# items are" })} overdue`,
-    staleClaims: (project, count) =>
-      `${project}: ${plural(count, { one: "# stale agent claim", other: "# stale agent claims" })}`,
-    unowned: (project, count) =>
+    unattended: (project, count) =>
       `${project}: ${plural(count, { one: "# in-progress task is", other: "# in-progress tasks are" })} unattended`,
     migrationFailed: (project) => `${project}: database migration failed`,
     restoreRequest: (requestedBy, project) =>

@@ -26,6 +26,7 @@ const REMOVED: &[(&str, &str, &str)] = &[
     ),
     ("", "projectionSummary", "同上（00 §6）"),
     ("", "projectionFailures", "同上（00 §6）"),
+    ("", "ready_count", "没有地方读"),
 ];
 
 /// 3.0 有意加上的键：`(步骤名, 所在路径, 键, 依据)`。界面按键读，多出的键不影响 2.0 的读法。

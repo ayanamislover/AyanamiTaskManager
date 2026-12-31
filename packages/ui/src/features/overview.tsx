@@ -134,12 +134,10 @@ export function OverviewPage({
   for (const project of projects) {
     const open = () => onProject(project.code);
     const overdue = Number(project.overdue_count ?? 0);
-    const staleClaims = Number(project.stale_claim_count ?? 0);
-    const unowned = Number(project.unowned_count ?? 0);
+    const unattended = Number(project.unowned_count ?? 0) + Number(project.stale_claim_count ?? 0);
     if (overdue) attention.push({ text: t.attention.overdue(project.name, overdue), open });
-    if (staleClaims)
-      attention.push({ text: t.attention.staleClaims(project.name, staleClaims), open });
-    if (unowned) attention.push({ text: t.attention.unowned(project.name, unowned), open });
+    if (unattended)
+      attention.push({ text: t.attention.unattended(project.name, unattended), open });
     if (project.lifecycle === "MIGRATION_FAILED")
       attention.push({ text: t.attention.migrationFailed(project.name), open });
   }

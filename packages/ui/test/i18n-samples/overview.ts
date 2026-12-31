@@ -9,11 +9,7 @@ export const samples: SamplesOf<typeof zh> = {
       ["ATM", 1],
       ["ATM", 3],
     ],
-    staleClaims: [
-      ["ATM", 1],
-      ["ATM", 2],
-    ],
-    unowned: [
+    unattended: [
       ["ATM", 1],
       ["ATM", 2],
     ],

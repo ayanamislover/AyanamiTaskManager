@@ -2,7 +2,7 @@
 
 use crate::project::dom_read_error;
 use crate::read::{db, present, views};
-use crate::task_sql::{ELSEWHERE, SHELVED};
+use crate::task_sql::{ELSEWHERE, SHELVED, taken};
 use crate::write::Service;
 use atm_domain::capability::{self, Capability};
 use atm_domain::error::DomainError;
@@ -438,31 +438,35 @@ fn summary(
         .query_row(
             &format!("SELECT
                COALESCE(SUM(CASE WHEN live AND status IN ('CLAIMED','IN_PROGRESS','VERIFYING') THEN 1 ELSE 0 END), 0),
-               COALESCE(SUM(CASE WHEN live AND status = 'READY' THEN 1 ELSE 0 END), 0),
                COALESCE(SUM(CASE WHEN live AND status = 'BLOCKED' THEN 1 ELSE 0 END), 0),
                COALESCE(SUM(CASE WHEN live AND status = 'WAITING_USER' THEN 1 ELSE 0 END), 0),
                COALESCE(SUM(CASE WHEN live AND status = 'WAITING_AGENT' THEN 1 ELSE 0 END), 0),
-               COALESCE(SUM(CASE WHEN live AND claimed_by_session_id IS NOT NULL AND claim_lease_until IS NOT NULL
-                 AND claim_lease_until < ?2 AND status NOT IN ('DONE','CANCELLED') THEN 1 ELSE 0 END), 0),
+               COALESCE(SUM(live AND left_behind AND status NOT IN ('DONE','CANCELLED')), 0),
                COALESCE(SUM(CASE WHEN live AND target_date IS NOT NULL AND target_date < date('now')
                  AND status NOT IN ('DONE','CANCELLED') THEN 1 ELSE 0 END), 0),
                MAX(updated_at),
                MIN(CASE WHEN live AND status NOT IN ('DONE','CANCELLED') THEN target_date END),
                COALESCE(SUM(NOT live AND status NOT IN ('DONE','CANCELLED')), 0)
-             FROM (SELECT w.*, NOT {SHELVED} AS live FROM work_items w WHERE w.project_id = ?1)"),
+             FROM (SELECT w.*, NOT {SHELVED} AS live,
+                          -- 领着它的会话断了，领取也过期了。别的电脑的不算：在不在，那台自己看得见。
+                          w.claimed_by_session_id IS NOT NULL AND NOT {taken} AND NOT {ELSEWHERE}
+                            AND NOT EXISTS (SELECT 1 FROM agent_sessions s WHERE s.project_id = w.project_id
+                                              AND s.id = w.claimed_by_session_id AND s.origin_site IS NOT NULL) AS left_behind
+                     FROM work_items w WHERE w.project_id = ?1)",
+                taken = taken("'[]'", "?2")
+            ),
             params![id, now],
             |r| {
                 Ok(json!({
                     "active_count": r.get::<_, i64>(0)?,
-                    "ready_count": r.get::<_, i64>(1)?,
-                    "blocked_count": r.get::<_, i64>(2)?,
-                    "waiting_user_count": r.get::<_, i64>(3)?,
-                    "waiting_agent_count": r.get::<_, i64>(4)?,
-                    "stale_claim_count": r.get::<_, i64>(5)?,
-                    "overdue_count": r.get::<_, i64>(6)?,
-                    "last_activity_at": r.get::<_, Option<String>>(7)?,
-                    "next_target_date": r.get::<_, Option<String>>(8)?,
-                    "shelved_count": r.get::<_, i64>(9)?,
+                    "blocked_count": r.get::<_, i64>(1)?,
+                    "waiting_user_count": r.get::<_, i64>(2)?,
+                    "waiting_agent_count": r.get::<_, i64>(3)?,
+                    "stale_claim_count": r.get::<_, i64>(4)?,
+                    "overdue_count": r.get::<_, i64>(5)?,
+                    "last_activity_at": r.get::<_, Option<String>>(6)?,
+                    "next_target_date": r.get::<_, Option<String>>(7)?,
+                    "shelved_count": r.get::<_, i64>(8)?,
                 }))
             },
         )

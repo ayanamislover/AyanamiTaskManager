@@ -15,8 +15,7 @@ export const overview = {
     title: "项目提醒",
     /** 下面几条的第一个参数都是项目名。 */
     overdue: (project: string, count: number) => `${project} 有 ${count} 项超期`,
-    staleClaims: (project: string, count: number) => `${project} 有 ${count} 个过期 Agent 领取`,
-    unowned: (project: string, count: number) => `${project} 有 ${count} 个进行中的任务没人在做`,
+    unattended: (project: string, count: number) => `${project} 有 ${count} 个进行中的任务没人在做`,
     migrationFailed: (project: string) => `${project} 数据库迁移失败`,
     restoreRequest: (requestedBy: string, project: string) =>
       `${requestedBy} 请求恢复垃圾箱里的 ${project}，请在项目 → 垃圾箱授权或拒绝`,
