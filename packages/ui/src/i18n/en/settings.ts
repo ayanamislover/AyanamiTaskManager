@@ -23,7 +23,7 @@ export const settings: Messages<typeof zh> = {
   integrations: {
     title: "Agent integration",
     scope:
-      "Manages only ATM's MCP servers, its global rules block and three Skills. Backs up before writing and leaves everything else untouched.",
+      "Manages only ATM's MCP servers, its global rules block and four Skills. Backs up before writing and leaves everything else untouched.",
     memoryTitle: "Full tool surface (core + memory)",
     memoryHint:
       "On by default. Turning it off removes the static memory profile and keeps only core (tasks, progress and records all live in core), but you lose four tools: atm_search, atm_knowledge_search, atm_knowledge_get and atm_knowledge_save. Reload or restart your agent clients after switching.",

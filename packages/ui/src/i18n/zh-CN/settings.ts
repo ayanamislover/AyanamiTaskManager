@@ -19,7 +19,7 @@ export const settings = {
   },
   integrations: {
     title: "Agent 接入",
-    scope: "只管理 ATM 的 MCP、全局规则 block 与三个 Skill；写入前备份，不覆盖其他内容。",
+    scope: "只管理 ATM 的 MCP、全局规则 block 与四个 Skill；写入前备份，不覆盖其他内容。",
     memoryTitle: "完整工具面（core + memory）",
     memoryHint:
       "默认开启完整工具面。关闭会移除 memory 这个静态 Profile，只保留 core（任务、进度与记录都在 core 里），但关闭后将失去 atm_search、atm_knowledge_search、atm_knowledge_get、atm_knowledge_save 四个工具。切换后请重载或重启 Agent 客户端。",

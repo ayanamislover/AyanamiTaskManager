@@ -18,7 +18,9 @@ import { chromium } from "@playwright/test";
 import { agentFetch } from "./agent-fetch.js";
 import { buildE2eBinaries } from "./build-e2e.js";
 import { withLanguage } from "./language-env.js";
+import { english, englishSeedIo } from "./readme-seed-en.js";
 import { PROJECT_NAME, seed } from "./readme-seed.js";
+import { LANGUAGES, README_ASSETS, saveWebp, THEMES, type Language } from "./readme-theme.js";
 
 const CORE_PORT = 4396;
 const UI_PORT = 9997;
@@ -27,17 +29,28 @@ const API = `http://127.0.0.1:${CORE_PORT}/api/v1`;
 const UI = `http://127.0.0.1:${UI_PORT}`;
 
 const workspace = resolve(process.cwd());
-const dataDir = resolve(workspace, "output", "readme-shot", "data");
-if (!dataDir.toLowerCase().startsWith(`${workspace.toLowerCase()}${sep}`)) {
-  throw new Error(`READMESHOT_DATA_OUTSIDE_WORKSPACE: ${dataDir}`);
+const assets = resolve(workspace, README_ASSETS);
+const dataRoot = resolve(workspace, "output", "readme-shot");
+if (!dataRoot.toLowerCase().startsWith(`${workspace.toLowerCase()}${sep}`)) {
+  throw new Error(`READMESHOT_DATA_OUTSIDE_WORKSPACE: ${dataRoot}`);
 }
+let dataDir = dataRoot;
+
+/** 截图的窗口尺寸；按两倍像素出图，再裁成窗口的圆角。 */
+const VIEWPORT = { width: 1440, height: 900 };
+const SCALE = 2;
+const CORNER = 18;
+const COPY: Record<Language, { locale: string; project: string; board: string }> = {
+  zh: { locale: "zh-CN", project: PROJECT_NAME, board: "看板" },
+  en: { locale: "en-US", project: english(PROJECT_NAME), board: "Board" },
+};
 
 // 数据根只由下面的参数给；不从环境继承任何 ATM 数据根变量。
 const inherited = { ...process.env };
 for (const name of ["ATM_DATA_DIR", "AYANAMI_TASK_DATA_DIR", "ATM3_DATA_DIR"])
   delete inherited[name];
 
-const children: ChildProcess[] = [];
+let children: ChildProcess[] = [];
 
 function launch(command: string, args: string[], env: Record<string, string> = {}): void {
   children.push(
@@ -96,31 +109,38 @@ async function agentPost(path: string, body: unknown): Promise<Record<string, un
   return answer(`POST ${path}`, response);
 }
 
-async function shoot(): Promise<void> {
+async function shoot(language: Language): Promise<void> {
+  const copy = COPY[language];
   const browser = await chromium.launch();
   try {
-    for (const theme of ["light", "dark"] as const) {
+    for (const theme of THEMES) {
       // 主题必须在页面脚本跑之前写进 localStorage，否则首帧是另一套配色。
       // 每种主题用独立 context 直接落到目标路由：hash 变更不会触发重新路由。
-      // 界面语言跟随 navigator.language：README 用中文界面。
+      // 界面语言跟随 navigator.language。
       const context = await browser.newContext({
-        viewport: { width: 1600, height: 1000 },
-        locale: "zh-CN",
+        viewport: VIEWPORT,
+        deviceScaleFactor: SCALE,
+        locale: copy.locale,
       });
       await context.addInitScript(`window.localStorage.setItem("atm.theme", "${theme}")`);
       const page = await context.newPage();
+      const shot = async () => {
+        // 鼠标移开：悬停态不该进截图。
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(1_500);
+        return await page.screenshot();
+      };
+      const save = (name: string, pngs: Buffer | Buffer[]) =>
+        saveWebp(page, pngs, resolve(assets, `${name}-${language}-${theme}.webp`), CORNER * SCALE);
       await page.goto(`${UI}/#overview`);
       await page.waitForSelector(".atm-sidebar");
-      await page.waitForTimeout(1_500);
-      await page.screenshot({
-        path: resolve(workspace, "docs", "assets", `screenshot-overview-${theme}.png`),
-      });
+      const overview = await shot();
       // 走用户的真实路径：点侧栏。直接改 hash 不会重新路由。
-      await page.locator(".atm-sidebar").getByRole("button", { name: PROJECT_NAME }).click();
-      await page.waitForTimeout(1_500);
-      await page.screenshot({
-        path: resolve(workspace, "docs", "assets", `screenshot-project-${theme}.png`),
-      });
+      await page.locator(".atm-sidebar").getByRole("button", { name: copy.project }).click();
+      await save("project", await shot());
+      await page.getByRole("tab", { name: copy.board }).click();
+      await page.getByRole("tab", { name: copy.board }).scrollIntoViewIfNeeded();
+      await save("views", [overview, await shot()]);
       await context.close();
     }
   } finally {
@@ -128,52 +148,67 @@ async function shoot(): Promise<void> {
   }
 }
 
-try {
+/** 一种语言一份全新的数据和一组进程：英文界面配英文示例数据。 */
+async function run(language: Language, target: string): Promise<void> {
+  dataDir = resolve(dataRoot, language);
   rmSync(dataDir, { recursive: true, force: true });
   mkdirSync(dataDir, { recursive: true });
-  mkdirSync(resolve(workspace, "docs", "assets"), { recursive: true });
-
-  const target = buildE2eBinaries(workspace);
-  launch(
-    join(target, "debug", "atm-core-e2e.exe"),
-    [
-      "--n",
-      join(dataDir, "v3"),
-      "--port",
-      String(CORE_PORT),
-      "--origin",
-      UI,
-      "--user-token",
-      USER_TOKEN,
-    ],
-    { ATM_E2E_CLAUDE: join(target, "debug", "atm-fake-claude.exe") },
-  );
-  launch(
-    process.execPath,
-    [
-      "node_modules/vite/bin/vite.js",
-      "--config",
-      "apps/desktop/vite.config.ts",
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(UI_PORT),
-      "--strictPort",
-    ],
-    { VITE_ATM_ENDPOINT: `http://127.0.0.1:${CORE_PORT}`, VITE_ATM_TOKEN: USER_TOKEN },
-  );
-
-  await waitFor(`${API}/system/status`, "atm-core-e2e", {
-    headers: { authorization: `Bearer ${USER_TOKEN}` },
-  });
-  await waitFor(UI, "vite");
-  await seed({
-    uiGet: (path) => ui("GET", path),
-    uiPost: (path, body) => ui("POST", path, body),
-    agentPost,
-  });
-  await shoot();
-  process.stdout.write("wrote docs/assets/screenshot-{overview,project}-{light,dark}.png\n");
-} finally {
-  for (const child of children) if (!child.killed) child.kill();
+  try {
+    launch(
+      join(target, "debug", "atm-core-e2e.exe"),
+      [
+        "--n",
+        join(dataDir, "v3"),
+        "--port",
+        String(CORE_PORT),
+        "--origin",
+        UI,
+        "--user-token",
+        USER_TOKEN,
+      ],
+      { ATM_E2E_CLAUDE: join(target, "debug", "atm-fake-claude.exe") },
+    );
+    launch(
+      process.execPath,
+      [
+        "node_modules/vite/bin/vite.js",
+        "--config",
+        "apps/desktop/vite.config.ts",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        String(UI_PORT),
+        "--strictPort",
+      ],
+      { VITE_ATM_ENDPOINT: `http://127.0.0.1:${CORE_PORT}`, VITE_ATM_TOKEN: USER_TOKEN },
+    );
+    await waitFor(`${API}/system/status`, "atm-core-e2e", {
+      headers: { authorization: `Bearer ${USER_TOKEN}` },
+    });
+    await waitFor(UI, "vite");
+    const io = {
+      uiGet: (path: string) => ui("GET", path),
+      uiPost: (path: string, body: unknown) => ui("POST", path, body),
+      agentPost,
+    };
+    await seed(language === "en" ? englishSeedIo(io) : io);
+    await shoot(language);
+  } finally {
+    // 等真的退出：下一种语言要用同样的端口。
+    await Promise.all(
+      children.map((child) => {
+        if (child.exitCode !== null) return undefined;
+        const gone = new Promise((done) => child.once("exit", done));
+        child.kill();
+        return gone;
+      }),
+    );
+    children = [];
+  }
 }
+
+const target = buildE2eBinaries(workspace);
+for (const language of LANGUAGES) await run(language, target);
+process.stdout.write(
+  `wrote project and views (overview + board) screenshots to ${README_ASSETS}\n`,
+);
