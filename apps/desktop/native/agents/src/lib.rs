@@ -1,4 +1,4 @@
-//! ATM 3 的 Agent 接入（06 §4 #241–247、§5；03 P-016；W6d）：四种客户端的 MCP 配置、全局规则块、Skills、
+//! ATM 3 的 Agent 接入（06 §4 #241–247、§5；03 P-016；W6d）：各客户端的 MCP 配置、全局规则块、Skills、
 //! memory profile 的事务化切换、Agent 文档的安装、桥进程观测，以及启动时的修复作业 `agents.repair`。
 //!
 //! - 只写 `core` 与 `memory` 两个档位（10 R1 P2-1：actions 并入 core，`/mcp/actions` 只是别名），启动方式是
@@ -24,21 +24,23 @@ pub mod switch;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// 四种客户端。
+/// 能接入的客户端。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Client {
     Codex,
     Claude,
     ClaudeCode,
     KimiCode,
+    GrokBuild,
 }
 
 impl Client {
-    pub const ALL: [Client; 4] = [
+    pub const ALL: [Client; 5] = [
         Client::Codex,
         Client::Claude,
         Client::ClaudeCode,
         Client::KimiCode,
+        Client::GrokBuild,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -47,6 +49,7 @@ impl Client {
             Client::Claude => "CLAUDE",
             Client::ClaudeCode => "CLAUDE_CODE",
             Client::KimiCode => "KIMI_CODE",
+            Client::GrokBuild => "GROK_BUILD",
         }
     }
 

@@ -176,8 +176,8 @@ async function run(): Promise<void> {
         await page.locator(".atm-integration-card").first().waitFor({ timeout: 30_000 });
         await delay(1_000);
         check(
-          "四张客户端卡片",
-          (await page.locator(".atm-integration-card").count()) === 4,
+          "五张客户端卡片",
+          (await page.locator(".atm-integration-card").count()) === 5,
           String(await page.locator(".atm-integration-card").count()),
         );
         // 开发布局不修复：过期的 Codex 配置原样，卡片待修。

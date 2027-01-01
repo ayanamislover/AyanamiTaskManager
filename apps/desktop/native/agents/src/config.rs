@@ -1,7 +1,8 @@
-//! 四种客户端的 MCP 配置（2.0 `mcp-install.ts`、`mcp-inspection.ts`、`kimi-code-config.ts`）。
+//! 各客户端的 MCP 配置（2.0 `mcp-install.ts`、`mcp-inspection.ts`、`kimi-code-config.ts`）。
 //!
 //! 只动 ATM 自己的几个 server（[`crate::names`]），别的 server 与顶层键原样保留；内容没变就不写。
-//! - Codex：`~/.codex/config.toml` 里的 `[mcp_servers."<name>"]` 段（连同 `.env` 之类的子表）按行替换。
+//! - Codex 与 Grok Build：`~/.codex/config.toml`、`~/.grok/config.toml` 里的 `[mcp_servers."<name>"]` 段（连同
+//!   `.env` 之类的子表）按行替换，两家写法相同，走同一套代码。
 //!   装了什么、谁是 ATM 的、节点是什么类型，按 TOML 解析器（`toml`，与 Codex 自己用的同一个）读出的结构判断；
 //!   手写的逐行扫描只决定删哪几行、写法规不规范。写之前把结果再解析一遍核对（peer W6 r3 P2-01–03）；
 //! - Claude Desktop：每份 `claude_desktop_config.json` 的 `mcpServers`；
@@ -269,13 +270,25 @@ pub fn kimi_transport_mismatch(path: &Path) -> bool {
         .any(|(name, s)| names::managed(name) && s.get("transport") != Some(&json!("stdio")))
 }
 
-// ---------- Codex ----------
+// ---------- Codex、Grok Build（config.toml） ----------
+
+/// 报错时说的是哪一家的 `config.toml`，错误码也以它开头（设置页按错误码换成可照着处理的话）。
+fn toml_error(who: Client, kind: &str, why: impl std::fmt::Display) -> AgentError {
+    let (prefix, name) = match who {
+        Client::GrokBuild => ("GROK", "Grok Build"),
+        _ => ("CODEX", "Codex"),
+    };
+    AgentError::new(
+        &format!("{prefix}_CONFIG_{kind}"),
+        format!("{name} 的 config.toml {why}；没有改动这个文件"),
+    )
+}
 
 fn js_trim_end(s: &str) -> &str {
     s.trim_end_matches(is_js_whitespace)
 }
 
-/// Codex `config.toml` 的一行在 TOML 里是什么（peer W6 r1 P1-03）。只做找段需要的那一点词法：表头的点分键、
+/// `config.toml` 的一行在 TOML 里是什么（peer W6 r1 P1-03）。只做找段需要的那一点词法：表头的点分键、
 /// 注释、单行与多行字符串、跨行的数组。多行字符串与数组里面以 `[`、`#` 开头的行都不是表头或注释。
 #[derive(Debug, PartialEq, Eq)]
 enum TomlLine {
@@ -432,13 +445,8 @@ fn toml_scan_value(line: &str, s: &mut TomlScan) -> Option<()> {
 }
 
 /// 整个文件逐行分类。行保留原样（含行尾）；不认得的写法返回 Err，调用方不猜删除范围。
-fn toml_lines(content: &str) -> Result<Vec<(&str, TomlLine)>> {
-    let invalid = |n: usize| {
-        AgentError::new(
-            "CODEX_CONFIG_INVALID_TOML",
-            format!("Codex 的 config.toml 第 {n} 行无法识别；没有改动这个文件"),
-        )
-    };
+fn toml_lines(who: Client, content: &str) -> Result<Vec<(&str, TomlLine)>> {
+    let invalid = |n: usize| toml_error(who, "INVALID_TOML", format_args!("第 {n} 行无法识别"));
     let mut out = Vec::new();
     let mut s = TomlScan::default();
     for (n, raw) in content.split_inclusive('\n').enumerate() {
@@ -467,7 +475,7 @@ fn toml_lines(content: &str) -> Result<Vec<(&str, TomlLine)>> {
 }
 
 /// `[mcp_servers.<ATM 的名字>]` 及它的子表（`.env` 之类）。
-fn managed_codex_section(keys: &[String]) -> bool {
+fn managed_section(keys: &[String]) -> bool {
     keys.len() >= 2 && keys[0] == "mcp_servers" && names::ALL.contains(&keys[1].as_str())
 }
 
@@ -483,7 +491,7 @@ struct WithoutOwn {
 /// `mcp_servers.<名字>` 下面的语句（`[mcp_servers]` 下的行内表、点分键，顶层的点分键；连同它的多行值，
 /// peer W6 r2 P1-02）。注释一律留着（ATM 从不写注释，注释都是用户的），用户的语句原样（行尾也原样）。
 /// 文末的空白去掉，与 2.0 一样。
-fn without_own_codex_sections(content: &str) -> Result<WithoutOwn> {
+fn without_own_sections(who: Client, content: &str) -> Result<WithoutOwn> {
     let mut out = WithoutOwn {
         text: String::new(),
         inline_servers: None,
@@ -491,10 +499,10 @@ fn without_own_codex_sections(content: &str) -> Result<WithoutOwn> {
     let mut table: Vec<String> = Vec::new();
     let mut skipping = false;
     let mut skip_statement = false;
-    for (n, (raw, kind)) in toml_lines(content)?.into_iter().enumerate() {
+    for (n, (raw, kind)) in toml_lines(who, content)?.into_iter().enumerate() {
         match kind {
             TomlLine::Header(keys) => {
-                skipping = managed_codex_section(&keys);
+                skipping = managed_section(&keys);
                 skip_statement = false;
                 if !skipping {
                     out.text.push_str(raw);
@@ -511,7 +519,7 @@ fn without_own_codex_sections(content: &str) -> Result<WithoutOwn> {
                 if full == ["mcp_servers"] {
                     out.inline_servers.get_or_insert(n + 1);
                 }
-                skip_statement = skipping || managed_codex_section(&full);
+                skip_statement = skipping || managed_section(&full);
                 if !skip_statement {
                     out.text.push_str(raw);
                 }
@@ -527,32 +535,32 @@ fn without_own_codex_sections(content: &str) -> Result<WithoutOwn> {
     Ok(out)
 }
 
-fn inline_servers_unsupported(line: usize) -> AgentError {
-    AgentError::new(
-        "CODEX_CONFIG_UNSUPPORTED",
-        format!(
-            "Codex 的 config.toml 第 {line} 行把整个 mcp_servers 写成了行内表，ATM 没法在不改写你的内容的前提下\
-             加入或去掉自己的条目。请改成 [mcp_servers.<名字>] 段的写法后再试；没有改动这个文件"
+fn inline_servers_unsupported(who: Client, line: usize) -> AgentError {
+    toml_error(
+        who,
+        "UNSUPPORTED",
+        format_args!(
+            "第 {line} 行把整个 mcp_servers 写成了行内表，ATM 没法在不改写你的内容的前提下\
+             加入或去掉自己的条目。请改成 [mcp_servers.<名字>] 段的写法后再试"
         ),
     )
 }
 
-fn unsupported(why: &str) -> AgentError {
-    AgentError::new(
-        "CODEX_CONFIG_UNSUPPORTED",
-        format!("Codex 的 config.toml {why}，ATM 没法保真地改写它；没有改动这个文件"),
+fn unsupported(who: Client, why: &str) -> AgentError {
+    toml_error(
+        who,
+        "UNSUPPORTED",
+        format_args!("{why}，ATM 没法保真地改写它"),
     )
 }
 
 /// 按 TOML 解析整份配置（与 Codex 用同一个解析器）。
-fn codex_doc(text: &str) -> Result<toml::Table> {
+fn toml_doc(who: Client, text: &str) -> Result<toml::Table> {
     text.parse::<toml::Table>().map_err(|e| {
-        AgentError::new(
-            "CODEX_CONFIG_INVALID_TOML",
-            format!(
-                "Codex 的 config.toml 不是合法的 TOML（{}）；没有改动这个文件",
-                e.message()
-            ),
+        toml_error(
+            who,
+            "INVALID_TOML",
+            format_args!("不是合法的 TOML（{}）", e.message()),
         )
     })
 }
@@ -579,7 +587,7 @@ fn without_managed(doc: &toml::Table) -> toml::Table {
 }
 
 /// ATM 写的一个 server 应当是什么样。
-fn codex_entry(l: &Launch) -> toml::Value {
+fn toml_entry(l: &Launch) -> toml::Value {
     let mut t = toml::Table::new();
     t.insert("command".into(), l.command.clone().into());
     t.insert(
@@ -602,18 +610,19 @@ fn codex_entry(l: &Launch) -> toml::Value {
 
 /// 改写之后再解析一遍：必须是合法 TOML，ATM 以外的内容与改写前完全相同，`mcp_servers` 是表，ATM 的条目
 /// 正好是应当写入的那几个（卸载时一个都没有）。任何一条不成立都不写。
-fn verify_codex(
+fn verify_toml(
+    who: Client,
     before: &toml::Table,
     content: &str,
     desired: &[(String, toml::Value)],
 ) -> Result<()> {
     let after = content
         .parse::<toml::Table>()
-        .map_err(|_| unsupported("改写之后不再是合法的 TOML"))?;
+        .map_err(|_| unsupported(who, "改写之后不再是合法的 TOML"))?;
     if toml::to_string(&without_managed(before)).ok()
         != toml::to_string(&without_managed(&after)).ok()
     {
-        return Err(unsupported("改写之后 ATM 以外的内容变了"));
+        return Err(unsupported(who, "改写之后 ATM 以外的内容变了"));
     }
     let ours: Vec<(String, toml::Value)> = match after.get("mcp_servers") {
         None => Vec::new(),
@@ -624,26 +633,30 @@ fn verify_codex(
             .collect(),
         // 不是表：卸载、而且里面本来就没有 ATM 的条目时用不着动它。
         Some(v) if desired.is_empty() && !has_managed(v) => Vec::new(),
-        Some(_) => return Err(unsupported("里的 mcp_servers 不是表")),
+        Some(_) => return Err(unsupported(who, "里的 mcp_servers 不是表")),
     };
     let mut ours = ours;
     ours.sort_by(|a, b| a.0.cmp(&b.0));
     let mut want = desired.to_vec();
     want.sort_by(|a, b| a.0.cmp(&b.0));
     if ours != want {
-        return Err(unsupported("改写之后 ATM 的条目不是应当写入的样子"));
+        return Err(unsupported(who, "改写之后 ATM 的条目不是应当写入的样子"));
     }
     Ok(())
 }
 
 /// 读出现有的 config.toml，算出改写后的全文：`desired` 为 `Some` 是按这些档位安装，`None` 是卸载。ATM 改不了
 /// 的写法报错（零写入）。返回（现有全文，改写后的全文）。
-fn codex_plan(path: &Path, desired: Option<(&Launch, &[Profile])>) -> Result<(String, String)> {
+fn toml_plan(
+    who: Client,
+    path: &Path,
+    desired: Option<(&Launch, &[Profile])>,
+) -> Result<(String, String)> {
     let existing = read_text(path)
         .map_err(|e| AgentError::io("AGENT_CONFIG_READ_FAILED", e))?
         .unwrap_or_default();
-    let doc = codex_doc(&existing)?;
-    let own = without_own_codex_sections(&existing)?;
+    let doc = toml_doc(who, &existing)?;
+    let own = without_own_sections(who, &existing)?;
     let servers = doc.get("mcp_servers");
     let ours_inside = servers.is_some_and(has_managed);
     // 安装要往里加段；卸载只在里面有 ATM 的条目时才需要动它。
@@ -653,20 +666,21 @@ fn codex_plan(path: &Path, desired: Option<(&Launch, &[Profile])>) -> Result<(St
         && needs_room
     {
         return Err(unsupported(
+            who,
             "里的 mcp_servers 不是表（比如写成了 [[mcp_servers]] 数组表）",
         ));
     }
     if let Some(line) = own.inline_servers
         && needs_room
     {
-        return Err(inline_servers_unsupported(line));
+        return Err(inline_servers_unsupported(who, line));
     }
-    let eol = codex_eol(&existing);
+    let eol = toml_eol(&existing);
     let (content, entries) = match desired {
         Some((launch, profiles)) => {
             let sections: Vec<String> = profiles
                 .iter()
-                .map(|p| codex_section(&launch.for_profile(*p), p.server_name(), eol))
+                .map(|p| toml_section(&launch.for_profile(*p), p.server_name(), eol))
                 .collect();
             let content = format!(
                 "{}{}{}{eol}",
@@ -683,7 +697,7 @@ fn codex_plan(path: &Path, desired: Option<(&Launch, &[Profile])>) -> Result<(St
                 .map(|p| {
                     (
                         p.server_name().to_string(),
-                        codex_entry(&launch.for_profile(*p)),
+                        toml_entry(&launch.for_profile(*p)),
                     )
                 })
                 .collect();
@@ -692,12 +706,12 @@ fn codex_plan(path: &Path, desired: Option<(&Launch, &[Profile])>) -> Result<(St
         None if own.text.is_empty() => (String::new(), Vec::new()),
         None => (format!("{}{eol}", own.text), Vec::new()),
     };
-    verify_codex(&doc, &content, &entries)?;
+    verify_toml(who, &doc, &content, &entries)?;
     Ok((existing, content))
 }
 
 /// `[mcp_servers."<名字>"]` 段。
-fn codex_section(l: &Launch, name: &str, eol: &str) -> String {
+fn toml_section(l: &Launch, name: &str, eol: &str) -> String {
     let mut lines = vec![
         format!("[mcp_servers.{}]", toml_string(name)),
         format!("command = {}", toml_string(&l.command)),
@@ -724,12 +738,13 @@ fn codex_section(l: &Launch, name: &str, eol: &str) -> String {
 }
 
 /// 写动作之前先把要改的配置读一遍、算出结果（peer W6 r2 P2-02）：认不出的、ATM 改不了的，在动规则、Skill、
-/// 任何配置之前就报错，整个操作零写入。Codex 照真正要写的档位算一遍并核对（与写入时同一个计划）。
+/// 任何配置之前就报错，整个操作零写入。`config.toml` 照真正要写的档位算一遍并核对（与写入时同一个计划）。
 /// Claude Code 经它的命令行改，由命令行自己校验。`profiles` 为 `None` 是卸载。
 pub fn preflight(env: &AgentEnv, client: Client, profiles: Option<&[Profile]>) -> Result<()> {
     match client {
-        Client::Codex => {
-            codex_plan(&env.codex_config(), profiles.map(|p| (&env.launch, p))).map(|_| ())
+        Client::Codex | Client::GrokBuild => {
+            let desired = profiles.map(|p| (&env.launch, p));
+            toml_plan(client, &toml_path(env, client), desired).map(|_| ())
         }
         Client::Claude => {
             for p in env.claude_desktop_configs() {
@@ -744,8 +759,16 @@ pub fn preflight(env: &AgentEnv, client: Client, profiles: Option<&[Profile]>) -
     }
 }
 
+/// 这一家的 `config.toml` 在哪。
+fn toml_path(env: &AgentEnv, who: Client) -> PathBuf {
+    match who {
+        Client::GrokBuild => env.grok_config(),
+        _ => env.codex_config(),
+    }
+}
+
 /// 原文用 CRLF 的，ATM 写的段也用 CRLF。
-fn codex_eol(content: &str) -> &'static str {
+fn toml_eol(content: &str) -> &'static str {
     if content.contains("\r\n") {
         "\r\n"
     } else {
@@ -757,8 +780,13 @@ fn toml_string(s: &str) -> String {
     js_json(&json!(s))
 }
 
-pub fn codex_install(path: &Path, launch: &Launch, profiles: &[Profile]) -> Result<Written> {
-    let (existing, content) = codex_plan(path, Some((launch, profiles)))?;
+pub fn toml_install(
+    who: Client,
+    path: &Path,
+    launch: &Launch,
+    profiles: &[Profile],
+) -> Result<Written> {
+    let (existing, content) = toml_plan(who, path, Some((launch, profiles)))?;
     let backup = if existing == content {
         None
     } else {
@@ -766,14 +794,14 @@ pub fn codex_install(path: &Path, launch: &Launch, profiles: &[Profile]) -> Resu
             .map_err(|e| AgentError::io("AGENT_CONFIG_WRITE_FAILED", e))?
     };
     Ok(Written {
-        client: Client::Codex,
+        client: who,
         path: path.into(),
         backup,
     })
 }
 
-pub fn codex_uninstall(path: &Path) -> Result<Written> {
-    let (existing, content) = codex_plan(path, None)?;
+pub fn toml_uninstall(who: Client, path: &Path) -> Result<Written> {
+    let (existing, content) = toml_plan(who, path, None)?;
     let backup = if existing == content {
         None
     } else {
@@ -781,14 +809,14 @@ pub fn codex_uninstall(path: &Path) -> Result<Written> {
             .map_err(|e| AgentError::io("AGENT_CONFIG_WRITE_FAILED", e))?
     };
     Ok(Written {
-        client: Client::Codex,
+        client: who,
         path: path.into(),
         backup,
     })
 }
 
 /// 不是字符串的值：给一个与任何字符串都不相等的值，判为过期。
-fn codex_text(v: &toml::Value) -> String {
+fn toml_text(v: &toml::Value) -> String {
     match v {
         toml::Value::String(s) => s.clone(),
         other => unparsed(other),
@@ -799,12 +827,12 @@ fn unparsed(v: &toml::Value) -> String {
     format!("\0unparsed {v}")
 }
 
-pub fn codex_installed(path: &Path) -> Installed {
+pub fn toml_installed(who: Client, path: &Path) -> Installed {
     let mut found = Installed::default();
     let Some(text) = read_text(path).ok().flatten() else {
         return found;
     };
-    // 不是合法 TOML：当作什么都没登记。启动修复不碰它，显式安装时由写入那一步报 CODEX_CONFIG_INVALID_TOML。
+    // 不是合法 TOML：当作什么都没登记。启动修复不碰它，显式安装时由写入那一步报 `*_CONFIG_INVALID_TOML`。
     let Ok(doc) = text.parse::<toml::Table>() else {
         return found;
     };
@@ -827,16 +855,16 @@ pub fn codex_installed(path: &Path) -> Installed {
         let Some(command) = s.get("command") else {
             continue;
         };
-        let mut l = Launch::new(codex_text(command));
+        let mut l = Launch::new(toml_text(command));
         l.args = match s.get("args") {
             None => Vec::new(),
-            Some(toml::Value::Array(a)) => a.iter().map(codex_text).collect(),
+            Some(toml::Value::Array(a)) => a.iter().map(toml_text).collect(),
             Some(other) => vec![unparsed(other)],
         };
         l.env = match s.get("env") {
             None => BTreeMap::new(),
             Some(toml::Value::Table(e)) => {
-                e.iter().map(|(k, v)| (k.clone(), codex_text(v))).collect()
+                e.iter().map(|(k, v)| (k.clone(), toml_text(v))).collect()
             }
             Some(other) => BTreeMap::from([(String::new(), unparsed(other))]),
         };
@@ -846,7 +874,7 @@ pub fn codex_installed(path: &Path) -> Installed {
     // `[mcp_servers]` 下的行内表或点分键、顶层点分键、数组表都算非规范（peer W6 r2 P1-02、r3 P2-03）。
     // 扫描认不出的写法同样算非规范：修复去改写时由写入那一步报错，不会悄悄当作规范。
     let ours = servers.keys().any(|k| names::managed(k));
-    let Ok(lines) = toml_lines(&text) else {
+    let Ok(lines) = toml_lines(who, &text) else {
         found.noncanonical |= ours;
         return found;
     };
@@ -1019,7 +1047,11 @@ pub fn claude_code_uninstall(env: &AgentEnv) -> Result<Written> {
 /// 一个客户端的全部配置位置上登记着的（Claude Desktop 有几份配置就有几份）。
 pub fn installed_sets(env: &AgentEnv, client: Client) -> Vec<(PathBuf, Installed)> {
     match client {
-        Client::Codex => vec![(env.codex_config(), codex_installed(&env.codex_config()))],
+        Client::Codex | Client::GrokBuild => {
+            let path = toml_path(env, client);
+            let found = toml_installed(client, &path);
+            vec![(path, found)]
+        }
         Client::Claude => env
             .claude_desktop_configs()
             .into_iter()
@@ -1047,7 +1079,7 @@ pub fn present(env: &AgentEnv, client: Client) -> bool {
 /// Kimi 还要 transport 对。
 pub fn installed(env: &AgentEnv, client: Client, profiles: &[Profile]) -> bool {
     match client {
-        Client::Claude => installed_sets(env, client)
+        Client::Codex | Client::Claude | Client::GrokBuild => installed_sets(env, client)
             .iter()
             .any(|(_, i)| i.matches(profiles)),
         Client::ClaudeCode => {
@@ -1060,7 +1092,6 @@ pub fn installed(env: &AgentEnv, client: Client, profiles: &[Profile]) -> bool {
             json_installed(&env.kimi_config()).matches(profiles)
                 && !kimi_transport_mismatch(&env.kimi_config())
         }
-        Client::Codex => codex_installed(&env.codex_config()).matches(profiles),
     }
 }
 
@@ -1077,7 +1108,9 @@ pub fn stale(env: &AgentEnv, client: Client, profiles: &[Profile]) -> bool {
 /// 按启用的档位写这个客户端（Claude Desktop 写每一份，返回第一份的结果）。
 pub fn install(env: &AgentEnv, client: Client, profiles: &[Profile]) -> Result<Written> {
     match client {
-        Client::Codex => codex_install(&env.codex_config(), &env.launch, profiles),
+        Client::Codex | Client::GrokBuild => {
+            toml_install(client, &toml_path(env, client), &env.launch, profiles)
+        }
         Client::Claude => {
             let mut first = None;
             for p in env.claude_desktop_configs() {
@@ -1093,7 +1126,7 @@ pub fn install(env: &AgentEnv, client: Client, profiles: &[Profile]) -> Result<W
 
 pub fn uninstall(env: &AgentEnv, client: Client) -> Result<Written> {
     match client {
-        Client::Codex => codex_uninstall(&env.codex_config()),
+        Client::Codex | Client::GrokBuild => toml_uninstall(client, &toml_path(env, client)),
         Client::Claude => {
             let results: Vec<Written> = env
                 .claude_desktop_configs()
@@ -1125,10 +1158,11 @@ mod r3_tests {
     fn the_rewrite_is_checked_with_the_parser() {
         let before = doc("x = 1\n[mcp_servers.other]\ncommand = \"keep\"\n");
         let l = Launch::new("atm.exe");
-        let want = vec![(names::CORE.to_string(), codex_entry(&l))];
+        let want = vec![(names::CORE.to_string(), toml_entry(&l))];
         let good = "x = 1\n[mcp_servers.other]\ncommand = \"keep\"\n\n[mcp_servers.\"ayanami-task-manager-core\"]\ncommand = \"atm.exe\"\nargs = []\n";
-        verify_codex(&before, good, &want).unwrap();
-        verify_codex(
+        verify_toml(Client::Codex, &before, good, &want).unwrap();
+        verify_toml(
+            Client::Codex,
             &before,
             "x = 1\n[mcp_servers.other]\ncommand = \"keep\"\n",
             &[],
@@ -1156,13 +1190,15 @@ mod r3_tests {
         ];
         for (bad, why) in &cases {
             assert_eq!(
-                verify_codex(&before, bad, &want).unwrap_err().code,
+                verify_toml(Client::Codex, &before, bad, &want)
+                    .unwrap_err()
+                    .code,
                 "CODEX_CONFIG_UNSUPPORTED",
                 "{why}"
             );
         }
         let array = doc("[[mcp_servers]]\nother = 1\n");
-        assert!(verify_codex(&array, "[[mcp_servers]]\nother = 1\n", &[]).is_ok());
-        assert!(verify_codex(&array, "[[mcp_servers]]\nother = 1\n", &want).is_err());
+        assert!(verify_toml(Client::Codex, &array, "[[mcp_servers]]\nother = 1\n", &[]).is_ok());
+        assert!(verify_toml(Client::Codex, &array, "[[mcp_servers]]\nother = 1\n", &want).is_err());
     }
 }

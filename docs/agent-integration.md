@@ -4,9 +4,9 @@ AyanamiTaskManager（ATM）把 Agent 的任务状态、进度、阻塞、记录�
 
 ## 一次性接入
 
-桌面端进入“设置 → Agent 接入”，可直接安装 Codex、Claude Desktop、Claude Code 或 Kimi Code 配置。安装操作会最小合并现有配置，并在写入前创建备份。
+桌面端进入“设置 → Agent 接入”，可直接安装 Codex、Claude Desktop、Claude Code、Kimi Code 或 Grok Build 配置。安装操作会最小合并现有配置，并在写入前创建备份。
 
-四个客户端的落点互不相同，不能互相替代：
+各客户端的落点互不相同，不能互相替代：
 
 | 客户端         | MCP 注册                                      | 规则                     | 技能                  |
 | -------------- | --------------------------------------------- | ------------------------ | --------------------- |
@@ -14,16 +14,19 @@ AyanamiTaskManager（ATM）把 Agent 的任务状态、进度、阻塞、记录�
 | Claude Desktop | `%APPDATA%/Claude/claude_desktop_config.json` | `~/.claude/CLAUDE.md`    | `~/.claude/skills`    |
 | Claude Code    | `~/.claude.json`（user scope）                | 同上，与 Desktop 共用    | 同上，与 Desktop 共用 |
 | Kimi Code      | `~/.kimi-code/mcp.json`                       | `~/.kimi-code/AGENTS.md` | `~/.kimi-code/skills` |
+| Grok Build     | `~/.grok/config.toml`                         | `~/.grok/AGENTS.md`      | `~/.grok/skills`      |
 
 Claude Code 的注册由 ATM 调用 `claude` CLI 完成，ATM 不直接改写 `~/.claude.json`：该文件由 Claude Code 持有并高频整体重写，第三方读-改-写会丢失对方更新。找不到 CLI 时安装会以 `CLAUDE_CODE_CLI_NOT_FOUND` 失败，不会退化成直接改文件。由于规则与技能同 Desktop 共用，卸载其中一个客户端时，只要另一个仍装着 MCP，共用的规则和技能会被保留。
 
 已经接入过 ATM 的客户端，ATM 每次启动核对一次：与应当写入的不一致的条目（例如钉着旧版本目录的路径）改成 `atm-mcp.exe --profile core|memory`，缺的 Skill 补上；没接入过的客户端一个字节都不动，你自己改过的规则块和 Skill 也不动（要在设置里点「修复」才会换回 ATM 的版本）。Skill 的备份放在 skills 目录旁边的 `.atm-skill-backups\`（例如 `~/.codex/.atm-skill-backups`），每个 Skill 只留最近 5 份。
 
-ATM 改 Codex 的 `config.toml` 时只动 `[mcp_servers.ayanami-task-manager-*]` 这几段：你自己的 server 和其他设置原样保留，包括表头后面的注释、引号键、`[[数组表]]`、多行字符串和行尾（CRLF 也照旧）；ATM 段里你写的注释也会留下。ATM 的条目如果是你写成别的形式的（`[mcp_servers]` 下的行内表 `ayanami-task-manager-core = { … }`、点分键 `ayanami-task-manager-core.command = …`，或顶层的 `mcp_servers.ayanami-task-manager-core.…`），修复时会换成上面那种段，不会重复定义。如果文件里有 ATM 认不出的写法（例如表头没闭合、多行字符串没结束），安装、修复、卸载会报 `CODEX_CONFIG_INVALID_TOML`；如果整个 `mcp_servers` 写成了一张行内表（`mcp_servers = { … }`）或数组表（`[[mcp_servers]]`），ATM 没法往里加自己的段，会报 `CODEX_CONFIG_UNSUPPORTED`；卸载只在里面有 ATM 的条目时才会这样。哪些条目是 ATM 的，按 TOML 解码后的键判断（与 Codex 用同一个解析器），你自己 server 的参数、注释里提到 ATM 的名字不算；ATM 的条目写成数组表 `[[mcp_servers.ayanami-task-manager-core]]`、env 写成裸键或字面串，也都按解析出的内容判断是否需要修复。每次改写之后 ATM 会把结果再解析一遍，核对你的内容一个值都没变，核对不过就不写。这两种情况下这次操作什么都不写（配置、规则文件、Skills 都不动），启动时也不会去改配置；把文件改成 `[mcp_servers.<名字>]` 段的写法后，在设置里点「修复」即可。
+ATM 改 Codex 与 Grok Build 的 `config.toml` 时只动 `[mcp_servers.ayanami-task-manager-*]` 这几段：你自己的 server 和其他设置原样保留，包括表头后面的注释、引号键、`[[数组表]]`、多行字符串和行尾（CRLF 也照旧）；ATM 段里你写的注释也会留下。ATM 的条目如果是你写成别的形式的（`[mcp_servers]` 下的行内表 `ayanami-task-manager-core = { … }`、点分键 `ayanami-task-manager-core.command = …`，或顶层的 `mcp_servers.ayanami-task-manager-core.…`），修复时会换成上面那种段，不会重复定义。如果文件里有 ATM 认不出的写法（例如表头没闭合、多行字符串没结束），安装、修复、卸载会报 `CODEX_CONFIG_INVALID_TOML`（Grok Build 是 `GROK_CONFIG_INVALID_TOML`，下同）；如果整个 `mcp_servers` 写成了一张行内表（`mcp_servers = { … }`）或数组表（`[[mcp_servers]]`），ATM 没法往里加自己的段，会报 `CODEX_CONFIG_UNSUPPORTED`；卸载只在里面有 ATM 的条目时才会这样。哪些条目是 ATM 的，按 TOML 解码后的键判断（与 Codex 用同一个解析器），你自己 server 的参数、注释里提到 ATM 的名字不算；ATM 的条目写成数组表 `[[mcp_servers.ayanami-task-manager-core]]`、env 写成裸键或字面串，也都按解析出的内容判断是否需要修复。每次改写之后 ATM 会把结果再解析一遍，核对你的内容一个值都没变，核对不过就不写。这两种情况下这次操作什么都不写（配置、规则文件、Skills 都不动），启动时也不会去改配置；把文件改成 `[mcp_servers.<名字>]` 段的写法后，在设置里点「修复」即可。
 
 只有打包版（安装版或便携版）、并且用的是默认数据目录时，ATM 启动才会自动修复：`ATM_DATA_DIR`、`AYANAMI_TASK_DATA_DIR`、`ATM3_DATA_DIR` 任何一个指到别处，或 `APPDATA`、`LOCALAPPDATA`、`USERPROFILE` 被改到别的位置时，都不会自动改你的 Agent 配置。设置里的「安装」「修复」「卸载」不受这条影响。
 
 Kimi Code 的 VS Code 扩展与 CLI 共用 `~/.kimi-code`，装一次两边都生效。ATM 直接最小合并 `mcp.json`：只替换 ATM 自己的服务并写明 `"transport": "stdio"`，其他服务与顶层键原样保留；原来手工写在 `AGENTS.md` 里、没有 ATM 标记的规则文字不会被删，确认受管区块生效后可自行删掉那份手写副本。
+
+Grok Build 默认还会读 Claude Code 的配置（`~/.claude.json`、`~/.claude/CLAUDE.md`、`~/.claude/skills`），所以只装了 Claude Code 的接入时它也能连上 ATM。在 Grok Build 一栏再装一次，就不再依赖 Claude Code 那一份：同名的 MCP 服务以 `~/.grok/config.toml` 为准，Skill 按名字去重，都不会出现两份。它一个进程可以承载多个对话，和 Codex 一样，每次调用都要带 `atm_begin` 返回的 `session`。
 
 本地服务只监听 `127.0.0.1`。正式桌面 daemon 每次启动都会生成新的 token 和端口，并原子发布 `%LOCALAPPDATA%\AyanamiTaskManager3\runtime\daemon.json`（设置了 `ATM3_DATA_DIR` 时在它下面）；旧 endpoint/token 不可复用。不要把 token 写进仓库、任务记录、日志、命令行参数或长期配置。完整威胁边界见 [security-model.md](./security-model.md)。
 

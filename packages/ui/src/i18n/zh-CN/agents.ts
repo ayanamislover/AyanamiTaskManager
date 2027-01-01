@@ -59,7 +59,7 @@ export const agents = {
     globalRule: "全局 ATM 规则",
     cli: "CLI",
     client: "客户端",
-    kimiMissing: "未检测到，请先安装 Kimi Code",
+    clientMissing: (client: string) => `未检测到，请先安装 ${client}`,
     cliMissing: "未检测到，安装/卸载不可用",
     repairFailed: (message: string) => `自动修复失败：${message}`,
     preview: "预览修改",

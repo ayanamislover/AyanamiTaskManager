@@ -1,7 +1,7 @@
 <div align="center">
   <img src="./logo.png" width="128" alt="AyanamiTaskManager logo" />
   <h1>AyanamiTaskManager</h1>
-  <p><strong>One trusted source of project facts for Codex, Claude, Kimi and every session they start.</strong></p>
+  <p><strong>One trusted source of project facts for Codex, Claude, Kimi, Grok and every session they start.</strong></p>
   <p>Local-first tasks, handoffs and shared knowledge for AI agents on Windows and Mac.</p>
 
   <p>
@@ -45,7 +45,7 @@ ATM keeps plans, tasks, progress, blockers, long-lived records, evidence and han
 ## Get started
 
 1. From the [latest release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest), download `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` into the same folder and run `atm-setup.exe`. The installer reads the manifest and package from its own folder; with `atm-setup.exe` alone it stops with "No installer manifest was found". Windows 10/11 x64; the UI renders in the WebView2 runtime that ships with Windows. Prefer no installer? Use `AyanamiTaskManager-*-win-x64-portable.zip`. Apple-silicon Macs: [installing on a Mac](./docs/mac-install.md) (in Chinese).
-2. Open ATM, go to **Settings → Agent integration** and click **Install** for each client you use: Codex, Claude Desktop, Claude Code, Kimi Code. ATM merges only its own entries and backs up the original config first. Restart the client afterwards.
+2. Open ATM, go to **Settings → Agent integration** and click **Install** for each client you use: Codex, Claude Desktop, Claude Code, Kimi Code, Grok Build. ATM merges only its own entries and backs up the original config first. Restart the client afterwards.
 3. Tell your agent once:
 
    > Before working on a project, open the ATM tools and read `%LOCALAPPDATA%\AyanamiTaskManager\ATM_AGENT_GUIDE.md`. Plans, progress, evidence and handoffs for managed work all go through ATM.
@@ -71,6 +71,7 @@ Agent integration writes the MCP registration, rules and four skills (`atm-plan`
 | Claude Desktop | `%APPDATA%/Claude/claude_desktop_config.json` | `~/.claude/CLAUDE.md`, `~/.claude/skills`       |
 | Claude Code    | registered through the official `claude` CLI  | shared with Claude Desktop                      |
 | Kimi Code      | `~/.kimi-code/mcp.json`                       | `~/.kimi-code/AGENTS.md`, `~/.kimi-code/skills` |
+| Grok Build     | `~/.grok/config.toml`                         | `~/.grok/AGENTS.md`, `~/.grok/skills`           |
 
 Any other MCP-capable tool — Antigravity or DSH (DeepSeek Harness), for example — can be connected by hand: add a stdio MCP server whose command is `%LOCALAPPDATA%\AyanamiTaskManager\current\resources\atm-mcp.exe` with the argument `--profile core`, and a second one with `--profile memory` for the knowledge base. Details are in the [agent integration guide](./docs/agent-integration.md).
 

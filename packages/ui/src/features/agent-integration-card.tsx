@@ -25,7 +25,7 @@ export function AgentIntegrationCard({
     overall === "MODIFIED" ? "REPAIR" : overall === "NEEDS_UPDATE" ? "UPDATE" : "INSTALL";
   const primaryLabel =
     primaryAction === "REPAIR" ? t.repair : primaryAction === "UPDATE" ? t.update : t.install;
-  // Claude Code 缺 CLI、Kimi Code 没装（~/.kimi-code 不存在）都算「本体不在」。
+  // Claude Code 缺 CLI、Kimi Code 与 Grok Build 没装（~/.kimi-code、~/.grok 不存在）都算「本体不在」。
   const cliUnavailable = !report.cliAvailable;
   const installNeedsCli = cliUnavailable && !report.mcpInstalled;
   return (
@@ -60,7 +60,9 @@ export function AgentIntegrationCard({
           <>
             <span>{report.client === "CLAUDE_CODE" ? t.cli : t.client}</span>
             <span className="atm-row-sub">
-              {report.client === "KIMI_CODE" ? t.kimiMissing : t.cliMissing}
+              {report.client === "CLAUDE_CODE"
+                ? t.cliMissing
+                : t.clientMissing(agentClientLabel(report.client))}
             </span>
           </>
         ) : null}
