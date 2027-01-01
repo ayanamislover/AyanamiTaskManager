@@ -1,8 +1,8 @@
 //! MCP 桥进程观测（2.0 `mcp-bridge-observation.ts`）：数 Agent 客户端直接拉起的那些桥各占多少私有内存。
 //!
 //! 2.0 起 PowerShell 与 typeperf 采样；3.0 用一次 Toolhelp32 快照拿进程树，再逐个读映像路径、创建时刻和
-//! `PrivateUsage`（只数私有页，共享页不加和）。判据：映像与某个桥命令是同一个文件，并且直接父进程是 `codex` 或
-//! `claude`；采样之间退出的、父进程认不出的一律不计。
+//! `PrivateUsage`（只数私有页，共享页不加和）。判据：映像与某个桥命令是同一个文件，并且直接父进程是 `codex`、
+//! `claude` 或 `grok`；采样之间退出的、父进程认不出的一律不计。
 //!
 //! 「同一个文件」：路径按字面规范化后相同（[`key`]），或者文件名相同、文件身份（卷号 + 文件号，打开时跟进链接）
 //! 也相同。后一条是为了 `L\current` 这个目录链接（W8 关口 peer r14 P2-02）：桥命令写的是
@@ -32,7 +32,7 @@ fn stem(name: &str) -> String {
 }
 
 fn supported_owner(name: &str) -> bool {
-    matches!(stem(name).as_str(), "codex" | "claude")
+    matches!(stem(name).as_str(), "codex" | "claude" | "grok")
 }
 
 /// 路径的根占几段（按 `\` 与 `/` 切开之后）：盘符 `C:` 一段；UNC `\\server\share` 四段（两个空段、服务器、
@@ -355,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn only_direct_children_of_codex_or_claude_count() {
+    fn only_direct_children_of_agent_clients_count() {
         let shim = r"C:\L\current\resources\atm-mcp.exe";
         let procs = vec![
             p(10, 1, "codex", None, 1),
@@ -364,11 +364,14 @@ mod tests {
             p(21, 11, "atm-mcp", Some(shim), 200),
             p(22, 99, "atm-mcp", Some(shim), 300),
             p(23, 10, "atm-mcp", Some(r"C:\other\atm-mcp.exe"), 400),
+            p(12, 1, "grok.exe", None, 1),
+            p(24, 12, "atm-mcp", Some(shim), 50),
         ];
         let v = observe_from(&procs, &shim.to_uppercase(), 0, &no_id);
-        assert_eq!(v["totalPrivateBytes"], 100);
-        assert_eq!(v["bridges"].as_array().unwrap().len(), 1);
+        assert_eq!(v["totalPrivateBytes"], 150);
+        assert_eq!(v["bridges"].as_array().unwrap().len(), 2);
         assert_eq!(v["bridges"][0]["ownerName"], "codex");
+        assert_eq!(v["bridges"][1]["ownerName"], "grok.exe");
         assert_eq!(v["metric"], "PRIVATE_BYTES");
     }
 

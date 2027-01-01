@@ -43,7 +43,7 @@ pub use atm_service::session::client_name;
 
 /// 省略 agent_id 时按客户端名推出（ATM-T-1209）：Claude Code（含桌面版共用连接的 `local-agent-mode-*`）
 /// 是 `claude-code`，Codex 是 `codex`，与这两家一直以来显式传的值一致，resume 照样接得上；
-/// 其余客户端用它自己的名字。没有客户端名（直连 HTTP）时推不出。
+/// Grok Build 报的是 `grok-shell-<服务名>`，记成 `grok`；其余客户端用它自己的名字。没有客户端名（直连 HTTP）时推不出。
 pub fn default_agent_id(group: Option<&str>) -> Option<String> {
     let name = group.and_then(client_name)?;
     let lower = name.to_ascii_lowercase();
@@ -51,6 +51,8 @@ pub fn default_agent_id(group: Option<&str>) -> Option<String> {
         "claude-code"
     } else if lower == "codex-mcp-client" {
         "codex"
+    } else if lower.starts_with("grok-shell") {
+        "grok"
     } else {
         name
     };
@@ -1474,6 +1476,25 @@ mod tests {
 
     /// ACK 在提交之后读失败：已提交，出路是按 op_id 回查（能过 atm_search 的 schema），不是重做。
     /// 经真实服务的故障注入见 `tests/write.rs` 的 `reads_after_a_commit_that_fail_still_say_committed`。
+    /// 有的客户端把服务名拼进自己的名字：core 与 memory 两条连接推出的仍是同一个 agent_id。
+    #[test]
+    fn agent_ids_do_not_depend_on_which_server_the_client_connected_to() {
+        for (client, agent) in [
+            ("grok-shell-ayanami-task-manager-core", "grok"),
+            ("grok-shell-ayanami-task-manager-memory", "grok"),
+            ("local-agent-mode-ayanami-task-manager-core", "claude-code"),
+            ("codex-mcp-client", "codex"),
+            ("kimi-code", "kimi-code"),
+        ] {
+            let group = format!("42:1@{client}");
+            assert_eq!(
+                super::default_agent_id(Some(&group)).as_deref(),
+                Some(agent)
+            );
+            assert!(!super::single_conversation(Some(&group)), "{client}");
+        }
+    }
+
     #[test]
     fn an_ack_failure_after_the_commit_is_committed_and_rereads() {
         let e = atm_service::write::after_commit_failure(

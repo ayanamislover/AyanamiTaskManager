@@ -1931,6 +1931,63 @@ fn shared_connections_never_resume_an_online_session_implicitly() {
     assert_eq!(again.result["outcome"], "CURRENT");
 }
 
+/// 有的客户端把 MCP 服务名拼进自己的名字（Grok Build `grok-shell-<服务名>`、Claude 桌面版
+/// `local-agent-mode-<服务名>`）：同一个进程的 core 与 memory 两条连接名字不同，仍是同一个客户端。进程重启后由
+/// memory 那条的写入接出来的后继，从 core 那条也能结束；漏带 session 时两条都列得出它。别的进程照旧不行。
+#[test]
+fn two_connections_of_one_client_process_are_the_same_client() {
+    for (i, name) in ["grok-shell", "local-agent-mode"].into_iter().enumerate() {
+        let w = world(&format!("ss-one-process-{i}"));
+        let at = |pid: &str, server: &str| {
+            agent_in(&format!("{pid}@{name}-ayanami-task-manager-{server}"))
+        };
+        let begun = w
+            .svc
+            .begin(
+                &at("10:1", "core"),
+                BeginRequest {
+                    resume: Some(Resume::No),
+                    ..begin_req("grok")
+                },
+            )
+            .unwrap();
+        let old = sid(&begun);
+        w.drop_dead(&old);
+        let memory = at("20:2", "memory");
+        let wrote = w
+            .svc
+            .create_record(
+                &memory,
+                &w.target(Some(&old)),
+                RecordRequest::new("FACT", "续上", "摘要"),
+            )
+            .unwrap();
+        let new = wrote.rebound_to.clone().expect("a successor");
+        let core = at("20:2", "core");
+        for connection in [&core, &memory] {
+            let group = connection.client_group().unwrap();
+            let listed = w
+                .svc
+                .connection_sessions(connection, group, None, 5)
+                .unwrap();
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_eq!(listed[0]["session"], new.as_str());
+        }
+        let stop = |p: &Principal| {
+            w.svc
+                .end_session(p, &w.target(Some(&new)), end(Outcome::Completed, true))
+        };
+        // 进程号相同、创建时间不同是另一个进程；名字相同也不行。
+        for other in ["20:3", "2:2", "20:22"] {
+            w.refused(ErrorCode::USER_AUTHORIZATION_REQUIRED, || {
+                stop(&at(other, "memory"))
+            });
+        }
+        stop(&core).unwrap();
+        assert_eq!(w.session_col("PA", &new, "connection_state"), "CLOSED");
+    }
+}
+
 /// 父会话只是说明谁派的活：不在这个项目里（子代理去别的仓库干活、ID 抄错）就不记，会话照样开
 /// （以前撞外键，报 INTERNAL_ERROR，ATM-T-1327）。
 #[test]

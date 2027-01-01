@@ -109,7 +109,7 @@ fn targets(env: &AgentEnv) -> Vec<Target> {
         Client::Codex,
         "Codex".into(),
         env.codex_config(),
-        config::codex_installed(&env.codex_config()).any(),
+        config::present(env, Client::Codex),
     )];
     for p in env.claude_desktop_configs() {
         let present = config::json_installed(&p).any();
@@ -133,14 +133,20 @@ fn targets(env: &AgentEnv) -> Vec<Target> {
         env.kimi_config(),
         config::json_installed(&env.kimi_config()).any(),
     ));
+    out.push(file(
+        Client::GrokBuild,
+        "Grok Build".into(),
+        env.grok_config(),
+        config::present(env, Client::GrokBuild),
+    ));
     out
 }
 
 fn apply(env: &AgentEnv, t: &Target, memory: bool) -> Result<()> {
     let profiles = enabled_profiles(memory);
     match (&t.snapshot, t.client) {
-        (Snapshot::File(p, _), Client::Codex) => {
-            config::codex_install(p, &env.launch, &profiles).map(drop)
+        (Snapshot::File(p, _), Client::Codex | Client::GrokBuild) => {
+            config::toml_install(t.client, p, &env.launch, &profiles).map(drop)
         }
         (Snapshot::File(p, _), Client::Claude) => {
             config::claude_install(p, &env.launch, &profiles).map(drop)

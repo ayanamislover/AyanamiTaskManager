@@ -165,22 +165,25 @@ describe("Settings feature", () => {
     expect(broken).toMatch(/data-state="error"[^>]*title="1 个项目库未通过检查"[^>]*>异常</u);
   });
 
-  it("Kimi Code 没装时显示未检测到，安装按钮不可用", () => {
+  it.each([
+    ["KIMI_CODE", "Kimi Code"],
+    ["GROK_BUILD", "Grok Build"],
+  ] as const)("%s 没装时说明要先装哪一个，安装按钮不可用", (client, name) => {
     const missing = { state: "NOT_INSTALLED", version: null };
     const markup = renderSettings({
       integrations: [
         {
-          client: "KIMI_CODE",
+          client,
           mcpInstalled: false,
           repairError: null,
           sharesRuleAndSkillsWith: null,
           cliAvailable: false,
-          rule: { ...missing, path: "C:/Users/test/.kimi-code/AGENTS.md" },
+          rule: { ...missing, path: "C:/Users/test/AGENTS.md" },
           skills: { state: "NOT_INSTALLED", skills: [{ name: "atm-plan", ...missing }] },
         },
       ],
     });
-    expect(markup).toContain("未检测到，请先安装 Kimi Code");
+    expect(markup).toContain(`未检测到，请先安装 ${name}`);
     expect(markup).toMatch(/<button class="atm-button primary" disabled="">安装<\/button>/u);
   });
 

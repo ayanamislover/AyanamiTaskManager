@@ -51,6 +51,7 @@ stdio 命令是 `%LOCALAPPDATA%\AyanamiTaskManager\current\resources\atm-mcp.exe
 - **Codex**：「设置 → Agent 接入 → 安装 Codex 配置」。ATM 会备份并最小合并 `%USERPROFILE%\.codex\config.toml`，然后让 Codex 重新加载 MCP。
 - **Claude Desktop**：「安装 Claude 配置」。ATM 会备份并最小合并 `%APPDATA%\Claude\claude_desktop_config.json`，然后重启 Claude Desktop。
 - **Kimi Code**：在 Kimi Code 一栏点「安装」。ATM 会备份并最小合并 `%USERPROFILE%\.kimi-code\mcp.json`（只替换 ATM 自己的条目，写明 `"transport": "stdio"`），在 `%USERPROFILE%\.kimi-code\AGENTS.md` 写入受管规则区块，并把 `atm-plan`、`atm-task`、`atm-review`、`atm-knowledge` 装到 `%USERPROFILE%\.kimi-code\skills`。以前手写在 `AGENTS.md` 里的 ATM 规则不会被删，重复的那段请自行删掉。
+- **Grok Build**：在 Grok Build 一栏点「安装」。ATM 会备份并最小合并 `%USERPROFILE%\.grok\config.toml`（与 Codex 同样的 `[mcp_servers."…"]` 段），规则写进 `%USERPROFILE%\.grok\AGENTS.md`，四个 Skill 装到 `%USERPROFILE%\.grok\skills`。它的 MCP 工具要先用 `search_tool` 找到，再用 `use_tool` 以全名调用，例如 `ayanami-task-manager-core__atm_begin`。
 - **Claude Code**：它从不读 `claude_desktop_config.json`，MCP 注册在 `%USERPROFILE%\.claude.json`（user scope）；规则 `~/.claude/CLAUDE.md` 与技能 `~/.claude/skills` 和 Claude Desktop 共用。「安装 Claude Code 配置」一律经 `claude` CLI 完成，找不到 CLI 时明确报错，不会直接改那个文件（它由 Claude Code 高频整体重写）。等价的手工命令：
 
 ```powershell

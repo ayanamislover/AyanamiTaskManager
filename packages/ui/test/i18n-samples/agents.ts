@@ -16,6 +16,7 @@ export const samples: SamplesOf<typeof zh> = {
   },
   integration: {
     sharedWith: [["Claude Desktop"]],
+    clientMissing: [["Grok Build"]],
     repairFailed: [["Something went wrong (UNKNOWN)."]],
   },
   bridge: {

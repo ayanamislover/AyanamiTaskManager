@@ -17,4 +17,5 @@ export const AGENT_CLIENT_NAMES = {
   CLAUDE: "Claude Desktop",
   CLAUDE_CODE: "Claude Code",
   KIMI_CODE: "Kimi Code",
+  GROK_BUILD: "Grok Build",
 } as const;

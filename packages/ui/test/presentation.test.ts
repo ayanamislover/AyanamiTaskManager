@@ -83,6 +83,7 @@ describe("UI presentation", () => {
     expect(agentClientLabel("CLAUDE_CODE")).toBe("Claude Code");
     expect(agentClientLabel("CLAUDE")).toBe("Claude Desktop");
     expect(agentClientLabel("KIMI_CODE")).toBe("Kimi Code");
+    expect(agentClientLabel("GROK_BUILD")).toBe("Grok Build");
   });
 
   it("接入错误码换成能照着处理的话；认不得的原样显示，没有错误时不显示", () => {

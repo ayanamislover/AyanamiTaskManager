@@ -886,6 +886,13 @@ pub fn client_name(group: &str) -> Option<&str> {
         .filter(|n| !n.is_empty())
 }
 
+/// 连接组身份里认进程的那一半（`<祖先 pid>:<创建时间>`）：「是不是同一个客户端」只比它，不比名字。有的客户端把
+/// MCP 服务名拼进自己的名字（Claude 桌面版 `local-agent-mode-<服务名>`、Grok Build `grok-shell-<服务名>`），
+/// 同一个进程的 core 与 memory 两条连接名字并不一样。
+pub(crate) fn client_process(group: &str) -> &str {
+    group.split_once('@').map_or(group, |(process, _)| process)
+}
+
 /// 还领着没做完的任务的那些会话谱系，里面的全部会话。领取按谱系归属（与 `brief.own` 同一口径）：后继没写过那个任务
 /// 之前，领取仍记在前任名下。
 fn lineages_holding(
@@ -1975,8 +1982,8 @@ fn project_code(tx: &Transaction<'_>, project: &str) -> Result<String, DomainErr
     .map_err(db)
 }
 
-/// 03 C-04：Agent 只能结束自己谱系里的 session。「自己」按连接组身份（A4 的 `X-ATM-Client`）认：
-/// 谱系里有 session 记着连接组身份时，调用方的连接组必须是其中之一；谱系里谁都没记（直连客户端开的、
+/// 03 C-04：Agent 只能结束自己谱系里的 session。「自己」按连接组身份（A4 的 `X-ATM-Client`）里的客户端进程认：
+/// 谱系里有 session 记着连接组身份时，调用方的进程必须是其中之一；谱系里谁都没记（直连客户端开的、
 /// 或 2.x 迁移来的）时无从分辨，照 2.x 放行。结束别人的 session 走 User 的强制关闭。
 fn end_owned(tx: &Transaction<'_>, ctx: &WriteCtx, group: Option<&str>) -> Result<(), DomainError> {
     let Some(session) = ctx.actor.session.as_deref() else {
@@ -1997,7 +2004,12 @@ fn end_owned(tx: &Transaction<'_>, ctx: &WriteCtx, group: Option<&str>) -> Resul
             .flatten();
         owners.extend(identity);
     }
-    if owners.is_empty() || group.is_some_and(|g| owners.iter().any(|o| o == g)) {
+    let same = |g| {
+        owners
+            .iter()
+            .any(|o| client_process(o) == client_process(g))
+    };
+    if owners.is_empty() || group.is_some_and(same) {
         return Ok(());
     }
     Err(DomainError::new(

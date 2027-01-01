@@ -548,9 +548,9 @@ async function checkBridgeParity(
   );
   const integrations = (await call("getAgentIntegrations")) as Array<Record<string, any>>;
   check(
-    "getAgentIntegrations 报告四个客户端",
+    "getAgentIntegrations 报告五个客户端",
     Array.isArray(integrations) &&
-      ["CODEX", "CLAUDE", "CLAUDE_CODE", "KIMI_CODE"].every((client) =>
+      ["CODEX", "CLAUDE", "CLAUDE_CODE", "KIMI_CODE", "GROK_BUILD"].every((client) =>
         integrations.some((entry) => entry.client === client),
       ) &&
       integrations.find((entry) => entry.client === "CODEX")?.mcpInstalled === true,

@@ -9,7 +9,7 @@ import { AyanamiTaskManager, LanguageProvider, useT, type LanguageBridge } from 
 import brandLogoUrl from "../../../logo.png?url";
 import "./window-chrome.css";
 
-type McpClient = "CODEX" | "CLAUDE" | "CLAUDE_CODE" | "KIMI_CODE";
+type McpClient = "CODEX" | "CLAUDE" | "CLAUDE_CODE" | "KIMI_CODE" | "GROK_BUILD";
 type McpProfileSwitchResult = {
   enabled: boolean;
   status: "APPLIED";

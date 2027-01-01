@@ -2311,6 +2311,25 @@ test("设置页展示 Agent 规则与 Skill 状态并可预览 managed block", a
               ],
             },
           },
+          {
+            client: "GROK_BUILD",
+            mcpInstalled: false,
+            sharesRuleAndSkillsWith: null,
+            cliAvailable: false,
+            rule: {
+              state: "NOT_INSTALLED",
+              version: null,
+              path: "C:\\Users\\tester\\.grok\\AGENTS.md",
+            },
+            skills: {
+              state: "NOT_INSTALLED",
+              skills: [
+                { name: "atm-plan", state: "NOT_INSTALLED", version: null },
+                { name: "atm-task", state: "NOT_INSTALLED", version: null },
+                { name: "atm-knowledge", state: "NOT_INSTALLED", version: null },
+              ],
+            },
+          },
         ],
         manageAgentIntegration: async (client: string) => ({
           report: null,
@@ -2416,6 +2435,10 @@ test("设置页展示 Agent 规则与 Skill 状态并可预览 managed block", a
   await kimi.screenshot({
     path: resolve("output", "playwright", "e2e-kimi-code-integration-dark.png"),
   });
+  // 没装 Grok Build：说明要先装哪一个，安装按钮不可用。
+  const grok = page.locator(".atm-integration-card").filter({ hasText: "Grok Build" });
+  await expect(grok).toContainText("未检测到，请先安装 Grok Build");
+  await expect(grok.getByRole("button", { name: "安装" })).toBeDisabled();
 });
 
 test("项目视图、全局搜索和保存视图走真实 API", async ({ page }, testInfo) => {

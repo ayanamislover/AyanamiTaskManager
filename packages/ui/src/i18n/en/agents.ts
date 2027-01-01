@@ -62,7 +62,7 @@ export const agents: Messages<typeof zh> = {
     globalRule: "Global ATM rules",
     cli: "CLI",
     client: "Client",
-    kimiMissing: "Not found. Install Kimi Code first.",
+    clientMissing: (client) => `Not found. Install ${client} first.`,
     cliMissing: "Not found; install and uninstall are unavailable",
     repairFailed: (message) => `Automatic repair failed: ${message}`,
     preview: "Preview changes",

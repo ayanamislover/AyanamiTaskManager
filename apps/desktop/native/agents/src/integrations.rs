@@ -76,6 +76,7 @@ impl Agents {
         match c {
             Client::Codex => self.env.codex_rule(),
             Client::KimiCode => self.env.kimi_rule(),
+            Client::GrokBuild => self.env.grok_rule(),
             Client::Claude | Client::ClaudeCode => self.env.claude_rule(),
         }
     }
@@ -84,15 +85,17 @@ impl Agents {
         match c {
             Client::Codex => self.env.codex_skills(),
             Client::KimiCode => self.env.kimi_skills(),
+            Client::GrokBuild => self.env.grok_skills(),
             Client::Claude | Client::ClaudeCode => self.env.claude_skills(),
         }
     }
 
-    /// 客户端本体在不在：Claude Code 看命令行，Kimi Code 看 `~/.kimi-code`。
+    /// 客户端本体在不在：Claude Code 看命令行，Kimi Code 与 Grok Build 看 `~/.kimi-code`、`~/.grok`。
     fn available(&self, c: Client) -> bool {
         match c {
             Client::ClaudeCode => self.env.find_claude_cli().is_some(),
             Client::KimiCode => self.env.kimi_dir().is_dir(),
+            Client::GrokBuild => self.env.grok_dir().is_dir(),
             Client::Codex | Client::Claude => true,
         }
     }
@@ -298,7 +301,8 @@ impl Agents {
             }
         }
         let source = self.env.skills_source();
-        for c in [Client::Codex, Client::Claude, Client::KimiCode] {
+        // Claude Code 与 Claude Desktop 共用 Skills，不再单独算一次。
+        for c in Client::ALL.into_iter().filter(|c| *c != Client::ClaudeCode) {
             let root = self.skills_path(c);
             let shared_present =
                 c == Client::Claude && config::present(&self.env, Client::ClaudeCode);

@@ -221,7 +221,7 @@ export function ProjectWizard({
                 <>
                   <div className="atm-row-sub">{t.mcpHint}</div>
                   <div className="atm-actions">
-                    {(["CODEX", "CLAUDE", "CLAUDE_CODE", "KIMI_CODE"] as const).map((target) => (
+                    {(Object.keys(AGENT_CLIENT_NAMES) as McpClient[]).map((target) => (
                       <button
                         key={target}
                         className="atm-button"

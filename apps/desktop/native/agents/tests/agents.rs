@@ -1,7 +1,7 @@
 //! Agent 接入（W6d；06 §4 #241–247、§5；03 P-016）。全部在合成的家目录里跑：不读写真实的 `~/.codex`、
 //! `~/.claude.json`，Claude Code 的命令行换成一个只改合成 `~/.claude.json` 的假实现。
 //!
-//! - 修复：各种过期写法（钉着 `app-<版本>`、多出 `.env` 子表、缺档位、Kimi 缺 transport）在四种客户端里都改成 `<L>\current\resources\atm-mcp.exe --profile <p>`；别的 server 与键原样；
+//! - 修复：各种过期写法（钉着 `app-<版本>`、多出 `.env` 子表、缺档位、Kimi 缺 transport）在每种客户端里都改成 `<L>\current\resources\atm-mcp.exe --profile <p>`；别的 server 与键原样；
 //!   改过的文件旁边留 `.bak-`，内容是改之前的字节；第二次什么也不改（不多一份备份、不多一次命令行调用）。
 //! - 负例：没接入 ATM 的客户端一个字节都不动；不在产品数据根上（[`Gate`] 关）修复不运行，切换只记设置。
 //! - 安装 / 卸载：规则块、Skills、MCP 一起；Claude 与 Claude Code 共用规则与 Skills，卸一个不连带另一个。
@@ -265,6 +265,26 @@ fn codex_stale(w: &World) -> String {
     )
 }
 
+/// Grok Build 自己写出来的 `config.toml` 的样子（数组表、布尔、内联注释），外加一个钉着旧版本目录的 ATM 条目。
+const GROK_USER: &str = "[cli]\ninstaller = \"internal\"\nauto_update = true # mine\n\n\
+     [[marketplace.sources]]\nname = \"xAI Official\"\ngit = \"https://example.invalid/m.git\"\n\n\
+     [ui]\nyolo = true\n";
+const GROK_STALE: &str = concat!(
+    "[cli]\ninstaller = \"internal\"\nauto_update = true # mine\n\n",
+    "[mcp_servers.ayanami-task-manager-core]\ncommand = 'C:\\L\\app-3.0.0\\resources\\atm-mcp.exe'\nargs = [\"--profile\", \"core\"]\n\n",
+    "[[marketplace.sources]]\nname = \"xAI Official\"\ngit = \"https://example.invalid/m.git\"\n\n",
+    "[ui]\nyolo = true\n"
+);
+
+/// 两个档位都写好的段（Codex 与 Grok Build 同一种写法）。
+fn toml_sections(w: &World) -> String {
+    let s = w.shim.replace('\\', "\\\\");
+    format!(
+        "[mcp_servers.\"{CORE}\"]\ncommand = \"{s}\"\nargs = [\"--profile\", \"core\"]\n\n\
+         [mcp_servers.\"{MEMORY}\"]\ncommand = \"{s}\"\nargs = [\"--profile\", \"memory\"]\n"
+    )
+}
+
 fn seed_stale(w: &World) -> Vec<(PathBuf, String)> {
     let codex = w.write(".codex/config.toml", &codex_stale(w));
     // 钉着某个版本目录里的桥。
@@ -289,12 +309,13 @@ fn seed_stale(w: &World) -> Vec<(PathBuf, String)> {
         ".kimi-code/mcp.json",
         &serde_json::to_string_pretty(&json!({"mcpServers": {CORE: kimi_core, MEMORY: {"transport": "stdio", "command": w.shim, "args": ["--profile", "memory"], "env": {}}}})).unwrap(),
     );
+    let grok = w.write(".grok/config.toml", GROK_STALE);
     w.write(
         ".claude.json",
         &serde_json::to_string_pretty(&json!({"numStartups": 3, "mcpServers": {CORE: pinned("core"), MEMORY: w.expected("memory")}})).unwrap(),
     );
     w.with_claude_cli();
-    [codex, classic, msix, kimi]
+    [codex, classic, msix, kimi, grok]
         .into_iter()
         .map(|p| {
             let t = fs::read_to_string(&p).unwrap();
@@ -310,7 +331,7 @@ fn repair_rewrites_every_stale_entry_and_is_idempotent() {
     let done = w.agents.repair(&repair_job()).unwrap();
     assert!(done.ran);
     assert_eq!(done.failures, vec![], "{done:?}");
-    assert_eq!(done.configs.len(), 4, "{done:?}");
+    assert_eq!(done.configs.len(), 5, "{done:?}");
 
     // Codex：core + memory 两段，别的段与顶层键原样，多出来的子表也没了。
     let codex = w.read(".codex/config.toml");
@@ -322,6 +343,11 @@ fn repair_rewrites_every_stale_entry_and_is_idempotent() {
              [mcp_servers.\"{CORE}\"]\ncommand = \"{s}\"\nargs = [\"--profile\", \"core\"]\n\n\
              [mcp_servers.\"{MEMORY}\"]\ncommand = \"{s}\"\nargs = [\"--profile\", \"memory\"]\n"
         )
+    );
+    // Grok Build：同一种段，数组表、注释、别的设置原样。
+    assert_eq!(
+        w.read(".grok/config.toml"),
+        format!("{GROK_USER}\n{}", toml_sections(&w))
     );
     // Claude Desktop 两份配置都修了，别的 server 与键留在原位。
     let classic = json_of(&originals[1].0);
@@ -414,6 +440,7 @@ fn repair_leaves_clients_that_never_used_atm_alone() {
         ".kimi-code/mcp.json",
         "{\"mcpServers\":{\"x\":{\"command\":\"x\"}}}",
     );
+    let grok = w.write(".grok/config.toml", GROK_USER);
     let cc = w.write(".claude.json", "{\"mcpServers\":{}}");
     w.with_claude_cli();
     let done = w.agents.repair(&repair_job()).unwrap();
@@ -429,6 +456,8 @@ fn repair_leaves_clients_that_never_used_atm_alone() {
         fs::read_to_string(&kimi).unwrap(),
         "{\"mcpServers\":{\"x\":{\"command\":\"x\"}}}"
     );
+    assert_eq!(fs::read_to_string(&grok).unwrap(), GROK_USER);
+    assert!(!w.path(".grok/skills").exists() && !w.path(".grok/AGENTS.md").exists());
     assert_eq!(fs::read_to_string(&cc).unwrap(), "{\"mcpServers\":{}}");
     // 没有的配置不替用户建出来。
     assert!(
@@ -468,7 +497,16 @@ fn install_and_uninstall_keep_backups_other_servers_and_the_shared_claude_assets
         "[mcp_servers.other]\ncommand = \"o\"\n",
     );
     let rule = w.write(".codex/AGENTS.md", "# mine\n");
-    for c in ["CODEX", "CLAUDE", "CLAUDE_CODE", "KIMI_CODE"] {
+    // 客户端本体不在：界面据此显示「未检测到」。装上（有 `~/.grok`）之后可以接入。
+    let available = |c: &str| {
+        let all = w.agents.integrations(&user()).unwrap();
+        let one = all.as_array().unwrap().iter().find(|r| r["client"] == c);
+        one.unwrap()["cliAvailable"].clone()
+    };
+    assert_eq!(available("GROK_BUILD"), false);
+    let grok = w.write(".grok/config.toml", GROK_USER);
+    assert_eq!(available("GROK_BUILD"), true);
+    for c in ["CODEX", "CLAUDE", "CLAUDE_CODE", "KIMI_CODE", "GROK_BUILD"] {
         let out = w.agents.manage(&user(), c, "INSTALL").unwrap();
         let r = &out["report"];
         assert_eq!(r["mcpInstalled"], true, "{c}: {r}");
@@ -493,6 +531,19 @@ fn install_and_uninstall_keep_backups_other_servers_and_the_shared_claude_assets
         "stdio"
     );
     assert!(w.path(".claude/skills/atm-knowledge/SKILL.md").is_file());
+
+    assert_eq!(
+        w.read(".grok/config.toml"),
+        format!("{GROK_USER}\n{}", toml_sections(&w))
+    );
+    assert!(w.path(".grok/skills/atm-knowledge/SKILL.md").is_file());
+    // 卸 Grok Build：规则、Skills 是它自己的，一起带走；用户的设置一个字不差。
+    let out = w.agents.manage(&user(), "GROK_BUILD", "UNINSTALL").unwrap();
+    assert_eq!(out["report"]["mcpInstalled"], false);
+    assert_eq!(out["report"]["rule"]["state"], "NOT_INSTALLED");
+    assert_eq!(out["report"]["skills"]["state"], "NOT_INSTALLED");
+    assert_eq!(w.read(".grok/config.toml"), GROK_USER);
+    assert_eq!(fs::read_to_string(&backups(&grok)[0]).unwrap(), GROK_USER);
 
     // 卸 Claude Desktop：Claude Code 还接着，共用的规则与 Skills 留下。
     let out = w.agents.manage(&user(), "CLAUDE", "UNINSTALL").unwrap();
@@ -586,7 +637,8 @@ fn a_failed_profile_switch_puts_every_original_byte_back() {
             ("CLAUDE", "ROLLED_BACK"),
             ("CLAUDE", "ROLLED_BACK"),
             ("CLAUDE_CODE", "FAILED"),
-            ("KIMI_CODE", "SKIPPED")
+            ("KIMI_CODE", "SKIPPED"),
+            ("GROK_BUILD", "SKIPPED")
         ]
     );
     assert_eq!(report["clients"][3]["rollbackStatus"], "ROLLED_BACK");
@@ -640,6 +692,11 @@ fn a_failed_profile_switch_puts_every_original_byte_back() {
         json!({CORE: w.expected("core")})
     );
     assert!(!w.read(".codex/config.toml").contains(MEMORY));
+    let grok = w.read(".grok/config.toml");
+    assert!(
+        grok.starts_with(GROK_USER) && grok.contains(CORE) && !grok.contains(MEMORY),
+        "{grok}"
+    );
     assert_eq!(
         json_of(&w.path(".claude.json"))["mcpServers"],
         json!({CORE: w.expected("core")})
@@ -1157,6 +1214,7 @@ fn an_explicit_repair_rewrites_a_stale_launch_with_the_right_profile_names() {
             "AppData/Roaming/Claude/claude_desktop_config.json",
         ),
         ("KIMI_CODE", ".kimi-code/mcp.json"),
+        ("GROK_BUILD", ".grok/config.toml"),
         ("CLAUDE_CODE", ".claude.json"),
     ] {
         w.agents.manage(&user(), client, "INSTALL").unwrap();
@@ -1467,6 +1525,17 @@ fn an_unreadable_codex_config_means_no_write_anywhere() {
         );
         assert_eq!(tree(&w.home), before, "{action} wrote something");
     }
+    // Grok Build 走同一套检查，报的是它自己的错误码与名字。
+    let w = World::new("grok-bad", false);
+    w.write(".grok/config.toml", broken);
+    let before = tree(&w.home);
+    let e = w
+        .agents
+        .manage(&user(), "GROK_BUILD", "INSTALL")
+        .unwrap_err();
+    assert_eq!(e.code, "GROK_CONFIG_INVALID_TOML", "{}", e.message);
+    assert!(e.message.contains("Grok Build") && !e.message.contains("Codex"));
+    assert_eq!(tree(&w.home), before);
     // 坏的 JSON 客户端配置也一样。
     let w = World::new("kimi-bad", false);
     w.write(".kimi-code/mcp.json", "{ not json");

@@ -210,6 +210,18 @@ impl AgentEnv {
     pub fn kimi_skills(&self) -> PathBuf {
         self.kimi_dir().join("skills")
     }
+    pub fn grok_dir(&self) -> PathBuf {
+        self.home.join(".grok")
+    }
+    pub fn grok_config(&self) -> PathBuf {
+        self.grok_dir().join("config.toml")
+    }
+    pub fn grok_rule(&self) -> PathBuf {
+        self.grok_dir().join("AGENTS.md")
+    }
+    pub fn grok_skills(&self) -> PathBuf {
+        self.grok_dir().join("skills")
+    }
     /// Skills 的来源：`<文档目录>\skills`（Agent 文档安装维护）。
     pub fn skills_source(&self) -> PathBuf {
         self.docs_root.join("skills")

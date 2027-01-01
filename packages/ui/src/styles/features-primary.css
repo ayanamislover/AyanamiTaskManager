@@ -264,7 +264,8 @@
 }
 .atm-integration-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  /* 最多三列，与上面的设置网格一致：五个客户端排成 3 + 2，不把最后一张单独剩在第二行。 */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(240px, (100% - 20px) / 3)), 1fr));
   gap: 10px;
 }
 .atm-integration-card {

@@ -1,7 +1,7 @@
 <div align="center">
   <img src="./logo.png" width="128" alt="AyanamiTaskManager logo" />
   <h1>绫波任务管理器</h1>
-  <p><strong>让 Codex、Claude、Kimi 与每一次开发 Session，共享同一份可信项目事实。</strong></p>
+  <p><strong>让 Codex、Claude、Kimi、Grok 与每一次开发 Session，共享同一份可信项目事实。</strong></p>
   <p>Local-first tasks, handoffs and shared knowledge for AI agents on Windows and Mac.</p>
 
   <p>
@@ -49,7 +49,7 @@ ATM 把计划、任务、进度、阻塞、长期记录、证据和交接放进�
 ## 三步用起来
 
 1. 从 [Latest Release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest) 把 `atm-setup.exe`、`atm-<版本>-win-x64.json`、`atm-<版本>-win-x64.zip` 下载到同一个文件夹，运行 `atm-setup.exe`。安装器从它所在的文件夹读取清单和安装包，只下载 `atm-setup.exe` 会报「没有找到安装包清单」。支持 Windows 10/11 x64；界面用系统自带的 WebView2 渲染，一般已经预装。不想安装就用 `AyanamiTaskManager-*-win-x64-portable.zip`。Apple 芯片的 Mac 见[在 Mac 上安装](./docs/mac-install.md)。
-2. 打开 ATM，进入「设置 → Agent 接入」，给要用的客户端点「安装」：Codex、Claude Desktop、Claude Code、Kimi Code。ATM 只合并自己的条目，写入前先备份原配置。装完重启客户端。
+2. 打开 ATM，进入「设置 → Agent 接入」，给要用的客户端点「安装」：Codex、Claude Desktop、Claude Code、Kimi Code、Grok Build。ATM 只合并自己的条目，写入前先备份原配置。装完重启客户端。
 3. 对 Agent 说一句：
 
    > 执行项目前先访问 ATM 工具，并阅读 `%LOCALAPPDATA%\AyanamiTaskManager\ATM_AGENT_GUIDE.md`；受管开发任务的计划、进度、证据和交接均通过 ATM 管理。
@@ -75,6 +75,7 @@ ATM 把计划、任务、进度、阻塞、长期记录、证据和交接放进�
 | Claude Desktop | `%APPDATA%/Claude/claude_desktop_config.json` | `~/.claude/CLAUDE.md`、`~/.claude/skills`       |
 | Claude Code    | 由官方 `claude` CLI 注册                      | 与 Claude Desktop 共用                          |
 | Kimi Code      | `~/.kimi-code/mcp.json`                       | `~/.kimi-code/AGENTS.md`、`~/.kimi-code/skills` |
+| Grok Build     | `~/.grok/config.toml`                         | `~/.grok/AGENTS.md`、`~/.grok/skills`           |
 
 其他支持 MCP 的工具，例如 Antigravity、DSH（DeepSeek Harness），可以手动接入：添加一个 stdio MCP 服务，命令写 `%LOCALAPPDATA%\AyanamiTaskManager\current\resources\atm-mcp.exe`，参数写 `--profile core`；要用知识库，再加一个参数为 `--profile memory` 的服务。细节见 [Agent 接入指南](./docs/agent-integration.md)。
 
