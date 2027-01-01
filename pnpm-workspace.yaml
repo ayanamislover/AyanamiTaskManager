@@ -23,7 +23,7 @@ minimumReleaseAgeExclude:
   - cross-spawn@7.1.2
   - "@capacitor/cli@8.6.3"
   - "@xmldom/xmldom@0.9.12"
-  - js-yaml@4.3.2
+  - js-yaml@4.3.3
 
 overrides:
   nanoid@<3.3.18: 3.3.18
@@ -42,9 +42,9 @@ overrides:
   cross-spawn@>=7 <7.1.1: 7.1.2
   brace-expansion@<1.1.21: 1.1.22
   source-map-js@<1.2.2: 1.2.4
-  rimraf@>=6 <6.1.4: 6.1.4
+  rimraf@>=6 <6.1.7: 6.1.7
   "@xmldom/xmldom@>=0.9 <0.9.12": 0.9.12
-  js-yaml@>=4 <4.3.2: 4.3.2
+  js-yaml@>=4 <4.3.3: 4.3.3
   semver@>=6 <6.3.2: 6.3.2
   semver@>=7 <7.8.6: 7.8.6
   # The one exception to "same major": node-tar has no 7.x release with the
