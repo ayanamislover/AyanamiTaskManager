@@ -1,190 +1,233 @@
 <div align="center">
-  <img src="./logo.png" width="128" alt="AyanamiTaskManager logo" />
-  <h1>AyanamiTaskManager</h1>
-  <p><strong>One trusted source of project facts for Codex, Claude, Kimi, Grok and every session they start.</strong></p>
-  <p>Local-first tasks, handoffs and shared knowledge for AI agents on Windows and Mac.</p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/hero-en-dark.webp" />
+    <img src="./.github/readme/hero-en-light.webp" alt="Ayanami Task Manager. New session, same project: Codex got to 60% last night, ATM remembers the progress, next step and evidence, and Claude Code carries on this morning" width="100%" />
+  </picture>
+</div>
 
+<br />
+
+<div align="center">
   <p>
-    <a href="https://github.com/ayanamislover/AyanamiTaskManager/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ayanamislover/AyanamiTaskManager?style=flat-square&label=stable&color=7c5ce7" /></a>
-    <a href="https://github.com/ayanamislover/AyanamiTaskManager/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ayanamislover/AyanamiTaskManager/actions/workflows/ci.yml/badge.svg?branch=main" /></a>
-    <img alt="Windows" src="https://img.shields.io/badge/Windows-10%20%2F%2011-2d2838?style=flat-square" />
-    <img alt="macOS" src="https://img.shields.io/badge/macOS-13%2B-2d2838?style=flat-square" />
-    <a href="./LICENSE"><img alt="AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-7c5ce7?style=flat-square" /></a>
+    <a href="https://github.com/ayanamislover/AyanamiTaskManager/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ayanamislover/AyanamiTaskManager?style=flat-square&label=stable&color=a855f7" /></a>
+    <a href="https://github.com/ayanamislover/AyanamiTaskManager/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/ayanamislover/AyanamiTaskManager/ci.yml?branch=main&style=flat-square&label=CI&color=8cc9a4" /></a>
+    <img alt="Windows 10 / 11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-c084fc?style=flat-square" />
+    <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-c084fc?style=flat-square" />
+    <a href="./LICENSE"><img alt="AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-f472b6?style=flat-square" /></a>
   </p>
-
   <p>
     <a href="https://github.com/ayanamislover/AyanamiTaskManager/releases/latest"><strong>Download</strong></a>
     ·
-    <a href="./README.md">中文</a>
+    <a href="./docs/user-guide.md">User guide</a>
     ·
     <a href="./docs/agent-integration.md">Agent integration</a>
     ·
-    <a href="./docs/security-model.md">Security model</a>
+    <a href="./docs/troubleshooting.md">Troubleshooting</a>
+    ·
+    <a href="./README.md">简体中文</a>
   </p>
+  <p><sub>The app speaks English; the guides linked here are in Chinese.</sub></p>
+</div>
+
+Getting an agent to write code is easy. The hard part is that **every new session forgets where the project was**.
+
+Ayanami Task Manager (ATM) keeps plans, progress, blockers, decisions and handoffs in one database on your own computer. Codex, Claude, Kimi and Grok read a short brief when they start and carry on from the last session. What you see in the window is what they read.
+
+## Get started
+
+1. **Install ATM**
+   - **Windows 10 / 11**: from the [latest release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest), download `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` into **one folder** and run `atm-setup.exe`. Prefer not to install? Download only `AyanamiTaskManager-<version>-win-x64-portable.zip`, unpack it and run `AyanamiTaskManager.exe`.
+   - **Mac (Apple silicon)**: run this in Terminal
+
+     ```bash
+     curl -fsSL https://github.com/ayanamislover/AyanamiTaskManager/releases/latest/download/install-mac.sh | bash
+     ```
+
+2. **Connect your agents**: click the ATM icon in the system tray to open the window (on a Mac it opens by itself). In **Settings → Agent integration**, click **Install** for each client you use, then restart that client. ATM writes only its own entries and backs up files before changing them.
+3. **Work as usual**: your agents now open projects, split work, report progress and hand off on their own, with no approval from you. You can close the window; if ATM isn't running, an agent's first call wakes it.
+
+## What it does
+
+<img align="left" width="56" src="./.github/readme/icon-resume.svg" alt="" /><strong>Carry on without a recap</strong><br />The brief says what's done, what's next and who is waiting for whom. After a context compaction, a restart or a change of agent, work resumes from the same place.<br clear="left" />
+
+<img align="left" width="56" src="./.github/readme/icon-fix.svg" alt="" /><strong>Errors that say what to do next</strong><br />Agents don't read the manual. Every error carries a <code>fix</code>: a call to run as is, or whether to wait, read first or ask you.<br clear="left" />
+
+<img align="left" width="56" src="./.github/readme/icon-review.svg" alt="" /><strong>One writes, another checks</strong><br />Create a task with an “independent review passed” item and another agent picks up the review. Passing ticks the item; until it's ticked, completing the task is refused. ATM itself is written by Claude and checked by Codex.<br clear="left" />
+
+<img align="left" width="56" src="./.github/readme/icon-knowledge.svg" alt="" /><strong>Learn a lesson once</strong><br />Conventions, interface contracts and fixes that apply across projects go into a shared knowledge base. Agents can ask in whole sentences, and related entries come with the brief.<br clear="left" />
+
+<img align="left" width="56" src="./.github/readme/icon-vault.svg" alt="" /><strong>Secrets stay out of the chat</strong><br />Secrets are encrypted on your computer. Agents run commands with them through <code>atm secret run</code>, and every use is logged. (Windows only)<br clear="left" />
+
+<img align="left" width="56" src="./.github/readme/icon-devices.svg" alt="" /><strong>Hand off between two computers</strong><br />Connect a Mac and a Windows PC directly over your network. Hand a task to the other one and unpushed code goes with it.<br clear="left" />
+
+## The whole project at a glance
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/project-en-dark.webp" />
+    <img src="./.github/readme/project-en-light.webp" alt="The project page: goal, milestone, health, progress and the task list" width="100%" />
+  </picture>
 </div>
 
 <br />
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshot-project-dark.png" />
-    <img src="./docs/assets/screenshot-project-light.png" alt="The ATM project page: objectives, milestones, health, progress and the task list" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/overview-en-dark.webp" />
+    <img src="./.github/readme/overview-en-light.webp" alt="The overview: tasks waiting for you, project reminders and recent changes" width="49%" />
   </picture>
-  <p><sub>Sample data: the shape comes from a real project, every word is rewritten.</sub></p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/board-en-dark.webp" />
+    <img src="./.github/readme/board-en-light.webp" alt="The board: tasks in columns by status" width="49%" />
+  </picture>
+  <p><sub>Anything that needs your reply, is blocked or waits for acceptance is on the overview. Reply right there, and the agent sees it next time it starts. Sample data shown.</sub></p>
 </div>
 
----
+## Small and quick
 
-Getting an agent to write code is easy. Getting the **next** session to know where the project stands is not. Context gets compacted, processes restart, another agent takes over, and the project's history lives only in a chat log that somebody has to reread — and may still misread.
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/numbers-en-dark.webp" />
+    <img src="./.github/readme/numbers-en-light.webp" alt="16.8 MiB installed, 7.8 MiB idle memory, 144 ms cold start to ready, one process" width="100%" />
+  </picture>
+</div>
 
-ATM keeps plans, tasks, progress, blockers, long-lived records, evidence and handoffs in one local database. An agent starts work by reading a brief and carries on from where the last session stopped. ATM does not store conversations, only the facts that move the project. The desktop app, MCP, the CLI and the local HTTP API all read and write the same database: what you see in the window is what the agent reads.
+<br />
 
-> [!NOTE]
-> The desktop app comes in English and Simplified Chinese. It follows your Windows display language; switch it any time under **Settings → Maintenance and startup → Interface language**. What agents read (tool descriptions, briefs, error messages) stays in Chinese, and agents work with it in any language. The documents under `docs/` are in Chinese.
+<details>
+<summary>The limits every release has to meet</summary>
 
-## Get started
+<br />
 
-1. From the [latest release](https://github.com/ayanamislover/AyanamiTaskManager/releases/latest), download `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` into the same folder and run `atm-setup.exe`. The installer reads the manifest and package from its own folder; with `atm-setup.exe` alone it stops with "No installer manifest was found". Windows 10/11 x64; the UI renders in the WebView2 runtime that ships with Windows. Prefer no installer? Use `AyanamiTaskManager-*-win-x64-portable.zip`. Apple-silicon Macs: [installing on a Mac](./docs/mac-install.md) (in Chinese).
-2. Open ATM, go to **Settings → Agent integration** and click **Install** for each client you use: Codex, Claude Desktop, Claude Code, Kimi Code, Grok Build. ATM merges only its own entries and backs up the original config first. Restart the client afterwards.
-3. Tell your agent once:
+A build over the limit doesn't ship. These were measured on 4.1.0; each release's own numbers are in the test report attached to it.
 
-   > Before working on a project, open the ATM tools and read `%LOCALAPPDATA%\AyanamiTaskManager\ATM_AGENT_GUIDE.md`. Plans, progress, evidence and handoffs for managed work all go through ATM.
+| Measure                      |     Limit | Measured |
+| ---------------------------- | --------: | -------: |
+| Installed program folder     |  ≤ 20 MiB | 16.8 MiB |
+| Update package               |  ≤ 10 MiB |  8.4 MiB |
+| Idle in the background       |  ≤ 40 MiB |  7.8 MiB |
+| After agent calls            |  ≤ 60 MiB |  9.2 MiB |
+| Cold start to service ready  |  ≤ 500 ms |   144 ms |
+| Cold start to window shown   | ≤ 1200 ms |   525 ms |
+| After closing the window     |  ≤ 62 MiB |   22 MiB |
+| Growth over repeated opening |   ≤ 5 MiB | +0.8 MiB |
 
-From then on the agent opens the project, breaks the work down, records progress and hands off by itself. Unknown projects are created on the fly; it only asks you when a name, code or folder is ambiguous.
+Memory is Windows Private Bytes, the median of five samples taken two seconds apart after settling; cold start is the median of five runs. While the window is open, the system's WebView2 renders it, which adds a few processes and about 340 MiB of memory. They all exit when you close it.
 
-## How an agent uses it
+</details>
 
-The shortest session:
+## Your data stays with you
 
-1. `atm_begin` — and work straight from the brief it returns.
-2. Pick a READY task and take it with `atm_task_patch(operation: "start")`.
-3. Write progress only when the state really changes; decisions, facts, risks and evidence go into records.
-4. `complete` once verified (evidence attached), `atm_end` when done.
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/flow-en-dark.webp" />
+    <img src="./.github/readme/flow-en-light.webp" alt="Agents reach atm-mcp over MCP, which forwards to ATM over loopback. ATM writes tasks, records and knowledge to one SQLite database and can connect to your other computer over the LAN" width="100%" />
+  </picture>
+</div>
 
-After a context compaction or a long break, one `atm_brief` call brings back the current state — no rescanning history.
+<br />
 
-Agent integration writes the MCP registration, rules and four skills (`atm-plan`, `atm-task`, `atm-knowledge`, `atm-review`) to each client's own location:
+- **No account, no cloud**: your data is one SQLite file on your computer, backed up daily. The service agents use listens on this computer only; a LAN port, which carries only encrypted data, opens only if you connect two computers.
+- **No tokens in config files**: a new token is made at every start, and agents' configs hold neither a port nor a token.
+- **Agents can't act as you**: turning on sync, changing settings and deleting for good are yours to do in the window. An agent that tries is refused.
+- **Encrypted before it syncs**: sync between two computers, and phone sync (optional, off by default), are end-to-end encrypted. What an agent reads from ATM goes into its model's context, just like the code it reads.
 
-| Client         | MCP registration                              | Rules and skills                                |
-| -------------- | --------------------------------------------- | ----------------------------------------------- |
-| Codex          | `~/.codex/config.toml`                        | `~/.codex/AGENTS.md`, `~/.codex/skills`         |
-| Claude Desktop | `%APPDATA%/Claude/claude_desktop_config.json` | `~/.claude/CLAUDE.md`, `~/.claude/skills`       |
-| Claude Code    | registered through the official `claude` CLI  | shared with Claude Desktop                      |
-| Kimi Code      | `~/.kimi-code/mcp.json`                       | `~/.kimi-code/AGENTS.md`, `~/.kimi-code/skills` |
-| Grok Build     | `~/.grok/config.toml`                         | `~/.grok/AGENTS.md`, `~/.grok/skills`           |
+The full threat model is in the [security model](./docs/security-model.md).
 
-Any other MCP-capable tool — Antigravity or DSH (DeepSeek Harness), for example — can be connected by hand: add a stdio MCP server whose command is `%LOCALAPPDATA%\AyanamiTaskManager\current\resources\atm-mcp.exe` with the argument `--profile core`, and a second one with `--profile memory` for the knowledge base. Details are in the [agent integration guide](./docs/agent-integration.md).
+> [!IMPORTANT]
+> Your data is in `%LOCALAPPDATA%\AyanamiTaskManager3` on Windows and `~/Library/Application Support/AyanamiTaskManager3` on a Mac. Don't commit or paste `runtime/daemon.json`, `data/atm.sqlite` or `backups/` from there.
 
-### Built for how agents actually fail
+## Built with itself
 
-The tool surface was shaped by watching agents get things wrong. Agents don't read the manual, so the errors have to point the way:
+ATM's own planning, handoffs and acceptance all run through ATM. Real counts from the maintainer's computer, as of 2027-01-01:
 
-- **Every error carries a `fix`** — usually a ready-to-run call with the version and the missing arguments already filled in.
-- **Fewer round trips**: `complete` on a task that was never started, or one waiting on someone, starts it in the same transaction. A blocked task is never unblocked behind your back; the refusal hands back a single atomic `[start, complete]` to run if you mean it.
-- **Nothing rots unowned**: tasks left behind by a crashed or expired session show up under `stale` in the next brief — resume them, or take them over explicitly with `takeover_stale`. `atm_end` refuses to report "completed" while the session still holds work in flight, and says where it should go.
-- **Independent review is built in**: a review is a `REVIEW` task plus one `review_request` and one `review_submit`. Give a task an "independent review passed" checklist item when you plan it; an `APPROVED` verdict ticks it, and the task cannot complete until then. ATM itself is built this way — Claude implements, Codex reviews, round after round until approved.
+|                    | ATM itself | All 44 projects |
+| ------------------ | ---------: | --------------: |
+| Tasks              |      1,398 |           5,759 |
+| Completed          |      1,190 |           5,021 |
+| Agent sessions     |        750 |           3,037 |
+| Progress updates   |      2,190 |           7,574 |
+| Long-lived records |        829 |           3,665 |
+
+That's fewer than two tasks per session, with hands changing constantly. What keeps it on track isn't a longer context window but a brief you can trust every time work starts.
+
+## More
+
+<details>
+<summary><strong>One agent session</strong></summary>
+
+<br />
+
+```text
+atm_begin(cwd)                                   read the brief: done, next, who waits
+atm_task_patch(task_key, "start")                claim a task
+atm_progress_add(summary)                        only when something changed
+atm_record(kind, title, summary)                 decisions, constraints, risks, lessons
+atm_task_patch(task_key, "complete", evidence)   once it's verified
+atm_end(summary)                                 hand off to the next session
+```
+
+After a context compaction or a long break, one `atm_brief` call brings back the current state. In-progress work that nobody is doing any more shows up under `stale`: carry on with it, or take it over explicitly if another session's expired claim is still on it.
 
 | Profile  | What it covers                                             | Tools                                                                                                                                       |
 | -------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `core`   | start, find and split work, change state, record, hand off | `atm_begin`, `atm_brief`, `atm_task_list`, `atm_task_get`, `atm_task_create`, `atm_task_patch`, `atm_progress_add`, `atm_record`, `atm_end` |
 | `memory` | search and cross-project knowledge                         | `atm_search`, `atm_knowledge_search` → `atm_knowledge_get`, `atm_knowledge_save`                                                            |
 
-Every tool, parameter and receipt is listed in the generated [tool contracts](./docs/generated/mcp-tool-contracts.md). Each profile's schema has a byte budget enforced in CI, so the tools stay cheap to keep in an agent's context.
+Every tool, parameter and receipt is in the generated [tool contracts](./docs/generated/mcp-tool-contracts.md).
 
-## Shared knowledge
+</details>
 
-Conventions, interface contracts and troubleshooting lessons that apply across projects live in one knowledge base per machine, shared by every project and every agent. Project records keep only that project's facts.
+<details>
+<summary><strong>Where each client's configuration goes</strong></summary>
 
-- **No need to guess the exact words**: a whole question like "how do I reach the Tencent Cloud server" finds the right entry. When no entry matches every word, the search relaxes and ranks partial matches (`relaxed: true`); if that still finds nothing, the receipt hands over the call that lists the catalog.
-- **See it all at once**: `view: "catalog"` lists every entry's title, tags and scope in one call.
-- **Shows up without a search**: the brief at `atm_begin` attaches up to three related entries — matched on the project's folders and the task wording — and says why each one is relevant.
-- **Citations don't drift**: read the summary, then the entry; cite it as an immutable `id@revisionId`.
-- **Agents publish directly** when they learn something reusable. The desktop app keeps revision history, archiving and Markdown import/export.
+<br />
 
-## Desktop app
+Agent integration writes the MCP registration, rules and four skills (`atm-plan`, `atm-task`, `atm-knowledge`, `atm-review`) to each client's own location:
 
-<div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshot-overview-dark.png" />
-    <img src="./docs/assets/screenshot-overview-light.png" alt="The ATM overview: KPIs across projects, items waiting on you, project health and recent changes" width="100%" />
-  </picture>
-</div>
+| Client         | MCP registration                             | Rules and skills                                |
+| -------------- | -------------------------------------------- | ----------------------------------------------- |
+| Codex          | `~/.codex/config.toml`                       | `~/.codex/AGENTS.md`, `~/.codex/skills`         |
+| Claude Desktop | `claude_desktop_config.json` (see below)     | `~/.claude/CLAUDE.md`, `~/.claude/skills`       |
+| Claude Code    | registered through the official `claude` CLI | shared with Claude Desktop                      |
+| Kimi Code      | `~/.kimi-code/mcp.json`                      | `~/.kimi-code/AGENTS.md`, `~/.kimi-code/skills` |
+| Grok Build     | `~/.grok/config.toml`                        | `~/.grok/AGENTS.md`, `~/.grok/skills`           |
 
-- **Overview and projects**: health, milestones, target dates and where progress comes from; "waiting on you" lists every task that needs your reply, is blocked, or waits for acceptance.
-- **Tasks**: list, board, timeline and tree views plus long-lived records; save any filter combination as a view. Abandoned in-progress work is resolved in one place.
-- **Agents**: online and past sessions per project, each with its Git branch, HEAD and working-tree state — with a warning when several sessions share a branch.
-- **Your data stays safe**: daily automatic backups, online restore, import/export; if the database can't be read, a recovery page lists the backups you can restore. Permanently deleting a project takes an explicit confirmation from you.
-- **Always there**: closing the window sends it to the tray while the service and agent access keep running; optional start at login, and a watchdog task brings ATM back within about five minutes if it ever exits unexpectedly.
-- **Phone sync (optional, off by default)**: view and send tasks from your phone, tick "hand to Claude" and it gets picked up. ATM ships no server — you host your own [atm-relay](./apps/relay/README.md), and content is end-to-end encrypted.
+Claude Desktop keeps its config in `%APPDATA%\Claude` on Windows (`%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude` for the Store version) and in `~/Library/Application Support/Claude` on a Mac.
 
-## One process, under 17 MiB
+For any other MCP-capable tool, click **Generate generic config** in **Settings → Agent integration** and paste the result into its MCP config. It already has the full path to `atm-mcp` on this computer. The arguments are two separate items, `"--profile", "core"`; add a second server with `"--profile", "memory"` for the knowledge base.
 
-The core is written in Rust. Window, tray, local service, MCP and CLI all run in one `AyanamiTaskManager.exe` — no Node, no Electron. Every line below is a release gate; a candidate over the line does not ship (measured on 3.2.1):
+</details>
 
-| Measure                          | Gate             | Measured |
-| -------------------------------- | ---------------- | -------- |
-| Installed program folder         | ≤ 20 MiB         | 16.8 MiB |
-| Update package                   | ≤ 10 MiB         | 8.4 MiB  |
-| Idle in the background (Private) | ≤ 40 MiB         | 7.8 MiB  |
-| After agent calls                | ≤ 60 MiB         | 9.2 MiB  |
-| Cold start to service ready      | ≤ 500 ms         | 144 ms   |
-| Cold start to window shown       | ≤ 1200 ms        | 525 ms   |
-| Opening and closing the window   | grows by < 5 MiB | +0.8 MiB |
+<details>
+<summary><strong>Two computers, phone and Mac</strong></summary>
 
-Memory is Windows Private Bytes, median of five rounds. Each release's own numbers are in the test report attached to it.
+<br />
 
-## Security boundaries
+- **A Mac and a Windows PC**: on the Mac, open **Settings → Multiple computers** and click **Let another computer connect**. On the Windows PC, open the same page and enter the address and code shown on the Mac. Both must be on the same network and run the same version. See [syncing computers](./docs/multi-device-setup.md).
+- **Two Windows PCs**: they sync through a relay you host yourself, on any network. A Mac can't use a relay yet.
+- **Mac**: needs macOS 13 or later. Installing, updating and removing are covered in [install on a Mac](./docs/mac-install.md).
+- **Phone (optional, off by default, with a Windows PC)**: view and send tasks from your phone. ATM ships no server; you host your own [atm-relay](./apps/relay/README.md). Steps are in [phone setup](./docs/mobile-deploy.md).
 
-- **Local only**: the service listens on loopback and needs no cloud account.
-- **No tokens in config files**: a fresh bearer token is generated at every start and written to a discovery file only the current Windows user can read. Agents connect through a stdio bridge that rereads that file on every request, so their config holds neither a port nor a token.
-- **Agents can't act as you**: the agent credential cannot perform user-only actions such as granting access, changing settings or permanent deletion. Trying returns 403 and changes nothing.
-- **Phone sync doesn't trust the relay**: content is encrypted on your machine before it leaves; the relay sees only key names, sizes and times.
+</details>
 
-Full threat model and non-goals: [security model](./docs/security-model.md).
+<details>
+<summary><strong>Upgrading</strong></summary>
 
-<div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.svg" />
-    <img src="./docs/assets/architecture-light.svg" alt="AI agents reach a local bridge over MCP; the desktop UI (WebView2) and the CLI share the same application service, which writes to local SQLite" width="100%" />
-  </picture>
-</div>
+<br />
 
-## How each release is verified
+- **Windows**: same as a first install, with the three files in one folder. **Mac**: run the install command again. Restart your agent clients afterwards.
+- From 3.x on, your data carries over as is, and a failed upgrade rolls back to the previous version. If the database had already been migrated, go back by hand as described in [backup and recovery](./docs/backup-recovery.md). Data from earlier versions is neither read nor changed.
+- The app is available in Simplified Chinese and English. It follows your system language by default; you can change it in Settings.
 
-A candidate is fingerprinted first: git HEAD, working-tree state, hashes of sources, lockfile and every stage's inputs. It then climbs one layer at a time, recording the SHA-256 of what each layer produced:
+</details>
 
-**SOURCE_DONE → CI_VERIFIED → PACKAGED_VERIFIED → INSTALLED_VERIFIED**
+<details>
+<summary><strong>Development</strong></summary>
 
-If a hash doesn't match, the pipeline stops at that layer. Source tests, running the packaged build, and installing / upgrading / uninstalling / surviving power loss on a clean environment are different kinds of evidence and never stand in for each other. Test counts and measurements come from the current run, so an old green light can't be pinned on a new candidate.
+<br />
 
-## Built with itself
-
-ATM's own planning, task breakdown, handoffs and acceptance all run through ATM. What gets tested every day is not "can it store a task" but **can the next session pick up exactly where the last one stopped**.
-
-Real counts from the maintainer's own database, as of 2026-12-08:
-
-| Measure             | ATM's own development            | All 33 managed projects on that machine |
-| ------------------- | -------------------------------- | --------------------------------------- |
-| Work items          | 1,229 (1,061 done, 33 cancelled) | 4,648 (4,003 done)                      |
-| Agent sessions      | 693, from 348 agent identities   | 2,635                                   |
-| Progress updates    | 1,819                            | 6,050                                   |
-| Long-lived records  | 779                              | 3,426                                   |
-| Events              | 11,464                           | 40,114                                  |
-| Independent reviews | —                                | 105                                     |
-| Span                | 4 months (Aug 7 – Dec 8)         | —                                       |
-
-The totals matter less than the rhythm: 693 work sessions spread across 348 agent identities, fewer than two work items per session. Sessions are short and hands change constantly — that is what agent development looks like. What keeps it on track is not a longer context window but a brief you can trust every time work starts.
-
-## Upgrading
-
-- **Where your data lives**: `%LOCALAPPDATA%\AyanamiTaskManager3`, with projects, shared knowledge and settings in one `data\atm.sqlite`. `%LOCALAPPDATA%\AyanamiTaskManager` holds the guide, documents and skills ATM syncs for agents.
-- **How**: same as a first install — put `atm-setup.exe`, `atm-<version>-win-x64.json` and `atm-<version>-win-x64.zip` in one folder and run `atm-setup.exe`. The in-app **Update now** does not go online; it only reads `updates\` under the local data folder.
-- **From 3.x**: your data carries over as is; a failed upgrade rolls back to the previous version. Data from earlier versions is neither read nor changed.
-- **Agent configs need no changes**: just restart the clients after upgrading.
-
-## Development
-
-You need Node.js `>=22.13.0`, pnpm `11.16.0` and a Rust toolchain (pinned in `apps/desktop/native/rust-toolchain.toml`; rustup installs it on the first build).
+You need Windows, Node.js `>=22.13.0`, pnpm `11.16.0` and a Rust toolchain (pinned in `apps/desktop/native/rust-toolchain.toml`; rustup installs it on the first build).
 
 ```powershell
 git clone https://github.com/ayanamislover/AyanamiTaskManager.git
@@ -196,16 +239,31 @@ pnpm dev
 
 `pnpm dev` builds the debug native host and keeps rebuilding the UI with Vite. Development data lives under `output/`, apart from the ATM you use day to day.
 
-Gates before a commit: `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:e2e`; on the Rust side, in `apps/desktop/native`, `cargo fmt --check`, `cargo clippy --workspace --all-targets` and `cargo test --workspace`.
+Before a commit: `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:e2e`; on the Rust side, in `apps/desktop/native`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
+
+</details>
+
+<details>
+<summary><strong>How each release is verified</strong></summary>
+
+<br />
+
+A candidate is fingerprinted, then climbs one layer at a time. Each layer records the SHA-256 of what it produced, and a mismatch stops it there:
+
+**SOURCE_DONE → CI_VERIFIED → PACKAGED_VERIFIED → INSTALLED_VERIFIED**
+
+Source tests, running the packaged build, and installing, upgrading, uninstalling and surviving power loss on a clean environment are different kinds of evidence and never stand in for each other.
+
+</details>
 
 ## Contributing
 
-Issues, documentation improvements and verified fixes are welcome. Please read the [contributing guide](./CONTRIBUTING.md) and the [code of conduct](./CODE_OF_CONDUCT.md) first. Report security issues privately as described in the [security policy](./SECURITY.md).
+Issues, documentation improvements and verified fixes are welcome. Please read the [contributing guide](./CONTRIBUTING.md) and the [code of conduct](./CODE_OF_CONDUCT.md) first, and report security issues privately as described in the [security policy](./SECURITY.md).
 
-## License
-
-AyanamiTaskManager is released under the [GNU Affero General Public License v3.0 only](./LICENSE). See [asset provenance](./docs/asset-provenance.md) for the logo and visual assets; third-party dependencies follow their own licenses.
+Released under [AGPL-3.0-only](./LICENSE). See [asset provenance](./docs/asset-provenance.md) for the logo and visual assets.
 
 <div align="center">
-  <sub>Local-first · Agent-native · Built with care by Ayanami, Codex, Claude and Kimi.</sub>
+  <br />
+  <img src="./logo.png" width="72" alt="" />
+  <p><sub>Built with care by Ayanami, Codex, Claude and Kimi.</sub></p>
 </div>
