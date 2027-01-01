@@ -88,31 +88,31 @@ Ayanami Task Manager (ATM) keeps plans, progress, blockers, decisions and handof
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/numbers-en-dark.webp" />
-    <img src="./.github/readme/numbers-en-light.webp" alt="16.8 MiB installed, 7.8 MiB idle memory, 144 ms cold start to ready, one process" width="100%" />
+    <img src="./.github/readme/numbers-en-light.webp" alt="19.1 MiB installed, 11.5 MiB idle memory, 127 ms cold start to ready, one process" width="100%" />
   </picture>
 </div>
 
 <br />
 
 <details>
-<summary>The limits every release has to meet</summary>
+<summary>What gets measured before every release</summary>
 
 <br />
 
-A build over the limit doesn't ship. These were measured on 4.1.0; each release's own numbers are in the test report attached to it.
+These were measured with 4.0.1 on an idle machine. Each release's own numbers are in the test report attached to it.
 
-| Measure                      |     Limit | Measured |
-| ---------------------------- | --------: | -------: |
-| Installed program folder     |  ≤ 20 MiB | 16.8 MiB |
-| Update package               |  ≤ 10 MiB |  8.4 MiB |
-| Idle in the background       |  ≤ 40 MiB |  7.8 MiB |
-| After agent calls            |  ≤ 60 MiB |  9.2 MiB |
-| Cold start to service ready  |  ≤ 500 ms |   144 ms |
-| Cold start to window shown   | ≤ 1200 ms |   525 ms |
-| After closing the window     |  ≤ 62 MiB |   22 MiB |
-| Growth over repeated opening |   ≤ 5 MiB | +0.8 MiB |
+| Measure                      |      Limit | Measured |
+| ---------------------------- | ---------: | -------: |
+| Installed program folder     |   ≤ 20 MiB | 19.1 MiB |
+| Update package               |   ≤ 10 MiB |  9.2 MiB |
+| Idle in the background       |   ≤ 40 MiB | 11.5 MiB |
+| After agent calls            |   ≤ 60 MiB | 12.2 MiB |
+| Cold start to service ready  |   ≤ 500 ms |   127 ms |
+| Cold start to window shown   |  ≤ 1200 ms |   772 ms |
+| After closing the window     | ≤ 61.5 MiB | 22.3 MiB |
+| Growth over repeated opening |    ≤ 5 MiB | +1.0 MiB |
 
-Memory is Windows Private Bytes, the median of five samples taken two seconds apart after settling; cold start is the median of five runs. While the window is open, the system's WebView2 renders it, which adds a few processes and about 340 MiB of memory. They all exit when you close it.
+Memory is Windows Private Bytes, the median of five samples taken two seconds apart after settling; cold start is the median of five runs. While the window is open, the system's WebView2 renders it, which adds a few processes and about 350 MiB of memory. They all exit when you close it.
 
 </details>
 

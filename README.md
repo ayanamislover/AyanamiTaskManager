@@ -87,31 +87,31 @@ Agent 写代码不难，难的是**换一次 Session 就忘了项目做到哪了
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/numbers-zh-dark.webp" />
-    <img src="./.github/readme/numbers-zh-light.webp" alt="装好之后 16.8 MiB，后台空闲内存 7.8 MiB，冷启动到可用 144 ms，一个进程" width="100%" />
+    <img src="./.github/readme/numbers-zh-light.webp" alt="装好之后 19.1 MiB，后台空闲内存 11.5 MiB，冷启动到可用 127 ms，一个进程" width="100%" />
   </picture>
 </div>
 
 <br />
 
 <details>
-<summary>每个版本发布前都要过的线</summary>
+<summary>每个版本发布前都量的几项</summary>
 
 <br />
 
-超线就不出包。下面是 4.1.0 的实测，每个版本自己的数字在它的 Release 附带的 test-report 里。
+下面是 4.0.1 在空闲机器上的实测。每个版本自己的数字在它的 Release 附带的 test-report 里。
 
-| 项目                 |      上限 |     实测 |
-| -------------------- | --------: | -------: |
-| 装好后的程序目录     |  ≤ 20 MiB | 16.8 MiB |
-| 更新包               |  ≤ 10 MiB |  8.4 MiB |
-| 后台空闲内存         |  ≤ 40 MiB |  7.8 MiB |
-| Agent 调用之后       |  ≤ 60 MiB |  9.2 MiB |
-| 冷启动到后台可用     |  ≤ 500 ms |   144 ms |
-| 冷启动到窗口出现     | ≤ 1200 ms |   525 ms |
-| 关窗后               |  ≤ 62 MiB |   22 MiB |
-| 反复开关窗口后的增长 |   ≤ 5 MiB | +0.8 MiB |
+| 项目                 |       上限 |     实测 |
+| -------------------- | ---------: | -------: |
+| 装好后的程序目录     |   ≤ 20 MiB | 19.1 MiB |
+| 更新包               |   ≤ 10 MiB |  9.2 MiB |
+| 后台空闲内存         |   ≤ 40 MiB | 11.5 MiB |
+| Agent 调用之后       |   ≤ 60 MiB | 12.2 MiB |
+| 冷启动到后台可用     |   ≤ 500 ms |   127 ms |
+| 冷启动到窗口出现     |  ≤ 1200 ms |   772 ms |
+| 关窗后               | ≤ 61.5 MiB | 22.3 MiB |
+| 反复开关窗口后的增长 |    ≤ 5 MiB | +1.0 MiB |
 
-内存是 Windows 的 Private 字节，静置后每 2 秒采一次，取 5 次的中位数；冷启动取 5 轮的中位数。打开窗口时，界面由系统自带的 WebView2 渲染，会多出它的几个进程和约 340 MiB 内存；关掉窗口，它们就全部退出。
+内存是 Windows 的 Private 字节，静置后每 2 秒采一次，取 5 次的中位数；冷启动取 5 轮的中位数。打开窗口时，界面由系统自带的 WebView2 渲染，会多出它的几个进程和约 350 MiB 内存；关掉窗口，它们就全部退出。
 
 </details>
 

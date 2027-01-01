@@ -63,15 +63,15 @@ const HERO: Record<Language, Record<string, string>> = {
 /** 数字取自发布时的预算测量（Release 附带的 test-report），改版本时一起改 README 里的那张表。 */
 const NUMBERS: Record<Language, ReadonlyArray<readonly [string, string, string]>> = {
   zh: [
-    ["16.8", "MiB", "装好之后"],
-    ["7.8", "MiB", "后台空闲内存"],
-    ["144", "ms", "冷启动到可用"],
+    ["19.1", "MiB", "装好之后"],
+    ["11.5", "MiB", "后台空闲内存"],
+    ["127", "ms", "冷启动到可用"],
     ["1", "个进程", "收在后台时"],
   ],
   en: [
-    ["16.8", "MiB", "installed"],
-    ["7.8", "MiB", "idle memory"],
-    ["144", "ms", "cold start to ready"],
+    ["19.1", "MiB", "installed"],
+    ["11.5", "MiB", "idle memory"],
+    ["127", "ms", "cold start to ready"],
     ["1", "process", "in the background"],
   ],
 };
