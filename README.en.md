@@ -137,7 +137,7 @@ The full threat model is in the [security model](./docs/security-model.md).
 
 ATM's own planning, handoffs and acceptance all run through ATM. Real counts from the maintainer's computer, as of 2027-01-01:
 
-|                    | ATM itself | All 44 projects |
+|                    | ATM itself | All 45 projects |
 | ------------------ | ---------: | --------------: |
 | Tasks              |      1,398 |           5,759 |
 | Completed          |      1,190 |           5,021 |
