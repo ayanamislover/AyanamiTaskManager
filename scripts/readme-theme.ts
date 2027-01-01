@@ -54,26 +54,49 @@ body {
 }
 `;
 
-/** 把页面上的一张 PNG 转成 WebP 存盘（浏览器自己会编码，不为这个多装一个图像库）。`radius` 给了就裁成圆角。 */
-export async function saveWebp(page: Page, png: Buffer, path: string, radius = 0): Promise<void> {
+/** 并排几张图之间的空隙（图上的像素）。 */
+const GAP = 48;
+
+/**
+ * 把 PNG 转成 WebP 存盘（浏览器自己会编码，不为这个多装一个图像库）。给了 `radius` 就裁成圆角。
+ * 给几张就并排拼成一张，总宽不变：README 里并排放两个 `<img>` 没法和上面的大图对齐边缘。
+ */
+export async function saveWebp(
+  page: Page,
+  pngs: Buffer | Buffer[],
+  path: string,
+  radius = 0,
+): Promise<void> {
+  const sources = [pngs].flat().map((png) => `data:image/png;base64,${png.toString("base64")}`);
   const url = await page.evaluate(
-    async ({ source, corner }) => {
-      const image = new Image();
-      image.src = source;
-      await image.decode();
+    async ({ sources, corner, gap }) => {
+      const images = await Promise.all(
+        sources.map(async (source) => {
+          const image = new Image();
+          image.src = source;
+          await image.decode();
+          return image;
+        }),
+      );
+      const { naturalWidth, naturalHeight } = images[0]!;
+      const width = (naturalWidth - gap * (images.length - 1)) / images.length;
+      const height = Math.round((naturalHeight * width) / naturalWidth);
       const canvas = document.createElement("canvas");
-      canvas.width = image.naturalWidth;
-      canvas.height = image.naturalHeight;
+      canvas.width = naturalWidth;
+      canvas.height = height;
       const context = canvas.getContext("2d")!;
+      context.imageSmoothingQuality = "high";
       if (corner > 0) {
         context.beginPath();
-        context.roundRect(0, 0, canvas.width, canvas.height, corner);
+        for (const index of images.keys())
+          context.roundRect(index * (width + gap), 0, width, height, corner);
         context.clip();
       }
-      context.drawImage(image, 0, 0);
+      for (const [index, image] of images.entries())
+        context.drawImage(image, index * (width + gap), 0, width, height);
       return canvas.toDataURL("image/webp", 0.9);
     },
-    { source: `data:image/png;base64,${png.toString("base64")}`, corner: radius },
+    { sources, corner: radius, gap: GAP },
   );
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, Buffer.from(url.slice(url.indexOf(",") + 1), "base64"));

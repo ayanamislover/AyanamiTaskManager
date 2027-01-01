@@ -73,12 +73,8 @@ Ayanami Task Manager (ATM) keeps plans, progress, blockers, decisions and handof
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/overview-en-dark.webp" />
-    <img src="./.github/readme/overview-en-light.webp" alt="The overview: tasks waiting for you, project reminders and recent changes" width="49%" />
-  </picture>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/board-en-dark.webp" />
-    <img src="./.github/readme/board-en-light.webp" alt="The board: tasks in columns by status" width="49%" />
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/views-en-dark.webp" />
+    <img src="./.github/readme/views-en-light.webp" alt="Left: the overview, with tasks waiting for you, project reminders and recent changes. Right: the board, with tasks in columns by status" width="100%" />
   </picture>
   <p><sub>Anything that needs your reply, is blocked or waits for acceptance is on the overview. Reply right there, and the agent sees it next time it starts. Sample data shown.</sub></p>
 </div>

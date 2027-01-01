@@ -124,26 +124,23 @@ async function shoot(language: Language): Promise<void> {
       });
       await context.addInitScript(`window.localStorage.setItem("atm.theme", "${theme}")`);
       const page = await context.newPage();
-      const shot = async (name: string) => {
+      const shot = async () => {
         // 鼠标移开：悬停态不该进截图。
         await page.mouse.move(0, 0);
         await page.waitForTimeout(1_500);
-        await saveWebp(
-          page,
-          await page.screenshot(),
-          resolve(assets, `${name}-${language}-${theme}.webp`),
-          CORNER * SCALE,
-        );
+        return await page.screenshot();
       };
+      const save = (name: string, pngs: Buffer | Buffer[]) =>
+        saveWebp(page, pngs, resolve(assets, `${name}-${language}-${theme}.webp`), CORNER * SCALE);
       await page.goto(`${UI}/#overview`);
       await page.waitForSelector(".atm-sidebar");
-      await shot("overview");
+      const overview = await shot();
       // 走用户的真实路径：点侧栏。直接改 hash 不会重新路由。
       await page.locator(".atm-sidebar").getByRole("button", { name: copy.project }).click();
-      await shot("project");
+      await save("project", await shot());
       await page.getByRole("tab", { name: copy.board }).click();
       await page.getByRole("tab", { name: copy.board }).scrollIntoViewIfNeeded();
-      await shot("board");
+      await save("views", [overview, await shot()]);
       await context.close();
     }
   } finally {
@@ -212,4 +209,6 @@ async function run(language: Language, target: string): Promise<void> {
 
 const target = buildE2eBinaries(workspace);
 for (const language of LANGUAGES) await run(language, target);
-process.stdout.write(`wrote overview, project and board screenshots to ${README_ASSETS}\n`);
+process.stdout.write(
+  `wrote project and views (overview + board) screenshots to ${README_ASSETS}\n`,
+);

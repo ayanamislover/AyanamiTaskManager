@@ -72,12 +72,8 @@ Agent 写代码不难，难的是**换一次 Session 就忘了项目做到哪了
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/overview-zh-dark.webp" />
-    <img src="./.github/readme/overview-zh-light.webp" alt="总览页：等你处理的任务、项目提醒和最近变化" width="49%" />
-  </picture>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/board-zh-dark.webp" />
-    <img src="./.github/readme/board-zh-light.webp" alt="看板：任务按状态分列" width="49%" />
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/views-zh-dark.webp" />
+    <img src="./.github/readme/views-zh-light.webp" alt="左：总览页，等你处理的任务、项目提醒和最近变化；右：看板，任务按状态分列" width="100%" />
   </picture>
   <p><sub>等你回复、受阻、待验收的都排在总览上，直接写回复，Agent 下次开工就能看到。图中是示例数据。</sub></p>
 </div>
