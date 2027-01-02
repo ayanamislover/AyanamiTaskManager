@@ -9,12 +9,19 @@ import { assertReleaseChecklistIsDynamic as assertDynamicChecklistContent } from
  */
 export const VERSIONED_FILES = ["package.json", "docs/user-guide.md"] as const;
 
+/** 版本号在每个文件里所在的整处文字。只换这一处：依赖的版本号里也可能含有同一串数字，按子串替换会一起改掉。 */
+const SITES: Record<(typeof VERSIONED_FILES)[number], (version: string) => string> = {
+  "package.json": (version) => `"version": "${version}"`,
+  "docs/user-guide.md": (version) => `（当前版本 ${version}）`,
+};
+
 export function bumpVersion(root: string, from: string, to: string): string[] {
   const changed: string[] = [];
   for (const file of VERSIONED_FILES) {
     const path = join(root, file);
     const before = readFileSync(path, "utf8");
-    const after = before.split(from).join(to);
+    const site = SITES[file];
+    const after = before.replace(site(from), () => site(to));
     if (after === before) continue;
     writeFileSync(path, after, "utf8");
     changed.push(file);

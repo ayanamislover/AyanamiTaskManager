@@ -54,13 +54,21 @@ describe("版本号站点清单", () => {
     const outside = "packages/client/src/index.ts";
     const scratch = mkdtempSync(join(root, "output", "version-bump-test-"));
     try {
-      for (const file of [...VERSIONED_FILES, outside]) {
+      // 后两个依赖版本一个含有同一串数字、一个整个相同：升版不许碰它们，否则和锁文件对不上，CI 装不了依赖。
+      const sites = (version: string): Record<string, string> => ({
+        "package.json": `{\n  "version": "${version}",\n  "a": "28.8.8",\n  "b": "8.8.8"\n}\n`,
+        "docs/user-guide.md": `（当前版本 ${version}）\n`,
+      });
+      for (const [file, text] of Object.entries({
+        ...sites("8.8.8"),
+        [outside]: 'version: "8.8.8"\n',
+      })) {
         mkdirSync(join(scratch, file, ".."), { recursive: true });
-        writeFileSync(join(scratch, file), `version: "8.8.8"\n`, "utf8");
+        writeFileSync(join(scratch, file), text, "utf8");
       }
       expect(bumpVersion(scratch, "8.8.8", "9.9.9").sort()).toEqual([...VERSIONED_FILES].sort());
       for (const file of VERSIONED_FILES)
-        expect(readFileSync(join(scratch, file), "utf8"), file).toBe('version: "9.9.9"\n');
+        expect(readFileSync(join(scratch, file), "utf8"), file).toBe(sites("9.9.9")[file]);
       expect(readFileSync(join(scratch, outside), "utf8")).toContain('"8.8.8"');
       const line = `${outside}:1:version: "8.8.8"`;
       expect(findVersionLeftovers("8.8.8", () => ({ status: 0, stdout: `${line}\n` }))).toEqual([
