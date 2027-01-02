@@ -156,11 +156,12 @@ pub fn claude_arguments(
     Ok(args)
 }
 
-/// 要起的程序，与原样拼在它后面的参数串（`CreateProcessW` 的整行命令行是两者之和）。
+/// 要起的程序与它的参数：`CreateProcessW` 要拼好的一整行（程序 + `raw_args`），别的系统要数组。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchCommand {
     pub program: PathBuf,
     pub raw_args: String,
+    pub args: Vec<String>,
 }
 
 impl LaunchCommand {
@@ -248,6 +249,7 @@ pub fn launch_command(
         return Ok(LaunchCommand {
             program: shell,
             raw_args: format!("/d /s /c \"{line}\""),
+            args: args.to_vec(),
         });
     }
     if matches!(extension.as_deref(), Some("js" | "mjs" | "cjs")) {
@@ -259,6 +261,7 @@ pub fn launch_command(
     Ok(LaunchCommand {
         program: claude.to_path_buf(),
         raw_args: raw_args.join(" "),
+        args: args.to_vec(),
     })
 }
 

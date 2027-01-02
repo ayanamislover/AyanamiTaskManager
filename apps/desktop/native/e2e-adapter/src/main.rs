@@ -139,7 +139,7 @@ fn main() {
                     .filter(|p| !p.is_empty())
                     .map(std::path::PathBuf::from)
             }),
-            transport: transport.clone(),
+            transport: Some(transport.clone()),
             log: Arc::new(StderrLog),
             base_env: std::env::vars_os().collect(),
             comspec: std::env::var_os("ComSpec").map(std::path::PathBuf::from),

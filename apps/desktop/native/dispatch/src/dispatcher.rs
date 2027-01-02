@@ -47,8 +47,8 @@ pub const IDENTITY_MISS_LIMIT: u32 = 3;
 /// 接管的会话多久重核一次 PID + 出生标识（2.x `TRACK_INTERVAL_MS = 5000`）。宿主把它作为 [`Options::poll`] 传入，
 /// 用例传更短的间隔。
 pub const TRACK_INTERVAL: Duration = Duration::from_secs(5);
-/// 可以派单的任务状态：还没人开工的。
-const DISPATCHABLE: &[&str] = &["READY", "BACKLOG"];
+/// 可以派单的任务状态：还没人开工的，和做到一半、现在没人领着的（别的电脑交过来的就是这样）。有没有人领着另查。
+const DISPATCHABLE: &[&str] = &["READY", "BACKLOG", "IN_PROGRESS"];
 /// 关闭时等在途步骤的间隔。
 const LIFETIME_TICK: Duration = Duration::from_millis(25);
 
@@ -159,7 +159,7 @@ fn iso(ms: i64) -> String {
 pub fn task_blocker(task: &TargetTask, now: i64) -> Option<String> {
     if !DISPATCHABLE.contains(&task.status.as_str()) {
         return Some(format!(
-            "任务状态是 {}，只有 READY 或 BACKLOG 的任务可以交给 Claude",
+            "任务状态是 {}，只有 READY、BACKLOG 或没人领着的 IN_PROGRESS 任务可以交给 Claude",
             task.status
         ));
     }
@@ -176,7 +176,8 @@ pub fn task_blocker(task: &TargetTask, now: i64) -> Option<String> {
             .as_deref()
             .and_then(Timestamp::parse)
             .map(Timestamp::millis);
-        if lease.is_none_or(|l| l > now) {
+        // 进行中的只要还挂着会话就不派，租约过期也不行：埋头写代码的会话不续租，别的电脑续的租这边也看不到。
+        if task.status == "IN_PROGRESS" || lease.is_none_or(|l| l > now) {
             return Some(format!("任务已被会话 {session} 领取"));
         }
     }
@@ -1021,7 +1022,7 @@ impl Inner {
         let Some(cwd) = target.paths.iter().find(|p| Path::new(p).is_dir()).cloned() else {
             let message = if target.paths.is_empty() {
                 format!(
-                    "项目 {} 没有绑定工作目录，Claude 不知道在哪里干活：请先在 ATM 里给项目绑定目录",
+                    "项目 {} 在这台电脑上没有绑定工作目录，Claude 不知道在哪里干活：先在这台电脑的仓库里让 Agent 开工一次（atm_begin），目录就登记上了",
                     target.code
                 )
             } else {
@@ -1574,17 +1575,28 @@ mod tests {
     }
 
     #[test]
-    fn only_unclaimed_ready_or_backlog_tasks_can_be_dispatched() {
+    fn only_unclaimed_open_tasks_can_be_dispatched() {
         let now = Timestamp::parse("2026-10-10T00:00:00.000Z")
             .unwrap()
             .millis();
         assert_eq!(task_blocker(&task("READY", None, None), now), None);
         assert_eq!(task_blocker(&task("BACKLOG", None, None), now), None);
-        assert!(
-            task_blocker(&task("IN_PROGRESS", None, None), now)
-                .unwrap()
-                .contains("IN_PROGRESS")
-        );
+        // 做到一半交过来的：没人领着就行，有人在做就不行。
+        assert_eq!(task_blocker(&task("IN_PROGRESS", None, None), now), None);
+        for lease in [None, Some("2026-10-09T00:00:00.000Z")] {
+            assert!(
+                task_blocker(&task("IN_PROGRESS", Some("S1"), lease), now)
+                    .unwrap()
+                    .contains("S1")
+            );
+        }
+        for status in ["BLOCKED", "WAITING_USER", "REVIEW", "DONE", "CANCELLED"] {
+            assert!(
+                task_blocker(&task(status, None, None), now)
+                    .unwrap()
+                    .contains(status)
+            );
+        }
         assert!(
             task_blocker(&task("READY", Some("S1"), None), now)
                 .unwrap()

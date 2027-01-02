@@ -8,7 +8,7 @@ export const vault: Messages<typeof zh> = {
   loadFailed: "Couldn't read the secret vault, so it can't be shown.",
   unavailable: "The secret vault isn't available right now",
   unavailableTip:
-    "Secrets open only for this Windows account on this computer. After reinstalling Windows or switching accounts, enter them again from the copy you keep elsewhere. The vault never falls back to plain text, and nothing changes until it's fixed.",
+    "Secrets open only with the key kept on this computer. After reinstalling the system or switching accounts, enter them again from the copy you keep elsewhere. The vault never falls back to plain text, and nothing changes until it's fixed.",
   tabs: { items: "Secrets", access: "Project access" },
   editor: {
     create: "New secret",

@@ -19,6 +19,11 @@ pub fn copyable(value: &SecretBytes) -> bool {
     !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
 }
 
+#[cfg(target_os = "macos")]
+#[path = "clipboard_macos.rs"]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::SystemClipboard;
 #[cfg(windows)]
 pub use win::SystemClipboard;
 

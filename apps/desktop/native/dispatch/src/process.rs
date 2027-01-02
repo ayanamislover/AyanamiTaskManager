@@ -1,4 +1,6 @@
-//! 会话进程（2.x `process.ts`、`process-identity.ts`、`launch.ts` 的 `spawnSession`），都直接调 Windows：
+//! 会话进程（2.x `process.ts`、`process-identity.ts`、`launch.ts` 的 `spawnSession`），都直接调系统。
+//!
+//! Windows：
 //!
 //! - **拉起**：`CreateProcessW`，`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`、`SW_HIDE`：会话有自己的、没有窗口的
 //!   控制台，它再起的控制台程序（`claude.cmd` 经 cmd 起的 node、git 等）都继承这个控制台、不弹窗。不用
@@ -10,6 +12,12 @@
 //!   给人看的文案按 OEM 代码页解码）。按 PID 结束之前，调用方必须持有这个进程（本宿主起的 [`Child`]，或接管的会话
 //!   经 [`Probe::hold`] 打开的 [`Held`]）：只要进程对象还有句柄，系统就不会把这个 PID 分给别的进程，核对身份与结束
 //!   之间 PID 不会换主。
+//!
+//! macOS：
+//!
+//! - **拉起**：自成一个会话（`setsid`），宿主退出后照常跑完；继承来的信号屏蔽清空。
+//! - **出生标识**：`macos:<刻度>`，系统记下的出生时刻（`atm_install_state::procs`）。
+//! - **结束进程树**：按父子关系收齐再强制结束，跳过 ATM 自己。
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -38,7 +46,8 @@ pub trait Probe: Send + Sync {
     fn identity(&self, pid: u32) -> Option<String>;
     /// 结束进程树。调用方要持有这个进程（见模块说明），否则 PID 可能已经换了主。
     fn kill_tree(&self, pid: u32) -> KillResult;
-    /// 打开这个 PID 并持有：返回值活着期间句柄不关，PID 不会被系统回收再分配。
+    /// 打开这个 PID 并持有：Windows 上返回值活着期间句柄不关，PID 不会被系统回收再分配；macOS 占不住 PID，每次用都重新
+    /// 核对出生时刻。
     fn hold(&self, pid: u32) -> Hold<'_>;
 }
 
@@ -155,6 +164,20 @@ pub fn system32(name: &str) -> PathBuf {
 fn clip(text: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     crate::outcome::truncate(&flat, 200)
+}
+
+/// 会话的两份日志（stdout、stderr），目录不在就建。
+fn open_logs(request: &SpawnRequest<'_>) -> std::io::Result<(std::fs::File, std::fs::File)> {
+    if let Some(dir) = request.stdout_log.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let open = |path: &Path| {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+    };
+    Ok((open(request.stdout_log)?, open(request.stderr_log)?))
 }
 
 /// 本机的真实实现。
@@ -404,13 +427,6 @@ mod imp {
         }
     }
 
-    fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
-        std::fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(path)
-    }
-
     fn env_block(env: &[(OsString, OsString)]) -> Vec<u16> {
         let mut block = Vec::new();
         for (k, v) in env {
@@ -428,11 +444,7 @@ mod imp {
 
     impl Spawner for Native {
         fn spawn(&self, request: &SpawnRequest<'_>) -> std::io::Result<Box<dyn Child>> {
-            if let Some(dir) = request.stdout_log.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let stdout = open_log(request.stdout_log)?;
-            let stderr = open_log(request.stderr_log)?;
+            let (stdout, stderr) = open_logs(request)?;
             let (mut read, mut write): (HANDLE, HANDLE) =
                 (std::ptr::null_mut(), std::ptr::null_mut());
             let sa = SECURITY_ATTRIBUTES {
@@ -585,27 +597,244 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::*;
+    use atm_install_state::procs;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::{Command, Stdio};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
 
-    const UNSUPPORTED: &str = "ATM 在 macOS 上还不能自己拉起会话：请在终端里打开 Claude Code 或 Codex，让它接着做这个任务";
+    /// 多久看一次会话退出了没有。
+    const WAIT_TICK: Duration = Duration::from_millis(100);
+    /// 强制结束之后等它真的没了，至多多久。
+    const KILL_WAIT: Duration = Duration::from_secs(5);
+
+    fn mark(created: u64) -> String {
+        format!("macos:{created}")
+    }
+
+    /// 某一刻的那个进程：PID 换了主，出生时刻就对不上。
+    struct NativeHeld {
+        pid: u32,
+        created: u64,
+    }
+
+    impl Held for NativeHeld {
+        fn alive(&self) -> bool {
+            procs::find(self.pid).is_some_and(|p| p.created == self.created)
+        }
+        fn identity(&self) -> Option<String> {
+            self.alive().then(|| mark(self.created))
+        }
+    }
+
+    fn signal(pid: u32, signal: i32) {
+        // 0 与负数是进程组，不是进程。
+        if let Some(pid) = i32::try_from(pid).ok().filter(|pid| *pid > 0) {
+            // SAFETY: 只是发信号。
+            unsafe { libc::kill(pid, signal) };
+        }
+    }
+
+    /// 是不是自己那个进程组的组长，而且本进程不在这个组里。
+    fn leads_its_own_group(pid: u32) -> bool {
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: 只查询。
+        unsafe { libc::getpgid(pid) == pid && libc::getpgrp() != pid }
+    }
+
+    fn children(pid: u32) -> Vec<u32> {
+        let Ok(pid) = i32::try_from(pid) else {
+            return Vec::new();
+        };
+        let mut room = 256usize;
+        loop {
+            let mut pids = vec![0i32; room];
+            let size = (room * std::mem::size_of::<i32>()) as i32;
+            // SAFETY: 缓冲区长度如实给出；没写到的格子保持 0。
+            unsafe { libc::proc_listchildpids(pid, pids.as_mut_ptr().cast(), size) };
+            let found: Vec<u32> = pids
+                .into_iter()
+                .filter_map(|p| u32::try_from(p).ok().filter(|p| *p > 0))
+                .collect();
+            if found.len() < room {
+                return found;
+            }
+            room *= 2;
+        }
+    }
+
+    /// `root` 与它的全部子孙，从上往下；跳过 `own` 和它下面的。`visit` 交出一个进程的子进程。
+    pub(super) fn tree(root: u32, own: u32, mut visit: impl FnMut(u32) -> Vec<u32>) -> Vec<u32> {
+        let mut all = vec![root];
+        let mut next = 0;
+        while let Some(pid) = all.get(next).copied() {
+            next += 1;
+            for child in visit(pid) {
+                if child != own && !all.contains(&child) {
+                    all.push(child);
+                }
+            }
+        }
+        all
+    }
 
     impl Probe for Native {
-        fn is_alive(&self, _pid: u32) -> bool {
-            false
+        /// 别的用户的进程查不到，算不在：会话都以本人身份跑，那个 PID 一定换了主。
+        fn is_alive(&self, pid: u32) -> bool {
+            procs::find(pid).is_some()
         }
-        fn identity(&self, _pid: u32) -> Option<String> {
-            None
+
+        fn identity(&self, pid: u32) -> Option<String> {
+            procs::find(pid).map(|p| mark(p.created))
         }
-        fn kill_tree(&self, _pid: u32) -> KillResult {
-            KillResult::Failed(UNSUPPORTED.into())
+
+        /// 按父子关系收，不按进程组：会话里跑的命令自成一组。ATM 自己可能就在这棵树里（它退出过，又被会话里的
+        /// atm-mcp 叫醒），要跳过。
+        fn kill_tree(&self, pid: u32) -> KillResult {
+            let Some(root) = procs::find(pid) else {
+                return KillResult::Gone;
+            };
+            let whole_group = leads_its_own_group(pid);
+            // 先停住再数它的子进程：停住的不会再生出新的来。父进程一死，子进程就改挂到 launchd 下，所以数完才结束。
+            let all = tree(pid, std::process::id(), |pid| {
+                signal(pid, libc::SIGSTOP);
+                children(pid)
+            });
+            for pid in all {
+                signal(pid, libc::SIGKILL);
+            }
+            if whole_group {
+                // 父进程早已退出、仍在会话这一组里的。
+                // SAFETY: 只是发信号；上面确认过这一组是会话自己的。
+                unsafe { libc::killpg(pid as i32, libc::SIGKILL) };
+            }
+            let held = NativeHeld {
+                pid,
+                created: root.created,
+            };
+            let until = Instant::now() + KILL_WAIT;
+            while held.alive() {
+                if Instant::now() >= until {
+                    return KillResult::Failed("发了强制结束，进程还在".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            KillResult::Killed
         }
-        fn hold(&self, _pid: u32) -> Hold<'_> {
-            Hold::Gone
+
+        /// macOS 占不住别人的 PID：返回值只记下此刻是哪一个，每次用都重新核对。核对与结束之间隔几微秒。
+        fn hold(&self, pid: u32) -> Hold<'_> {
+            procs::find(pid).map_or(Hold::Gone, |p| {
+                Hold::Held(Box::new(NativeHeld {
+                    pid,
+                    created: p.created,
+                }))
+            })
+        }
+    }
+
+    struct NativeChild {
+        pid: u32,
+        identity: Option<String>,
+        process: Mutex<std::process::Child>,
+        abandoned: AtomicBool,
+    }
+
+    impl NativeChild {
+        /// 退出码；被信号结束的照 shell 的习惯是 128 加信号号。还在跑是 `None`。
+        fn exited(&self) -> Option<i64> {
+            let mut process = self.process.lock().unwrap_or_else(|e| e.into_inner());
+            match process.try_wait() {
+                Ok(None) => None,
+                Ok(Some(status)) => Some(i64::from(
+                    status
+                        .code()
+                        .or_else(|| status.signal().map(|signal| 128 + signal))
+                        .unwrap_or(1),
+                )),
+                // 已经不归本进程等了：结局由日志判断。
+                Err(_) => Some(1),
+            }
+        }
+    }
+
+    impl Child for NativeChild {
+        fn pid(&self) -> u32 {
+            self.pid
+        }
+        fn identity(&self) -> Option<String> {
+            self.identity.clone()
+        }
+        fn running(&self) -> bool {
+            self.exited().is_none()
+        }
+        fn wait(&self, timeout: Option<Duration>) -> Option<i64> {
+            let until = timeout.map(|t| Instant::now() + t);
+            loop {
+                if self.abandoned.load(Ordering::SeqCst) {
+                    return None;
+                }
+                if let Some(code) = self.exited() {
+                    return Some(code);
+                }
+                if until.is_some_and(|until| Instant::now() >= until) {
+                    return None;
+                }
+                std::thread::sleep(WAIT_TICK);
+            }
+        }
+        fn abandon(&self) {
+            self.abandoned.store(true, Ordering::SeqCst);
         }
     }
 
     impl Spawner for Native {
-        fn spawn(&self, _request: &SpawnRequest<'_>) -> std::io::Result<Box<dyn Child>> {
-            Err(std::io::Error::other(UNSUPPORTED))
+        fn spawn(&self, request: &SpawnRequest<'_>) -> std::io::Result<Box<dyn Child>> {
+            let (stdout, stderr) = open_logs(request)?;
+            let mut command = Command::new(&request.command.program);
+            command
+                .args(&request.command.args)
+                .env_clear()
+                .envs(request.env.iter().map(|(k, v)| (k, v)))
+                .current_dir(request.cwd)
+                .stdin(Stdio::piped())
+                .stdout(stdout)
+                .stderr(stderr);
+            // 自成一个会话：宿主退出时 launchd 会收走宿主那一组里剩下的进程。
+            // 放开信号：宿主屏蔽了 SIGTERM 等几个（改由一个线程收），子进程会继承，会话和它起的命令就收不到结束信号。
+            // SAFETY: fork 之后、exec 之前只调这两个可以安全调用的系统函数，不分配内存、不碰锁。
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    let mut none: libc::sigset_t = std::mem::zeroed();
+                    libc::sigemptyset(&mut none);
+                    match libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) {
+                        0 => Ok(()),
+                        code => Err(std::io::Error::from_raw_os_error(code)),
+                    }
+                });
+            }
+            let mut process = command.spawn()?;
+            let pid = process.id();
+            let identity = procs::find(pid).map(|p| mark(p.created));
+            if let Some(mut stdin) = process.stdin.take() {
+                // 另起线程写：会话还没开始读时，写满管道会卡住派单器。写不进去说明会话已经退出，退出码与日志会说明原因。
+                let prompt = request.stdin.to_vec();
+                std::thread::spawn(move || {
+                    let _ = std::io::Write::write_all(&mut stdin, &prompt);
+                });
+            }
+            Ok(Box::new(NativeChild {
+                pid,
+                identity,
+                process: Mutex::new(process),
+                abandoned: AtomicBool::new(false),
+            }))
         }
     }
 }
@@ -693,21 +922,142 @@ mod tests {
         assert_eq!(imp::oem(b""), "");
     }
 
-    /// 起不了会话要说清楚：派单与评审把这句话原样给用户。
+    /// 用例起的会话：`/bin/sh -c <script>`，日志放在构建目录下。
+    #[cfg(not(windows))]
+    fn sh(name: &str, script: &str, stdin: &[u8]) -> (Box<dyn Child>, PathBuf) {
+        let dir = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../target"))
+            .join("dispatch-process-tests")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = ["-c", script, "sh", "带 空格 的参数", "$HOME"].map(str::to_owned);
+        let command = crate::launch::launch_command(Path::new("/bin/sh"), &args, None).unwrap();
+        let log = dir.join("logs").join("out.log");
+        let child = Native
+            .spawn(&SpawnRequest {
+                command: &command,
+                cwd: &dir,
+                env: &[("PATH".into(), "/usr/bin:/bin".into())],
+                stdout_log: &log,
+                stderr_log: &dir.join("logs").join("err.log"),
+                stdin,
+            })
+            .unwrap();
+        (child, log)
+    }
+
+    /// 会话写出来的那几个 PID。
+    #[cfg(not(windows))]
+    fn pids(log: &Path, count: usize) -> Vec<u32> {
+        for _ in 0..250 {
+            let text = std::fs::read_to_string(log).unwrap_or_default();
+            let pids: Vec<u32> = text.lines().filter_map(|l| l.trim().parse().ok()).collect();
+            if pids.len() == count && text.ends_with('\n') {
+                return pids;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!(
+            "the session wrote no pids: {:?}",
+            std::fs::read_to_string(log)
+        );
+    }
+
     #[cfg(not(windows))]
     #[test]
-    fn starting_a_session_says_plainly_that_it_is_not_supported() {
-        let command = crate::launch::launch_command(Path::new("/usr/bin/true"), &[], None).unwrap();
-        let refused = Native.spawn(&SpawnRequest {
-            command: &command,
-            cwd: Path::new("/"),
-            env: &[],
-            stdout_log: Path::new("/dev/null"),
-            stderr_log: Path::new("/dev/null"),
-            stdin: b"",
-        });
-        let why = refused.err().unwrap().to_string();
-        assert!(why.contains("macOS") && why.contains("终端"), "{why}");
+    fn a_session_gets_its_arguments_its_prompt_and_reports_its_exit_code() {
+        // 比管道大得多，而且它先不读：派单器不能卡住。
+        let prompt = "提示词".repeat(60_000);
+        let started = std::time::Instant::now();
+        let (child, log) = sh(
+            "arguments",
+            "sleep 0.3; printf '%s|%s|' \"$1\" \"$2\"; wc -c; exit 7",
+            prompt.as_bytes(),
+        );
+        assert!(started.elapsed() < Duration::from_millis(250));
+        assert!(child.running());
+        assert_eq!(child.identity(), Native.identity(child.pid()));
+        assert_eq!(child.wait(Some(Duration::from_millis(1))), None);
+        assert_eq!(child.wait(Some(Duration::from_secs(20))), Some(7));
+        assert!(!child.running());
+        let out = std::fs::read_to_string(log).unwrap();
+        let (text, read) = out.rsplit_once('|').unwrap();
+        assert_eq!(text, "带 空格 的参数|$HOME");
+        assert_eq!(read.trim(), prompt.len().to_string());
+        assert_eq!(Native.identity(child.pid()), None);
+        assert_eq!(Native.kill_tree(child.pid()), KillResult::Gone);
+    }
+
+    /// 宿主屏蔽着 SIGTERM（`host-mac/src/instance.rs`）：会话照样收得到，而且不在宿主那一组里。
+    #[cfg(not(windows))]
+    #[test]
+    fn a_session_can_be_terminated_and_does_not_belong_to_the_host() {
+        std::thread::spawn(|| {
+            // SAFETY: 集合先初始化；只改这个线程的屏蔽。
+            unsafe {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, libc::SIGTERM);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+            }
+            let (child, _) = sh("signals", "exec sleep 30", b"");
+            let pid = child.pid() as i32;
+            // SAFETY: 只查询与发信号，对象是上面起的那一个。
+            unsafe {
+                assert_eq!((libc::getpgid(pid), libc::getsid(pid)), (pid, pid));
+                libc::kill(pid, libc::SIGTERM);
+            }
+            let code = child.wait(Some(Duration::from_secs(5)));
+            Native.kill_tree(child.pid());
+            assert_eq!(code, Some(128 + i64::from(libc::SIGTERM)));
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// 会话里跑的命令自成一组（`set -m`），它的父进程也还在：一次取消全部结束，别的进程不受影响。
+    #[cfg(not(windows))]
+    #[test]
+    fn cancelling_ends_commands_in_their_own_group_too() {
+        let (other, _) = sh("bystander", "exec sleep 30", b"");
+        let (child, log) = sh(
+            "tree",
+            "set -m; /bin/sh -c 'sleep 30 & echo $!; echo $$; wait' & wait",
+            b"",
+        );
+        let below = pids(&log, 2);
+        for pid in &below {
+            // SAFETY: 只查询。
+            let group = unsafe { libc::getpgid(*pid as i32) };
+            assert_ne!(group, child.pid() as i32, "the command has its own group");
+        }
+        assert_eq!(Native.kill_tree(child.pid()), KillResult::Killed);
+        assert_eq!(child.wait(Some(Duration::from_secs(5))), Some(128 + 9));
+        for _ in 0..100 {
+            if below.iter().all(|pid| !Native.is_alive(*pid)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(below.iter().all(|pid| !Native.is_alive(*pid)), "{below:?}");
+        assert!(other.running());
+        assert_eq!(Native.kill_tree(other.pid()), KillResult::Killed);
+    }
+
+    /// 会话把 ATM 叫醒过：ATM 是它的子孙，取消时不能连自己和自己起的别的会话一起结束。
+    #[cfg(not(windows))]
+    #[test]
+    fn cancelling_skips_the_host_itself_and_everything_below_it() {
+        let below = |pid| match pid {
+            1 => vec![2, 3],
+            2 => vec![4, 99],
+            99 => vec![5],
+            4 => vec![1, 6],
+            _ => vec![],
+        };
+        assert_eq!(imp::tree(1, 99, below), [1, 2, 3, 4, 6]);
     }
 
     #[cfg(windows)]

@@ -6,7 +6,7 @@ import { LoadingRows, MutationErrorAlert, SectionLoadError } from "../components
 import { Presence } from "../components/presence.js";
 import type { Notify } from "../contracts.js";
 import { useI18n } from "../i18n/index.js";
-import { InfoTip, Switch, useHasVault, VAULT_ACCESS_KEY, VAULT_QUERY_KEY } from "./vault-parts.js";
+import { InfoTip, Switch, VAULT_ACCESS_KEY, VAULT_QUERY_KEY } from "./vault-parts.js";
 import { applyVaultChoice, usableItems, VaultScopeModal, type VaultChoice } from "./vault-scope.js";
 
 type Project = { code: string; name: string };
@@ -93,9 +93,8 @@ export function ProjectVaultAccess({
 }) {
   const t = useI18n().t.vault;
   const vault = useVaultAccess(client, notify);
-  // 宿主没有密钥库、或还没读到：不画一个状态不明的开关。
-  const hasVault = useHasVault(client);
-  if (!hasVault || !vault.access.data) return null;
+  // 还没读到：不画一个状态不明的开关。
+  if (!vault.access.data) return null;
   const row = vault.row(project.code);
   const on = row?.enabled ?? false;
   return (

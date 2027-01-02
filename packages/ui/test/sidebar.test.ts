@@ -25,7 +25,6 @@ function renderSidebar(
   route: Parameters<typeof Sidebar>[0]["route"],
   projects: RegisteredProject[] = [],
   brandLogoSrc?: string,
-  vault?: boolean,
 ): string {
   return renderToStaticMarkup(
     createElement(Sidebar, {
@@ -33,7 +32,6 @@ function renderSidebar(
       setRoute: vi.fn(),
       projects,
       brandLogoSrc,
-      ...(vault === undefined ? {} : { vault }),
     }),
   );
 }
@@ -105,13 +103,6 @@ describe("Sidebar", () => {
     const css = readFileSync(join(process.cwd(), "packages/ui/src/styles/shell.css"), "utf8");
     expect(css).toMatch(/\.atm-sidebar-project-list\s*\{[^}]*overflow-y: auto/su);
     expect(css).toMatch(/\.atm-sidebar\s*\{[^}]*overflow: hidden/su);
-  });
-
-  it("宿主没有密钥库时（Mac）工作区里不列它", () => {
-    expect(renderSidebar("timeline")).toContain("<span>密钥库</span>");
-    const without = renderSidebar("timeline", [], undefined, false);
-    expect(without).not.toContain("密钥库");
-    expect(without).toContain("<span>知识库</span>");
   });
 
   it("保持品牌 logo 与 fallback 行为", () => {

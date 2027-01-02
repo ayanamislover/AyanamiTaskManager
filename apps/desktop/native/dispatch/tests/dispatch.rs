@@ -1,8 +1,6 @@
 //! 派单器（2.x `test/dispatcher.test.ts`、`cancel.test.ts`、`closing.test.ts`、`auth.test.ts`）：用例真的拉起
 //! `atm-fake-claude.exe`，核对参数、stdin、工作目录、日志、环境剥离、结局、并发、取消与关闭。
 
-#![cfg(windows)]
-
 mod support;
 
 use std::path::Path;
@@ -55,18 +53,19 @@ fn every_refusal_has_its_own_code() {
         "DISPATCH_TASK_NOT_FOUND"
     );
     w.sql(
-        "UPDATE work_items SET status = 'IN_PROGRESS' WHERE local_no = 1 AND project_id = 'P1'",
+        "UPDATE work_items SET status = 'BLOCKED' WHERE local_no = 1 AND project_id = 'P1'",
         &[],
     );
     let e = d.enqueue(&user(), &desktop(&key)).unwrap_err();
     assert_eq!(code(e.clone()), "DISPATCH_TASK_NOT_READY");
-    assert!(e.message().contains("IN_PROGRESS"));
+    assert!(e.message().contains("BLOCKED"));
     w.sql(
-        "UPDATE work_items SET status = 'READY', claimed_by_session_id = 'S-OTHER', claim_lease_until = '2999-01-01T00:00:00.000Z' WHERE local_no = 1 AND project_id = 'P1'",
+        "UPDATE work_items SET status = 'IN_PROGRESS', claimed_by_session_id = 'S-OTHER', claim_lease_until = '2999-01-01T00:00:00.000Z' WHERE local_no = 1 AND project_id = 'P1'",
         &[],
     );
     let e = d.enqueue(&user(), &desktop(&key)).unwrap_err();
     assert!(e.message().contains("S-OTHER"), "{e}");
+    // 做到一半、没人领着了（别的电脑交过来的就是这样）：可以派，往下卡在没有 claude。
     w.sql("UPDATE work_items SET claimed_by_session_id = NULL, claim_lease_until = NULL WHERE project_id = 'P1'", &[]);
     *w.claude.lock().unwrap() = None;
     assert_eq!(
@@ -162,9 +161,11 @@ fn a_successful_session_gets_its_arguments_prompt_cwd_logs_and_a_clean_environme
     assert_eq!(dump["env"]["KEEP_DISPATCH_VALUE"], "kept");
     // CREATE_NO_WINDOW：会话有控制台、但控制台没有窗口，它再起的控制台程序继承这个控制台、不弹窗（W8k；
     // DETACHED_PROCESS 时会话没有控制台，claude.cmd 起的 node 会自己开一个可见窗口）。窗口要求隐藏（SW_HIDE = 0）。
-    assert_eq!(dump["console"], true);
-    assert_eq!(dump["consoleWindowVisible"], false);
-    assert_eq!(dump["showWindow"], 0);
+    if cfg!(windows) {
+        assert_eq!(dump["console"], true);
+        assert_eq!(dump["consoleWindowVisible"], false);
+        assert_eq!(dump["showWindow"], 0);
+    }
     // 日志落盘；摘要从 result 行来，按 500 字截断。
     let log = std::fs::read_to_string(w.logs.join(format!("{run}.jsonl"))).unwrap();
     assert!(log.contains("\"type\":\"result\""));

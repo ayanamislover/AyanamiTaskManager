@@ -41,9 +41,12 @@ pub fn options(
     atm_domain::diag::set_sink(Box::new(move |line| crate::log(&diag_root, line)));
     let observe: Arc<dyn Fn(Event) + Send + Sync> =
         Arc::new(move |e| crate::log(&log_root, &format!("runtime: {e:?}")));
-    let mobile = mobile(layout, version);
+    let transport: Arc<dyn atm_sync::transport::Transport> = Arc::new(
+        atm_sync::winhttp::WinHttp::new(format!("AyanamiTaskManager/{version}")),
+    );
+    let mobile = mobile(layout, transport.clone());
     let desk = atm_runtime::entries::Desk {
-        transport: mobile.transport.clone(),
+        transport,
         log: mobile.log.clone(),
         device_name: None,
         listen: None,
@@ -81,7 +84,10 @@ impl atm_sync::host::Log for MobileLog {
 }
 
 /// W7e：手机同步与 Claude 派单。claude 按 Agent 环境找（烟测里是合成的家目录，找不到真的 claude）。
-fn mobile(layout: &Layout, version: &str) -> atm_runtime::entries::Mobile {
+fn mobile(
+    layout: &Layout,
+    transport: Arc<dyn atm_sync::transport::Transport>,
+) -> atm_runtime::entries::Mobile {
     let env = crate::agents::agent_env(layout);
     let reviewer_env = env.clone();
     atm_runtime::entries::Mobile {
@@ -90,9 +96,7 @@ fn mobile(layout: &Layout, version: &str) -> atm_runtime::entries::Mobile {
             atm_runtime::dispatch::reviewer::Engine::Codex => reviewer_env.find_codex_cli(),
             atm_runtime::dispatch::reviewer::Engine::Claude => reviewer_env.find_claude_cli(),
         })),
-        transport: Arc::new(atm_sync::winhttp::WinHttp::new(format!(
-            "AyanamiTaskManager/{version}"
-        ))),
+        transport: Some(transport),
         log: Arc::new(MobileLog(layout.v3_root.clone())),
         base_env: std::env::vars_os().collect(),
         comspec: std::env::var_os("ComSpec").map(std::path::PathBuf::from),

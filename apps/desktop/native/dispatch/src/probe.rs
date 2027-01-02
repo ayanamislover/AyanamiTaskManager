@@ -241,7 +241,7 @@ impl Runner for ProcessRunner {
                 .creation_flags(CREATE_NO_WINDOW);
         }
         #[cfg(not(windows))]
-        c.args(args);
+        c.args(&command.args);
         c.env_clear()
             .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(std::process::Stdio::null())

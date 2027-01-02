@@ -115,7 +115,7 @@ export function createDispatchSurface(request: ClientRequest) {
     getReviewDispatch: () => request<ReviewDispatchView>("GET", "/api/v1/review-dispatch/config"),
     updateReviewDispatch: (patch: ReviewDispatchPatch) =>
       request<ReviewDispatchView>("PUT", "/api/v1/review-dispatch/config", patch),
-    /** 桌面端「交给 Claude」：任务必须是 READY / BACKLOG 且没有有效领取。 */
+    /** 桌面端「交给 Claude」：任务必须是 READY / BACKLOG / IN_PROGRESS，没有有效领取，也没有归别的电脑。 */
     dispatchTask: (projectCode: string, taskKey: string) =>
       request<DispatchRunView>(
         "POST",

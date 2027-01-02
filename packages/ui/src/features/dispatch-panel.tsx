@@ -11,6 +11,7 @@ import { useDialogs } from "../components/atm-dialogs.js";
 import { AtmSelect } from "../components/atm-select.js";
 import { LoadingRows, MutationErrorAlert, SectionLoadError } from "../components/async-state.js";
 import type { DesktopBridge, Notify } from "../contracts.js";
+import { isMac } from "../hooks/platform.js";
 import { useI18n } from "../i18n/index.js";
 import {
   CLAUDE_LOGIN_COMMAND,
@@ -205,13 +206,16 @@ function DispatchSettings({
               <code>{CLAUDE_LOGIN_COMMAND}</code>
               {t.login.line.after}
             </p>
-            <p className="atm-claude-login-alt">
-              {t.login.token.before}
-              <code>{CLAUDE_TOKEN_COMMAND}</code>
-              {t.login.token.middle}
-              <code>{CLAUDE_TOKEN_VARIABLE}</code>
-              {t.login.token.after}
-            </p>
+            {/* Mac 的图形程序读不到 shell 里设的环境变量：照这一段做了也不生效。 */}
+            {isMac() ? null : (
+              <p className="atm-claude-login-alt">
+                {t.login.token.before}
+                <code>{CLAUDE_TOKEN_COMMAND}</code>
+                {t.login.token.middle}
+                <code>{CLAUDE_TOKEN_VARIABLE}</code>
+                {t.login.token.after}
+              </p>
+            )}
           </div>
           <button className="atm-button" type="button" onClick={() => void copyLoginCommand()}>
             {t.login.copy}

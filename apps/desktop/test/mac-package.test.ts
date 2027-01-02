@@ -20,9 +20,18 @@ describe("Mac 包", () => {
       .map((path) => join("integrations", path))
       .concat("ATM_AGENT_GUIDE.md", "docs/agent-integration.md");
     const windows = /%\w+%|\$env:|\b(?:atm|atm-mcp|AyanamiTaskManager)\.exe\b|`\w+\\\w|PowerShell/u;
-    for (const path of documents) expect(macText(read(path)), path).not.toMatch(windows);
+    // 命令要能照抄：不留占位符，也不说位置会变。
+    const placeholder = /<atm(?:\.exe)?>|更新后会变/u;
+    for (const path of documents) {
+      expect(macText(read(path)), path).not.toMatch(windows);
+      expect(macText(read(path)), path).not.toMatch(placeholder);
+    }
     // 阳性对照：没换过的说明书认得出来。
     expect(read("ATM_AGENT_GUIDE.md")).toMatch(windows);
+    for (const text of ["<atm.exe>", "更新后会变"]) {
+      expect(read("docs/agent-integration.md")).toContain(text);
+      expect(text).toMatch(placeholder);
+    }
   });
 
   it("换成的位置就是 Mac 上装的地方", () => {

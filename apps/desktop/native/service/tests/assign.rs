@@ -661,6 +661,107 @@ fn the_user_can_take_a_live_remote_claim() {
     assert_eq!(p2.b.col(&k, "assigned_site"), 1);
 }
 
+/// 派出去的 Claude 正在做：要先停掉它才交得走，否则那台再派一次就是两个会话一起改。它自己拆出来领着的子任务也一样；
+/// 别的会话领着的不受影响。会话自己说完要交的不拦；已经结束的派单不算。
+#[test]
+fn a_task_a_dispatched_session_is_working_on_cannot_be_handed_over() {
+    let p2 = pair("dispatched");
+    let (s, k) = p2.started_on_a("派出去的");
+    p2.a.exec(&format!(
+        "UPDATE agent_sessions SET client_identity = '71:134@claude-code' WHERE id = '{s}'"
+    ));
+    let under = |parent: &str, title: &str| {
+        let r =
+            p2.a.create_as(
+                &agent(),
+                Some(&s),
+                vec![CreateItem {
+                    parent_key: Some(parent.into()),
+                    ..item(title)
+                }],
+            )
+            .unwrap();
+        r.result["items"][0]["key"].as_str().unwrap().to_owned()
+    };
+    let child = under(&k, "它拆出来的");
+    patch(&p2.a, &s, p(&child, Operation::Start));
+    let other = p2.a.task("别的会话在做的");
+    patch(&p2.a, &begin(&p2.a, "codex"), p(&other, Operation::Start));
+    // `pid` 是派单记下的进程；npm 装的 claude 隔着 cmd.exe，和会话报的不是同一个。
+    let run = |k: &str, state: &str, pid: u32| {
+        let id = p2.a.col(k, "id");
+        p2.a.exec(&format!(
+            "INSERT OR REPLACE INTO dispatch_runs (run, project_code, task_key, title, task_id, origin, state, session_id, pid, process_identity, created_at, cwd, log_root)
+             VALUES ('r1', 'PA', '{k}', 't', '{}', 'desktop', '{state}', 'x', {pid}, 'win32:134', '{T0}', '/', 'CURRENT')",
+            id.as_str().unwrap()
+        ))
+    };
+    run(&k, "running", 7);
+    let by_user = |k: &str| {
+        p2.a.svc
+            .assign_work_item(&user(), &p2.a.target(None), to(k, OFFICE))
+    };
+    let refused = |k: &str| {
+        let before = p2.a.col(k, "version");
+        let holder = p2.a.col(k, "claimed_by_session_id");
+        let e = by_user(k).unwrap_err();
+        assert_eq!(
+            (e.code, e.reason),
+            (ErrorCode::TASK_ALREADY_CLAIMED, Some("DISPATCH_RUNNING"))
+        );
+        assert!(
+            e.message.contains(k) && e.message.contains(OFFICE),
+            "{}",
+            e.message
+        );
+        assert_eq!(p2.a.col(k, "claimed_by_session_id"), holder);
+        assert_eq!(p2.a.col(k, "assigned_site"), Value::Null);
+        assert_eq!(p2.a.col(k, "version"), before);
+    };
+    refused(&k);
+    refused(&child);
+    by_user(&other).unwrap();
+
+    // 它放下了点名的那个、只留着子任务：按进程认得出来。
+    run(&k, "running", 71);
+    patch(&p2.a, &s, p(&k, Operation::Release));
+    refused(&child);
+
+    assign(&p2.a, &s, to(&child, OFFICE));
+    assert_eq!(p2.a.col(&child, "assigned_site"), 1);
+    run(&k, "cancelled", 71);
+    by_user(&k).unwrap();
+
+    // 刚派出去、还没领：别的 Agent 也交不走。
+    let fresh = p2.a.task("刚派出去的");
+    run(&fresh, "running", 72);
+    let e = assign_refused(
+        &p2.a,
+        &begin(&p2.a, "kimi"),
+        ErrorCode::TASK_ALREADY_CLAIMED,
+        to(&fresh, OFFICE),
+    );
+    assert_eq!(e.reason, Some("DISPATCH_RUNNING"));
+
+    // 领着父任务的会话要交走父任务，底下却有一个刚派出去的：一起走的每个都要看，一个也不动。
+    let parent = p2.a.task("自己领着的");
+    patch(&p2.a, &s, p(&parent, Operation::Start));
+    let sent = under(&parent, "底下派出去的");
+    run(&sent, "running", 73);
+    let e = assign_refused(
+        &p2.a,
+        &s,
+        ErrorCode::TASK_ALREADY_CLAIMED,
+        to(&parent, OFFICE),
+    );
+    assert_eq!(e.reason, Some("DISPATCH_RUNNING"));
+    assert!(e.message.contains(&sent), "{}", e.message);
+    assert_ne!(p2.a.col(&parent, "claimed_by_session_id"), Value::Null);
+    for k in [&parent, &sent] {
+        assert_eq!(p2.a.col(k, "assigned_site"), Value::Null);
+    }
+}
+
 /// 换一个 Agent 接：它看到的与原来那个一样；它自己名下一堆旧账也不把交来的挤掉。
 #[test]
 fn another_agent_takes_over_ahead_of_its_own_old_tasks() {

@@ -1,5 +1,4 @@
 //! `atm secret list / run`（ATM-D-805；规格 docs/secrets-vault.md §13）：真实服务 + 真实 atm.exe。
-#![cfg(windows)]
 
 mod support;
 
@@ -55,12 +54,27 @@ fn uses(w: &World) -> Vec<(String, String, Option<String>, i64)> {
         .unwrap()
 }
 
+/// 打印两个变量与第一个的长度，退出码 5。
+#[cfg(windows)]
 const ECHO: &[&str] = &[
     "powershell.exe",
     "-NoProfile",
     "-Command",
     "\"v=$env:DEPLOY_TOKEN o=$env:OTHER len=$($env:DEPLOY_TOKEN.Length)\"; exit 5",
 ];
+#[cfg(not(windows))]
+const ECHO: &[&str] = &[
+    "sh",
+    "-c",
+    "echo \"v=$DEPLOY_TOKEN o=$OTHER len=${#DEPLOY_TOKEN}\"; exit 5",
+];
+
+/// 系统的 shell 与「跑这一句」的开关。
+const SHELL: [&str; 2] = if cfg!(windows) {
+    ["cmd.exe", "/c"]
+} else {
+    ["sh", "-c"]
+};
 
 fn run_args<'a>(project: &'a str, tail: &[&'a str]) -> Vec<&'a str> {
     let mut args = vec!["secret", "run", "--project", project, "-e", "DEPLOY_TOKEN"];
@@ -154,8 +168,8 @@ fn an_allowed_project_runs_commands_with_masked_secrets_and_every_use_is_recorde
         "-e",
         "X=NO_SUCH",
         "--",
-        "cmd.exe",
-        "/c",
+        SHELL[0],
+        SHELL[1],
         "echo started",
     ]);
     assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
@@ -177,7 +191,7 @@ fn an_allowed_project_runs_commands_with_masked_secrets_and_every_use_is_recorde
         "-e",
         "X=NO_SUCH",
         "--",
-        "cmd.exe",
+        SHELL[0],
     ]);
     assert!(
         r.stderr.contains("可用：DEPLOY_TOKEN, other.key"),
@@ -218,7 +232,11 @@ fn the_project_is_found_from_the_current_directory() {
     };
     assert_eq!(at(&repo)["project"], "REPO");
     // 不属于任何项目的目录。
-    let outside = at(std::path::Path::new(&std::env::var("SystemRoot").unwrap()));
+    let outside = at(std::path::Path::new(if cfg!(windows) {
+        r"C:\Windows"
+    } else {
+        "/usr"
+    }));
     assert!(outside["error"]["code"].is_string(), "{outside}");
 }
 
@@ -230,13 +248,19 @@ fn an_unwritable_stderr_keeps_the_exit_code() {
         .vault_set_project_access(&user(), &w.project, Some(Scope::Keep))
         .unwrap();
     for (code, expected) in [(0, 1), (6, 6)] {
-        let script = format!("[Console]::Error.Write('x'); exit {code}");
+        let (shell, script): (&[&str], _) = if cfg!(windows) {
+            (
+                &["powershell.exe", "-NoProfile", "-Command"],
+                format!("[Console]::Error.Write('x'); exit {code}"),
+            )
+        } else {
+            (&["sh", "-c"], format!("printf x >&2; exit {code}"))
+        };
+        let mut tail = shell.to_vec();
+        tail.push(&script);
         let readonly = std::fs::File::open(env!("CARGO_MANIFEST_PATH")).unwrap();
         let status = std::process::Command::new(env!("CARGO_BIN_EXE_atm"))
-            .args(run_args(
-                &w.project,
-                &["powershell.exe", "-NoProfile", "-Command", &script],
-            ))
+            .args(run_args(&w.project, &tail))
             .env("ATM3_DATA_DIR", &w.root)
             .env("LOCALAPPDATA", w.root.join("localappdata"))
             .env_remove("ATM_ENDPOINT")
@@ -247,6 +271,61 @@ fn an_unwritable_stderr_keeps_the_exit_code() {
             .unwrap();
         assert_eq!(status.code(), Some(expected));
     }
+}
+
+/// 没有 Job 的系统上：被信号结束的命令照 shell 的习惯报 128 加信号号；留在后台、还占着输出的子进程不拖住命令。
+#[cfg(not(windows))]
+#[test]
+fn a_signal_is_reported_and_a_background_child_does_not_hold_the_command() {
+    let w = secret_world("cli-secret-signals");
+    w.svc
+        .vault_set_project_access(&user(), &w.project, Some(Scope::Keep))
+        .unwrap();
+    let r = w.atm(&run_args(&w.project, &["sh", "-c", "kill -TERM $$"]));
+    assert_eq!(r.code, 128 + 15, "{}{}", r.stdout, r.stderr);
+
+    // 最后一截恰好是密钥的开头、又没换行：遮罩器扣着它等下文，收尾时要交出来。
+    let started = std::time::Instant::now();
+    let r = w.atm(&run_args(
+        &w.project,
+        &[
+            "sh",
+            "-c",
+            "sleep 20 & echo \"v=$DEPLOY_TOKEN\"; printf 'tok_cli-sec'; printf tok >&2; exit 3",
+        ],
+    ));
+    assert_eq!(
+        (r.code, r.stdout.as_str(), r.stderr.as_str()),
+        (3, "v=[REDACTED]\ntok_cli-sec", "tok")
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
+}
+
+/// 同一个目录里给 Windows 准备的那份（`gradlew.bat`）不能顶替写明的那一个。
+#[cfg(not(windows))]
+#[test]
+fn the_program_that_was_named_is_the_one_that_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = secret_world("cli-secret-wrapper");
+    w.svc
+        .vault_set_project_access(&user(), &w.project, Some(Scope::Keep))
+        .unwrap();
+    for (name, text) in [
+        ("gradlew", "unix $1"),
+        ("gradlew.bat", "windows"),
+        ("gradlew.cmd", "windows"),
+    ] {
+        let file = w.root.join(name);
+        std::fs::write(&file, format!("#!/bin/sh\necho \"{text}\"\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (code, text) = atm_with(
+        &w,
+        &run_args(&w.project, &["./gradlew", "build"]),
+        None,
+        &[],
+    );
+    assert_eq!((code, text.as_str()), (0, "unix build\n"));
 }
 
 /// 起 atm.exe，`input` 从标准输入给（`None` 是空的标准输入）；`env` 是多出来的环境变量。
@@ -473,8 +552,8 @@ fn a_limited_project_sees_only_the_chosen_secrets_and_the_ones_it_saves() {
         "-e",
         "OTHER=other.key",
         "--",
-        "cmd.exe",
-        "/c",
+        SHELL[0],
+        SHELL[1],
         "exit 0",
     ]);
     let e = &r.json()["error"];

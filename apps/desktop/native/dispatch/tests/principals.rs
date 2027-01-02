@@ -2,8 +2,6 @@
 //! 会话、改不了配置、取消不了、看不到状态；被拒时没有任何副作用——不拉起进程、不探测 claude、不写库、不记账本。
 //! 手机只能派单：配置、取消、状态都只给用户。
 
-#![cfg(windows)]
-
 mod support;
 
 use atm_domain::principal::{JobId, Principal};

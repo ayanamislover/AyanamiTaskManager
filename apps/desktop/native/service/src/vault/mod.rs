@@ -45,11 +45,11 @@ use hooks::SyncHooks;
 /// 不可用的类别（诊断用；不含钥匙）。界面经 `error.reason` 显示。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unavailable {
-    /// 宿主没有接上密钥库（不是 Windows、测试没配）。
+    /// 宿主没有接上密钥库（测试没配）。
     NotConfigured,
-    /// DPAPI 自检没通过。
+    /// 系统加密自检没通过（Windows 上是 DPAPI，macOS 上是数据目录里的主钥文件）。
     Dpapi,
-    /// keyring 文件在，但这个 Windows 账户解不开（换了用户或电脑、文件被改）。
+    /// keyring 文件在，但这个账户解不开（换了用户或电脑、文件被改）。
     KeyringUnsealable,
     /// keyring 解得开，内容不是合法的 keyring。
     KeyringCorrupt,
@@ -77,11 +77,7 @@ impl Unavailable {
     pub fn error(self) -> DomainError {
         allowed::error(
             ErrorCode::VAULT_UNAVAILABLE,
-            if cfg!(windows) {
-                "密钥库当前不可用（Windows 数据保护或本机钥匙不可用），没有做任何改动"
-            } else {
-                "密钥库只在 Windows 上可用，没有做任何改动"
-            },
+            "密钥库当前不可用（这台电脑上的钥匙读不了或解不开），没有做任何改动",
             Some(self.reason()),
             Vec::new(),
         )

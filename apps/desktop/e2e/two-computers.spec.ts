@@ -44,6 +44,12 @@ async function send(context: APIRequestContext, url: string, data: Record<string
 const read = async (context: APIRequestContext, url: string) =>
   (await (await context.get(url)).json()) as Record<string, any>;
 
+/** 「Claude 自动开工」的开关。打开只为看「交给 Claude」在不在，用例里不点它。 */
+async function autoStart(enabled: boolean): Promise<void> {
+  const response = await api.put(`${apiUrl}/dispatch/config`, { data: { enabled } });
+  expect(response.ok(), await response.text()).toBeTruthy();
+}
+
 async function readyTask(title: string): Promise<string> {
   const ack = await send(agent, `${agentApi()}/projects/${code}/work-items`, {
     session,
@@ -107,8 +113,9 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  // 半路失败也不把「开着同步」留给后面的用例。
+  // 半路失败也不把「开着同步」「自动开工」留给后面的用例。
   await api.post(`${apiUrl}/desk/leave`, { data: {} }).catch(() => undefined);
+  await autoStart(false).catch(() => undefined);
   for (const running of peers) {
     await running.stop();
     await running.api.dispose();
@@ -246,6 +253,7 @@ test("Windows：按地址和码连到 Mac，把任务交过去再拿回来；Mac
     opId: op(),
     items: [{ taskKey: key, operation: "start", note: "接口改完了，剩导出和用例" }],
   });
+  await autoStart(true);
   await page.goto(`/#project:${code}`);
   await page.reload();
   const row = page.locator(".atm-table tbody tr").filter({ hasText: key });
@@ -254,6 +262,10 @@ test("Windows：按地址和码连到 Mac，把任务交过去再拿回来；Mac
   const handTo = drawer.getByRole("button", { name: "交给 Mac mini" });
   await expect(handTo).toBeVisible();
   await expect(drawer.locator(".atm-task-computer")).toHaveCount(0);
+  // 做到一半的任务：会话正领着、或归 Mac 时都不能交给 Claude，拿回来没人领着了才行。
+  const toClaude = drawer.getByRole("button", { name: "交给 Claude" });
+  await page.waitForLoadState("networkidle");
+  await expect(toClaude).toHaveCount(0);
   const openDrawer = async (other: Page, english: boolean) => {
     await other.locator(".atm-table tbody tr").filter({ hasText: key }).click();
     await other
@@ -287,6 +299,7 @@ test("Windows：按地址和码连到 Mac，把任务交过去再拿回来；Mac
   await expect(result).not.toContainText("assign");
   await expect(drawer.locator(".atm-task-computer")).toHaveText("Mac mini");
   await expect(handTo).toHaveCount(0);
+  await expect(toClaude).toHaveCount(0);
   await shoot(page, "07-handed-over-with-warning-zh-light.png");
   await shootAll(browser, `#project:${code}`, "08-drawer-badge", (p) => p, {}, openDrawer);
   await expect
@@ -332,6 +345,9 @@ test("Windows：按地址和码连到 Mac，把任务交过去再拿回来；Mac
   await drawer.getByRole("button", { name: "拿回本机" }).click();
   await expect(page.getByText("已拿回本机").first()).toBeVisible();
   await expect(drawer.locator(".atm-task-computer")).toHaveCount(0);
+  await expect(drawer.getByText("进行中", { exact: true })).toBeVisible();
+  await expect(toClaude).toBeVisible();
+  await autoStart(false);
   await handTo.click();
   await dialog.getByLabel("交接说明（可不填）").fill("导出已经改完，剩用例");
   await confirm.click();
@@ -445,7 +461,7 @@ test("Mac：显示地址和码等另一台连过来，连上后能再看码，�
   await page.context().close();
 });
 
-test("Mac 桌面宿主：没有自绘的窗口按钮与缩放把手，宿主不带的功能整块不出现，也不报错", async ({
+test("Mac 桌面宿主：没有自绘的窗口按钮与缩放把手，不带的功能整块不出现，派单与密钥库照旧，也不报错", async ({
   browser,
 }) => {
   const context = await browser.newContext({
@@ -457,7 +473,7 @@ test("Mac 桌面宿主：没有自绘的窗口按钮与缩放把手，宿主不�
   const page = await context.newPage();
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(String(error)));
-  // 宿主没有的功能照 ui-bridge 的真实应答来：404、子码 NOT_ENABLED；密钥库是状态接口里说没有。
+  // 宿主没有的功能照 ui-bridge 的真实应答来：404、子码 NOT_ENABLED。派单与密钥库走真实的服务。
   await page.addInitScript(
     ({ endpoint, token }) => {
       const off = (code: string) => ({
@@ -474,16 +490,14 @@ test("Mac 桌面宿主：没有自绘的窗口按钮与缩放把手，宿主不�
         runtimeRequest: async (input: any) => {
           const path = String(input.path);
           if (/\/sync\/status$/u.test(path)) return off("SYNC_UNAVAILABLE");
-          if (/\/(review-)?dispatch(\/|$)/u.test(path)) return off("DISPATCH_UNAVAILABLE");
+          if (/\/review-dispatch(\/|$)/u.test(path)) return off("DISPATCH_UNAVAILABLE");
           const response = await fetch(`${endpoint}${path}`, {
             method: input.method ?? "GET",
             headers: { ...input.headers, authorization: `Bearer ${token}` },
             ...(input.body === undefined ? {} : { body: input.body }),
           });
           const headers = Object.fromEntries(response.headers.entries());
-          const body = path.endsWith("/vault/status")
-            ? JSON.stringify({ states: ["VAULT_UNAVAILABLE"], reason: "VAULT_NOT_CONFIGURED" })
-            : await response.text();
+          const body = await response.text();
           return { status: response.status, statusText: response.statusText, headers, body };
         },
         getAutoLaunch: async () => true,
@@ -505,22 +519,24 @@ test("Mac 桌面宿主：没有自绘的窗口按钮与缩放把手，宿主不�
   const actions = (await page.locator(".atm-top-actions").boundingBox())!;
   const content = (await page.locator(".atm-content").boundingBox())!;
   expect(actions.x + actions.width).toBeGreaterThan(content.x + content.width - 60);
-  // 手机同步、自动开工、自动评审、更新、MCP 桥观测整块没有；接入 Agent 与开机启动照旧。
-  await expect(page.locator(".atm-settings-sync, .atm-settings-dispatch")).toHaveCount(0);
-  await expect(page.locator(".atm-settings-review-dispatch")).toHaveCount(0);
+  // 手机同步、自动评审、更新、MCP 桥观测整块没有；自动开工、接入 Agent 与开机启动照旧。
+  const dispatch = page.locator(".atm-settings-dispatch");
+  await expect(dispatch.getByRole("button", { name: "已关闭", exact: true })).toBeVisible();
+  await expect(dispatch).not.toContainText("手机");
+  await expect(page.locator(".atm-settings-sync, .atm-settings-review-dispatch")).toHaveCount(0);
   await expect(page.getByText("MCP bridge 观测")).toHaveCount(0);
   await expect(page.locator(".atm-settings-integrations")).toBeVisible();
   await expect(page.getByText("维护与启动").first()).toBeVisible();
   const text = await page.locator("body").innerText();
   expect(text).not.toMatch(/DPAPI|托盘|资源管理器|防火墙|PowerShell/u);
-  // 工作区里没有密钥库；项目页也没有它的开关。
+  // 工作区里有密钥库，打得开；项目页有它的开关。
   await page.getByRole("button", { name: "工作区" }).click();
-  await expect(page.getByRole("button", { name: "知识库" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "密钥库" })).toHaveCount(0);
+  await page.getByRole("button", { name: "密钥库", exact: true }).click();
+  await expect(page.getByRole("button", { name: "新建密钥" }).first()).toBeVisible();
   await page.goto(`/#project:${code}`);
   await page.reload();
   await expect(page.getByRole("button", { name: "数据工具" })).toBeVisible();
-  await expect(page.locator(".atm-vault-pill")).toHaveCount(0);
+  await expect(page.locator(".atm-vault-pill")).toBeVisible();
   await shoot(page, "13-mac-window-zh-light.png");
   expect(problems).toEqual([]);
   await context.close();

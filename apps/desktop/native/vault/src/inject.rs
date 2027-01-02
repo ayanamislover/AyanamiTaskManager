@@ -6,6 +6,8 @@
 //!   宽度折成几行时，每一段也遮（[`Patterns::build_wrapped`]）。
 //! - 整棵进程树在一个关闭即结束的 Job 里：`atm` 被结束，命令也跟着结束，不留下带着密钥的进程。主进程退出后再等
 //!   [`PIPE_GRACE`] 收尾输出，仍占着输出的后代随 Job 结束。
+//! - macOS 没有 Job：命令留在调用方的进程组里，中断与挂断由终端或 Agent 照常送到；主进程退出后仍在后台的后代不结束，
+//!   等过 [`PIPE_GRACE`] 就不再读它的输出。被信号结束的命令，退出码照 shell 的习惯是 128 加信号号。
 
 use crate::fold::{FoldMasker, Values};
 use crate::limits::{MASK_MIN, PIPE_GRACE_S};
@@ -14,8 +16,12 @@ use crate::program;
 use crate::secret::SecretText;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -29,7 +35,14 @@ pub fn variable_ok(name: &str) -> bool {
             .any(|r| r.eq_ignore_ascii_case(name))
 }
 
-/// 找要跑的程序：和在终端里敲一样，按 PATH 与 PATHEXT 找（`npm` 是 `npm.cmd`）。找不到时原样交给系统去报错。
+/// 找要跑的程序：和在终端里敲一样。Windows 上按 PATH 与 PATHEXT 找（`npm` 是 `npm.cmd`），找不到时原样交给系统去报错；
+/// 别的系统原样交给系统：`gradlew` 旁边的 `gradlew.bat` 不是它。
+#[cfg(not(windows))]
+fn locate(name: &str) -> PathBuf {
+    PathBuf::from(name)
+}
+
+#[cfg(windows)]
 fn locate(name: &str) -> PathBuf {
     let exts: Vec<String> = if Path::new(name).extension().is_some() {
         vec![String::new()]
@@ -217,14 +230,15 @@ pub fn run_to(
         let _ = child.wait();
         return Err(e);
     }
+    let stop = Arc::new(AtomicBool::new(false));
     let readers = [
         pump(
-            child.stdout.take().expect("piped"),
+            source(child.stdout.take().expect("piped"), &stop),
             FoldMasker::new(values.clone()),
             out,
         ),
         pump(
-            child.stderr.take().expect("piped"),
+            source(child.stderr.take().expect("piped"), &stop),
             FoldMasker::new(values),
             err,
         ),
@@ -235,6 +249,7 @@ pub fn run_to(
         std::thread::sleep(Duration::from_millis(5));
     }
     job.terminate();
+    stop.store(true, Ordering::SeqCst);
     let mut lost = None;
     for reader in readers {
         let failed = reader
@@ -243,9 +258,77 @@ pub fn run_to(
         lost = lost.or(failed);
     }
     Ok(Finished {
-        code: status.code().unwrap_or(1),
+        code: exit_code(status),
         lost,
     })
+}
+
+#[cfg(windows)]
+fn exit_code(status: ExitStatus) -> i32 {
+    status.code().unwrap_or(1)
+}
+
+#[cfg(not(windows))]
+fn exit_code(status: ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal))
+        .unwrap_or(1)
+}
+
+/// Windows 上仍占着管道的后代随 Job 结束，管道总会读到头。
+#[cfg(windows)]
+fn source<T>(pipe: T, _: &Arc<AtomicBool>) -> T {
+    pipe
+}
+
+/// 没有 Job 的系统上，后台的后代会一直握着管道。叫停之后读完已经在里面的就当读到了头，遮罩器才能把扣着的尾巴交出来。
+#[cfg(not(windows))]
+fn source<T>(pipe: T, stop: &Arc<AtomicBool>) -> Stoppable<T> {
+    Stoppable {
+        pipe,
+        stop: stop.clone(),
+        left: PIPE_CAPACITY,
+    }
+}
+
+/// 管道里最多积着这么多：叫停之后再读这些，主进程写的就都在里面了；一直往外写的后代也拖不住。
+#[cfg(not(windows))]
+const PIPE_CAPACITY: usize = 65_536;
+
+#[cfg(not(windows))]
+struct Stoppable<T> {
+    pipe: T,
+    stop: Arc<AtomicBool>,
+    left: usize,
+}
+
+#[cfg(not(windows))]
+impl<T: Read + std::os::fd::AsRawFd> Read for Stoppable<T> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let stopped = self.stop.load(Ordering::SeqCst);
+            let mut wait = libc::pollfd {
+                fd: self.pipe.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: 一个元素，描述符归 `self.pipe` 所有。
+            match unsafe { libc::poll(&mut wait, 1, if stopped { 0 } else { 50 }) } {
+                0 if stopped => return Ok(0),
+                0 => {}
+                n if n < 0 => return Err(io::Error::last_os_error()),
+                _ if !stopped => return self.pipe.read(buf),
+                _ => {
+                    let room = buf.len().min(self.left);
+                    let n = self.pipe.read(&mut buf[..room])?;
+                    self.left -= n;
+                    return Ok(n);
+                }
+            }
+        }
+    }
 }
 
 fn pump(
@@ -275,4 +358,22 @@ fn pump(
             .or(read)
             .filter(|e| e.kind() != io::ErrorKind::BrokenPipe)
     })
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    /// 后台的后代一直在写（`/dev/zero` 读不完）：叫停之后至多再读一个管道的量。
+    #[test]
+    fn a_child_that_never_stops_writing_cannot_hold_the_reader() {
+        let endless = std::fs::File::open("/dev/zero").unwrap();
+        let stop = Arc::new(AtomicBool::new(true));
+        let mut read = Vec::new();
+        source(endless, &stop)
+            .take(10 * PIPE_CAPACITY as u64)
+            .read_to_end(&mut read)
+            .unwrap();
+        assert_eq!(read.len(), PIPE_CAPACITY);
+    }
 }

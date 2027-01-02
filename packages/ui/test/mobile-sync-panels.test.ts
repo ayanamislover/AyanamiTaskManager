@@ -4,7 +4,7 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AyanamiClient, DispatchStatus, SyncStatus } from "@ayanami-task/client";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DispatchPanel } from "../src/features/dispatch-panel.js";
 import { zhCN } from "../src/i18n/catalog.js";
 import { MobileSyncPanel } from "../src/features/mobile-sync-panel.js";
@@ -68,7 +68,9 @@ function render(element: ReactElement, data: Array<[readonly unknown[], unknown]
 const syncPanel = (status: SyncStatus) =>
   render(createElement(MobileSyncPanel, { client, notify: vi.fn() }), [[["sync-status"], status]]);
 
-describe("宿主不带的功能（Mac）", () => {
+afterEach(() => vi.unstubAllGlobals());
+
+describe("宿主不带的功能", () => {
   const settle = async (Panel: typeof MobileSyncPanel | typeof DispatchPanel, reason: string) => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, retryOnMount: false } },
@@ -191,6 +193,8 @@ describe("Claude 自动开工面板", () => {
     expect(markup).toContain('placeholder="跟随 Claude Code 默认"');
     expect(markup).toContain("还没有派单");
     expect(markup).not.toMatch(/<select(?:\s|>)/u);
+    // 说明两个系统共用，Mac 上没有手机同步。
+    expect(markup).not.toContain("手机");
   });
 
   it("bypassPermissions 的说明标成危险色；claude 没找到时给出原因", () => {
@@ -205,12 +209,11 @@ describe("Claude 自动开工面板", () => {
     expect(markup).toContain(">未找到<");
   });
 
+  const loginExpired = (path: string) =>
+    dispatchStatus({ claude: { found: true, path, version: "2.1.93", loggedIn: false } });
+
   it("claude 登录过期：Claude Code 一行是「未登录」，下面给出可复制的 claude auth login", () => {
-    const markup = panel(
-      dispatchStatus({
-        claude: { found: true, path: "C:/bin/claude.exe", version: "2.1.93", loggedIn: false },
-      }),
-    );
+    const markup = panel(loginExpired("C:/bin/claude.exe"));
     expect(markup).toContain('class="atm-badge warning">未登录<');
     expect(markup).not.toContain("已找到");
     expect(markup).toContain(
@@ -219,6 +222,15 @@ describe("Claude 自动开工面板", () => {
     expect(markup).toContain(">复制命令</button>");
     expect(markup).toContain("<code>claude setup-token</code>");
     expect(markup).toContain("<code>CLAUDE_CODE_OAUTH_TOKEN</code>");
+  });
+
+  it("Mac 上登录过期只给 claude auth login，不给长期令牌：设了环境变量 ATM 也读不到", () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" });
+    const markup = panel(loginExpired("/Users/me/.local/bin/claude"));
+    expect(markup).toContain('class="atm-badge warning">未登录<');
+    expect(markup).toContain("<code>claude auth login</code>");
+    expect(markup).toContain(">复制命令</button>");
+    expect(markup).not.toMatch(/atm-claude-login-alt|setup-token|CLAUDE_CODE_OAUTH_TOKEN/u);
   });
 
   it("登录状态查不出来（null）或已登录时不提示", () => {
@@ -522,7 +534,8 @@ describe("任务抽屉「交给 Claude」", () => {
       button: '<button class="atm-button" type="button">交给 Claude</button>',
     });
     expect(control(dispatchStatus({ enabled: false })).button).toBe("");
-    expect(control(dispatchStatus(), "IN_PROGRESS").button).toBe("");
+    expect(control(dispatchStatus(), "IN_PROGRESS").button).toContain(">交给 Claude</button>");
+    expect(control(dispatchStatus(), "VERIFYING").button).toBe("");
     expect(control(undefined)).toEqual({ badge: "", button: "" });
   });
 

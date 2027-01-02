@@ -55,7 +55,7 @@ Agent 写代码不难，难的是**换一次 Session 就忘了项目做到哪了
 
 <img align="left" width="56" src="./.github/readme/icon-knowledge.svg" alt="" /><strong>踩过的坑只踩一次</strong><br />跨项目的规范、接口约定、排障经验放进共享知识库。整句提问也搜得到，开工时还会自动附上相关的几条。<br clear="left" />
 
-<img align="left" width="56" src="./.github/readme/icon-vault.svg" alt="" /><strong>密钥不用贴进对话</strong><br />密钥加密存在本机，Agent 用 <code>atm secret run</code> 带着它跑命令，每次取用都有记录。（仅 Windows）<br clear="left" />
+<img align="left" width="56" src="./.github/readme/icon-vault.svg" alt="" /><strong>密钥不用贴进对话</strong><br />密钥加密存在本机，Agent 用 <code>atm secret run</code> 带着它跑命令，每次取用都有记录。<br clear="left" />
 
 <img align="left" width="56" src="./.github/readme/icon-devices.svg" alt="" /><strong>两台电脑接力</strong><br />Mac 和 Windows 在同一个网络里直接相连。把任务交给另一台，没推送的代码也跟着过去。<br clear="left" />
 

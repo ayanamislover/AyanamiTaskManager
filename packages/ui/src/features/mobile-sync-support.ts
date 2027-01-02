@@ -43,7 +43,7 @@ export function featureUnavailable(error: unknown): boolean {
   );
 }
 
-/** 这个宿主压根不带这项功能（Mac 上的手机同步、派单）：整块不画。起不来、正在退出也是 404，那时要说一声。 */
+/** 这个宿主压根不带这项功能（Mac 上的手机同步、自动评审）：整块不画。起不来、正在退出也是 404，那时要说一声。 */
 export function featureAbsent(error: unknown): boolean {
   return featureUnavailable(error) && (error as { reason?: unknown }).reason === "NOT_ENABLED";
 }
@@ -431,11 +431,18 @@ export type DispatchableTask = {
   assignedTo?: { here: boolean } | null;
 };
 
-/** §6：任务必须是 READY 或 BACKLOG，没有归别的电脑，且没有有效领取（租约过期的领取不算）。 */
+/**
+ * §6：能交给 Claude 的状态，与派单器的同名清单一致。进行中的也算：别的电脑交过来的任务状态不变、领取已放掉，
+ * 正要有人接着做；真有人在做的由下面的领取检查挡住。
+ */
+const DISPATCHABLE: ReadonlySet<string> = new Set(["READY", "BACKLOG", "IN_PROGRESS"]);
+
+/** 没有归别的电脑，且没有有效领取（租约过期的领取不算；进行中的只要还挂着会话就不行，它可能只是在埋头写代码）。 */
 export function taskAcceptsDispatch(task: DispatchableTask, now = Date.now()): boolean {
-  if (task.status !== "READY" && task.status !== "BACKLOG") return false;
+  if (!DISPATCHABLE.has(task.status)) return false;
   if (task.assignedTo && !task.assignedTo.here) return false;
   if (typeof task.claimedBySessionId !== "string" || !task.claimedBySessionId) return true;
+  if (task.status === "IN_PROGRESS") return false;
   const lease = typeof task.claimLeaseUntil === "string" ? Date.parse(task.claimLeaseUntil) : NaN;
   return Number.isFinite(lease) && lease <= now;
 }

@@ -56,7 +56,7 @@ Ayanami Task Manager (ATM) keeps plans, progress, blockers, decisions and handof
 
 <img align="left" width="56" src="./.github/readme/icon-knowledge.svg" alt="" /><strong>Learn a lesson once</strong><br />Conventions, interface contracts and fixes that apply across projects go into a shared knowledge base. Agents can ask in whole sentences, and related entries come with the brief.<br clear="left" />
 
-<img align="left" width="56" src="./.github/readme/icon-vault.svg" alt="" /><strong>Secrets stay out of the chat</strong><br />Secrets are encrypted on your computer. Agents run commands with them through <code>atm secret run</code>, and every use is logged. (Windows only)<br clear="left" />
+<img align="left" width="56" src="./.github/readme/icon-vault.svg" alt="" /><strong>Secrets stay out of the chat</strong><br />Secrets are encrypted on your computer. Agents run commands with them through <code>atm secret run</code>, and every use is logged.<br clear="left" />
 
 <img align="left" width="56" src="./.github/readme/icon-devices.svg" alt="" /><strong>Hand off between two computers</strong><br />Connect a Mac and a Windows PC directly over your network. Hand a task to the other one and unpushed code goes with it.<br clear="left" />
 

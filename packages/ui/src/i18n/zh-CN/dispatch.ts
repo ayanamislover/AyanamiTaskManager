@@ -4,9 +4,9 @@ export const dispatch = {
   hostWithoutDispatch: "这个 ATM 宿主没有启用 Claude 派单（独立 daemon 或旧版本）。",
   loadFailed: "派单状态没能读出来，暂时无法显示或修改。",
   intro:
-    "只处理你明确交给 Claude 的任务，不会自己挑任务。手机上勾选「交给 Claude」或在任务详情里点「交给 Claude」后，ATM 在项目目录里拉起一个 Claude Code 会话：领取任务、完善目标，然后开工。",
+    "只处理你明确交给 Claude 的任务，不会自己挑任务。在任务详情里点「交给 Claude」后，ATM 在项目目录里拉起一个 Claude Code 会话：领取任务、完善目标，然后开工。",
   autoStart: "自动开工",
-  autoStartHint: "默认关闭；关闭后手机上的「交给 Claude」会被拒绝",
+  autoStartHint: "打开后，任务详情里才有「交给 Claude」",
   /** 开关切换中；开与关的状态用 `common.toggle`。 */
   toggling: "正在切换",
   turnedOn: "Claude 自动开工已开启",
@@ -96,7 +96,7 @@ export const dispatch = {
         `会结束 ${key} 的 Claude 会话。已经写进 ATM 的进度会保留，之后仍可用 claude -r 接着这个会话。`,
       confirm: "结束会话",
     },
-    empty: "还没有派单。在任务详情里点「交给 Claude」，或在手机上新建任务时勾选「交给 Claude」。",
+    empty: "还没有派单",
   },
   ledger: {
     unavailable:

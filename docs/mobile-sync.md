@@ -198,7 +198,7 @@ type TaskCard = {
 | type            | body                                                            | 电脑侧动作                                                                                                                                                                                                                                                                                                        |
 | --------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `task.create`   | `{project, title, description?, priority?, dispatch?: boolean}` | 以 USER 身份建任务：挂到该项目第一个 ACTIVE 目标（没有就按 promote 的规则补建一个「自动补建」目标）、状态 READY、`op_id = mobile:<cmdId>`；`dispatch` 为真且派单已开启时随即排队派单。结果 `{project, key, dispatch?: {run, state}, dispatchError?: {code, message}}`（任务已建好但派单被拒时给 `dispatchError`） |
-| `task.dispatch` | `{project, key}`                                                | 对已有任务排队派单。任务必须是 READY 或 BACKLOG 且没有有效领取                                                                                                                                                                                                                                                    |
+| `task.dispatch` | `{project, key}`                                                | 对已有任务排队派单。哪些任务能派见 §8                                                                                                                                                                                                                                                                             |
 
 校验失败、项目不存在、任务不存在、命令过期等写 `ok:false` 的 ack；任务已建好但派单被拒（例如派单未开启）写 `ok:true` 并带 `dispatchError`，错误码见 `apps/desktop/native/sync/src/errors.rs`。
 `title` 1–200 字符，`description` ≤ 8000 字符，`priority ∈ LOW|NORMAL|HIGH|CRITICAL`（默认 NORMAL）。
@@ -246,7 +246,7 @@ type TaskCard = {
 
 ### REST（供桌面设置页用，只走 ui-bridge）
 
-连接器 / 派单器没能启动时，对应路由返回 404 `SYNC_UNAVAILABLE` / `DISPATCH_UNAVAILABLE`；还在启动时返回
+连接器 / 派单器没能启动时（Mac 上没有连接器，只有派单器），对应路由返回 404 `SYNC_UNAVAILABLE` / `DISPATCH_UNAVAILABLE`；还在启动时返回
 503 `SYNC_STARTING` / `DISPATCH_STARTING`。Agent HTTP 上两条状态返回 404，其余一律 403 `USER_AUTHORIZATION_REQUIRED`。
 `state ∈ disabled | connecting | online | error`，细分原因写在 `lastError`（中文）；`paired` 每项是设备文档去掉 `v`，只列其它设备；
 `configured` 表示地址、app、token 三者齐备；`secretStore` 固定是 `os-encrypted`。
@@ -268,7 +268,11 @@ type TaskCard = {
 > 派单器运行在宿主进程里，源码在 `apps/desktop/native/dispatch`。派单历史与请求账本是 `data\atm.sqlite` 的 `dispatch_runs`、`dispatch_requests` 表，配置在 `dispatch_config`，水位线在 `dispatch_meta`；会话日志在 `%LOCALAPPDATA%\AyanamiTaskManager3\data\dispatch\logs`。
 
 - 默认关闭；开启后只处理**用户明确要求**的任务（手机勾选「交给 Claude」或桌面按钮），从不自己挑任务。
-- 工作目录 = 项目的主路径（`project_paths` 里 `is_primary` 优先）。项目没有绑定路径则拒绝并说明。
+  Windows 与 Mac 都有；Mac 没有手机同步，只从窗口里点。任务交给另一台电脑，不会让那台自动开工。
+- 能派的任务：READY、BACKLOG，以及没有人领着的 IN_PROGRESS（从别的电脑交过来、做到一半的就是这种；手机 App 上只有前两种有按钮）。有有效领取的、归别的电脑的拒绝；
+  进行中的只要还挂着会话就拒绝，租约过期也一样（它可能只是在埋头写代码）。
+- 工作目录 = 项目的主路径（`project_paths` 里 `is_primary` 优先）。项目在这台电脑上没有登记过目录时拒绝：
+  先在这台的仓库里让 Agent 开工一次（`atm_begin`），目录就登记上了。
 - 命令行（参数数组，不经 shell；提示词从 stdin 写入，不上命令行）：
 
   ```text
@@ -318,6 +322,10 @@ type TaskCard = {
   `cancelled` 并释放并发名额；其它失败、或身份核验不了，派单保持 running、名额不释放，抛 500
   `DISPATCH_CANCEL_FAILED`（retryable，带中文原因），可以重试。核验发现原进程早已退出时不动任何进程、按日志定结局。
   取消进行中再点取消拿到同一个结果。
+- Mac 上的做法：Claude 用 `setsid` 起，宿主退出时不会被一起收走；同时清掉从宿主继承的信号屏蔽，
+  否则它和它的命令收不到 `SIGTERM`。出生标识存成 `macos:<created>`，照样逐字比较。取消时按父子关系收整棵树再结束，
+  跳过 ATM 自己：会话里的 `atm-mcp` 可能把 ATM 叫醒，那样 ATM 也是它的后代。会话进程不在了才记为 `cancelled`。
+  已经脱离会话的后台程序（起它的那层 shell 早就退了）不在这棵树里，收不到，和 Windows 上一样。
 - 会话 ID 固定且会持久化：事后可以在电脑上 `claude -r <session-id>` 接着和这个会话对话。
 - 派单状态随快照出现在手机任务卡片上；任务本身的进度来自 Claude 写进 ATM 的 progress。
 

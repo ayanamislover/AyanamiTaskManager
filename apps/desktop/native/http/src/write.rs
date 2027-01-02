@@ -165,9 +165,15 @@ thread_local! {
 /// 命令都写明项目：命令行按所在目录认项目，不一定就是开工的这个。
 fn secrets_hint(names: &[String], project: &str) -> Value {
     let fits = names.len() <= 20 && names.iter().map(String::len).sum::<usize>() <= 400;
+    // Windows 上在 `resources` 里，macOS 上就在宿主旁边（`.app/Contents/MacOS`）。
+    let beside = if cfg!(windows) {
+        "resources/atm.exe"
+    } else {
+        "atm"
+    };
     let cli = std::env::current_exe()
         .ok()
-        .and_then(|exe| Some(exe.parent()?.join("resources").join("atm.exe")))
+        .and_then(|exe| Some(exe.parent()?.join(beside)))
         .filter(|p| p.is_file())
         // 正斜杠、没空格就不加引号：同一行在 PowerShell 与 bash 里都能直接跑。
         .map_or_else(

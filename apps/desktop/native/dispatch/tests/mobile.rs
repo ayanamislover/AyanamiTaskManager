@@ -146,7 +146,6 @@ fn a_start_that_panics_settles_as_unavailable_instead_of_starting_forever() {
 }
 
 #[test]
-#[cfg(windows)]
 fn dispatch_changes_ask_the_connector_to_republish_the_project() {
     let w = world("mobile-dirty");
     let key = w.seed_task("ATM", "t");

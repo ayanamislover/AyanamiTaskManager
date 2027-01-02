@@ -305,6 +305,46 @@ fn check_holder(
     Err(claim_not_owned(w, task, key, held))
 }
 
+/// 要交走的任务里，有没有派给 Claude、这台电脑上的会话正在做的：交走只放掉领取，不会停掉它，那台再派一次就是两个会话
+/// 一起改。它正在做的不只是派单点名的那个，还有它自己拆出来领着的子任务：领着的会话就是派单起的那个进程（会话与派单都记着
+/// 进程号和出生时刻）；中间隔着 cmd.exe 时对不上进程，看是不是和点名的那个由同一个会话领着。来交的会话自己领着的不算，
+/// 它说完就收工。
+fn check_dispatched(w: &Work<'_>, going: &[String], name: &str) -> Result<(), DomainError> {
+    let busy: Option<String> =
+        w.tx.query_row(
+            "SELECT w.id FROM work_items w
+               JOIN dispatch_runs d ON d.state = 'running'
+               LEFT JOIN work_items t ON t.project_id = w.project_id AND t.id = d.task_id
+               LEFT JOIN agent_sessions s ON s.project_id = w.project_id AND s.id = w.claimed_by_session_id
+              WHERE w.project_id = ?1 AND w.id IN (SELECT value FROM json_each(?2))
+                AND COALESCE(w.claimed_by_session_id, '') NOT IN (SELECT value FROM json_each(?3))
+                AND (w.id = d.task_id
+                  OR w.claimed_by_session_id = t.claimed_by_session_id
+                  OR s.client_identity || '@' LIKE
+                     d.pid || substr(d.process_identity, instr(d.process_identity, ':')) || '@%')
+              LIMIT 1",
+            params![
+                w.project,
+                json!(going).to_string(),
+                json!(own_line(w)).to_string()
+            ],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db)?;
+    let Some(id) = busy else {
+        return Ok(());
+    };
+    let key = w.task_key(&w.load(&id)?);
+    Err(DomainError::new(
+        ErrorCode::TASK_ALREADY_CLAIMED,
+        format!("Claude 正在这台电脑上做 {key}：先点「结束」停掉它，再交给 {name}"),
+    )
+    .detail("task_key", key)
+    .reason("DISPATCH_RUNNING")
+    .detail("reason", "DISPATCH_RUNNING"))
+}
+
 /// 下一步：拿到这台来。
 fn take_it(key: &str) -> Value {
     json!({ "operation": "assign", "task_key": key, "assign_to": "here" })
@@ -420,6 +460,13 @@ fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
     check_holder(w, &sites, &task, &key, to)?;
 
     let name = to.map(|s| sites.name(s));
+    let family = family(w.tx, &w.project, &task.id, own_line(w), &w.now_iso).map_err(db)?;
+    let line: Vec<String> = (family.into_iter().filter(|(_, goes)| *goes))
+        .map(|(id, _)| id)
+        .collect();
+    if away {
+        check_dispatched(w, &line, name.as_deref().unwrap_or_default())?;
+    }
     let started = !matches!(
         task.status(),
         Status::Backlog | Status::Ready | Status::Claimed
@@ -437,10 +484,6 @@ fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
         op_note(w, &task, &key, note.as_deref())?;
     }
 
-    let family = family(w.tx, &w.project, &task.id, own_line(w), &w.now_iso).map_err(db)?;
-    let line: Vec<String> = (family.into_iter().filter(|(_, goes)| *goes))
-        .map(|(id, _)| id)
-        .collect();
     for id in &line {
         let mut t = w.load(id)?;
         if moves_away(holder_site(w, &t, sites.me)?, to) {
