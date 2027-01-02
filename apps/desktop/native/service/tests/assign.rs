@@ -667,49 +667,71 @@ fn the_user_can_take_a_live_remote_claim() {
 fn a_task_a_dispatched_session_is_working_on_cannot_be_handed_over() {
     let p2 = pair("dispatched");
     let (s, k) = p2.started_on_a("派出去的");
-    let child = p2.a.task("它拆出来的");
+    p2.a.exec(&format!(
+        "UPDATE agent_sessions SET client_identity = '71:134@claude-code' WHERE id = '{s}'"
+    ));
+    let r =
+        p2.a.create_as(
+            &agent(),
+            Some(&s),
+            vec![CreateItem {
+                parent_key: Some(k.clone()),
+                ..item("它拆出来的")
+            }],
+        )
+        .unwrap();
+    let child = r.result["items"][0]["key"].as_str().unwrap().to_owned();
     patch(&p2.a, &s, p(&child, Operation::Start));
     let other = p2.a.task("别的会话在做的");
     patch(&p2.a, &begin(&p2.a, "codex"), p(&other, Operation::Start));
-    let run = |k: &str, state: &str| {
+    // `pid` 是派单记下的进程；npm 装的 claude 隔着 cmd.exe，和会话报的不是同一个。
+    let run = |k: &str, state: &str, pid: u32| {
         let id = p2.a.col(k, "id");
         p2.a.exec(&format!(
-            "INSERT OR REPLACE INTO dispatch_runs (run, project_code, task_key, title, task_id, origin, state, session_id, created_at, cwd, log_root)
-             VALUES ('r1', 'PA', '{k}', 't', '{}', 'desktop', '{state}', 'x', '{T0}', '/', 'CURRENT')",
+            "INSERT OR REPLACE INTO dispatch_runs (run, project_code, task_key, title, task_id, origin, state, session_id, pid, process_identity, created_at, cwd, log_root)
+             VALUES ('r1', 'PA', '{k}', 't', '{}', 'desktop', '{state}', 'x', {pid}, 'win32:134', '{T0}', '/', 'CURRENT')",
             id.as_str().unwrap()
         ))
     };
-    run(&k, "running");
+    run(&k, "running", 7);
     let by_user = |k: &str| {
         p2.a.svc
             .assign_work_item(&user(), &p2.a.target(None), to(k, OFFICE))
     };
-    for k in [&k, &child] {
+    let refused = |k: &str| {
         let before = p2.a.col(k, "version");
+        let holder = p2.a.col(k, "claimed_by_session_id");
         let e = by_user(k).unwrap_err();
         assert_eq!(
             (e.code, e.reason),
             (ErrorCode::TASK_ALREADY_CLAIMED, Some("DISPATCH_RUNNING"))
         );
         assert!(
-            e.message.contains(k.as_str()) && e.message.contains(OFFICE),
+            e.message.contains(k) && e.message.contains(OFFICE),
             "{}",
             e.message
         );
-        assert_ne!(p2.a.col(k, "claimed_by_session_id"), Value::Null);
+        assert_eq!(p2.a.col(k, "claimed_by_session_id"), holder);
         assert_eq!(p2.a.col(k, "assigned_site"), Value::Null);
         assert_eq!(p2.a.col(k, "version"), before);
-    }
+    };
+    refused(&k);
+    refused(&child);
     by_user(&other).unwrap();
+
+    // 它放下了点名的那个、只留着子任务：按进程认得出来。
+    run(&k, "running", 71);
+    patch(&p2.a, &s, p(&k, Operation::Release));
+    refused(&child);
 
     assign(&p2.a, &s, to(&child, OFFICE));
     assert_eq!(p2.a.col(&child, "assigned_site"), 1);
-    run(&k, "cancelled");
+    run(&k, "cancelled", 71);
     by_user(&k).unwrap();
 
     // 刚派出去、还没领：别的 Agent 也交不走。
     let fresh = p2.a.task("刚派出去的");
-    run(&fresh, "running");
+    run(&fresh, "running", 72);
     let e = assign_refused(
         &p2.a,
         &begin(&p2.a, "kimi"),
