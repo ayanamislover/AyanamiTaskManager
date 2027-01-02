@@ -670,17 +670,20 @@ fn a_task_a_dispatched_session_is_working_on_cannot_be_handed_over() {
     p2.a.exec(&format!(
         "UPDATE agent_sessions SET client_identity = '71:134@claude-code' WHERE id = '{s}'"
     ));
-    let r =
-        p2.a.create_as(
-            &agent(),
-            Some(&s),
-            vec![CreateItem {
-                parent_key: Some(k.clone()),
-                ..item("它拆出来的")
-            }],
-        )
-        .unwrap();
-    let child = r.result["items"][0]["key"].as_str().unwrap().to_owned();
+    let under = |parent: &str, title: &str| {
+        let r =
+            p2.a.create_as(
+                &agent(),
+                Some(&s),
+                vec![CreateItem {
+                    parent_key: Some(parent.into()),
+                    ..item(title)
+                }],
+            )
+            .unwrap();
+        r.result["items"][0]["key"].as_str().unwrap().to_owned()
+    };
+    let child = under(&k, "它拆出来的");
     patch(&p2.a, &s, p(&child, Operation::Start));
     let other = p2.a.task("别的会话在做的");
     patch(&p2.a, &begin(&p2.a, "codex"), p(&other, Operation::Start));
@@ -739,6 +742,24 @@ fn a_task_a_dispatched_session_is_working_on_cannot_be_handed_over() {
         to(&fresh, OFFICE),
     );
     assert_eq!(e.reason, Some("DISPATCH_RUNNING"));
+
+    // 领着父任务的会话要交走父任务，底下却有一个刚派出去的：一起走的每个都要看，一个也不动。
+    let parent = p2.a.task("自己领着的");
+    patch(&p2.a, &s, p(&parent, Operation::Start));
+    let sent = under(&parent, "底下派出去的");
+    run(&sent, "running", 73);
+    let e = assign_refused(
+        &p2.a,
+        &s,
+        ErrorCode::TASK_ALREADY_CLAIMED,
+        to(&parent, OFFICE),
+    );
+    assert_eq!(e.reason, Some("DISPATCH_RUNNING"));
+    assert!(e.message.contains(&sent), "{}", e.message);
+    assert_ne!(p2.a.col(&parent, "claimed_by_session_id"), Value::Null);
+    for k in [&parent, &sent] {
+        assert_eq!(p2.a.col(k, "assigned_site"), Value::Null);
+    }
 }
 
 /// 换一个 Agent 接：它看到的与原来那个一样；它自己名下一堆旧账也不把交来的挤掉。
