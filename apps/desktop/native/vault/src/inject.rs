@@ -6,6 +6,8 @@
 //!   宽度折成几行时，每一段也遮（[`Patterns::build_wrapped`]）。
 //! - 整棵进程树在一个关闭即结束的 Job 里：`atm` 被结束，命令也跟着结束，不留下带着密钥的进程。主进程退出后再等
 //!   [`PIPE_GRACE`] 收尾输出，仍占着输出的后代随 Job 结束。
+//! - macOS 没有 Job：命令留在调用方的进程组里，中断与挂断由终端或 Agent 照常送到；主进程退出后仍在后台的后代不结束，
+//!   只是不再等它的输出。被信号结束的命令，退出码照 shell 的习惯是 128 加信号号。
 
 use crate::fold::{FoldMasker, Values};
 use crate::limits::{MASK_MIN, PIPE_GRACE_S};
@@ -15,7 +17,7 @@ use crate::secret::SecretText;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -237,15 +239,33 @@ pub fn run_to(
     job.terminate();
     let mut lost = None;
     for reader in readers {
+        // 没有 Job 可结束时，后台的后代还握着管道，读线程等不到头：不等它，它随进程一起走。
+        if cfg!(not(windows)) && !reader.is_finished() {
+            continue;
+        }
         let failed = reader
             .join()
             .unwrap_or_else(|_| Some(io::Error::other("the output thread stopped")));
         lost = lost.or(failed);
     }
     Ok(Finished {
-        code: status.code().unwrap_or(1),
+        code: exit_code(status),
         lost,
     })
+}
+
+#[cfg(windows)]
+fn exit_code(status: ExitStatus) -> i32 {
+    status.code().unwrap_or(1)
+}
+
+#[cfg(not(windows))]
+fn exit_code(status: ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal))
+        .unwrap_or(1)
 }
 
 fn pump(
