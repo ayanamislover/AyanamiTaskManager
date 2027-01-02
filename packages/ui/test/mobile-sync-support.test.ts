@@ -215,31 +215,35 @@ describe("派单", () => {
     expect(lost).not.toContain("T12:00:00.000Z");
   });
 
-  it("只有 READY / BACKLOG 且没有有效领取的任务能交给 Claude", () => {
-    expect(taskAcceptsDispatch({ status: "READY" }, NOW)).toBe(true);
-    expect(taskAcceptsDispatch({ status: "BACKLOG", claimedBySessionId: null }, NOW)).toBe(true);
-    expect(taskAcceptsDispatch({ status: "IN_PROGRESS" }, NOW)).toBe(false);
-    expect(
-      taskAcceptsDispatch(
-        { status: "READY", claimedBySessionId: "s1", claimLeaseUntil: ago(-60_000) },
-        NOW,
-      ),
-    ).toBe(false);
-    // 租约已过期的领取不算有效领取。
-    expect(
-      taskAcceptsDispatch(
-        { status: "READY", claimedBySessionId: "s1", claimLeaseUntil: ago(60_000) },
-        NOW,
-      ),
-    ).toBe(true);
-    expect(taskAcceptsDispatch({ status: "READY", claimedBySessionId: "s1" }, NOW)).toBe(false);
-    // 归别的电脑的，服务端不派；第一台电脑的机器号是 0。
-    const on = (site: number, here: boolean) => ({
-      status: "READY",
-      assignedTo: { site, name: "Mac mini", here },
-    });
-    expect(taskAcceptsDispatch(on(0, false), NOW)).toBe(false);
-    expect(taskAcceptsDispatch(on(0, true), NOW)).toBe(true);
+  it.each(["READY", "BACKLOG", "IN_PROGRESS"])(
+    "%s：没人领着就能交给 Claude，有有效领取、归别的电脑的不行",
+    (status) => {
+      expect(taskAcceptsDispatch({ status }, NOW)).toBe(true);
+      expect(taskAcceptsDispatch({ status, claimedBySessionId: null }, NOW)).toBe(true);
+      const claimed = { status, claimedBySessionId: "s1" };
+      expect(taskAcceptsDispatch({ ...claimed, claimLeaseUntil: ago(-60_000) }, NOW)).toBe(false);
+      expect(taskAcceptsDispatch(claimed, NOW)).toBe(false);
+      // 租约已过期的领取不算有效领取。
+      expect(taskAcceptsDispatch({ ...claimed, claimLeaseUntil: ago(60_000) }, NOW)).toBe(true);
+      // 归别的电脑的，服务端不派；第一台电脑的机器号是 0。
+      const on = (here: boolean) => ({ status, assignedTo: { site: 0, name: "Mac mini", here } });
+      expect(taskAcceptsDispatch(on(false), NOW)).toBe(false);
+      expect(taskAcceptsDispatch(on(true), NOW)).toBe(true);
+    },
+  );
+
+  it("在等人、在验证、已结束的任务不能交给 Claude", () => {
+    for (const status of [
+      "CLAIMED",
+      "BLOCKED",
+      "WAITING_USER",
+      "WAITING_AGENT",
+      "VERIFYING",
+      "DONE",
+      "CANCELLED",
+    ]) {
+      expect(taskAcceptsDispatch({ status }, NOW), status).toBe(false);
+    }
   });
 
   it("同一任务取最近一次派单；运行中才加快刷新", () => {

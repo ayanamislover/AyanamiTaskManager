@@ -31,7 +31,6 @@ export function Sidebar({
   projects,
   brandLogoSrc,
   projectOrder,
-  vault = true,
   footerStatus,
 }: {
   route: Route;
@@ -39,8 +38,6 @@ export function Sidebar({
   projects: SidebarProject[];
   brandLogoSrc?: string;
   projectOrder?: ProjectOrder;
-  /** 宿主有没有密钥库（Mac 上没有）。 */
-  vault?: boolean;
   /** 设置一行右侧的本机服务状态灯。 */
   footerStatus?: ReactNode;
 }) {
@@ -57,7 +54,7 @@ export function Sidebar({
   ] as const;
   const workspace = [
     ["knowledge", nav.knowledge, Notebook],
-    ...(vault ? ([["vault", i18n.t.vault.title, Key]] as const) : []),
+    ["vault", i18n.t.vault.title, Key],
     ["my", nav.my, CheckSquare],
     ["quick", nav.quick, Lightning],
     ["blockers", nav.blockers, WarningCircle],

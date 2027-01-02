@@ -42,15 +42,15 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
     "This project still has authorized commands running. Cancel them before deleting the project permanently.",
   VAULT_NOT_CONFIGURED: "The secret vault isn't available in this copy of ATM.",
   VAULT_DPAPI_UNAVAILABLE:
-    "Windows data protection isn't working right now, so the secret vault is turned off. Nothing was changed.",
+    "Key protection on this computer isn't working right now, so the secret vault is turned off. Nothing was changed.",
   VAULT_KEYRING_UNSEALABLE:
-    "This Windows account can't open the secret vault's key. It may have been created by another account or computer.",
+    "This account can't open the secret vault's key. It may have been created by another account or computer.",
   VAULT_KEYRING_CORRUPT: "The secret vault's key file is damaged. Nothing was changed.",
   VAULT_KEYRING_UNREADABLE: "The secret vault's key file can't be read. Nothing was changed.",
   VAULT_KEY_MISSING:
     "The key that protects these secrets isn't on this computer. Nothing was changed.",
   VAULT_KEYRING_WRITE_FAILED: "The secret vault's key couldn't be saved. Nothing was changed.",
-  VAULT_RANDOM_FAILED: "Windows couldn't supply random numbers. Nothing was changed.",
+  VAULT_RANDOM_FAILED: "The system couldn't supply random numbers. Nothing was changed.",
   VAULT_STORE_FAILED: "The secret vault couldn't be saved. Nothing was changed.",
   VAULT_DECRYPT_FAILED: "A stored secret couldn't be decrypted. Nothing was changed.",
   NO_SUCH_SECRET: "The vault has no text item with that name.",
@@ -368,7 +368,7 @@ const code: ErrorTexts = {
   COMMAND_EXPIRED: say("This command has expired."),
   KEY_AMBIGUOUS: say("That key could mean more than one item. Pick one of the listed keys."),
   VAULT_UNAVAILABLE: say(
-    "The secret vault can't be opened with this Windows account right now. Nothing was changed.",
+    "The secret vault isn't available right now because its key on this computer can't be read or opened. Nothing was changed.",
   ),
   VAULT_NAME_TAKEN: say("Another secret already uses this name."),
   VAULT_ITEMS_FULL: say("The secret vault is full. Delete a secret you no longer need first."),
@@ -416,11 +416,11 @@ const code: ErrorTexts = {
   DISPATCH_INVALID_ARGUMENT: say("The dispatch request isn't valid."),
   DISPATCH_PROJECT_NOT_FOUND: say("That project doesn't exist."),
   DISPATCH_PROJECT_PATH_MISSING: say(
-    "This project has no source folder for Claude to work in. Set the project folder first.",
+    "This project has no working folder on this computer, so Claude doesn't know where to work. Have an agent start work once in the repository on this computer (atm_begin), and ATM will remember the folder.",
   ),
   DISPATCH_TASK_NOT_FOUND: say("That task doesn't exist."),
   DISPATCH_TASK_NOT_READY: say(
-    "Only Ready or Backlog tasks that nobody has claimed can be handed to Claude.",
+    "Only Ready, Backlog or In progress tasks that are on this computer and that nobody has claimed can be handed to Claude.",
   ),
   DISPATCH_ALREADY_ACTIVE: say("This task has already been handed to Claude."),
   DISPATCH_CLAUDE_NOT_FOUND: say("The Claude Code command line (claude) wasn't found."),

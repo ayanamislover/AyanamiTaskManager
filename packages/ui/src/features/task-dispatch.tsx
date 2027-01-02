@@ -66,7 +66,7 @@ export function TaskDispatchBadge({
 }
 
 /**
- * 操作行里的「交给 Claude」：派单开启、任务是 READY / BACKLOG、没有有效领取，
+ * 操作行里的「交给 Claude」：派单开启、任务能派（taskAcceptsDispatch），
  * 且这个任务没有排队或运行中的派单时才给按钮。
  */
 export function TaskDispatchButton({

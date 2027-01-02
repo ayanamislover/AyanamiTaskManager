@@ -185,37 +185,33 @@ describe("密钥库页", () => {
   });
 });
 
-describe("宿主没有密钥库（Mac）", () => {
-  const none = { ...status, states: ["VAULT_UNAVAILABLE"], reason: "VAULT_NOT_CONFIGURED" };
-  it("项目页不画开关：授权表照样读得到，不能凭它判断", () => {
+describe("密钥库用不了", () => {
+  const draw = (reason: string) => {
     const queryClient = new QueryClient();
-    queryClient.setQueryData([...VAULT_QUERY_KEY, "access"], [access("WEB")]);
-    const draw = () =>
-      renderToStaticMarkup(
-        createElement(
-          QueryClientProvider,
-          { client: queryClient },
-          createElement(ProjectVaultAccess, { client, project: WEB, notify }),
-        ),
-      );
-    queryClient.setQueryData([...VAULT_QUERY_KEY, "status"], status);
-    expect(draw()).toContain("atm-vault-pill");
-    queryClient.setQueryData([...VAULT_QUERY_KEY, "status"], none);
-    expect(draw()).toBe("");
+    queryClient.setQueryData([...VAULT_QUERY_KEY, "status"], {
+      ...status,
+      states: ["VAULT_UNAVAILABLE"],
+      reason,
+    });
+    return renderToStaticMarkup(
+      createElement(QueryClientProvider, { client: queryClient }, page()),
+    );
+  };
+  const { hostWithout, unavailable, unavailableTip } = i18nFor("zh-CN").t.vault;
+
+  it("服务没接密钥库：说明这个宿主没有，不拿账户的提醒吓人", () => {
+    const markup = draw("VAULT_NOT_CONFIGURED");
+    expect(markup).toContain(hostWithout);
+    expect(markup).not.toContain(unavailable);
   });
 
-  it("直接打开密钥库页：说明这个宿主没有，不拿 Windows 账户的提醒吓人", () => {
-    const queryClient = new QueryClient();
-    queryClient.setQueryData([...VAULT_QUERY_KEY, "status"], none);
-    const markup = renderToStaticMarkup(
-      createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        createElement(VaultPage, { client, notify }),
-      ),
-    );
-    expect(markup).toContain(i18nFor("zh-CN").t.vault.hostWithout);
-    expect(markup).not.toContain("Windows");
+  it("钥匙解不开：说当前不可用，提醒两个系统共用一句", () => {
+    const markup = draw("VAULT_KEYRING_UNSEALABLE");
+    expect(markup).toContain(unavailable);
+    expect(markup).toContain(unavailableTip);
+    for (const lang of ["zh-CN", "en"] as const) {
+      expect(i18nFor(lang).t.vault.unavailableTip).not.toMatch(/Windows|Mac/u);
+    }
   });
 });
 

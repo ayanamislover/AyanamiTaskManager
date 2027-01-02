@@ -7,9 +7,9 @@ export const dispatch: Messages<typeof zh> = {
     "This ATM host doesn't have Claude dispatch (standalone daemon or older version).",
   loadFailed: "Couldn't read the dispatch status, so it can't be shown or changed.",
   intro:
-    'Works only on tasks you explicitly hand to Claude; it never picks tasks on its own. After you tick "Hand to Claude" on the phone or click "Hand to Claude" in the task details, ATM starts a Claude Code session in the project folder that claims the task, refines the goal and gets to work.',
+    'Works only on tasks you explicitly hand to Claude; it never picks tasks on its own. After you click "Hand to Claude" in the task details, ATM starts a Claude Code session in the project folder that claims the task, refines the goal and gets to work.',
   autoStart: "Auto-start",
-  autoStartHint: 'Off by default. While off, "Hand to Claude" from the phone is refused',
+  autoStartHint: '"Hand to Claude" appears in the task details only while this is on',
   toggling: "Switching",
   turnedOn: "Claude auto-start turned on",
   turnedOff: "Claude auto-start turned off",
@@ -102,8 +102,7 @@ export const dispatch: Messages<typeof zh> = {
         `Stops the Claude session for ${key}. Progress already written to ATM is kept, and you can still resume the session with claude -r.`,
       confirm: "Stop session",
     },
-    empty:
-      'No dispatches yet. Click "Hand to Claude" in the task details, or tick "Hand to Claude" when creating a task on the phone.',
+    empty: "No dispatches yet",
   },
   ledger: {
     unavailable:

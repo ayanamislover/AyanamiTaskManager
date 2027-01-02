@@ -16,7 +16,6 @@ export function AppShell({
   projects,
   brandLogoSrc,
   projectOrder,
-  vault = true,
   title,
   theme,
   statusSlot,
@@ -34,7 +33,6 @@ export function AppShell({
   projects: ComponentProps<typeof Sidebar>["projects"];
   brandLogoSrc?: string;
   projectOrder?: ProjectOrder;
-  vault?: boolean;
   title: string;
   theme: Theme;
   statusSlot: ReactNode;
@@ -57,7 +55,6 @@ export function AppShell({
         route={route}
         setRoute={onRoute}
         projects={projects}
-        vault={vault}
         footerStatus={statusSlot}
         {...(brandLogoSrc ? { brandLogoSrc } : {})}
         {...(projectOrder ? { projectOrder } : {})}
