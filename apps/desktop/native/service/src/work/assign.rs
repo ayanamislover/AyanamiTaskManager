@@ -305,17 +305,18 @@ fn check_holder(
     Err(claim_not_owned(w, task, key, held))
 }
 
-/// 用户要交走的任务里，有没有这台电脑上的 Claude 会话正在做的：交走只放掉领取，不会停掉它，那台再派一次就是两个会话
-/// 一起改。会话自己交走自己的任务不算，它说完就收工。
+/// 要交走的任务里，有没有派给 Claude、这台电脑上的会话正在做的：交走只放掉领取，不会停掉它，那台再派一次就是两个会话
+/// 一起改。它正在做的不只是派单点名的那个，还有它自己拆出来领着的子任务。
 fn check_dispatched(w: &Work<'_>, going: &[String], name: &str) -> Result<(), DomainError> {
-    if w.actor().kind == PrincipalKind::Agent {
-        return Ok(());
-    }
     let busy: Option<String> =
         w.tx.query_row(
-            "SELECT task_id FROM dispatch_runs
-              WHERE state = 'running' AND task_id IN (SELECT value FROM json_each(?1)) LIMIT 1",
-            [json!(going).to_string()],
+            "SELECT w.id FROM work_items w
+               JOIN dispatch_runs d ON d.state = 'running'
+               LEFT JOIN work_items t ON t.project_id = w.project_id AND t.id = d.task_id
+              WHERE w.project_id = ?1 AND w.id IN (SELECT value FROM json_each(?2))
+                AND (w.id = d.task_id OR w.claimed_by_session_id = t.claimed_by_session_id)
+              LIMIT 1",
+            params![w.project, json!(going).to_string()],
             |r| r.get(0),
         )
         .optional()
@@ -452,7 +453,15 @@ fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
     let line: Vec<String> = (family.into_iter().filter(|(_, goes)| *goes))
         .map(|(id, _)| id)
         .collect();
-    if away {
+    // 领着它的会话自己交走的不算：它说完就收工。
+    let own_task = matches!(
+        w.requester(&task.claim()),
+        Requester::Agent {
+            holder_in_lineage: true,
+            ..
+        }
+    );
+    if away && !own_task {
         check_dispatched(w, &line, name.as_deref().unwrap_or_default())?;
     }
     let started = !matches!(

@@ -661,12 +661,16 @@ fn the_user_can_take_a_live_remote_claim() {
     assert_eq!(p2.b.col(&k, "assigned_site"), 1);
 }
 
-/// 派出去的 Claude 正在做：用户要先停掉它才交得走，否则那台再派一次就是两个会话一起改。
-/// 会话自己说完要交的不拦；已经结束的派单不算。
+/// 派出去的 Claude 正在做：要先停掉它才交得走，否则那台再派一次就是两个会话一起改。它自己拆出来领着的子任务也一样；
+/// 别的会话领着的不受影响。会话自己说完要交的不拦；已经结束的派单不算。
 #[test]
-fn the_user_stops_a_running_dispatch_before_handing_the_task_over() {
+fn a_task_a_dispatched_session_is_working_on_cannot_be_handed_over() {
     let p2 = pair("dispatched");
     let (s, k) = p2.started_on_a("派出去的");
+    let child = p2.a.task("它拆出来的");
+    patch(&p2.a, &s, p(&child, Operation::Start));
+    let other = p2.a.task("别的会话在做的");
+    patch(&p2.a, &begin(&p2.a, "codex"), p(&other, Operation::Start));
     let run = |k: &str, state: &str| {
         let id = p2.a.col(k, "id");
         p2.a.exec(&format!(
@@ -676,31 +680,43 @@ fn the_user_stops_a_running_dispatch_before_handing_the_task_over() {
         ))
     };
     run(&k, "running");
-    let by_user = || {
+    let by_user = |k: &str| {
         p2.a.svc
-            .assign_work_item(&user(), &p2.a.target(None), to(&k, OFFICE))
+            .assign_work_item(&user(), &p2.a.target(None), to(k, OFFICE))
     };
-    let e = by_user().unwrap_err();
-    assert_eq!(
-        (e.code, e.reason),
-        (ErrorCode::TASK_ALREADY_CLAIMED, Some("DISPATCH_RUNNING"))
-    );
-    assert!(
-        e.message.contains(&k) && e.message.contains(OFFICE),
-        "{}",
-        e.message
-    );
-    assert_ne!(p2.a.col(&k, "claimed_by_session_id"), Value::Null);
-    assert_eq!(p2.a.col(&k, "assigned_site"), Value::Null);
+    for k in [&k, &child] {
+        let before = p2.a.col(k, "version");
+        let e = by_user(k).unwrap_err();
+        assert_eq!(
+            (e.code, e.reason),
+            (ErrorCode::TASK_ALREADY_CLAIMED, Some("DISPATCH_RUNNING"))
+        );
+        assert!(
+            e.message.contains(k.as_str()) && e.message.contains(OFFICE),
+            "{}",
+            e.message
+        );
+        assert_ne!(p2.a.col(k, "claimed_by_session_id"), Value::Null);
+        assert_eq!(p2.a.col(k, "assigned_site"), Value::Null);
+        assert_eq!(p2.a.col(k, "version"), before);
+    }
+    by_user(&other).unwrap();
 
-    assign(&p2.a, &s, to(&k, OFFICE));
-    assert_eq!(p2.a.col(&k, "assigned_site"), 1);
-
-    let (_, k) = p2.started_on_a("做完的");
+    assign(&p2.a, &s, to(&child, OFFICE));
+    assert_eq!(p2.a.col(&child, "assigned_site"), 1);
     run(&k, "cancelled");
-    p2.a.svc
-        .assign_work_item(&user(), &p2.a.target(None), to(&k, OFFICE))
-        .unwrap();
+    by_user(&k).unwrap();
+
+    // 刚派出去、还没领：别的 Agent 也交不走。
+    let fresh = p2.a.task("刚派出去的");
+    run(&fresh, "running");
+    let e = assign_refused(
+        &p2.a,
+        &begin(&p2.a, "kimi"),
+        ErrorCode::TASK_ALREADY_CLAIMED,
+        to(&fresh, OFFICE),
+    );
+    assert_eq!(e.reason, Some("DISPATCH_RUNNING"));
 }
 
 /// 换一个 Agent 接：它看到的与原来那个一样；它自己名下一堆旧账也不把交来的挤掉。
