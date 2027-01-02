@@ -223,8 +223,10 @@ describe("派单", () => {
       const claimed = { status, claimedBySessionId: "s1" };
       expect(taskAcceptsDispatch({ ...claimed, claimLeaseUntil: ago(-60_000) }, NOW)).toBe(false);
       expect(taskAcceptsDispatch(claimed, NOW)).toBe(false);
-      // 租约已过期的领取不算有效领取。
-      expect(taskAcceptsDispatch({ ...claimed, claimLeaseUntil: ago(60_000) }, NOW)).toBe(true);
+      // 租约已过期的领取不算有效领取；进行中的例外，那个会话可能还在写代码。
+      expect(taskAcceptsDispatch({ ...claimed, claimLeaseUntil: ago(60_000) }, NOW)).toBe(
+        status !== "IN_PROGRESS",
+      );
       // 归别的电脑的，服务端不派；第一台电脑的机器号是 0。
       const on = (here: boolean) => ({ status, assignedTo: { site: 0, name: "Mac mini", here } });
       expect(taskAcceptsDispatch(on(false), NOW)).toBe(false);

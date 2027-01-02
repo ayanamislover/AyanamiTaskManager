@@ -176,7 +176,8 @@ pub fn task_blocker(task: &TargetTask, now: i64) -> Option<String> {
             .as_deref()
             .and_then(Timestamp::parse)
             .map(Timestamp::millis);
-        if lease.is_none_or(|l| l > now) {
+        // 进行中的只要还挂着会话就不派，租约过期也不行：埋头写代码的会话不续租，别的电脑续的租这边也看不到。
+        if task.status == "IN_PROGRESS" || lease.is_none_or(|l| l > now) {
             return Some(format!("任务已被会话 {session} 领取"));
         }
     }
@@ -1582,11 +1583,13 @@ mod tests {
         assert_eq!(task_blocker(&task("BACKLOG", None, None), now), None);
         // 做到一半交过来的：没人领着就行，有人在做就不行。
         assert_eq!(task_blocker(&task("IN_PROGRESS", None, None), now), None);
-        assert!(
-            task_blocker(&task("IN_PROGRESS", Some("S1"), None), now)
-                .unwrap()
-                .contains("S1")
-        );
+        for lease in [None, Some("2026-10-09T00:00:00.000Z")] {
+            assert!(
+                task_blocker(&task("IN_PROGRESS", Some("S1"), lease), now)
+                    .unwrap()
+                    .contains("S1")
+            );
+        }
         for status in ["BLOCKED", "WAITING_USER", "REVIEW", "DONE", "CANCELLED"] {
             assert!(
                 task_blocker(&task(status, None, None), now)

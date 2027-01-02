@@ -46,6 +46,10 @@ windows-sys = { workspace = true, features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
+# 带密钥跑命令：等管道时能被叫停（inject.rs）。
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # 复制到剪贴板（§6.12），与 macOS 宿主同一份。
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

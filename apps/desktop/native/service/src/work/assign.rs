@@ -305,6 +305,34 @@ fn check_holder(
     Err(claim_not_owned(w, task, key, held))
 }
 
+/// 用户要交走的任务里，有没有这台电脑上的 Claude 会话正在做的：交走只放掉领取，不会停掉它，那台再派一次就是两个会话
+/// 一起改。会话自己交走自己的任务不算，它说完就收工。
+fn check_dispatched(w: &Work<'_>, going: &[String], name: &str) -> Result<(), DomainError> {
+    if w.actor().kind == PrincipalKind::Agent {
+        return Ok(());
+    }
+    let busy: Option<String> =
+        w.tx.query_row(
+            "SELECT task_id FROM dispatch_runs
+              WHERE state = 'running' AND task_id IN (SELECT value FROM json_each(?1)) LIMIT 1",
+            [json!(going).to_string()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db)?;
+    let Some(id) = busy else {
+        return Ok(());
+    };
+    let key = w.task_key(&w.load(&id)?);
+    Err(DomainError::new(
+        ErrorCode::TASK_ALREADY_CLAIMED,
+        format!("Claude 正在这台电脑上做 {key}：先点「结束」停掉它，再交给 {name}"),
+    )
+    .detail("task_key", key)
+    .reason("DISPATCH_RUNNING")
+    .detail("reason", "DISPATCH_RUNNING"))
+}
+
 /// 下一步：拿到这台来。
 fn take_it(key: &str) -> Value {
     json!({ "operation": "assign", "task_key": key, "assign_to": "here" })
@@ -420,6 +448,13 @@ fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
     check_holder(w, &sites, &task, &key, to)?;
 
     let name = to.map(|s| sites.name(s));
+    let family = family(w.tx, &w.project, &task.id, own_line(w), &w.now_iso).map_err(db)?;
+    let line: Vec<String> = (family.into_iter().filter(|(_, goes)| *goes))
+        .map(|(id, _)| id)
+        .collect();
+    if away {
+        check_dispatched(w, &line, name.as_deref().unwrap_or_default())?;
+    }
     let started = !matches!(
         task.status(),
         Status::Backlog | Status::Ready | Status::Claimed
@@ -437,10 +472,6 @@ fn run(w: &mut Work<'_>, req: &AssignRequest) -> Result<Value, DomainError> {
         op_note(w, &task, &key, note.as_deref())?;
     }
 
-    let family = family(w.tx, &w.project, &task.id, own_line(w), &w.now_iso).map_err(db)?;
-    let line: Vec<String> = (family.into_iter().filter(|(_, goes)| *goes))
-        .map(|(id, _)| id)
-        .collect();
     for id in &line {
         let mut t = w.load(id)?;
         if moves_away(holder_site(w, &t, sites.me)?, to) {

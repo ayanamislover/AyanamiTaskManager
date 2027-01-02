@@ -46,7 +46,8 @@ pub trait Probe: Send + Sync {
     fn identity(&self, pid: u32) -> Option<String>;
     /// 结束进程树。调用方要持有这个进程（见模块说明），否则 PID 可能已经换了主。
     fn kill_tree(&self, pid: u32) -> KillResult;
-    /// 打开这个 PID 并持有：返回值活着期间句柄不关，PID 不会被系统回收再分配。
+    /// 打开这个 PID 并持有：Windows 上返回值活着期间句柄不关，PID 不会被系统回收再分配；macOS 占不住 PID，每次用都重新
+    /// 核对出生时刻。
     fn hold(&self, pid: u32) -> Hold<'_>;
 }
 

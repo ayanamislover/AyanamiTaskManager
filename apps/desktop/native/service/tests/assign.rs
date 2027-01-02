@@ -661,6 +661,48 @@ fn the_user_can_take_a_live_remote_claim() {
     assert_eq!(p2.b.col(&k, "assigned_site"), 1);
 }
 
+/// 派出去的 Claude 正在做：用户要先停掉它才交得走，否则那台再派一次就是两个会话一起改。
+/// 会话自己说完要交的不拦；已经结束的派单不算。
+#[test]
+fn the_user_stops_a_running_dispatch_before_handing_the_task_over() {
+    let p2 = pair("dispatched");
+    let (s, k) = p2.started_on_a("派出去的");
+    let run = |k: &str, state: &str| {
+        let id = p2.a.col(k, "id");
+        p2.a.exec(&format!(
+            "INSERT OR REPLACE INTO dispatch_runs (run, project_code, task_key, title, task_id, origin, state, session_id, created_at, cwd, log_root)
+             VALUES ('r1', 'PA', '{k}', 't', '{}', 'desktop', '{state}', 'x', '{T0}', '/', 'CURRENT')",
+            id.as_str().unwrap()
+        ))
+    };
+    run(&k, "running");
+    let by_user = || {
+        p2.a.svc
+            .assign_work_item(&user(), &p2.a.target(None), to(&k, OFFICE))
+    };
+    let e = by_user().unwrap_err();
+    assert_eq!(
+        (e.code, e.reason),
+        (ErrorCode::TASK_ALREADY_CLAIMED, Some("DISPATCH_RUNNING"))
+    );
+    assert!(
+        e.message.contains(&k) && e.message.contains(OFFICE),
+        "{}",
+        e.message
+    );
+    assert_ne!(p2.a.col(&k, "claimed_by_session_id"), Value::Null);
+    assert_eq!(p2.a.col(&k, "assigned_site"), Value::Null);
+
+    assign(&p2.a, &s, to(&k, OFFICE));
+    assert_eq!(p2.a.col(&k, "assigned_site"), 1);
+
+    let (_, k) = p2.started_on_a("做完的");
+    run(&k, "cancelled");
+    p2.a.svc
+        .assign_work_item(&user(), &p2.a.target(None), to(&k, OFFICE))
+        .unwrap();
+}
+
 /// 换一个 Agent 接：它看到的与原来那个一样；它自己名下一堆旧账也不把交来的挤掉。
 #[test]
 fn another_agent_takes_over_ahead_of_its_own_old_tasks() {

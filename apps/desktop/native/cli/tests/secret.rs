@@ -284,18 +284,48 @@ fn a_signal_is_reported_and_a_background_child_does_not_hold_the_command() {
     let r = w.atm(&run_args(&w.project, &["sh", "-c", "kill -TERM $$"]));
     assert_eq!(r.code, 128 + 15, "{}{}", r.stdout, r.stderr);
 
+    // 最后一截恰好是密钥的开头、又没换行：遮罩器扣着它等下文，收尾时要交出来。
     let started = std::time::Instant::now();
     let r = w.atm(&run_args(
         &w.project,
-        &["sh", "-c", "sleep 20 & echo \"v=$DEPLOY_TOKEN\"; exit 3"],
+        &[
+            "sh",
+            "-c",
+            "sleep 20 & echo \"v=$DEPLOY_TOKEN\"; printf 'tok_cli-sec'; printf tok >&2; exit 3",
+        ],
     ));
     assert_eq!(
-        (r.code, r.stdout.as_str()),
-        (3, "v=[REDACTED]\n"),
-        "{}",
-        r.stderr
+        (r.code, r.stdout.as_str(), r.stderr.as_str()),
+        (3, "v=[REDACTED]\ntok_cli-sec", "tok")
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(15));
+}
+
+/// 同一个目录里给 Windows 准备的那份（`gradlew.bat`）不能顶替写明的那一个。
+#[cfg(not(windows))]
+#[test]
+fn the_program_that_was_named_is_the_one_that_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = secret_world("cli-secret-wrapper");
+    w.svc
+        .vault_set_project_access(&user(), &w.project, Some(Scope::Keep))
+        .unwrap();
+    for (name, text) in [
+        ("gradlew", "unix $1"),
+        ("gradlew.bat", "windows"),
+        ("gradlew.cmd", "windows"),
+    ] {
+        let file = w.root.join(name);
+        std::fs::write(&file, format!("#!/bin/sh\necho \"{text}\"\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (code, text) = atm_with(
+        &w,
+        &run_args(&w.project, &["./gradlew", "build"]),
+        None,
+        &[],
+    );
+    assert_eq!((code, text.as_str()), (0, "unix build\n"));
 }
 
 /// 起 atm.exe，`input` 从标准输入给（`None` 是空的标准输入）；`env` 是多出来的环境变量。

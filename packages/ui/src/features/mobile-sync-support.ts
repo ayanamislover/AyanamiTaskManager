@@ -437,11 +437,12 @@ export type DispatchableTask = {
  */
 const DISPATCHABLE: ReadonlySet<string> = new Set(["READY", "BACKLOG", "IN_PROGRESS"]);
 
-/** 没有归别的电脑，且没有有效领取（租约过期的领取不算）。 */
+/** 没有归别的电脑，且没有有效领取（租约过期的领取不算；进行中的只要还挂着会话就不行，它可能只是在埋头写代码）。 */
 export function taskAcceptsDispatch(task: DispatchableTask, now = Date.now()): boolean {
   if (!DISPATCHABLE.has(task.status)) return false;
   if (task.assignedTo && !task.assignedTo.here) return false;
   if (typeof task.claimedBySessionId !== "string" || !task.claimedBySessionId) return true;
+  if (task.status === "IN_PROGRESS") return false;
   const lease = typeof task.claimLeaseUntil === "string" ? Date.parse(task.claimLeaseUntil) : NaN;
   return Number.isFinite(lease) && lease <= now;
 }

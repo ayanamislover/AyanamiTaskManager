@@ -64,6 +64,8 @@ export const reasonTexts: Record<string, string | ((field: string) => string)> =
     "This project stays on this computer and isn't synced, so the other one can't see it.",
   ASSIGNED: "This task belongs to another computer. Bring it to this one first.",
   REMOTE_CLAIM: "A session on another computer still holds this task.",
+  DISPATCH_RUNNING:
+    'Claude is working on this task on this computer. Click "Stop" first, then hand the task over.',
   SYNCED_PROJECT_UNBOUND:
     "This folder may belong to a project synced from another computer. Open it with that project's code.",
   RENUMBERED:
