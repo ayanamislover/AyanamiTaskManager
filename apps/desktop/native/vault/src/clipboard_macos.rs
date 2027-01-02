@@ -1,4 +1,4 @@
-//! 复制密钥（docs/secrets-vault.md §6.12）：宿主直接写系统剪贴板，不经网页的剪贴板接口。
+//! [`super`] 在 macOS 上的那一份。
 //!
 //! 只留在这台 Mac 上，不进通用剪贴板；带上剪贴板管理程序通行的「别记下来」标记。写完记下剪贴板的版本号，
 //! `CLIPBOARD_CLEAR_S` 之后或退出时，版本号没变才清空：之后用户复制了别的东西就不动它。
@@ -6,9 +6,9 @@
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
-use atm_vault::clipboard::{SecretClipboard, copyable};
-use atm_vault::limits::CLIPBOARD_CLEAR_S;
-use atm_vault::secret::SecretBytes;
+use super::{SecretClipboard, copyable};
+use crate::limits::CLIPBOARD_CLEAR_S;
+use crate::secret::SecretBytes;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions, NSPasteboardTypeString};
 use objc2_foundation::NSString;

@@ -16,6 +16,7 @@ use atm_runtime::{BootError, Me, Observation, Options, Serving, entries};
 use atm_store::publication::{self, Writer};
 use atm_store::recover::{self, Candidate};
 use atm_ui_bridge::{Reply, Ui};
+use atm_vault::clipboard::SystemClipboard;
 use serde_json::{Value, json};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
@@ -26,7 +27,6 @@ use tray_icon::menu::{Menu, MenuEvent};
 use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
 use crate::bridge::{self, Call, Local, Method};
-use crate::clipboard::SystemClipboard;
 use crate::instance::{self, Primary, Signal};
 use crate::language::{self, Language};
 use crate::lifecycle::{self as life, Event as Life};
