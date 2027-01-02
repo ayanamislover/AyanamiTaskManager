@@ -29,6 +29,16 @@ curl -fsSL https://github.com/ayanamislover/AyanamiTaskManager/releases/latest/d
 
 其余见[多台电脑同步设置说明](multi-device-setup.md#局域网直连)。两台必须是同一版 ATM。
 
+## 把任务交给 Claude
+
+在「设置」的「Claude 自动开工」里打开「自动开工」，再打开任务点「交给 Claude」。从 Windows 交过来的任务不会自己开工，也在这台上点。
+
+第一次用之前：
+
+1. 在这台 Mac 上登录 Claude Code（在终端里运行 `claude auth login`），并在「设置 → Agent 接入」里装好。
+2. 同步来的项目，先在这台的仓库里让 Agent 开工一次，ATM 才知道目录在哪。
+3. 仓库别放在「桌面」「文稿」「下载」里：系统会弹窗要授权，没人点，Claude 就停在那里。
+
 ## 不让 Mac 睡着
 
 Mac 睡着时另一台连不上它，修改先留在那台，Mac 醒来后自动补上。要它一直在（各版本系统的叫法略有不同，找不到就在「系统设置」里搜「睡眠」）：
@@ -61,6 +71,8 @@ curl -fsSL https://github.com/ayanamislover/AyanamiTaskManager/releases/latest/d
 
 备份、恢复与 Windows 上相同，见[备份与恢复](backup-recovery.md)。
 
+用 Time Machine 时请勾上「加密备份」：密钥库的钥匙也在 `AyanamiTaskManager3` 里，没加密的备份谁拿到都解得开。
+
 ## Mac 版没有的
 
-手机同步、把任务派给 Claude 自动执行、密钥库、应用内更新。
+手机同步、自动评审（把复核自动派给 Codex 或 Claude）、应用内更新。

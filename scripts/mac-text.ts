@@ -14,6 +14,12 @@ const FOLDERS: Record<string, string> = {
 
 /** 整句或整段换：里面说的是 Windows 才有的东西。先于下面的通用规则。 */
 const PHRASES: ReadonlyArray<readonly [string | RegExp, string]> = [
+  [
+    "（安装目录的 `app-<版本>\\resources\\atm.exe`，更新后会变，以最新的回执为准；路径带引号时，PowerShell 里前面加 `&`）",
+    "",
+  ],
+  // 命令示例里的占位符：Mac 上就是这一个位置，写成能照抄的。
+  ["<atm.exe>", `${EXECUTABLES}/atm`],
   [" 的完整展开（JSON 里反斜杠写成 `\\\\`）", ""],
   ["（路径带引号时，PowerShell 里前面加 `&`）", ""],
   ["；路径带引号时，PowerShell 里前面加 `&`", ""],

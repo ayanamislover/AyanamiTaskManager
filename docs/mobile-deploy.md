@@ -12,7 +12,7 @@ ATM 不提供任何公共服务器。电脑和手机都只**向外**连接一个
 | HTTPS                   | 手机只接受 `https://` 的中继地址（只有 `127.0.0.1` / `localhost` 例外）。用域名 + 反向代理（Caddy、Nginx）或 Cloudflare Tunnel，下面有现成配置 |
 | 电脑                    | 装好 ATM 3.0（Windows 10/11）                                                                                                                  |
 | 手机                    | Android 10 或更新                                                                                                                              |
-| Claude 自动开工（可选） | 电脑上装好 [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) 并登录；要派单的项目在 ATM 里绑定了源码目录                     |
+| Claude 自动开工（可选） | 电脑上装好 [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) 并登录；要派单的项目，在这台电脑的仓库里让 Agent 开工过一次     |
 
 ## 第一步：部署中继
 
@@ -73,7 +73,7 @@ relay.example.com {
 1. 电脑上装好 Claude Code 并登录，然后重启 ATM。ATM 找不到 `claude` 命令行时，设置里会提示「没有找到 claude 命令行」。
 2. 在「设置」里找到「Claude 自动开工」，打开「自动开工」。默认是关的；关着的时候，手机上的「交给 Claude」会被拒绝。
 3. 按需要选「权限模式」和「同时运行」的会话数。「跳过全部确认」会让派出去的 Claude 会话不经确认执行任何命令、改任何文件，只在你信任的仓库里用。
-4. 要派单的项目必须在 ATM 里绑定了源码目录，Claude 会在那个目录里工作。
+4. 要派单的项目，先在这台电脑的仓库里让 Agent 开工一次，目录就登记上了；Claude 会在那个目录里工作。
 
 之后在手机上新建任务时勾上「交给 Claude」，或者在任务详情里点「交给 Claude」。电脑收到后会拉起一个 Claude Code 会话：领取任务，补全目标和验收标准，然后开工。需要你拿主意时，任务会变成「等你回复」。
 

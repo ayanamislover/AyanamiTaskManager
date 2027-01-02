@@ -207,6 +207,14 @@ async function visible(name: string, shown: boolean): Promise<void> {
   );
 }
 
+/** 存一条密钥要用本机的钥匙：钥匙打不开时服务会拒绝，命令不以 0 退出。 */
+function storesSecret(app: string, name: string): void {
+  const atm = join(app, "Contents", "MacOS", "atm");
+  const args = ["secret", "set", name, "--from-env", "SMOKE_VALUE", "--json"];
+  const saved = sh(atm, args, { ...sandbox, SMOKE_VALUE: `value of ${name}` });
+  check(`密钥库存得进 ${name}`, (JSON.parse(saved) as { name?: string }).name === name, saved);
+}
+
 /** 知识库页面：下载的文件落进「下载」；界面自己的写入也走得通（操作号要安全来源才生成得出来）。 */
 async function usesKnowledge(app: string, session: unknown): Promise<void> {
   const memory = await Bridge.open(app, "memory");
@@ -293,6 +301,7 @@ async function everyday(app: string): Promise<void> {
     .find((file) => existsSync(file) && lstatSync(file).isSymbolicLink());
   check("atm 链到了 PATH 上", link && realpathSync(link) === join(app, "Contents/MacOS/atm"), link);
   check("atm status 连得上", sh(link!, ["status", "--json"]).includes('"'));
+  storesSecret(app, "SMOKE_FIRST");
 
   const project = join(output, "project");
   mkdirSync(project, { recursive: true });
@@ -399,6 +408,7 @@ async function upgradeAndUninstall(app: string): Promise<void> {
     return now === before ? null : now;
   });
   check("关掉过的登录时启动没有被打开", !existsSync(plist));
+  storesSecret(app, "SMOKE_UPGRADED");
   console.log(sh("bash", [installer, "--uninstall"]));
   check("卸载时先停了程序", !alive(after));
   check(
