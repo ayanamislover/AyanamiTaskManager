@@ -28,6 +28,11 @@ windows-sys = { workspace = true, features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
+# 进程身份与宿主自己的那份同一个来源（`procs::find`）；信号与进程组直接调系统。
+[target.'cfg(unix)'.dependencies]
+atm-install-state = { path = "../install-state" }
+libc = "0.2"
+
 [dev-dependencies]
 # 用例用真实的服务（一个空库）驱动派单器。
 atm-store = { path = "../store" }

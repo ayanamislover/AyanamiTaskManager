@@ -1,8 +1,6 @@
 //! 宿主重启与请求账本（2.x `residual.test.ts`、`request-ledger.test.ts`、`ledger-recovery.test.ts`；05 M-08）：
 //! 在途会话被新实例接管、身份不符的不碰；同一个命令 ID 只起一次会话；账本坏了设水位线、读不出来 503。
 
-#![cfg(windows)]
-
 mod support;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -13,6 +11,9 @@ use atm_dispatch::process::{Held, Hold, KillResult, Native, Probe};
 use atm_service::dispatch_state::{DispatchWrite, RunRow};
 use serde_json::json;
 use support::*;
+
+/// 本机出生标识的开头。
+const MARK: &str = if cfg!(windows) { "win32:" } else { "macos:" };
 
 fn run_of(v: &serde_json::Map<String, serde_json::Value>) -> String {
     v["run"].as_str().unwrap().to_owned()
@@ -42,7 +43,7 @@ fn m08_a_session_left_running_is_adopted_after_a_restart_and_judged_when_it_ends
         .unwrap()
     };
     assert_eq!(Some(identity.clone()), Native.identity(pid));
-    assert!(identity.starts_with("win32:"));
+    assert!(identity.starts_with(MARK));
     let second = w.dispatcher();
     // 接管后照常算并发：同一任务不能再派。
     assert_eq!(
@@ -70,8 +71,8 @@ fn m08_a_pid_with_another_birth_mark_is_never_touched() {
     first.close();
     // PID 被复用：出生标识只差 100 ns。
     let real = Native.identity(pid).unwrap();
-    let n: u64 = real.strip_prefix("win32:").unwrap().parse().unwrap();
-    *w.probe.identity_override.lock().unwrap() = Some((pid, Some(format!("win32:{}", n + 1))));
+    let n: u64 = real.strip_prefix(MARK).unwrap().parse().unwrap();
+    *w.probe.identity_override.lock().unwrap() = Some((pid, Some(format!("{MARK}{}", n + 1))));
     let second = w.dispatcher();
     let done = second
         .list_runs()

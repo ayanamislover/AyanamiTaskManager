@@ -224,7 +224,7 @@ fn mobile(relay: &MemoryRelay, claude: &Path) -> atm_runtime::entries::Mobile {
     let claude = claude.to_path_buf();
     atm_runtime::entries::Mobile {
         resolve_claude: Arc::new(move || Some(claude.clone())),
-        transport: Arc::new(MemoryRelay(relay.0.clone())),
+        transport: Some(Arc::new(MemoryRelay(relay.0.clone()))),
         log: Arc::new(atm_runtime::sync::host::NoLog),
         base_env: std::env::vars_os().collect(),
         comspec: std::env::var_os("ComSpec").map(PathBuf::from),

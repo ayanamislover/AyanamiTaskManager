@@ -5,7 +5,7 @@
 //! 密文互通）；密钥库的 `keyring.dpapi` 是 `atm_vault::limits::KEYRING_ENTROPY`。
 //!
 //! macOS 没有 DPAPI：[`protect_in`] 用 AES-256-GCM，主钥是密文旁边单独一个 0600 的文件（ADR-021 §5），与 DPAPI 对同一个
-//! 用户的程序防护相当。[`protect`] 不知道密文在哪，在 macOS 上恒为 `None`，密钥库因此整体不可用。
+//! 用户的程序防护相当。[`protect`] 不知道密文在哪，在 macOS 上恒为 `None`。密钥库的 keyring 走同一条路，主钥在它自己的目录里。
 
 /// 同步密钥的用途绑定：同一用户下别的程序加密的东西在这里解不开，这里加密的东西别处不带它也解不开。
 /// 2.x 的密文都带着它，改了就等于让每个用户重新配对手机。
@@ -243,7 +243,7 @@ mod tests {
         assert_eq!(protect_in(&d, b"value", b""), None);
     }
 
-    /// 主钥只有本人能读，密文离开它就解不开；不给目录的调用（密钥库的 keyring）没有加密可用。
+    /// 主钥只有本人能读，密文离开它就解不开；不给目录的调用没有加密可用。
     #[test]
     #[cfg(not(windows))]
     fn the_master_key_stays_beside_the_secrets_for_the_user_only() {

@@ -120,6 +120,14 @@ impl Feature {
             },
         }
     }
+    /// 宿主没带这个功能（只有手机同步会：macOS 上只有派单）。
+    fn absent(self) -> Unavailable {
+        Unavailable {
+            message: "这个 ATM 宿主没有启用手机同步",
+            reason: "NOT_ENABLED",
+            ..self.failed()
+        }
+    }
     fn failed(self) -> Unavailable {
         match self {
             Feature::Sync => Unavailable {
@@ -144,14 +152,19 @@ enum Slot<T> {
     Starting,
     Ready(T),
     Failed,
+    Absent,
 }
 
+/// 拿不到时回哪一种错误。
+type Why = fn(Feature) -> Unavailable;
+
 impl<T: Clone> Slot<T> {
-    fn get(&self) -> Option<Result<T, ()>> {
+    fn get(&self) -> Option<Result<T, Why>> {
         match self {
             Slot::Starting => None,
             Slot::Ready(t) => Some(Ok(t.clone())),
-            Slot::Failed => Some(Err(())),
+            Slot::Failed => Some(Err(Feature::failed)),
+            Slot::Absent => Some(Err(Feature::absent)),
         }
     }
 }
@@ -218,7 +231,7 @@ impl Features {
     fn take<T: Clone>(
         &self,
         feature: Feature,
-        pick: impl Fn(&State) -> Option<Result<T, ()>>,
+        pick: impl Fn(&State) -> Option<Result<T, Why>>,
     ) -> Result<T, Unavailable> {
         let deadline = Instant::now() + self.wait;
         let mut s = self.lock();
@@ -228,7 +241,7 @@ impl Features {
             }
             match pick(&s) {
                 Some(Ok(t)) => return Ok(t),
-                Some(Err(())) => return Err(feature.failed()),
+                Some(Err(why)) => return Err(why(feature)),
                 None => {}
             }
             let now = Instant::now();
@@ -311,8 +324,17 @@ impl Drop for SettleOnExit {
 pub type MakeSync =
     Box<dyn FnOnce(Option<Arc<dyn DispatchPort>>) -> Result<Arc<dyn SyncSettings>, String> + Send>;
 
-/// 在后台起两个功能（派单器先起，连接器拿它的端口），起好的放进 `features`。
-pub fn start(features: &Arc<Features>, dispatch: Options, make_sync: MakeSync, log: Arc<dyn Log>) {
+/// 在后台起两个功能（派单器先起，连接器拿它的端口），起好的放进 `features`。`make_sync` 是 `None`：只有派单。
+pub fn start(
+    features: &Arc<Features>,
+    dispatch: Options,
+    make_sync: impl Into<Option<MakeSync>>,
+    log: Arc<dyn Log>,
+) {
+    let make_sync = make_sync.into();
+    if make_sync.is_none() {
+        features.lock().sync = Slot::Absent;
+    }
     let f = features.clone();
     let thread_log = log.clone();
     let spawned = std::thread::Builder::new()
@@ -336,9 +358,9 @@ pub fn start(features: &Arc<Features>, dispatch: Options, make_sync: MakeSync, l
                     None
                 }
             };
-            if f.closing() {
+            let Some(make_sync) = make_sync.filter(|_| !f.closing()) else {
                 return;
-            }
+            };
             let port = dispatcher
                 .clone()
                 .map(|d| Arc::new(d) as Arc<dyn DispatchPort>);

@@ -28,8 +28,8 @@ const NOTIFY_FALLBACK: Duration = Duration::from_secs(5 * 60);
 pub struct Mobile {
     /// 找本机的 claude（宿主按 Agent 环境找；smoke 构建换成沙箱）。
     pub resolve_claude: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
-    /// 连中继（正式是 WinHTTP）。
-    pub transport: Arc<dyn atm_sync::transport::Transport>,
+    /// 手机同步怎么连中继（正式是 WinHTTP）。`None`：只有派单，没有手机同步（macOS）。
+    pub transport: Option<Arc<dyn atm_sync::transport::Transport>>,
     pub log: Arc<dyn atm_sync::host::Log>,
     /// 派单会话继承的宿主环境（派单器再剥掉宿主会话变量）。
     pub base_env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
@@ -165,11 +165,9 @@ pub fn publish(p: &Publish<'_>) -> Result<Entries, String> {
             exports: p.layout.root.join("exports"),
             app_version: p.version.to_string(),
         })
-        .with_liveness(Arc::new(atm_jobs::liveness::alive));
-    // 加密密钥库（ADR-020）：DPAPI 自检与 keyring 在这里读；不可用时密钥库整体不可用，别的功能照常。
-    // macOS 上不接（ADR-021）。
-    #[cfg(windows)]
-    let svc = svc.with_vault(crate::vault_keys::open(&p.layout.data()));
+        .with_liveness(Arc::new(atm_jobs::liveness::alive))
+        // 加密密钥库（ADR-020）：自检与 keyring 在这里读；不可用时密钥库整体不可用，别的功能照常。
+        .with_vault(crate::vault_keys::open(&p.layout.data()));
     let svc = Arc::new(svc);
     // 密钥库运行器的启动回收（规格 §6.7）：上一个宿主留下的运行改成 INTERRUPTED（其中的进程已随它的 Job 句柄关闭而
     // 结束），删掉私有目录。持有 service.lock 的只有本进程，入口还没开放，不会有本宿主的运行。
@@ -405,36 +403,37 @@ fn start_mobile(
         poll: m.track_every,
         auth_timeout: atm_dispatch::probe::AUTH_PROBE_TIMEOUT,
     };
-    let (svc, version, transport, log, device_name) = (
+    let (svc, version, log, device_name) = (
         svc.clone(),
         version.to_string(),
-        m.transport.clone(),
         m.log.clone(),
         m.device_name.clone(),
     );
-    let make_sync: MakeSync = Box::new(move |port| {
-        let connector =
-            atm_sync::connector::Connector::new(atm_sync::connector::ConnectorOptions {
-                service: svc,
-                secrets: atm_sync::connector::default_secrets(&data),
-                app_version: version,
-                dispatch: port,
-                transport,
-                log: Some(log),
-                device_name,
-                timings: atm_sync::connector::Timings {
-                    stop_timeout: mobile::SYNC_STOP_BUDGET,
-                    ..Default::default()
-                },
-                sleep: None,
-            })
-            .map_err(|e| e.message)?;
-        if let Err(e) = connector.start() {
-            // 起到一半（例如已开始观察任务变化）也要停干净。
-            connector.stop();
-            return Err(format!("{e:?}"));
-        }
-        Ok(Arc::new(connector) as Arc<dyn SyncSettings>)
+    let make_sync = m.transport.clone().map(|transport| -> MakeSync {
+        Box::new(move |port| {
+            let connector =
+                atm_sync::connector::Connector::new(atm_sync::connector::ConnectorOptions {
+                    service: svc,
+                    secrets: atm_sync::connector::default_secrets(&data),
+                    app_version: version,
+                    dispatch: port,
+                    transport,
+                    log: Some(log),
+                    device_name,
+                    timings: atm_sync::connector::Timings {
+                        stop_timeout: mobile::SYNC_STOP_BUDGET,
+                        ..Default::default()
+                    },
+                    sleep: None,
+                })
+                .map_err(|e| e.message)?;
+            if let Err(e) = connector.start() {
+                // 起到一半（例如已开始观察任务变化）也要停干净。
+                connector.stop();
+                return Err(format!("{e:?}"));
+            }
+            Ok(Arc::new(connector) as Arc<dyn SyncSettings>)
+        })
     });
     mobile::start(&features, dispatch, make_sync, m.log.clone());
     features

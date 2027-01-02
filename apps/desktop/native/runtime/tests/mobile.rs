@@ -34,7 +34,7 @@ fn with_transport(
 ) -> atm_runtime::entries::Mobile {
     atm_runtime::entries::Mobile {
         resolve_claude: Arc::new(|| None),
-        transport,
+        transport: Some(transport),
         log: Arc::new(atm_runtime::sync::host::NoLog),
         base_env: Vec::new(),
         comspec: None,
@@ -60,6 +60,28 @@ fn connect(s: &atm_runtime::Serving) -> String {
     let pairing = sync.create_pairing(&user()).unwrap();
     wait_for(|| sync_status(s)["state"] == "online", "连接器上线");
     pairing["pairingCode"].as_str().unwrap().to_owned()
+}
+
+/// 宿主不带手机同步（macOS）：派单照样能用，手机同步明说没启用，退出也照常。
+#[test]
+fn dispatch_works_in_a_host_without_phone_sync() {
+    let n = dir("dispatch-only").join("N");
+    let mut o = options(&n, &Events::default());
+    o.mobile = Some(atm_runtime::entries::Mobile {
+        transport: None,
+        ..mobile(&MemoryRelay::new(true))
+    });
+    let s = atm_runtime::start(&o).unwrap();
+    let features = s.mobile().unwrap();
+    let dispatch = features.dispatch().unwrap();
+    assert_eq!(dispatch.status(&user()).unwrap()["enabled"], false);
+    let refused = features.sync().err().unwrap();
+    assert_eq!(
+        (refused.code, refused.status, refused.reason),
+        ("SYNC_UNAVAILABLE", 404, "NOT_ENABLED")
+    );
+    assert!(features.sync_if_ready().is_none());
+    s.stop(&|_| {});
 }
 
 /// T-SYNC：入口发布之后两个功能都起来；手机建的任务经真实的运行时落进库；停止在预算内写出离线状态。

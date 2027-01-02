@@ -230,13 +230,26 @@ impl World {
 
     /// 重新打开服务，平常的写入只给这么长时间：慢电脑。用着旧服务的部件要先丢掉。
     pub fn slow(self, write_budget: Duration) -> World {
+        self.reopened(write_budget, |svc, _| svc)
+    }
+
+    /// 换了新版本：同一份数据，服务多装 `build` 给的东西。用着旧服务的部件要先丢掉。
+    pub fn upgraded(self, build: impl FnOnce(Service, &std::path::Path) -> Service) -> World {
+        self.reopened(Config::default().write_budget, build)
+    }
+
+    fn reopened(
+        self,
+        write_budget: Duration,
+        build: impl FnOnce(Service, &std::path::Path) -> Service,
+    ) -> World {
         let World {
             dir,
             service,
             relay,
         } = self;
         drop(service);
-        let service = Arc::new(Service::new(open_store(&dir, write_budget)));
+        let service = Arc::new(build(Service::new(open_store(&dir, write_budget)), &dir));
         World {
             dir,
             service,

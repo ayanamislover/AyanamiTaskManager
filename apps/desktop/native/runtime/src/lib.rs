@@ -9,7 +9,6 @@
 pub mod entries;
 pub mod guard;
 pub mod rng;
-#[cfg(windows)]
 pub mod vault_keys;
 
 use std::path::PathBuf;

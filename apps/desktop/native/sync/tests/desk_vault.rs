@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use atm_service::vault::Vault;
 use atm_service::vault::items::{ItemPatch, NewItem};
+use atm_service::write::Service;
 use atm_sync::desk_admin::{DeskAdmin, DeskAdminOptions};
 use atm_sync::secrets::{Dpapi, DpapiSecretStore};
 use atm_sync_protocol::encoding::to_base64url;
@@ -46,10 +47,12 @@ impl Sealer for Fake {
     }
 }
 
+fn with_vault(svc: Service, dir: &Path) -> Service {
+    svc.with_vault(Vault::open(&dir.join("vault"), Box::new(Fake)))
+}
+
 fn vault_world(name: &str, projects: &[(&str, &str, bool)]) -> World {
-    world_with(name, projects, |svc, dir| {
-        svc.with_vault(Vault::open(&dir.join("vault"), Box::new(Fake)))
-    })
+    world_with(name, projects, with_vault)
 }
 
 /// 轮询间隔给长：用例自己点「立即同步」，结果确定。
@@ -592,6 +595,42 @@ fn same_names_wait_until_one_side_renames_and_unreadable_objects_are_skipped() {
     assert_eq!(names_b, ["TOKEN", "TOKEN_B"]);
     assert_eq!(value_of(&b, "TOKEN").0, "from-a");
     assert_eq!(value_of(&a, "TOKEN_B").0, "from-b");
+}
+
+/// 早就连上、那时还没有密钥库的一台（4.1.0 的 Mac）换成带密钥库的新版：不用重新加入，第一轮就把对方早先存的补齐；
+/// 它自己存的，对方也拿得到。
+#[test]
+fn a_computer_that_gains_a_vault_later_catches_up_without_joining_again() {
+    let relay = MemoryRelay::new(false);
+    let a = vault_world("desk-vault-later-a", &[("PA", "PA", true)]);
+    let b = world("desk-vault-later-b", &[]);
+    create(&a, "TOKEN", "from-a", "早先存的");
+    create(&a, "GONE", "x", "");
+    let (da, db) = (manual(&a, &relay, "台式机"), manual(&b, &relay, "Mac mini"));
+    let code = da.enable(&user(), RELAY_URL, TOKEN, None).unwrap()["pairingCode"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    db.join(&user(), &code, None).unwrap();
+    delete(&a, "GONE");
+    sync(&da);
+    sync(&db);
+    assert_eq!(db.status(&user()).unwrap()["vault"], Value::Null);
+
+    drop(db);
+    let b = b.upgraded(with_vault);
+    let db = manual(&b, &relay, "Mac mini");
+    sync(&db);
+    assert_eq!(
+        value_of(&b, "TOKEN"),
+        ("from-a".to_owned(), "早先存的".to_owned())
+    );
+    assert_eq!(items(&b).len(), 1, "删掉的不会回来");
+
+    create(&b, "MAC_TOKEN", "from-mac", "");
+    sync(&db);
+    sync(&da);
+    assert_eq!(value_of(&a, "MAC_TOKEN").0, "from-mac");
 }
 
 /// 密钥库没接上，或同步没开：一个密钥库的请求都不发；本机写入与现在一样（LOCAL、没有同步行）。

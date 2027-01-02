@@ -754,7 +754,7 @@ fn without_dpapi_the_whole_vault_is_unavailable() {
     assert!(all_empty(&vault_rows(&bare)), "{:?}", vault_rows(&bare));
 }
 
-/// keyring 在、但这个 Windows 账户解不开（另一个用户的 DPAPI），或库引用的 LK 不在 keyring 里：同样不可用，
+/// keyring 在、但这个账户解不开（另一个用户的 DPAPI），或库引用的 LK 不在 keyring 里：同样不可用，
 /// 库里的密文与 keyring 文件都不动（不覆盖成一把新钥匙）。
 #[test]
 fn a_keyring_that_does_not_open_or_lacks_the_active_key_makes_the_vault_unavailable() {

@@ -122,10 +122,12 @@ version = "0.0.0"
 dependencies = [
  "atm-agents",
  "atm-domain",
+ "atm-install-state",
  "atm-service",
  "atm-store",
  "atm-sync",
  "atm-sync-protocol",
+ "libc",
  "rusqlite",
  "serde_json",
  "windows-sys 0.61.2",

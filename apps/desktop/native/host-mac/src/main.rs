@@ -18,6 +18,8 @@ mod assets;
 #[path = "../../host/src/bridge.rs"]
 mod bridge;
 #[cfg(target_os = "macos")]
+mod clipboard;
+#[cfg(target_os = "macos")]
 mod frame;
 #[cfg(target_os = "macos")]
 #[allow(dead_code)]

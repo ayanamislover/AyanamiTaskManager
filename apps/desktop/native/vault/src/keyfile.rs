@@ -3,7 +3,8 @@
 //! - 文件 = DPAPI（当前用户、`CRYPTPROTECT_UI_FORBIDDEN`、用途 [`KEYRING_ENTROPY`]）封存的明文，原样字节；
 //!   DPAPI 调用经 [`Sealer`] 注入（正式实现是 `atm_sync::dpapi` 带上这个用途，宿主接线），本 crate 不另写一份；
 //! - 写：`keyring.dpapi.<pid>.tmp` → `FlushFileBuffers` → `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)`；
-//!   目录与文件设仅当前用户 + SYSTEM 的受保护 ACL（[`crate::acl`]）；
+//!   目录与文件设仅当前用户 + SYSTEM 的受保护 ACL（[`crate::acl`]）。macOS 上加密用旁边的主钥文件
+//!   （`atm_sync::dpapi::protect_in`），改名之后把目录也落盘；
 //! - 打开前自检：16 个随机字节 protect→unprotect 往返，且密文里不含这 16 个字节（[`self_test`]）。
 //!   不通过就整个密钥库不可用，**绝不退回明文**。
 //!
@@ -56,11 +57,9 @@ pub enum KeyringError {
 impl std::fmt::Display for KeyringError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unsealable => {
-                f.write_str("keyring.dpapi cannot be opened by this Windows account")
-            }
+            Self::Unsealable => f.write_str("keyring.dpapi cannot be opened by this account"),
             Self::Corrupt => f.write_str("keyring.dpapi is not a valid keyring"),
-            Self::Protect => f.write_str("DPAPI failed to seal the keyring"),
+            Self::Protect => f.write_str("the keyring could not be sealed"),
             Self::Io(e) => write!(f, "keyring.dpapi: {e}"),
         }
     }
@@ -192,5 +191,7 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(not(windows))]
 fn replace(from: &Path, to: &Path) -> io::Result<()> {
-    fs::rename(from, to)
+    fs::rename(from, to)?;
+    // 库马上就要引用新钥匙：改名没落盘就断电的话，库里的值再也解不开。
+    fs::File::open(to.parent().unwrap_or(Path::new(".")))?.sync_all()
 }

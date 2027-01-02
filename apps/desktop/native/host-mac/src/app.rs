@@ -1,12 +1,15 @@
 //! 事件循环：窗口与 WebView、界面桥、菜单、进程内的服务。
 //!
-//! 与 Windows 宿主（host/src/app.rs）同一套约定，少掉 Mac 上没有的部分（更新、手机同步、密钥库、自绘外框）。
+//! 与 Windows 宿主（host/src/app.rs）同一套约定，少掉 Mac 上没有的部分（更新、手机同步、自动评审、自绘外框）。
 //! 窗口第一次要用时才建；关窗只是藏起来，服务和菜单栏图标照常，再打开还是原来那一页。
 
+use std::ffi::OsString;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
+use atm_agents::env::{AgentEnv, SHIM};
 use atm_agents::integrations::Agents;
 use atm_install_state::startup::{iso_utc, now_ms};
 use atm_runtime::{BootError, Me, Observation, Options, Serving, entries};
@@ -23,6 +26,7 @@ use tray_icon::menu::{Menu, MenuEvent};
 use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
 use crate::bridge::{self, Call, Local, Method};
+use crate::clipboard::SystemClipboard;
 use crate::instance::{self, Primary, Signal};
 use crate::language::{self, Language};
 use crate::lifecycle::{self as life, Event as Life};
@@ -113,6 +117,7 @@ struct App {
     damaged_attempts: usize,
     damaged_backups: Option<Result<Vec<Candidate>, String>>,
     ui: Option<Arc<Ui>>,
+    clipboard: Arc<SystemClipboard>,
     agents: Option<Arc<Agents>>,
     queued: Vec<QueuedCall>,
     in_flight: usize,
@@ -162,6 +167,7 @@ pub fn run(layout: Layout, args: Args, primary: Primary, language: Language) -> 
         damaged_attempts: 0,
         damaged_backups: None,
         ui: None,
+        clipboard: Arc::default(),
         agents: None,
         queued: Vec::new(),
         in_flight: 0,
@@ -233,18 +239,44 @@ fn navigate(url: String) -> bool {
     entry
 }
 
-struct SyncLog(std::path::PathBuf);
+/// 一个功能写进宿主日志的那一份，行首是它的名字。
+struct HostLog(std::path::PathBuf, &'static str);
 
-impl atm_sync::host::Log for SyncLog {
+impl atm_sync::host::Log for HostLog {
     fn info(&self, m: &str, v: &Value) {
-        crate::log(&self.0, &format!("sync: {m} {v}"));
+        crate::log(&self.0, &format!("{}: {m} {v}", self.1));
     }
     fn warn(&self, m: &str, v: &Value) {
-        crate::log(&self.0, &format!("sync warn: {m} {v}"));
+        crate::log(&self.0, &format!("{} warn: {m} {v}", self.1));
     }
     fn error(&self, m: &str, v: &Value) {
-        crate::log(&self.0, &format!("sync error: {m} {v}"));
+        crate::log(&self.0, &format!("{} error: {m} {v}", self.1));
     }
+}
+
+/// 派出去的会话用的环境。登录项里的 PATH 只有系统目录，Claude 和它跑的命令就找不到用户自己装的 git、node；
+/// 前面补上用户装程序的三处。
+fn session_env(
+    inherited: impl Iterator<Item = (OsString, OsString)>,
+    home: &Path,
+) -> Vec<(OsString, OsString)> {
+    let (path, mut env): (Vec<_>, Vec<_>) = inherited.partition(|(name, _)| name == "PATH");
+    let usual = path.into_iter().next().map_or_else(
+        || OsString::from("/usr/bin:/bin:/usr/sbin:/sbin"),
+        |(_, value)| value,
+    );
+    let mut dirs = vec![
+        home.join(".local/bin"),
+        "/opt/homebrew/bin".into(),
+        "/usr/local/bin".into(),
+    ];
+    for dir in std::env::split_paths(&usual) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    env.push(("PATH".into(), std::env::join_paths(dirs).unwrap_or(usual)));
+    env
 }
 
 impl App {
@@ -365,7 +397,7 @@ impl App {
         });
     }
 
-    /// 不带手机同步与派单；多台电脑同步只当主机，不连别处的中继（ADR-021）。
+    /// 派单不带手机同步；多台电脑同步只当主机，不连别处的中继（ADR-021）。
     fn options(&self) -> Options {
         let root = self.layout.v3_root.clone();
         let (events, diagnostics) = (root.clone(), root.clone());
@@ -382,14 +414,31 @@ impl App {
             })),
             maintenance: true,
             metrics_capture: true,
-            mobile: None,
+            mobile: Some(self.dispatch()),
             desk: Some(entries::Desk {
                 transport: atm_sync::transport::native("AyanamiTaskManager"),
-                log: Arc::new(SyncLog(root)),
+                log: Arc::new(HostLog(root, "sync")),
                 device_name: mac::computer_name(),
                 listen: None,
             }),
             may_open: None,
+        }
+    }
+
+    /// 把任务交给 Claude。找 Claude Code 与「Agent 接入」同一份规则，每次都重新找：装好之后不用重启 ATM。
+    fn dispatch(&self) -> entries::Mobile {
+        let env = AgentEnv::from_process(&self.layout.docs_root, &self.layout.beside(SHIM));
+        let home = std::env::home_dir().unwrap_or_default();
+        entries::Mobile {
+            resolve_claude: Arc::new(move || env.find_claude_cli()),
+            resolve_reviewer: None,
+            transport: None,
+            log: Arc::new(HostLog(self.layout.v3_root.clone(), "dispatch")),
+            base_env: session_env(std::env::vars_os(), &home),
+            comspec: None,
+            device_name: None,
+            feature_wait: atm_runtime::dispatch::mobile::FEATURE_WAIT,
+            track_every: atm_runtime::dispatch::dispatcher::TRACK_INTERVAL,
         }
     }
 
@@ -658,13 +707,19 @@ impl App {
                 return self.deliver(&bridge::error(id, code, bad));
             }
         };
-        let (conversion, desk) = (serving.conversion(), serving.desk());
+        let (conversion, desk, mobile) = (serving.conversion(), serving.desk(), serving.mobile());
+        let clipboard = self.clipboard.clone();
         let ui = self
             .ui
             .get_or_insert_with(|| {
                 let status: atm_ui_bridge::RuntimeStatus =
                     Arc::new(move || json!({ "version": VERSION, "conversion": conversion }));
-                let ui = Ui::new(svc, status, iso_utc(Me::current().started_at_ms));
+                let ui = Ui::new(svc, status, iso_utc(Me::current().started_at_ms))
+                    .with_clipboard(clipboard);
+                let ui = match mobile {
+                    Some(mobile) => ui.with_mobile(mobile),
+                    None => ui,
+                };
                 Arc::new(match desk {
                     Some(desk) => ui.with_desk(desk),
                     None => ui,
@@ -809,6 +864,8 @@ impl App {
             let root = self.layout.v3_root.clone();
             serving.stop(&move |event| crate::log(&root, &format!("runtime: {event:?}")));
         }
+        // 服务停了，不会再有新的复制。
+        self.clipboard.clear_now();
         record(Life::ShutdownComplete, &[]);
         if let Some(lifecycle) = life::global() {
             lifecycle.finish(0, true);
@@ -854,6 +911,36 @@ mod tests {
     use super::*;
 
     /// 恢复页的命令原样贴进「终端」就能跑，路径里有单引号、空格也一样。
+    #[test]
+    fn a_dispatched_session_finds_what_the_user_installed() {
+        let env = |pairs: &[(&str, &str)]| {
+            let given = pairs.iter().map(|(k, v)| ((*k).into(), (*v).into()));
+            let out = super::session_env(given, std::path::Path::new("/Users/a"));
+            let text = |v: &std::ffi::OsString| v.to_str().unwrap().to_owned();
+            out.iter()
+                .map(|(k, v)| (text(k), text(v)))
+                .collect::<Vec<_>>()
+        };
+        let usual =
+            "/Users/a/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+        // 登录项给的环境；已经有的目录不写第二遍；别的变量原样。
+        assert_eq!(
+            env(&[
+                ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+                ("LANG", "zh_CN.UTF-8")
+            ]),
+            [
+                ("LANG".to_owned(), "zh_CN.UTF-8".to_owned()),
+                ("PATH".to_owned(), usual.to_owned())
+            ]
+        );
+        assert_eq!(
+            env(&[("PATH", usual)]),
+            [("PATH".to_owned(), usual.to_owned())]
+        );
+        assert_eq!(env(&[]), [("PATH".to_owned(), usual.to_owned())]);
+    }
+
     #[test]
     fn the_recovery_command_is_one_call_in_a_shell() {
         let cli = std::path::Path::new("/Users/Ann O'Neil/My $Apps/atm");
